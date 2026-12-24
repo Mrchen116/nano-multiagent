@@ -29,7 +29,7 @@ import {
 } from "./context.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
 import { listAgentFollowedThreads, setAgentThreadFollow, threadRootOrFail } from "./threads.js";
-import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectChatReplyContext } from "@nano/product-contracts";
+import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectAttachmentAnnotationForAgent, projectChatReplyContext } from "@nano/product-contracts";
 import type { Connection } from './gateway.js';
 import { WorkRecords } from './work-records.js';
 import type { WorkWindow } from './work-summaries.js';
@@ -1123,8 +1123,8 @@ export class Work {
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
         ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
         ...(m.reply_to ? {reply_to:projectChatReplyContext(m.reply_to)} : {}),
-        ...(m.attachment_annotation ? {attachment_annotation:m.attachment_annotation} : {}),
-        ...(m.attachment_annotations?.length ? {attachment_annotations:m.attachment_annotations} : {}),
+        ...(m.attachment_annotation ? {attachment_annotation:projectAttachmentAnnotationForAgent(m.attachment_annotation)} : {}),
+        ...(m.attachment_annotations?.length ? {attachment_annotations:m.attachment_annotations.map(item => projectAttachmentAnnotationForAgent(item))} : {}),
         ...(!m.thread_root_message_id && m.thread && m.thread.reply_count > 0
           ? { thread: { target: `${m.conversation_id}:${m.id}`, reply_count: m.thread.reply_count, latest_at: m.thread.latest_at } }
           : {}),

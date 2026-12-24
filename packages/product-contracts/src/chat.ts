@@ -123,14 +123,27 @@ export interface PaPrincipal { id: string; name: string }
 
 export const MAX_REPLY_QUOTED_TEXT_LENGTH = 1200;
 export const MAX_ANNOTATION_QUOTE_LENGTH = 400;
+export const MAX_ANNOTATION_CONTEXT_LENGTH = 64;
+export const MAX_ANNOTATION_SELECTOR_LENGTH = 600;
+export const MAX_ANNOTATION_LABEL_LENGTH = 120;
+export const MAX_ANNOTATION_TEXT_OFFSET = 50_000_000;
 export const MAX_ANNOTATION_COMMENT_LENGTH = 4000;
 export const MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE = 50;
 export const MAX_ANNOTATION_JSON_BYTES = 4096;
 
-/** Closed 7-kind structured anchor location inside a chat attachment. */
+/** Closed 8-kind structured anchor location inside a chat attachment. */
 export type AttachmentAnnotationAnchor =
   | { kind: 'lines'; start: number; end: number; quote?: string }
-  | { kind: 'md-section'; heading_id: string; heading_title: string; quote?: string }
+  | {
+      kind: 'md-section';
+      heading_id: string;
+      heading_title: string;
+      quote?: string;
+      prefix?: string;
+      suffix?: string;
+      text_start?: number;
+      text_end?: number;
+    }
   | { kind: 'csv-rows'; start: number; end: number; quote?: string }
   | {
       kind: 'html-region';
@@ -143,6 +156,17 @@ export type AttachmentAnnotationAnchor =
       quote?: string;
     }
   | {
+      kind: 'html-dom';
+      target_kind: 'element' | 'text';
+      css_selector?: string;
+      quote?: string;
+      prefix?: string;
+      suffix?: string;
+      text_start?: number;
+      text_end?: number;
+      label?: string;
+    }
+  | {
       kind: 'image-region';
       x: number;
       y: number;
@@ -150,7 +174,15 @@ export type AttachmentAnnotationAnchor =
       h: number;
       quote?: string;
     }
-  | { kind: 'pdf-page'; page: number; quote?: string }
+  | {
+      kind: 'pdf-page';
+      page: number;
+      quote?: string;
+      prefix?: string;
+      suffix?: string;
+      text_start?: number;
+      text_end?: number;
+    }
   | { kind: 'media-timestamp'; time_sec: number };
 
 /** Client payload referencing an attachment on a message in the current conversation. */
@@ -188,6 +220,14 @@ export function formatMediaTimestamp(timeSec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function compactAnchorLabelText(value: string | undefined, maxChars = 48): string {
+  if (!value) return '';
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}…` : clean;
+}
+
 /** Format a compact, human- and model-readable anchor label (e.g. `L12–18`, `§ Intro`, `Rows 3–5`, `01:23`). */
 export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotationAnchor): string {
   switch (anchor.kind) {
@@ -199,6 +239,13 @@ export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotati
       return anchor.start === anchor.end ? `Row ${anchor.start}` : `Rows ${anchor.start}–${anchor.end}`;
     case 'html-region':
       return `Region (${Math.round(anchor.x)}, ${Math.round(anchor.y)}, ${Math.round(anchor.w)}×${Math.round(anchor.h)})`;
+    case 'html-dom': {
+      const label = compactAnchorLabelText(anchor.label, 48);
+      if (label) return label;
+      const quote = compactAnchorLabelText(anchor.quote, 48);
+      if (quote) return quote;
+      return anchor.target_kind === 'element' ? 'HTML element' : 'HTML text';
+    }
     case 'image-region': {
       const px = Math.round(anchor.x * 100);
       const py = Math.round(anchor.y * 100);
@@ -212,6 +259,60 @@ export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotati
     case 'media-timestamp':
       return formatMediaTimestamp(anchor.time_sec);
   }
+}
+
+/** Strip frontend-only re-anchoring metadata from an attachment anchor before exposing it to models.
+ *
+ * Args:
+ *   anchor: Validated attachment annotation anchor.
+ *
+ * Returns:
+ *   Model-safe anchor retaining semantic location and excerpt without raw CSS selectors,
+ *   W3C `prefix`/`suffix` context windows, or flat character offsets.
+ */
+export function projectAttachmentAnnotationAnchorForAgent(
+  anchor: AttachmentAnnotationAnchor,
+): AttachmentAnnotationAnchor {
+  switch (anchor.kind) {
+    case 'html-dom':
+      return {
+        kind: 'html-dom',
+        target_kind: anchor.target_kind,
+        ...(anchor.label ? { label: anchor.label } : {}),
+        ...(anchor.quote ? { quote: anchor.quote } : {}),
+      };
+    case 'md-section':
+      return {
+        kind: 'md-section',
+        heading_id: anchor.heading_id,
+        heading_title: anchor.heading_title,
+        ...(anchor.quote ? { quote: anchor.quote } : {}),
+      };
+    case 'pdf-page':
+      return {
+        kind: 'pdf-page',
+        page: anchor.page,
+        ...(anchor.quote ? { quote: anchor.quote } : {}),
+      };
+    default:
+      return anchor;
+  }
+}
+
+/** Project a single or batched attachment annotation reference for model-visible JSON tool outputs.
+ *
+ * Args:
+ *   ref: Attachment annotation reference or batch item.
+ *
+ * Returns:
+ *   Shallow copy whose `anchor`, when present, has frontend-only re-anchoring fields removed.
+ */
+export function projectAttachmentAnnotationForAgent<T extends AttachmentAnnotationRef>(ref: T): T {
+  if (!ref.anchor) return { ...ref };
+  return {
+    ...ref,
+    anchor: projectAttachmentAnnotationAnchorForAgent(ref.anchor),
+  };
 }
 
 /** Format an attachment annotation scope header and optional quoted excerpt for Agent consumption. */

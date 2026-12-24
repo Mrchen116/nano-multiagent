@@ -30,8 +30,12 @@ import { captureDynamicGroupTitles, conversationName } from './conversation-name
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import {
   MAX_ANNOTATION_COMMENT_LENGTH,
+  MAX_ANNOTATION_CONTEXT_LENGTH,
   MAX_ANNOTATION_JSON_BYTES,
+  MAX_ANNOTATION_LABEL_LENGTH,
   MAX_ANNOTATION_QUOTE_LENGTH,
+  MAX_ANNOTATION_SELECTOR_LENGTH,
+  MAX_ANNOTATION_TEXT_OFFSET,
   MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
   MAX_REPLY_QUOTED_TEXT_LENGTH,
   chatTaskCards,
@@ -849,11 +853,39 @@ export class Messaging {
   }
 
   private normalizeAnnotationAnchor(raw: AttachmentAnnotationAnchor): AttachmentAnnotationAnchor {
+    const stripInvisible = (value: string): string =>
+      value.replace(/[\x00-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
     const cleanQuote = (value: unknown): string | undefined => {
       if (typeof value !== 'string') return undefined;
-      const trimmed = value.trim();
+      const trimmed = stripInvisible(value).trim();
       if (!trimmed) return undefined;
       return trimmed.length > MAX_ANNOTATION_QUOTE_LENGTH ? trimmed.slice(0, MAX_ANNOTATION_QUOTE_LENGTH) : trimmed;
+    };
+    const cleanContext = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      // Preserve boundary whitespace so W3C prefix/suffix retain word-boundary disambiguation.
+      const cleaned = stripInvisible(value);
+      if (!cleaned) return undefined;
+      return cleaned.length > MAX_ANNOTATION_CONTEXT_LENGTH ? cleaned.slice(0, MAX_ANNOTATION_CONTEXT_LENGTH) : cleaned;
+    };
+    const cleanTextRange = (
+      start: unknown,
+      end: unknown,
+      kind: string,
+    ): { text_start?: number; text_end?: number } => {
+      if (start === undefined && end === undefined) return {};
+      if (
+        typeof start !== 'number' ||
+        typeof end !== 'number' ||
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end < start ||
+        end > MAX_ANNOTATION_TEXT_OFFSET
+      ) {
+        fail(422, `invalid ${kind} text range`);
+      }
+      return { text_start: start, text_end: end };
     };
     switch (raw.kind) {
       case 'lines':
@@ -878,7 +910,18 @@ export class Messaging {
           fail(422, 'invalid md-section anchor');
         }
         const quote = cleanQuote(raw.quote);
-        return { kind: 'md-section', heading_id, heading_title, ...(quote ? { quote } : {}) };
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'md-section');
+        return {
+          kind: 'md-section',
+          heading_id,
+          heading_title,
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+        };
       }
       case 'html-region': {
         const nums = [raw.x, raw.y, raw.w, raw.h, raw.viewport_width, raw.viewport_height];
@@ -896,6 +939,39 @@ export class Messaging {
           viewport_width: Math.max(1, clamp(raw.viewport_width)),
           viewport_height: Math.max(1, clamp(raw.viewport_height)),
           ...(quote ? { quote } : {}),
+        };
+      }
+      case 'html-dom': {
+        if (raw.target_kind !== 'element' && raw.target_kind !== 'text') {
+          fail(422, 'invalid html-dom target_kind');
+        }
+        const rawSelector = typeof raw.css_selector === 'string' ? stripInvisible(raw.css_selector).trim() : '';
+        if (rawSelector.length > MAX_ANNOTATION_SELECTOR_LENGTH) {
+          fail(422, 'invalid html-dom css_selector length');
+        }
+        const css_selector = rawSelector || undefined;
+        const quote = cleanQuote(raw.quote);
+        if (!css_selector && !quote) {
+          fail(422, 'invalid html-dom anchor');
+        }
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'html-dom');
+        const rawLabel = typeof raw.label === 'string' ? stripInvisible(raw.label).replace(/\s+/g, ' ').trim() : '';
+        const label = rawLabel
+          ? rawLabel.length > MAX_ANNOTATION_LABEL_LENGTH
+            ? rawLabel.slice(0, MAX_ANNOTATION_LABEL_LENGTH)
+            : rawLabel
+          : undefined;
+        return {
+          kind: 'html-dom',
+          target_kind: raw.target_kind,
+          ...(css_selector ? { css_selector } : {}),
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+          ...(label ? { label } : {}),
         };
       }
       case 'image-region': {
@@ -916,7 +992,17 @@ export class Messaging {
           fail(422, 'invalid pdf-page anchor');
         }
         const quote = cleanQuote(raw.quote);
-        return { kind: 'pdf-page', page: raw.page, ...(quote ? { quote } : {}) };
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'pdf-page');
+        return {
+          kind: 'pdf-page',
+          page: raw.page,
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+        };
       }
       case 'media-timestamp': {
         if (typeof raw.time_sec !== 'number' || !Number.isFinite(raw.time_sec) || raw.time_sec < 0 || raw.time_sec > 864_000) {

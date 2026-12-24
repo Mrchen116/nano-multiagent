@@ -2216,6 +2216,44 @@ tr:has(.artifact-anchor-gutter--draft) {
   color: transparent;
   pointer-events: auto;
 }
+.artifact-doc-highlight--active-draft {
+  background: color-mix(in srgb, var(--im-accent) 22%, transparent);
+  outline: 1.5px dashed color-mix(in srgb, var(--im-accent) 75%, transparent);
+  border-radius: 3px;
+}
+.artifact-annotation-orphaned-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgb(148 163 184 / 0.16);
+  color: var(--im-text-muted, #64748b);
+  white-space: nowrap;
+}
+.artifact-draft-edge-pill {
+  position: fixed;
+  z-index: 62;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--im-accent) 35%, var(--im-border));
+  border-radius: 999px;
+  background: var(--im-bg-elevated, #ffffff);
+  color: var(--im-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgb(15 23 42 / 0.18);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-draft-edge-pill:hover {
+  background: color-mix(in srgb, var(--im-accent) 10%, var(--im-bg-elevated, #ffffff));
+}
 
 .artifact-media-pin-chip {
   display: inline-flex;

@@ -14,6 +14,7 @@ import {
   MAX_DRAFTS_PER_ATTACHMENT,
   anchorQuoteText,
   anchorsOverlapSpot,
+  enforceAnnotationAnchorByteBudget,
   expandAttachmentAnnotations,
   formatAnchorBadgeLabel,
   serializeAnnotationAnchorKey,
@@ -32,6 +33,12 @@ export interface AnchorScreenRect {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface LiveAnchorPosition {
+  rect: AnchorScreenRect | null;
+  inView: boolean;
+  edge?: "top" | "bottom";
 }
 
 export interface InspectAnchorTarget {
@@ -106,6 +113,9 @@ export function AttachmentAnnotationsPanel({
   draftAnchorRect,
   inspectTarget,
   boundaryRef,
+  resolveLiveAnchorPosition,
+  trackingRevision = 0,
+  orphanedAnnotationIds,
   headingOrder,
   queuedDrafts = [],
   externalSyncNotice,
@@ -136,6 +146,9 @@ export function AttachmentAnnotationsPanel({
   draftAnchorRect?: AnchorScreenRect | null;
   inspectTarget?: InspectAnchorTarget | null;
   boundaryRef?: React.RefObject<HTMLElement | null>;
+  resolveLiveAnchorPosition?(anchor: AttachmentAnnotationAnchor, mode: "draft" | "inspect"): LiveAnchorPosition | null;
+  trackingRevision?: number;
+  orphanedAnnotationIds?: ReadonlySet<string>;
   headingOrder?: ReadonlyMap<string, number>;
   queuedDrafts?: readonly QueuedDraftAnnotation[];
   externalSyncNotice?: string | null;
@@ -206,6 +219,7 @@ export function AttachmentAnnotationsPanel({
   const directAttempt = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverRef = useRef<HTMLFormElement | null>(null);
+  const edgePillRef = useRef<HTMLButtonElement | null>(null);
   const inspectPopoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<{
     left: number;
@@ -213,12 +227,15 @@ export function AttachmentAnnotationsPanel({
     width: number;
     placement: "below" | "above";
   } | null>(null);
+  const [draftOffscreenEdge, setDraftOffscreenEdge] = useState<"top" | "bottom" | null>(null);
+  const [draftEdgeCoords, setDraftEdgeCoords] = useState<{ left: number; top: number } | null>(null);
   const [inspectCoords, setInspectCoords] = useState<{
     left: number;
     top: number;
     width: number;
     placement: "below" | "above";
   } | null>(null);
+  const [inspectOffscreen, setInspectOffscreen] = useState(false);
 
   const queryKey = useMemo(
     () => ["chat", "attachment-annotations", conversationId, messageId, attachmentUrl] as const,
@@ -260,23 +277,60 @@ export function AttachmentAnnotationsPanel({
   useLayoutEffect(() => {
     if (!draftAnchor || !canWrite) {
       setPopoverCoords(null);
+      setDraftOffscreenEdge(null);
+      setDraftEdgeCoords(null);
       return;
     }
+    let rafId: number | null = null;
     const updatePosition = () => {
+      rafId = null;
+      const boundaryEl = boundaryRef?.current ?? null;
+      const live = resolveLiveAnchorPosition?.(draftAnchor, "draft") ?? null;
+      const effectiveRect = live ? live.rect : (draftAnchorRect ?? null);
+      if (live && !live.inView) {
+        const b = boundaryEl?.getBoundingClientRect();
+        const edge: "top" | "bottom" =
+          live.edge ??
+          (effectiveRect && b && effectiveRect.bottom < b.top ? "top" : "bottom");
+        setDraftOffscreenEdge(edge);
+        if (b && b.width > 0 && b.height > 0) {
+          setDraftEdgeCoords({
+            left: Math.max(12, b.left + b.width / 2),
+            top: edge === "top" ? Math.max(12, b.top + 52) : Math.max(12, b.bottom - 44),
+          });
+        } else {
+          setDraftEdgeCoords({
+            left: typeof window !== "undefined" ? window.innerWidth / 2 : 640,
+            top: edge === "top" ? 56 : (typeof window !== "undefined" ? window.innerHeight - 48 : 720),
+          });
+        }
+        return;
+      }
+      setDraftOffscreenEdge(null);
+      setDraftEdgeCoords(null);
       const measuredHeight = popoverRef.current?.offsetHeight || DEFAULT_POPOVER_HEIGHT;
       setPopoverCoords(
         computeAnchoredPopoverPosition(
-          draftAnchorRect ?? null,
-          boundaryRef?.current ?? null,
+          effectiveRect,
+          boundaryEl,
           DEFAULT_POPOVER_WIDTH,
           measuredHeight,
         ),
       );
     };
+    const schedule = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updatePosition);
+    };
     updatePosition();
-    window.addEventListener("resize", updatePosition);
-    return () => window.removeEventListener("resize", updatePosition);
-  }, [draftAnchor, draftAnchorRect, canWrite, boundaryRef]);
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [draftAnchor, draftAnchorRect, canWrite, boundaryRef, resolveLiveAnchorPosition, trackingRevision]);
 
   const inspectPosted = useMemo(() => {
     if (!inspectTarget) return [];
@@ -291,23 +345,42 @@ export function AttachmentAnnotationsPanel({
   useLayoutEffect(() => {
     if (!inspectTarget || draftAnchor) {
       setInspectCoords(null);
+      setInspectOffscreen(false);
       return;
     }
+    let rafId: number | null = null;
     const updatePosition = () => {
+      rafId = null;
+      const live = resolveLiveAnchorPosition?.(inspectTarget.anchor, "inspect") ?? null;
+      if (live && !live.inView) {
+        setInspectOffscreen(true);
+        return;
+      }
+      setInspectOffscreen(false);
+      const effectiveRect = live?.rect ?? inspectTarget.rect;
       const measuredHeight = inspectPopoverRef.current?.offsetHeight || 200;
       setInspectCoords(
         computeAnchoredPopoverPosition(
-          inspectTarget.rect,
+          effectiveRect,
           boundaryRef?.current ?? null,
           DEFAULT_POPOVER_WIDTH,
           measuredHeight,
         ),
       );
     };
+    const schedule = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updatePosition);
+    };
     updatePosition();
-    window.addEventListener("resize", updatePosition);
-    return () => window.removeEventListener("resize", updatePosition);
-  }, [inspectTarget, draftAnchor, boundaryRef, inspectPosted.length, inspectDrafts.length, editingDraftId]);
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [inspectTarget, draftAnchor, boundaryRef, resolveLiveAnchorPosition, trackingRevision, inspectPosted.length, inspectDrafts.length, editingDraftId]);
 
   // Esc closes the floating compose popover; clicking outside closes when empty.
   useEffect(() => {
@@ -322,6 +395,7 @@ export function AttachmentAnnotationsPanel({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (popoverRef.current && target && popoverRef.current.contains(target)) return;
+      if (edgePillRef.current && target && edgePillRef.current.contains(target)) return;
       if (comment.trim().length > 0) return;
       onClearDraftAnchor();
     };
@@ -375,12 +449,19 @@ export function AttachmentAnnotationsPanel({
   // Draft identities survive a reload. An edit or a different batch must not reuse
   // an acknowledged attempt, even if the original response never reached the panel.
   function sendAnnotations(items: readonly QueuedDraftAnnotation[]) {
-    const fingerprint = JSON.stringify([conversationId, messageId, attachmentUrl, hostThreadRootId, items]);
+    const budgetedItems = items.map(item => ({
+      ...item,
+      anchor: enforceAnnotationAnchorByteBudget(item.anchor, {
+        attachment_message_id: messageId,
+        attachment_url: attachmentUrl,
+      }),
+    }));
+    const fingerprint = JSON.stringify([conversationId, messageId, attachmentUrl, hostThreadRootId, budgetedItems]);
     const idempotencyKey = bytesToHex(sha256(new TextEncoder().encode(fingerprint)));
     const host = { attachment_message_id: messageId, attachment_url: attachmentUrl };
     const request = { conversationId, threadRootMessageId: hostThreadRootId, idempotencyKey };
-    if (items.length === 1) {
-      const [item] = items;
+    if (budgetedItems.length === 1) {
+      const [item] = budgetedItems;
       return createMessage({
         ...request,
         content: item.content,
@@ -390,7 +471,7 @@ export function AttachmentAnnotationsPanel({
     return createMessage({
       ...request,
       content: "",
-      attachmentAnnotations: items.map(({ anchor, content }) => ({ ...host, anchor, comment: content })),
+      attachmentAnnotations: budgetedItems.map(({ anchor, content }) => ({ ...host, anchor, comment: content })),
     });
   }
 
@@ -679,8 +760,33 @@ export function AttachmentAnnotationsPanel({
   }
 
   const draftQuote = draftAnchor ? anchorQuoteText(draftAnchor) : undefined;
+  const hasDraftText = comment.trim().length > 0;
+  const hideComposeCard = draftOffscreenEdge !== null;
+  const draftEdgePill =
+    canWrite && draftAnchor && draftOffscreenEdge !== null && hasDraftText && draftEdgeCoords && typeof document !== "undefined"
+      ? createPortal(
+          <button
+            ref={edgePillRef}
+            type="button"
+            className={`artifact-draft-edge-pill artifact-draft-edge-pill--${draftOffscreenEdge}`}
+            data-testid="artifact-draft-edge-pill"
+            style={{ left: `${draftEdgeCoords.left}px`, top: `${draftEdgeCoords.top}px` }}
+            onClick={() => {
+              onJumpToAnchor(draftAnchor);
+              window.requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+          >
+            <span>
+              {draftOffscreenEdge === "top" ? "↑" : "↓"}{" "}
+              {zh ? "有未发送批注草稿 · 点击回到位置" : "Unsent annotation draft · Return to anchor"}
+            </span>
+          </button>,
+          document.body,
+        )
+      : null;
+
   const floatingPopover =
-    canWrite && draftAnchor && typeof document !== "undefined"
+    canWrite && draftAnchor && !hideComposeCard && typeof document !== "undefined"
       ? createPortal(
           <form
             ref={popoverRef}
@@ -804,7 +910,7 @@ export function AttachmentAnnotationsPanel({
 
   const inspectQuote = inspectTarget ? anchorQuoteText(inspectTarget.anchor) : undefined;
   const inspectPopover =
-    inspectTarget && !draftAnchor && typeof document !== "undefined"
+    inspectTarget && !draftAnchor && !inspectOffscreen && typeof document !== "undefined"
       ? createPortal(
           <div
             ref={inspectPopoverRef}
@@ -916,6 +1022,7 @@ export function AttachmentAnnotationsPanel({
 
   return (
     <>
+      {draftEdgePill}
       {floatingPopover}
       {inspectPopover}
       {expanded && (
@@ -1022,8 +1129,8 @@ export function AttachmentAnnotationsPanel({
                 <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
                 <span>
                   {zh
-                    ? "暂无已发批注。点击代码/表格行号、划选正文或 PDF 文字、框选 HTML/图片区域或点击播放器下方时间点即可就地批注。"
-                    : "No posted annotations yet. Click a line/row number, select document/PDF text, drag an HTML/image region, or click the timestamp button below the player."}
+                    ? "暂无已发批注。点击代码/表格行号、划选正文/HTML/PDF 文字、点选 HTML 元素、标点/框选图片或点击播放器下方时间点即可就地批注。"
+                    : "No posted annotations yet. Click a line/row number, select document/HTML/PDF text, pick an HTML element, pin/box an image, or click the timestamp button below the player."}
                 </span>
               </p>
             ) : (
@@ -1031,6 +1138,7 @@ export function AttachmentAnnotationsPanel({
                 const anchor = entry.anchor;
                 const quote = anchorQuoteText(anchor);
                 const author = entry.sender.display_name ?? entry.sender.id;
+                const isOrphaned = orphanedAnnotationIds?.has(`posted-${entry.id}`) ?? false;
                 return (
                   <button
                     key={entry.id}
@@ -1041,6 +1149,14 @@ export function AttachmentAnnotationsPanel({
                   >
                     <div className="artifact-annotation-item-top">
                       <span className="artifact-annotation-badge">{formatAnchorBadgeLabel(anchor, zh)}</span>
+                      {isOrphaned && (
+                        <span
+                          className="artifact-annotation-orphaned-badge"
+                          data-testid={`artifact-annotation-orphaned-${entry.id}`}
+                        >
+                          {zh ? "当前视图未匹配" : "Not in view"}
+                        </span>
+                      )}
                       <span className="artifact-annotation-author">{author}</span>
                     </div>
                     {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}

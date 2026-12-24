@@ -20,7 +20,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -52,7 +52,17 @@ import {
   readDownloadedPreview,
   useDesktopDownload,
 } from "../attachments/desktop-download";
-import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
+import {
+  HtmlPreviewFrame,
+  type HtmlPreviewAnnotationController,
+  type HtmlScreenRect,
+} from "../attachments/html-preview-frame";
+import type {
+  HtmlPreviewAnchorResult,
+  HtmlPreviewAnnotateMark,
+  HtmlPreviewAnnotateSelection,
+  HtmlPreviewTrackedPayload,
+} from "../attachments/html-preview-bridge";
 import { protectedResourceUrl } from "../components/message-image";
 import { useOptionalArtifactWorkspace, type ArtifactQuotePayload } from "./artifact-context";
 import {
@@ -90,10 +100,10 @@ import {
   type AnchorScreenRect,
   type AnnotationEntry,
   type InspectAnchorTarget,
+  type LiveAnchorPosition,
   type QueuedDraftAnnotation,
 } from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
-import { HtmlRegionOverlay, type HtmlRegionPin } from "./html-region-overlay";
 import { ImageArtifactView, type ImagePin } from "./image-artifact-view";
 import type { PdfPageAnnotationStats } from "./pdf-artifact-view";
 import { JsonTreeView } from "./json-tree-view";
@@ -353,14 +363,23 @@ export function ArtifactContentView({
     rect: AnchorScreenRect;
   } | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const [htmlSelectingRegion, setHtmlSelectingRegion] = useState(false);
-  const [highlightedHtmlRegion, setHighlightedHtmlRegion] = useState<
-    Extract<AttachmentAnnotationAnchor, { kind: "html-region" }> | null
-  >(null);
+  const [htmlSelectingElement, setHtmlSelectingElement] = useState(false);
+  const [orphanedHtmlIds, setOrphanedHtmlIds] = useState<Set<string>>(() => new Set());
+  const [activeInspectHtmlMarkId, setActiveInspectHtmlMarkId] = useState<string | null>(null);
+  const [trackingRevision, setTrackingRevision] = useState(0);
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [imageSelectingRegion, setImageSelectingRegion] = useState(false);
   const [highlightedImageRegion, setHighlightedImageRegion] = useState<
     Extract<AttachmentAnnotationAnchor, { kind: "image-region" }> | null
   >(null);
+  const [imageScrollTarget, setImageScrollTarget] = useState<{
+    anchor: Extract<AttachmentAnnotationAnchor, { kind: "image-region" }>;
+    nonce: number;
+  } | null>(null);
+  const [pdfJumpTarget, setPdfJumpTarget] = useState<{
+    anchor: Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
+    nonce: number;
+  } | null>(null);
   const [mediaCurrentSec, setMediaCurrentSec] = useState(0);
   const [pendingLocalJump, setPendingLocalJump] = useState<{
     anchor: AttachmentAnnotationAnchor;
@@ -368,9 +387,14 @@ export function ArtifactContentView({
   } | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const htmlDescribeRegionRef = useRef<
-    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
-  >(null);
+  const htmlControllerRef = useRef<HtmlPreviewAnnotationController | null>(null);
+  const htmlTrackedRef = useRef<{
+    id?: string;
+    state: "attached" | "orphaned";
+    rect: AnchorScreenRect | null;
+    inView: boolean;
+  } | null>(null);
+  const jumpNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingMediaSeekRef = useRef<number | null>(null);
@@ -379,7 +403,6 @@ export function ArtifactContentView({
   const videoAutoErrorAttemptsRef = useRef(0);
   const videoErrorRetriedSrcsRef = useRef<Set<string>>(new Set());
   const videoRenewAbortRef = useRef<AbortController | null>(null);
-  const htmlHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localJumpNonceRef = useRef(0);
   const cachedBlobRef = useRef<Blob | null>(null);
@@ -447,10 +470,14 @@ export function ArtifactContentView({
     setInspectTarget(null);
     setPostedEntries([]);
     setPostedAnchors([]);
-    setHtmlSelectingRegion(false);
-    setHighlightedHtmlRegion(null);
+    setHtmlSelectingElement(false);
+    setOrphanedHtmlIds(new Set());
+    setActiveInspectHtmlMarkId(null);
+    setJumpNotice(null);
     setImageSelectingRegion(false);
     setHighlightedImageRegion(null);
+    setImageScrollTarget(null);
+    setPdfJumpTarget(null);
     setMediaCurrentSec(0);
     setPendingLocalJump(null);
     pendingMediaSeekRef.current = null;
@@ -460,9 +487,9 @@ export function ArtifactContentView({
     videoRenewInFlightRef.current = false;
     videoAutoErrorAttemptsRef.current = 0;
     videoErrorRetriedSrcsRef.current.clear();
-    if (htmlHighlightTimerRef.current) {
-      clearTimeout(htmlHighlightTimerRef.current);
-      htmlHighlightTimerRef.current = null;
+    if (jumpNoticeTimerRef.current) {
+      clearTimeout(jumpNoticeTimerRef.current);
+      jumpNoticeTimerRef.current = null;
     }
     if (imageHighlightTimerRef.current) {
       clearTimeout(imageHighlightTimerRef.current);
@@ -1585,7 +1612,8 @@ export function ArtifactContentView({
     draftLines,
     annotatedRows,
     draftRows,
-    htmlPins,
+    htmlMarks,
+    htmlAnchorById,
     imagePins,
     pdfPageStats,
     pdfQuoteTargetsByPage,
@@ -1596,7 +1624,8 @@ export function ArtifactContentView({
     const dLines = new Set<number>();
     const aRows = new Set<number>();
     const dRows = new Set<number>();
-    const hPins: HtmlRegionPin[] = [];
+    const hMarks: HtmlPreviewAnnotateMark[] = [];
+    const hById = new Map<string, Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }>>();
     const iPins: ImagePin[] = [];
     const pStats = new Map<number, PdfPageAnnotationStats>();
     const pQuotes = new Map<number, PersistentQuoteTarget[]>();
@@ -1613,26 +1642,65 @@ export function ArtifactContentView({
       pStats.set(page, cur);
     };
 
+    const pushHtmlDomMark = (
+      id: string,
+      variant: "posted" | "draft" | "active-draft",
+      anchor: Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }>,
+    ) => {
+      hMarks.push({
+        id,
+        index: variant === "active-draft" ? 1 : htmlIdx++,
+        variant,
+        target_kind: anchor.target_kind,
+        ...(anchor.css_selector ? { css_selector: anchor.css_selector } : {}),
+        ...(anchor.quote ? { quote: anchor.quote } : {}),
+        ...(anchor.prefix ? { prefix: anchor.prefix } : {}),
+        ...(anchor.suffix ? { suffix: anchor.suffix } : {}),
+        ...(anchor.text_start !== undefined ? { text_start: anchor.text_start } : {}),
+        ...(anchor.text_end !== undefined ? { text_end: anchor.text_end } : {}),
+        ...(anchor.label ? { label: anchor.label } : {}),
+      });
+      hById.set(id, anchor);
+    };
+
     for (const entry of postedEntries) {
       const anchor = entry.anchor;
       if (anchor.kind === "lines") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
       } else if (anchor.kind === "csv-rows") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
-      } else if (anchor.kind === "html-region") {
-        hPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: htmlIdx++, title: entry.content });
+      } else if (anchor.kind === "html-dom") {
+        pushHtmlDomMark(`posted-${entry.id}`, "posted", anchor);
       } else if (anchor.kind === "image-region") {
         iPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: imgIdx++, title: entry.content });
       } else if (anchor.kind === "pdf-page") {
         bumpPdfStat(anchor.page, "posted");
         if (anchor.quote?.trim()) {
           const list = pQuotes.get(anchor.page) ?? [];
-          list.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          list.push({
+            id: `posted-${entry.id}`,
+            anchor,
+            quote: anchor.quote.trim(),
+            prefix: anchor.prefix,
+            suffix: anchor.suffix,
+            text_start: anchor.text_start,
+            text_end: anchor.text_end,
+            variant: "posted",
+          });
           pQuotes.set(anchor.page, list);
         }
       } else if (anchor.kind === "md-section") {
         if (anchor.quote?.trim()) {
-          mdQuotes.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          mdQuotes.push({
+            id: `posted-${entry.id}`,
+            anchor,
+            quote: anchor.quote.trim(),
+            prefix: anchor.prefix,
+            suffix: anchor.suffix,
+            text_start: anchor.text_start,
+            text_end: anchor.text_end,
+            variant: "posted",
+          });
         }
       } else if (anchor.kind === "media-timestamp") {
         mediaChips.push({
@@ -1650,20 +1718,38 @@ export function ArtifactContentView({
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dLines.add(n);
       } else if (anchor.kind === "csv-rows") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dRows.add(n);
-      } else if (anchor.kind === "html-region") {
-        hPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: htmlIdx++, title: item.content });
+      } else if (anchor.kind === "html-dom") {
+        pushHtmlDomMark(`draft-${item.id}`, "draft", anchor);
       } else if (anchor.kind === "image-region") {
         iPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: imgIdx++, title: item.content });
       } else if (anchor.kind === "pdf-page") {
         bumpPdfStat(anchor.page, "draft");
         if (anchor.quote?.trim()) {
           const list = pQuotes.get(anchor.page) ?? [];
-          list.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+          list.push({
+            id: `draft-${item.id}`,
+            anchor,
+            quote: anchor.quote.trim(),
+            prefix: anchor.prefix,
+            suffix: anchor.suffix,
+            text_start: anchor.text_start,
+            text_end: anchor.text_end,
+            variant: "draft",
+          });
           pQuotes.set(anchor.page, list);
         }
       } else if (anchor.kind === "md-section") {
         if (anchor.quote?.trim()) {
-          mdQuotes.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+          mdQuotes.push({
+            id: `draft-${item.id}`,
+            anchor,
+            quote: anchor.quote.trim(),
+            prefix: anchor.prefix,
+            suffix: anchor.suffix,
+            text_start: anchor.text_start,
+            text_end: anchor.text_end,
+            variant: "draft",
+          });
         }
       } else if (anchor.kind === "media-timestamp") {
         mediaChips.push({
@@ -1672,6 +1758,37 @@ export function ArtifactContentView({
           variant: "draft",
           label: formatMediaTimestamp(anchor.time_sec),
         });
+      }
+    }
+
+    // Transient active-draft highlight keeps a live trackable DOM/bridge anchor after textarea focus clears selection.
+    if (draftAnchor) {
+      if (draftAnchor.kind === "html-dom") {
+        pushHtmlDomMark("__active-draft__", "active-draft", draftAnchor);
+      } else if (draftAnchor.kind === "md-section" && draftAnchor.quote?.trim()) {
+        mdQuotes.push({
+          id: "__active-draft__",
+          anchor: draftAnchor,
+          quote: draftAnchor.quote.trim(),
+          prefix: draftAnchor.prefix,
+          suffix: draftAnchor.suffix,
+          text_start: draftAnchor.text_start,
+          text_end: draftAnchor.text_end,
+          variant: "active-draft",
+        });
+      } else if (draftAnchor.kind === "pdf-page" && draftAnchor.quote?.trim()) {
+        const list = pQuotes.get(draftAnchor.page) ?? [];
+        list.push({
+          id: "__active-draft__",
+          anchor: draftAnchor,
+          quote: draftAnchor.quote.trim(),
+          prefix: draftAnchor.prefix,
+          suffix: draftAnchor.suffix,
+          text_start: draftAnchor.text_start,
+          text_end: draftAnchor.text_end,
+          variant: "active-draft",
+        });
+        pQuotes.set(draftAnchor.page, list);
       }
     }
 
@@ -1691,22 +1808,33 @@ export function ArtifactContentView({
       draftLines: dLines,
       annotatedRows: aRows,
       draftRows: dRows,
-      htmlPins: hPins,
+      htmlMarks: hMarks,
+      htmlAnchorById: hById,
       imagePins: iPins,
       pdfPageStats: pStats,
       pdfQuoteTargetsByPage: pQuotes,
       markdownQuoteTargets: mdQuotes,
       mediaTimestampChips: mediaChips,
     };
-  }, [postedEntries, postedAnchors, queuedDrafts]);
+  }, [postedEntries, postedAnchors, queuedDrafts, draftAnchor]);
+
+  const showTemporaryJumpNotice = useCallback((message: string) => {
+    setJumpNotice(message);
+    if (jumpNoticeTimerRef.current) clearTimeout(jumpNoticeTimerRef.current);
+    jumpNoticeTimerRef.current = setTimeout(() => {
+      setJumpNotice(null);
+      jumpNoticeTimerRef.current = null;
+    }, 3200);
+  }, []);
 
   const openDraftAnchor = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
       setSelectionPill(null);
       setInspectTarget(null);
+      setActiveInspectHtmlMarkId(null);
       setDraftAnchor(anchor);
       setDraftAnchorRect(rect);
-      setHtmlSelectingRegion(false);
+      setHtmlSelectingElement(false);
       setImageSelectingRegion(false);
       setActionError(null);
     },
@@ -1714,17 +1842,18 @@ export function ArtifactContentView({
   );
 
   const openInspectSpot = useCallback(
-    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect) => {
+    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect, htmlMarkId?: string) => {
       setSelectionPill(null);
       setDraftAnchor(null);
       setDraftAnchorRect(null);
+      setActiveInspectHtmlMarkId(htmlMarkId ?? null);
       setInspectTarget({ anchor, rect });
     },
     [],
   );
 
-  // Persistent clickable highlights on quoted Markdown passages.
-  useEffect(() => {
+  // Persistent clickable highlights on quoted Markdown passages (useLayoutEffect ensures lossless unwrap before React reconciles).
+  useLayoutEffect(() => {
     if (effectiveKind !== "markdown" || viewMode !== "rich" || state.status !== "text") return;
     if (markdownQuoteTargets.length === 0) return;
     const mdRoot = bodyRef.current?.querySelector<HTMLElement>('[data-anchor-md-root="true"]') ?? null;
@@ -1740,6 +1869,168 @@ export function ArtifactContentView({
       });
     });
   }, [effectiveKind, viewMode, state, markdownQuoteTargets, openInspectSpot]);
+
+  const handleHtmlAnnotationSelected = useCallback(
+    (selection: HtmlPreviewAnnotateSelection, screenRect: HtmlScreenRect) => {
+      const anchor: Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }> = {
+        kind: "html-dom",
+        target_kind: selection.target_kind,
+        ...(selection.css_selector ? { css_selector: selection.css_selector } : {}),
+        ...(selection.quote ? { quote: selection.quote } : {}),
+        ...(selection.prefix ? { prefix: selection.prefix } : {}),
+        ...(selection.suffix ? { suffix: selection.suffix } : {}),
+        ...(selection.text_start !== undefined ? { text_start: selection.text_start } : {}),
+        ...(selection.text_end !== undefined ? { text_end: selection.text_end } : {}),
+        ...(selection.label ? { label: selection.label } : {}),
+      };
+      if (selection.target_kind === "element") {
+        openDraftAnchor(anchor, screenRect);
+      } else {
+        setSelectionPill({ anchor, rect: screenRect });
+      }
+    },
+    [openDraftAnchor],
+  );
+
+  const handleHtmlAnnotationUnselected = useCallback(() => {
+    setSelectionPill(prev => (prev?.anchor.kind === "html-dom" ? null : prev));
+  }, []);
+
+  const handleHtmlAnnotationsAnchored = useCallback((results: HtmlPreviewAnchorResult[]) => {
+    setOrphanedHtmlIds(prev => {
+      const next = new Set<string>();
+      for (const r of results) {
+        if (r.state === "orphaned") next.add(r.id);
+      }
+      if (next.size === prev.size && Array.from(next).every(id => prev.has(id))) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleHtmlAnnotationActivated = useCallback(
+    (id: string, screenRect: HtmlScreenRect) => {
+      const anchor = htmlAnchorById.get(id);
+      if (!anchor) return;
+      openInspectSpot(anchor, screenRect, id);
+    },
+    [htmlAnchorById, openInspectSpot],
+  );
+
+  const handleHtmlAnnotationTracked = useCallback(
+    (payload: HtmlPreviewTrackedPayload, screenRect: HtmlScreenRect | null) => {
+      htmlTrackedRef.current = {
+        id: payload.id,
+        state: payload.state,
+        rect: screenRect,
+        inView: payload.inView,
+      };
+      setTrackingRevision(n => n + 1);
+    },
+    [],
+  );
+
+  const resolveLiveAnchorPosition = useCallback(
+    (anchor: AttachmentAnnotationAnchor, mode: "draft" | "inspect"): LiveAnchorPosition | null => {
+      const body = bodyRef.current;
+      const bodyRect = body?.getBoundingClientRect();
+      const checkRectVisibility = (r: DOMRect | AnchorScreenRect): LiveAnchorPosition => {
+        const rect: AnchorScreenRect = {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+        if (!bodyRect || bodyRect.width <= 0 || bodyRect.height <= 0) {
+          return { rect, inView: true };
+        }
+        const inView =
+          rect.bottom > bodyRect.top + 4 &&
+          rect.top < bodyRect.bottom - 4 &&
+          rect.right > bodyRect.left + 4 &&
+          rect.left < bodyRect.right - 4;
+        const edge: "top" | "bottom" = rect.bottom <= bodyRect.top + 4 ? "top" : "bottom";
+        return { rect, inView, edge };
+      };
+
+      if (anchor.kind === "html-dom") {
+        const expectedId = mode === "draft" ? "__active-draft__" : activeInspectHtmlMarkId;
+        const tracked = htmlTrackedRef.current;
+        if (!tracked || (expectedId && tracked.id && tracked.id !== expectedId)) {
+          return null;
+        }
+        if (tracked.state === "orphaned" || !tracked.inView) {
+          const edge: "top" | "bottom" =
+            tracked.rect && bodyRect && tracked.rect.bottom < bodyRect.top ? "top" : "bottom";
+          return { rect: tracked.rect, inView: false, edge };
+        }
+        return tracked.rect ? { rect: tracked.rect, inView: true } : null;
+      }
+
+      if (!body) return null;
+
+      if (mode === "draft") {
+        const activeDraftEl = body.querySelector<HTMLElement>('[data-artifact-highlight-id="__active-draft__"]');
+        if (activeDraftEl) {
+          const r = activeDraftEl.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) return checkRectVisibility(r);
+        }
+      }
+
+      if (anchor.kind === "lines") {
+        const row = body.querySelector<HTMLElement>(`tr[data-anchor-line="${anchor.start}"]`);
+        if (row) return checkRectVisibility(row.getBoundingClientRect());
+      } else if (anchor.kind === "csv-rows") {
+        const row = body.querySelector<HTMLElement>(`tr[data-anchor-row="${anchor.start}"]`);
+        if (row) return checkRectVisibility(row.getBoundingClientRect());
+      } else if (anchor.kind === "md-section") {
+        if (anchor.quote?.trim()) {
+          const marks = Array.from(body.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]"));
+          const needle = anchor.quote.trim().toLowerCase().slice(0, 24);
+          const matchedMark = marks.find(m => (m.textContent ?? "").toLowerCase().includes(needle));
+          if (matchedMark) return checkRectVisibility(matchedMark.getBoundingClientRect());
+        }
+        const headings = Array.from(body.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
+        const heading = headings.find(h => h.dataset.anchorHeadingId === anchor.heading_id);
+        if (heading) return checkRectVisibility(heading.getBoundingClientRect());
+      } else if (anchor.kind === "pdf-page") {
+        const pageEl = body.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
+        if (pageEl) {
+          if (anchor.quote?.trim()) {
+            const marks = Array.from(pageEl.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]"));
+            const needle = anchor.quote.trim().toLowerCase().slice(0, 24);
+            const matchedMark = marks.find(m => (m.textContent ?? "").toLowerCase().includes(needle));
+            if (matchedMark) return checkRectVisibility(matchedMark.getBoundingClientRect());
+          }
+          return checkRectVisibility(pageEl.getBoundingClientRect());
+        }
+      } else if (anchor.kind === "image-region") {
+        const overlay = body.querySelector<HTMLElement>('[data-testid="artifact-image-region-overlay"]');
+        if (overlay) {
+          const or = overlay.getBoundingClientRect();
+          if (or.width > 0 && or.height > 0) {
+            const left = or.left + anchor.x * or.width;
+            const top = or.top + anchor.y * or.height;
+            const width = Math.max(12, anchor.w * or.width);
+            const height = Math.max(12, anchor.h * or.height);
+            return checkRectVisibility({
+              left,
+              top,
+              right: left + width,
+              bottom: top + height,
+              width,
+              height,
+            });
+          }
+        }
+      }
+      return null;
+    },
+    [activeInspectHtmlMarkId],
+  );
 
   const rectFromSelection = useCallback((sel: Selection | null): AnchorScreenRect | null => {
     if (!sel || sel.rangeCount === 0) return null;
@@ -1889,12 +2180,72 @@ export function ArtifactContentView({
         }
         const root = bodyRef.current;
         if (!root) return;
+        // Prefer scrolling directly to the exact highlighted `<mark>` before falling back to the section heading.
+        if (anchor.quote?.trim()) {
+          const matchingTarget = markdownQuoteTargets.find(
+            t =>
+              t.anchor.kind === "md-section" &&
+              t.anchor.heading_id === anchor.heading_id &&
+              t.anchor.quote?.trim() === anchor.quote?.trim() &&
+              (anchor.text_start === undefined || t.anchor.text_start === anchor.text_start),
+          );
+          if (matchingTarget) {
+            const exactMarks = Array.from(
+              root.querySelectorAll<HTMLElement>(`[data-artifact-highlight-id="${matchingTarget.id}"]`),
+            );
+            if (exactMarks.length > 0) {
+              flashAnchorElements(exactMarks);
+              return;
+            }
+          }
+          const allMarks = Array.from(root.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]"));
+          const needle = anchor.quote.trim().toLowerCase().slice(0, 24);
+          const fallbackMark = allMarks.find(m => (m.textContent ?? "").toLowerCase().includes(needle));
+          if (fallbackMark) {
+            flashAnchorElements([fallbackMark]);
+            return;
+          }
+        }
         const headings = Array.from(root.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
         const target =
           headings.find(h => h.dataset.anchorHeadingId === anchor.heading_id) ??
           headings.find(h => h.dataset.anchorHeadingTitle === anchor.heading_title) ??
           root.querySelector<HTMLElement>('[data-anchor-md-root="true"]');
         if (target) flashAnchorElements([target]);
+        return;
+      }
+      if (anchor.kind === "html-dom") {
+        if (viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        setHtmlSelectingElement(false);
+        const matchingMark = htmlMarks.find(
+          m =>
+            m.target_kind === anchor.target_kind &&
+            (m.css_selector ?? "") === (anchor.css_selector ?? "") &&
+            (m.quote ?? "") === (anchor.quote ?? "") &&
+            m.text_start === anchor.text_start,
+        );
+        if (matchingMark && orphanedHtmlIds.has(matchingMark.id)) {
+          showTemporaryJumpNotice(
+            zh
+              ? "该批注所在元素或文字当前未显示（可能位于其他标签页或已折叠）"
+              : "This annotation's target is not visible in the current view (it may be in another tab).",
+          );
+        }
+        htmlControllerRef.current?.focus({
+          ...(matchingMark ? { id: matchingMark.id } : {}),
+          target_kind: anchor.target_kind,
+          ...(anchor.css_selector ? { css_selector: anchor.css_selector } : {}),
+          ...(anchor.quote ? { quote: anchor.quote } : {}),
+          ...(anchor.prefix ? { prefix: anchor.prefix } : {}),
+          ...(anchor.suffix ? { suffix: anchor.suffix } : {}),
+          ...(anchor.text_start !== undefined ? { text_start: anchor.text_start } : {}),
+          ...(anchor.text_end !== undefined ? { text_end: anchor.text_end } : {}),
+        });
         return;
       }
       if (anchor.kind === "html-region") {
@@ -1904,13 +2255,19 @@ export function ArtifactContentView({
           setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
           return;
         }
-        setHtmlSelectingRegion(false);
-        setHighlightedHtmlRegion(anchor);
-        if (htmlHighlightTimerRef.current) clearTimeout(htmlHighlightTimerRef.current);
-        htmlHighlightTimerRef.current = setTimeout(() => {
-          setHighlightedHtmlRegion(null);
-          htmlHighlightTimerRef.current = null;
-        }, 3500);
+        setHtmlSelectingElement(false);
+        if (anchor.quote?.trim()) {
+          htmlControllerRef.current?.focus({
+            target_kind: "text",
+            quote: anchor.quote.trim(),
+          });
+        } else {
+          showTemporaryJumpNotice(
+            zh
+              ? "这是一条历史坐标框选批注，原位置已不再常驻叠加显示"
+              : "Legacy coordinate-box annotation — fixed viewport overlays are no longer shown.",
+          );
+        }
         return;
       }
       if (anchor.kind === "image-region") {
@@ -1922,6 +2279,8 @@ export function ArtifactContentView({
         }
         setImageSelectingRegion(false);
         setHighlightedImageRegion(anchor);
+        localJumpNonceRef.current += 1;
+        setImageScrollTarget({ anchor, nonce: localJumpNonceRef.current });
         if (imageHighlightTimerRef.current) clearTimeout(imageHighlightTimerRef.current);
         imageHighlightTimerRef.current = setTimeout(() => {
           setHighlightedImageRegion(null);
@@ -1930,10 +2289,12 @@ export function ArtifactContentView({
         return;
       }
       if (anchor.kind === "pdf-page") {
+        localJumpNonceRef.current += 1;
+        setPdfJumpTarget({ anchor, nonce: localJumpNonceRef.current });
         const root = bodyRef.current;
         if (!root) return;
         const pageEl = root.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
-        if (pageEl) flashAnchorElements([pageEl]);
+        if (pageEl && !anchor.quote?.trim()) flashAnchorElements([pageEl]);
         return;
       }
       if (anchor.kind === "media-timestamp") {
@@ -1953,7 +2314,7 @@ export function ArtifactContentView({
         setMediaCurrentSec(anchor.time_sec);
       }
     },
-    [effectiveKind, viewMode, csvFilter, state.status],
+    [effectiveKind, viewMode, csvFilter, state.status, markdownQuoteTargets, htmlMarks, orphanedHtmlIds, showTemporaryJumpNotice, zh],
   );
 
   // Execute deferred local jump after viewMode/filter switch settles.
@@ -2171,7 +2532,7 @@ export function ArtifactContentView({
                 onClick={() => setImageZoom(z => (z === "fit" ? 100 : "fit"))}
                 data-tooltip={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
               >
-                {imageZoom === "fit" ? (zh ? "适应" : "Fit") : `${imageZoom}%`}
+                {imageZoom === "fit" ? (zh ? "适应" : "Fit") : `${Math.round(imageZoom)}%`}
               </button>
               <button
                 type="button"
@@ -2199,13 +2560,13 @@ export function ArtifactContentView({
           {showHtmlRegionAnnotateBtn && (
             <button
               type="button"
-              className={`artifact-icon-btn${htmlSelectingRegion ? " is-active" : ""}`}
+              className={`artifact-icon-btn${htmlSelectingElement ? " is-active" : ""}`}
               data-testid="artifact-html-annotate-btn"
-              onClick={() => setHtmlSelectingRegion(prev => !prev)}
-              aria-pressed={htmlSelectingRegion}
-              aria-label={htmlSelectingRegion ? (zh ? "取消框选" : "Cancel region select") : (zh ? "框选批注" : "Annotate region")}
-              data-tooltip={htmlSelectingRegion ? (zh ? "退出框选批注 (Esc)" : "Exit region select (Esc)") : (zh ? "框选页面区域批注" : "Annotate HTML region")}
-              data-tooltip-hint={htmlSelectingRegion ? undefined : (zh ? "开启后拖拽框选页面区域写评论" : "Drag a box on the page to comment")}
+              onClick={() => setHtmlSelectingElement(prev => !prev)}
+              aria-pressed={htmlSelectingElement}
+              aria-label={htmlSelectingElement ? (zh ? "取消点选元素" : "Cancel element pick") : (zh ? "点选元素批注" : "Annotate HTML element")}
+              data-tooltip={htmlSelectingElement ? (zh ? "退出元素点选 (Esc)" : "Exit element pick (Esc)") : (zh ? "点选页面元素批注" : "Annotate HTML element")}
+              data-tooltip-hint={htmlSelectingElement ? undefined : (zh ? "悬停并点击卡片、图表等页面元素；浏览时也可直接划选文字批注" : "Click a card, chart, or block element; or select text directly while browsing")}
             >
               <Crosshair size={14} strokeWidth={1.9} />
             </button>
@@ -2508,6 +2869,13 @@ export function ArtifactContentView({
         </div>
       )}
 
+      {jumpNotice && (
+        <div className="chat-file-preview-banner" role="status" data-testid="artifact-jump-notice">
+          <AlertCircle size={15} strokeWidth={1.9} />
+          <span>{jumpNotice}</span>
+        </div>
+      )}
+
       {showFind && isCodeViewActive && activeText && (
         <div className="artifact-subbar" data-testid="artifact-find-bar">
           <Search size={13} className="artifact-subbar-icon" aria-hidden="true" />
@@ -2653,37 +3021,35 @@ export function ArtifactContentView({
                 fileName={effectiveFileName}
                 active={viewMode === "rich"}
                 zh={zh}
-                describeRegionRef={htmlDescribeRegionRef}
+                annotateMode={
+                  annotationTarget
+                    ? {
+                        elements: htmlSelectingElement,
+                        text: Boolean(canWrite && !isMobile),
+                      }
+                    : { elements: false, text: false }
+                }
+                annotationMarks={annotationTarget ? htmlMarks : []}
+                activeAnnotationId={
+                  draftAnchor?.kind === "html-dom"
+                    ? "__active-draft__"
+                    : activeInspectHtmlMarkId
+                }
+                trackAnnotationId={
+                  draftAnchor?.kind === "html-dom"
+                    ? "__active-draft__"
+                    : inspectTarget?.anchor.kind === "html-dom"
+                      ? activeInspectHtmlMarkId
+                      : null
+                }
+                controllerRef={htmlControllerRef}
+                onAnnotationSelected={handleHtmlAnnotationSelected}
+                onAnnotationUnselected={handleHtmlAnnotationUnselected}
+                onAnnotationCancelled={() => setHtmlSelectingElement(false)}
+                onAnnotationsAnchored={handleHtmlAnnotationsAnchored}
+                onAnnotationActivated={handleHtmlAnnotationActivated}
+                onAnnotationTracked={handleHtmlAnnotationTracked}
               />
-              {viewMode === "rich" && annotationTarget && (
-                <HtmlRegionOverlay
-                  selecting={htmlSelectingRegion}
-                  highlightedRegion={draftAnchor?.kind === "html-region" ? draftAnchor : highlightedHtmlRegion}
-                  pins={htmlPins}
-                  zh={zh}
-                  onCancelSelect={() => setHtmlSelectingRegion(false)}
-                  onRegionSelected={(anchor, rect) => {
-                    openDraftAnchor(anchor, rect);
-                    const describe = htmlDescribeRegionRef.current;
-                    if (describe) {
-                      void describe(anchor.x, anchor.y, anchor.w, anchor.h).then(quote => {
-                        if (!quote) return;
-                        setDraftAnchor(prev =>
-                          prev &&
-                          prev.kind === "html-region" &&
-                          prev.x === anchor.x &&
-                          prev.y === anchor.y &&
-                          prev.w === anchor.w &&
-                          prev.h === anchor.h
-                            ? { ...prev, quote }
-                            : prev,
-                        );
-                      });
-                    }
-                  }}
-                  onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
-                />
-              )}
             </div>
             {viewMode === "raw" && (
               state.status === "html_url" && (htmlSourceState.status === "loading" || htmlSourceState.status === "idle") ? (
@@ -2748,7 +3114,9 @@ export function ArtifactContentView({
               checkerboard={checkerboard}
               zh={zh}
               selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
-              highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+              highlightedRegion={highlightedImageRegion}
+              activeDraftRegion={draftAnchor?.kind === "image-region" ? draftAnchor : null}
+              scrollToRegion={imageScrollTarget}
               pins={annotationTarget ? imagePins : []}
               onZoomChange={setImageZoom}
               onNaturalSize={setImageNaturalSize}
@@ -2794,7 +3162,9 @@ export function ArtifactContentView({
             checkerboard={checkerboard}
             zh={zh}
             selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
-            highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+            highlightedRegion={highlightedImageRegion}
+            activeDraftRegion={draftAnchor?.kind === "image-region" ? draftAnchor : null}
+            scrollToRegion={imageScrollTarget}
             pins={annotationTarget ? imagePins : []}
             onZoomChange={setImageZoom}
             onNaturalSize={setImageNaturalSize}
@@ -2818,6 +3188,7 @@ export function ArtifactContentView({
               canAnnotate={Boolean(canWrite && annotationTarget)}
               pageStats={annotationTarget ? pdfPageStats : undefined}
               quoteTargetsByPage={annotationTarget ? pdfQuoteTargetsByPage : undefined}
+              jumpTarget={pdfJumpTarget}
               onAnnotatePage={(page, rect) => openDraftAnchor({ kind: "pdf-page", page }, rect)}
               onInspectPage={(page, rect) => openInspectSpot({ kind: "pdf-page", page }, rect)}
               onInspectQuote={(anchor, rect) => openInspectSpot(anchor, rect)}
@@ -3141,6 +3512,9 @@ export function ArtifactContentView({
             onClick={() => {
               const target = selectionPill;
               window.getSelection()?.removeAllRanges();
+              if (target.anchor.kind === "html-dom") {
+                htmlControllerRef.current?.clearSelection();
+              }
               openDraftAnchor(target.anchor, target.rect);
             }}
           >
@@ -3163,6 +3537,9 @@ export function ArtifactContentView({
           draftAnchorRect={draftAnchorRect}
           inspectTarget={inspectTarget}
           boundaryRef={shellRef}
+          resolveLiveAnchorPosition={resolveLiveAnchorPosition}
+          trackingRevision={trackingRevision}
+          orphanedAnnotationIds={orphanedHtmlIds}
           headingOrder={markdownHeadingOrder}
           queuedDrafts={queuedDrafts}
           externalSyncNotice={externalSyncNotice}

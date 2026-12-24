@@ -5,6 +5,14 @@ import * as desktopContext from "../../../desktop/desktop-context";
 import type { Message } from "../chat-types";
 import { registerComposerCleanupHooks } from "../components/composer-draft-store";
 import type { ArtifactKind } from "./artifact-types";
+import {
+  applyMultiNodeTextHighlights,
+  captureTextSelectionContext,
+  type TextAnchorSelector,
+} from "./text-anchor-matching";
+
+// Matches MAX_ANNOTATION_JSON_BYTES in @nano/product-contracts (kept local to avoid bundling node:crypto from root barrel).
+export const MAX_ANNOTATION_JSON_BYTES = 4096;
 
 /** One individual posted annotation entry expanded from either a single-annotation or batched message. */
 export interface AnnotationEntry {
@@ -354,16 +362,74 @@ export function serializeAnnotationAnchorKey(anchor: AttachmentAnnotationAnchor)
     case "csv-rows":
       return `csv-rows:${anchor.start}:${anchor.end}`;
     case "md-section":
-      return `md-section:${anchor.heading_id}:${anchor.quote?.trim() ?? ""}`;
+      return `md-section:${anchor.heading_id}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
     case "pdf-page":
-      return `pdf-page:${anchor.page}:${anchor.quote?.trim() ?? ""}`;
+      return `pdf-page:${anchor.page}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
     case "html-region":
       return `html-region:${Math.round(anchor.x)}:${Math.round(anchor.y)}:${Math.round(anchor.w)}:${Math.round(anchor.h)}`;
+    case "html-dom":
+      return `html-dom:${anchor.target_kind}:${anchor.css_selector ?? ""}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
     case "image-region":
       return `image-region:${anchor.x.toFixed(4)}:${anchor.y.toFixed(4)}:${anchor.w.toFixed(4)}:${anchor.h.toFixed(4)}`;
     case "media-timestamp":
       return `media-timestamp:${anchor.time_sec.toFixed(1)}`;
   }
+}
+
+/** Trim optional re-anchoring fields when an annotation payload would exceed `MAX_ANNOTATION_JSON_BYTES` (4096 UTF-8 bytes). */
+export function enforceAnnotationAnchorByteBudget(
+  anchor: AttachmentAnnotationAnchor,
+  envelope: { attachment_message_id: string; attachment_url: string; file_name?: string; content_type?: string },
+): AttachmentAnnotationAnchor {
+  const encoder = new TextEncoder();
+  const fits = (candidate: AttachmentAnnotationAnchor) =>
+    encoder.encode(
+      JSON.stringify({
+        attachment_message_id: envelope.attachment_message_id,
+        attachment_url: envelope.attachment_url,
+        file_name: envelope.file_name ?? "attachment",
+        ...(envelope.content_type ? { content_type: envelope.content_type } : {}),
+        anchor: candidate,
+      }),
+    ).length <= MAX_ANNOTATION_JSON_BYTES;
+
+  if (fits(anchor)) return anchor;
+
+  if (anchor.kind === "md-section" || anchor.kind === "pdf-page") {
+    const noCtx = { ...anchor, prefix: undefined, suffix: undefined };
+    delete noCtx.prefix;
+    delete noCtx.suffix;
+    if (fits(noCtx)) return noCtx;
+    if (noCtx.quote && noCtx.quote.length > 120) {
+      return { ...noCtx, quote: noCtx.quote.slice(0, 120).trimEnd() };
+    }
+    return noCtx;
+  }
+
+  if (anchor.kind === "html-dom") {
+    const next: Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }> = { ...anchor };
+    delete next.prefix;
+    delete next.suffix;
+    if (fits(next)) return next;
+    if (next.css_selector && next.css_selector.length > 240) {
+      next.css_selector = next.css_selector.slice(next.css_selector.length - 240);
+      if (fits(next)) return next;
+    }
+    if (next.label && next.label.length > 60) {
+      next.label = next.label.slice(0, 60).trimEnd();
+      if (fits(next)) return next;
+    }
+    if (next.quote && next.quote.length > 160) {
+      next.quote = next.quote.slice(0, 160).trimEnd();
+      if (fits(next)) return next;
+    }
+    if (next.css_selector && next.quote) {
+      delete next.css_selector;
+    }
+    return next;
+  }
+
+  return anchor;
 }
 
 /** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
@@ -478,6 +544,14 @@ function clampQuote(raw: string | undefined): string | undefined {
     : cleaned;
 }
 
+function compactBadgeText(value: string | undefined, maxChars = 36): string {
+  if (!value) return "";
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const chars = Array.from(clean);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("").trimEnd()}…` : clean;
+}
+
 /** Format a localized compact label for an attachment annotation anchor badge. */
 export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: boolean): string {
   switch (anchor.kind) {
@@ -490,7 +564,20 @@ export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: b
         ? `Row ${anchor.start}`
         : `Rows ${anchor.start}–${anchor.end}`;
     case "html-region":
-      return zh ? "框选区域" : "Selected region";
+      return zh ? "旧框选区域" : "Legacy region";
+    case "html-dom": {
+      const label = compactBadgeText(anchor.label, 34);
+      if (label) return label;
+      const quote = compactBadgeText(anchor.quote, 34);
+      if (quote) return quote;
+      return anchor.target_kind === "element"
+        ? zh
+          ? "页面元素"
+          : "HTML element"
+        : zh
+          ? "页面文字"
+          : "HTML text";
+    }
     case "image-region":
       if (anchor.w > 0 && anchor.h > 0) {
         return zh ? "图片区域" : "Image region";
@@ -510,6 +597,7 @@ export function anchorQuoteText(anchor: AttachmentAnnotationAnchor): string | un
     anchor.kind === "md-section" ||
     anchor.kind === "csv-rows" ||
     anchor.kind === "html-region" ||
+    anchor.kind === "html-dom" ||
     anchor.kind === "image-region" ||
     anchor.kind === "pdf-page"
   ) {
@@ -529,7 +617,7 @@ export function anchorSortKey(
     case "csv-rows":
       return anchor.start * 10000 + anchor.end;
     case "pdf-page":
-      return anchor.page * 10000;
+      return anchor.page * 1000000 + (anchor.text_start ?? 0);
     case "media-timestamp":
       return Math.round(anchor.time_sec * 1000);
     case "html-region": {
@@ -537,6 +625,8 @@ export function anchorSortKey(
       const nx = Math.round((anchor.x / Math.max(1, anchor.viewport_width)) * 1000);
       return ny * 10000 + nx;
     }
+    case "html-dom":
+      return typeof anchor.text_start === "number" ? anchor.text_start : Number.MAX_SAFE_INTEGER;
     case "image-region": {
       const ny = Math.round(anchor.y * 1000);
       const nx = Math.round(anchor.x * 1000);
@@ -544,7 +634,8 @@ export function anchorSortKey(
     }
     case "md-section": {
       const idx = headingOrder?.get(anchor.heading_id);
-      return idx !== undefined ? idx : Number.MAX_SAFE_INTEGER;
+      if (idx !== undefined) return idx * 1000000 + (anchor.text_start ?? 0);
+      return typeof anchor.text_start === "number" ? anchor.text_start : Number.MAX_SAFE_INTEGER;
     }
   }
 }
@@ -602,14 +693,35 @@ export function anchorsOverlapSpot(
     }
     case "md-section": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "md-section" }>;
-      if (a.quote && bb.quote) {
-        return a.heading_id === bb.heading_id && a.quote.trim() === bb.quote.trim();
+      if (a.heading_id !== bb.heading_id) return false;
+      const qa = a.quote?.trim();
+      const qb = bb.quote?.trim();
+      if (qa && qb) {
+        if (qa !== qb) return false;
+        if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+          return a.text_start === bb.text_start && a.text_end === bb.text_end;
+        }
+        if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+        if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+        return true;
       }
-      return a.heading_id === bb.heading_id;
+      return !qa && !qb;
     }
     case "pdf-page": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
-      return a.page === bb.page;
+      if (a.page !== bb.page) return false;
+      const qa = a.quote?.trim();
+      const qb = bb.quote?.trim();
+      if (qa && qb) {
+        if (qa !== qb) return false;
+        if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+          return a.text_start === bb.text_start && a.text_end === bb.text_end;
+        }
+        if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+        if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+        return true;
+      }
+      return !qa && !qb;
     }
     case "html-region": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "html-region" }>;
@@ -619,6 +731,21 @@ export function anchorsOverlapSpot(
         Math.abs(a.w - bb.w) <= 6 &&
         Math.abs(a.h - bb.h) <= 6
       );
+    }
+    case "html-dom": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }>;
+      if (a.target_kind !== bb.target_kind) return false;
+      if (a.target_kind === "element") {
+        if (a.css_selector && bb.css_selector) return a.css_selector === bb.css_selector;
+        return (a.quote?.trim() ?? "") === (bb.quote?.trim() ?? "");
+      }
+      if ((a.quote?.trim() ?? "") !== (bb.quote?.trim() ?? "")) return false;
+      if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+        return a.text_start === bb.text_start && a.text_end === bb.text_end;
+      }
+      if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+      if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+      return true;
     }
     case "image-region": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "image-region" }>;
@@ -732,11 +859,15 @@ export function captureMarkdownSectionAnchor(
 
   const headingId = nearest?.dataset.anchorHeadingId || "document-top";
   const headingTitle = nearest?.dataset.anchorHeadingTitle || fallbackTitle;
+  const ctx = captureTextSelectionContext(mdRoot, range);
   return {
     kind: "md-section",
     heading_id: headingId,
     heading_title: headingTitle,
-    quote,
+    quote: ctx?.quote ?? quote,
+    ...(ctx?.prefix ? { prefix: ctx.prefix } : {}),
+    ...(ctx?.suffix ? { suffix: ctx.suffix } : {}),
+    ...(ctx ? { text_start: ctx.text_start, text_end: ctx.text_end } : {}),
   };
 }
 
@@ -758,10 +889,15 @@ export function capturePdfPageAnchor(
 
   const quote = clampQuote(selection.toString());
   if (!quote) return null;
+  const textLayer = startPage.querySelector<HTMLElement>(".artifact-pdf-text-layer") ?? startPage;
+  const ctx = captureTextSelectionContext(textLayer, range);
   return {
     kind: "pdf-page",
     page,
-    quote,
+    quote: ctx?.quote ?? quote,
+    ...(ctx?.prefix ? { prefix: ctx.prefix } : {}),
+    ...(ctx?.suffix ? { suffix: ctx.suffix } : {}),
+    ...(ctx ? { text_start: ctx.text_start, text_end: ctx.text_end } : {}),
   };
 }
 
@@ -769,14 +905,19 @@ export interface PersistentQuoteTarget {
   id: string;
   anchor: AttachmentAnnotationAnchor;
   quote: string;
-  variant: "posted" | "draft";
+  prefix?: string;
+  suffix?: string;
+  text_start?: number;
+  text_end?: number;
+  variant: "posted" | "draft" | "active-draft";
 }
 
 /**
  * Apply persistent clickable `<mark>` highlights for quoted passages inside a DOM subtree.
  *
- * Returns a cleanup callback that restores every wrapped text node and normalizes its parent
- * so React reconciliation and subsequent updates never observe orphaned nodes.
+ * Uses W3C context disambiguation (`prefix`/`suffix`/`text_start`/`text_end`) and per-text-node
+ * reverse splitting so quotes crossing inline formatting tags or PDF `<span>` elements highlight
+ * cleanly and unwrap losslessly before React reconciliation.
  */
 export function applyPersistentTextHighlights(
   root: HTMLElement | null,
@@ -787,114 +928,48 @@ export function applyPersistentTextHighlights(
     return () => {};
   }
 
-  const createdMarks: HTMLElement[] = [];
-  const unwrap = () => {
-    for (let i = createdMarks.length - 1; i >= 0; i -= 1) {
-      const mark = createdMarks[i]!;
-      const parent = mark.parentNode;
-      if (!parent) continue;
-      while (mark.firstChild) {
-        parent.insertBefore(mark.firstChild, mark);
-      }
-      parent.removeChild(mark);
-      parent.normalize();
-    }
-    createdMarks.length = 0;
-  };
+  const mapped = targets
+    .filter(target => target.quote.trim().length >= 1)
+    .map(target => {
+      const selector: TextAnchorSelector = {
+        quote: target.quote.trim(),
+        ...(target.prefix ? { prefix: target.prefix } : {}),
+        ...(target.suffix ? { suffix: target.suffix } : {}),
+        ...(target.text_start !== undefined ? { text_start: target.text_start } : {}),
+        ...(target.text_end !== undefined ? { text_end: target.text_end } : {}),
+      };
+      return {
+        id: target.id,
+        selector,
+        payload: target,
+        priority: target.variant === "active-draft" ? 2 : target.variant === "draft" ? 1 : 0,
+      };
+    });
 
-  const collectTextNodes = (): Text[] => {
-    const out: Text[] = [];
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    let node: Node | null;
-    while ((node = tw.nextNode())) {
-      const parent = node.parentElement;
-      if (!parent) continue;
-      if (parent.closest("[data-artifact-doc-highlight]")) continue;
-      const tag = parent.tagName;
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON") continue;
-      if ((node.nodeValue ?? "").trim().length === 0) continue;
-      out.push(node as Text);
-    }
-    return out;
-  };
-
-  for (const target of targets) {
-    const needle = target.quote.trim();
-    if (needle.length < 2) continue;
-    const lowerNeedle = needle.toLowerCase();
-    const nodes = collectTextNodes();
-
-    // Fast path: match inside a single text node first.
-    let matched = false;
-    for (const textNode of nodes) {
-      const hay = textNode.nodeValue ?? "";
-      const idx = hay.toLowerCase().indexOf(lowerNeedle);
-      if (idx === -1) continue;
-      try {
-        const range = document.createRange();
-        range.setStart(textNode, idx);
-        range.setEnd(textNode, idx + needle.length);
-        const mark = document.createElement("mark");
-        mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
-        mark.dataset.artifactDocHighlight = target.variant;
-        mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
-        mark.setAttribute("role", "button");
-        mark.setAttribute("tabindex", "0");
-        mark.addEventListener("click", (ev) => {
+  return applyMultiNodeTextHighlights(root, mapped, (item) => {
+    const target = item.payload;
+    const mark = document.createElement("mark");
+    mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
+    mark.dataset.artifactDocHighlight = target.variant;
+    mark.dataset.artifactHighlightId = target.id;
+    mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
+    if (target.variant !== "active-draft") {
+      mark.setAttribute("role", "button");
+      mark.setAttribute("tabindex", "0");
+      mark.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onClickTarget(target.anchor, mark.getBoundingClientRect());
+      });
+      mark.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
           ev.stopPropagation();
           onClickTarget(target.anchor, mark.getBoundingClientRect());
-        });
-        mark.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            onClickTarget(target.anchor, mark.getBoundingClientRect());
-          }
-        });
-        range.surroundContents(mark);
-        createdMarks.push(mark);
-        matched = true;
-        break;
-      } catch {
-        // Ignore non-wrappable range edges.
-      }
-    }
-
-    // Fallback: match the first meaningful phrase (up to 48 chars) if selection crossed inline tags.
-    if (!matched && needle.length > 16) {
-      const prefix = needle.split(/\r?\n/)[0]?.trim().slice(0, 48).trim() ?? "";
-      if (prefix.length >= 4) {
-        const lowerPrefix = prefix.toLowerCase();
-        for (const textNode of nodes) {
-          const hay = textNode.nodeValue ?? "";
-          const idx = hay.toLowerCase().indexOf(lowerPrefix);
-          if (idx === -1) continue;
-          try {
-            const range = document.createRange();
-            range.setStart(textNode, idx);
-            range.setEnd(textNode, idx + prefix.length);
-            const mark = document.createElement("mark");
-            mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
-            mark.dataset.artifactDocHighlight = target.variant;
-            mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
-            mark.setAttribute("role", "button");
-            mark.setAttribute("tabindex", "0");
-            mark.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              onClickTarget(target.anchor, mark.getBoundingClientRect());
-            });
-            range.surroundContents(mark);
-            createdMarks.push(mark);
-            break;
-          } catch {
-            // Ignore non-wrappable range edges.
-          }
         }
-      }
+      });
     }
-  }
-
-  return unwrap;
+    return mark;
+  });
 }
 
 /** Scroll to and briefly flash an element inside the Artifact Panel. */

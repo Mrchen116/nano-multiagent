@@ -11,7 +11,7 @@ import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@na
 import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
 import { boundWorkEventForStorage } from '@nano/product-contracts/work-payload-bounds';
 import { NodeWorkStore, type NodeWorkPruneStats } from './node-work-store.js';
-import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
+import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectAttachmentAnnotationForAgent, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
 interface Entry { seq: number; agent_id: string; target: string; payload: string; attention: number; consumed: number }
@@ -1233,8 +1233,8 @@ export class InboxStore {
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
-        ...(input.message.attachment_annotation ? { attachment_annotation: input.message.attachment_annotation } : {}),
-        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations } : {}),
+        ...(input.message.attachment_annotation ? { attachment_annotation: projectAttachmentAnnotationForAgent(input.message.attachment_annotation) } : {}),
+        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations.map(item => projectAttachmentAnnotationForAgent(item)) } : {}),
         ...(failureNotice ? { system_notice: failureNotice } : {}),
         ...(inlineEmojis.length ? { emojis: inlineEmojis } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
