@@ -16,11 +16,14 @@ export type InAppImRouteKind =
   | "settings_node_agent_new"
   | "settings_agent_detail"
   | "settings_nodes"
+  | "settings_usage"
   | "settings_models"
+  | "settings_remote_access"
   | "settings_company"
   | "settings_policies"
   | "settings_account"
   | "people"
+  | "people_profile"
   | "me"
   | "onboarding"
   | "bind_confirm";
@@ -249,6 +252,9 @@ function matchMainAppPath(
     if (parts[0] === "tasks") {
       return { kind: "task_detail", entityId: decodeSegment(parts[1]!) };
     }
+    if (parts[0] === "people") {
+      return { kind: "people_profile", entityId: decodeSegment(parts[1]!) };
+    }
     if (parts[0] === "bind" && parts[1] === "confirm") {
       return { kind: "bind_confirm" };
     }
@@ -261,8 +267,12 @@ function matchMainAppPath(
             kind: "settings_nodes",
             pairBrowser: searchParams.get("pair_browser") === "1",
           };
+        case "usage":
+          return { kind: "settings_usage" };
         case "models":
           return { kind: "settings_models" };
+        case "remote-access":
+          return { kind: "settings_remote_access" };
         case "company":
           return { kind: "settings_company" };
         case "policies":
@@ -510,8 +520,12 @@ export function formatFriendlyInAppLink(
         icon: "laptop",
         isEntityName: false,
       };
+    case "settings_usage":
+      return { label: t("chat.inAppLinks.usage"), icon: "activity", isEntityName: false };
     case "settings_models":
       return { label: t("chat.inAppLinks.models"), icon: "cpu", isEntityName: false };
+    case "settings_remote_access":
+      return { label: t("chat.inAppLinks.remoteAccess"), icon: "laptop", isEntityName: false };
     case "settings_company":
       return { label: t("chat.inAppLinks.company"), icon: "users", isEntityName: false };
     case "settings_policies":
@@ -521,11 +535,54 @@ export function formatFriendlyInAppLink(
       return { label: t("chat.inAppLinks.account"), icon: "user-cog", isEntityName: false };
     case "people":
       return { label: t("chat.inAppLinks.people"), icon: "users", isEntityName: false };
+    case "people_profile":
+      return { label: t("chat.inAppLinks.personProfile"), icon: "users", isEntityName: false };
     case "onboarding":
       return { label: t("chat.inAppLinks.onboarding"), icon: "sparkles", isEntityName: false };
     case "bind_confirm":
       return { label: t("chat.inAppLinks.bindConfirm"), icon: "link", isEntityName: false };
   }
+}
+
+const PREVIEW_ORIGIN = "https://im.local";
+const IN_APP_TOP_SEGMENTS = ["chat", "tasks", "settings", "people", "me", "onboarding", "bind"] as const;
+const TRUNCATED_IN_APP_PREFIX_RE = new RegExp(
+  `^\\/(?:${IN_APP_TOP_SEGMENTS.join("|")})(?:\\/|\\?|#|$)`,
+);
+
+function isTruncatedInAppOrWebTail(tail: string): boolean {
+  if (/^https?:\/\//i.test(tail) || TRUNCATED_IN_APP_PREFIX_RE.test(tail)) return true;
+  if (tail.startsWith("/") && tail.length > 1 && !tail.includes("/", 1)) {
+    const partial = tail.slice(1);
+    return IN_APP_TOP_SEGMENTS.some((seg) => seg.startsWith(partial));
+  }
+  return false;
+}
+
+/**
+ * Unwrap Markdown links targeting web URLs or recognized current-IM in-app paths into their
+ * visible label for plain-text previews (including truncated tails such as sidebar previews).
+ */
+export function unwrapPreviewMarkdownLinks(text: string): string {
+  const unwrappedComplete = text.replace(
+    /\[([^\]]+)\]\(([^)\s]+)\)/g,
+    (match, label: string, href: string) => {
+      if (/^https?:\/\//i.test(href)) return label;
+      if (href.startsWith("/") && !href.startsWith("//") && resolveInAppImRoute(href, PREVIEW_ORIGIN)) {
+        return label;
+      }
+      return match;
+    },
+  );
+  return unwrappedComplete.replace(
+    /\[([^\]]+)\]\(([^\n]*)$/g,
+    (match, label: string, tail: string) => {
+      if (isTruncatedInAppOrWebTail(tail)) {
+        return label;
+      }
+      return match;
+    },
+  );
 }
 
 interface MdastNode {

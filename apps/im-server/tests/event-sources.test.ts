@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { chatSystemNoticeSchema } from '@nano/product-contracts/im-chat-http';
 import { createServer } from '../src/server.js';
 import type { Connection } from '../src/gateway.js';
 
@@ -421,9 +422,58 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',
       });
-      const afterAlerts = app.im.db.prepare("SELECT content FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'").all() as { content: string }[];
+      const afterAlerts = app.im.db
+        .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
+        .all() as { content: string; system_notice_json: string | null }[];
       expect(afterAlerts.length).toBe(beforeAlertCount + 1);
-      expect(afterAlerts.at(-1)?.content).toContain('/settings/agents/pa-a?view=events');
+      const authAlert = afterAlerts.at(-1)!;
+      expect(authAlert.content).toContain('[事件源设置页](/settings/agents/pa-a?view=events)');
+      expect(authAlert.content.replace(/\[[^\]]+\]\(\/settings\/[^)\s]+\)/g, '')).not.toContain('/settings/');
+      expect(chatSystemNoticeSchema.parse(JSON.parse(authAlert.system_notice_json!))).toMatchObject({
+        kind: 'event_source_alert',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        runtime_state: 'auth_expired',
+        error_code: 'invalid_grant',
+        settings_url: '/settings/agents/pa-a?view=events',
+      });
+
+      // Recovery followed by runtime error emits a clickable Markdown link for runtime failure too.
+      await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
+        request_id: 'st-4',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        observed_revision: gmailView.source_revision,
+        runtime_incarnation: 'inc-1',
+        status_sequence: 4,
+        runtime_state: 'running',
+      });
+      await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
+        request_id: 'st-5',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        observed_revision: gmailView.source_revision,
+        runtime_incarnation: 'inc-1',
+        status_sequence: 5,
+        runtime_state: 'error',
+        error_code: 'plugin_crashed',
+        error_message: 'gh exited with code 1',
+      });
+      const afterErrorAlerts = app.im.db
+        .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
+        .all() as { content: string; system_notice_json: string | null }[];
+      expect(afterErrorAlerts.length).toBe(beforeAlertCount + 2);
+      const errorAlert = afterErrorAlerts.at(-1)!;
+      expect(errorAlert.content).toContain('[事件源设置页](/settings/agents/pa-a?view=events)');
+      expect(errorAlert.content.replace(/\[[^\]]+\]\(\/settings\/[^)\s]+\)/g, '')).not.toContain('/settings/');
+      expect(chatSystemNoticeSchema.parse(JSON.parse(errorAlert.system_notice_json!))).toMatchObject({
+        kind: 'event_source_alert',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        runtime_state: 'error',
+        error_code: 'plugin_crashed',
+        settings_url: '/settings/agents/pa-a?view=events',
+      });
     } finally {
       if (prevEnv.cid === undefined) delete process.env.NANO_GOOGLE_OAUTH_CLIENT_ID; else process.env.NANO_GOOGLE_OAUTH_CLIENT_ID = prevEnv.cid;
       if (prevEnv.csec === undefined) delete process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET; else process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET = prevEnv.csec;

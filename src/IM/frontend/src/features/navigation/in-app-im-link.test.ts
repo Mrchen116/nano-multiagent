@@ -1,10 +1,16 @@
+import type { RouteObject } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { appRoutes } from "../../app/router";
+import enMessages from "../../i18n/en.json";
+import zhMessages from "../../i18n/zh.json";
+import { plainPreviewText } from "../chat/components/mention-parser";
 import {
   formatFriendlyInAppLink,
   resolveDesktopExternalFallbackUrl,
   resolveInAppImRoute,
   splitBareUrls,
   stripTrailingUrlPunctuation,
+  unwrapPreviewMarkdownLinks,
 } from "./in-app-im-link";
 
 const WEB_URL = "https://im.nanoim.win/chat/pa";
@@ -32,11 +38,14 @@ const ZH_DICT: Record<string, string> = {
   "chat.inAppLinks.agentChannelsWithName": "{{name}} · 外部通道",
   "chat.inAppLinks.nodes": "节点管理",
   "chat.inAppLinks.pairBrowser": "连接日常 Chrome",
+  "chat.inAppLinks.usage": "使用统计",
   "chat.inAppLinks.models": "模型服务",
+  "chat.inAppLinks.remoteAccess": "多设备与团队邀请",
   "chat.inAppLinks.company": "成员管理",
   "chat.inAppLinks.policies": "用量与规则",
   "chat.inAppLinks.account": "账号设置",
   "chat.inAppLinks.people": "同事",
+  "chat.inAppLinks.personProfile": "同事资料",
   "chat.inAppLinks.onboarding": "初始化引导",
   "chat.inAppLinks.bindConfirm": "确认设备绑定",
 };
@@ -65,11 +74,14 @@ describe("in-app-im-link", () => {
       ["https://im.nanoim.win/settings/agents/family-health-assistant", "settings_agent_detail", "/settings/agents/family-health-assistant"],
       ["https://im.nanoim.win/settings/agents/family-health-assistant?view=work", "settings_agent_detail", "/settings/agents/family-health-assistant?view=work"],
       ["https://im.nanoim.win/settings/nodes?pair_browser=1", "settings_nodes", "/settings/nodes?pair_browser=1"],
+      ["https://im.nanoim.win/settings/usage", "settings_usage", "/settings/usage"],
       ["https://im.nanoim.win/settings/models", "settings_models", "/settings/models"],
+      ["https://im.nanoim.win/settings/remote-access", "settings_remote_access", "/settings/remote-access"],
       ["https://im.nanoim.win/settings/company", "settings_company", "/settings/company"],
       ["https://im.nanoim.win/settings/policies", "settings_policies", "/settings/policies"],
       ["https://im.nanoim.win/settings/account", "settings_account", "/settings/account"],
       ["https://im.nanoim.win/people", "people", "/people"],
+      ["https://im.nanoim.win/people/u_alice", "people_profile", "/people/u_alice"],
       ["https://im.nanoim.win/me", "me", "/me"],
       ["https://im.nanoim.win/onboarding", "onboarding", "/onboarding"],
       ["https://im.nanoim.win/bind/confirm#token=abc", "bind_confirm", "/bind/confirm#token=abc"],
@@ -167,5 +179,131 @@ describe("in-app-im-link", () => {
       { kind: "url", url: "https://im.nanoim.win/settings/agents/a1" },
       { kind: "text", text: "。" },
     ]);
+  });
+
+  it("keeps router.tsx authenticated routes in lockstep with resolveInAppImRoute, zh/en labels, and plainPreviewText", () => {
+    const NON_IN_APP_PUBLIC_OR_AUTH_ROUTES = new Set([
+      "/",
+      "/about",
+      "/blog",
+      "/membership",
+      "/setup",
+      "/pair",
+      "/login",
+      "/register",
+      "/join",
+      "/forgot-password",
+      "/reset-password",
+      "/auth/oauth/complete",
+    ]);
+
+    function joinRoutePath(parent: string, segment: string): string {
+      if (segment.startsWith("/")) return segment;
+      const base = parent === "/" ? "" : parent.replace(/\/+$/, "");
+      return `${base}/${segment.replace(/^\/+/, "")}`;
+    }
+
+    function collectRoutePatterns(routes: readonly RouteObject[], parent = ""): string[] {
+      const collected: string[] = [];
+      for (const route of routes) {
+        const nextPath = route.path ? joinRoutePath(parent, route.path) : parent;
+        if (route.index && nextPath) {
+          collected.push(nextPath);
+        } else if (route.path && (!route.children || route.children.length === 0)) {
+          collected.push(nextPath);
+        }
+        if (route.children?.length) {
+          collected.push(...collectRoutePatterns(route.children, nextPath));
+        }
+      }
+      return [...new Set(collected)].sort();
+    }
+
+    function expandSamplePaths(pattern: string): string[] {
+      if (pattern.includes("?")) {
+        const segments = pattern.split("/").filter(Boolean);
+        const optionalIdx = segments.findIndex((seg) => seg.endsWith("?"));
+        const withoutOptional = "/" + segments.slice(0, optionalIdx).join("/");
+        const withOptional =
+          "/" +
+          segments
+            .map((seg) => (seg.startsWith(":") ? "sample-id" : seg))
+            .join("/");
+        return [withoutOptional, withOptional];
+      }
+      const instantiated =
+        pattern === "/"
+          ? "/"
+          : "/" +
+            pattern
+              .split("/")
+              .filter(Boolean)
+              .map((seg) => (seg.startsWith(":") ? "sample-id" : seg))
+              .join("/");
+      return [instantiated];
+    }
+
+    function resolveI18n(dict: Record<string, unknown>, key: string): string {
+      const parts = key.split(".");
+      let current: unknown = dict;
+      for (const part of parts) {
+        if (!current || typeof current !== "object" || !(part in current)) return key;
+        current = (current as Record<string, unknown>)[part];
+      }
+      return typeof current === "string" ? current : key;
+    }
+
+    const patterns = collectRoutePatterns(appRoutes);
+    expect(patterns.length).toBeGreaterThan(15);
+
+    for (const pattern of patterns) {
+      for (const samplePath of expandSamplePaths(pattern)) {
+        if (NON_IN_APP_PUBLIC_OR_AUTH_ROUTES.has(samplePath)) {
+          expect(
+            resolveInAppImRoute(samplePath, WEB_URL),
+            `Public/auth route ${samplePath} must stay outside in-app route allowlist`,
+          ).toBeNull();
+          continue;
+        }
+
+        const webRoute = resolveInAppImRoute(samplePath, WEB_URL);
+        expect(
+          webRoute,
+          `Missing route in in-app-im-link.ts for router.tsx path "${pattern}" (sample "${samplePath}")`,
+        ).not.toBeNull();
+
+        const desktopRoute = resolveInAppImRoute(`${DESKTOP_ORIGIN}${samplePath}`, DESKTOP_URL, DESKTOP_ORIGIN);
+        expect(desktopRoute, `Desktop route resolution failed for "${samplePath}"`).not.toBeNull();
+        expect(
+          resolveDesktopExternalFallbackUrl(samplePath, DESKTOP_URL, DESKTOP_ORIGIN),
+          `Desktop must navigate "${samplePath}" in-app instead of external browser`,
+        ).toBeNull();
+
+        const zhLabel = formatFriendlyInAppLink(webRoute!, null, (key) =>
+          resolveI18n(zhMessages as unknown as Record<string, unknown>, key),
+        ).label;
+        const enLabel = formatFriendlyInAppLink(webRoute!, null, (key) =>
+          resolveI18n(enMessages as unknown as Record<string, unknown>, key),
+        ).label;
+        expect(zhLabel, `Missing zh friendly label for "${samplePath}"`).not.toContain("chat.inAppLinks.");
+        expect(enLabel, `Missing en friendly label for "${samplePath}"`).not.toContain("chat.inAppLinks.");
+
+        expect(
+          plainPreviewText(`请前往[示例入口](${samplePath})查看`, new Map()),
+          `plainPreviewText leaked raw markdown for "${samplePath}"`,
+        ).toBe("请前往示例入口查看");
+
+        const truncated = `请前往[示例入口](${samplePath.slice(0, Math.min(samplePath.length, 10))}`;
+        expect(
+          plainPreviewText(truncated, new Map()),
+          `plainPreviewText leaked truncated markdown for "${samplePath}"`,
+        ).toBe("请前往示例入口");
+      }
+    }
+
+    // Non-app paths must never be unwrapped as if they were in-app routes.
+    expect(unwrapPreviewMarkdownLinks("参考 [本地文件](/etc/passwd) 说明")).toBe(
+      "参考 [本地文件](/etc/passwd) 说明",
+    );
   });
 });
