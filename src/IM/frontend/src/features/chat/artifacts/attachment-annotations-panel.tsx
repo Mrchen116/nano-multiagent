@@ -300,7 +300,8 @@ export function AttachmentAnnotationsPanel({
       const live = resolveLiveAnchorPosition?.(draftAnchor, "draft") ?? null;
       const effectiveRect = live ? live.rect : (draftAnchorRect ?? null);
       if (live && !live.inView) {
-        const b = boundaryEl?.getBoundingClientRect();
+        const previewEl = boundaryEl?.querySelector<HTMLElement>(".artifact-body") ?? boundaryEl;
+        const b = previewEl?.getBoundingClientRect();
         const edge: "top" | "bottom" =
           live.edge ??
           (effectiveRect && b && effectiveRect.bottom < b.top ? "top" : "bottom");
@@ -308,7 +309,7 @@ export function AttachmentAnnotationsPanel({
         if (b && b.width > 0 && b.height > 0) {
           setDraftEdgeCoords({
             left: Math.max(12, b.left + b.width / 2),
-            top: edge === "top" ? Math.max(12, b.top + 52) : Math.max(12, b.bottom - 44),
+            top: edge === "top" ? Math.max(12, b.top + 10) : Math.max(12, b.bottom - 44),
           });
         } else {
           setDraftEdgeCoords({
