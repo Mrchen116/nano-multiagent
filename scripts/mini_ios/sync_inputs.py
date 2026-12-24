@@ -110,5 +110,5 @@ def prepare(cache, pending, environment):
 
 if __name__ == "__main__":
     prepare(
-        Path.home() / "mini-ios/DerivedData", Path("../inputs.pending"), sys.argv[1:]
+        Path(os.environ["NANO_IOS_BUILD_ROOT"]), Path("../inputs.pending"), sys.argv[1:]
     )
