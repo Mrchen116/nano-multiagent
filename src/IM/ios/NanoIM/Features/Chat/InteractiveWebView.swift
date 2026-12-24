@@ -158,10 +158,11 @@ struct InteractiveWebContent: UIViewRepresentable {
             }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             if navigationAction.targetFrame?.isMainFrame == true {
                 if navigationAction.request.url == indexURL { decisionHandler(.allow); return }
-                if runtime.acceptsPresentation(generation), navigationAction.navigationType == .linkActivated,
+                if runtime.acceptsPresentation(generation), navigationAction.sourceFrame.isMainFrame,
+                   navigationAction.navigationType == .linkActivated,
                    let url = navigationAction.request.url,
                    let resolved = InteractiveWebContent.resolveNavigationURL(url, indexURL: indexURL, origin: runtime.client.baseURL) {
                     runtime.openURL?(resolved)

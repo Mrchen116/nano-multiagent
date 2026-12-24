@@ -2,7 +2,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as platformIO from '../src/platform-io.js';
+import { gatewayStatePublisher } from '../src/gateway-state-publisher.js';
 import type { AgentConfiguration } from '@nano/product-contracts';
 import {
   claimGateway,
@@ -44,6 +46,59 @@ describe('Solo-to-Team copyCleanMemorySnapshot without git.exe', () => {
     expect(existsSync(join(dstMemory, '_index.md'))).toBe(true);
     expect(existsSync(join(dstMemory, '.git'))).toBe(false);
   });
+});
+
+it('orders overlapping relay and runtime publications and fences the closed lease', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-gateway-publish-'));
+  tempDirs.push(root);
+  const config = join(root, 'gateway.yaml');
+  const lease = await claimGateway(config);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const rename = platformIO.renameWithRetry;
+  const hook = vi.spyOn(platformIO, 'renameWithRetry').mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return rename(...args);
+  });
+  try {
+    const registering = lease.connected(false);
+    await entered.promise;
+    const active = lease.ready(1234).then(() => lease.connected(true));
+    // Give an unordered writer a chance to overtake the blocked rename.
+    await Promise.race([active, new Promise(resolve => setTimeout(resolve, 100))]);
+    release.resolve();
+    await Promise.all([registering, active]);
+    expect(await gatewayState(config)).toMatchObject({ ready: true, runtime_pid: 1234, connected: true });
+  } finally {
+    release.resolve();
+    hook.mockRestore();
+    await lease.close();
+  }
+  await lease.connected(false);
+  expect(await gatewayState(config)).toBeUndefined();
+});
+
+it('reports a failed publication, drains later snapshots in order and releases ownership last', async () => {
+  const blocked = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const lease = gatewayStatePublisher(
+    { pid: 1, process_start: 'start', config_path: 'test', ready: false },
+    async snapshot => {
+      if (!snapshot.ready) await blocked.promise;
+      events.push([snapshot.ready, snapshot.connected].join('/'));
+    },
+    async () => { events.push('release'); },
+  );
+  const first = expect(lease.connected(false)).rejects.toThrow('write failed');
+  const ready = lease.ready(1234);
+  const connected = lease.connected(true);
+  const closed = lease.close();
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  blocked.reject(new Error('write failed'));
+  await Promise.all([first, ready, connected, closed]);
+  expect(events).toEqual(['true/false', 'true/true', 'release']);
 });
 
 describe('Dormant ordinary DSH partition reclamation preserves Gateway ready state', () => {
