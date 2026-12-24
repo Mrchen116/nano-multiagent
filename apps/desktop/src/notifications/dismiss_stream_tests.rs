@@ -399,8 +399,15 @@ async fn macos_app_bundle_real_notification_center_selective_dismissal() {
     use objc2_foundation::{NSString, NSUserNotificationCenter};
     use tokio::sync::mpsc;
 
-    let bundle_id = super::macos_notify::bundle_identifier()
-        .expect("must run inside a .app bundle with CFBundleIdentifier");
+    let Some(bundle_id) = super::macos_notify::bundle_identifier() else {
+        if std::env::var_os("CREWDEN_REQUIRE_APP_BUNDLE_TEST").is_some() {
+            panic!("must run inside a .app bundle with CFBundleIdentifier");
+        }
+        eprintln!(
+            "skipping macos_app_bundle_real_notification_center_selective_dismissal: requires .app bundle with CFBundleIdentifier"
+        );
+        return;
+    };
     assert_ne!(
         bundle_id,
         super::dismiss::MACOS_PRODUCTION_BUNDLE_ID,
