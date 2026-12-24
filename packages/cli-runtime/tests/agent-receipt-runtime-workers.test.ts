@@ -215,6 +215,9 @@ describe('Agent receipt semantics (cli-runtime main runtime and workers)', () =>
         stop: vi.fn(async () => {}),
         close: vi.fn(async () => {}),
       };
+      const computeFingerprint = (workers as unknown as {
+        computeRuntimeFingerprint: (w: unknown) => unknown;
+      }).computeRuntimeFingerprint.bind(workers);
       const workerHandle = {
         workerId: 'w-thread-1',
         rootSessionId: 'root-1',
@@ -233,7 +236,9 @@ describe('Agent receipt semantics (cli-runtime main runtime and workers)', () =>
         reports: [],
         events: [],
         driver: mockDriver,
+        runtimeFingerprint: undefined as unknown,
       };
+      workerHandle.runtimeFingerprint = computeFingerprint(workerHandle);
       (workers as unknown as { workers: Map<string, unknown> }).workers.set('w-thread-1', workerHandle);
       const flush = (workers as unknown as { flushThreadConsumed: (w: unknown) => void }).flushThreadConsumed.bind(workers);
       const finish = (workers as unknown as { finish: (w: unknown, state: 'completed' | 'failed' | 'interrupted', text: string) => void }).finish.bind(workers);
@@ -287,6 +292,7 @@ describe('Agent receipt semantics (cli-runtime main runtime and workers)', () =>
       workerHandle.state = 'completed';
       workerHandle.driver = mockDriver;
       workerHandle.thread = { target: 'c_1:m_root', canonical: 'conv-1:root-1', bindingCreatedAt: 777 };
+      workerHandle.runtimeFingerprint = computeFingerprint(workerHandle);
       await workers.deliverThread({
         workerId: 'w-thread-1',
         threadTarget: 'conv-1:root-1',
@@ -304,6 +310,7 @@ describe('Agent receipt semantics (cli-runtime main runtime and workers)', () =>
       workerHandle.state = 'completed';
       workerHandle.driver = mockDriver;
       workerHandle.thread = { target: 'c_1:m_root', canonical: 'conv-1:root-1', bindingCreatedAt: 777 };
+      workerHandle.runtimeFingerprint = computeFingerprint(workerHandle);
       await workers.deliverThread({
         workerId: 'w-thread-1',
         threadTarget: 'conv-1:root-1',
