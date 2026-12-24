@@ -40,6 +40,6 @@
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对（适用时）：无 canonical spec 变更（`docs/specs/im/agents-nodes.md` 已规定事件源异常提醒附直达事件源页签入口）。
 - 版本变化后保留 / 补验的判断与依据：`a9958e6c1..a84548258` 仅修改 `in-app-im-link.ts`、`InAppIMLink.swift` 及对应单测关闭 `F-01`，其余后端、契约与 Skill 审查判断保留有效；归档提交仅移动 unit 文档与写入本报告，不改变受审代码。
-- 关键旅程录屏（适用时）：不适用；聚焦站内链接解析、系统消息渲染、预览解包与路由同步护栏，无复杂布局或动画交互变更，已由后端/Web/iOS 自动化测试与反向挑战覆盖。
-- 测试资源回收结果 / 例外保留项、owner 与回收触发（适用时）：临时 iOS 构建目录 `/tmp/nano-ios-bugfix-1155` 与 `/tmp/nano-ios-bugfix-1155-r2` 已全部删除；开发 worktree `/Users/czj/Repos/nano-multiagent-worktrees/bugfix-1155-in-app-notice-links` 按流程保留供用户审阅与后续推送/PR，PR 合入后清理。
-- 交付范围与剩余事项：已完成本地实施、验证、反向挑战、独立审查与 unit 归档（分支 `unit/bugfix-1155-in-app-notice-links`）；遵循 `potato-engineering` 授权边界，暂未 push 或创建远端 PR，待用户确认后可一键推送并向 `develop` 提 PR。
+- 关键旅程录屏（适用时）：不适用；已在本地隔离 IM + 真实浏览器实测并截图留证（聊天时间线「事件源设置页」渲染为应用内 `<a href="/settings/agents/nano-manager?view=events">`、点击原地 SPA 跳至 Automation → Event sources 页签展示异常事件源，侧栏摘要无源码泄露）。
+- 测试资源回收结果 / 例外保留项、owner 与回收触发（适用时）：临时 iOS 构建目录 `/tmp/nano-ios-bugfix-1155` 与 `/tmp/nano-ios-bugfix-1155-r2`、本地视觉验证隔离 IM 进程及临时数据目录均已停止并删除；开发 worktree `/Users/czj/Repos/nano-multiagent-worktrees/bugfix-1155-in-app-notice-links` 按流程保留供审查与 CI 跟进，PR 合入后清理。
+- 交付范围与剩余事项：已完成实施、全端测试、反向挑战、独立审查、真实浏览器截图实测与 unit 归档，推送分支 `unit/bugfix-1155-in-app-notice-links` 并向 `develop` 提交 PR 等待远端 CI 与人工审阅合并。
