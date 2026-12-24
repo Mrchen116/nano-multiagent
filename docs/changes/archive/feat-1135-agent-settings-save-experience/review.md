@@ -2,8 +2,8 @@
 
 ## 范围与版本
 
-- `validated_at`: `9b3c12487`
-- 分支：`unit/feat-1135-agent-settings-save-experience`（已合入最新 `origin/develop @ 7a29fc60d` 并重新生成契约产物）
+- `validated_at`: `f96bd7f54`
+- 分支：`unit/feat-1135-agent-settings-save-experience`（已合入最新 `origin/develop @ 3e1cb4c8d` 并重新生成契约产物）
 - 关联文档：`spec.md`、`prototype.html`、`design.md`、`design-review.md`（Gate 2 `Approved`）
 - 整体结论: pass
 
@@ -29,20 +29,23 @@
    - `./node_modules/.bin/vitest run packages/personal-assistant/tests/configuration.test.ts apps/node/tests/capabilities.test.ts apps/node/tests/configuration.test.ts apps/im-server/tests/node-rpc.test.ts apps/im-server/tests/control.test.ts apps/im-server/tests/agent-settings.test.ts` → **6 passed (6), 103 passed (103)**
 3. **Web / Desktop 前端测试、生产构建与真实浏览器 E2E（合入 `origin/develop` 后复跑）**：
    - `cd src/IM/frontend && ./node_modules/.bin/vitest run src/features/settings/agents/ src/app/shell/app-shell.test.tsx src/i18n/i18n.test.ts` → **43 passed (43), 459 passed (459)**
-   - 真实 Playwright E2E（隔离本地 HTTP + WS 服务加载生产构建 `src/IM/frontend/dist/`，`desktop_permissions: { platform: "darwin", available: true, accessibility: false, screen_recording: true }`）：`ok: true`, `saveBarCountBefore: 0`, `dialogCount: 0`, `availabilityCount: 0`, `shiftDuringPx: 0`, `refreshCalls: 1`, `toastBottomGapPx: 76`, `isCheckedAfter: true`。
+   - 真实 Playwright E2E（隔离本地 HTTP + WS 服务加载生产构建 `src/IM/frontend/dist/`，`desktop_permissions: { platform: "darwin", available: true, accessibility: false, screen_recording: true }`）：`ok: true`, `saveBarCountBefore: 0`, `dialogCount: 0`, `availabilityCount: 0`, `shiftDuringPx: 0`, `refreshCalls: 1`, `toastTopPx: 68`, `toastBottomGapPx: 714`（浮层位于顶栏下方、远离底部输入区）；双场景实测并截图确认：
+     - 缺权限态 `computer_use` 后台结算呈现琥珀提示「`禅 已允许「电脑操作」` / `还需在 MacBook-Air 上为 CuaDriver 开启系统权限（辅助功能）`」（明确区分已允许与系统权限就绪，且仅在需用户赴该电脑处理时指明电脑名）；
+     - 普通能力（`Dreaming · 自动整理记忆`）后台结算呈现绿色提示「`禅 的「Dreaming · 自动整理记忆」已生效`」（不含设备名）。
 4. **iOS 原生单元测试、契约投影与真实模拟器交互验收**：
    - `xcodebuild ... -scheme NanoIM -destination 'platform=iOS Simulator,id=1CE31893-672F-495A-B2B5-3ACF39A7A257' -only-testing:NanoIMTests/AgentContractsTests -only-testing:NanoIMTests/CapabilitySelectionTests -only-testing:NanoIMTests/AgentStatusParityTests test` → **`** TEST SUCCEEDED **`（36/36 passed）**
    - `./node_modules/.bin/tsx src/IM/ios/scripts/tests/native-http-projections.ts` → **passed**
    - 真实 iOS 模拟器端到端交互验收（`iPhone 17 Pro / iOS 26.4` 模拟器运行 `NanoIMJourney` scheme 下 `NanoIMUITests/AgentSettingsSaveExperienceUITests/testImmediateCapabilityWaitingIdleAndSettlementJourney`）：
      - **真实执行部分**：真实编译运行的 `NanoIM` iOS 客户端点击操作、真实导航栈与 SwiftUI 状态流转、真实本地隔离 `apps/im-server`（独立临时 SQLite 与 HTTP/WS 服务）。
      - **模拟数据部分**：隔离 IM 背后的在线节点 `mac-mini-sim` 由测试夹具合成，按序模拟 `agent.config.apply` 快返 `pending (reason: "waiting_idle")`、后台发送 `agent.config.apply.result (applied)`、以及 `desktop_permissions.accessibility` 从 `false` 变为 `true`。
-     - **实测结果**：`** TEST SUCCEEDED **`（45.997s，`applyCalls=1, catalogCalls=3, refreshQueries=1, settled=true`）。已实测并截图确认：
+     - **实测结果**：`** TEST SUCCEEDED **`（58.518s，`applyCalls=2, catalogCalls=3, refreshQueries=1, settled=true`）。已实测并截图确认：
        1. 能力页初始加载无底部「保存」栏，工具（13/14）、技能（2/2）目录正常展示；
        2. 点击开启「电脑操作」无二次确认弹窗，立即出现行内 `等待生效 · 当前回复结束后生效，可先离开`；
        3. **等待期间工具/技能目录保持完整（14/14、3/3，未出现「目录未就绪」/ `Catalog unavailable`）**，且可在等待期直接进入「工具」子页查看全部 14 项工具并返回；
        4. **等待期间可直接点返回离开能力页（无未保存弹窗阻断）并切到「聊天」页**；
-       5. 后台结算通过真实 WebSocket 推送 `agent.config.updated` 后，聊天页顶部弹出非遮挡轻提示「`禅 · Mac mini · 电脑操作已生效`」；
-       6. 返回能力页确认开关已落稳开启，分层展示「本机桌面权限」缺项卡（指名 `Mac mini` 与 `CuaDriver` 辅助功能）；点击「重新检测」发出真实 `GET /im/v1/agents/sim%2Dzen/settings?refresh=1` 后刷新为绿色「本机桌面权限已就绪」。
+       5. **缺系统权限时的后台结算提示**：`computer_use` 后台结算经真实 WebSocket 推送 `agent.config.updated` 后，聊天页底栏上方（不遮挡顶栏「新建聊天」按钮、搜索栏与底部 TabBar，`frame.intersects` 均为 `false`）弹出琥珀色提示「`禅 · 已允许电脑操作` / `还需在 Mac mini 上为 CuaDriver 开启系统权限（辅助功能）`」，不把已允许混淆为本机权限已就绪；
+       6. 返回能力页确认开关已落稳开启，分层展示「本机桌面权限」缺项卡（指名 `Mac mini` 与 `CuaDriver` 辅助功能）；点击「重新检测」发出真实 `GET /im/v1/agents/sim%2Dzen/settings?refresh=1` 后刷新为绿色「本机桌面权限已就绪」；
+       7. **普通能力成功提示去设备名**：随后开启「自动整理记忆」进入 `waiting_idle` 并返回聊天页结算，底栏上方弹出绿色提示「`禅 · 记忆整理已生效`」，断言整条提示不含 `Mac mini` 设备名且不与主要操作重叠。
    - 同步在 `iPhone 17 Pro / iOS 26.4` 模拟器复跑 CI 同款 `LocalFirstLaunchUITests/testTeamSearchCreationAndPreferences`（`contract-server.ts` 驱动真实隔离 IM）→ **`** TEST SUCCEEDED **`**（`NanoIMJourney + IM: search, Codex creation, failed save, retry and owner consent on/off passed`）。
 
 ## 问题与关闭
