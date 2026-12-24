@@ -51,6 +51,18 @@ export function useChatHistory({
     conversationId: string;
     firstUnreadMessageId: string | null;
   } | null>(null);
+  const visitUnreadBaselineRef = useRef<{ conversationId: string | undefined; dataUpdatedAt: number }>({
+    conversationId,
+    dataUpdatedAt: messagesQuery.dataUpdatedAt,
+  });
+  if (visitUnreadBaselineRef.current.conversationId !== conversationId) {
+    // Capture the warm-cache timestamp already present when entering this conversation so we
+    // wait for a post-entry fetch instead of latching stale `first_unread_message_id`.
+    visitUnreadBaselineRef.current = {
+      conversationId,
+      dataUpdatedAt: messagesQuery.dataUpdatedAt,
+    };
+  }
   const jumpAbortRef = useRef<AbortController | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
@@ -271,14 +283,30 @@ export function useChatHistory({
     if (messagesQuery.data.unread_threads !== undefined) {
       setUnreadThreads(messagesQuery.data.unread_threads);
     }
-    setInitialUnreadAnchor((current) =>
-      current?.conversationId === conversationId
-        ? current
-        : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
-    );
+    // Only latch initial unread anchor from a fresh post-entry fetch; warm React Query cache from
+    // a prior visit can carry stale `first_unread_message_id` (null or already-read message).
+    const isFreshForVisit =
+      !messagesQuery.isPlaceholderData
+      && (messagesQuery.dataUpdatedAt > visitUnreadBaselineRef.current.dataUpdatedAt
+        || (!messagesQuery.isFetching && messagesQuery.isFetchedAfterMount));
+    if (isFreshForVisit) {
+      setInitialUnreadAnchor((current) =>
+        current?.conversationId === conversationId
+          ? current
+          : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
+      );
+    }
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
-  }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
+  }, [
+    conversationId,
+    Boolean(activeConversation),
+    messagesQuery.data,
+    messagesQuery.dataUpdatedAt,
+    messagesQuery.isFetching,
+    messagesQuery.isFetchedAfterMount,
+    messagesQuery.isPlaceholderData,
+  ]);
 
   const historyCursorRef = useRef<string | null>(null);
   historyCursorRef.current = historyCursor;

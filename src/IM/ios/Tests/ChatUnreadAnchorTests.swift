@@ -228,4 +228,42 @@ final class ChatUnreadAnchorTests: XCTestCase {
         XCTAssertTrue(window.applyLive(clearedPage, bridge: [], for: .latest))
         XCTAssertEqual(window.initialFirstUnreadMessageID, "r2")
     }
+
+    func testScrollPolicyLocatePreservesTopClearanceForFloatingUnreadThreadPill() {
+        var policy = ChatScrollPolicy()
+        policy.locate("m_unread", viewportY: 56)
+        XCTAssertEqual(policy.intent, .history)
+        XCTAssertEqual(policy.anchor?.id, "m_unread")
+        XCTAssertEqual(policy.anchor?.viewportY, 56)
+    }
+
+    func testThreadExpectingUnreadWaitsForServerHydrationEvenWithStaleZeroCount() {
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(scopeKey: "chat-1:root-stale", expectingUnread: true, hasExplicitTarget: false)
+        XCTAssertTrue(anchor.shouldSuppressInitialRead)
+        XCTAssertTrue(anchor.shouldDeferBottomAnchor)
+
+        // Before server confirms, evaluate with serverHydrated: false keeps read/bottom suppressed.
+        let pendingAction = anchor.evaluate(
+            firstUnreadMessageID: nil,
+            serverHydrated: false,
+            loadedMessageIDs: ["r1", "r2"],
+            hasMoreOlder: false,
+            isLoadingOlder: false,
+            maxAutoPages: 6
+        )
+        XCTAssertEqual(pendingAction, .none)
+        XCTAssertTrue(anchor.shouldSuppressInitialRead)
+
+        // Once server confirms unread "r2", anchors cleanly without premature clear.
+        let anchorAction = anchor.evaluate(
+            firstUnreadMessageID: "r2",
+            serverHydrated: true,
+            loadedMessageIDs: ["r1", "r2"],
+            hasMoreOlder: false,
+            isLoadingOlder: false,
+            maxAutoPages: 6
+        )
+        XCTAssertEqual(anchorAction, .anchor(targetID: "r2"))
+    }
 }

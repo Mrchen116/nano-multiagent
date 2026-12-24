@@ -110,6 +110,7 @@ struct ThreadView: View {
     @State private var seenReplyIDs: Set<String> = []
     @State private var seenRepliesInitialized = false
     @State private var jumpingToBottom = false
+    @State private var isCurrentlyNearTail = false
     @State private var jumpSettleTask: Task<Void, Never>?
     @State private var unreadAnchorTarget: QuoteDestination?
     private struct ThreadAnchorEvalKey: Equatable {
@@ -194,7 +195,9 @@ struct ThreadView: View {
         self.openChat = openChat
         let initialCleanup = store.threads.threadCleanupRevision(conversation.id)
         let initialCached = store.threads.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
-        let expectingUnread = targetReply == nil && (root.thread?.unread_count ?? 0) > 0
+        // Always defer bottom anchor & read reporting until live thread metadata confirms whether unread exists
+        // (root.thread?.unread_count can be stale or nil on deep-link / cached opens).
+        let expectingUnread = (targetReply == nil)
         var anchor = ChatUnreadAnchorState()
         anchor.reset(
             scopeKey: "\(conversation.id):\(root.id)",
@@ -202,7 +205,7 @@ struct ThreadView: View {
             hasExplicitTarget: targetReply != nil
         )
         _unreadAnchor = State(initialValue: anchor)
-        _followsTail = State(initialValue: targetReply == nil && !expectingUnread)
+        _followsTail = State(initialValue: false)
         _acceptedCleanup = State(initialValue: initialCleanup)
         _cachedWindow = State(initialValue: initialCached)
         _cacheChecked = State(initialValue: initialCached != nil)
@@ -659,6 +662,7 @@ struct ThreadView: View {
             if userScrolling && !followsTail { window.retainReadingPosition() }
         }
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
+            isCurrentlyNearTail = near
             if userScrolling {
                 followsTail = near
                 if near { unseenWhileScrolledUp = 0 }
@@ -677,7 +681,8 @@ struct ThreadView: View {
                 visibleHeight: Int(round(geometry.visibleRect.height))
             )
         } action: { _, size in
-            guard size != nil, followsTail, !userScrolling, !unreadAnchor.shouldDeferBottomAnchor,
+            guard size != nil, followsTail, !userScrolling, window.hasCapturedInitialUnread,
+                  !unreadAnchor.shouldDeferBottomAnchor,
                   (targetReply == nil || destination != nil),
                   let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
             proxy.scrollTo(id, anchor: .bottom)
@@ -737,6 +742,10 @@ struct ThreadView: View {
                 await Task.yield()
                 await Task.yield()
                 unreadAnchor.finishSettling()
+                if isCurrentlyNearTail && !userScrolling {
+                    followsTail = true
+                    unseenWhileScrolledUp = 0
+                }
             }
         }
         .onChange(of: replies.map(\.id), initial: true) { _, _ in
@@ -760,7 +769,7 @@ struct ThreadView: View {
             if let target { proxy.scrollTo(target.messageID, anchor: .top) }
         }
         .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
-            if followsTail, !unreadAnchor.shouldDeferBottomAnchor, (targetReply == nil || destination != nil), let id = tail.messageID {
+            if followsTail, window.hasCapturedInitialUnread, !unreadAnchor.shouldDeferBottomAnchor, (targetReply == nil || destination != nil), let id = tail.messageID {
                 proxy.scrollTo(id, anchor: .bottom)
             }
         }
@@ -792,7 +801,7 @@ struct ThreadView: View {
     }
 
     private var threadWatermarkTrigger: ThreadWatermarkTrigger {
-        let canMark = canMarkThreadRead && !unreadAnchor.shouldSuppressInitialRead && !jumpingToBottom
+        let canMark = canMarkThreadRead && window.hasCapturedInitialUnread && !unreadAnchor.shouldSuppressInitialRead && !jumpingToBottom
         guard canMark else { return ThreadWatermarkTrigger(messageID: nil, canMark: false) }
         let candidate: String?
         if followsTail {

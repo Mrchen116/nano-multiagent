@@ -277,18 +277,20 @@ final class ChatScrollCoordinator {
         scheduleCorrection()
     }
 
-    /// Anchor once to the top of the first unread message (or its divider) without pulling back to bottom.
-    func anchorToUnreadTop(_ id: String, scrollTargetID: String? = nil) {
+    /// Anchor once to the top of the first unread message with optional top clearance for floating overlays.
+    func anchorToUnreadTop(_ id: String, scrollTargetID: String? = nil, topClearance: CGFloat = 0) {
         correction?.cancel(); correction = nil
         resolvingLocation = false
         deferAutoLatest = false
-        policy.locate(id)
+        policy.locate(id, viewportY: topClearance)
         nativeTopRevision = nil
         pendingMessageGeometry = nil
         lastCorrection = nil
         invalidateRestoration?()
         readingAnchorChanged?(id)
-        _ = requestMessage(scrollTargetID ?? id, anchor: .top)
+        if physicalGeometry.snapshot(for: id) == nil {
+            _ = requestMessage(scrollTargetID ?? id, anchor: .top)
+        }
         updateButton()
         scheduleCorrection()
     }

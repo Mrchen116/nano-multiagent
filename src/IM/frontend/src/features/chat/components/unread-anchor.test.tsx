@@ -481,4 +481,64 @@ describe("feat-1144 unread anchor, quiet divider, and thread back-to-bottom pill
     fireEvent(scroller, new Event("scrollend"));
     await waitFor(() => expect(onRead).toHaveBeenCalledWith("r3"));
   });
+
+  it("keeps side-thread unread top anchor intact after multi-page auto-paging instead of restoring pre-prepend row", async () => {
+    const root = makeMessage("root-multi", "Thread root", { created_at: "2026-12-24T09:50:00Z" });
+    const rOld1 = makeMessage("r-old-1", "First unread on older page", { created_at: "2026-12-24T10:00:00Z", thread_root_message_id: "root-multi" });
+    const rOld2 = makeMessage("r-old-2", "Second unread on older page", { created_at: "2026-12-24T10:01:00Z", thread_root_message_id: "root-multi" });
+    const rNew1 = makeMessage("r-new-1", "Latest page reply 1", { created_at: "2026-12-24T10:02:00Z", thread_root_message_id: "root-multi" });
+    const rNew2 = makeMessage("r-new-2", "Latest page reply 2", { created_at: "2026-12-24T10:03:00Z", thread_root_message_id: "root-multi" });
+
+    vi.mocked(authFetchJson).mockImplementation(async (url: string) => {
+      if (url.includes("before=cursor-1")) {
+        return {
+          root,
+          following: true,
+          next_before: null,
+          items: [
+            { type: "message", message: rOld1 },
+            { type: "message", message: rOld2 },
+          ],
+        };
+      }
+      return {
+        root,
+        following: true,
+        next_before: "cursor-1",
+        viewer_last_read_message_id: null,
+        first_unread_message_id: "r-old-1",
+        unread_count: 4,
+        items: [
+          { type: "message", message: rNew1 },
+          { type: "message", message: rNew2 },
+        ],
+      };
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <ThreadColumn
+          conversation={DIRECT_CONV}
+          rootId="root-multi"
+          selfUserId="u-viewer"
+          mentionCandidates={[]}
+          isMobile={false}
+          onRead={vi.fn().mockResolvedValue(true)}
+          onSent={vi.fn()}
+          onClose={vi.fn()}
+          renderAvatar={() => null}
+          renderBody={(m) => <div>{m.content}</div>}
+          renderQuote={(q) => <span>{q.content}</span>}
+        />
+      </QueryClientProvider>,
+    );
+
+    // Wait for auto-paging to fetch older page containing r-old-1 and mount divider above it.
+    await screen.findByTestId("thread-unread-divider");
+    expect(screen.getByText("First unread on older page")).toBeInTheDocument();
+    const scroller = container.querySelector(".chat-thread-column .chat-pane-messages") as HTMLDivElement;
+    // Scroll must remain anchored at top of r-old-1 (0), not overwritten down to r-new-1.
+    expect(scroller.scrollTop).toBe(0);
+  });
 });

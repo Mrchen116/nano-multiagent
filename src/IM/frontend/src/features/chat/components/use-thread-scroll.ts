@@ -189,6 +189,7 @@ export function useThreadScroll({
     writeScrollTop: writeThreadScrollTop,
     onAnchored: ({ atBottom }) => {
       cancelJumpTracking();
+      prependAnchorRef.current = null;
       const state = scrollStateRef.current;
       state.mode = atBottom ? "following" : "browsing";
       state.unseenDuringJump = 0;
@@ -626,6 +627,12 @@ export function useThreadScroll({
   }, [conversationId, rootId, scrollerRef, listRef, unreadAnchor.hasPendingAnchor, writeThreadScrollTop, recordThreadGeometry]);
 
   const capturePrependAnchor = useCallback(() => {
+    // Auto-paging older replies to locate first_unread_message_id must not restore the old top row afterward.
+    if (unreadAnchor.phaseRef.current === "paging") {
+      prependAnchorRef.current = null;
+      scrollStateRef.current.mode = "browsing";
+      return;
+    }
     const pane = scrollerRef.current;
     const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
     const first =
@@ -635,7 +642,7 @@ export function useThreadScroll({
       );
     if (first) prependAnchorRef.current = { id: first.id, top: first.getBoundingClientRect().top, pageCount };
     scrollStateRef.current.mode = "browsing";
-  }, [scrollerRef, rootId, pageCount]);
+  }, [scrollerRef, rootId, pageCount, unreadAnchor.phaseRef]);
 
   const forceFollowTail = useCallback(() => {
     unreadAnchor.tripUserScroll();

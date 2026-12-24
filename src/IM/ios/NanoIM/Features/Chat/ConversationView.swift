@@ -8,9 +8,28 @@ struct ConversationView: View {
     let conversationID: String
     let openChat: (String) -> Void
     let openInbox: () -> Void
+
+    init(store: ChatStore, conversationID: String, openChat: @escaping (String) -> Void, openInbox: @escaping () -> Void) {
+        self.store = store
+        self.conversationID = conversationID
+        self.openChat = openChat
+        self.openInbox = openInbox
+        let initialConv = store.inbox.inspectedConversation?.id == conversationID
+            ? store.inbox.inspectedConversation
+            : store.inbox.conversations.first { $0.id == conversationID }
+        let hasLocation = store.messageLocation?.conversationID == conversationID
+        let expectingUnread = !hasLocation && (initialConv?.unreadSegments().main ?? 0) > 0
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(scopeKey: conversationID, expectingUnread: expectingUnread, hasExplicitTarget: hasLocation)
+        let coordinator = ChatScrollCoordinator()
+        coordinator.deferAutoLatest = anchor.shouldDeferBottomAnchor
+        _unreadAnchor = State(initialValue: anchor)
+        _scrollState = State(initialValue: coordinator)
+    }
+
     @Environment(\.scenePhase) private var phase
     @State private var commands: [ChatCommandSet] = []
-    @State private var scrollState = ChatScrollCoordinator()
+    @State private var scrollState: ChatScrollCoordinator
     @State private var scrollAttachment: UUID?
     @State private var cardPresentations = InteractiveCardPresentations()
     @State private var confirmFork: ChatMessage?
@@ -119,7 +138,7 @@ struct ConversationView: View {
     @State private var lastWatermarkMessageID: String?
     @State private var visibleRootIDs: Set<String> = []
     @State private var bottomVisibleRootIDs: Set<String> = []
-    @State private var unreadAnchor = ChatUnreadAnchorState()
+    @State private var unreadAnchor: ChatUnreadAnchorState
     private struct ReadWatermarkTrigger: Equatable {
         let conversationID: String
         let messageID: String?
@@ -551,7 +570,7 @@ struct ConversationView: View {
                 .onChange(of: scrollState.showLatest) { _, awayFromBottom in
                     if !awayFromBottom { unseenCount = 0 }
                 }
-                .onChange(of: conversationID, initial: true) { oldID, newID in
+                .onChange(of: conversationID) { oldID, newID in
                     if oldID != newID {
                         store.history.clearUnreadAnchor(for: oldID)
                     }
@@ -1034,7 +1053,16 @@ struct ConversationView: View {
         scrollState.deferAutoLatest = unreadAnchor.shouldDeferBottomAnchor
         switch action {
         case .anchor(let targetID):
-            scrollState.anchorToUnreadTop(targetID, scrollTargetID: "chat.unreadDivider")
+            let targetIdx = key.loadedIDs.firstIndex(of: targetID)
+            let hasAboveUnreadThread = conversationUnreadThreads.contains { thread in
+                guard let rootIdx = key.loadedIDs.firstIndex(of: thread.root_message_id) else {
+                    return true
+                }
+                guard let targetIdx else { return true }
+                return rootIdx < targetIdx
+            }
+            let topClearance: CGFloat = hasAboveUnreadThread ? 56 : 12
+            scrollState.anchorToUnreadTop(targetID, scrollTargetID: targetID, topClearance: topClearance)
             Task { @MainActor in
                 await Task.yield()
                 await Task.yield()
