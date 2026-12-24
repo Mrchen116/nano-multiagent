@@ -245,10 +245,8 @@ export async function extractBundledCuaDriverIfSeedPresent(signal: AbortSignal):
       await runtimeHooks.execFile('/usr/bin/tar', ['-xzf', archivePath, '-C', stage], { signal, timeout: 30_000 });
       const stagedApp = await findExtractedApp(stage);
       if (!stagedApp) throw new Error('Extracted CuaDriver archive is missing CuaDriver.app.');
-      await runtimeHooks
-        .execFile('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', stagedApp], { signal, timeout: 5_000 })
-        .catch(() => {});
 
+      // Preserve macOS Gatekeeper / quarantine attributes; never strip com.apple.quarantine.
       const targetApp = join(helpersDir, 'CuaDriver.app');
       const backupApp = join(stage, 'previous.app');
       const hadPrev = existsSync(targetApp);

@@ -1299,6 +1299,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     const config = detailQuery.data?.config;
     if (!config) return;
     setDraft(current => {
+      if (current && baseConfig.current && config.profile_version < baseConfig.current.profile_version) {
+        return current;
+      }
       if (!current || !baseConfig.current) {
         baseConfig.current = config;
         const projected = projectOptimisticCapabilityConfig(config, capQueueItems, capabilities, personal);
@@ -1374,7 +1377,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   );
 
   useEffect(() => {
-    const serverBase = baseConfig.current ?? detailQuery.data?.config;
+    const queryConfig = detailQuery.data?.config;
+    const serverBase =
+      queryConfig && (!baseConfig.current || queryConfig.profile_version >= baseConfig.current.profile_version)
+        ? queryConfig
+        : (baseConfig.current ?? queryConfig);
     if (!serverBase) return;
     useAgentCapabilityQueueStore.getState().syncContext(agentId, {
       serverBase,

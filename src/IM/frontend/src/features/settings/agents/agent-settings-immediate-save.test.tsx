@@ -431,4 +431,109 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     await waitFor(() => expect(cuToggle.checked).toBe(true));
     await waitFor(() => expect(screen.queryByTestId("feature-status-pill-computer_use")).toBeNull());
   });
+
+  it("re-enabling computer_use works immediately after a waiting_idle disable settles while away in Chat", async () => {
+    const user = userEvent.setup();
+    config = {
+      ...config,
+      profile_version: 16,
+      features: { computer_use: true, dreaming: true },
+      tool_allowlist: ["read", "computer_use"],
+      skills: [],
+    };
+    desktopPerms = { platform: "darwin", available: true, state: "ready", accessibility: true, screen_recording: true };
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let firstPatchPending = true;
+    patchHandler = (body) => {
+      patchBodies.push(body);
+      if (firstPatchPending) {
+        firstPatchPending = false;
+        pendingOp = {
+          operation_id: "op-v17",
+          status: "pending",
+          changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+          reason: "waiting_idle",
+          started_at: "2026-12-24T07:27:37Z",
+        };
+        return json(
+          {
+            detail: {
+              code: "config_apply_pending",
+              message: "Configuration application is still being confirmed.",
+              operation_id: "op-v17",
+              changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+              reason: "waiting_idle",
+              started_at: "2026-12-24T07:27:37Z",
+            },
+          },
+          503,
+        );
+      }
+      config = { ...config, ...(body as Partial<AgentConfig>), profile_version: config.profile_version + 1 };
+      return json(config);
+    };
+
+    const { router } = renderApp();
+    const cuToggle1 = await waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]');
+      expect(el?.checked).toBe(true);
+      return el!;
+    });
+
+    // 1. Disable computer_use while agent is busy -> 503 waiting_idle.
+    await user.click(cuToggle1);
+    await waitFor(() => expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("等待生效"));
+
+    // 2. Navigate away to Chat (AgentDetailPage unmounts while query cache still holds v16).
+    await act(async () => {
+      await router.navigate("/chat");
+    });
+    expect(screen.getByTestId("chat-screen")).toBeInTheDocument();
+
+    // 3. Server commits v17 (computer_use=false) while user is in Chat and emits WS agent.config.updated.
+    config = {
+      ...config,
+      profile_version: 17,
+      features: { computer_use: false, dreaming: true },
+      tool_allowlist: ["read"],
+      skills: ["nano-computer-use"],
+    };
+    pendingOp = null;
+    await act(async () => {
+      for (const subscriber of stream.subscribers) {
+        subscriber.onEvent({
+          eventType: "agent.config.updated",
+          payload: {
+            agent_id: "zen-1",
+            display_name: "禅",
+            profile_version: 17,
+            operation_id: "op-v17",
+            status: "committed",
+            changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+          },
+        });
+      }
+    });
+    // Wait for background reconciliation in AgentConfigToastHost to clear the queue.
+    await waitFor(() => expect(useAgentCapabilityQueueStore.getState().itemsByAgent["zen-1"] ?? []).toHaveLength(0));
+
+    // 4. Return to Abilities page (mounts with cached v16, then refetches v17).
+    await act(async () => {
+      await router.navigate("/settings/agents/zen-1?view=abilities");
+    });
+    const cuToggle2 = await waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]');
+      expect(el).not.toBeNull();
+      expect(el!.checked).toBe(false);
+      expect(el!.disabled).toBe(false);
+      return el!;
+    });
+
+    // 5. Immediately click computer_use ON -> must send PATCH with computer_use=true and stay checked!
+    const beforeCount = patchBodies.length;
+    await user.click(cuToggle2);
+    await waitFor(() => expect(patchBodies.length).toBe(beforeCount + 1));
+    expect((patchBodies.at(-1)?.features as Record<string, boolean>)?.computer_use).toBe(true);
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]')?.checked).toBe(true));
+  });
 });

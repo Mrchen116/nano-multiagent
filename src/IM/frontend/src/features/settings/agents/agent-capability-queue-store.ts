@@ -389,7 +389,9 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
   itemsByAgent: {},
   syncContext: (agentId, ctx) => {
     const rt = getRuntime(agentId);
-    if (!rt.draining) rt.serverBase = ctx.serverBase;
+    if (!rt.draining && (!rt.serverBase || ctx.serverBase.profile_version >= rt.serverBase.profile_version)) {
+      rt.serverBase = ctx.serverBase;
+    }
     rt.capabilities = ctx.capabilities;
     rt.personal = ctx.personal;
     rt.zh = ctx.zh;
@@ -407,6 +409,10 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
     rt.onBlocksRejected = undefined;
     rt.onVerifyNeeded = undefined;
     rt.onStateChanged = undefined;
+    // Drop cached baseline once an idle detail view unmounts so remounts against a new workspace/reset version are never pinned to stale versions.
+    if (!rt.draining && (get().itemsByAgent[agentId] ?? []).length === 0) {
+      rt.serverBase = null;
+    }
   },
   enqueue: (agentId, actions) => {
     const primary = actions[0];
@@ -465,7 +471,9 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
   },
   reconcileFromServer: (agentId, confirmed, pendingOperation, nodeOnline) => {
     const rt = getRuntime(agentId);
-    if (!rt.draining) rt.serverBase = confirmed;
+    if (!rt.draining && (!rt.serverBase || confirmed.profile_version >= rt.serverBase.profile_version)) {
+      rt.serverBase = confirmed;
+    }
     const existing = get().itemsByAgent[agentId] ?? [];
     if (existing.length === 0) return;
 

@@ -198,12 +198,7 @@ pub fn ensure_bundled_cua_driver_extracted(
     let staged_app = find_extracted_app(stage.path())
         .ok_or_else(|| "Extracted CuaDriver archive missing CuaDriver.app executable".to_string())?;
 
-    // Best-effort clear quarantine so Gatekeeper does not prompt on first silent background launch.
-    let _ = Command::new("/usr/bin/xattr")
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(&staged_app)
-        .output();
-
+    // Preserve macOS extended attributes / Gatekeeper assessment without stripping com.apple.quarantine.
     let backup_app = stage.path().join("previous.app");
     let had_previous = target_app.exists();
     if had_previous {

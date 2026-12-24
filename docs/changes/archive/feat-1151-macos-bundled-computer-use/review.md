@@ -15,6 +15,19 @@
 | `delta-spec-sync` | `docs/specs/gateway/agent-capabilities.md`、`docs/specs/im/desktop-client.md`、`docs/specs/im/agents-nodes.md` 及对应 `spec.md`、`nano-computer-use/SKILL.md` | aligned | 已按最终实现同步打包、自动拉起/恢复、macOS 权限引导与直达系统设置、去「安装/打开 CuaDriver」文案契约；`scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 均通过 |
 | 真实隔离打包与三场景核验 | 真实 `scripts/package-macos-desktop.py` 产物 `Crewden-1151.app` + 隔离真实模型 IM/Node 栈（`/tmp/nano-1151-trial/`） | pass（标注未执行真实重启与真实 TCC 修改边界） | 见下方三场景实测记录与诚实边界说明 |
 
+## 平台场景留存声明
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| account/Web | retained | src/IM/frontend/src/features/settings/account/account-page.test.tsx | 本次仅在 iOS `Features/Me/SettingsModels.swift` 为共享 `IMClient` 增加节点级 `ensureNodeDesktopControl` 方法，不涉及账号设置（account）界面或交互变更，Web 账号页行为保持不变。 |
+
+## 平台安全边界核查（Gatekeeper / TCC）、开关失灵根因修复与 CI 收尾修正
+
+- **移除 `xattr -dr com.apple.quarantine`**：删除 `apps/desktop/src/local_node/desktop_driver.rs` 与 `packages/cli-runtime/src/computer/desktop-status.ts` 中解包后主动剥离 `com.apple.quarantine` 的逻辑，确保不绕开 macOS Gatekeeper 评估；实测官方 `cua-driver-rs-0.38.0-darwin-arm64.tar.gz` 解包本身不带 `com.apple.quarantine`，且 `xcrun stapler validate` 通过但本机 `/usr/sbin/spctl -a -vv` 返回 `rejected (source=Unnotarized Developer ID)`，保持 macOS 原生校验边界。
+- **核实 `--no-permissions-gate` 边界**：实查 `CuaDriver.app` v0.38.0 帮助文本与二进制说明确认，`--no-permissions-gate` 仅跳过 CuaDriver 自带的阻塞式首次引导弹窗（`controls the macOS OS-permission onboarding UI`），不绕开也不授予 macOS TCC（屏幕录制 / 辅助功能），也不放宽 CuaDriver 的默认 `standard` 授权模式（未传 `--dangerously-bypass-approvals`）。
+- **修复 `waiting_idle` 后台收敛后「电脑操作」开关点不动（无请求发出）缺陷**：当用户在助手繁忙时关闭「电脑操作」触发 `503 waiting_idle`、切去聊天待其后台生效（如 `v16 -> v17`）再返回能力页时，`agent-detail-page.tsx` 的 `syncContext` effect 在同一 commit 中读到了尚未刷新的 `baseConfig.current`（旧 `v16`，`computer_use: true`），覆盖了 `reconcileFromServer` 刚写入的 `rt.serverBase`（新 `v17`，`computer_use: false`），导致再次点击开启时 `drainAgentQueue` 误判 `noCapabilityDiff === true` 而直接吞掉点击，直到下一次自动 refetch 才恢复。已修复 `agent-detail-page.tsx` 与 `agent-capability-queue-store.ts` 的 `serverBase` 单调版本选择与空闲卸载清理，并在 `agent-settings-immediate-save.test.tsx` 补齐先红后绿回归测试（前端 45 files / 465 passed）。
+- **补齐 `node-rpc-policy-contract.test.ts` 预算表**：为新增命令 `node.desktop_control.ensure` 补齐 `timed(15_000)` 断言以匹配 `apps/im-server/src/node-rpc-policy.ts`。
+
 ## 独立代码审查问题与关闭
 
 独立审查（`7633e774-7de1-45a8-ac61-03df9813bca1`）共提出 2 Critical、3 Important、4 Minor，已全部关闭并复验：

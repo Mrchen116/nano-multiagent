@@ -11,7 +11,7 @@
 2. **统一组件解析、跨进程安全解包与静默拉起**：
    - 在 `@nano/cli-runtime` 中收口 `resolveCuaDriverApp()` 与 `ensureDesktopDriverRunning()`，消除分散在各处的硬编码 `/Applications/CuaDriver.app/...`（包含 `DesktopBackend.client()` 中的 `openMcp(binaryPath, ['mcp'])` 与错误提示）。
    - 解析优先级：① 显式测试/运维覆写 `CREWDEN_CUA_DRIVER_APP` / `NANO_CUA_DRIVER_APP`（仅当对应可执行文件存在时生效，否则回落）；② 系统 `/Applications/CuaDriver.app`（支持测试覆写 `CREWDEN_SYSTEM_CUA_DRIVER_APP`）；③ `<CREWDEN_DESKTOP_HELPERS_DIR>/CuaDriver.app` → `<CREWDEN_DESKTOP_HOME>/helpers/CuaDriver.app` → `~/Library/Application Support/CrewdenDesktop/helpers/CuaDriver.app`。Desktop host 不再覆盖写死 `CREWDEN_CUA_DRIVER_APP`，避免遮蔽随后安装的 `/Applications/CuaDriver.app`。
-   - Rust Desktop 与 Node 共享同一跨进程解包锁（`<helpers>/.cua-driver-extract.lock`）和原子替换流程；SHA-256 校验通过并解压后执行 `xattr -dr com.apple.quarantine <helpers>/CuaDriver.app`，防止首次静默后台启动触发 Gatekeeper 弹窗。
+   - Rust Desktop 与 Node 共享同一跨进程解包锁（`<helpers>/.cua-driver-extract.lock`）和原子替换流程；SHA-256 校验通过后解压至 `<helpers>/CuaDriver.app`，不主动清除 `com.apple.quarantine`，保持 macOS Gatekeeper 平台保护边界。
    - 正常静默启动采用 `/usr/bin/open -g -j -a <appPath> --args serve --no-permissions-gate`（经 LaunchServices 以 `com.trycua.driver` 身份后台静默运行、不抢前台、不弹组件自带首启门禁），并用单实例 in-flight 锁串行防重入。当 `repair: true`（用户点「重试」或探测卡死）时，先有界执行 `<binaryPath> stop` 清理异常驻留实例再重新 `open -g -j -a`，避免 LaunchServices 对已运行进程忽略 `--args`。
 3. **三处自动拉起与重启恢复**：
    - **首次开启开关**：`apps/node` 在 `agent.config.apply` 成功落盘且本次使助手开启 `computer_use` 时触发 `ensureDesktopDriverRunning()`（`.catch(reportError)` 绝不回滚配置保存），随后能力刷新即可呈现真实权限状态而非「未运行」；
@@ -28,7 +28,7 @@
 | 平台 | 处置方式 | 变更范围与验证投影 |
 |---|---|---|
 | `Web` | `native-sync` | 消费扩展后的 `desktop_permissions`（`state`/`app_name`/`install_source`，含旧节点回落），通过独立组件 `agent-desktop-permissions-card.tsx` 呈现区分「网页可用」与实际缺失项的引导文案、跨设备提示、切回标签页自动复检、失败「重试」调用 `POST /im/v1/nodes/:node_id/desktop-control/ensure`，并同步更新 `agent-config-toast-host.tsx`；Vitest 单测覆盖全部状态分支 |
-| `Desktop (macOS)` | `native-sync` | 随 `seed-archives/` 打包并非阻塞按需解包官方公证 `CuaDriver.app`（已有 `/Applications/CuaDriver.app` 时复用，解包后清除 quarantine 属性）；向本机 Node 透传 `CREWDEN_DESKTOP_SEED_ARCHIVES_DIR` 与 `CREWDEN_DESKTOP_HELPERS_DIR`（复用 `CREWDEN_DESKTOP_HOME`）；新增白名单路由 `POST /desktop/v1/system/open-desktop-permissions` 一键打开 macOS 系统设置对应面板并在确认同机节点（`platform === 'darwin-arm64'` 且 `localNodeId === agent.node_id`）时展示「打开系统设置」与窗口获焦自动复检；Rust 单测 + 打包脚本测试 + 隔离 Mac `.app` 实测验证 |
+| `Desktop (macOS)` | `native-sync` | 随 `seed-archives/` 打包并非阻塞按需解包官方签名 `CuaDriver.app`（已有 `/Applications/CuaDriver.app` 时复用，不主动剥离 `com.apple.quarantine`）；向本机 Node 透传 `CREWDEN_DESKTOP_SEED_ARCHIVES_DIR` 与 `CREWDEN_DESKTOP_HELPERS_DIR`（复用 `CREWDEN_DESKTOP_HOME`）；新增白名单路由 `POST /desktop/v1/system/open-desktop-permissions` 一键打开 macOS 系统设置对应面板并在确认同机节点（`platform === 'darwin-arm64'` 且 `localNodeId === agent.node_id`）时展示「打开系统设置」与窗口获焦自动复检；Rust 单测 + 打包脚本测试 + 隔离 Mac `.app` 实测验证 |
 | `Desktop (Windows)` | `platform-exempt` | 原生桌面控制当前仅支持 macOS（`desktop_permissions.platform === 'win32'`, `state: 'unsupported'`）；Windows 打包链不附带 macOS `CuaDriver.app`，`POST /desktop/v1/system/open-desktop-permissions` 在非 macOS 返回 `{ code: 'unsupported_platform', detail: '...' }`（HTTP 400，通过 `checked_json_response` 校验）；由桌面契约与编译检查确认零回归 |
 | `iOS` | `native-sync` | 同步解码 `DesktopPermissions` 新字段（`state`、`app_name`、`install_source`），对齐 `AgentConfigView.swift` 权限卡文案（区分网页可用与实际缺失项、明确指名对应 Mac 电脑与勾选 `Cua Driver`、故障态提供「重试」调用 `POST /im/v1/nodes/:node_id/desktop-control/ensure`），在 `.onChange(of: scenePhase)` 回前台时自动刷新，并更新 `NanoIMApp.swift` 后台生效提示；`xcodebuild` 编译与单测验证 |
 | `Node (macOS / Windows / Linux)` | `native-sync` | macOS 实现组件路径解析、跨进程锁保护的种子解包、静默后台启动与重启自动恢复（按 `store.lifecycle` 过滤停用助手）、工具执行前自愈与动态 MCP 路径、`agent.capabilities.resolve` 按需自启与 `node.desktop_control.ensure` RPC 处理；Windows / Linux 保持 `available: false, state: 'unsupported'` 不触发 macOS 逻辑；Node / cli-runtime / im-server Vitest 全覆盖 |
@@ -54,7 +54,7 @@
   - `ensure_bundled_cua_driver_extracted(paths: &DesktopPaths, seed_dir: Option<&Path>) -> Result<Option<PathBuf>, String>`：
     1. 若系统路径 `/Applications/CuaDriver.app` 已可用，直接返回 `Ok(Some(system_app))`（不重复解包）。
     2. 否则定位 `seed-archives/desktop-cua-driver-darwin-arm64.json` 与 `.tar.gz`，获取跨进程锁 `<helpers>/.cua-driver-extract.lock`，校验 `.tar.gz` 的 SHA-256 后检查 `<helpers>/.cua-driver-ready.json` 与 `<helpers>/CuaDriver.app/Contents/MacOS/cua-driver` 是否一致且完整。
-    3. 若缺失或哈希变更，在 `<helpers>/` 下创建临时目录并使用 `/usr/bin/tar -xzf` 解压，原子替换至 `<helpers>/CuaDriver.app`，执行 `/usr/bin/xattr -dr com.apple.quarantine <helpers>/CuaDriver.app`（尽力清除隔离标记以防首次静默拉起被 Gatekeeper 拦截），再写 `.cua-driver-ready.json`。
+    3. 若缺失或哈希变更，在 `<helpers>/` 下创建临时目录并使用 `/usr/bin/tar -xzf` 解压，原子替换至 `<helpers>/CuaDriver.app`（不清除 `com.apple.quarantine`，尊重 macOS Gatekeeper 校验），再写 `.cua-driver-ready.json`。
   - **非阻塞生命周期**：在 `host_server.rs` 启动时（无论 `needs_seed_unpack` 真假，覆盖全新安装与已就绪升级 Mac）在后台异步尽力调用 `ensure_bundled_cua_driver_extracted`（失败仅记 host log，绝不阻断 `SeedPreparationState::Ready`）；点击「打开系统设置」时也按需触发。
   - **环境变量注入**：将 `seed_archives_dir: Option<&Path>` 传给 `run_local_admin_sync`（保留现有默认定位回落），向受管 Node 注入 `CREWDEN_DESKTOP_SEED_ARCHIVES_DIR` 与 `CREWDEN_DESKTOP_HELPERS_DIR`（`CREWDEN_DESKTOP_HOME` 已注入）；不写死 `CREWDEN_CUA_DRIVER_APP`。
 
@@ -100,7 +100,7 @@
   - `ensureDesktopDriverRunning(signal, opts?: { repair?: boolean; timeoutMs?: number })`：
     - 串行单飞（共享 `inFlightEnsure` Promise；若 `repair: true` 进入则等待当前单飞完成后执行修复）。
     - 先做只读 `desktopStatus`；若已 `available === true` 且非 `repair`，直接返回。
-    - 若缺失组件且存在 `CREWDEN_DESKTOP_SEED_ARCHIVES_DIR`（含 `desktop-cua-driver-darwin-arm64.json`）与 helpers 目录（`CREWDEN_DESKTOP_HELPERS_DIR` 或 `<CREWDEN_DESKTOP_HOME>/helpers`），获取同一跨进程锁 `<helpers>/.cua-driver-extract.lock`，校验 SHA-256，用 `/usr/bin/tar -xzf` 原子解压至 `<helpers>/CuaDriver.app`，并尽力执行 `xattr -dr com.apple.quarantine`。
+    - 若缺失组件且存在 `CREWDEN_DESKTOP_SEED_ARCHIVES_DIR`（含 `desktop-cua-driver-darwin-arm64.json`）与 helpers 目录（`CREWDEN_DESKTOP_HELPERS_DIR` 或 `<CREWDEN_DESKTOP_HOME>/helpers`），获取同一跨进程锁 `<helpers>/.cua-driver-extract.lock`，校验 SHA-256，用 `/usr/bin/tar -xzf` 原子解压至 `<helpers>/CuaDriver.app`（保留系统扩展属性，不剥离 `com.apple.quarantine`）。
     - 若 `repair === true`，先尽力执行 `<binaryPath> stop`（短超时 1500ms）以清理假死或非 `serve` 启动的驻留实例，避免 LaunchServices 忽略 `--args`。
     - 执行 `/usr/bin/open -g -j -a <appPath> --args serve --no-permissions-gate`（支持测试注入覆写），按 250ms 间隔轮询 `desktopStatus` 最多 `timeoutMs`（默认 3500ms）直到 `available === true`；若仍未就绪返回 `state: 'start_failed'`。
 - **`packages/cli-runtime/src/computer/desktop.ts`**：
@@ -152,10 +152,10 @@
 
 ## 4. 里程碑与验证计划（Runbook for Reviewer）
 
-- **M1（契约、打包与运行时自启/恢复）**：扩展 `product-contracts` + 代码生成 + `node-rpc-policy` + `external.ts`；实现 `scripts/build-desktop-archives.py` & `package-macos-desktop.py` 随包打包及 `tests/unit/test_macos_cua_driver_packaging.py`；实现 `apps/desktop` `desktop_driver.rs`（非阻塞种子解包 + 跨进程锁 + quarantine 清除 + 白名单打开系统设置）；实现 `@nano/cli-runtime` & `apps/node` 发现、静默拉起、开机恢复、执行兜底（动态 MCP 路径）与 `node.desktop_control.ensure` RPC；实现 `apps/im-server` `ensureNodeDesktopControl`。
+- **M1（契约、打包与运行时自启/恢复）**：扩展 `product-contracts` + 代码生成 + `node-rpc-policy` + `external.ts`；实现 `scripts/build-desktop-archives.py` & `package-macos-desktop.py` 随包打包及 `tests/unit/test_macos_cua_driver_packaging.py`；实现 `apps/desktop` `desktop_driver.rs`（非阻塞种子解包 + 跨进程锁 + 保留 Gatekeeper 边界 + 白名单打开系统设置）；实现 `@nano/cli-runtime` & `apps/node` 发现、静默拉起、开机恢复、执行兜底（动态 MCP 路径）与 `node.desktop_control.ensure` RPC；实现 `apps/im-server` `ensureNodeDesktopControl`。
 - **M2（Web / Desktop / iOS 引导体验与端到端验证）**：实现 `agent-desktop-permissions-card.tsx`、更新 `agent-detail-page.tsx` 与 `agent-config-toast-host.tsx`、对齐 iOS `AgentModels.swift` / `AgentConfigView.swift` / `NanoIMApp.swift`；同步 `docs/specs/` 与 skill 文档。
 - **三类核心场景的实测与边界说明**：
-  1. **全新安装（模拟干净 Mac，屏蔽 `/Applications/CuaDriver.app`）**：使用包含官方签名公证 `desktop-cua-driver-darwin-arm64.tar.gz` 的隔离 `Crewden.app` 与 `CREWDEN_SYSTEM_CUA_DRIVER_APP=/nonexistent`，验证自动从 `seed-archives/` 校验 SHA-256、清除 quarantine 并完整解包出保留官方 Apple Developer ID（`YCK386LBJ7`）签名与公证票据的 `helpers/CuaDriver.app`；验证组件自动启动、未授权态文案与「打开系统设置」深链、切回自动复检。
+  1. **全新安装（模拟干净 Mac，屏蔽 `/Applications/CuaDriver.app`）**：使用包含官方签名 `desktop-cua-driver-darwin-arm64.tar.gz` 的隔离 `Crewden.app` 与 `CREWDEN_SYSTEM_CUA_DRIVER_APP=/nonexistent`，验证自动从 `seed-archives/` 校验 SHA-256 并完整解包出保留官方 Apple Developer ID（`YCK386LBJ7`）签名与公证票据的 `helpers/CuaDriver.app`（不剥离 `com.apple.quarantine`）；验证组件自动启动、未授权态文案与「打开系统设置」深链、切回自动复检。
   2. **已有授权升级（本机已存在 `/Applications/CuaDriver.app`）**：验证识别并直接复用 `/Applications/CuaDriver.app`（`install_source: 'system'`）、不解包重复副本、无二次安装提示；若已授权直接静默就绪，若缺权限准确列出实际缺项。
   3. **重启恢复（模拟重启后节点冷启动，不重启真实 Mac）**：在隔离节点停止并重启后，验证「有助手开启 `computer_use` 时自动静默拉起组件、无助手开启或已停用时不拉起、关闭单助手开关不影响同机其他已开启助手、模拟启动失败时卡片显示「重试」且点击后经 `stop` + 静默重启自动恢复」。
   - **诚实边界**：不在本机重启真实 Mac、不替用户改动真实 macOS 系统 TCC 权限、不触碰日用 Crewden/Chrome 或 `/tmp/nano-936-real-v2/`。真实系统授权与重启后全真桌面任务最终由 J 在隔离新版 `Crewden.app` 中亲手体验确认。
