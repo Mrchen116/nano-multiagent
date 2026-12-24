@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -25,11 +26,16 @@ import { SecretRedactionRegistry } from '../credentials/redaction.js';
 import { z } from 'zod';
 import { jsonBytes, workPageBytes } from '../work-page.js';
 import { hasModelOutput } from '../stream-output.js';
-import { isValidCliModelOutputDetail, ThreadConsumptionTracker } from '@nano/cli-runtime';
 import {
-  openCliWorker,
-  type CliWorkerOptions,
-} from './drivers.js';
+  hashAcpLaunchSignature,
+  isValidCliModelOutputDetail,
+  ThreadConsumptionTracker,
+  WorkerWarmPool,
+  type WorkerWarmEvictionReason,
+  type WorkerWarmPoolPolicy,
+  type WorkerWarmTier,
+} from '@nano/cli-runtime';
+import { openCliWorker, type CliWorkerOptions } from './drivers.js';
 import {
   computeDshUsage,
   formatWorkerUsage,
@@ -188,6 +194,9 @@ type Active = {
   hasComputer: boolean;
   hasPlugins: boolean;
   hasThread: boolean;
+  acpSignature: string;
+  pluginSignature: string;
+  releaseComputerSeat: () => void;
   setComputerRelease: (release: (() => void) | undefined) => void;
   setPermission: (handler: CliWorkerOptions['onPermission']) => void;
   setPluginApproval: (handler: PluginApprovalHandler | undefined) => void;
@@ -261,6 +270,8 @@ export class LocalWorkers {
   private readonly deliveries = new Map<string, Promise<unknown>>();
   private readonly changes = new Map<string, Promise<unknown>>();
   private readonly commands = new Map<string, Promise<unknown>>();
+  private readonly commandRootContext = new AsyncLocalStorage<{ rootId: string; active: boolean }>();
+  private readonly warmPool: WorkerWarmPool;
   private readonly muted = new Set<string>();
   private readonly mutedThreadStop = new Set<string>();
   private readonly suppressNextSubagentSettled = new Set<string>();
@@ -296,7 +307,12 @@ export class LocalWorkers {
     private readonly workChanged: (rootId: string) => void,
     private readonly bindPermissions?: (root: Agent, worker: WorkerRecord, assignment: string, callId: string, frozenDispatch?: FrozenWorkerDispatch) => Promise<CliWorkerOptions['onPermission']>,
     private readonly bindPluginApproval?: (root: Agent, worker: WorkerRecord, assignment: string, callId: string, frozenDispatch?: FrozenWorkerDispatch) => Promise<PluginApprovalHandler>,
+    warmPoolOptions?: { policy?: Partial<WorkerWarmPoolPolicy>; nowMs?: () => number },
   ) {
+    this.warmPool = new WorkerWarmPool({
+      policy: warmPoolOptions?.policy,
+      nowMs: warmPoolOptions?.nowMs,
+    });
     this.domain = ctx.storageDomain.open(workerDomain);
     this.cold = this.domain.then((domain) => {
       const stale = new Set<string>();
@@ -354,12 +370,57 @@ export class LocalWorkers {
       }
     });
     ctx.effect(() => async () => {
+      this.warmPool.dispose();
       await Promise.allSettled([...this.commands.values()]);
       for (const id of [...this.dshSeats.keys()]) this.releaseDshSeat(id);
       await Promise.all([...this.active.keys()].map((id) => this.close(id)));
       await Promise.allSettled([...this.deliveries.values(), ...this.changes.values()]);
       await (await this.domain).close();
     });
+  }
+
+  private runRootCommand<T>(rootId: string, fn: () => Promise<T>): Promise<T> {
+    return this.serialize(this.commands, rootId, async () => {
+      const token = { rootId, active: true };
+      try {
+        return await this.commandRootContext.run(token, fn);
+      } finally {
+        token.active = false;
+      }
+    });
+  }
+
+  private hashPluginSchemas(plugins: readonly WorkerPluginToolSchema[]): string {
+    return createHash('sha256').update(JSON.stringify(plugins)).digest('hex');
+  }
+
+  private async evictWarmWorker(
+    workerId: string,
+    expectedBridge: Active['bridge'],
+    victimRootId: string,
+    reason: WorkerWarmEvictionReason,
+  ): Promise<void> {
+    const evictLocked = async () => {
+      const live = this.active.get(workerId);
+      if (!live || live.bridge !== expectedBridge) return;
+      const latest = (await this.domain).table('workers').get(workerId);
+      if (latest && ['running', 'starting'].includes(latest.state)) return;
+      await this.close(workerId);
+    };
+    if (reason === 'idle_timeout') {
+      await this.runRootCommand(victimRootId, evictLocked);
+      return;
+    }
+    const store = this.commandRootContext.getStore();
+    const heldRootId = store?.active ? store.rootId : undefined;
+    if (heldRootId === victimRootId) {
+      await evictLocked();
+    } else if (heldRootId !== undefined) {
+      // Cross-root eviction: enqueue asynchronously onto victim's root lock to prevent ABBA deadlock.
+      void this.runRootCommand(victimRootId, evictLocked).catch((error) => this.ctx.logger.error(error));
+    } else {
+      await this.runRootCommand(victimRootId, evictLocked);
+    }
   }
 
   private releaseDshSeat(workerId: string, clearAuth = false): void {
@@ -1036,7 +1097,7 @@ export class LocalWorkers {
     threadTarget?: string,
   ) {
     if (!this.bound(root.id)) throw new Error('Worker dispatch requires the bound Global root');
-    return this.serialize(this.commands, root.id, async () => {
+    return this.runRootCommand(root.id, async () => {
       const table = (await this.domain).table('workers');
       const workerId =
         'worker-' +
@@ -1302,45 +1363,74 @@ export class LocalWorkers {
       ? this.bindPluginApproval?.(root, row, assignment, callId, effectiveFrozen)
       : this.bindPluginApproval?.(root, row, assignment, callId);
     const initialPlugins = this.exportedPluginSchemas(root);
+    const pluginSignature = this.hashPluginSchemas(initialPlugins);
+    const acpLaunch = isCustomAcpWorkerRuntime(row.runtime) ? this.acpWorkers.get(row.runtime) : undefined;
+    const acpSignature = hashAcpLaunchSignature(acpLaunch);
+    const isBusy = ['running', 'starting'].includes(row.state);
     const live = this.active.get(row.workerId);
+    const wasWarm = this.warmPool.cancel(row.workerId);
     if (live) {
-      if (live.hasThread !== wantsThread) {
-        if (['running', 'starting'].includes(row.state)) {
-          throw new Error('Wait for the current worker turn to finish or stop it before changing thread delegation mode');
-        }
-        await this.close(row.workerId);
-      } else if (initialPlugins.length > 0 && !live.hasPlugins) {
-        if (['running', 'starting'].includes(row.state))
-          throw new Error('Wait for the current worker turn to finish or stop it before granting additional host tools');
-        await this.close(row.workerId);
-      } else if (live.hasComputer) {
-        const nextRelease = await this.ctx.nanoComputer.bindWorker(root, row.workerId, signal, { preserveExisting });
-        live.setComputerRelease(nextRelease);
-        live.setPermission(await resolvePermission());
-        live.setPluginApproval(await resolvePluginApproval());
-        return { cli: live.cli };
-      } else if (['running', 'starting'].includes(row.state)) {
-        // Never throw on normal owner follow-up while an external CLI without nano-computer MCP is still running.
-        const computerDeferred = (await this.ctx.nanoComputer.syncWorkerAuthOnly?.(root, row.workerId, signal)) === true;
-        live.setPermission(await resolvePermission());
-        live.setPluginApproval(await resolvePluginApproval());
-        return { cli: live.cli, ...(computerDeferred ? { computerDeferred: true } : {}) };
-      } else {
-        // Idle CLI without nano-computer MCP: close and re-open the same sessionId if computer_use is now authorized.
-        const shouldMountComputer = (await this.ctx.nanoComputer.syncWorkerAuthOnly?.(root, row.workerId, signal)) === true;
-        if (shouldMountComputer) {
+      try {
+        if (live.cli.ended) {
           await this.close(row.workerId);
-        } else {
+        } else if (isBusy) {
+          if (live.hasThread !== wantsThread) {
+            throw new Error('Wait for the current worker turn to finish or stop it before changing thread delegation mode');
+          }
+          if (initialPlugins.length > 0 && !live.hasPlugins) {
+            throw new Error('Wait for the current worker turn to finish or stop it before granting additional host tools');
+          }
+          if (live.hasComputer) {
+            const nextRelease = await this.ctx.nanoComputer.bindWorker(root, row.workerId, signal, { preserveExisting });
+            live.setComputerRelease(nextRelease);
+            live.setPermission(await resolvePermission());
+            live.setPluginApproval(await resolvePluginApproval());
+            return { cli: live.cli };
+          }
+          // Never throw on normal owner follow-up while an external CLI without nano-computer MCP is still running.
+          const computerDeferred = (await this.ctx.nanoComputer.syncWorkerAuthOnly?.(root, row.workerId, signal)) === true;
           live.setPermission(await resolvePermission());
           live.setPluginApproval(await resolvePluginApproval());
-          return { cli: live.cli };
+          return { cli: live.cli, ...(computerDeferred ? { computerDeferred: true } : {}) };
+        } else if (
+          live.hasThread !== wantsThread ||
+          live.acpSignature !== acpSignature ||
+          live.pluginSignature !== pluginSignature
+        ) {
+          await this.close(row.workerId);
+        } else if (live.hasComputer) {
+          const nextRelease = await this.ctx.nanoComputer.bindWorker(root, row.workerId, signal, { preserveExisting });
+          if (!nextRelease) {
+            // Computer use authorization was revoked while idle: rebuild without nano-computer MCP.
+            await this.close(row.workerId);
+          } else {
+            live.setComputerRelease(nextRelease);
+            live.setPermission(await resolvePermission());
+            live.setPluginApproval(await resolvePluginApproval());
+            return { cli: live.cli };
+          }
+        } else {
+          // Idle CLI without nano-computer MCP: close and re-open the same sessionId if computer_use is now authorized.
+          const shouldMountComputer = (await this.ctx.nanoComputer.syncWorkerAuthOnly?.(root, row.workerId, signal)) === true;
+          if (shouldMountComputer) {
+            await this.close(row.workerId);
+          } else {
+            live.setPermission(await resolvePermission());
+            live.setPluginApproval(await resolvePluginApproval());
+            return { cli: live.cli };
+          }
         }
+      } catch (error) {
+        if (wasWarm && !isBusy && this.active.get(row.workerId) === live) {
+          await this.close(row.workerId);
+        }
+        throw error;
       }
     }
     if (row.runtime === 'dsh') throw new Error('Expected a CLI worker');
     const cwd = root.session.header.cwd;
     if (!cwd) throw new Error('Worker workspace is unavailable');
-    const acpLaunch = isCustomAcpWorkerRuntime(row.runtime) ? this.acpWorkers.get(row.runtime) : undefined;
+    await this.warmPool.prepareForLaunch(row.workerId);
     const redactor = this.ensureWorkerRedactor(row.workerId, acpLaunch?.env);
     const redactText = (value: string) => (redactor ? redactor.redactText(value) : value);
     const redactJson = <T>(value: T): T => (redactor ? redactor.redactJson(value).value : value);
@@ -1367,14 +1457,17 @@ export class LocalWorkers {
     };
     const lifetime = new AbortController();
     let release = await this.ctx.nanoComputer.bindWorker(root, row.workerId, signal, { preserveExisting });
+    const releaseComputerSeat = () => {
+      release?.();
+      release = undefined;
+    };
     const setComputerRelease = (nextRelease: (() => void) | undefined) => {
       release = nextRelease;
     };
     const revoke = () => {
       if (lifetime.signal.aborted) return;
       lifetime.abort();
-      release?.();
-      release = undefined;
+      releaseComputerSeat();
     };
     let currentPermission = await resolvePermission();
     let currentPluginApproval = await resolvePluginApproval();
@@ -1452,6 +1545,7 @@ export class LocalWorkers {
           })
         : instructions;
       const fullInstructions = `${baseInstructions}${skillContext.instructionsSuffix}`;
+      let cliRef: Cli | undefined;
       const cli = await openCliWorker({
         runtime: row.runtime,
         acpLaunch,
@@ -1468,6 +1562,18 @@ export class LocalWorkers {
           : undefined,
         thread: bridge.thread,
         addDirs: skillContext.addDirs,
+        onActivity: () => {
+          if (cliRef && this.active.get(row.workerId)?.cli === cliRef && cliRef.ended) {
+            void this.runRootCommand(root.id, async () => {
+              const currentActive = this.active.get(row.workerId);
+              if (!currentActive || currentActive.cli !== cliRef) return;
+              const latest = (await this.domain).table('workers').get(row.workerId);
+              if (latest?.state === 'completed') {
+                await this.close(row.workerId);
+              }
+            }).catch((error) => this.ctx.logger.error(error));
+          }
+        },
         onModelsObserved: (models, defaultModel) => {
           if (row.runtime !== 'dsh') this.onModelsObserved?.(row.runtime, models, defaultModel);
         },
@@ -1608,8 +1714,10 @@ export class LocalWorkers {
         }),
         onEnd: async (id, state, text) => {
           if (this.muted.has(row.workerId)) return;
+          const turnActivationId = (await this.domain).table('workers').get(row.workerId)?.activationId;
           const isDelegated = this.isThreadDelegated(row.workerId);
           const suppressedHandback = this.suppressNextCliTurnEnd.delete(row.workerId);
+          let reportDeliveryFailed = false;
           try {
             if (isDelegated) {
               if (state === 'completed') {
@@ -1651,16 +1759,49 @@ export class LocalWorkers {
             const ending = state === 'completed' ? 'This turn ended. The worker will do no further work unless you send it more.'
               : state === 'interrupted' ? 'The worker was interrupted.' : 'The worker failed before it finished.';
             await notify('end:' + id, ending + '\n' + text, state, 'turn-end', text);
+          } catch (error) {
+            reportDeliveryFailed = true;
+            throw error;
           } finally {
-            // Release an idle CLI, unless a newer correction already restarted the same session.
-            void this.serialize(this.commands, root.id, async () => {
+            // Retain healthy completed CLIs in the bounded warm pool; fail-closed on errors, handback, or drift.
+            void this.runRootCommand(root.id, async () => {
+              const live = this.active.get(row.workerId);
+              if (!live || live.bridge !== bridge) return;
               const latest = (await this.domain).table('workers').get(row.workerId);
-              if (latest?.state === state && this.active.get(row.workerId)?.bridge === bridge)
+              if (reportDeliveryFailed) {
+                if (!latest || latest.activationId === turnActivationId || !['running', 'starting'].includes(latest.state)) {
+                  await this.close(row.workerId);
+                }
+                return;
+              }
+              if (latest?.state !== state) return;
+              const isStillDelegated = this.isThreadDelegated(row.workerId);
+              const canKeepWarm =
+                state === 'completed' &&
+                !suppressedHandback &&
+                !live.cli.ended &&
+                Boolean(latest.sessionId) &&
+                live.hasThread === isStillDelegated;
+              if (!canKeepWarm) {
                 await this.close(row.workerId);
+                return;
+              }
+              live.releaseComputerSeat();
+              const tier: WorkerWarmTier = isStillDelegated ? 'thread' : 'background';
+              const admitted = await this.warmPool.admit({
+                workerId: row.workerId,
+                runtime: row.runtime,
+                tier,
+                onEvict: (reason) => this.evictWarmWorker(row.workerId, bridge, root.id, reason),
+              });
+              if (!admitted.retained && this.active.get(row.workerId)?.bridge === bridge) {
+                await this.close(row.workerId);
+              }
             }).catch((error) => this.ctx.logger.error(error));
           }
         },
       });
+      cliRef = cli;
       this.active.set(row.workerId, {
         rootId: root.id,
         cli,
@@ -1668,6 +1809,9 @@ export class LocalWorkers {
         hasComputer: Boolean(bridge.computer),
         hasPlugins: Boolean(bridge.tools),
         hasThread: Boolean(bridge.thread),
+        acpSignature,
+        pluginSignature,
+        releaseComputerSeat,
         setComputerRelease,
         setPermission: (handler) => {
           currentPermission = handler;
@@ -1695,7 +1839,7 @@ export class LocalWorkers {
     threadTarget?: string,
   ) {
     if (!this.bound(root.id)) throw new Error('Worker controls require the bound Global root');
-    return this.serialize(this.commands, root.id, async () => {
+    return this.runRootCommand(root.id, async () => {
       let row = (await this.domain).table('workers').get(id);
       if (!row || row.rootId !== root.id) throw new Error('Worker does not belong to this Global session');
       signal.throwIfAborted();
@@ -1763,6 +1907,7 @@ export class LocalWorkers {
           active?.revoke();
           this.ctx.nanoComputer.releaseWorkerSeat?.(id, { clearAuth: true });
           if (active && ['running', 'starting'].includes(row.state)) await active.cli.stop();
+          await this.close(id);
           return { workerId: id, state: (await this.domain).table('workers').get(id)?.state };
         }
         if (!row.sessionId) throw new Error('The original CLI session was never established');
@@ -1808,7 +1953,7 @@ export class LocalWorkers {
   /** Reclaim thread ownership from an active delegated worker without necessarily killing it. */
   async undelegate(root: Agent, workerId: string, exec: ToolRunContext): Promise<Record<string, unknown>> {
     if (!this.bound(root.id)) throw new Error('Worker controls require the bound Global root');
-    return this.serialize(this.commands, root.id, async () => {
+    return this.runRootCommand(root.id, async () => {
       const row = (await this.domain).table('workers').get(workerId);
       if (!row || row.rootId !== root.id) throw new Error('Worker does not belong to this Global session');
       const res = await this.product().call(
@@ -1838,7 +1983,7 @@ export class LocalWorkers {
     images?: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }>,
     bindingCreatedAt?: number,
   ): Promise<{ delivered: boolean; state: WorkerRecord['state'] | 'missing' }> {
-    return this.serialize(this.commands, root.id, async () => {
+    return this.runRootCommand(root.id, async () => {
       const row = (await this.domain).table('workers').get(workerId);
       if (!row || row.rootId !== root.id || row.delegatedThreadTarget !== threadTarget || !this.isThreadDelegated(workerId) ||
           (bindingCreatedAt !== undefined && this.threadTargets.get(workerId)?.bindingCreatedAt !== bindingCreatedAt)) {
@@ -1924,7 +2069,7 @@ export class LocalWorkers {
     workerId: string,
     _reason: string,
   ): Promise<{ stopped: boolean; state: WorkerRecord['state'] | 'missing' }> {
-    return this.serialize(this.commands, root.id, async () => {
+    return this.runRootCommand(root.id, async () => {
       const row = (await this.domain).table('workers').get(workerId);
       if (!row || row.rootId !== root.id) return { stopped: false, state: 'missing' };
       this.mutedThreadStop.add(workerId);
@@ -1967,7 +2112,7 @@ export class LocalWorkers {
     workerId: string,
     _reason: string,
   ): Promise<{ released: true }> {
-    return this.serialize(this.commands, rootId, async () => {
+    return this.runRootCommand(rootId, async () => {
       this.clearThreadTarget(workerId);
       await this.clearStoredThreadBinding(workerId);
       this.onThreadBindingChanged?.(rootId, workerId);
@@ -1980,6 +2125,7 @@ export class LocalWorkers {
   }
 
   private async close(id: string) {
+    this.warmPool.cancel(id);
     this.releaseDshSeat(id);
     const active = this.active.get(id);
     if (!active) return;
@@ -1996,7 +2142,7 @@ export class LocalWorkers {
 
   /** Release only this root's external processes and DSH computer seats when its host ownership ends. */
   async stopRoot(rootId: string, options: { keepThreadDelegated?: boolean } = {}) {
-    await this.serialize(this.commands, rootId, async () => {
+    await this.runRootCommand(rootId, async () => {
       const keepThread = options.keepThreadDelegated === true;
       for (const [id, seat] of [...this.dshSeats]) {
         if (seat.rootId !== rootId) continue;

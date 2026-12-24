@@ -201,6 +201,8 @@ jobs:
         run: pnpm check:client-contracts
       - name: Check same-revision cross-boundary contracts
         run: pnpm inventory:contracts
+      - name: Exercise the critical Python client against the built IM service
+        run: node tests/integration/critical-im-client.mjs
       - name: Check packaged native interactive runtime
         run: pnpm check:ios-runtime
       - name: Node/pnpm-backed architecture and contract tests

@@ -403,6 +403,14 @@ impl TauriUiCoordinator {
             msg
         })?;
 
+        #[cfg(target_os = "macos")]
+        if let Err(e) = crate::macos_window_host::install_webview_host_content_view(&win) {
+            let _ = win.close();
+            let msg = format!("无法初始化 macOS 主窗口视图容器：{}", e);
+            append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
+            return Err(msg);
+        }
+
         let main_wv_builder = WebviewBuilder::new(MAIN_WEBVIEW_LABEL, WebviewUrl::External(url))
             // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
             .disable_drag_drop_handler()

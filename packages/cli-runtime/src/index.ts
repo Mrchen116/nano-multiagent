@@ -42,6 +42,7 @@ export * from './runtime/catalog-inspector.js';
 export * from './runtime/prompt-builder.js';
 export * from './runtime/handoff-store.js';
 export * from './runtime/thread-consumption.js';
+export * from './runtime/worker-warm-pool.js';
 export * from './runtime/cli-workers.js';
 export * from './runtime/cli-main-runtime.js';
 export * from './drivers/verify-reply.js';

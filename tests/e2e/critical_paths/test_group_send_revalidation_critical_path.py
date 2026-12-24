@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -120,15 +122,28 @@ def test_delayed_group_sends_reread_new_messages_before_counting(
                 if row["role"] == role and not row["guardian"]
             ]
 
+        # The same IM message has independent, collision-safe handles for each reader.
+        # Resolve through the isolated node's durable map before comparing exact IM IDs.
+        def canonical(role: str, ref: str) -> str:
+            db = Path(stub_llm_stack.wt_dir) / ".dsh-runtime" / node / "node.sqlite3"
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+                row = conn.execute(
+                    "SELECT value FROM tool_references WHERE agent_id=? AND kind='message' AND reference=?",
+                    (f"counter-{role.lower()}", ref),
+                ).fetchone()
+            assert row is not None, (role, ref)
+            return row[0]
+
         def snapshots(role: str) -> list[dict]:
             return [_results(request) for request in requests(role)]
 
         pending({f"{role}:0" for role in "ABCD"})
         assert messages() == []
         for role in "ABCD":
-            assert [m["id"] for m in snapshots(role)[-1]["read-0"]["messages"]] == [
-                initial
-            ]
+            assert [
+                canonical(role, m["id"])
+                for m in snapshots(role)[-1]["read-0"]["messages"]
+            ] == [initial]
         release("A:0")
         first = delivered(1)[0]
         assert first["content"].rsplit(" ", 1)[-1] == "1"
@@ -136,7 +151,9 @@ def test_delayed_group_sends_reread_new_messages_before_counting(
         pending({"D:1"})
         delayed = snapshots("D")[-1]
         assert delayed["draft-0"]["status"] == "held_for_revalidation"
-        assert [m["id"] for m in delayed["read-1"]["messages"]] == [first["id"]]
+        assert [canonical("D", m["id"]) for m in delayed["read-1"]["messages"]] == [
+            first["id"]
+        ]
         release("B:0")
         delivered(2)
         release("C:0")
@@ -175,7 +192,7 @@ def test_delayed_group_sends_reread_new_messages_before_counting(
                 ]
             )
             received = {
-                m["id"]: m
+                canonical(role, m["id"]): m
                 for index in range(rounds + 1)
                 for m in complete[f"read-{index}"]["messages"]
             }

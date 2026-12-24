@@ -544,6 +544,31 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNil(drafts.failure("chat", messageID: "card"))
     }
 
+    func testWebKitRoutesCardLinkThroughNativeChatWithoutReplacingTheCard() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Title("项目评审"), Text("[查看会议消息](/chat/c_a3lezz?message_id=m1)")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        var opened: [URL] = []
+        runtime.openURL = { opened.append($0) }
+        let (view, coordinator, window) = mount(runtime)
+        defer { window.isHidden = true; InteractiveWebContent.stop(view); runtime.leave(); _ = coordinator }
+        try await waitFor(view, "document.querySelector('a')?.innerText.includes('查看会议消息')")
+        let page = try XCTUnwrap(view.url)
+        _ = try await view.evaluateJavaScript("document.querySelector('a').click()")
+        for _ in 0..<100 where opened.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://im.example.test/chat/c_a3lezz?message_id=m1"])
+        XCTAssertEqual(view.url, page)
+        let visible = try await view.evaluateJavaScript("document.querySelector('a')?.innerText.includes('查看会议消息')")
+        XCTAssertEqual(visible as? Bool, true)
+
+        // A main-frame navigation outside the bundled document must be refused
+        // by WebKit's actual delegate, including builds with strict concurrency.
+        view.load(URLRequest(url: try XCTUnwrap(URL(string: "about:blank"))))
+        for _ in 0..<100 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(view.isLoading)
+        XCTAssertEqual(view.url, page)
+        XCTAssertEqual(opened.count, 1)
+    }
+
     func testOpenURLSupportsSafeRelativeIMPathsAndRejectsUnsafeSchemes() async throws {
         let (runtime, _) = try await makeRuntime(source: #"root = Col([Text("Links")])"#, catalog: "nano-iui-1")
         await runtime.load()
@@ -595,11 +620,28 @@ final class InteractiveRuntimeTests: XCTestCase {
     }
 
     private func waitFor(_ view: WKWebView, _ expression: String) async throws {
+        let started = ContinuousClock.now
+        var loadingPolls = 0
+        var scriptErrors = 0
+        var lastError = "none"
         for _ in 0..<300 {
-            if (try? await view.evaluateJavaScript(expression)) as? Bool == true { return }
+            if view.isLoading { loadingPolls += 1 }
+            do {
+                if try await view.evaluateJavaScript(expression) as? Bool == true { return }
+            } catch {
+                scriptErrors += 1
+                let failure = error as NSError
+                lastError = "\(failure.domain)/\(failure.code)"
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTFail("WebKit did not satisfy: \(expression)")
+        // Keep the same assertion budget. Never dump card text, URLs or bridge payloads.
+        XCTFail("""
+            WebKit did not satisfy: \(expression)
+            elapsed=\(started.duration(to: .now)) attached=\(view.window != nil) loading=\(view.isLoading) \
+            loadingPolls=\(loadingPolls)/300 progress=\(view.estimatedProgress) \
+            scriptErrors=\(scriptErrors) lastError=\(lastError)
+            """)
         throw NSError(domain: "InteractiveWebTest", code: 1)
     }
 

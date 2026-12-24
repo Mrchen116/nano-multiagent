@@ -232,6 +232,7 @@ struct ChatMessageView: View {
                 } else {
                     messageContent
                 }
+                updateWaitNotice
                 if hasMetadata { metadata }
             }.frame(maxWidth: .infinity, alignment: .leading)
         } else { bubble }
@@ -331,6 +332,7 @@ struct ChatMessageView: View {
                 } else {
                     bubbleMessageContent
                 }
+                updateWaitNotice
                 if hasMetadata { metadata }
             }
             if !mine { Spacer(minLength: 14) }
@@ -549,6 +551,16 @@ struct ChatMessageView: View {
                     }
                 }
     }
+    @ViewBuilder private var updateWaitNotice: some View {
+        if let wait = message.update_wait {
+            Text(wait.notice)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("message.updateWait")
+        }
+    }
+
     private var hasMetadata: Bool {
         if suppressDeliveryMetadata { return false }
         return (usesNativeTextSelectionMenu && contextMenuActions != nil)

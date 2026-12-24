@@ -29,6 +29,18 @@ import {
   ThreadConsumptionTracker,
   type ThreadDeliveryImage,
 } from './thread-consumption.js';
+import {
+  hashAcpLaunchSignature,
+  workerRuntimeFingerprintsEqual,
+  WorkerWarmPool,
+  type WorkerRuntimeFingerprint,
+  type WorkerWarmPoolPolicy,
+  type WorkerWarmTier,
+} from './worker-warm-pool.js';
+import {
+  CliWorkerWorkRecorder,
+  type CliWorkerWorkEvent,
+} from './cli-worker-work.js';
 
 interface ManagedWorkerHandle {
   workerId: string;
@@ -54,9 +66,10 @@ interface ManagedWorkerHandle {
   cliSessionId?: string;
   lastSummary: string;
   reports: Array<{ id: string; time: number; text: string }>;
-  events: Array<{ seq: number; time: number; type: string; data: Record<string, unknown> }>;
+  events: CliWorkerWorkEvent[];
   driver?: Awaited<ReturnType<typeof openCliWorker>>;
   bridge?: Awaited<ReturnType<typeof workerReportBridge>>;
+  runtimeFingerprint?: WorkerRuntimeFingerprint;
   closing?: Promise<void>;
 }
 
@@ -83,6 +96,12 @@ export interface LocalCliWorkersOptions {
   resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
   redact?: (text: string) => string;
   redactJson?: <T>(value: T) => T;
+  /** Optional shared warm pool across multiple session slots in the same runtime. */
+  warmPool?: WorkerWarmPool;
+  /** Optional warm pool policy override when constructing a standalone `LocalCliWorkers`. */
+  warmPoolPolicy?: Partial<WorkerWarmPoolPolicy>;
+  /** Optional clock provider for deterministic tests. */
+  nowMs?: () => number;
 }
 
 /**
@@ -95,8 +114,22 @@ export interface LocalCliWorkersOptions {
 export class LocalCliWorkers {
   private readonly workers = new Map<string, ManagedWorkerHandle>();
   private readonly threadConsumption = new ThreadConsumptionTracker();
+  private readonly warmPool: WorkerWarmPool;
+  private readonly workRecorder: CliWorkerWorkRecorder;
 
-  constructor(private readonly options: LocalCliWorkersOptions) {}
+  constructor(private readonly options: LocalCliWorkersOptions) {
+    this.warmPool = options.warmPool ?? new WorkerWarmPool({
+      policy: options.warmPoolPolicy,
+      nowMs: options.nowMs,
+    });
+    this.workRecorder = new CliWorkerWorkRecorder({
+      rootSessionId: options.rootSessionId,
+      ledger: options.ledger,
+      onWorkChanged: options.onWorkChanged,
+      redact: options.redact,
+      redactJson: options.redactJson,
+    });
+  }
 
   private flushThreadConsumed(worker: ManagedWorkerHandle): void {
     const thread = worker.thread;
@@ -171,6 +204,25 @@ export class LocalCliWorkers {
     return short;
   }
 
+  private computeRuntimeFingerprint(worker: ManagedWorkerHandle): WorkerRuntimeFingerprint {
+    const config = this.options.getConfig();
+    const acpLaunch = isCustomAcpWorkerRuntime(worker.runtime)
+      ? this.options.resolveAcpLaunch?.(worker.runtime)
+      : undefined;
+    const model =
+      worker.requestedModel ?? config.workerPolicy?.runtime_models?.[worker.runtime]?.default_model ?? undefined;
+    const reasoningEffort =
+      worker.requestedReasoningEffort ?? config.workerPolicy?.runtime_models?.[worker.runtime]?.reasoning_effort ?? undefined;
+    const hasComputer = Boolean(this.options.computer && config.toolAllowlist?.includes('computer_use'));
+    return {
+      hasThread: Boolean(worker.thread),
+      hasComputer,
+      model,
+      reasoningEffort,
+      acpSignature: hashAcpLaunchSignature(acpLaunch, this.options.executableOverrides?.[worker.runtime]),
+    };
+  }
+
   private closeWorkerRuntime(
     worker: ManagedWorkerHandle,
     expectedDriver?: Awaited<ReturnType<typeof openCliWorker>>,
@@ -182,9 +234,13 @@ export class LocalCliWorkers {
     if (expectedBridge && worker.bridge && worker.bridge !== expectedBridge) {
       return worker.closing ?? Promise.resolve();
     }
+    this.warmPool.cancel(worker.workerId);
     const driver = expectedDriver ?? worker.driver;
     const bridge = expectedBridge ?? worker.bridge;
-    if (worker.driver === driver) worker.driver = undefined;
+    if (worker.driver === driver) {
+      worker.driver = undefined;
+      worker.runtimeFingerprint = undefined;
+    }
     if (worker.bridge === bridge) worker.bridge = undefined;
     if (!driver && !bridge) return worker.closing ?? Promise.resolve();
     const prev = worker.closing ?? Promise.resolve();
@@ -225,7 +281,40 @@ export class LocalCliWorkers {
     if (totalTokens !== null) worker.settledTokens = (worker.settledTokens ?? 0) + totalTokens;
     else worker.missingTokens = true;
     this.emitWorkerChange(worker, worker.activeCallId, undefined, { id: randomUUID(), totalTokens });
-    void this.closeWorkerRuntime(worker, settledDriver, settledBridge);
+
+    const activeDriver = settledDriver ?? worker.driver;
+    const activeBridge = settledBridge ?? worker.bridge;
+    const canKeepWarm =
+      state === 'completed' &&
+      !worker.pendingHandback &&
+      Boolean(activeDriver && !activeDriver.ended) &&
+      Boolean(worker.cliSessionId) &&
+      worker.runtimeFingerprint?.hasThread === Boolean(worker.thread);
+
+    if (canKeepWarm && activeDriver) {
+      const tier: WorkerWarmTier = worker.thread ? 'thread' : 'background';
+      // Defer warm admission by one microtask so TurnEvents.onEnd settles events.finished before any capacity close.
+      void Promise.resolve().then(async () => {
+        if (worker.driver !== activeDriver || worker.bridge !== activeBridge || worker.state !== 'completed') return;
+        if (activeDriver.ended) {
+          await this.closeWorkerRuntime(worker, activeDriver, activeBridge);
+          return;
+        }
+        const admitted = await this.warmPool.admit({
+          workerId: worker.workerId,
+          runtime: worker.runtime,
+          tier,
+          onEvict: () => this.closeWorkerRuntime(worker, activeDriver, activeBridge),
+        });
+        if (!admitted.retained && worker.driver === activeDriver && worker.state === 'completed') {
+          await this.closeWorkerRuntime(worker, activeDriver, activeBridge);
+        }
+      });
+    } else {
+      this.warmPool.cancel(worker.workerId);
+      void this.closeWorkerRuntime(worker, settledDriver, settledBridge);
+    }
+
     if (worker.pendingHandback) {
       const report = JSON.stringify({
         ...worker.pendingHandback,
@@ -242,11 +331,20 @@ export class LocalCliWorkers {
     }
   }
 
-  private async ensureWorkerDriver(worker: ManagedWorkerHandle): Promise<Awaited<ReturnType<typeof openCliWorker>>> {
-    if (worker.driver && !worker.driver.ended) return worker.driver;
+  private async ensureWorkerDriver(
+    worker: ManagedWorkerHandle,
+    wasRunning: boolean,
+  ): Promise<Awaited<ReturnType<typeof openCliWorker>>> {
+    this.warmPool.cancel(worker.workerId);
+    if (worker.driver && !worker.driver.ended) {
+      if (wasRunning || workerRuntimeFingerprintsEqual(worker.runtimeFingerprint, this.computeRuntimeFingerprint(worker))) {
+        return worker.driver;
+      }
+    }
     if (worker.driver || worker.bridge) {
       await this.closeWorkerRuntime(worker);
     }
+    await this.warmPool.prepareForLaunch(worker.workerId);
     return this.openWorkerRuntime(worker, true);
   }
 
@@ -264,13 +362,14 @@ export class LocalCliWorkers {
     }
     const instruction = target ? `Your direct assignment to thread ${target} has resumed. Use thread_reply for user-visible replies.\n`
       : !worker.thread && worker.hadThreadOrigin ? 'Background work only. Thread tools are inactive. Return the result to the parent.\n' : '';
+    const wasRunning = worker.state === 'running' || worker.state === 'starting';
     try {
       worker.threadTurn = !!worker.thread;
       worker.state = 'running';
       worker.activeCallId = callId;
       this.emitWorkerChange(worker, callId);
       signal.throwIfAborted();
-      const driver = await this.ensureWorkerDriver(worker);
+      const driver = await this.ensureWorkerDriver(worker, wasRunning);
       signal.throwIfAborted();
       await driver.send(instruction + prompt);
     } catch (error) {
@@ -467,7 +566,7 @@ export class LocalCliWorkers {
     const bridge = await workerReportBridge(
       async (reportId, message) => {
         handle.reports.push({ id: reportId, time: Date.now(), text: message });
-        this.appendWorkerEvent(handle, 'assistant/message', {
+        this.workRecorder.appendEvent(handle, 'assistant/message', {
           turn: 1,
           message: { id: reportId, content: [{ type: 'text', text: message }] },
         });
@@ -491,6 +590,13 @@ export class LocalCliWorkers {
         handle.requestedModel ?? config.workerPolicy?.runtime_models?.[runtime]?.default_model ?? undefined;
       const effortOverride =
         handle.requestedReasoningEffort ?? config.workerPolicy?.runtime_models?.[runtime]?.reasoning_effort ?? undefined;
+      const runtimeFingerprint: WorkerRuntimeFingerprint = {
+        hasThread: Boolean(handle.thread),
+        hasComputer: Boolean(computerCall),
+        model: modelOverride,
+        reasoningEffort: effortOverride,
+        acpSignature: hashAcpLaunchSignature(acpLaunch, this.options.executableOverrides?.[runtime]),
+      };
 
       let driverRef: Awaited<ReturnType<typeof openCliWorker>> | undefined;
       const driver = await openCliWorker({
@@ -521,19 +627,26 @@ export class LocalCliWorkers {
         },
         onDetail: async (_id, detail: RuntimeWorkerDetail) => {
           if (isValidCliModelOutputDetail(detail)) this.flushThreadConsumed(handle);
-          this.recordWorkerDetail(handle, detail, handle.activeCallId);
+          this.workRecorder.recordDetail(handle, detail, handle.activeCallId);
         },
         onEnd: async (_id, state, text, usage) => this.finish(handle, state, text, usage, driverRef, bridge),
         onActivity: () => {
-          // A CLI can exit between turns, when the driver has no active turn to settle.
-          if (driverRef && handle.driver === driverRef && driverRef.ended && handle.thread && handle.state === 'completed') {
-            this.finish(handle, 'failed', 'Worker process exited between turns.', null, driverRef, bridge);
+          // A warm idle CLI can exit between turns when no turn is active.
+          if (driverRef && handle.driver === driverRef && driverRef.ended && handle.state === 'completed') {
+            if (handle.cliSessionId) {
+              // Silently drop the dead warm process/bridge while preserving the thread binding for cold resume.
+              this.warmPool.cancel(handle.workerId);
+              void this.closeWorkerRuntime(handle, driverRef, bridge);
+            } else if (handle.thread) {
+              this.finish(handle, 'failed', 'Worker process exited between turns.', null, driverRef, bridge);
+            }
           }
         },
       });
       driverRef = driver;
       handle.bridge = bridge;
       handle.driver = driver;
+      handle.runtimeFingerprint = runtimeFingerprint;
       if (driver.sessionId) handle.cliSessionId = driver.sessionId;
       return driver;
     } catch (error) {
@@ -543,6 +656,7 @@ export class LocalCliWorkers {
   }
 
   private async launch(handle: ManagedWorkerHandle, prompt: string) {
+    await this.warmPool.prepareForLaunch(handle.workerId);
     const driver = await this.openWorkerRuntime(handle, false);
     handle.state = 'running';
     this.emitWorkerChange(handle, handle.activeCallId);
@@ -604,7 +718,7 @@ export class LocalCliWorkers {
     try {
       worker.threadTurn = true;
       worker.state = 'running';
-      const driver = await this.ensureWorkerDriver(worker);
+      const driver = await this.ensureWorkerDriver(worker, wasRunning);
       if (messageId && !wasRunning) this.threadConsumption.recordPending(worker.workerId, messageId);
       await driver.send(deliveryText);
       if (messageId && wasRunning) {
@@ -641,35 +755,11 @@ export class LocalCliWorkers {
   }
 
   listWorkChildren(): RuntimeWorkCatalog {
-    return {
-      children: [...this.workers.values()].map(w => ({
-        kind: 'child',
-        nativeWorker: true,
-        id: w.workerId,
-        parentId: w.rootSessionId,
-        label: w.label,
-        mode: w.runtime,
-        depth: 1,
-        activity: w.state,
-        throughSeq: w.events.length,
-        modelVersion: '0:0',
-      })),
-    };
+    return this.workRecorder.listWorkChildren(this.workers.values());
   }
 
   workChildPage(childId: string, afterSeq = -1): RuntimeWorkPage {
-    const w = this.workers.get(childId);
-    const normalized = Math.max(-1, afterSeq);
-    const events = w ? w.events.filter(e => e.seq > normalized) : [];
-    const throughSeq = events.length > 0 ? events.at(-1)!.seq : normalized;
-    return {
-      durable: true,
-      events,
-      modelRuns: [],
-      modelVersion: '0:0',
-      throughSeq,
-      more: false,
-    };
+    return this.workRecorder.workChildPage(this.workers.get(childId), afterSeq);
   }
 
   hasActiveWorkers(): boolean {
@@ -687,46 +777,6 @@ export class LocalCliWorkers {
     await Promise.allSettled(list.map(w => this.closeWorkerRuntime(w)));
   }
 
-  private appendWorkerEvent(worker: ManagedWorkerHandle, type: string, data: Record<string, unknown>): void {
-    const seq = worker.events.length;
-    worker.events.push({ seq, time: Date.now(), type, data });
-  }
-
-  private sanitizeStructured<T>(value: T): T {
-    if (this.options.redactJson) return this.options.redactJson(value);
-    const redact = this.options.redact;
-    if (!redact) return value;
-    const walk = (item: unknown): unknown => {
-      if (typeof item === 'string') return redact(item);
-      if (Array.isArray(item)) return item.map(walk);
-      if (item && typeof item === 'object') {
-        return Object.fromEntries(Object.entries(item as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
-      }
-      return item;
-    };
-    return walk(value) as T;
-  }
-
-  private recordWorkerDetail(worker: ManagedWorkerHandle, rawDetail: RuntimeWorkerDetail, callId: string): void {
-    const detail = this.sanitizeStructured(rawDetail);
-    const fact = detail.fact;
-    if (fact.type === 'turn_started' && detail.turnId && !worker.launchedTurns.has(detail.turnId)) {
-      worker.launchedTurns.add(detail.turnId);
-      this.emitWorkerChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
-    }
-    if (fact.type === 'message' && typeof fact.payload.text === 'string') {
-      const role = fact.payload.role === 'user' ? 'user/message' : 'assistant/message';
-      this.appendWorkerEvent(
-        worker,
-        role,
-        role === 'user/message'
-          ? { id: randomUUID(), source: { kind: 'system' }, content: [{ type: 'text', text: fact.payload.text }] }
-          : { turn: 1, message: { id: randomUUID(), content: [{ type: 'text', text: fact.payload.text }] } },
-      );
-    }
-    this.emitWorkerChange(worker, callId, detail as unknown as Record<string, unknown>);
-  }
-
   private emitWorkerChange(
     worker: ManagedWorkerHandle,
     callId: string,
@@ -734,20 +784,6 @@ export class LocalCliWorkers {
     turnUsage?: { id: string; totalTokens: number | null },
     launch?: { callId: string; turnId: string },
   ): void {
-    this.options.ledger.recordWorkerChange(this.options.rootSessionId, {
-      id: randomUUID(),
-      time: Date.now(),
-      workerId: worker.workerId,
-      rootId: worker.rootSessionId,
-      callId,
-      label: worker.label,
-      runtime: worker.runtime,
-      ...(worker.runtimeDisplayName ? { runtimeDisplayName: worker.runtimeDisplayName } : {}),
-      state: worker.state,
-      ...(detail ? { detail } : {}),
-      ...(turnUsage ? { turnUsage } : {}),
-      ...(launch ? { launch } : {}),
-    });
-    this.options.onWorkChanged(this.options.rootSessionId);
+    this.workRecorder.emitChange(worker, callId, detail, turnUsage, launch);
   }
 }

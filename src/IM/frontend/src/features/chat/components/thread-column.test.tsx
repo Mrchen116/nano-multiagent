@@ -1,3 +1,4 @@
+import updateWaitCases from "../../../../../shared/message-update-wait.json";
 import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -26,6 +27,31 @@ const renderAvatar = (item: Message) => <Avatar id={item.sender_user_id} size={3
 const group: Conversation = {id: "group", type: "group", title: "Planning", participants: [],
   unread_count: 0, last_message_at: null, last_message_preview: null, participant_ids: [], direct_kind: null,
   owner_id: "me", creator_id: "me", is_pinned: false, is_muted: false, created_at: ""};
+
+it("keeps one thread reply as the node update notice changes and clears", async () => {
+  const client = createTestQueryClient();
+  const reply = {...message("waiting reply"), thread_root_message_id: root.id};
+  vi.mocked(createMessage).mockClear();
+  const view = () => render(withQueryClient(client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false} rootId={root.id}
+      onSent={() => {}} onClose={() => {}} mentionCandidates={[]} renderAvatar={renderAvatar}
+      renderBody={item => item.content} renderQuote={item => item.content} />,
+  ));
+  for (const [index, step] of updateWaitCases.entries()) {
+    vi.mocked(authFetchJson).mockResolvedValue({
+      root, following: false, items: [{type: "message", message: {...reply, ...step.snapshot}}],
+    });
+    if (!index) view();
+    else await act(async () => { await client.invalidateQueries({queryKey:["chat","thread",group.id,root.id]}); });
+    await waitFor(() => {
+      expect(screen.getAllByText(reply.content)).toHaveLength(1);
+      for (const {en} of updateWaitCases) {
+        if (en) expect(screen.queryAllByText(en)).toHaveLength(en === step.en ? 1 : 0);
+      }
+    });
+  }
+  expect(createMessage).not.toHaveBeenCalled();
+});
 
 it("locates the searched reply, quotes it in the same thread and retries failed optimistic bubbles with the same key", async () => {
   const first = message("first reply"), second = message("second reply");

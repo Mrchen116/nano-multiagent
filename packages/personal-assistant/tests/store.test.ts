@@ -55,10 +55,13 @@ it('adds cache buckets to uncached input once and keeps unknown cache fields abs
   expect(tokenUsage([event(0, 'assistant/message', { turn: 2, usage: { inputTokens: 10, outputTokens: 3 } })], 2)).toEqual({ context_used: 10, output: 3 });
 });
 
-it('projects native schedule admission with its original message identity across replay', () => {
+it.each([
+  {kind: 'schedule'},
+  {kind: 'nano-system', channel: 'schedule', lifecycle_revision: 1},
+])('projects schedule admission from $kind with its original message identity across replay', source => {
   const store = new NodeStore(':memory:', 'o');
   store.bind({ sessionId: 's', conversationId: 'chat', agentId: 'a', ownerId: 'o', cwd: '/tmp', revision: '1' });
-  const message = { id: 'native-schedule-id', content: [{ type: 'text', text: 'reminder' }], source: { kind: 'schedule' } };
+  const message = { id: 'native-schedule-id', content: [{ type: 'text', text: 'reminder' }], source };
   const events = [{ seq: 1, time: 1, type: 'agent/inbox/spliced', data: { inserted: [message] } }];
   try {
     store.recordEvents('s', events); store.recordEvents('s', events);
