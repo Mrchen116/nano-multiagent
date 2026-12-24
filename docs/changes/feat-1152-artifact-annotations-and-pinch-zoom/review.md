@@ -4,7 +4,7 @@
 
 - **Change Unit**: `feat-1152-artifact-annotations-and-pinch-zoom`
 - **Branch**: `unit/feat-1152-artifact-annotations-and-pinch-zoom` (base: `origin/develop @ 79443b452`)
-- **Reviewed HEAD**: 包含 M1–M4 实现、Review Group 1/2 闭环、macOS `WKWebView` 真机捏合实测（`fccdeb0da`）、Raft 对齐入模投影升级与真实 LLM 端到端验证及 Delta 审查闭环
+- **Reviewed HEAD**: `79ef8fe39`（含 M1–M4 实现、Review Group 1/2 闭环、macOS `WKWebView` 真机捏合实测 `fccdeb0da`、Raft 对齐入模投影升级与真实 LLM 端到端验证及 Delta Round 3 `Approved`）
 - **Overall Verdict**: `pass`
 
 ## 审查结果
@@ -12,8 +12,8 @@
 | 审查能力 | 审查轮次 | 判断 | 核心验证与证据摘要 |
 |---|---|---|---|
 | `change-design-reviewer` | Round 2 | `pass` | Gate 2 独立文档审查通过（Round 1 `6 CRITICAL / 5 WARNING / 3 NOTE` 全部收口至 `design.md` v2；Round 2 `0 CRITICAL / 0 WARNING`），核实沙箱 HTML DOM/W3C 选择器锚定、MD/PDF 多节点上下文匹配、悬浮卡实时滚动跟随与离屏折叠、图片跳转居中滚动、双轨捏合缩放以及跨包/协议边界。 |
-| `change-code-review` | Round 3 + Delta Round 2 | `pass` | 主体实现经 3 轮闭环（`40bf2ec6c` `Approved`）；后续 Raft 对齐入模投影增量经独立 Delta 审查闭环全部 4 项 WARNING（截断前提取 `<tag>` 与优先采用选择器叶节点、`compareDocumentPosition` 排除断连子树、`compactAnchorLabelText` 与结构化 JSON 同步转义不可见/双向控制符、未信 `payload.headings` 预截断），四份 canonical specs 已完整对齐。 |
-| `agent-context-review` | Round 3 + Delta Round 2 | `pass` | 核对 Raft 对齐的两层入模投影（`formatAttachmentAnnotationWhereForAgent`、`formatAttachmentAnnotationForAgent`、`formatAttachmentAnnotationsBatchForAgent`、`projectAttachmentAnnotationAnchorForAgent`）与隔离 `--profile daily` 真实模型（`codexOAuth:gpt-6.2-sol` / `Personal Agent`）端到端实测：真实点击 `prototype.html`「主会话 · 短/长未读对比」页签内列表项后，模型精准收到页签上下文、`<= 200` 字符 `css_selector` 与显式隔离的 `Page text (from the attachment, quoted):` 原文，自主下载源码并准确指出第 321 行文案、第 97 行 `.msg.unread-flash .bubble` 高亮规则与第 88 行 `.bubble li` 样式。 |
+| `change-code-review` | Round 3 + Delta Round 3 | `pass` | 主体实现经 3 轮闭环（`40bf2ec6c` `Approved`）；后续 Raft 对齐入模投影增量经独立 Delta 审查 3 轮闭环（`79ef8fe39` `Approved`，0 CRITICAL / 0 WARNING），四份 canonical specs 已完整对齐。 |
+| `agent-context-review` | Round 3 + Delta Round 3 | `pass` | 核对 Raft 对齐的两层入模投影（`formatAttachmentAnnotationWhereForAgent`、`formatAttachmentAnnotationForAgent`、`formatAttachmentAnnotationsBatchForAgent`、`projectAttachmentAnnotationAnchorForAgent`）与隔离 `--profile daily` 真实模型（`codexOAuth:gpt-6.2-sol` / `Personal Agent`）端到端实测：真实点击 `prototype.html`「主会话 · 短/长未读对比」页签内列表项后，模型精准收到页签上下文、`<= 200` 字符 `css_selector` 与显式隔离的 `Page text (from the attachment, quoted):` 原文，自主下载源码并准确指出第 321 行文案、第 97 行 `.msg.unread-flash .bubble` 高亮规则与第 88 行 `.bubble li` 样式；Delta Round 3 确认多行摘录保留换行且转义不可见/双向控制符。 |
 | `frontend-experience-review` | Round 2 | `pass` | 在隔离活栈（`1360×860`）结合真实 `prototype.html`、`image.png`、多重复短语/跨行内标签 Markdown 与双页 PDF 核验全部截图与原速 MP4；Round 1 的窄抽屉单行截断、边缘回收胶囊层级与关闭清空高亮均已修复，Round 2 对 `7b7eaad96` 判定 `Approved`。 |
 | `product-journey-review` | Round 2 + Real LLM | `pass` | 完整走通 2 条 Chromium 原速旅程录屏 + 1 次隔离 `Crewden 1152` macOS 真机双指捏合验证（用户确认图片与 PDF 手感 OK）+ 1 次真实 LLM（`codexOAuth:gpt-6.2-sol`）`html-dom` 批注端到端理解验证，全部通过且零控制台报错。 |
 
@@ -39,7 +39,8 @@
 | D-W1 | Delta `change-code-review` + `agent-context-review` | WARNING | `formatAttachmentAnnotationWhereForAgent` 从截断后 `css` 提取 `<tag>` 且优先读自由文本 `label`，深层选择器或英文文案标签可能误判 `<tag>` | closed | 改从截断前单行 `anchor.css_selector` 叶节点优先提取 `<tag>`，仅在叶节点无标签时回退 `label`，补单测覆盖。 |
 | D-W2 | Delta `change-code-review` | WARNING | `collectSectionContext` 使用 `compareDocumentPosition` 未排除 `DOCUMENT_POSITION_DISCONNECTED (1)` 且未过滤隐藏 `.active` tab | closed | 入口短接非元素节点、排除 `(pos & 1)` 断连子树，并在可见 `[role="tab"]` 中优先选活跃项。 |
 | D-W3 | Delta `agent-context-review` | WARNING | `compactAnchorLabelText` 与 `projectAttachmentAnnotationAnchorForAgent` 未同步净化/转义 `AGENT_UNSEEN_CHARS_RE`（含 `\u061C` 与 Unicode Tag 字符） | closed | 在 `compactAnchorLabelText` 剥离并在结构化 JSON 投影中转义 `AGENT_UNSEEN_CHARS_RE`，补单测覆盖。 |
-| D-W4 | Delta `change-code-review` | WARNING | `html-preview-bridge.ts` 对未信 iframe `payload.headings` 先全量 `.map` 再 `.slice` | closed | 改为 `.slice(0, MAX_HTML_HEADINGS * 4)` 预截断后再净化。 |
+| D-W4 | Delta `change-code-review` | WARNING | `html-preview-bridge.ts` 对未信 iframe `payload.headings` 先全量 `.map` 再 `.slice` | closed | `a42aca161`：改为 `.slice(0, MAX_HTML_HEADINGS * 4)` 预截断后再净化。 |
+| D-R2 | Delta Round 2 `agent-context-review` | WARNING | `\p{Cc}` 误匹配 `\n`/`\r`/`\t` 导致多行摘录被转义为 `\u000a`、标签/标题跨行粘词及先截断后转义可能突破 200 字符上限 | closed | `79ef8fe39`：先归一化空白再剥离不可见字符、多行摘录按行保留 `\n`、选择器先转义后截断至 `<= 200` 字符并补回归单测，经 Round 3 `Approved`。 |
 
 ## 自动化与实测验证清单
 
