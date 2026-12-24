@@ -26,6 +26,7 @@ import {
   type PersonalAssistantRuntime,
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
+import { ensureDesktopDriverRunning } from '@nano/cli-runtime';
 import { type AgentConfiguration } from '@nano/product-contracts';
 import { handleNodeAgentRoleRequest } from './agent-role.js';
 import { type WorkerCatalog } from './worker-catalog-service.js';
@@ -259,6 +260,36 @@ export function createNodeCommands(services: CommandServices) {
       } catch (err) {
         if (err instanceof BrowserPairingRequestError) return { error: { code: err.code, message: err.message } };
         return { error_code: 'browser_unavailable', message: 'Browser pairing is unavailable' };
+      }
+    },
+    'node.desktop_control.ensure': async (input) => {
+      const platform =
+        process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
+          ? process.platform
+          : 'other';
+      if (platform !== 'darwin') {
+        return {
+          desktop_permissions: { platform, available: false, state: 'unsupported' as const },
+          recovered: false,
+        };
+      }
+      try {
+        const result = await ensureDesktopDriverRunning(AbortSignal.timeout(10_000), {
+          repair: input.repair ?? true,
+          timeoutMs: 4_000,
+        });
+        return { desktop_permissions: result.status, recovered: result.recovered };
+      } catch (error) {
+        return {
+          desktop_permissions: {
+            platform: 'darwin' as const,
+            available: false,
+            state: 'start_failed' as const,
+            app_name: 'Cua Driver',
+            message: error instanceof Error ? error.message : String(error),
+          },
+          recovered: false,
+        };
       }
     },
     'node.wechat.setup.request': async (input) => {

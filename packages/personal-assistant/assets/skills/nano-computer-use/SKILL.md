@@ -15,7 +15,7 @@ Use `computer_use(surface, action, input)` proactively whenever a task benefits 
   - Operate only tabs owned by the current task, using fresh `ref` values from the latest `snapshot`. When the owner asks to see a screenshot in chat, pass the local image file path returned by `screenshot` to `send_message(local_images)`.
   - Browser `copy` / `paste` use the task's private virtual clipboard, not the system clipboard.
 - **Desktop (`surface: "desktop"`)**: Use on macOS nodes when the target information or action lives in a local native app (such as Notes, Calendar, Reminders, TextEdit, or Finder) with no dedicated tool.
-  1. Call `status` to verify `CuaDriver.app` and macOS Accessibility / Screen Recording permissions; ask the node owner to complete any missing local setup.
+  1. Call `status` to verify local desktop control readiness and macOS Accessibility / Screen Recording permissions (the node automatically prepares and starts the bundled `Cua Driver` helper when needed); if permissions are missing, ask the node owner to enable `Cua Driver` in macOS System Settings.
   2. Call `list_windows` with the app's exact macOS bundle identifier (`app`) and optional exact `title`. If multiple windows match and the intended one is ambiguous, ask the owner which window to use.
   3. Call `bind` with exact `{app, pid, window_id}`. Use `snapshot` for fresh `element_token` handles or `screenshot` for visual inspection.
   4. Keep all input inside the bound window without stealing foreground focus. If the host reports a focus change, stale token, or refused background delivery, re-inspect the target before retrying; report a block if the intended target cannot be re-established.

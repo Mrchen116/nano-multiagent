@@ -6,7 +6,7 @@ import {scheduleActions} from './runtime-rpc-schedule.js';
 import {approvalView, catalog, createProfile, nodeInfo, profile, settings, settingsRead, summaries, updateProfile} from './im-control-catalog.js';
 
 export {channelHttp, channelForm, wechatInput, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WeChatChannelSetupInput, type WeChatChannelSetupResponse} from './im-channel-http.js';
-export {type WireAgentConfig, type ConfigurationDisplay, type WireLiveModels, type DesktopPermissions, type PendingConfigOperation} from './im-control-catalog.js';
+export {type WireAgentConfig, type ConfigurationDisplay, type WireLiveModels, type DesktopPermissions, type DesktopPermissionState, type PendingConfigOperation} from './im-control-catalog.js';
 const text = z.string();
 const strings = z.array(text);
 const rpc = nodeCommands;
@@ -50,6 +50,16 @@ export const controlHttp = {
     return creationNodes.request({query:{include:'creation_capabilities'}});
   }},
   refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers,empty),
+  ensureDesktopControl:imJsonOperation(
+    `${node}/desktop-control/ensure`,
+    'POST',
+    z.object({
+      node_id:text,
+      desktop_permissions:rpc['node.desktop_control.ensure'].result.shape.desktop_permissions,
+      recovered:z.boolean(),
+    }),
+    rpc['node.desktop_control.ensure'].input,
+  ),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
     rpc['node.runtime_settings.update'].input),
   upsertAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id`,'PUT',

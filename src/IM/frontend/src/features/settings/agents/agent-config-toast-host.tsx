@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
 import { useAgentCapabilityQueueStore } from "./agent-capability-queue-store";
+import { resolveDesktopPermissionState } from "./agent-desktop-permissions-card";
 import { getAgentDetailState } from "./im-agent-config-api";
 import {
   notifyAgentConfigUpdated,
@@ -40,20 +41,24 @@ function describeDesktopPermissionNotice(
   if (!changedKeys.includes("feature:computer_use")) return null;
   if (ctx?.desiredComputerUse !== true) return null;
   const perms = ctx.desktopPermissions;
-  if (!perms || perms.platform !== "darwin") return null;
-  const missing: string[] = [];
-  if (perms.accessibility === false) missing.push(zh ? "辅助功能" : "Accessibility");
-  if (perms.screen_recording === false) missing.push(zh ? "屏幕录制" : "Screen Recording");
+  const state = resolveDesktopPermissionState(perms);
+  if (state === "unsupported" || state === "ready") return null;
+  const appName = perms?.app_name?.trim() || "Cua Driver";
   const host = ctx.computerName.trim() || (zh ? "运行电脑" : "your Mac");
-  if (missing.length > 0) {
-    return zh
-      ? `还需在 ${host} 上为 CuaDriver 开启系统权限（${missing.join("、")}）`
-      : `Enable ${missing.join(", ")} for CuaDriver on ${host}`;
+  if (state === "needs_permissions") {
+    const missing: string[] = [];
+    if (perms?.screen_recording === false) missing.push(zh ? "屏幕录制" : "Screen Recording");
+    if (perms?.accessibility === false) missing.push(zh ? "辅助功能" : "Accessibility");
+    if (missing.length > 0) {
+      return zh
+        ? `还需在 ${host} 上为「${appName}」开启系统权限（${missing.join("、")}）`
+        : `Enable ${missing.join(", ")} for ${appName} on ${host}`;
+    }
   }
-  if (perms.available === false) {
+  if (state === "start_failed" || state === "not_installed") {
     return zh
-      ? `还需在 ${host} 上打开桌面组件 CuaDriver`
-      : `Open CuaDriver on ${host} to use desktop control`;
+      ? `${host} 上的桌面控制组件暂未启动，可在能力页点击重试`
+      : `Desktop control component on ${host} is not running yet. Open Capabilities to retry.`;
   }
   return null;
 }

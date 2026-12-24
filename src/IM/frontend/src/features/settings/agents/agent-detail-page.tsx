@@ -20,6 +20,10 @@ import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capa
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
 import { AgentFeatureField, CollaborationScopeField, type FeatureItemStatus } from "./agent-behavior-fields";
 import {
+  AgentDesktopPermissionsCard,
+  desktopPermissionsNeedAttention,
+} from "./agent-desktop-permissions-card";
+import {
   projectOptimisticCapabilityConfig,
   useAgentCapabilityQueueStore,
   type CapabilityQueueItem,
@@ -1378,6 +1382,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       personal,
       zh,
       onConfirmed: (confirmed) => {
+        const wasComputerUse = baseConfig.current?.features?.computer_use === true;
         baseConfig.current = confirmed;
         const remaining = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? EMPTY_CAP_QUEUE;
         const projected = projectOptimisticCapabilityConfig(confirmed, remaining, capabilities, personal);
@@ -1407,6 +1412,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
         void queryClient.invalidateQueries({ queryKey: ["chat"] });
         void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
+        if (
+          !wasComputerUse &&
+          confirmed.features?.computer_use === true &&
+          capabilities?.desktop_permissions?.platform === "darwin" &&
+          capabilities.desktop_permissions.available === false
+        ) {
+          void settings.refreshCapabilitiesNow();
+        }
       },
       onPending: (pendingOp) => {
         queryClient.setQueryData<AgentDetailState | undefined>(
@@ -1935,18 +1948,20 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
   const desktopPermissions = capabilities.desktop_permissions ?? null;
+  const computerUseEnablingInFlight = capQueueItems.some(
+    item => item.targetKey === "feature:computer_use" && item.desiredEnabled === true && item.phase !== "error",
+  );
+  const effectiveDesktopPermissions =
+    desktopPermissions &&
+    desktopPermissions.platform === "darwin" &&
+    desktopPermissions.available === false &&
+    computerUseEnablingInFlight
+      ? { ...desktopPermissions, state: "starting" as const }
+      : desktopPermissions;
   const computerUseEnabled = features.some(f => f.key === "computer_use")
     ? effectiveFeatures.computer_use === true
     : effectiveTools.includes("computer_use");
-  const desktopPermissionsUnavailable = Boolean(
-    desktopPermissions && desktopPermissions.platform === "darwin" && desktopPermissions.available === false,
-  );
-  const missingMacPermissions: string[] = [];
-  if (desktopPermissions && desktopPermissions.platform === "darwin") {
-    if (desktopPermissions.accessibility === false) missingMacPermissions.push(t("agents.settings.desktopPermissionsAccessibility"));
-    if (desktopPermissions.screen_recording === false) missingMacPermissions.push(t("agents.settings.desktopPermissionsScreenRecording"));
-  }
-  const desktopPermissionsNeedsAction = desktopPermissionsUnavailable || missingMacPermissions.length > 0;
+  const desktopPermissionsNeedsAction = desktopPermissionsNeedAttention(effectiveDesktopPermissions);
   const computerUseNeedsPermission = computerUseEnabled && displayedNodeStatus === "online" && desktopPermissionsNeedsAction;
   const hasWaitingIdle =
     capQueueItems.some(item => item.phase === "waiting_idle") ||
@@ -2304,37 +2319,15 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         <section className="im-agent-card" tabIndex={-1} data-group="features">
           <h3 className="im-agent-card-title">{zh?"助手能做什么":"Features"}</h3>
           {featureControls(false)}
-          {computerUseEnabled && displayedNodeStatus === "online" && desktopPermissions?.platform === "darwin" && (
-            <div
-              data-testid="desktop-permissions-card"
-              className={`im-desktop-permissions-card ${desktopPermissionsNeedsAction ? "is-missing" : "is-ready"}`}
-            >
-              <div className="im-desktop-permissions-copy">
-                <p className="im-desktop-permissions-title">{t("agents.settings.desktopPermissionsTitle")}</p>
-                <p className="im-desktop-permissions-body">
-                  {missingMacPermissions.length > 0
-                    ? t("agents.settings.desktopPermissionsMissing", {
-                        computer: displayedNodeName,
-                        missing: missingMacPermissions.join(zh ? "、" : ", "),
-                      })
-                    : desktopPermissionsUnavailable
-                      ? t("agents.settings.desktopPermissionsDaemonUnavailable", {
-                          computer: displayedNodeName,
-                        })
-                      : t("agents.settings.desktopPermissionsReady")}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="im-settings-action shrink-0"
-                disabled={settings.refreshingPermissions}
-                onClick={() => void settings.refreshCapabilitiesNow()}
-              >
-                {settings.refreshingPermissions
-                  ? t("agents.settings.desktopPermissionsChecking")
-                  : t("agents.settings.desktopPermissionsRecheck")}
-              </button>
-            </div>
+          {computerUseEnabled && displayedNodeStatus === "online" && (
+            <AgentDesktopPermissionsCard
+              agentName={savedName || draft.display_name}
+              nodeId={displayedNodeId}
+              computerName={displayedNodeName}
+              perms={effectiveDesktopPermissions}
+              refreshing={settings.refreshingPermissions}
+              onRefresh={settings.refreshCapabilitiesNow}
+            />
           )}
           {displayedNodeId && computerUseEnabled && (
               <BrowserPairingSection
