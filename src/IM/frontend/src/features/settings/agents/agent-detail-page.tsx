@@ -19,6 +19,11 @@ import {
 import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capability-editor";
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
 import { AgentFeatureField, CollaborationScopeField, type FeatureItemStatus } from "./agent-behavior-fields";
+import {
+  projectOptimisticCapabilityConfig,
+  useAgentCapabilityQueueStore,
+  type CapabilityQueueItem,
+} from "./agent-capability-queue-store";
 import { useAgentConfigToastStore } from "./agent-config-toast-store";
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
 import { tr } from "./agent-work-text";
@@ -179,17 +184,7 @@ function hasHeartbeatCadenceDiff(
   return JSON.stringify(norm(a)) !== JSON.stringify(norm(b));
 }
 
-interface LocalCapabilityOp {
-  targetKey: string;
-  kind: "feature" | "tool" | "skill";
-  name: string;
-  desiredEnabled: boolean;
-  phase: "applying" | "waiting_idle" | "applied" | "error";
-  operationId?: string;
-  baseVersion?: number;
-  message?: string;
-  retryActions?: CapabilityAction[];
-}
+const EMPTY_CAP_QUEUE: CapabilityQueueItem[] = [];
 
 function validateDraft(draft: AgentConfigFormState) {
   const errors: Partial<Record<"display_name", string>> = {};
@@ -1204,8 +1199,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
   const [applyPending, setApplyPending] = useState(false);
-  const [localCapOp, setLocalCapOp] = useState<LocalCapabilityOp | null>(null);
-  const localCapClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const capQueueItems = useAgentCapabilityQueueStore(s => s.itemsByAgent[agentId]) ?? EMPTY_CAP_QUEUE;
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1236,9 +1230,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   useEffect(() => {
     return () => {
       if (savedResetTimer.current) clearTimeout(savedResetTimer.current);
-      if (localCapClearTimer.current) clearTimeout(localCapClearTimer.current);
+      useAgentCapabilityQueueStore.getState().detachCallbacks(agentId);
     };
-  }, []);
+  }, [agentId]);
 
   useEffect(() => {
     const store = useAgentConfigToastStore.getState();
@@ -1282,11 +1276,12 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const canManageRole = canManageOwner;
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const serverPendingOp = detailQuery.data?.pendingOperation ?? null;
-  const localCapBusy = localCapOp?.phase === "applying" || localCapOp?.phase === "waiting_idle";
+  const localCapBusy = capQueueItems.some(item => item.phase !== "error");
   const confirmationPending = applyPending || !!serverPendingOp;
   const basicReadOnly = settings.basicReadOnly || confirmationPending || deleting || roleEditor.saving;
   const capabilitiesReadOnly = settings.capabilitiesReadOnly || deleting || roleEditor.saving;
-  const capabilityActionLocked = capabilitiesReadOnly || localCapBusy || !!serverPendingOp;
+  // Never lock Tools/Skills or sibling switches while capability items are queued or waiting_idle.
+  const capabilityActionLocked = capabilitiesReadOnly;
   const readOnly = basicReadOnly || (!detailQuery.data?.ready && !settings.liveModelsReady && settings.readOnly);
   const testDisabled = !canManageRole || lifecycleState?.desired === "disabled" || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
   // Never raise a full-page yellow pending banner when live capabilities are available;
@@ -1302,11 +1297,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     setDraft(current => {
       if (!current || !baseConfig.current) {
         baseConfig.current = config;
-        return config;
+        const projected = projectOptimisticCapabilityConfig(config, capQueueItems, capabilities, personal);
+        return { ...config, ...projected };
       }
-      // Keep optimistic capability state while a single-item capability commit is waiting to settle.
+      // Keep optimistic capability projections while queued/waiting capability changes are settling.
       if (localCapBusy) {
-        return current;
+        baseConfig.current = config;
+        const projected = projectOptimisticCapabilityConfig(config, capQueueItems, capabilities, personal);
+        return {
+          ...current,
+          ...projected,
+          profile_version: config.profile_version,
+          updated_at: config.updated_at,
+        };
       }
       if (!sameEditableConfig(current, baseConfig.current, capabilities, personal) && !sameEditableConfig(current, config, capabilities, personal)) {
         return current;
@@ -1314,257 +1317,46 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       baseConfig.current = config;
       return config;
     });
-  }, [detailQuery.data?.config, capabilities, personal, localCapBusy]);
+  }, [detailQuery.data?.config, capabilities, personal, localCapBusy, capQueueItems]);
 
   // Reconcile pending operation settlement (via WS agent.config.updated or fallback 5s poll).
   useEffect(() => {
     if (!detailQuery.data) return;
-    if (!serverPendingOp) {
-      if (applyPending) {
-        const requested = mutation.variables;
-        if (requested?.runtime_verification) {
-          const confirmed = detailQuery.data.config;
-          if (detailQuery.data.ready && confirmed.profile_version > requested.profile_version &&
-              (confirmed.execution_mode ?? "super") === (requested.execution_mode ?? "super") &&
-              (confirmed.main_runtime ?? "dsh") === (requested.main_runtime ?? "dsh") &&
-              (confirmed.default_model ?? null) === requested.default_model) {
-            setSwitched((zh ? "已切换至 " : "Switched to ") + runtimeLabel(confirmed, mainRuntimes, platformDefaultModel));
-            setErrorMessage(null);
-            markSaved();
-          } else {
-            setErrorMessage(zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check.");
-          }
-        }
-        const savedCfg = detailQuery.data.config;
-        setDraft(current => {
-          if (!current?.signatureIntent || savedCfg.profile_version <= current.profile_version) return current;
-          const {signatureIntent, ...fields} = current;
-          if (savedCfg.signature_source !== signatureIntent.mode) return current;
-          if (signatureIntent.mode === "manual") fields.description = signatureIntent.text.trim();
-          if (!sameEditableConfig(fields, savedCfg, capabilities, personal)) return current;
-          baseConfig.current = savedCfg;
-          return savedCfg;
-        });
-        setApplyPending(false);
-      }
-      if (
-        localCapOp?.operationId &&
-        (localCapOp.phase === "waiting_idle" || localCapOp.phase === "applying")
-      ) {
+    useAgentCapabilityQueueStore
+      .getState()
+      .reconcileFromServer(agentId, detailQuery.data.config, serverPendingOp, settings.nodeState === "online");
+    if (!serverPendingOp && applyPending) {
+      const requested = mutation.variables;
+      if (requested?.runtime_verification) {
         const confirmed = detailQuery.data.config;
-        const settledOutcome = useAgentConfigToastStore.getState().lastOutcomesByOp[localCapOp.operationId];
-        if (confirmed.profile_version > (localCapOp.baseVersion ?? 0)) {
-          baseConfig.current = confirmed;
-          setDraft(current => current ? {
-            ...current,
-            features: confirmed.features,
-            tool_allowlist: confirmed.tool_allowlist,
-            skills: confirmed.skills,
-            skills_selection_mode: confirmed.skills_selection_mode,
-            profile_version: confirmed.profile_version,
-            updated_at: confirmed.updated_at,
-          } : confirmed);
-          setLocalCapOp(prev => prev ? { ...prev, phase: "applied", operationId: undefined } : null);
-          if (localCapClearTimer.current) clearTimeout(localCapClearTimer.current);
-          localCapClearTimer.current = setTimeout(() => {
-            setLocalCapOp(null);
-            localCapClearTimer.current = null;
-          }, 2_600);
+        if (detailQuery.data.ready && confirmed.profile_version > requested.profile_version &&
+            (confirmed.execution_mode ?? "super") === (requested.execution_mode ?? "super") &&
+            (confirmed.main_runtime ?? "dsh") === (requested.main_runtime ?? "dsh") &&
+            (confirmed.default_model ?? null) === requested.default_model) {
+          setSwitched((zh ? "已切换至 " : "Switched to ") + runtimeLabel(confirmed, mainRuntimes, platformDefaultModel));
+          setErrorMessage(null);
+          markSaved();
         } else {
-          // Settled without advancing profile_version -> background apply was rejected on the node.
-          baseConfig.current = confirmed;
-          setDraft(current => current ? {
-            ...current,
-            features: confirmed.features,
-            tool_allowlist: confirmed.tool_allowlist,
-            skills: confirmed.skills,
-            skills_selection_mode: confirmed.skills_selection_mode,
-            profile_version: confirmed.profile_version,
-            updated_at: confirmed.updated_at,
-          } : confirmed);
-          setLocalCapOp(prev => prev ? {
-            ...prev,
-            phase: "error",
-            operationId: undefined,
-            message: settledOutcome?.message || t("agents.settings.itemFailedHint"),
-          } : null);
+          setErrorMessage(zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check.");
         }
       }
+      const savedCfg = detailQuery.data.config;
+      setDraft(current => {
+        if (!current?.signatureIntent || savedCfg.profile_version <= current.profile_version) return current;
+        const {signatureIntent, ...fields} = current;
+        if (savedCfg.signature_source !== signatureIntent.mode) return current;
+        if (signatureIntent.mode === "manual") fields.description = signatureIntent.text.trim();
+        if (!sameEditableConfig(fields, savedCfg, capabilities, personal)) return current;
+        baseConfig.current = savedCfg;
+        return savedCfg;
+      });
+      setApplyPending(false);
     }
-  }, [serverPendingOp, detailQuery.data?.config.profile_version, detailQuery.data?.ready]);
+  }, [agentId, serverPendingOp, detailQuery.data?.config, detailQuery.data?.ready, settings.nodeState]);
 
-  async function commitCapabilityChange(nextCapDraft: CapabilityDraft, actions: CapabilityAction[]) {
+  function commitCapabilityChange(_nextCapDraft: CapabilityDraft, actions: CapabilityAction[]) {
     if (activeSection !== "abilities" && activeSection !== "automation") return;
-    const base = baseConfig.current ?? detailQuery.data?.config;
-    if (!base || !capabilities) return;
-    if (localCapBusy || serverPendingOp) {
-      // Revert optimistic capability draft if another operation became pending mid-check.
-      setDraft(current => current ? {
-        ...current,
-        features: base.features,
-        tool_allowlist: base.tool_allowlist,
-        skills: base.skills,
-        skills_selection_mode: base.skills_selection_mode,
-      } : base);
-      return;
-    }
-    const primary = actions[0];
-    if (!primary) return;
-    if (primary.kind === "feature" && primary.name === "computer_use") {
-      useAgentConfigToastStore.getState().recordDesiredComputerUse(agentId, primary.enabled);
-    }
-    const targetKey = `${primary.kind}:${primary.name}`;
-    if (localCapClearTimer.current) {
-      clearTimeout(localCapClearTimer.current);
-      localCapClearTimer.current = null;
-    }
-    setLocalCapOp({
-      targetKey,
-      kind: primary.kind,
-      name: primary.name,
-      desiredEnabled: primary.enabled,
-      phase: "applying",
-      baseVersion: base.profile_version,
-      retryActions: actions,
-    });
-    const mergedBase: AgentConfigFormState = normalizeAgentConfig(
-      {
-        ...base,
-        features: nextCapDraft.features,
-        tool_allowlist: nextCapDraft.tool_allowlist ?? [],
-        skills: nextCapDraft.skills ?? [],
-        skills_selection_mode: "explicit_denylist",
-      },
-      capabilities,
-      personal,
-    );
-    const {
-      updated_at: _updatedAt,
-      owner_id: _ownerId,
-      agent_id: _agentId,
-      workspace_root: _workspaceRoot,
-      workspace_is_default: _workspaceIsDefault,
-      node_id: _nodeId,
-      node_name: _nodeName,
-      node_status: _nodeStatus,
-      signature: _signature,
-      signature_source: _mode,
-      signature_status: _status,
-      signatureIntent: _sigIntent,
-      ...payload
-    } = mergedBase;
-    try {
-      const updated = await updateAgentConfig(agentId, payload);
-      const confirmed: AgentConfig = updated
-        ? {
-            ...updated,
-            node_id: updated.node_id ?? base.node_id ?? capabilities.node_id,
-            node_name: base.node_name ?? updated.node_name ?? null,
-            node_status: base.node_status ?? updated.node_status ?? capabilities.node_status ?? null,
-          }
-        : {
-            ...mergedBase,
-            profile_version: base.profile_version + 1,
-          };
-      // Rebase ONLY capability fields + profile_version onto baseConfig and draft,
-      // preserving any unsaved form edits in Settings or Heartbeat cadence.
-      baseConfig.current = confirmed;
-      setDraft(current => current ? {
-        ...current,
-        features: confirmed.features,
-        tool_allowlist: confirmed.tool_allowlist,
-        skills: confirmed.skills,
-        skills_selection_mode: confirmed.skills_selection_mode,
-        profile_version: confirmed.profile_version,
-        updated_at: confirmed.updated_at,
-      } : confirmed);
-      queryClient.setQueryData<AgentDetailState | undefined>(
-        ["settings", "agents", agentId, "detail-state"],
-        prev => prev ? { ...prev, config: confirmed, pendingOperation: null } : prev,
-      );
-      queryClient.setQueryData<AgentDetailState | undefined>(
-        ["settings", "agents", agentId, "saved"],
-        prev => prev ? { ...prev, config: confirmed, pendingOperation: null } : prev,
-      );
-      queryClient.setQueryData<AgentDetailState | undefined>(
-        ["settings", "agents", agentId, "models"],
-        prev => prev ? { ...prev, config: confirmed, pendingOperation: null } : prev,
-      );
-      setLocalCapOp({
-        targetKey,
-        kind: primary.kind,
-        name: primary.name,
-        desiredEnabled: primary.enabled,
-        phase: "applied",
-        baseVersion: confirmed.profile_version,
-      });
-      localCapClearTimer.current = setTimeout(() => {
-        setLocalCapOp(null);
-        localCapClearTimer.current = null;
-      }, 2_600);
-      void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
-      void queryClient.invalidateQueries({ queryKey: ["chat"] });
-      void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
-    } catch (error) {
-      if (isConfigApplyPendingError(error)) {
-        const reqErr = error instanceof AgentConfigRequestError ? error : null;
-        const reason = reqErr?.reason ?? "waiting_idle";
-        const operationId = reqErr?.operationId ?? "pending";
-        const changedKeys = reqErr?.changedKeys.length ? reqErr.changedKeys : [targetKey];
-        setLocalCapOp({
-          targetKey,
-          kind: primary.kind,
-          name: primary.name,
-          desiredEnabled: primary.enabled,
-          phase: reason === "applying" ? "applying" : "waiting_idle",
-          operationId,
-          baseVersion: base.profile_version,
-          retryActions: actions,
-        });
-        queryClient.setQueryData<AgentDetailState | undefined>(
-          ["settings", "agents", agentId, "detail-state"],
-          prev => prev ? {
-            ...prev,
-            pendingOperation: {
-              operation_id: operationId,
-              status: "pending",
-              changed_keys: changedKeys,
-              reason,
-              started_at: reqErr?.startedAt ?? new Date().toISOString(),
-            },
-          } : prev,
-        );
-        return;
-      }
-      // Revert ONLY capability fields back to the confirmed server baseline while preserving form drafts.
-      setDraft(current => current ? {
-        ...current,
-        features: base.features,
-        tool_allowlist: base.tool_allowlist,
-        skills: base.skills,
-        skills_selection_mode: base.skills_selection_mode,
-      } : base);
-      if (capabilityEditor.reject(error)) {
-        setLocalCapOp(null);
-        return;
-      }
-      const code = error instanceof AgentConfigRequestError ? error.code : null;
-      const nodeLabel = base.node_name ?? capabilities.node_name ?? base.node_id ?? "";
-      const friendlyMessage = code === "agent_node_offline"
-        ? (zh ? `${nodeLabel || "运行电脑"} 当前离线，暂无法生效` : `${nodeLabel || "Computer"} is offline`)
-        : code === "catalog_timeout" || code === "catalog_busy"
-          ? (zh ? "电脑响应较慢，本次修改未生效" : "Computer did not respond in time")
-          : getAgentConfigRequestDetail(error);
-      setLocalCapOp({
-        targetKey,
-        kind: primary.kind,
-        name: primary.name,
-        desiredEnabled: primary.enabled,
-        phase: "error",
-        message: friendlyMessage,
-        retryActions: actions,
-      });
-    }
+    useAgentCapabilityQueueStore.getState().enqueue(agentId, actions);
   }
 
   const capabilityEditor = useCapabilityEditor(
@@ -1576,6 +1368,66 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     activeSection,
     activeSection === "abilities" || activeSection === "automation" ? commitCapabilityChange : undefined,
   );
+
+  useEffect(() => {
+    const serverBase = baseConfig.current ?? detailQuery.data?.config;
+    if (!serverBase) return;
+    useAgentCapabilityQueueStore.getState().syncContext(agentId, {
+      serverBase,
+      capabilities: capabilities ?? null,
+      personal,
+      zh,
+      onConfirmed: (confirmed) => {
+        baseConfig.current = confirmed;
+        const remaining = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? EMPTY_CAP_QUEUE;
+        const projected = projectOptimisticCapabilityConfig(confirmed, remaining, capabilities, personal);
+        setDraft(current => current ? {
+          ...current,
+          ...projected,
+          profile_version: confirmed.profile_version,
+          updated_at: confirmed.updated_at,
+        } : { ...confirmed, ...projected });
+        queryClient.setQueryData<AgentDetailState | undefined>(
+          ["settings", "agents", agentId, "detail-state"],
+          prev => prev ? {
+            ...prev,
+            config: confirmed,
+            pendingOperation: null,
+            ...(capabilities ? { capabilities, liveCapabilities: true, liveModelsReady: true, ready: true } : {}),
+          } : prev,
+        );
+        queryClient.setQueryData<AgentDetailState | undefined>(
+          ["settings", "agents", agentId, "saved"],
+          prev => prev ? { ...prev, config: confirmed, pendingOperation: null } : prev,
+        );
+        queryClient.setQueryData<AgentDetailState | undefined>(
+          ["settings", "agents", agentId, "models"],
+          prev => prev ? { ...prev, config: confirmed, pendingOperation: null } : prev,
+        );
+        void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
+        void queryClient.invalidateQueries({ queryKey: ["chat"] });
+        void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
+      },
+      onPending: (pendingOp) => {
+        queryClient.setQueryData<AgentDetailState | undefined>(
+          ["settings", "agents", agentId, "detail-state"],
+          prev => prev ? { ...prev, pendingOperation: pendingOp } : prev,
+        );
+      },
+      onBlocksRejected: (error) => capabilityEditor.reject(error),
+      onVerifyNeeded: () => { void detailQuery.refetch(); },
+      onStateChanged: (latestBase) => {
+        baseConfig.current = latestBase;
+        const latestItems = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? EMPTY_CAP_QUEUE;
+        const projected = projectOptimisticCapabilityConfig(latestBase, latestItems, capabilities, personal);
+        setDraft(current =>
+          current
+            ? { ...current, ...projected, profile_version: latestBase.profile_version, updated_at: latestBase.updated_at }
+            : { ...latestBase, ...projected },
+        );
+      },
+    });
+  }, [agentId, detailQuery.data?.config, capabilities, personal, zh, queryClient]);
   const owningNode = detailQuery.data?.owningNode ?? null;
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
@@ -2096,38 +1948,52 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   }
   const desktopPermissionsNeedsAction = desktopPermissionsUnavailable || missingMacPermissions.length > 0;
   const computerUseNeedsPermission = computerUseEnabled && displayedNodeStatus === "online" && desktopPermissionsNeedsAction;
+  const hasWaitingIdle =
+    capQueueItems.some(item => item.phase === "waiting_idle") ||
+    Boolean(serverPendingOp && serverPendingOp.reason !== "applying");
   const derivedFeatureStates: Record<string, FeatureItemStatus> = {};
-  if (localCapOp?.kind === "feature") {
-    derivedFeatureStates[localCapOp.name] = {
-      phase: localCapOp.phase,
-      enabled: localCapOp.desiredEnabled,
-      message: localCapOp.message,
+  for (const item of capQueueItems) {
+    if (item.kind !== "feature") continue;
+    if (!item.showBusy && item.phase !== "error") continue;
+    derivedFeatureStates[item.name] = {
+      phase: item.phase === "queued" ? (hasWaitingIdle ? "waiting_idle" : "applying") : item.phase,
+      enabled: item.desiredEnabled,
+      message: item.message,
     };
   }
+  const localTrackedKeys = new Set(capQueueItems.map(item => item.targetKey));
   if (serverPendingOp) {
     const pendingPhase: FeatureItemStatus["phase"] = serverPendingOp.reason === "applying" ? "applying" : "waiting_idle";
     for (const changed of serverPendingOp.changed_keys ?? []) {
+      if (pendingPhase === "applying" && localTrackedKeys.has(changed)) continue;
       if (changed.startsWith("feature:")) {
         const featureKey = changed.slice("feature:".length);
-        derivedFeatureStates[featureKey] = {
-          ...(derivedFeatureStates[featureKey] ?? {}),
-          phase: pendingPhase,
-        };
+        if (!derivedFeatureStates[featureKey]) {
+          derivedFeatureStates[featureKey] = { phase: pendingPhase };
+        }
       }
     }
   }
-  let toolsSkillsStatus: { phase: FeatureItemStatus["phase"]; label: string; message?: string } | null = null;
-  if (localCapOp && (localCapOp.kind === "tool" || localCapOp.kind === "skill")) {
+  let toolsSkillsStatus: { targetKey?: string; phase: FeatureItemStatus["phase"]; label: string; message?: string } | null = null;
+  const visibleToolSkillItem = capQueueItems.find(
+    item => (item.kind === "tool" || item.kind === "skill") && (item.showBusy || item.phase === "error"),
+  );
+  if (visibleToolSkillItem) {
     toolsSkillsStatus = {
-      phase: localCapOp.phase,
-      label: localCapOp.name,
-      message: localCapOp.message,
+      targetKey: visibleToolSkillItem.targetKey,
+      phase: visibleToolSkillItem.phase === "queued" ? (hasWaitingIdle ? "waiting_idle" : "applying") : visibleToolSkillItem.phase,
+      label: visibleToolSkillItem.name,
+      message: visibleToolSkillItem.message,
     };
   } else if (serverPendingOp) {
-    const hit = (serverPendingOp.changed_keys ?? []).find(k => k.startsWith("tool:") || k.startsWith("skill:"));
+    const pendingPhase: FeatureItemStatus["phase"] = serverPendingOp.reason === "applying" ? "applying" : "waiting_idle";
+    const hit = (serverPendingOp.changed_keys ?? []).find(
+      k => (k.startsWith("tool:") || k.startsWith("skill:")) && !(pendingPhase === "applying" && localTrackedKeys.has(k)),
+    );
     if (hit) {
       toolsSkillsStatus = {
-        phase: serverPendingOp.reason === "applying" ? "applying" : "waiting_idle",
+        targetKey: hit,
+        phase: pendingPhase,
         label: hit.slice(hit.indexOf(":") + 1),
       };
     }
@@ -2140,19 +2006,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       readOnly={capabilitiesReadOnly}
       liveMode={activeSection === "abilities" || activeSection === "automation"}
       itemStates={derivedFeatureStates}
-      lockedByPending={localCapBusy || Boolean(serverPendingOp)}
       needsPermissionKeys={computerUseNeedsPermission ? ["computer_use"] : []}
       capabilitiesKnown={capabilitiesKnown}
       unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
       onRetryItem={(key) => {
-        if (localCapOp?.kind === "feature" && localCapOp.name === key && localCapOp.retryActions?.length) {
-          void capabilityEditor.apply(localCapOp.retryActions);
-        }
+        useAgentCapabilityQueueStore.getState().retryItem(agentId, `feature:${key}`);
       }}
       onDismissError={(key) => {
-        if (localCapOp?.kind === "feature" && localCapOp.name === key) {
-          setLocalCapOp(null);
-        }
+        useAgentCapabilityQueueStore.getState().dismissItem(agentId, `feature:${key}`);
       }}
       onToggle={(key, value) => {
         setErrorMessage(null);
@@ -2501,22 +2362,33 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                   <span className="im-feature-status-pill is-waiting">{t("agents.settings.itemWaitingIdle")}</span>
                   <span className="im-feature-slot-text is-waiting">{t("agents.settings.itemWaitingIdleHint")}</span>
                 </>
-              ) : toolsSkillsStatus?.phase === "applied" ? (
-                <span className="im-feature-status-pill is-applied">
-                  {localCapOp?.desiredEnabled === false ? t("agents.settings.itemTurnedOff") : t("agents.settings.itemApplied")}
-                </span>
+              ) : toolsSkillsStatus?.phase === "verifying" ? (
+                <>
+                  <span className="im-feature-status-pill is-verifying">{t("agents.settings.itemVerifying")}</span>
+                  <span className="im-feature-slot-text is-verifying">{t("agents.settings.itemVerifyingHint")}</span>
+                </>
               ) : toolsSkillsStatus?.phase === "error" ? (
                 <span className="im-feature-slot-error">
                   <span className="im-feature-status-pill is-error">{t("agents.settings.itemFailed")}</span>
                   <span className="im-feature-slot-text is-error">{toolsSkillsStatus.message || t("agents.settings.itemFailedHint")}</span>
-                  {localCapOp?.retryActions?.length && (
-                    <button type="button" className="im-feature-slot-btn" onClick={() => void capabilityEditor.apply(localCapOp.retryActions!)}>
-                      {zh ? "重试" : "Retry"}
-                    </button>
+                  {toolsSkillsStatus.targetKey && (
+                    <>
+                      <button
+                        type="button"
+                        className="im-feature-slot-btn"
+                        onClick={() => useAgentCapabilityQueueStore.getState().retryItem(agentId, toolsSkillsStatus!.targetKey!)}
+                      >
+                        {zh ? "重试" : "Retry"}
+                      </button>
+                      <button
+                        type="button"
+                        className="im-feature-slot-btn is-muted"
+                        onClick={() => useAgentCapabilityQueueStore.getState().dismissItem(agentId, toolsSkillsStatus!.targetKey!)}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </>
                   )}
-                  <button type="button" className="im-feature-slot-btn is-muted" onClick={() => setLocalCapOp(null)}>
-                    {t("common.cancel")}
-                  </button>
                 </span>
               ) : null}
             </div>

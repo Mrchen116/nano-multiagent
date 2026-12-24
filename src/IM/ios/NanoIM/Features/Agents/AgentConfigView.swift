@@ -48,12 +48,13 @@ enum ActiveAgentConfigScreen {
 }
 
 struct LocalCapabilityOperation: Sendable {
-    enum Phase: Equatable, Sendable { case applying, waitingIdle, applied, error }
+    enum Phase: Equatable, Sendable { case queued, applying, waitingIdle, verifying, error }
     var targetKey: String
     var kind: String
     var name: String
     var desiredEnabled: Bool
     var phase: Phase
+    var showBusy: Bool = false
     var operationId: String? = nil
     var baseVersion: Int = 0
     var message: String? = nil
@@ -207,8 +208,9 @@ struct AgentConfigView: View {
     @State private var busy = false
     @State private var pending = false
     @State private var pendingOperation: AgentPendingOperation? = nil
-    @State private var localCapOp: LocalCapabilityOperation? = nil
-    @State private var localCapClearTask: Task<Void, Never>? = nil
+    @State private var capQueue: [LocalCapabilityOperation] = []
+    @State private var drainingCapQueue = false
+    @State private var busyRevealTask: Task<Void, Never>? = nil
     @State private var refreshingPermissions = false
     @State private var conflicted = false
     @State private var currentConfig: AgentConfig?
@@ -278,7 +280,7 @@ struct AgentConfigView: View {
     }
 
     private var hasActivePendingCap: Bool {
-        pendingOperation != nil || localCapOp?.phase == .applying || localCapOp?.phase == .waitingIdle
+        pendingOperation != nil || capQueue.contains { $0.phase != .error }
     }
 
     private var testDisabled: Bool {
@@ -425,7 +427,7 @@ struct AgentConfigView: View {
                 ActiveAgentConfigScreen.activeAgentID = nil
             }
             timeoutRetryTask?.cancel()
-            localCapClearTask?.cancel()
+            busyRevealTask?.cancel()
             runtimeCheck.cancel(client)
             modelTest.cancel(client)
         }
@@ -506,22 +508,17 @@ struct AgentConfigView: View {
             let eventOpId = data["operation_id"].stringValue
             let eventStatus = data["status"].stringValue
             let eventMessage = data["message"].stringValue
-            if eventStatus == "rejected",
-               let op = localCapOp,
-               eventOpId == nil || op.operationId == nil || op.operationId == eventOpId {
-                localCapOp = LocalCapabilityOperation(
-                    targetKey: op.targetKey,
-                    kind: op.kind,
-                    name: op.name,
-                    desiredEnabled: op.desiredEnabled,
-                    phase: .error,
-                    operationId: nil,
-                    baseVersion: op.baseVersion,
-                    message: eventMessage ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel."),
-                    retryActions: op.retryActions
-                )
+            if eventStatus == "rejected" {
+                for idx in capQueue.indices where capQueue[idx].phase == .waitingIdle || capQueue[idx].phase == .applying {
+                    if eventOpId == nil || capQueue[idx].operationId == nil || capQueue[idx].operationId == eventOpId {
+                        capQueue[idx].phase = .error
+                        capQueue[idx].showBusy = true
+                        capQueue[idx].operationId = nil
+                        capQueue[idx].message = eventMessage ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
+                    }
+                }
             }
-            if eventStatus == "rejected" && !pending && pendingOperation == nil && localCapOp == nil {
+            if eventStatus == "rejected" && !pending && pendingOperation == nil && capQueue.isEmpty {
                 return
             }
             Task { await loadFullSettings(preserveError: true) }
@@ -1029,19 +1026,19 @@ struct AgentConfigView: View {
                 resolvedFeatures: resolved,
                 personal: personal,
                 workMode: draft.work_mode,
-                disabled: configurationDisabled || checkingCapability,
-                lockedByPending: hasActivePendingCap,
+                disabled: configurationDisabled,
                 needsPermissionKeys: computerUseNeedsPerm ? ["computer_use"] : [],
                 itemStates: derivedFeatureStatuses,
                 onRetryItem: { key in
-                    if localCapOp?.kind == "feature", localCapOp?.name == key, let retry = localCapOp?.retryActions, !retry.isEmpty {
-                        changeCapabilities(retry)
+                    let targetKey = "feature:" + key
+                    if let item = capQueue.first(where: { $0.targetKey == targetKey && $0.phase == .error }), !item.retryActions.isEmpty {
+                        changeCapabilities(item.retryActions)
                     }
                 },
                 onDismissError: { key in
-                    if localCapOp?.kind == "feature", localCapOp?.name == key {
-                        localCapOp = nil
-                    }
+                    let targetKey = "feature:" + key
+                    capQueue.removeAll { $0.targetKey == targetKey && $0.phase == .error }
+                    reprojectCapabilityDraft()
                 },
                 onCapabilityChange: changeCapabilities
             )
@@ -1056,35 +1053,46 @@ struct AgentConfigView: View {
     }
 
     private var derivedFeatureStatuses: [String: LocalCapabilityOperation] {
+        let hasWaitingIdle = capQueue.contains { $0.phase == .waitingIdle } || (pendingOperation != nil && pendingOperation?.reason != "applying")
         var map: [String: LocalCapabilityOperation] = [:]
-        if let localCapOp, localCapOp.kind == "feature" {
-            map[localCapOp.name] = localCapOp
+        for item in capQueue where item.kind == "feature" && (item.showBusy || item.phase == .error) {
+            var display = item
+            if display.phase == .queued { display.phase = hasWaitingIdle ? .waitingIdle : .applying }
+            map[item.name] = display
         }
+        let localTrackedKeys = Set(capQueue.map(\.targetKey))
         if let pendingOperation {
             let phase: LocalCapabilityOperation.Phase = pendingOperation.reason == "applying" ? .applying : .waitingIdle
             for changed in pendingOperation.changed_keys ?? [] where changed.hasPrefix("feature:") {
+                if phase == .applying && localTrackedKeys.contains(changed) { continue }
                 let key = String(changed.dropFirst("feature:".count))
-                var item = map[key] ?? LocalCapabilityOperation(targetKey: changed, kind: "feature", name: key, desiredEnabled: true, phase: phase)
-                item.phase = phase
-                item.operationId = pendingOperation.operation_id
-                map[key] = item
+                if map[key] == nil {
+                    map[key] = LocalCapabilityOperation(targetKey: changed, kind: "feature", name: key, desiredEnabled: true, phase: phase, showBusy: true, operationId: pendingOperation.operation_id)
+                }
             }
         }
         return map
     }
 
     private func derivedSubpageStatus(kind: String) -> LocalCapabilityOperation? {
-        if let localCapOp, localCapOp.kind == kind { return localCapOp }
+        let hasWaitingIdle = capQueue.contains { $0.phase == .waitingIdle } || (pendingOperation != nil && pendingOperation?.reason != "applying")
+        if var hit = capQueue.first(where: { $0.kind == kind && ($0.showBusy || $0.phase == .error) }) {
+            if hit.phase == .queued { hit.phase = hasWaitingIdle ? .waitingIdle : .applying }
+            return hit
+        }
         guard let pendingOperation else { return nil }
+        let phase: LocalCapabilityOperation.Phase = pendingOperation.reason == "applying" ? .applying : .waitingIdle
+        let localTrackedKeys = Set(capQueue.map(\.targetKey))
         let prefix = kind + ":"
-        if let hit = (pendingOperation.changed_keys ?? []).first(where: { $0.hasPrefix(prefix) }) {
+        if let hit = (pendingOperation.changed_keys ?? []).first(where: { $0.hasPrefix(prefix) && !(phase == .applying && localTrackedKeys.contains($0)) }) {
             let name = String(hit.dropFirst(prefix.count))
             return LocalCapabilityOperation(
                 targetKey: hit,
                 kind: kind,
                 name: name,
                 desiredEnabled: true,
-                phase: pendingOperation.reason == "applying" ? .applying : .waitingIdle,
+                phase: phase,
+                showBusy: true,
                 operationId: pendingOperation.operation_id
             )
         }
@@ -1193,14 +1201,19 @@ struct AgentConfigView: View {
                         showFeatures: false,
                         capabilities: capabilities,
                         personal: personal,
-                        disabled: configurationDisabled || hasActivePendingCap,
+                        disabled: configurationDisabled,
                         onCapabilityChange: changeCapabilities,
                         capabilityToast: $capabilityToast,
                         inlineStatus: derivedSubpageStatus(kind: "tool"),
                         onRetryInline: {
-                            if let retry = localCapOp?.retryActions, !retry.isEmpty { changeCapabilities(retry) }
+                            if let item = capQueue.first(where: { $0.kind == "tool" && $0.phase == .error }), !item.retryActions.isEmpty {
+                                changeCapabilities(item.retryActions)
+                            }
                         },
-                        onDismissInlineError: { localCapOp = nil }
+                        onDismissInlineError: {
+                            capQueue.removeAll { $0.kind == "tool" && $0.phase == .error }
+                            reprojectCapabilityDraft()
+                        }
                     )
                 } label: {
                     capabilityTile(
@@ -1218,14 +1231,19 @@ struct AgentConfigView: View {
                         draft: $draft,
                         capabilities: capabilities,
                         personal: personal,
-                        disabled: configurationDisabled || hasActivePendingCap,
+                        disabled: configurationDisabled,
                         onCapabilityChange: changeCapabilities,
                         capabilityToast: $capabilityToast,
                         inlineStatus: derivedSubpageStatus(kind: "skill"),
                         onRetryInline: {
-                            if let retry = localCapOp?.retryActions, !retry.isEmpty { changeCapabilities(retry) }
+                            if let item = capQueue.first(where: { $0.kind == "skill" && $0.phase == .error }), !item.retryActions.isEmpty {
+                                changeCapabilities(item.retryActions)
+                            }
                         },
-                        onDismissInlineError: { localCapOp = nil }
+                        onDismissInlineError: {
+                            capQueue.removeAll { $0.kind == "skill" && $0.phase == .error }
+                            reprojectCapabilityDraft()
+                        }
                     )
                 } label: {
                     capabilityTile(
@@ -1483,9 +1501,8 @@ struct AgentConfigView: View {
     private func changeCapabilities(_ actions: [CapabilityAction]) {
         guard let action = actions.first else { return }
         capabilityToast = nil
-        guard let capabilities, !checkingCapability else { return }
+        guard let capabilities else { return }
         let immediateCommit = entry == .abilities || entry == .automation
-        if immediateCommit && hasActivePendingCap { return }
         var candidate = draft
         let blocks = candidate.changeCapabilities(actions, capabilities: capabilities, personal: personal)
         if let block = blocks.first {
@@ -1502,7 +1519,7 @@ struct AgentConfigView: View {
         if removed.isEmpty {
             draft = candidate
             if immediateCommit {
-                Task { await commitCapabilityChange(actions: actions, nextDraft: candidate) }
+                enqueueCapabilityChange(actions: actions)
             }
             return
         }
@@ -1525,72 +1542,106 @@ struct AgentConfigView: View {
                     return
                 }
                 if immediateCommit {
-                    await commitCapabilityChange(actions: actions, nextDraft: next)
+                    enqueueCapabilityChange(actions: actions)
                 }
             } catch { capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name) }
         }
     }
 
-    private func commitCapabilityChange(actions: [CapabilityAction], nextDraft: AgentDraft) async {
-        guard let base = config, let primary = actions.first else { return }
-        if primary.kind == "feature" && primary.name == "computer_use" {
-            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
-            ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
-                computerName: computerName,
-                permissions: capabilities?.desktop_permissions,
-                desiredComputerUse: primary.enabled
-            )
+    private func reprojectCapabilityDraft() {
+        guard let base = config, let capabilities else { return }
+        var projected = base.draft
+        for item in capQueue where item.phase != .error {
+            _ = projected.changeCapabilities(item.retryActions, capabilities: capabilities, personal: personal)
+            projected.tool_allowlist = projected.sanitizeStaticTools(personal: personal, capabilities: capabilities)
         }
-        localCapClearTask?.cancel()
+        draft.features = projected.features
+        draft.tool_allowlist = projected.tool_allowlist
+        draft.skills = projected.skills
+        draft.skills_selection_mode = "explicit_denylist"
+    }
+
+    private func enqueueCapabilityChange(actions: [CapabilityAction]) {
+        guard let primary = actions.first else { return }
         let targetKey = primary.kind + ":" + primary.name
-        localCapOp = LocalCapabilityOperation(
+        let hasWaiting = capQueue.contains { $0.phase == .waitingIdle || $0.phase == .verifying } || pendingOperation != nil
+        let entry = LocalCapabilityOperation(
             targetKey: targetKey,
             kind: primary.kind,
             name: primary.name,
             desiredEnabled: primary.enabled,
-            phase: .applying,
-            baseVersion: base.profile_version,
+            phase: .queued,
+            showBusy: hasWaiting,
             retryActions: actions
         )
+        if let idx = capQueue.firstIndex(where: { $0.targetKey == targetKey && ($0.phase == .queued || $0.phase == .error) }) {
+            capQueue[idx] = entry
+        } else {
+            capQueue.append(entry)
+        }
+        reprojectCapabilityDraft()
+        Task { await drainCapabilityQueue() }
+    }
+
+    private func drainCapabilityQueue() async {
+        guard !drainingCapQueue else { return }
+        guard !capQueue.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }) else { return }
+        guard let nextIndex = capQueue.firstIndex(where: { $0.phase == .queued }) else { return }
+        guard let base = config, let capabilities else { return }
+
+        let item = capQueue[nextIndex]
         var merged = base.draft
-        merged.features = nextDraft.features
-        merged.tool_allowlist = nextDraft.tool_allowlist
-        merged.skills = nextDraft.skills
+        _ = merged.changeCapabilities(item.retryActions, capabilities: capabilities, personal: personal)
+        merged.tool_allowlist = merged.sanitizeStaticTools(personal: personal, capabilities: capabilities)
         merged.skills_selection_mode = "explicit_denylist"
-        merged.fixed_tools = capabilities?.fixed_tools ?? []
+        merged.fixed_tools = capabilities.fixed_tools ?? []
+
+        let baseSanitizedTools = base.draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
+        if merged.features == base.features && merged.tool_allowlist == baseSanitizedTools && merged.skills == (base.skills ?? []) {
+            capQueue.remove(at: nextIndex)
+            reprojectCapabilityDraft()
+            await drainCapabilityQueue()
+            return
+        }
+
+        drainingCapQueue = true
+        if item.kind == "feature" && item.name == "computer_use" {
+            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
+            ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
+                computerName: computerName,
+                permissions: capabilities.desktop_permissions,
+                desiredComputerUse: item.desiredEnabled
+            )
+        }
+        capQueue[nextIndex].phase = .applying
+        capQueue[nextIndex].baseVersion = base.profile_version
+
+        busyRevealTask?.cancel()
+        busyRevealTask = Task {
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                for idx in capQueue.indices where capQueue[idx].phase == .applying || capQueue[idx].phase == .queued {
+                    capQueue[idx].showBusy = true
+                }
+            }
+        }
+
         let payload = merged.payload(version: base.profile_version, confirmScopeWiden: false, personal: personal, capabilities: capabilities)
         do {
             let updated: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: payload)
-            // Rebase ONLY capability fields + profile_version, preserving any unsaved Settings/Heartbeat drafts.
+            busyRevealTask?.cancel()
             self.config = updated
-            draft.features = updated.features
-            draft.tool_allowlist = updated.draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-            draft.skills = updated.skills ?? []
-            draft.skills_selection_mode = "explicit_denylist"
             pending = false
             pendingOperation = nil
-            localCapOp = LocalCapabilityOperation(
-                targetKey: targetKey,
-                kind: primary.kind,
-                name: primary.name,
-                desiredEnabled: primary.enabled,
-                phase: .applied,
-                baseVersion: updated.profile_version
-            )
-            localCapClearTask = Task {
-                try? await Task.sleep(for: .milliseconds(2600))
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    if localCapOp?.targetKey == targetKey && localCapOp?.phase == .applied {
-                        localCapOp = nil
-                    }
-                }
-            }
+            capQueue.removeAll { $0.targetKey == item.targetKey && $0.phase == .applying }
+            reprojectCapabilityDraft()
         } catch {
+            busyRevealTask?.cancel()
             if let api = error as? APIError, api.code == "config_apply_pending" {
                 let opId = api.operationId ?? "pending"
                 let reason = api.reason ?? "waiting_idle"
-                let changed = api.changedKeys.isEmpty ? [targetKey] : api.changedKeys
+                let changed = api.changedKeys.isEmpty ? [item.targetKey] : api.changedKeys
                 pending = true
                 pendingOperation = AgentPendingOperation(
                     operation_id: opId,
@@ -1599,45 +1650,47 @@ struct AgentConfigView: View {
                     reason: reason,
                     started_at: api.startedAt
                 )
-                localCapOp = LocalCapabilityOperation(
-                    targetKey: targetKey,
-                    kind: primary.kind,
-                    name: primary.name,
-                    desiredEnabled: primary.enabled,
-                    phase: reason == "applying" ? .applying : .waitingIdle,
-                    operationId: opId,
-                    baseVersion: base.profile_version,
-                    retryActions: actions
-                )
-                return
-            }
-            // Revert ONLY capability fields back to the confirmed baseline.
-            draft.features = base.features
-            draft.tool_allowlist = base.draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-            draft.skills = base.skills ?? []
-            draft.skills_selection_mode = "explicit_denylist"
-            if let blocks = (error as? APIError)?.blocks, let block = blocks.first, let capabilities {
-                draft.restoreCapabilities(blocks, capabilities: capabilities, personal: personal)
-                capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
-                localCapOp = nil
-                return
-            }
-            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
-            let msg: String = {
-                if let api = error as? APIError, api.code == "agent_node_offline" {
-                    return L("\(computerName.isEmpty ? "运行电脑" : computerName) 当前离线，暂无法生效", "\(computerName.isEmpty ? "Computer" : computerName) is offline")
+                let belongs = changed.contains(item.targetKey)
+                for idx in capQueue.indices {
+                    if capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
+                        capQueue[idx].phase = belongs ? .waitingIdle : .queued
+                        capQueue[idx].showBusy = true
+                        capQueue[idx].operationId = belongs ? opId : nil
+                    } else if capQueue[idx].phase == .queued {
+                        capQueue[idx].showBusy = true
+                    }
                 }
-                return agentError(error)
-            }()
-            localCapOp = LocalCapabilityOperation(
-                targetKey: targetKey,
-                kind: primary.kind,
-                name: primary.name,
-                desiredEnabled: primary.enabled,
-                phase: .error,
-                message: msg,
-                retryActions: actions
-            )
+            } else if let api = error as? APIError {
+                if let block = api.blocks.first {
+                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
+                    capQueue.removeAll { $0.targetKey == item.targetKey && $0.phase == .applying }
+                    reprojectCapabilityDraft()
+                } else {
+                    let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
+                    let msg = api.code == "agent_node_offline"
+                        ? L("\(computerName.isEmpty ? "运行电脑" : computerName) 当前离线，暂无法生效", "\(computerName.isEmpty ? "Computer" : computerName) is offline")
+                        : agentError(error)
+                    for idx in capQueue.indices where capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
+                        capQueue[idx].phase = .error
+                        capQueue[idx].showBusy = true
+                        capQueue[idx].operationId = nil
+                        capQueue[idx].message = msg
+                    }
+                    reprojectCapabilityDraft()
+                }
+            } else {
+                // Unknown transport/disconnect outcome: verify from server instead of falsely reverting.
+                for idx in capQueue.indices where capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
+                    capQueue[idx].phase = .verifying
+                    capQueue[idx].showBusy = true
+                }
+                Task { await loadFullSettings(preserveError: true) }
+            }
+        }
+        drainingCapQueue = false
+        if !capQueue.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }),
+           capQueue.contains(where: { $0.phase == .queued }) {
+            await drainCapabilityQueue()
         }
     }
 
@@ -1711,47 +1764,47 @@ struct AgentConfigView: View {
                 )
             }
             if let models = value.live_models { liveModels = models }
-            let settledPendingOp = localCapOp?.operationId != nil
-                && (localCapOp?.phase == .waitingIdle || localCapOp?.phase == .applying)
-                && value.pending_operation == nil
-            if settledPendingOp, let op = localCapOp {
+            let serverOnlineNow = value.node?.state == "online" || value.ready
+            if !capQueue.isEmpty {
                 config = value.config
-                draft.features = value.config.features
-                draft.tool_allowlist = value.config.draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-                draft.skills = value.config.skills ?? []
-                if value.config.profile_version > op.baseVersion {
-                    localCapOp = LocalCapabilityOperation(
-                        targetKey: op.targetKey,
-                        kind: op.kind,
-                        name: op.name,
-                        desiredEnabled: op.desiredEnabled,
-                        phase: .applied,
-                        operationId: nil,
-                        baseVersion: value.config.profile_version
-                    )
-                    localCapClearTask?.cancel()
-                    localCapClearTask = Task {
-                        try? await Task.sleep(for: .milliseconds(2600))
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            if localCapOp?.phase == .applied { localCapOp = nil }
+                if value.pending_operation == nil {
+                    var nextQueue: [LocalCapabilityOperation] = []
+                    for var item in capQueue {
+                        if item.phase == .waitingIdle {
+                            if value.config.profile_version > item.baseVersion {
+                                continue
+                            }
+                            item.phase = .error
+                            item.showBusy = true
+                            item.operationId = nil
+                            item.message = item.message ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
+                            nextQueue.append(item)
+                        } else if item.phase == .verifying {
+                            if !serverOnlineNow {
+                                nextQueue.append(item)
+                                continue
+                            }
+                            let matchesServer: Bool = {
+                                if item.kind == "feature" { return (value.config.features[item.name] ?? false) == item.desiredEnabled }
+                                if item.kind == "tool" { return value.config.tool_allowlist.contains(item.name) == item.desiredEnabled }
+                                return !(value.config.skills ?? []).contains(item.name) == item.desiredEnabled
+                            }()
+                            if matchesServer { continue }
+                            item.phase = .error
+                            item.showBusy = true
+                            item.message = L("核对结果：本次修改未生效，可重试或取消", "Verified: change did not take effect. Retry or cancel.")
+                            nextQueue.append(item)
+                        } else {
+                            nextQueue.append(item)
                         }
                     }
-                } else {
-                    // Pending op cleared without advancing profile_version -> rejected in background.
-                    localCapOp = LocalCapabilityOperation(
-                        targetKey: op.targetKey,
-                        kind: op.kind,
-                        name: op.name,
-                        desiredEnabled: op.desiredEnabled,
-                        phase: .error,
-                        operationId: nil,
-                        baseVersion: value.config.profile_version,
-                        message: op.message ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel."),
-                        retryActions: op.retryActions
-                    )
+                    capQueue = nextQueue
                 }
-            } else if !wasFormDirty && localCapOp?.phase != .waitingIdle && localCapOp?.phase != .applying {
+                reprojectCapabilityDraft()
+                if value.pending_operation == nil && capQueue.contains(where: { $0.phase == .queued }) {
+                    Task { await drainCapabilityQueue() }
+                }
+            } else if !wasFormDirty {
                 config = value.config
                 draft = value.config.draft
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
@@ -1921,7 +1974,6 @@ private struct AgentFeatureRows: View {
     let personal: Bool
     let workMode: String
     let disabled: Bool
-    var lockedByPending = false
     var needsPermissionKeys: Set<String> = []
     var itemStates: [String: LocalCapabilityOperation] = [:]
     var onRetryItem: ((String) -> Void)? = nil
@@ -1938,8 +1990,8 @@ private struct AgentFeatureRows: View {
                     let unavailableText = feature.available ? nil : L("当前节点暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this node (missing required tools or skills).")
                     let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
                     let itemStatus = itemStates[feature.key]
-                    let isItemBusy = itemStatus?.phase == .applying || itemStatus?.phase == .waitingIdle
-                    let blockedBySibling = lockedByPending && !isItemBusy
+                    let isItemWaiting = itemStatus?.phase == .waitingIdle || itemStatus?.phase == .verifying
+                    let needsPerm = isOn && itemStatus == nil && needsPermissionKeys.contains(feature.key)
                     VStack(alignment: .leading, spacing: 4) {
                         CrewdenToggleRow(
                             title: agentFeatureName(feature.key),
@@ -1950,30 +2002,24 @@ private struct AgentFeatureRows: View {
                             )
                         )
                         .accessibilityIdentifier("agent-feature-" + feature.key)
-                        .disabled(disabled || isItemBusy || blockedBySibling || (!feature.available && !isOn))
+                        .disabled(disabled || isItemWaiting || (!feature.available && !isOn))
                         .capabilityAnchor("feature:" + feature.key)
 
                         if let itemStatus {
                             HStack(spacing: 8) {
                                 switch itemStatus.phase {
+                                case .queued, .waitingIdle:
+                                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Color.orange)
                                 case .applying:
                                     Text(L("生效中", "Applying"))
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(NanoTheme.accent)
-                                case .waitingIdle:
-                                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                                case .verifying:
+                                    Text(L("正在核对是否生效…", "Checking whether this took effect…"))
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(Color.orange)
-                                case .applied:
-                                    if itemStatus.desiredEnabled && needsPermissionKeys.contains(feature.key) {
-                                        Text(L("已允许 · 需本机授权", "Allowed · Permission needed"))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Color.orange)
-                                    } else {
-                                        Text(itemStatus.desiredEnabled ? L("✓ 已生效", "✓ Active") : L("✓ 已关闭", "✓ Off"))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Color.green)
-                                    }
+                                        .foregroundStyle(NanoTheme.muted)
                                 case .error:
                                     Text(L("未生效", "Not applied") + (itemStatus.message.map { " · \($0)" } ?? ""))
                                         .font(.caption)
@@ -1991,6 +2037,12 @@ private struct AgentFeatureRows: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.bottom, 8)
+                        } else if needsPerm {
+                            Text(L("需本机授权", "Permission needed"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
                         }
                     }
                 }
@@ -2530,18 +2582,18 @@ private struct CapabilityInlineStatusBanner: View {
         CrewdenSection(contentPadding: EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)) {
             HStack(spacing: 8) {
                 switch status.phase {
+                case .queued, .waitingIdle:
+                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.orange)
                 case .applying:
                     Text(L("生效中", "Applying"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(NanoTheme.accent)
-                case .waitingIdle:
-                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                case .verifying:
+                    Text(L("正在核对是否生效…", "Checking whether this took effect…"))
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.orange)
-                case .applied:
-                    Text(status.desiredEnabled ? L("✓ 已生效", "✓ Active") : L("✓ 已关闭", "✓ Off"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(NanoTheme.muted)
                 case .error:
                     Text(L("未生效", "Not applied") + (status.message.map { " · \($0)" } ?? ""))
                         .font(.caption)

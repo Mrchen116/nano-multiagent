@@ -8,6 +8,7 @@ import { createTestQueryClient, withDataRouter } from "../../../test/query-provi
 import { TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../../../test/render-router";
 import type { UserStreamSubscriber } from "../../../realtime/user-stream";
 import { useAuthStore } from "../../auth/auth-store";
+import { useAgentCapabilityQueueStore } from "./agent-capability-queue-store";
 import { AgentConfigToastHost } from "./agent-config-toast-host";
 import { useAgentConfigToastStore } from "./agent-config-toast-store";
 import { AgentDetailPage } from "./agent-detail-page";
@@ -83,6 +84,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     setLanguage("zh");
     useAuthStore.setState({ user: TEST_AUTH_USER, accessToken: TEST_ACCESS_TOKEN, hydrated: true });
     useAgentConfigToastStore.setState({ toasts: [], activeView: null });
+    useAgentCapabilityQueueStore.getState().resetAll();
     settingsCalls = [];
     pendingOp = null;
     desktopPerms = {
@@ -194,9 +196,10 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     expect(screen.queryByRole("dialog")).toBeNull();
     // Immediate PATCH sent without clicking any Save bar.
     await waitFor(() => expect(cuToggle.checked).toBe(true));
-    // While macOS Accessibility permission is still missing, inline status clearly distinguishes
-    // "allowed" from "ready" instead of showing pure green "✓ 已生效".
-    expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("已允许 · 需本机授权");
+    // Fast commit stays quiet (no transient "生效中" / "✓ 已生效" flash, no sibling lockout line).
+    // While macOS Accessibility permission is still missing, steady amber "需本机授权" remains visible.
+    expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("需本机授权");
+    expect(screen.queryByText(/等待当前更改生效后可继续调整/)).toBeNull();
     expect(screen.queryByText(/已同步到/)).toBeNull();
     expect(screen.queryByRole("button", { name: /保存修改|Save Agent/i })).toBeNull();
 
@@ -383,9 +386,9 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     expect(cuToggle.checked).toBe(false);
     expect(screen.getByTestId("feature-status-slot-computer_use")).toHaveTextContent("MacBook-Air");
 
-    // Clicking 重试 commits and turns the toggle ON (with permissions granted, shows ✓ 已生效).
+    // Clicking 重试 commits quietly and turns the toggle ON (permissions ready -> no noisy status pill).
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(cuToggle.checked).toBe(true));
-    expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("✓ 已生效");
+    await waitFor(() => expect(screen.queryByTestId("feature-status-pill-computer_use")).toBeNull());
   });
 });

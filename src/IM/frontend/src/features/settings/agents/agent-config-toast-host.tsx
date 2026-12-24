@@ -3,6 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
+import { useAgentCapabilityQueueStore } from "./agent-capability-queue-store";
+import { getAgentDetailState } from "./im-agent-config-api";
 import {
   notifyAgentConfigUpdated,
   useAgentConfigToastStore,
@@ -118,6 +120,18 @@ export function AgentConfigToastHost() {
         notifyAgentConfigUpdated(event.payload);
         void queryClient.invalidateQueries({ queryKey: ["settings", "agents", agentId] });
         void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
+        // If queued capability changes exist for this agent while the user is away in Chat,
+        // reconcile from server and keep draining the queue in the background.
+        const queued = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId];
+        if (queued?.length) {
+          void getAgentDetailState(agentId)
+            .then((fresh) => {
+              useAgentCapabilityQueueStore
+                .getState()
+                .reconcileFromServer(agentId, fresh.config, fresh.pendingOperation, fresh.config.node_status === "online");
+            })
+            .catch(() => undefined);
+        }
       },
     });
   }, [queryClient]);

@@ -876,8 +876,11 @@
   background: #fef3c7;
   color: #92400e;
 }
+.im-feature-status-pill.is-verifying {
+  background: #f1f5f9;
+  color: #475569;
+}
 .im-feature-status-slot {
-  min-height: 22px;
   margin-top: 4px;
   display: flex;
   align-items: center;
@@ -891,6 +894,7 @@
   white-space: nowrap;
 }
 .im-feature-slot-text.is-waiting { color: #b45309; }
+.im-feature-slot-text.is-verifying { color: #475569; }
 .im-feature-slot-text.is-error { color: #b91c1c; }
 .im-feature-slot-text.is-muted { color: var(--im-text-muted); }
 .im-feature-slot-error {

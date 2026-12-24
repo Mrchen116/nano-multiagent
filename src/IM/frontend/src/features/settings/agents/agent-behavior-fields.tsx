@@ -9,7 +9,7 @@ import { useTranslation } from "../../../i18n";
 import type { AgentConfig, AgentFeature } from "./im-agent-config-api";
 
 export interface FeatureItemStatus {
-  phase: "applying" | "waiting_idle" | "applied" | "error";
+  phase: "applying" | "waiting_idle" | "verifying" | "error";
   enabled?: boolean;
   message?: string;
 }
@@ -23,7 +23,6 @@ interface FeatureFieldProps {
   readOnly?: boolean;
   liveMode?: boolean;
   itemStates?: Record<string, FeatureItemStatus>;
-  lockedByPending?: boolean;
   needsPermissionKeys?: string[];
   onRetryItem?: (key: string) => void;
   onDismissError?: (key: string) => void;
@@ -79,7 +78,6 @@ export function AgentFeatureField({
   readOnly,
   liveMode = false,
   itemStates,
-  lockedByPending = false,
   needsPermissionKeys = [],
   onRetryItem,
   onDismissError,
@@ -103,10 +101,10 @@ export function AgentFeatureField({
             const unavailable = capabilitiesKnown && feature.available === false;
             const help = key === "proactive_planning" && !personal ? "feature.proactive_planning.globalHelp" : feature.help_i18n;
             const status = itemStates?.[key];
-            const isItemBusy = status?.phase === "applying" || status?.phase === "waiting_idle";
-            const blockedBySibling = lockedByPending && !isItemBusy;
+            const isItemWaiting = status?.phase === "waiting_idle" || status?.phase === "verifying";
+            const isItemBusy = status?.phase === "applying" || isItemWaiting;
             const needsPermission = checked && !isItemBusy && status?.phase !== "error" && needsPermissionKeys.includes(key);
-            const disabled = Boolean(readOnly || isItemBusy || blockedBySibling || (unavailable && !checked));
+            const disabled = Boolean(readOnly || isItemWaiting || (unavailable && !checked));
 
             let pillText: string | null = null;
             let pillClass = "";
@@ -116,17 +114,9 @@ export function AgentFeatureField({
             } else if (status?.phase === "waiting_idle") {
               pillText = t("agents.settings.itemWaitingIdle");
               pillClass = "is-waiting";
-            } else if (status?.phase === "applied") {
-              if (status.enabled === false) {
-                pillText = t("agents.settings.itemTurnedOff");
-                pillClass = "is-applied";
-              } else if (needsPermission) {
-                pillText = t("agents.settings.itemAllowedNeedsPermission");
-                pillClass = "is-warning";
-              } else {
-                pillText = t("agents.settings.itemApplied");
-                pillClass = "is-applied";
-              }
+            } else if (status?.phase === "verifying") {
+              pillText = t("agents.settings.itemVerifying");
+              pillClass = "is-verifying";
             } else if (status?.phase === "error") {
               pillText = t("agents.settings.itemFailed");
               pillClass = "is-error";
@@ -134,12 +124,14 @@ export function AgentFeatureField({
               pillText = t("agents.settings.needsPermission");
               pillClass = "is-warning";
             }
+            const showSlot = Boolean(
+              liveMode && (status?.phase === "waiting_idle" || status?.phase === "verifying" || status?.phase === "error"),
+            );
 
             return (
               <div
                 key={key}
                 data-feature-card={key}
-                title={blockedBySibling ? t("agents.settings.waitCurrentChange") : undefined}
                 className={`im-settings-feature${liveMode ? " im-settings-feature-live" : ""}${status?.phase ? ` is-${status.phase}` : ""}`}
               >
                 <input
@@ -174,15 +166,17 @@ export function AgentFeatureField({
                     <p className="im-settings-feature-help" data-feature-unavailable={key}>{t("feature.unavailable")}</p>
                   ) : null}
                   {unknown && <p id={`${id}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
-                  {liveMode && (
+                  {showSlot && (
                     <div
                       className="im-feature-status-slot"
                       data-testid={`feature-status-slot-${key}`}
-                      role={status?.phase === "error" ? "alert" : status?.phase ? "status" : undefined}
-                      aria-live={status?.phase ? "polite" : undefined}
+                      role={status?.phase === "error" ? "alert" : "status"}
+                      aria-live="polite"
                     >
                       {status?.phase === "waiting_idle" ? (
                         <span className="im-feature-slot-text is-waiting">{t("agents.settings.itemWaitingIdleHint")}</span>
+                      ) : status?.phase === "verifying" ? (
+                        <span className="im-feature-slot-text is-verifying">{t("agents.settings.itemVerifyingHint")}</span>
                       ) : status?.phase === "error" ? (
                         <span className="im-feature-slot-error">
                           <span className="im-feature-slot-text is-error">{status.message || t("agents.settings.itemFailedHint")}</span>
@@ -197,8 +191,6 @@ export function AgentFeatureField({
                             </button>
                           )}
                         </span>
-                      ) : blockedBySibling ? (
-                        <span className="im-feature-slot-text is-muted">{t("agents.settings.waitCurrentChange")}</span>
                       ) : null}
                     </div>
                   )}

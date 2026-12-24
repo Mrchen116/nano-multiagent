@@ -123,10 +123,10 @@
    - **独立提交引擎（修复 I3 & I4 & I6）**：
      - 在 `abilities`（能力管理）和 `automation`（自动化 Features）中，拨动任意 Feature（含 `computer_use`，**无二次确认弹窗**）、单个 Tool 或 Skill 时，先沿用 `feat-645` 执行 `changeCapability` 联动闭环与 `GET /capability-usage` 依赖检查（被阻断时仍弹不挤动布局的 `feat-645` 浮层 Toast 并不发请求）；通过后以最新已确认配置 `baseConfig.current` 合并本次能力变更，独立调用 `updateAgentConfig` 提交，**不夹带**基本设置页或 Heartbeat 间隔的未保存草稿。
      - **成功 Rebase（修复 I3）**：单项能力提交成功（HTTP 200 或 `agent.config.updated`）后，仅将返回的 `features / tool_allowlist / skills / skills_selection_mode / profile_version / updated_at` 合并回 `baseConfig.current` 和 `draft`，完整保留用户在「基本资料」「模型与推理」或「Heartbeat 间隔」中的未保存草稿，不误报 `versionConflict`，也不将 `ready` 置 `false`。
-     - **并发防撞策略（修复 I4）**：同一智能体存在进行中或 `waiting_idle` 的能力操作时，仅将该目标项展示为 `生效中` / `等待生效`，同页其余能力开关保持完整可见且柔和锁定（提示“等待当前更改生效后可继续调整”），不发起注定撞 `503` 的并发写请求；**随时允许**切换页面、切智能体、点击「发消息」或编辑「基本设置」。
-     - **失败恢复**：单开关提交因离线或服务端错误失败时，目标项回退为服务器确认态并在卡片原位展示 `未生效` + 简明原因（仅离线/缺权限时提电脑名）+ `重试` / `取消`（「取消」仅清除本地错误提示，已受理的 `waiting_idle` 不提供假取消）。
+     - **系统排队、用户不排队（修订 I4）**：通过按助手独立的持久化前端提交队列（`agent-capability-queue-store.ts`），允许用户连续拨动多个互不依赖的开关（包括切去聊天后后台继续按序排空队列）；每个排队项基于最新确认的 `profile_version` 串行提交，同 key 尚未发出的连续拨动自动合并；**彻底移除同页其余能力卡片的禁用、变灰和“等待当前更改生效后可继续调整”提示行**。
+     - **安静快提交 + 断线核对 + 单项失败恢复**：常规快速生效（`< 1500ms`）不展示「生效中」或「✓ 已生效」闪动，直接保持目标态；仅耗时超过 `1500ms` 或命中 `waiting_idle` 时只在对应项显示状态（正常排队项不误标为「等待回复结束」）；单开关明确失败时仅回退该项至上次确认值并在卡片原位展示 `未生效` + 简明原因（仅离线/缺权限时提电脑名）+ `重试` / `取消`；网络断连导致结果未知时进入 `核对中`（`verifying`）触发服务端状态拉取对账，不误报失败。
    - **UI 视觉与零跳动**：
-     - `AgentFeatureField` 保持对 `agent-create-page.tsx`（草稿模式）完全兼容，在详情页传入单项状态模型渲染 Switch + 顶部短态胶囊（`生效中` / `等待生效` / `✓ 已生效` / `✓ 已关闭` / `未生效` / `需本机授权`）+ 固定高度（`min-height: 22px`）单行状态槽；普通 `✓ 已生效` / `✓ 已关闭` 2.6 秒后淡出回归平静，零「已同步到 xxx」「已提交」文案，左侧智能体列表和顶栏 Tab 不加圆点。
+     - `AgentFeatureField` 保持对 `agent-create-page.tsx`（草稿模式）完全兼容，在详情页仅在对应开关确实处于慢提交/等待/核对/失败或「电脑操作」缺本机权限时渲染短态胶囊与紧凑单行反馈；平静状态下不增加额外空槽、不锁定其他卡片、零闪跳；零「已同步到 xxx」「已提交」文案，左侧智能体列表和顶栏 Tab 不加圆点。
      - 能力管理页不渲染底部整页保存栏（`showSaveBar` 仅在 `config` 页或 `automation` 页存在未保存 Heartbeat 表单输入时生效）。
      - **彻底解除 `pending` 导航拦截**：`protectedEdit` 仅检查未保存的表单草稿（`config` / `heartbeat` 文本字段 / `roleEditor.dirty`），**不包含** `applyPending` 或 `confirmationPending`；同时修复 `saving` 时静默 `blocker.reset()` 导致切不走的旧缺陷。
      - **「本机桌面权限」分层就绪行**：在 `abilities` 页 `computer_use` 开启且节点在线时，在现有 `BrowserPairingSection`（你的 Chrome）上方展示 `本机桌面权限` 行（复用 `live_capabilities.desktop_permissions`，macOS 缺「辅助功能」或「录屏」时呈温和琥珀色提示与步骤说明及「重新检测」按钮触发 `refresh=1` 刷新）。
@@ -142,7 +142,7 @@
    - `loadFullSettings()` 与 `reconcile()`：当 `snapshot.live_capabilities == nil` 时**保留已有 `capabilities`**，绝不覆写为 `nil`；配合服务端保留返回 `live_capabilities`，彻底消除 `Catalog unavailable` 与功能开关整块消失。
    - `protectDraft` 移除 `pending`，移除 `.onChange(of: pending)` 强制滚动，移除 `Capabilities / Automation / Tools / Skills` 的底部 `CrewdenSaveBar`、整页 `Submitted; waiting for node confirmation. Do not save again.` 锁死卡及子页 `dismiss()`-on-pending；顶部 `< Back` 始终可点。
    - `AgentFeatureRows`、Tools、Skills 接入单项即时提交（先走 `changeCapabilities` 与 `capability-usage` 依赖检查，无二次确认弹窗），按 `baseConfig` 合并提交并在成功后仅 Rebase 能力字段与 `profile_version`，保留「助手设置」页未保存的模型/资料草稿。
-   - 行内展示结果导向状态（`生效中` / `等待生效 · 当前回复结束后生效，可先离开` / `✓ 已生效` / `未生效` + `重试 / 取消`）及「电脑操作」缺 macOS 权限时的温和琥珀行内提示。
+   - 与 Web/Desktop 保持同一交互模型：每助手后台 FIFO 队列串行提交，允许连续拨动多个互不依赖开关且不锁定/不变灰其他项；常规快速生效（`< 1500ms`）静默落盘，仅耗时/等待/核对/失败时就地展示对应项状态，以及「电脑操作」缺 macOS 权限时的温和琥珀行内提示。
 3. **实时收敛（`ChatEventProcessor.swift` & `AgentConfigView.swift`）**
    - `ChatEventProcessor.swift` 在 `journal.admit(event)` 之前处理 `agent.config.updated` 无游标状态事件并 `return`，发出应用内通知刷新对应助手配置缓存；用户离开能力页后收敛时展示不遮挡输入区的顶部轻提示。
 

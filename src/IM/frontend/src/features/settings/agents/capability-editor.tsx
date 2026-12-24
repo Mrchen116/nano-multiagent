@@ -153,7 +153,8 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     // Prime the read when the capability editor becomes available; closing still refreshes it.
     void (async () => { try { await getAgentCapabilityUsage(agentId); } catch { /* The close action reports unavailable usage. */ } })();
   }, [agentId, caps?.node_id]);
-  const pending = useRef(false);
+  const applyChain = useRef<Promise<void>>(Promise.resolve());
+  const activeAsync = useRef(0);
   const interactionAnchor = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const remember = (event: Event) => {
@@ -167,7 +168,6 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   const generation = useRef(0);
   function cancelChecks() {
     generation.current++;
-    pending.current = false;
     setToast(null);
   }
   useLayoutEffect(() => {
@@ -186,70 +186,94 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     const message = t(`agents.capabilityFeedback.${key}`, { feature: names, plugin: block.plugin ?? "" });
     setToast({ message, anchor, stamp: Date.now() });
   }
-  async function apply(actions: CapabilityAction[]) {
-    if (!latest.current || pending.current) return;
-    setToast(null);
+  function apply(actions: CapabilityAction[]) {
     const anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null;
-    const effectivePersonal = personal || Boolean(latest.current.personal_agent);
-    let next: CapabilityDraft = effectivePersonal
-      ? { ...latest.current, personal_agent: latest.current.personal_agent ?? true }
-      : latest.current;
-    const blocks: CapabilityBlock[] = [];
-    const role = effectivePersonal ? "personal" : "root";
-    const workspaceNames = (caps?.tools ?? []).filter(x => x.source_group === "workspace").map(x => x.name);
-    for (const action of actions) {
-      const catalog = capabilityCatalog(caps, next.work_mode, effectivePersonal, next, i18n.language);
-      const result = changeCapability(next, action, catalog);
-      blocks.push(...result.blocks); next = result.draft;
-    }
-    const previous = effectivePersonal
-      ? { ...latest.current, personal_agent: latest.current.personal_agent ?? true }
-      : latest.current;
-    const prevCatalog = capabilityCatalog(caps, previous.work_mode, effectivePersonal, previous, i18n.language);
-    const previousFeatures = effectiveCapabilityFeatures(previous, prevCatalog.features ?? [], prevCatalog);
-    const previousTools = effectiveSelectedTools(previous, prevCatalog);
-    const sanitizedNextTools = sanitizeStaticToolAllowlist(next.tool_allowlist ?? [], next.work_mode, role, workspaceNames);
-    next = { ...next, tool_allowlist: sanitizedNextTools };
-    const nextEffectiveTools = effectiveSelectedTools(next, prevCatalog);
-    const removed = [
-      ...Object.keys(previousFeatures).filter(k => previousFeatures[k] && !next.features?.[k]).map(name => ({ kind: "feature" as const, name })),
-      ...previousTools.filter(k => !nextEffectiveTools.includes(k) && !prevCatalog.fixed_tools.includes(k)).map(name => ({ kind: "tool" as const, name })),
-      ...(caps?.skills ?? []).filter(({name}) => {
-        const wasActive = name === "nano-computer-use"
-          ? isComputerUseSkillActive(previous, prevCatalog.features ?? [], prevCatalog)
-          : skillSelected(previous, name);
-        const nowActive = name === "nano-computer-use"
-          ? isComputerUseSkillActive(next, prevCatalog.features ?? [], prevCatalog)
-          : skillSelected(next, name);
-        return wasActive && !nowActive;
-      }).map(({name}) => ({ kind: "skill" as const, name })),
-    ];
-    if (agentId && removed.length) {
-      const started = generation.current;
-      pending.current = true;
-      try {
-        const usage = await getAgentCapabilityUsage(agentId);
-        for (const target of removed) {
-          if (target.name === "task_graph" && usage.active_tasks > 0) blocks.push({ code: "active_tasks", target });
-          if (target.kind === "feature" && target.name === "cron_scheduling" && usage.active_schedules > 0) blocks.push({ code: "active_schedules", target });
-          if (usage.busy.some(x => x.kind === target.kind && x.name === target.name)) blocks.push({ code: "capability_busy", target });
+    const started = generation.current;
+    const runStep = (): Promise<void> | void => {
+      if (generation.current !== started || !latest.current) return;
+      setToast(null);
+      const effectivePersonal = personal || Boolean(latest.current.personal_agent);
+      let next: CapabilityDraft = effectivePersonal
+        ? { ...latest.current, personal_agent: latest.current.personal_agent ?? true }
+        : latest.current;
+      const blocks: CapabilityBlock[] = [];
+      const role = effectivePersonal ? "personal" : "root";
+      const workspaceNames = (caps?.tools ?? []).filter(x => x.source_group === "workspace").map(x => x.name);
+      for (const action of actions) {
+        const catalog = capabilityCatalog(caps, next.work_mode, effectivePersonal, next, i18n.language);
+        const result = changeCapability(next, action, catalog);
+        blocks.push(...result.blocks); next = result.draft;
+      }
+      const previous = effectivePersonal
+        ? { ...latest.current, personal_agent: latest.current.personal_agent ?? true }
+        : latest.current;
+      const prevCatalog = capabilityCatalog(caps, previous.work_mode, effectivePersonal, previous, i18n.language);
+      const previousFeatures = effectiveCapabilityFeatures(previous, prevCatalog.features ?? [], prevCatalog);
+      const previousTools = effectiveSelectedTools(previous, prevCatalog);
+      const sanitizedNextTools = sanitizeStaticToolAllowlist(next.tool_allowlist ?? [], next.work_mode, role, workspaceNames);
+      next = { ...next, tool_allowlist: sanitizedNextTools };
+      const nextEffectiveTools = effectiveSelectedTools(next, prevCatalog);
+      const removed = [
+        ...Object.keys(previousFeatures).filter(k => previousFeatures[k] && !next.features?.[k]).map(name => ({ kind: "feature" as const, name })),
+        ...previousTools.filter(k => !nextEffectiveTools.includes(k) && !prevCatalog.fixed_tools.includes(k)).map(name => ({ kind: "tool" as const, name })),
+        ...(caps?.skills ?? []).filter(({name}) => {
+          const wasActive = name === "nano-computer-use"
+            ? isComputerUseSkillActive(previous, prevCatalog.features ?? [], prevCatalog)
+            : skillSelected(previous, name);
+          const nowActive = name === "nano-computer-use"
+            ? isComputerUseSkillActive(next, prevCatalog.features ?? [], prevCatalog)
+            : skillSelected(next, name);
+          return wasActive && !nowActive;
+        }).map(({name}) => ({ kind: "skill" as const, name })),
+      ];
+      const finalize = () => {
+        // Preserve text/model edits made while any usage request was in flight, and immediately update
+        // latest.current so subsequent rapid clicks observe this optimistic toggle.
+        const mergedDraft = latest.current
+          ? { ...latest.current, features: next.features, tool_allowlist: next.tool_allowlist, skills: next.skills, skills_selection_mode: next.skills_selection_mode } as T
+          : latest.current;
+        latest.current = mergedDraft;
+        setDraft(current => current ? { ...current, features: next.features, tool_allowlist: next.tool_allowlist, skills: next.skills, skills_selection_mode: next.skills_selection_mode } as T : current);
+        if (blocks.length) show(blocks, anchor);
+        const sanitizedPrevTools = sanitizeStaticToolAllowlist(previous.tool_allowlist ?? [], previous.work_mode, role, workspaceNames);
+        const capabilityChanged =
+          JSON.stringify(previous.features ?? {}) !== JSON.stringify(next.features ?? {}) ||
+          JSON.stringify(sanitizedPrevTools) !== JSON.stringify(next.tool_allowlist ?? []) ||
+          JSON.stringify(previous.skills ?? []) !== JSON.stringify(next.skills ?? []);
+        if (onCommit && actions.length > 0 && capabilityChanged) {
+          onCommit(next, actions);
         }
-      } catch { blocks.push({ code: "capability_unavailable", target: removed[0] }); }
-      if (generation.current !== started) return;
-      pending.current = false;
-      if (blocks.some(b => ["active_tasks", "active_schedules", "capability_busy", "capability_unavailable"].includes(b.code))) { show(blocks, anchor); return; }
+      };
+      if (!agentId || !removed.length) {
+        finalize();
+        return;
+      }
+      return (async () => {
+        try {
+          const usage = await getAgentCapabilityUsage(agentId);
+          for (const target of removed) {
+            if (target.name === "task_graph" && usage.active_tasks > 0) blocks.push({ code: "active_tasks", target });
+            if (target.kind === "feature" && target.name === "cron_scheduling" && usage.active_schedules > 0) blocks.push({ code: "active_schedules", target });
+            if (usage.busy.some(x => x.kind === target.kind && x.name === target.name)) blocks.push({ code: "capability_busy", target });
+          }
+        } catch { blocks.push({ code: "capability_unavailable", target: removed[0] }); }
+        if (generation.current !== started) return;
+        if (blocks.some(b => ["active_tasks", "active_schedules", "capability_busy", "capability_unavailable"].includes(b.code))) { show(blocks, anchor); return; }
+        finalize();
+      })();
+    };
+    if (activeAsync.current === 0) {
+      const pending = runStep();
+      if (!pending) return Promise.resolve();
+      activeAsync.current += 1;
+      applyChain.current = pending.finally(() => { activeAsync.current = Math.max(0, activeAsync.current - 1); });
+      return applyChain.current;
     }
-    // Preserve text/model edits made while the usage request was in flight.
-    setDraft(current => current ? { ...current, features: next.features, tool_allowlist: next.tool_allowlist, skills: next.skills, skills_selection_mode: next.skills_selection_mode } as T : current);
-    if (blocks.length) show(blocks, anchor);
-    const sanitizedPrevTools = sanitizeStaticToolAllowlist(previous.tool_allowlist ?? [], previous.work_mode, role, workspaceNames);
-    const capabilityChanged =
-      JSON.stringify(previous.features ?? {}) !== JSON.stringify(next.features ?? {}) ||
-      JSON.stringify(sanitizedPrevTools) !== JSON.stringify(next.tool_allowlist ?? []) ||
-      JSON.stringify(previous.skills ?? []) !== JSON.stringify(next.skills ?? []);
-    if (onCommit && actions.length > 0 && capabilityChanged) {
-      onCommit(next, actions);
-    }
+    activeAsync.current += 1;
+    applyChain.current = applyChain.current
+      .then(() => runStep(), () => runStep())
+      .finally(() => { activeAsync.current = Math.max(0, activeAsync.current - 1); });
+    return applyChain.current;
   }
   function toggleTool(name: string, enabled: boolean) {
     if (!latest.current) return;

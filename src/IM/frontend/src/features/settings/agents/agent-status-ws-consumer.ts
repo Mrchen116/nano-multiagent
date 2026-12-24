@@ -128,12 +128,14 @@ export function applyAgentStatusEvent(client: QueryClient, event: UserStreamEven
     return changed ? next : current;
   });
 
-  if (!nodeStatusChanged && Object.keys(extraPatch).length > 0) {
-    for (const suffix of ["detail-state", "saved"] as const) {
-      client.setQueryData<AgentDetailStateCacheShape | undefined>(
-        ["settings", "agents", agentId, suffix],
-        (current) => (current ? { ...current, config: { ...current.config, ...extraPatch } } : current),
-      );
+  if (!nodeStatusChanged) {
+    if (Object.keys(extraPatch).length > 0) {
+      for (const suffix of ["detail-state", "saved"] as const) {
+        client.setQueryData<AgentDetailStateCacheShape | undefined>(
+          ["settings", "agents", agentId, suffix],
+          (current) => (current ? { ...current, config: { ...current.config, ...extraPatch } } : current),
+        );
+      }
     }
     return;
   }

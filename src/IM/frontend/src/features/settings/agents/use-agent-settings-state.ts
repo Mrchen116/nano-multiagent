@@ -110,8 +110,13 @@ export function useAgentSettingsState(agentId: string) {
   const mergedData = useMemo<AgentDetailState | undefined>(() => {
     if (!rawData) return undefined;
     if (rawData.liveCapabilities) return rawData;
-    // Preserve last confirmed live capabilities while a pending config op is settling on an online node.
-    if (rawData.pendingOperation && rawData.config.node_status === "online" && lastLiveCaps.current) {
+    // Preserve last confirmed live capabilities while an online node is settling or refreshing
+    // so controls never blink read-only or flash a full-page banner between rapid commits.
+    if (
+      rawData.config.node_status === "online" &&
+      lastLiveCaps.current &&
+      (rawData.pendingOperation || query.isFetching)
+    ) {
       return {
         ...rawData,
         liveCapabilities: true,
