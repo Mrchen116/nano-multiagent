@@ -50,30 +50,36 @@ export function computeFitDimensions(
 }
 
 /**
- * Clamp normalized viewport center `(cx, cy)` to `[0, 1]` when zoomed in so
- * pointer-anchored zooming on edge details stays locked (`< 1 CSS px` drift)
- * while the image can never be panned completely off-screen.
- *
- * At or below fit scale (`scale <= 1`), keep the image centered at `(0.5, 0.5)`.
+ * Clamp normalized viewport center `(cx, cy)` using the `design.md` half-viewport
+ * bounds `halfX = Math.min(0.5, availW / (2 * fitW * scale))` so:
+ * - Any axis whose rendered size does not exceed `availW`/`availH` stays centered at `0.5`.
+ * - Any overflowing axis cannot be panned past the image edges into empty margin.
+ * - At or below fit scale (`scale <= 1`), the image always centers at `(0.5, 0.5)`.
  */
 export function clampCenter(
   cx: number,
   cy: number,
   scale: number,
+  availW: number,
+  availH: number,
+  fitW: number,
+  fitH: number,
 ): { cx: number; cy: number } {
-  if (scale <= 1 + 1e-4) {
+  if (scale <= 1 + 1e-4 || fitW <= 0 || fitH <= 0 || availW <= 0 || availH <= 0) {
     return { cx: 0.5, cy: 0.5 };
   }
+  const halfX = Math.min(0.5, availW / (2 * fitW * scale));
+  const halfY = Math.min(0.5, availH / (2 * fitH * scale));
   return {
-    cx: clamp(cx, 0, 1),
-    cy: clamp(cy, 0, 1),
+    cx: clamp(cx, halfX, 1 - halfX),
+    cy: clamp(cy, halfY, 1 - halfY),
   };
 }
 
 /**
  * Zoom around a pointer coordinate `(px, py)` relative to the stage top-left corner,
  * anchored to the stage's stable layout center `(originX, originY)` so the image
- * pixel under the pointer stays stationary within `< 1 CSS px`.
+ * pixel under the pointer stays stationary within `< 1 CSS px` whenever within viewport bounds.
  */
 export function zoomAtPoint(
   current: ImageViewState,
@@ -84,6 +90,8 @@ export function zoomAtPoint(
   originY: number,
   fitW: number,
   fitH: number,
+  availW: number,
+  availH: number,
 ): ImageViewState {
   const nextScale = clamp(targetScale, MIN_VIEWER_SCALE, MAX_VIEWER_SCALE);
   if (fitW <= 0 || fitH <= 0) {
@@ -95,7 +103,7 @@ export function zoomAtPoint(
   const factorDelta = 1 / current.scale - 1 / nextScale;
   const rawCx = current.cx + ((px - originX) * factorDelta) / fitW;
   const rawCy = current.cy + ((py - originY) * factorDelta) / fitH;
-  const clamped = clampCenter(rawCx, rawCy, nextScale);
+  const clamped = clampCenter(rawCx, rawCy, nextScale, availW, availH, fitW, fitH);
   return {
     scale: nextScale,
     cx: clamped.cx,
@@ -105,7 +113,8 @@ export function zoomAtPoint(
 
 /**
  * Pan the image by screen-pixel deltas `(dx, dy)` (positive moves the viewport
- * right/down, matching wheel scroll deltas and pointer drag start - current).
+ * right/down, matching wheel scroll deltas and pointer drag start - current),
+ * strictly clamped to the image's rendered edges inside `(availW, availH)`.
  */
 export function panByDelta(
   current: ImageViewState,
@@ -113,6 +122,8 @@ export function panByDelta(
   dy: number,
   fitW: number,
   fitH: number,
+  availW: number,
+  availH: number,
 ): ImageViewState {
   if (current.scale <= 1 + 1e-4 || fitW <= 0 || fitH <= 0) {
     return current;
@@ -123,6 +134,10 @@ export function panByDelta(
     current.cx + dx / renderedW,
     current.cy + dy / renderedH,
     current.scale,
+    availW,
+    availH,
+    fitW,
+    fitH,
   );
   return {
     scale: current.scale,

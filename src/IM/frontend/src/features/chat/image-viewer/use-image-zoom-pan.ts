@@ -49,13 +49,13 @@ export function useImageZoomPan({
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
 
+  const availW = Math.max(1, stageSize.w - padding.left - padding.right);
+  const availH = Math.max(1, stageSize.h - padding.top - padding.bottom);
+  const availRef = useRef({ w: availW, h: availH });
+  availRef.current = { w: availW, h: availH };
+
   const fit = naturalSize && stageSize.w > 0 && stageSize.h > 0
-    ? computeFitDimensions(
-        Math.max(1, stageSize.w - padding.left - padding.right),
-        Math.max(1, stageSize.h - padding.top - padding.bottom),
-        naturalSize.w,
-        naturalSize.h,
-      )
+    ? computeFitDimensions(availW, availH, naturalSize.w, naturalSize.h)
     : { fitW: 0, fitH: 0, fitScale: 1 };
 
   const fitRef = useRef(fit);
@@ -99,13 +99,13 @@ export function useImageZoomPan({
   useEffect(() => {
     if (stageSize.w <= 0 || stageSize.h <= 0 || fit.fitW <= 0 || fit.fitH <= 0) return;
     setView((prev) => {
-      const clamped = clampCenter(prev.cx, prev.cy, prev.scale);
+      const clamped = clampCenter(prev.cx, prev.cy, prev.scale, availW, availH, fit.fitW, fit.fitH);
       if (Math.abs(clamped.cx - prev.cx) < 1e-6 && Math.abs(clamped.cy - prev.cy) < 1e-6) {
         return prev;
       }
       return { ...prev, cx: clamped.cx, cy: clamped.cy };
     });
-  }, [stageSize.w, stageSize.h, fit.fitW, fit.fitH]);
+  }, [stageSize.w, stageSize.h, availW, availH, fit.fitW, fit.fitH]);
 
   const resetFit = useCallback((next?: ImageViewState) => {
     dragRef.current = null;
@@ -118,10 +118,11 @@ export function useImageZoomPan({
   const zoomTo = useCallback((nextScale: number, anchor?: { px: number; py: number }) => {
     const { fitW, fitH } = fitRef.current;
     const { x: ox, y: oy } = originRef.current;
+    const { w: aw, h: ah } = availRef.current;
     if (fitW <= 0 || fitH <= 0) return;
     const px = anchor ? anchor.px : ox;
     const py = anchor ? anchor.py : oy;
-    setView((prev) => zoomAtPoint(prev, nextScale, px, py, ox, oy, fitW, fitH));
+    setView((prev) => zoomAtPoint(prev, nextScale, px, py, ox, oy, fitW, fitH, aw, ah));
   }, []);
 
   const zoomIn = useCallback(() => {
@@ -176,11 +177,13 @@ export function useImageZoomPan({
       if (action.kind === "zoom") {
         const pt = relativePoint(event.clientX, event.clientY);
         const { x: ox, y: oy } = originRef.current;
+        const { w: aw, h: ah } = availRef.current;
         setView((prev) =>
-          zoomAtPoint(prev, prev.scale * action.factor, pt.px, pt.py, ox, oy, fitW, fitH),
+          zoomAtPoint(prev, prev.scale * action.factor, pt.px, pt.py, ox, oy, fitW, fitH, aw, ah),
         );
       } else if (action.kind === "pan") {
-        setView((prev) => panByDelta(prev, action.dx, action.dy, fitW, fitH));
+        const { w: aw, h: ah } = availRef.current;
+        setView((prev) => panByDelta(prev, action.dx, action.dy, fitW, fitH, aw, ah));
       }
     };
 
@@ -199,8 +202,9 @@ export function useImageZoomPan({
       const { fitW, fitH } = fitRef.current;
       if (fitW <= 0 || fitH <= 0) return;
       const { x: ox, y: oy } = originRef.current;
+      const { w: aw, h: ah } = availRef.current;
       const targetScale = clamp(pinch.startScale * event.scale, MIN_VIEWER_SCALE, MAX_VIEWER_SCALE);
-      setView((prev) => zoomAtPoint(prev, targetScale, pinch.px, pinch.py, ox, oy, fitW, fitH));
+      setView((prev) => zoomAtPoint(prev, targetScale, pinch.px, pinch.py, ox, oy, fitW, fitH, aw, ah));
     };
 
     const onGestureEnd = (raw: Event) => {
@@ -250,7 +254,8 @@ export function useImageZoomPan({
     drag.x = event.clientX;
     drag.y = event.clientY;
     const { fitW, fitH } = fitRef.current;
-    setView((prev) => panByDelta(prev, dx, dy, fitW, fitH));
+    const { w: aw, h: ah } = availRef.current;
+    setView((prev) => panByDelta(prev, dx, dy, fitW, fitH, aw, ah));
   }, []);
 
   const endDrag = useCallback((event: React.PointerEvent<HTMLImageElement>) => {

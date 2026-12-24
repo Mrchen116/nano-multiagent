@@ -3,12 +3,15 @@
 use crate::config::append_host_log;
 use crate::host_server::HostSharedState;
 use crate::tray::{is_loopback_host_url, TauriUiCoordinator};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub(crate) const IMAGE_VIEWER_WINDOW_LABEL: &str = "image-viewer";
+
+static IMAGE_VIEWER_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+static ACTIVE_WINDOW_GEN: AtomicU64 = AtomicU64::new(0);
 
 const DEFAULT_VIEWER_WIDTH: f64 = 840.0;
 const DEFAULT_VIEWER_HEIGHT: f64 = 580.0;
@@ -43,8 +46,15 @@ mod macos_drag {
         ACTIVE_NS_WINDOW_PTR.store(ptr, Ordering::SeqCst);
     }
 
-    pub(super) fn clear_active_ns_window() {
-        ACTIVE_NS_WINDOW_PTR.store(0, Ordering::SeqCst);
+    pub(super) fn clear_active_ns_window_if_matches(expected_ptr: usize) {
+        if expected_ptr != 0 {
+            let _ = ACTIVE_NS_WINDOW_PTR.compare_exchange(
+                expected_ptr,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
     }
 
     /// Return true on the main thread when the image viewer NSWindow is currently AppKit's key window.
@@ -128,6 +138,7 @@ pub(crate) fn ensure_image_viewer_window(
     viewer_id: &str,
     title: &str,
 ) -> Result<(), String> {
+    let _guard = IMAGE_VIEWER_WINDOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if coord.explicit_quit.load(Ordering::SeqCst) {
         return Err("Desktop is quitting".into());
     }
@@ -211,13 +222,16 @@ pub(crate) fn ensure_image_viewer_window(
         &format!("Opened image viewer window (viewer_id={})", viewer_id),
     );
 
+    let my_gen = ACTIVE_WINDOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     #[cfg(target_os = "macos")]
-    {
-        if let Ok(raw_ns) = win.ns_window() {
-            macos_drag::set_active_ns_window(raw_ns as usize);
+    let created_ns_ptr = {
+        let ptr = win.ns_window().map(|raw| raw as usize).unwrap_or(0);
+        if ptr != 0 {
+            macos_drag::set_active_ns_window(ptr);
         }
         macos_drag::install_drag_monitor(app);
-    }
+        ptr
+    };
 
     let state_for_destroy = app
         .try_state::<Arc<HostSharedState>>()
@@ -225,9 +239,11 @@ pub(crate) fn ensure_image_viewer_window(
     win.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             #[cfg(target_os = "macos")]
-            macos_drag::clear_active_ns_window();
-            if let Some(ref st) = state_for_destroy {
-                st.image_viewer_store.lock().unwrap().clear();
+            macos_drag::clear_active_ns_window_if_matches(created_ns_ptr);
+            if ACTIVE_WINDOW_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(ref st) = state_for_destroy {
+                    st.image_viewer_store.lock().unwrap().clear();
+                }
             }
         }
     });

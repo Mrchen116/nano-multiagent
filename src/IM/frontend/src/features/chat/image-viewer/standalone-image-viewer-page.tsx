@@ -114,7 +114,9 @@ export function StandaloneImageViewerPage() {
   const midParam = searchParams.get("mid")?.trim() || null;
   const imgParam = searchParams.get("img")?.trim() || null;
 
-  const userId = useAuthStore((state) => (state.accessToken ? state.user?.id ?? null : null));
+  const userId = useAuthStore((state) =>
+    state.sessionMode === "signed_out" ? null : state.user?.id ?? null,
+  );
   const initialUserIdRef = useRef<string | null>(userId);
   const desktop = isDesktopClient();
   const isWindowsDesktop = desktop && getDesktopPlatform() === "win32-x64";

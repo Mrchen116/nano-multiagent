@@ -71,6 +71,29 @@ export interface ChatImageStreamProviderProps {
  *   touching `ArtifactWorkspace`, with on-demand pop-out to `/image-viewer` and popup-block fallback.
  * - Mobile / tablet Web: returns `false` so existing preview paths stay untouched.
  */
+/**
+ * Persistent authenticated-shell bridge that propagates `im:conversation-invalidated`
+ * to the Desktop native `image-viewer` window and Web `/image-viewer` tabs even when
+ * the main window has navigated away from `/chat/:id` (e.g. to `/tasks` or `/settings`).
+ * Mounted once in `App` so multiple stream providers never emit duplicate invalidations.
+ */
+export function ChatImageInvalidationBridge() {
+  useEffect(() => {
+    const onInvalidated = (event: Event) => {
+      const revokedId = (event as CustomEvent<string>).detail;
+      if (typeof revokedId !== "string" || !revokedId) return;
+      if (isDesktopClient()) {
+        void invalidateDesktopImageViewer(revokedId).catch(() => {});
+      } else {
+        broadcastImageViewerConversationInvalidated(revokedId);
+      }
+    };
+    window.addEventListener("im:conversation-invalidated", onInvalidated);
+    return () => window.removeEventListener("im:conversation-invalidated", onInvalidated);
+  }, []);
+  return null;
+}
+
 export function ChatImageStreamProvider({
   conversationId,
   sourceKind,
@@ -78,7 +101,9 @@ export function ChatImageStreamProvider({
   messages,
   children,
 }: ChatImageStreamProviderProps) {
-  const userId = useAuthStore((state) => (state.accessToken ? state.user?.id ?? null : null));
+  const userId = useAuthStore((state) =>
+    state.sessionMode === "signed_out" ? null : state.user?.id ?? null,
+  );
   const items = useMemo(
     () => extractStreamImages(messages, conversationId),
     [messages, conversationId],
@@ -94,9 +119,7 @@ export function ChatImageStreamProvider({
     const trigger = returnFocusElRef.current;
     returnFocusElRef.current = null;
     if (trigger && trigger.isConnected) {
-      window.requestAnimationFrame(() => {
-        trigger.focus({ preventScroll: true });
-      });
+      trigger.focus({ preventScroll: true });
     }
   }, []);
 
@@ -110,20 +133,12 @@ export function ChatImageStreamProvider({
     }
   }, [userId]);
 
-  // Propagate conversation revocation to Desktop native window and Web standalone tabs + local Lightbox.
+  // Close local in-page Lightbox immediately when its source conversation is invalidated.
   useEffect(() => {
     const onInvalidated = (event: Event) => {
       const revokedId = (event as CustomEvent<string>).detail;
       if (typeof revokedId !== "string" || !revokedId) return;
-      if (isDesktopClient()) {
-        void invalidateDesktopImageViewer(revokedId).catch(() => {});
-      } else {
-        broadcastImageViewerConversationInvalidated(revokedId);
-      }
-      setLightbox((prev) => {
-        if (!prev || prev.conversationId !== revokedId) return prev;
-        return { ...prev, revoked: true, items: [], popupBlocked: false };
-      });
+      setLightbox((prev) => (prev && prev.conversationId === revokedId ? null : prev));
     };
     window.addEventListener("im:conversation-invalidated", onInvalidated);
     return () => window.removeEventListener("im:conversation-invalidated", onInvalidated);

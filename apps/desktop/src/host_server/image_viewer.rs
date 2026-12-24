@@ -480,6 +480,11 @@ mod tests {
                 initial_index: 0,
             });
         assert_eq!(host.state.image_viewer_store.lock().unwrap().len(), 1);
+        // Ordinary background host context updates (LAN IP refresh, node supervision, proxy changes)
+        // must NOT close or wipe the user's active standalone image viewer.
+        host.state.ui_bridge.notify_host_context_updated();
+        assert_eq!(host.state.image_viewer_store.lock().unwrap().len(), 1);
+
         clear_auth_session_for_origin(&host.state, &storage_key, Some("rt_a"));
         assert_eq!(host.state.image_viewer_store.lock().unwrap().len(), 0);
     }

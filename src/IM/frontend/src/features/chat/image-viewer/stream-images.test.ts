@@ -62,12 +62,13 @@ describe("stream-images extraction", () => {
     expect(items.map((i) => i.messageId)).toEqual(["m1", "m3", "m3"]);
   });
 
-  it("extracts protected inline markdown images without duplicating same-message attachments and rejects foreign URLs", () => {
+  it("extracts protected inline markdown images from markdown-rendered messages without duplicating attachments or scanning plain human text / code blocks", () => {
     const messages: Message[] = [
       msg({
         id: "m1",
+        sender: { id: "a1", type: "agent", display_name: "Agent" },
         content:
-          "![dup](/im/v1/conversations/conv_1/attachments/img_a) ![md](/im/v1/conversations/conv_1/images/md_1) ![ext](https://evil.example/a.png)",
+          "![dup](/im/v1/conversations/conv_1/attachments/img_a) ![md](/im/v1/conversations/conv_1/images/md_1) ![ext](https://evil.example/a.png)\n```md\n![code](/im/v1/conversations/conv_1/images/in_code)\n```",
         attachments: [
           {
             url: "/im/v1/conversations/conv_1/attachments/img_a",
@@ -75,6 +76,11 @@ describe("stream-images extraction", () => {
             content_type: "image/png",
           },
         ],
+      }),
+      msg({
+        id: "m2",
+        sender: { id: "u1", type: "user", display_name: "Alice" },
+        content: "![plain](/im/v1/conversations/conv_1/images/plain_human_text)",
       }),
     ];
     const items = extractStreamImages(messages, "conv_1");

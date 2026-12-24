@@ -5,6 +5,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import { MessageImage } from "../components/message-image";
 import type { Message } from "../chat-types";
 import {
+  ChatImageInvalidationBridge,
   ChatImageStreamBoundaryReset,
   ChatImageStreamProvider,
 } from "./chat-image-stream-context";
@@ -122,12 +123,62 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
     expect(screen.getByTestId("chat-image-blocked-notice")).toBeTruthy();
     expect(screen.getByTestId("chat-image-filename").textContent).toBe("east.png");
 
-    // Revocation clears image & disables nav
+    // Revocation immediately closes in-page Lightbox dialog and revokes blob URLs
     window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "conv_1" }));
-    expect(await screen.findByTestId("chat-image-revoked")).toBeTruthy();
-    expect(screen.queryByTestId("chat-image-prev")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
     expect(createObjectUrlSpy).toHaveBeenCalled();
     expect(revokeObjectUrlSpy).toHaveBeenCalled();
+  });
+
+  it("propagates im:conversation-invalidated from app shell even when no chat stream provider is mounted", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:19154",
+      contextEpoch: 3,
+      platform: "darwin-arm64",
+      seedReady: true,
+      seedError: null,
+      hostLogPath: "/tmp/host.log",
+      pendingServerSwitch: null,
+      deepLinkError: null,
+      hasStoredSession: true,
+      cachedUser: null,
+      workspaceMode: "remote",
+      storageKey: "http://127.0.0.1:19154",
+      soloAvailable: false,
+      soloStartupState: "ready",
+      soloStartupError: null,
+      lastRemoteImOrigin: null,
+    });
+    vi.mocked(desktopApi.invalidateDesktopImageViewer).mockClear();
+
+    render(<ChatImageInvalidationBridge />);
+    window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "conv_away" }));
+    await waitFor(() => {
+      expect(desktopApi.invalidateDesktopImageViewer).toHaveBeenCalledTimes(1);
+      expect(desktopApi.invalidateDesktopImageViewer).toHaveBeenCalledWith("conv_away");
+    });
+  });
+
+  it("preserves open Lightbox during offline_cached transient state instead of falsely revoking", async () => {
+    const messages = [
+      makeMessage("m1", [
+        { url: "/im/v1/conversations/conv_1/attachments/img_a", file_name: "a.png", content_type: "image/png" },
+      ]),
+    ];
+
+    render(
+      <ChatImageStreamProvider conversationId="conv_1" sourceKind="chat" messages={messages}>
+        <MessageImage src="/im/v1/conversations/conv_1/attachments/img_a" alt="a.png" messageId="m1" />
+      </ChatImageStreamProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /a\.png/i }));
+    expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
+
+    // Entering offline_cached clears accessToken while keeping cached user -> must NOT clear Lightbox
+    useAuthStore.setState({ accessToken: null, sessionMode: "offline_cached" });
+    expect(screen.getByTestId("chat-image-lightbox")).toBeTruthy();
+    expect(screen.queryByTestId("chat-image-revoked")).toBeNull();
   });
 
   it("routes Desktop clicks directly to openDesktopImageViewer with source stream items", async () => {

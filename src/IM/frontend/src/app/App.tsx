@@ -6,6 +6,7 @@ import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { discardOnLeave } from "../features/chat/interaction-background";
 
 import { InAppToast } from "../features/chat/components/in-app-toast";
+import { ChatImageInvalidationBridge } from "../features/chat/image-viewer/chat-image-stream-context";
 import { useGlobalMessageToast } from "../features/chat/hooks/use-global-message-toast";
 import { AgentCompletionNotifier } from "../features/notifications/agent-completion-notifier";
 import { UserStreamConnectionNotice } from "../realtime/user-stream/connection-notice";
@@ -33,6 +34,7 @@ export function App() {
     <LanProvider><AppShell>
       {needsContactAvatars && <ContactAvatarSource />}
       <UserStreamConnectionNotice />
+      <ChatImageInvalidationBridge />
       <AgentCompletionNotifier candidate={agentCompletionCandidate} />
       {toast && (
         <InAppToast

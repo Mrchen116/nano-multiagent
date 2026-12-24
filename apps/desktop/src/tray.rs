@@ -723,7 +723,6 @@ impl DesktopUiBridge for TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
-            crate::image_viewer_window::close_image_viewer_window(&app_clone);
             if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
                 let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
             }

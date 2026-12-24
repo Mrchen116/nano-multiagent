@@ -122,11 +122,12 @@ export function ChatImageViewerCanvas({
     if (canNext) onIndexChange(safeIndex + 1);
   }, [canNext, onIndexChange, safeIndex]);
 
-  // Move keyboard focus into the Lightbox on mount so ArrowLeft/ArrowRight & Escape never leak to chat composer.
+  // Move keyboard focus into the viewer container on mount and when standalone items become ready
+  // so ArrowLeft/ArrowRight & Escape work immediately in both Web Lightbox and Desktop WKWebView.
   useEffect(() => {
-    if (variant !== "lightbox") return;
+    if (items.length === 0 && variant === "window") return;
     rootRef.current?.focus({ preventScroll: true });
-  }, [variant]);
+  }, [variant, items.length > 0]);
 
   // Keyboard navigation active ONLY while this viewer is open/mounted.
   useEffect(() => {

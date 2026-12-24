@@ -13,6 +13,7 @@ export interface ChatImageStreamItem {
 }
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+const FENCED_CODE_BLOCK_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
 
 /** Normalize a protected in-app image URL to its origin-independent pathname (`/im/v1/conversations/...`). */
 export function normalizeProtectedImagePath(
@@ -65,10 +66,12 @@ export function extractStreamImages(
       }
     }
 
-    if (message.content) {
+    const rendersMarkdown = !(message.sender?.type === "user" && !message.pa_agent_id);
+    if (message.content && rendersMarkdown) {
+      const scanContent = message.content.replace(FENCED_CODE_BLOCK_RE, "");
       MARKDOWN_IMAGE_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = MARKDOWN_IMAGE_RE.exec(message.content)) !== null) {
+      while ((match = MARKDOWN_IMAGE_RE.exec(scanContent)) !== null) {
         const alt = match[1]?.trim() ?? "";
         const rawHref = match[2]?.trim() ?? "";
         if (!rawHref) continue;
