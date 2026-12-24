@@ -218,8 +218,9 @@ struct ChatMessageView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
         } else if message.isSystemMessage {
-            Text(ChatText.display(message.content, participants: participants))
+            Text(ChatText.systemNoticeAttributedText(message.content, participants: participants, baseURL: client.baseURL))
                 .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .tint(NanoTheme.accent)
                 .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
@@ -296,8 +297,7 @@ struct ChatMessageView: View {
     private static let operatorURL = URL(string: "nano-action:task-operator")!
 
     private var taskNoticeText: AttributedString {
-        let text = ChatText.display(message.content, participants: participants)
-        var notice = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace), baseURL: client.baseURL)) ?? AttributedString(text)
+        var notice = ChatText.systemNoticeAttributedText(message.content, participants: participants, baseURL: client.baseURL)
         guard openCard != nil, let actorID = message.system_notice?["actor"]["id"].stringValue else { return notice }
         let name: String
         if let snapshot = message.system_notice?["actor_display_name"].stringValue {
@@ -1115,8 +1115,16 @@ struct ChatEventSourceProposalCard: View {
     let proposal: ChatEventSourceProposal
     let readOnly: Bool
     let refreshed: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var busy = false
     @State private var error: String?
+
+    static func settingsURL(for agentID: String, origin: URL) -> URL? {
+        InAppIMLinkResolver.resolveOpenURL(
+            "/settings/agents/\(agentID.pathComponent)?view=events",
+            origin: origin
+        )
+    }
 
     private var actionTitle: String {
         switch proposal.action {
@@ -1181,6 +1189,16 @@ struct ChatEventSourceProposalCard: View {
                     .buttonStyle(.crewdenDestructive)
                     .disabled(busy)
                 }
+            } else if proposal.status == "confirmed",
+                      let url = Self.settingsURL(for: proposal.agent_id, origin: client.baseURL) {
+                Button {
+                    openURL(url)
+                } label: {
+                    Text(L("前往事件源设置页查看 →", "View in Event Sources →"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.accent)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
