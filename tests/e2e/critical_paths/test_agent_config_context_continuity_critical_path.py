@@ -43,7 +43,7 @@ def test_agent_config_update_keeps_chat_context_with_stub_llm(
         skill_ids=initial_config.get("skills"),
     )
     assert initial_preview
-    assert _INITIAL_ROLE not in initial_preview
+    assert f"<role_content>\n{_INITIAL_ROLE}\n</role_content>" in initial_preview
     # 起点清空工具,确保后续 PATCH 真的改变 effective runtime。
     stub_im_user.update_agent_config(agent_id, tool_allowlist=[])
     conversation_id = stub_im_user.create_direct_conversation(agent_id)
@@ -72,7 +72,7 @@ def test_agent_config_update_keeps_chat_context_with_stub_llm(
             skill_ids=initial_config.get("skills"),
         )
         assert updated_preview
-        assert _UPDATED_ROLE not in updated_preview
+        assert f"<role_content>\n{_UPDATED_ROLE}\n</role_content>" in updated_preview
         assert _INITIAL_ROLE not in updated_preview
 
         stub_im_user.send_message(
@@ -106,7 +106,7 @@ def test_agent_config_update_keeps_chat_context_with_stub_llm(
     saved_agent = next(agent for agent in saved_agents if agent["agent_id"] == agent_id)
     assert "custom_prompt" not in saved_agent and "initial_role" not in saved_agent
     assert (
-        Path(saved_agent["workspace_root"]) / ".nanoassistant/ROLE.md"
+        stub_llm_stack.agent_home(agent_id) / "ROLE.md"
     ).read_text() == _UPDATED_ROLE
     assert "system_prompt" not in saved_agent
 

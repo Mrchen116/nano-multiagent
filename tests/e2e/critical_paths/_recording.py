@@ -38,6 +38,10 @@ class StubLLMStack(E2EStack):
     record_path: str
     stub_port: int
 
+    def agent_home(self, agent_id: str) -> Path:
+        """Return the isolated owner directory shared by role and heartbeat storage."""
+        return Path(self.wt_dir) / ".gateway-owner" / "agents" / agent_id
+
 
 def _message_blob(request: dict) -> str:
     """把 Anthropic /messages 请求里的可见文本拼成可搜索字符串。"""
