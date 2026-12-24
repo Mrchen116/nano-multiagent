@@ -1,5 +1,6 @@
 use super::dismiss::{
-    windows_direct_remove_group, windows_toast_group, windows_toast_tag, DismissFilter,
+    windows_direct_remove_group, windows_direct_remove_permission, windows_toast_group,
+    windows_toast_tag, DismissFilter,
 };
 use super::toast::{
     plan_stale_toast_cleanup, plan_toast_dismissals, StaleToastPlan, ToastHistoryEntry,
@@ -113,6 +114,9 @@ pub(crate) fn dismiss_matching(
     if let Some(group) = windows_direct_remove_group(filter) {
         return history.RemoveGroupWithId(&HSTRING::from(group), &id);
     }
+    if let Some((tag, group)) = windows_direct_remove_permission(filter) {
+        return history.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(group), &id);
+    }
     let delivered = history.GetHistoryWithId(&id)?;
     let count = delivered.Size()?;
     let to_remove = plan_toast_dismissals(
@@ -161,7 +165,7 @@ pub fn send_native_toast(
     let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
         return false;
     };
-    let group = windows_toast_group(scope, route);
+    let group = windows_toast_group(scope, route, request_id);
     let tag = windows_toast_tag(request_id);
     let _ = toast.SetGroup(&HSTRING::from(group));
     let _ = toast.SetTag(&HSTRING::from(tag));

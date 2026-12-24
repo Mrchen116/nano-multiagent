@@ -141,12 +141,12 @@ mod tests {
         let matching = ToastHistoryEntry {
             launch: make_link(&active_scope, "/chat/c1"),
             tag: "n-a1b2c3d4-1".into(),
-            group: windows_toast_group(&active_scope, "/chat/c1"),
+            group: windows_toast_group(&active_scope, "/chat/c1", None),
         };
         let stale_tagged = ToastHistoryEntry {
             launch: make_link(&stale_scope, "/chat/c2"),
             tag: "n-deadbeef-1".into(),
-            group: windows_toast_group(&stale_scope, "/chat/c2"),
+            group: windows_toast_group(&stale_scope, "/chat/c2", None),
         };
         let stale_legacy = ToastHistoryEntry {
             launch: make_link(&stale_scope, "/chat/c3"),
@@ -197,7 +197,8 @@ mod tests {
     #[test]
     fn selective_toast_dismissal_matches_thread_permission_and_skips_untagged_entries() {
         let scope = "a".repeat(64);
-        let group_c1 = windows_toast_group(&scope, "/chat/c1");
+        let group_c1 = windows_toast_group(&scope, "/chat/c1", None);
+        let group_perm = windows_toast_group(&scope, "/chat/c1", Some("req-9"));
         let entries = vec![
             ToastHistoryEntry {
                 launch: make_link(&scope, "/chat/c1"),
@@ -212,7 +213,7 @@ mod tests {
             ToastHistoryEntry {
                 launch: make_link(&scope, "/chat/c1"),
                 tag: permission_toast_tag("req-9"),
-                group: group_c1.clone(),
+                group: group_perm.clone(),
             },
             ToastHistoryEntry {
                 launch: make_link(&scope, "/chat/c1?thread=t1"),
@@ -243,6 +244,6 @@ mod tests {
                 request_id: "req-9".into(),
             },
         );
-        assert_eq!(perm_removals, vec![(permission_toast_tag("req-9"), group_c1)]);
+        assert_eq!(perm_removals, vec![(permission_toast_tag("req-9"), group_perm)]);
     }
 }

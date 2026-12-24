@@ -369,6 +369,10 @@ async fn demoted_member_dismisses_stale_join_request_banners_on_reconnect() {
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (_tmp, host, active) = isolated_session(origin).await;
+    host.state.session_tx.send_if_modified(|cur| {
+        *cur = Some(active.clone());
+        false
+    });
     let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
     let mut retry = StreamRetry {
         token: Some("tok-member".into()),

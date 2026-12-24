@@ -51,7 +51,27 @@ pub(crate) enum NotificationRouteTarget {
     Other,
 }
 
-/// Parse an app-relative notification `route` using `url::Url` with percent-decoding.
+fn percent_decode_segment(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| segment.to_string())
+}
+
+/// Parse an app-relative notification `route` using `url::Url` with RFC 3986 percent-decoding.
 pub(crate) fn parse_notification_route_target(route: &str) -> NotificationRouteTarget {
     let trimmed = route.trim();
     if !trimmed.starts_with('/') || trimmed.starts_with("//") {
@@ -64,12 +84,7 @@ pub(crate) fn parse_notification_route_target(route: &str) -> NotificationRouteT
         .path_segments()
         .map(|iter| {
             iter.filter(|s| !s.is_empty())
-                .map(|s| {
-                    url::form_urlencoded::parse(format!("x={s}").as_bytes())
-                        .next()
-                        .map(|(_, v)| v.into_owned())
-                        .unwrap_or_else(|| s.to_string())
-                })
+                .map(percent_decode_segment)
                 .collect()
         })
         .unwrap_or_default();
@@ -117,6 +132,19 @@ pub(crate) struct DeliveredNotificationMeta {
     pub kind: Option<String>,
     pub request_id: Option<String>,
     pub permission_tag: Option<String>,
+}
+
+impl DeliveredNotificationMeta {
+    /// Return true when this banner represents a pending tool permission approval rather than
+    /// a regular unread message/mention/reply notification.
+    pub(crate) fn is_permission(&self) -> bool {
+        self.kind.as_deref() == Some("chat_permission")
+            || self.request_id.is_some()
+            || self
+                .permission_tag
+                .as_deref()
+                .is_some_and(|tag| tag.starts_with("p-"))
+    }
 }
 
 /// Authoritative per-conversation unread breakdown from `/im/v1/sync` or `/im/v1/conversations`.
@@ -174,33 +202,48 @@ impl DismissFilter {
         }
         let target = parse_notification_route_target(&meta.route);
         match self {
-            Self::ConversationAll { conversation_id, .. } => match target {
-                NotificationRouteTarget::ConversationMain {
-                    conversation_id: cid,
+            Self::ConversationAll { conversation_id, .. } => {
+                if meta.is_permission() {
+                    return false;
                 }
-                | NotificationRouteTarget::ConversationThread {
-                    conversation_id: cid,
-                    ..
-                } => cid == *conversation_id,
-                _ => false,
-            },
-            Self::ConversationMain { conversation_id, .. } => match target {
-                NotificationRouteTarget::ConversationMain {
-                    conversation_id: cid,
-                } => cid == *conversation_id,
-                _ => false,
-            },
+                match target {
+                    NotificationRouteTarget::ConversationMain {
+                        conversation_id: cid,
+                    }
+                    | NotificationRouteTarget::ConversationThread {
+                        conversation_id: cid,
+                        ..
+                    } => cid == *conversation_id,
+                    _ => false,
+                }
+            }
+            Self::ConversationMain { conversation_id, .. } => {
+                if meta.is_permission() {
+                    return false;
+                }
+                match target {
+                    NotificationRouteTarget::ConversationMain {
+                        conversation_id: cid,
+                    } => cid == *conversation_id,
+                    _ => false,
+                }
+            }
             Self::ConversationThread {
                 conversation_id,
                 thread_root_id,
                 ..
-            } => match target {
-                NotificationRouteTarget::ConversationThread {
-                    conversation_id: cid,
-                    thread_root_id: root,
-                } => cid == *conversation_id && root == *thread_root_id,
-                _ => false,
-            },
+            } => {
+                if meta.is_permission() {
+                    return false;
+                }
+                match target {
+                    NotificationRouteTarget::ConversationThread {
+                        conversation_id: cid,
+                        thread_root_id: root,
+                    } => cid == *conversation_id && root == *thread_root_id,
+                    _ => false,
+                }
+            }
             Self::PermissionRequest {
                 conversation_id,
                 request_id,
@@ -227,37 +270,65 @@ impl DismissFilter {
             }
             Self::JoinRequests { .. } => matches!(target, NotificationRouteTarget::JoinRequests),
             Self::ReconcileUnreadConversations { conversations, .. } => match target {
-                NotificationRouteTarget::ConversationMain { conversation_id } => conversations
-                    .get(&conversation_id)
-                    .map(|snap| !snap.has_main_unread)
-                    .unwrap_or(true),
+                NotificationRouteTarget::ConversationMain { conversation_id } => {
+                    match conversations.get(&conversation_id) {
+                        None => true,
+                        Some(snap) => !meta.is_permission() && !snap.has_main_unread,
+                    }
+                }
                 NotificationRouteTarget::ConversationThread {
                     conversation_id, ..
-                } => conversations
-                    .get(&conversation_id)
-                    .map(|snap| !snap.has_thread_unread)
-                    .unwrap_or(true),
+                } => match conversations.get(&conversation_id) {
+                    None => true,
+                    Some(snap) => !meta.is_permission() && !snap.has_thread_unread,
+                },
                 NotificationRouteTarget::JoinRequests | NotificationRouteTarget::Other => false,
             },
         }
     }
 }
 
-/// Deterministic Windows Toast `Group` (<= 26 ASCII chars) scoped to `(scope, bucket)`.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_toast_group(scope: &str, route: &str) -> String {
+fn windows_conversation_message_group(scope: &str, conversation_id: &str) -> String {
+    let hash = sha256_hex(format!("{scope}\0{conversation_id}").as_bytes());
+    format!("c-{}", &hash[..24])
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_conversation_permission_group(scope: &str, conversation_id: &str) -> String {
+    let hash = sha256_hex(format!("{scope}\0perm\0{conversation_id}").as_bytes());
+    format!("p-{}", &hash[..24])
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_join_requests_group(scope: &str) -> String {
+    let hash = sha256_hex(format!("{scope}\0join_requests").as_bytes());
+    format!("j-{}", &hash[..24])
+}
+
+/// Deterministic Windows Toast `Group` (<= 26 ASCII chars) scoped to `(scope, bucket)`.
+///
+/// Pending permission approvals use a dedicated per-conversation `p-` group so O(1)
+/// `RemoveGroupWithId` on message read (`c-` group) never clears still-pending permissions.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_toast_group(
+    scope: &str,
+    route: &str,
+    request_id: Option<&str>,
+) -> String {
+    let is_perm = request_id.map(str::trim).is_some_and(|s| !s.is_empty());
     match parse_notification_route_target(route) {
         NotificationRouteTarget::ConversationMain { conversation_id }
         | NotificationRouteTarget::ConversationThread {
             conversation_id, ..
         } => {
-            let hash = sha256_hex(format!("{scope}\0{conversation_id}").as_bytes());
-            format!("c-{}", &hash[..24])
+            if is_perm {
+                windows_conversation_permission_group(scope, &conversation_id)
+            } else {
+                windows_conversation_message_group(scope, &conversation_id)
+            }
         }
-        NotificationRouteTarget::JoinRequests => {
-            let hash = sha256_hex(format!("{scope}\0join_requests").as_bytes());
-            format!("j-{}", &hash[..24])
-        }
+        NotificationRouteTarget::JoinRequests => windows_join_requests_group(scope),
         NotificationRouteTarget::Other => {
             let hash = sha256_hex(format!("{scope}\0other").as_bytes());
             format!("o-{}", &hash[..24])
@@ -295,13 +366,24 @@ pub(crate) fn windows_direct_remove_group(filter: &DismissFilter) -> Option<Stri
         DismissFilter::ConversationAll {
             scope,
             conversation_id,
-        } => Some(windows_toast_group(
+        } => Some(windows_conversation_message_group(scope, conversation_id)),
+        DismissFilter::JoinRequests { scope } => Some(windows_join_requests_group(scope)),
+        _ => None,
+    }
+}
+
+/// Return a direct Windows `RemoveGroupedTagWithId` `(tag, group)` pair for permission dismissal.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_direct_remove_permission(filter: &DismissFilter) -> Option<(String, String)> {
+    match filter {
+        DismissFilter::PermissionRequest {
             scope,
-            &format!("/chat/{conversation_id}"),
+            conversation_id,
+            request_id,
+        } => Some((
+            permission_toast_tag(request_id),
+            windows_conversation_permission_group(scope, conversation_id),
         )),
-        DismissFilter::JoinRequests { scope } => {
-            Some(windows_toast_group(scope, "/chat?join_requests=1"))
-        }
         _ => None,
     }
 }
@@ -456,6 +538,11 @@ pub(crate) fn dismiss_filter_for_sync_items(scope: &str, items: &[Value]) -> Dis
         else {
             continue;
         };
+        // Removed members retained via `conversation_historical_readers` or read-only observers
+        // lose active membership, so omitting them clears any stale message or permission banners.
+        if item["is_member"].as_bool() == Some(false) || item["is_observer"].as_bool() == Some(true) {
+            continue;
+        }
         let row_unread = compute_conversation_row_unread(
             item["unread_count"].as_i64(),
             item["local_unseen"].as_bool().unwrap_or(false),
