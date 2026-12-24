@@ -70,6 +70,6 @@
 
 ## 流程收口
 
-- **归档状态**: 保持在 `docs/changes/feat-1152-artifact-annotations-and-pinch-zoom/`（待用户确认是否归档及开 PR 到 `develop`；无合入/部署授权）
+- **归档状态**: 已归档至 `docs/changes/archive/feat-1152-artifact-annotations-and-pinch-zoom/`
 - **开放问题**: 无
 - **E2E 临时资源**: 已通过 `./scripts/e2e-down.sh` 停止隔离服务并回收 `/tmp/nano-1152-trial` 临时桌面包

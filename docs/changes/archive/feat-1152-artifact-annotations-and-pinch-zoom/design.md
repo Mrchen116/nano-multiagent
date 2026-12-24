@@ -55,7 +55,7 @@
 
 ### 既有约束
 
-- 严格遵守 [SPEC.md](../../../SPEC.md) 分层边界：`apps/im-server`、`src/IM/frontend`、`packages/personal-assistant` 仅通过 `@nano/product-contracts` 共享契约；不修改 DSH 运行时。
+- 严格遵守 [SPEC.md](../../../../SPEC.md) 分层边界：`apps/im-server`、`src/IM/frontend`、`packages/personal-assistant` 仅通过 `@nano/product-contracts` 共享契约；不修改 DSH 运行时。
 - **HTML 沙箱安全红线**：`<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`（严禁添加 `allow-same-origin`、`allow-top-navigation`、`allow-forms`、`allow-popups`）与既有纵深 CSP（`default-src 'none'`, `connect-src 'none'` 等）保持零放宽；桥接脚本在流头部先于文档脚本注入并缓存原生 DOM 原型；所有来自 iframe 的 `postMessage` 均经 `event.source === frameWindow`、`nonce`、`documentEpoch` 校验，坐标一律裁切到当前 iframe 视口尺寸，文本清洗不可见字符，仅作 UI 提示、绝不充当权限或触发自动发送。
 - 所有新增与修改测试文件控制在 400 行软上限内（`tests/contract/test_test_naming_and_size_contract.py`）；public API 使用 Google 风格 docstring。
 - 零数据库 DDL 迁移：继续复用 `messages.attachment_annotation_json TEXT` 存储。
