@@ -21,3 +21,8 @@
 - 开放问题：无
 - 按现有 tooling 选择运行 Python 测试。首次遗漏 NANO_TEST_BASE_REF，默认对比 origin/main 触发跨分支新增测试长度限制，624 过、1 失败。按 CI 的 origin/develop 基线和原排除清单，修复后 633 过、2 跳过、34 排除，未修改长度门禁。Ruff、actionlint、文档及源码行数通过。
 - 交付不含生产安装和切换。受审后仅整目录归档、补充验收证据与报告、规范 Verdict 标题。无产品画面或录屏。保留 PR 工作树，合入后回收。
+
+## PR #946 运行后增量
+
+- effective_through: 6fb4cfac8bd03f69d80ec586fafaa03fb9f232e5。基线 b7ef7803c 未变，独立 reviewer /root/ci_review 对 8c286cc37 至此版本的测试增量复审 Approved，no spec delta。
+- 首轮作业 159571191033 在 470 项中 468 通过、1 跳过、1 失败。微信二维码在 120 ms 时仍处于 waiting_scan。隔离服务每个 expired 响应延迟 40 ms，复现原失败，改为有界等待后相同延迟通过。去除注入，保留重定向错误、凭据、终态，新增恰好续期三次和队列耗尽断言。Node 24.22.1 三个微信文件 10/10 通过，Channels 类型检查通过；独立复验 10/10。无产品代码变化。
