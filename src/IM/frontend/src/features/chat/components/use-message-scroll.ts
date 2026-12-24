@@ -5,7 +5,14 @@ import type { Message } from "../chat-types";
 import type { MessagePaneProps } from "./message-pane-props";
 import type { OptimisticSendItem } from "../optimistic-send-store";
 import { listenForMessageBrowsing } from "./message-scroll-gestures";
-import { type HistoryScrollAnchor, historyAnchorAt, restoredScrollTop } from "./message-scroll-geometry";
+import {
+  type HistoryScrollAnchor,
+  type ViewportReadingAnchor,
+  captureViewportReadingAnchor,
+  historyAnchorAt,
+  restoredScrollTop,
+  viewportReadingAnchorDelta,
+} from "./message-scroll-geometry";
 import { useMessageReadBoundary } from "./use-message-read-boundary";
 import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
 import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
@@ -61,6 +68,8 @@ export function useMessageScroll({
     lastScrollTop: number;
     lastScrollHeight: number;
     lastClientHeight: number;
+    lastClientWidth: number;
+    browsingAnchor: ViewportReadingAnchor | null;
     pendingProgrammaticScroll: PendingProgrammaticScroll | null;
     historyAnchor: HistoryScrollAnchor | null;
     anchorEpoch: number;
@@ -73,6 +82,8 @@ export function useMessageScroll({
     lastScrollTop: 0,
     lastScrollHeight: 0,
     lastClientHeight: 0,
+    lastClientWidth: 0,
+    browsingAnchor: null,
     pendingProgrammaticScroll: null,
     historyAnchor: null,
     anchorEpoch: 0,
@@ -100,6 +111,8 @@ export function useMessageScroll({
     state.lastScrollTop = el.scrollTop;
     state.lastScrollHeight = el.scrollHeight;
     state.lastClientHeight = el.clientHeight;
+    state.lastClientWidth = el.clientWidth;
+    state.browsingAnchor = state.mode === "browsing" ? captureViewportReadingAnchor(el) : null;
   }
 
   function recordProgrammaticScroll(el: HTMLElement) {
@@ -216,8 +229,10 @@ export function useMessageScroll({
     if (distanceFromBottom <= NEAR_BOTTOM_PX) {
       state.mode = "following";
       state.unseenDuringJump = 0;
+      state.browsingAnchor = null;
     } else {
       state.mode = "browsing";
+      state.browsingAnchor = captureViewportReadingAnchor(el);
     }
     // Always skip auto-scroll on the restore commit itself so the anchor position holds;
     // subsequent arrivals still follow when distanceFromBottom stayed near bottom.
@@ -400,10 +415,28 @@ export function useMessageScroll({
       const geometryMatches =
         el.scrollHeight === pending.scrollHeight && el.clientHeight === pending.clientHeight;
       state.pendingProgrammaticScroll = null;
-      // Suppress an immediate reload cascade in browsing if content-visibility changed height right after anchor restore.
-      if (geometryMatches || state.mode === "browsing") {
+      if (geometryMatches) {
         recordScrollGeometry(el);
         syncScrollUI(distanceFromBottom);
+        scheduleScrollReadBoundary();
+        return;
+      }
+      if (state.mode === "browsing") {
+        // Content height changed (e.g. an image decoded) between our programmatic scroll write
+        // and this async scroll event: keep the existing browsingAnchor anchored instead of
+        // baking the uncompensated shift into recordScrollGeometry, while still suppressing
+        // an immediate onLoadOlder cascade.
+        const delta =
+          state.lastClientWidth === 0 || Math.abs(el.clientWidth - state.lastClientWidth) < 1
+            ? viewportReadingAnchorDelta(el, state.browsingAnchor)
+            : 0;
+        if (delta !== 0) {
+          const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+          writeScrollTop(el, Math.max(0, Math.min(maxTop, el.scrollTop + delta)));
+        } else {
+          recordScrollGeometry(el);
+        }
+        syncScrollUI(el.scrollHeight - el.clientHeight - el.scrollTop);
         scheduleScrollReadBoundary();
         return;
       }
@@ -477,6 +510,8 @@ export function useMessageScroll({
     state.lastScrollTop = 0;
     state.lastScrollHeight = 0;
     state.lastClientHeight = 0;
+    state.lastClientWidth = 0;
+    state.browsingAnchor = null;
     state.pendingProgrammaticScroll = null;
     state.historyAnchor = null;
     state.anchorEpoch += 1;
@@ -663,13 +698,35 @@ export function useMessageScroll({
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || typeof ResizeObserver === "undefined") return;
 
-    // Cards, media, and content-visibility bubbles can grow after message data has already rendered.
+    // Cards and media can grow after message data has already rendered.
+    // Follow the tail when following, and preserve the browsing reading anchor in WebKit/WKWebView
+    // (which lacks CSS overflow-anchor) when content above the viewport expands asynchronously.
     const observer = new ResizeObserver(() => {
       const state = scrollStateRef.current;
-      if (state.mode === "following" && !state.historyAnchor) {
+      if (state.historyAnchor) return;
+      if (state.mode === "following" && !isHistoryContext) {
         writeScrollTop(scroller, scroller.scrollHeight);
+        return;
+      }
+      if (state.mode === "browsing") {
+        // Horizontal width reflows are owned by `useReflowReadingAnchor`; refresh our baseline
+        // width/geometry without writing scrollTop so subsequent vertical resizes stay armed.
+        if (state.lastClientWidth > 0 && Math.abs(scroller.clientWidth - state.lastClientWidth) >= 1) {
+          recordScrollGeometry(scroller);
+          return;
+        }
+        if (state.lastScrollHeight > 0 && scroller.scrollHeight !== state.lastScrollHeight) {
+          const delta = viewportReadingAnchorDelta(scroller, state.browsingAnchor);
+          if (delta !== 0) {
+            const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            const nextTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
+            writeScrollTop(scroller, nextTop);
+          } else {
+            recordScrollGeometry(scroller);
+          }
+        }
       }
     });
     observer.observe(list);

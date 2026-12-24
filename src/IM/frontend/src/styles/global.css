@@ -7393,10 +7393,10 @@ a.im-md-link--in-app:hover {
 }
 .chat-tool-calls-toggle:has(.chat-reply-process-count) { flex-wrap: wrap; max-width: 100%; }
 [data-message-id] { scroll-margin: 24px; }
-.chat-bubble:not([data-streaming="true"]):not(:focus-within):not(:hover) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
+/* Do not apply `content-visibility: auto; contain-intrinsic-size: auto 96px` to `.chat-bubble`:
+   in WebKit / macOS WKWebView, transitioning `:hover` / `:focus-within` back to `auto` collapses
+   visible tall bubbles to 96px for one frame, clamping `scrollTop` upward and causing discontinuous
+   wheel scrolling across variable-height messages. */
 .agents-overview { display: flex; flex: 1; min-height: 0; width: 100%; }
 @media (max-width: 767px) {
   .chat-pane-message-list { gap: 6px; }
