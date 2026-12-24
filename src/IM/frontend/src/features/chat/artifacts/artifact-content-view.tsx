@@ -2385,10 +2385,15 @@ export function ArtifactContentView({
       const root = bodyRef.current;
       if (!root) return;
       const targetPage = jump.anchor.page;
+      const pdfAnchor = jump.anchor;
       const tryCompletePdfJump = (): boolean => {
         const pageEl = root.querySelector<HTMLElement>(`[data-pdf-page="${targetPage}"]`);
         if (!pageEl) return false;
-        flashAnchorElements([pageEl]);
+        localJumpNonceRef.current += 1;
+        setPdfJumpTarget({ anchor: pdfAnchor, nonce: localJumpNonceRef.current });
+        if (!pdfAnchor.quote?.trim()) {
+          flashAnchorElements([pageEl]);
+        }
         artifactWorkspace.clearPendingJump();
         return true;
       };
@@ -3588,7 +3593,10 @@ export function ArtifactContentView({
             setDraftAnchor(null);
             setDraftAnchorRect(null);
           }}
-          onCloseInspect={() => setInspectTarget(null)}
+          onCloseInspect={() => {
+            setInspectTarget(null);
+            setActiveInspectHtmlMarkId(null);
+          }}
           onAddNoteAtAnchor={(anchor, rect) => openDraftAnchor(anchor, rect)}
           onJumpToAnchor={executeAnchorJump}
           onOpenHostThread={artifactWorkspace ? artifactWorkspace.openHostThread : undefined}
