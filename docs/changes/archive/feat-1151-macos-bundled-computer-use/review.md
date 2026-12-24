@@ -2,6 +2,7 @@
 
 ## 范围与版本
 
+- `validated_at`: `ddb8d99c1`
 - 分支：`unit/feat-1151-macos-bundled-computer-use`（基于 `unit/feat-1135-agent-settings-save-experience @ 57c5afd77`）
 - 关联文档：`spec.md`、`design.md`、`design-review.md`（Gate 2 `Approved`）
 - 整体结论: pass

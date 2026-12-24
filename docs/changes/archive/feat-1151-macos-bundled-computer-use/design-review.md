@@ -1,10 +1,12 @@
 # Gate 2 Design Review: `feat-1151-macos-bundled-computer-use`
 
 - **Review Mode**: Independent `research` subagent cross-check against actual codebase (`design.md` + `spec.md` vs worktree files)
-- **Initial Verdict**: Changes Requested (5 Critical, 5 Important, 3 Minor)
-- **Post-Revision Verdict**: **Approved** — all Critical, Important, and Minor findings resolved in `design.md` before M1 implementation.
 
-## Findings & Resolutions
+## Round 1
+
+- **Verdict**: Changes Requested (5 Critical, 5 Important, 3 Minor)
+
+### Findings & Resolutions
 
 ### Critical
 1. **C1 — `DesktopBackend.client()` hardcoded `cuaDriver` for `openMcp`**: Updated §3.3 so `DesktopBackend.client()` resolves `binaryPath` dynamically from `resolveCuaDriverApp()` / `ensureDesktopDriverRunning()` and passes `openMcp(resolved.binaryPath, ['mcp'])`, updating error copy to reference `Cua Driver`.
@@ -31,3 +33,8 @@
 - **I4**: Raised probe timeout budget to 3500ms only when auto-starting on `agent.capabilities.resolve` for enabled `computer_use` agents; wrapped `agent-configuration-service.ts` ensure in `.catch(reportError)` so toggle saves never roll back.
 - **I5**: Specified owner auth, `node_updating` 409, `node_offline` 503, `catalogReads.invalidateNode`, `verify_capability_guard`, `#[serde(deny_unknown_fields)]`, `CREWDEN_SUPPRESS_OS_OPEN=1`, and `open_actions_log_path()` audit log.
 - **M1–M3**: Deduplicated `desktopPermissions` schema into `node-rpc.ts`, documented legacy `state` fallback, added 1.5s focus-recheck throttle + iOS `.onChange(of: scenePhase)` hook, and listed canonical `docs/specs/` + `SKILL.md` updates.
+
+## Round 2
+
+- **Verdict**: Approved
+- All Round 1 Critical, Important, and Minor findings were resolved in `design.md` before M1 implementation.
