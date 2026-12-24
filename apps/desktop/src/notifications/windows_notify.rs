@@ -1,3 +1,9 @@
+use super::dismiss::{
+    windows_direct_remove_group, windows_toast_group, windows_toast_tag, DismissFilter,
+};
+use super::toast::{
+    plan_stale_toast_cleanup, plan_toast_dismissals, StaleToastPlan, ToastHistoryEntry,
+};
 use crate::config::DesktopPaths;
 use std::sync::OnceLock;
 use windows::core::HSTRING;
@@ -46,40 +52,99 @@ fn ensure_windows_aumid_and_protocol(paths: &DesktopPaths) {
     });
 }
 
+fn read_history_entry(toast: &ToastNotification) -> windows::core::Result<ToastHistoryEntry> {
+    let launch = toast
+        .Content()?
+        .DocumentElement()?
+        .GetAttribute(&HSTRING::from("launch"))?
+        .to_string_lossy();
+    let tag = toast.Tag().map(|v| v.to_string_lossy()).unwrap_or_default();
+    let group = toast
+        .Group()
+        .map(|v| v.to_string_lossy())
+        .unwrap_or_default();
+    Ok(ToastHistoryEntry { launch, tag, group })
+}
+
 pub fn clear_stale(paths: &DesktopPaths, scope: Option<&str>) -> windows::core::Result<()> {
     let id = HSTRING::from(WINDOWS_AUMID);
     let history = ToastNotificationManager::History()?;
-    if scope.is_some() {
-        let delivered = history.GetHistoryWithId(&id)?;
-        let count = delivered.Size()?;
-        let stale = super::toast::has_stale_toast_entry(
-            count,
-            |i| {
-                let toast = delivered.GetAt(i)?;
-                let link = toast
-                    .Content()?
-                    .DocumentElement()?
-                    .GetAttribute(&HSTRING::from("launch"))?;
-                Ok(link.to_string_lossy())
-            },
-            |i, err: windows::core::Error| {
-                crate::config::append_host_log(
-                    Some(paths),
-                    "WARN",
-                    &format!("Skipping unreadable Windows toast #{i} during stale check: {err}"),
-                );
-            },
-            scope,
-        );
-        if !stale {
-            return Ok(());
-        }
+    if scope.is_none() {
+        return history.ClearWithId(&id);
     }
-    // Legacy toasts have no tag. Windows can only withdraw them by clearing this app's history.
-    history.ClearWithId(&id)
+    let delivered = history.GetHistoryWithId(&id)?;
+    let count = delivered.Size()?;
+    match plan_stale_toast_cleanup(
+        count,
+        |i| {
+            let toast = delivered.GetAt(i)?;
+            read_history_entry(&toast)
+        },
+        |i, err: windows::core::Error| {
+            crate::config::append_host_log(
+                Some(paths),
+                "WARN",
+                &format!("Skipping unreadable Windows toast #{i} during stale check: {err}"),
+            );
+        },
+        scope,
+    ) {
+        StaleToastPlan::Noop => Ok(()),
+        StaleToastPlan::RemoveTagged(items) => {
+            for (tag, group) in items {
+                let _ = history.RemoveGroupedTagWithId(
+                    &HSTRING::from(tag),
+                    &HSTRING::from(group),
+                    &id,
+                );
+            }
+            Ok(())
+        }
+        StaleToastPlan::ClearAllLegacy => history.ClearWithId(&id),
+    }
 }
 
-pub fn send_native_toast(paths: &DesktopPaths, title: &str, body: &str, link: &str) -> bool {
+pub(crate) fn dismiss_matching(
+    paths: &DesktopPaths,
+    filter: &DismissFilter,
+) -> windows::core::Result<()> {
+    let id = HSTRING::from(WINDOWS_AUMID);
+    let history = ToastNotificationManager::History()?;
+    if let Some(group) = windows_direct_remove_group(filter) {
+        return history.RemoveGroupWithId(&HSTRING::from(group), &id);
+    }
+    let delivered = history.GetHistoryWithId(&id)?;
+    let count = delivered.Size()?;
+    let to_remove = plan_toast_dismissals(
+        count,
+        |i| {
+            let toast = delivered.GetAt(i)?;
+            read_history_entry(&toast)
+        },
+        |i, err: windows::core::Error| {
+            crate::config::append_host_log(
+                Some(paths),
+                "WARN",
+                &format!("Skipping unreadable Windows toast #{i} during dismiss scan: {err}"),
+            );
+        },
+        filter,
+    );
+    for (tag, group) in to_remove {
+        let _ = history.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(group), &id);
+    }
+    Ok(())
+}
+
+pub fn send_native_toast(
+    paths: &DesktopPaths,
+    title: &str,
+    body: &str,
+    link: &str,
+    scope: &str,
+    route: &str,
+    request_id: Option<&str>,
+) -> bool {
     ensure_windows_aumid_and_protocol(paths);
     let xml_str = format!(
         "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text id=\"1\">{}</text><text id=\"2\">{}</text></binding></visual></toast>",
@@ -96,6 +161,10 @@ pub fn send_native_toast(paths: &DesktopPaths, title: &str, body: &str, link: &s
     let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
         return false;
     };
+    let group = windows_toast_group(scope, route);
+    let tag = windows_toast_tag(request_id);
+    let _ = toast.SetGroup(&HSTRING::from(group));
+    let _ = toast.SetTag(&HSTRING::from(tag));
     if let Ok(notifier) =
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_AUMID))
     {

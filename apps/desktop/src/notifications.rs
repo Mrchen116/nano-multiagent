@@ -1,6 +1,7 @@
 //! Shared resident stream, cursor recovery and notification deduplication.
 
 mod classification;
+mod dismiss;
 mod ui;
 mod unread;
 
@@ -28,7 +29,13 @@ mod windows_notify;
 
 pub use delivery::ActiveDaemonSession;
 pub(crate) use delivery::clear_stale_notifications;
-use delivery::{deliver_os_notification, matches_notification_scope};
+use delivery::{deliver_os_notification, dismiss_notifications, matches_notification_scope};
+use dismiss::{
+    dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,
+    dismiss_filter_for_sync_items, extract_permission_request_id,
+    permission_dismiss_filters_for_event, record_permission_request, DismissFilter,
+    PendingPermissionIndex,
+};
 
 mod reads;
 use reads::{stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
@@ -52,6 +59,22 @@ struct SessionCursorTracker {
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
     join_requests: JoinRequestTracker,
+    pending_permissions: PendingPermissionIndex,
+}
+
+impl SessionCursorTracker {
+    fn new(storage_key: String, user_id: String) -> Self {
+        Self {
+            storage_key,
+            user_id,
+            locale: "zh".to_string(),
+            cursor: None,
+            notified_completed_messages: VecDeque::with_capacity(64),
+            notified_dedupe_keys: VecDeque::with_capacity(128),
+            join_requests: JoinRequestTracker::default(),
+            pending_permissions: PendingPermissionIndex::default(),
+        }
+    }
 }
 
 /// Spawn the resident Rust background `/im/ws/user` notification & badge daemon.
@@ -77,15 +100,10 @@ pub fn spawn_notification_daemon(
                 .map(|t| t.storage_key == active.storage_key && t.user_id == active.session.user_id)
                 .unwrap_or(false);
             if !same_principal {
-                tracker = Some(SessionCursorTracker {
-                    storage_key: active.storage_key.clone(),
-                    user_id: active.session.user_id.clone(),
-                    locale: "zh".to_string(),
-                    cursor: None,
-                    notified_completed_messages: VecDeque::with_capacity(64),
-                    notified_dedupe_keys: VecDeque::with_capacity(128),
-                    join_requests: JoinRequestTracker::default(),
-                });
+                tracker = Some(SessionCursorTracker::new(
+                    active.storage_key.clone(),
+                    active.session.user_id.clone(),
+                ));
             }
             let tracker_ref = tracker.as_mut().unwrap();
 
@@ -109,6 +127,19 @@ pub fn spawn_notification_daemon(
     });
 }
 
+fn dismiss_permission_events(
+    host: &crate::host_server::HostSharedState,
+    active: &ActiveDaemonSession,
+    scope: &str,
+    event_type: &str,
+    payload: &Value,
+    pending_permissions: &mut PendingPermissionIndex,
+) {
+    for filter in permission_dismiss_filters_for_event(scope, event_type, payload, pending_permissions) {
+        dismiss_notifications(host, active, filter);
+    }
+}
+
 async fn sync_conversations_and_cursor(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
@@ -127,6 +158,7 @@ async fn sync_conversations_and_cursor(
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
                     host.with_notification_session(active, || center.replace_conversations(items, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), items));
                 }
                 return (sync_json["max_event_id"].as_u64(), true);
             }
@@ -145,6 +177,7 @@ async fn sync_conversations_and_cursor(
                     .or_else(|| conv_json.as_array())
                 {
                     host.with_notification_session(active, || center.replace_conversations(list, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), list));
                     return (None, true);
                 }
             }
@@ -250,9 +283,12 @@ async fn run_single_session_stream(
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
     ui.set_locale(&tracker.locale);
+    let scope = active.notification_scope();
     let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
         sync_join_requests(host_state, active, tracker, &mut access_token).await;
+    } else {
+        dismiss_notifications(host_state, active, DismissFilter::JoinRequests { scope: scope.clone() });
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
@@ -497,8 +533,19 @@ async fn run_single_session_stream(
                     "team.join_requests_changed" if can_review_join_requests => {
                         sync_join_requests(host_state, active, tracker, &mut access_token).await;
                     }
-                    "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
+                    "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_read(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.preference_updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                    }
+                    "permission.submitted" | "permission.resolved" | "relay.failed" => {
+                        dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                     }
                     "conversation.membership_changed"
                     | "conversation.deleted"
@@ -510,6 +557,7 @@ async fn run_single_session_stream(
                         if receipt {
                             if let Some(update) = receipt_badge_update(&payload, frame_hint.as_ref()) {
                                 host_state.with_notification_session(active, || center.upsert_conversation(&update, ui.as_ref()));
+                                if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &update) { dismiss_notifications(host_state, active, f); }
                                 continue;
                             }
                         }
@@ -518,16 +566,10 @@ async fn run_single_session_stream(
                                 pending_agent_senders.remove(mid);
                                 pending_agent_cards.remove(mid);
                             }
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                         }
-                        let _ = sync_conversations_and_cursor(
-                            host_state,
-                            active,
-                            &mut access_token,
-                        )
-                        .await;
-                        if receipt {
-                            continue;
-                        }
+                        let _ = sync_conversations_and_cursor(host_state, active, &mut access_token).await;
+                        if receipt { continue; }
                     }
                     "message.created" => {
                         let cid = payload["conversation_id"].as_str().unwrap_or("");
@@ -593,6 +635,11 @@ async fn run_single_session_stream(
                         }
                     }
                     "message.completed" | "permission.request" => {
+                        if event_type == "permission.request" {
+                            record_permission_request(&mut tracker.pending_permissions, &payload, frame_hint.as_ref().map(|h| h.dedupe_key.as_str()));
+                        } else {
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
+                        }
                         if let Some(ref hint) = frame_hint {
                             let attention_now = ui.window_attention();
                             host_state.with_notification_session(active, || apply_hint_conversation_unread(
@@ -620,13 +667,19 @@ async fn run_single_session_stream(
                     }
                     let (muted_by_conv, titles_by_conv) = center.snapshot_maps();
                     let attention = ui.window_attention();
-                    if let Some(notif) = classify_from_notification_hint(
+                    if let Some(mut notif) = classify_from_notification_hint(
                         hint,
                         &muted_by_conv,
                         &titles_by_conv,
                         &attention,
                         &tracker.locale,
                     ) {
+                        if notif.kind == "chat_permission" {
+                            notif.request_id = extract_permission_request_id(
+                                &payload,
+                                Some(&hint.dedupe_key),
+                            );
+                        }
                         if tracker.notified_dedupe_keys.len() >= 128 {
                             tracker.notified_dedupe_keys.pop_front();
                         }
@@ -700,6 +753,10 @@ async fn run_single_session_stream(
 
 #[cfg(test)]
 mod classification_tests;
+#[cfg(test)]
+mod dismiss_stream_tests;
+#[cfg(test)]
+mod dismiss_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]

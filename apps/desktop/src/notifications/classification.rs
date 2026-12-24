@@ -11,6 +11,7 @@ pub struct DesktopNotificationRecord {
     pub title: String,
     pub body: String,
     pub target_route: String,
+    pub request_id: Option<String>,
 }
 
 pub fn parse_frame_notification_hint(frame: &Value) -> Option<UserStreamNotificationHint> {
@@ -151,11 +152,22 @@ pub fn classify_from_notification_hint(
         }
     };
 
+    let request_id = if *kind == UserNotificationKindContract::ChatPermission {
+        hint.dedupe_key
+            .strip_prefix("perm:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
+
     Some(DesktopNotificationRecord {
         kind: kind.as_str().to_string(),
         title,
         body,
         target_route: hint.target_route.clone(),
+        request_id,
     })
 }
 
@@ -405,6 +417,7 @@ pub fn classify_user_stream_event_localized(
                 },
                 body: resolved_body,
                 target_route,
+                request_id: None,
             })
         }
         "message.created" => {
@@ -492,6 +505,7 @@ pub fn classify_user_stream_event_localized(
                 },
                 body: resolved_body,
                 target_route,
+                request_id: None,
             })
         }
         "permission.request" => {
@@ -523,6 +537,9 @@ pub fn classify_user_stream_event_localized(
                 .or_else(|| non_empty_str(&payload["tool_name"]))
                 .or_else(|| non_empty_str(&payload["tool"]))
                 .unwrap_or(if en { "tool action" } else { "工具执行" });
+            let request_id = non_empty_str(&req_obj["request_id"])
+                .or_else(|| non_empty_str(&payload["request_id"]))
+                .map(str::to_string);
             Some(DesktopNotificationRecord {
                 kind: "chat_permission".to_string(),
                 title: if en {
@@ -536,6 +553,7 @@ pub fn classify_user_stream_event_localized(
                     format!("会话请求授权执行 {}", tool)
                 },
                 target_route,
+                request_id,
             })
         }
         _ => None,

@@ -18,6 +18,10 @@ pub struct NotificationCenterState {
     unread_total: Mutex<u64>,
     conversations: Mutex<HashMap<String, ConvSummaryEntry>>,
     ws_connected: AtomicBool,
+    #[cfg(test)]
+    delivered_notifications: Mutex<Vec<super::DesktopNotificationRecord>>,
+    #[cfg(test)]
+    dismiss_filters: Mutex<Vec<super::dismiss::DismissFilter>>,
 }
 
 impl Default for NotificationCenterState {
@@ -26,6 +30,10 @@ impl Default for NotificationCenterState {
             unread_total: Mutex::new(0),
             conversations: Mutex::new(HashMap::new()),
             ws_connected: AtomicBool::new(false),
+            #[cfg(test)]
+            delivered_notifications: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            dismiss_filters: Mutex::new(Vec::new()),
         }
     }
 }
@@ -184,6 +192,26 @@ impl NotificationCenterState {
             }
         }
         (muted, titles)
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_delivered_notification(&self, record: super::DesktopNotificationRecord) {
+        self.delivered_notifications.lock().unwrap().push(record);
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_dismiss_filter(&self, filter: super::dismiss::DismissFilter) {
+        self.dismiss_filters.lock().unwrap().push(filter);
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_delivered_notifications(&self) -> Vec<super::DesktopNotificationRecord> {
+        std::mem::take(&mut *self.delivered_notifications.lock().unwrap())
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_dismiss_filters(&self) -> Vec<super::dismiss::DismissFilter> {
+        std::mem::take(&mut *self.dismiss_filters.lock().unwrap())
     }
 }
 
