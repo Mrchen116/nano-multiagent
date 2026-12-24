@@ -30,3 +30,30 @@
 ### Author Resolutions
 - R1-C1 accepted。现有 worker 只看 stop 无法识别冻结。设计末尾明确独立 Worker 租约、超时、撤出及残留验收。
 - R1-W1 accepted。旧 busy 只有一种窗口。设计末尾明确带窗口的回执、过期转云及禁止迟领。
+
+## Round 2
+
+- reviewer 为独立审查者 /root/design_review，target 为 4582f3324
+- review_mode 为 delta，mode_reason 为新增跨模块协议明确了 M1～M3 的通信、终止和重启条件，影响范围超过文字消歧，需求和里程碑不变
+- started_at 2026-12-25T01:12:48+09:00，completed_at 2026-12-25T01:13:06+09:00，duration 18s
+- Verdict **Approved**，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+对照 5bfd56ac5..4582f3324，设计只新增第 50～52 行。M1/M3 以任务目录隔离 request 和 lease，控制器持有续租写权限，独立 Worker 判断失效。M2/M3 通过任务名、PR、merge SHA 和检查布尔值关联工作，回执 context 再区分 run、attempt 和任务，保留原 iOS context。三类 Worker 同步升级且排空后切换，与 deployment-prompt 的备份和回退顺序相容。M4 的隔离演练与回放增加冻结、残留与真实转云开销。retained_from: Round 1，首文档、平台范围、夜间与发布、产品 delta、审查能力和部署授权均未改动。
+
+### 历史问题闭环
+
+- **R1-C1**　Author Resolution accepted，**closed**。对应 worker.py 的 monitor 原本仅凭请求与 stop 判断撤销，新增协议规定受信监护每 5 秒按健康和适用预算续租，失效或超过 15 秒由 Worker 独立撤出，最后续租后 20 秒内发终止信号。保留请求也不能绕过冻结保护。未确认中断判失败，清除残留、撤销旧请求并获得新鲜 ready 后方可恢复。
+- **R1-W1**　Author Resolution accepted，**closed**。对应 ci.yml 旧 busy 一律放宽至 240 秒，新桌面协议以 job started_at 固定 60～220 秒窗口，禁止后延和到期领取，到期主动通知转云。GitHub 独立计时，默认窗口含查询余量最多 80 秒，最长 240 秒。临界状态不明阻断，已领取必须等最终结果。回放包含轮询开销。
+
+### Issues
+
+无新增问题。以上为设计裁决，冻结演练及真实等待时间仍须在实施阶段验证。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+R2 无未决问题，接受复审结论。
