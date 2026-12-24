@@ -9,6 +9,11 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, BellRing, FileText, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
+import {
+  type ViewportReadingAnchor,
+  captureViewportReadingAnchor,
+  viewportReadingAnchorDelta,
+} from "./message-scroll-geometry";
 import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { MarkdownSurfaceContext } from "./message-markdown";
 import { authFetchJson } from "../../auth/auth-fetch";
@@ -460,7 +465,10 @@ export function ThreadColumn({
   const fallbackInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = threadInputRef ?? fallbackInputRef;
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const browsingAnchorRef = useRef<ViewportReadingAnchor | null>(null);
+  const lastSizeRef = useRef({ scrollHeight: 0, clientWidth: 0 });
   const locatedRef = useRef<string | null>(null);
   const [quoteTarget, setQuoteTarget] = useState<{ id: string; route?: string | null } | null>(null);
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
@@ -557,6 +565,8 @@ export function ThreadColumn({
     const node = scrollerRef.current;
     if (!node) return;
     stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+    lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+    browsingAnchorRef.current = stickRef.current ? null : captureViewportReadingAnchor(node);
     markVisibleTail();
   }
   function loadOlder() {
@@ -613,9 +623,43 @@ export function ThreadColumn({
     }
     if (node && stickRef.current) {
       node.scrollTop = node.scrollHeight;
+      lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+      browsingAnchorRef.current = null;
       markVisibleTail();
     }
   }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const list = listRef.current;
+    if (!scroller || !list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (anchor.current) return;
+      const prev = lastSizeRef.current;
+      if (stickRef.current) {
+        if (scroller.scrollHeight !== prev.scrollHeight) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+        lastSizeRef.current = { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth };
+        return;
+      }
+      if (
+        prev.scrollHeight > 0
+        && scroller.scrollHeight !== prev.scrollHeight
+        && (prev.clientWidth === 0 || Math.abs(scroller.clientWidth - prev.clientWidth) < 1)
+      ) {
+        const delta = viewportReadingAnchorDelta(scroller, browsingAnchorRef.current);
+        if (delta !== 0) {
+          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          scroller.scrollTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
+        }
+        lastSizeRef.current = { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth };
+        browsingAnchorRef.current = captureViewportReadingAnchor(scroller);
+      }
+    });
+    observer.observe(list);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [conversation.id, rootId]);
   useLayoutEffect(() => {
     document.addEventListener("visibilitychange", markVisibleTail);
     return () => document.removeEventListener("visibilitychange", markVisibleTail);
@@ -1287,7 +1331,7 @@ export function ThreadColumn({
           )}
         </header>
         <div ref={scrollerRef} className="chat-pane-messages" onScroll={trackScroll}>
-          <div className="chat-pane-message-list">
+          <div ref={listRef} className="chat-pane-message-list">
             {data && (
               <>
                 {bubble(data.root)}

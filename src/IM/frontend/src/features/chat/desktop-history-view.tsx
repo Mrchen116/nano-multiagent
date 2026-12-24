@@ -183,13 +183,64 @@ export function useWarmRecentDesktopChat(selected?:string) {
 
 export function useDesktopHistoryPage(id: string, root: string | null, enabled: boolean) {
   const {session,directory} = useDesktopHistory();
-  const available = enabled && Boolean(session?.visible(id));
+  const scope = session?.visible(id);
+  const available = enabled && Boolean(scope);
+  const generation = directory?.generation;
   const result = useQuery({
-    queryKey:pageKey(session,directory?.generation,id,root),
+    queryKey:pageKey(session,generation,id,root),
     queryFn:() => session!.read(id,root), enabled:available, networkMode:"always",
     retry:false, staleTime:Infinity, gcTime:0,
   });
-  return available ? result.data : null;
+  // Keep the last resolved same-scope page mounted across `scope.message_ids` key churn while
+  // `session.read` refreshes in flight, so newly captured visible messages never unmount/remount
+  // retained rows above the viewport. Any account, origin, generation, chat, or thread change
+  // discards the fallback immediately, and deleted/forgotten message IDs are pruned synchronously.
+  const lastLoadedRef = useRef<{
+    origin: string | undefined;
+    userId: string | undefined;
+    generation: string | undefined;
+    id: string;
+    root: string | null;
+    data: NonNullable<typeof result.data>;
+  } | null>(null);
+  const cached = lastLoadedRef.current;
+  const matchesScope = Boolean(
+    cached
+    && cached.origin === session?.origin
+    && cached.userId === session?.userId
+    && cached.generation === generation
+    && cached.id === id
+    && cached.root === root,
+  );
+  if (!available || !scope) {
+    lastLoadedRef.current = null;
+    return null;
+  }
+  if (result.data) {
+    lastLoadedRef.current = {
+      origin: session?.origin,
+      userId: session?.userId,
+      generation,
+      id,
+      root,
+      data: result.data,
+    };
+    return result.data;
+  }
+  if (result.isFetching && matchesScope && cached) {
+    const retained = new Set(scope.message_ids);
+    const messages = cached.data.messages.every((row) => retained.has(row.id))
+      ? cached.data.messages
+      : cached.data.messages.filter((row) => retained.has(row.id));
+    if (messages === cached.data.messages && cached.data.topics === scope.topics) {
+      return cached.data;
+    }
+    return { ...cached.data, messages, topics: scope.topics };
+  }
+  if (!matchesScope) {
+    lastLoadedRef.current = null;
+  }
+  return result.data ?? null;
 }
 
 type ReadingAnchor = {id:string; offset:number};
