@@ -165,6 +165,8 @@ export type AttachmentAnnotationAnchor =
       text_start?: number;
       text_end?: number;
       label?: string;
+      headings?: string[];
+      region?: string;
     }
   | {
       kind: 'image-region';
@@ -262,26 +264,147 @@ export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotati
   }
 }
 
+const AGENT_SELECTOR_MAX_CHARS = 200;
+const AGENT_HEADING_MAX_CHARS = 80;
+const AGENT_HEADINGS_MAX_COUNT = 3;
+const AGENT_REGION_MAX_CHARS = 80;
+const AGENT_PART_SEPARATOR = ' · ';
+const AGENT_HEADING_SEPARATOR = ' › ';
+// Control, line/paragraph separator, and format/bidi characters (preserving ZWJ/ZWNJ for scripts/emoji).
+const AGENT_UNSEEN_CHARS_RE = /[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200C\u200D])\p{Cf}/gu;
+const AGENT_AMBIGUOUS_PLACE_RE = new RegExp(`${AGENT_PART_SEPARATOR}|${AGENT_HEADING_SEPARATOR}|"|${AGENT_UNSEEN_CHARS_RE.source}`, 'u');
+const AGENT_HTML_TAG_RE = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?=[#.\s:[]|$)/i;
+
+function truncateChars(value: string, maxChars: number): string {
+  const chars = Array.from(value);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}…` : value;
+}
+
+function escapeUnseenForAgent(value: string): string {
+  return value.replace(AGENT_UNSEEN_CHARS_RE, char =>
+    Array.from({ length: char.length }, (_, idx) => `\\u${char.charCodeAt(idx).toString(16).padStart(4, '0')}`).join(''),
+  );
+}
+
+function quoteUntrustedAgentText(value: string): string {
+  const singleLine = value.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  return escapeUnseenForAgent(JSON.stringify(singleLine));
+}
+
+function compactSelectorForAgent(css: string | undefined): string | undefined {
+  if (!css) return undefined;
+  const singleLine = css.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!singleLine) return undefined;
+  return truncateChars(singleLine, AGENT_SELECTOR_MAX_CHARS);
+}
+
+function cleanSectionContextItem(value: string | undefined, maxChars: number): string | undefined {
+  if (!value) return undefined;
+  const clean = value.replace(AGENT_UNSEEN_CHARS_RE, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return undefined;
+  return truncateChars(clean, maxChars).replaceAll(AGENT_HEADING_SEPARATOR, ' > ');
+}
+
+function cleanHeadingsForAgent(headings: readonly string[] | undefined): string[] | undefined {
+  if (!headings?.length) return undefined;
+  const out: string[] = [];
+  for (const h of headings) {
+    const cleaned = cleanSectionContextItem(h, AGENT_HEADING_MAX_CHARS);
+    if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+    if (out.length >= AGENT_HEADINGS_MAX_COUNT) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function extractHtmlTagName(value: string | undefined): string | null {
+  if (!value) return null;
+  const match = AGENT_HTML_TAG_RE.exec(value.trim());
+  return match ? match[1]!.toLowerCase() : null;
+}
+
+function formatAttachmentQuoteLinesForAgent(quote: string, anchorKind?: AttachmentAnnotationAnchor['kind'], indent = '  '): string[] {
+  const trimmed = quote.trim();
+  if (!trimmed) return [];
+  const sourceLabel =
+    anchorKind === 'html-dom' || anchorKind === 'html-region'
+      ? 'Page text (from the attachment, quoted):'
+      : 'File text (from the attachment, quoted):';
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map(line => escapeUnseenForAgent(line.replace(/\t/g, ' ')).trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  return [`${indent}${sourceLabel}`, ...lines.map(line => `${indent}> ${line}`)];
+}
+
+/** Format a Raft-aligned structured location line (`Where`) for Agent consumption.
+ *
+ * Args:
+ *   anchor: Validated attachment annotation anchor.
+ *   options: Set `withSelector: false` for compact one-line notices/headers.
+ *
+ * Returns:
+ *   Structured location string such as `element <div> · selector #pane > .bubble · in "Tab › Section"`.
+ */
+export function formatAttachmentAnnotationWhereForAgent(
+  anchor: AttachmentAnnotationAnchor,
+  options?: { withSelector?: boolean },
+): string {
+  if (anchor.kind !== 'html-dom') {
+    return formatAttachmentAnnotationAnchorLabel(anchor);
+  }
+  const css = compactSelectorForAgent(anchor.css_selector);
+  const lastStep = css ? css.split('>').pop()?.trim() : undefined;
+  const parts: string[] = [];
+  if (anchor.target_kind === 'element') {
+    const tag = extractHtmlTagName(anchor.label) ?? extractHtmlTagName(lastStep);
+    parts.push(tag ? `element <${tag}>` : 'element');
+  } else {
+    const tag = extractHtmlTagName(lastStep);
+    parts.push(tag ? `selected text in <${tag}>` : 'selected text');
+  }
+  if (css && options?.withSelector !== false) {
+    const renderedCss = AGENT_AMBIGUOUS_PLACE_RE.test(css) ? quoteUntrustedAgentText(css) : css;
+    parts.push(`selector ${renderedCss}`);
+  }
+  const headings = cleanHeadingsForAgent(anchor.headings);
+  if (headings?.length) {
+    parts.push(`in ${quoteUntrustedAgentText(headings.join(AGENT_HEADING_SEPARATOR))}`);
+  }
+  const region = cleanSectionContextItem(anchor.region, AGENT_REGION_MAX_CHARS);
+  if (region) {
+    parts.push(`region ${quoteUntrustedAgentText(region)}`);
+  }
+  return parts.join(AGENT_PART_SEPARATOR);
+}
+
 /** Strip frontend-only re-anchoring metadata from an attachment anchor before exposing it to models.
  *
  * Args:
  *   anchor: Validated attachment annotation anchor.
  *
  * Returns:
- *   Model-safe anchor retaining semantic location and excerpt without raw CSS selectors,
- *   W3C `prefix`/`suffix` context windows, or flat character offsets.
+ *   Model-safe anchor retaining semantic location, bounded CSS selector (<=200 chars), section
+ *   headings/region context, and excerpt while stripping W3C `prefix`/`suffix` and flat offsets.
  */
 export function projectAttachmentAnnotationAnchorForAgent(
   anchor: AttachmentAnnotationAnchor,
 ): AttachmentAnnotationAnchor {
   switch (anchor.kind) {
-    case 'html-dom':
+    case 'html-dom': {
+      const css = compactSelectorForAgent(anchor.css_selector);
+      const headings = cleanHeadingsForAgent(anchor.headings);
+      const region = cleanSectionContextItem(anchor.region, AGENT_REGION_MAX_CHARS);
       return {
         kind: 'html-dom',
         target_kind: anchor.target_kind,
+        ...(css ? { css_selector: css } : {}),
         ...(anchor.label ? { label: anchor.label } : {}),
         ...(anchor.quote ? { quote: anchor.quote } : {}),
+        ...(headings ? { headings } : {}),
+        ...(region ? { region } : {}),
       };
+    }
     case 'md-section':
       return {
         kind: 'md-section',
@@ -321,16 +444,26 @@ export function formatAttachmentAnnotationForAgent(
   ref: AttachmentAnnotationRef,
   options?: { attachmentId?: string; includeQuote?: boolean },
 ): string {
-  const location = ref.anchor ? ` · ${formatAttachmentAnnotationAnchorLabel(ref.anchor)}` : '';
   const attPart = options?.attachmentId ? ` (attachment_id=${options.attachmentId})` : '';
+  if (options?.includeQuote === false) {
+    const location = ref.anchor ? ` · ${formatAttachmentAnnotationAnchorLabel(ref.anchor)}` : '';
+    return `[Attachment annotation on \`${ref.file_name}\`${location}${attPart}]`;
+  }
+  const quote = ref.anchor && 'quote' in ref.anchor ? ref.anchor.quote?.trim() : '';
+  if (ref.anchor?.kind === 'html-dom') {
+    const lines = [
+      `[Attachment annotation on \`${ref.file_name}\`${attPart}]`,
+      `  Where: ${formatAttachmentAnnotationWhereForAgent(ref.anchor, { withSelector: true })}`,
+    ];
+    if (quote) {
+      lines.push(...formatAttachmentQuoteLinesForAgent(quote, ref.anchor.kind, '  '));
+    }
+    return lines.join('\n');
+  }
+  const location = ref.anchor ? ` · ${formatAttachmentAnnotationAnchorLabel(ref.anchor)}` : '';
   const header = `[Attachment annotation on \`${ref.file_name}\`${location}${attPart}]`;
-  const quote = options?.includeQuote === false ? '' : ref.anchor && 'quote' in ref.anchor ? ref.anchor.quote?.trim() : '';
   if (!quote) return header;
-  const quotedLines = quote
-    .split(/\r?\n/)
-    .map(line => `> ${line}`)
-    .join('\n');
-  return `${header}\n${quotedLines}`;
+  return [header, ...formatAttachmentQuoteLinesForAgent(quote, ref.anchor?.kind, '  ')].join('\n');
 }
 
 /** Format a batched multi-annotation review message cleanly for Agent consumption. */
@@ -366,16 +499,18 @@ export function formatAttachmentAnnotationsBatchForAgent(
     : `[Attachment review (${items.length} annotations)]`;
   const lines: string[] = [header];
   items.forEach((item, idx) => {
-    const loc = item.anchor ? formatAttachmentAnnotationAnchorLabel(item.anchor) : '';
+    const loc = item.anchor
+      ? item.anchor.kind === 'html-dom'
+        ? formatAttachmentAnnotationWhereForAgent(item.anchor, { withSelector: true })
+        : formatAttachmentAnnotationAnchorLabel(item.anchor)
+      : '';
     const itemAttId = !sameFile ? options?.attachmentIdForUrl?.(item.attachment_url) : undefined;
     const filePrefix = sameFile ? '' : `\`${item.file_name}\`${loc ? ' · ' : ''}`;
     const idSuffix = itemAttId ? ` (attachment_id=${itemAttId})` : '';
     lines.push(`${idx + 1}. ${filePrefix}${loc || 'file'}${idSuffix}:`);
     const quote = item.anchor && 'quote' in item.anchor ? item.anchor.quote?.trim() : '';
     if (quote) {
-      for (const qLine of quote.split(/\r?\n/)) {
-        lines.push(`   > ${qLine}`);
-      }
+      lines.push(...formatAttachmentQuoteLinesForAgent(quote, item.anchor?.kind, '   '));
     }
     lines.push(`   ${item.comment.trim()}`);
   });

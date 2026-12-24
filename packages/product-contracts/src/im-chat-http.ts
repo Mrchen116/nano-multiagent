@@ -134,6 +134,8 @@ const attachmentAnnotationAnchor = z
       text_start: z.int().min(0).max(50_000_000).optional(),
       text_end: z.int().min(0).max(50_000_000).optional(),
       label: string.max(120).optional(),
+      headings: z.array(string.max(80)).max(3).optional(),
+      region: string.max(80).optional(),
     }),
     z.object({
       kind: z.literal('image-region'),

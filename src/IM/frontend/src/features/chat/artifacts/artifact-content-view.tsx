@@ -1892,6 +1892,8 @@ export function ArtifactContentView({
         ...(selection.text_start !== undefined ? { text_start: selection.text_start } : {}),
         ...(selection.text_end !== undefined ? { text_end: selection.text_end } : {}),
         ...(selection.label ? { label: selection.label } : {}),
+        ...(selection.headings?.length ? { headings: selection.headings } : {}),
+        ...(selection.region ? { region: selection.region } : {}),
       };
       if (selection.target_kind === "element") {
         openDraftAnchor(anchor, screenRect);

@@ -56,6 +56,8 @@ export interface HtmlPreviewAnnotateSelection {
   text_start?: number;
   text_end?: number;
   label?: string;
+  headings?: string[];
+  region?: string;
   rect: HtmlPreviewRect;
   inView: boolean;
 }
@@ -106,6 +108,9 @@ const MAX_HTML_SELECTOR = 600;
 const MAX_HTML_QUOTE = 400;
 const MAX_HTML_CTX = 64;
 const MAX_HTML_LABEL = 120;
+const MAX_HTML_HEADING = 80;
+const MAX_HTML_HEADINGS = 3;
+const MAX_HTML_REGION = 80;
 const MAX_HTML_OFFSET = 50_000_000;
 
 function createNonce(): string {
@@ -513,6 +518,14 @@ export function useHtmlPreviewBridge({
         const prefix = sanitizeContext(payload.prefix, MAX_HTML_CTX);
         const suffix = sanitizeContext(payload.suffix, MAX_HTML_CTX);
         const label = sanitizeLabel(payload.label, MAX_HTML_LABEL) || undefined;
+        const rawHeadings = Array.isArray(payload.headings)
+          ? payload.headings
+              .map(h => sanitizeLabel(h, MAX_HTML_HEADING))
+              .filter(Boolean)
+              .slice(0, MAX_HTML_HEADINGS)
+          : [];
+        const headings = rawHeadings.length > 0 ? rawHeadings : undefined;
+        const region = sanitizeLabel(payload.region, MAX_HTML_REGION) || undefined;
         const offsets = parseTextOffsets(payload.text_start, payload.text_end);
         callbacksRef.current?.onSelected?.({
           target_kind: targetKind,
@@ -522,6 +535,8 @@ export function useHtmlPreviewBridge({
           ...(suffix ? { suffix } : {}),
           ...offsets,
           ...(label ? { label } : {}),
+          ...(headings ? { headings } : {}),
+          ...(region ? { region } : {}),
           rect: clampedRect,
           inView: payload.inView !== false,
         });

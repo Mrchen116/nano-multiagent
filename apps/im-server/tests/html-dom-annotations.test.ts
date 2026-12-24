@@ -88,6 +88,8 @@ describe('html-dom anchors, W3C context fields, and legacy compatibility', () =>
               text_start: 120,
               text_end: 141,
               label: 'div.bubble 本周上线清单',
+              headings: ['主会话 · 短/长未读对比', '本周上线清单'],
+              region: '原话题首条消息',
             },
           },
         },
@@ -100,6 +102,8 @@ describe('html-dom anchors, W3C context fields, and legacy compatibility', () =>
       expect(domAnchor.suffix).toBe(' 请核对 ');
       expect(domAnchor.text_start).toBe(120);
       expect(domAnchor.text_end).toBe(141);
+      expect(domAnchor.headings).toEqual(['主会话 · 短/长未读对比', '本周上线清单']);
+      expect(domAnchor.region).toBe('原话题首条消息');
 
       const batchRes = await fx.app.inject({
         method: 'POST',
@@ -182,6 +186,10 @@ describe('html-dom anchors, W3C context fields, and legacy compatibility', () =>
         { kind: 'md-section', heading_id: 's1', heading_title: 'S1', quote: 'abc', text_start: 20, text_end: 10 },
         // Unpaired text_end on pdf-page
         { kind: 'pdf-page', page: 1, quote: 'abc', text_end: 12 },
+        // Too many html-dom headings (>3)
+        { kind: 'html-dom', target_kind: 'element', css_selector: '#x', headings: ['a', 'b', 'c', 'd'] },
+        // Overlong html-dom region (>80)
+        { kind: 'html-dom', target_kind: 'element', css_selector: '#x', region: 'r'.repeat(81) },
       ];
       for (const anchor of invalidCases) {
         const res = await fx.app.inject({

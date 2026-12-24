@@ -3,6 +3,7 @@ import {
   formatAttachmentAnnotationAnchorLabel,
   formatAttachmentAnnotationForAgent,
   formatAttachmentAnnotationsBatchForAgent,
+  formatAttachmentAnnotationWhereForAgent,
   projectAttachmentAnnotationForAgent,
   type AttachmentAnnotationBatchItem,
   type AttachmentAnnotationRef,
@@ -10,8 +11,8 @@ import {
 import { InboxStore } from '../src/inbox.js';
 import { NodeStore } from '../src/store.js';
 
-describe('Agent context projection for html-dom and W3C context-bearing annotations', () => {
-  it('formats html-dom labels concisely without leaking raw CSS selectors or context fields', () => {
+describe('Agent context projection for html-dom and Raft-aligned annotation formatting', () => {
+  it('formats html-dom with Raft-aligned Where line, bounded selector, headings/region, and explicit source isolation', () => {
     expect(
       formatAttachmentAnnotationAnchorLabel({
         kind: 'html-dom',
@@ -61,26 +62,61 @@ describe('Agent context projection for html-dom and W3C context-bearing annotati
         target_kind: 'element',
         css_selector: '#pane-main > .scroller > .bubble:nth-of-type(2)',
         label: 'div.bubble 本周上线清单',
-        quote: '本周上线清单（含 iOS 回归）',
+        quote: '本周上线清单（含 iOS 回归）\u202Espoof',
+        headings: ['主会话 · 短/长未读对比', '本周上线清单'],
+        region: '消息列表',
         prefix: 'PREFIX_SHOULD_NOT_LEAK',
         suffix: 'SUFFIX_SHOULD_NOT_LEAK',
         text_start: 10,
         text_end: 25,
       },
     };
+
+    // Full prompt detail retains bounded selector + headings + region + explicit untrusted source boundary
     const prompt = formatAttachmentAnnotationForAgent(ref, { attachmentId: 'a_html1' });
-    expect(prompt).toContain('div.bubble 本周上线清单');
-    expect(prompt).toContain('> 本周上线清单（含 iOS 回归）');
-    expect(prompt).not.toContain('#pane-main');
+    expect(prompt).toContain('[Attachment annotation on `prototype.html` (attachment_id=a_html1)]');
+    expect(prompt).toContain(
+      '  Where: element <div> · selector #pane-main > .scroller > .bubble:nth-of-type(2) · in "主会话 · 短/长未读对比 › 本周上线清单" · region "消息列表"',
+    );
+    expect(prompt).toContain('  Page text (from the attachment, quoted):');
+    expect(prompt).toContain('  > 本周上线清单（含 iOS 回归）\\u202espoof');
     expect(prompt).not.toContain('PREFIX_SHOULD_NOT_LEAK');
     expect(prompt).not.toContain('SUFFIX_SHOULD_NOT_LEAK');
+
+    // Compact summary (includeQuote: false, used in Inbox.read header) omits selector and quote
+    const compact = formatAttachmentAnnotationForAgent(ref, { attachmentId: 'a_html1', includeQuote: false });
+    expect(compact).toBe('[Attachment annotation on `prototype.html` · div.bubble 本周上线清单 (attachment_id=a_html1)]');
+    expect(compact).not.toContain('#pane-main');
+    expect(compact).not.toContain('Page text');
+
+    // Text selection and ambiguous selector with ` · ` are formatted and quoted safely
+    const textWhere = formatAttachmentAnnotationWhereForAgent({
+      kind: 'html-dom',
+      target_kind: 'text',
+      css_selector: 'p[data-title="a · b"]',
+      headings: ['Section › One'],
+    });
+    expect(textWhere).toContain('selected text in <p>');
+    expect(textWhere).toContain('selector "p[data-title=\\"a · b\\"]"');
+    expect(textWhere).toContain('in "Section > One"');
+
+    // Overlong css_selector (>200 chars) is bounded with ellipsis
+    const longSel = `#root > ${Array.from({ length: 30 }, (_, i) => `div.level-${i}`).join(' > ')}`;
+    const boundedWhere = formatAttachmentAnnotationWhereForAgent({
+      kind: 'html-dom',
+      target_kind: 'element',
+      css_selector: longSel,
+    });
+    expect(boundedWhere.length).toBeLessThan(260);
+    expect(boundedWhere).toContain('…');
   });
 
-  it('strips css_selector, prefix, suffix, text_start, text_end in Inbox.read and ToolReferences', () => {
+  it('retains bounded css_selector, headings, and region while stripping prefix/suffix/offsets in Inbox.read and ToolReferences', () => {
     const store = new NodeStore(':memory:', 'owner');
     const inbox = new InboxStore(':memory:');
     inbox.attachToolReferences(store.toolReferences);
     try {
+      const longCss = `#pane-main > .scroller > ${'div.nested > '.repeat(25)}button.icon`;
       const batch: AttachmentAnnotationBatchItem[] = [
         {
           attachment_message_id: '1234567890abcdef1234567890abcdef',
@@ -91,9 +127,11 @@ describe('Agent context projection for html-dom and W3C context-bearing annotati
           anchor: {
             kind: 'html-dom',
             target_kind: 'element',
-            css_selector: '#pane-main > .scroller > .bubble:nth-of-type(2)',
-            label: 'div.bubble 本周上线清单',
+            css_selector: longCss,
+            label: 'button.icon',
             quote: '本周上线清单（含 iOS 回归）',
+            headings: ['主会话 · 短/长未读对比'],
+            region: '顶部操作栏',
             prefix: '禅 09:40 ',
             suffix: ' 请核对',
             text_start: 120,
@@ -119,32 +157,47 @@ describe('Agent context projection for html-dom and W3C context-bearing annotati
         },
       ];
 
-      // Direct projection helper
+      // Direct projection helper keeps bounded selector + headings + region and strips re-anchor context
       const projectedSingle = projectAttachmentAnnotationForAgent(batch[0]!);
-      expect(projectedSingle.anchor).toEqual({
-        kind: 'html-dom',
-        target_kind: 'element',
-        label: 'div.bubble 本周上线清单',
-        quote: '本周上线清单（含 iOS 回归）',
-      });
+      expect(projectedSingle.anchor?.kind).toBe('html-dom');
+      if (projectedSingle.anchor?.kind === 'html-dom') {
+        expect(projectedSingle.anchor.css_selector?.length).toBeLessThanOrEqual(200);
+        expect(projectedSingle.anchor.css_selector?.endsWith('…')).toBe(true);
+        expect(projectedSingle.anchor.headings).toEqual(['主会话 · 短/长未读对比']);
+        expect(projectedSingle.anchor.region).toBe('顶部操作栏');
+        expect(projectedSingle.anchor.prefix).toBeUndefined();
+        expect(projectedSingle.anchor.suffix).toBeUndefined();
+        expect(projectedSingle.anchor.text_start).toBeUndefined();
+        expect(projectedSingle.anchor.text_end).toBeUndefined();
+      }
 
-      // ToolReferences projection preserves short IDs while stripping re-anchor metadata
+      // Full batched text includes Where selector/headings + explicit source isolation labels
+      const fullBatch = formatAttachmentAnnotationsBatchForAgent(batch, {
+        attachmentIdForUrl: url => (url.endsWith('att_html') ? 'a_html1' : 'a_md1'),
+      });
+      expect(fullBatch).toContain('element <button> · selector #pane-main');
+      expect(fullBatch).toContain('in "主会话 · 短/长未读对比" · region "顶部操作栏"');
+      expect(fullBatch).toContain('Page text (from the attachment, quoted):');
+      expect(fullBatch).toContain('File text (from the attachment, quoted):');
+
+      // ToolReferences projection preserves short IDs and bounded selector while stripping prefix/suffix/offsets
       const projectedRecord = store.toolReferences.projectMessageRecord('agent-a', {
         id: 'abcdef1234567890abcdef1234567890',
         content: '',
         attachment_annotations: batch,
       });
       const serializedToolRecord = JSON.stringify(projectedRecord);
-      expect(serializedToolRecord).not.toContain('css_selector');
-      expect(serializedToolRecord).not.toContain('prefix');
-      expect(serializedToolRecord).not.toContain('suffix');
+      expect(serializedToolRecord).toContain('css_selector');
+      expect(serializedToolRecord).toContain('主会话 · 短/长未读对比');
+      expect(serializedToolRecord).not.toContain('"prefix"');
+      expect(serializedToolRecord).not.toContain('"suffix"');
       expect(serializedToolRecord).not.toContain('text_start');
       expect(serializedToolRecord).not.toContain('text_end');
       const projectedItems = projectedRecord.attachment_annotations as Array<Record<string, unknown>>;
       expect(String(projectedItems[0]!.attachment_message_id).length).toBeLessThanOrEqual(8);
       expect(String(projectedItems[0]!.attachment_id)).toMatch(/^a_/);
 
-      // Inbox.read strips re-anchor metadata in structured JSON and keeps concise batch summary
+      // Inbox.read strips re-anchor metadata in structured JSON while keeping bounded selector/headings + concise header
       inbox.receive(
         {
           relay_task_id: 'rt-html-dom',
@@ -172,11 +225,13 @@ describe('Agent context projection for html-dom and W3C context-bearing annotati
         payload => store.toolReferences.result('agent-a', 'inbox', payload, 'read') as Record<string, unknown>,
       );
       const serializedRead = JSON.stringify(read);
-      expect(serializedRead).not.toContain('css_selector');
+      expect(serializedRead).toContain('css_selector');
+      expect(serializedRead).toContain('顶部操作栏');
       expect(serializedRead).not.toContain('text_start');
       expect(serializedRead).not.toContain('text_end');
       expect(serializedRead).not.toContain('禅 09:40 ');
-      expect(formatAttachmentAnnotationsBatchForAgent(batch, { includeQuote: false })).toContain('div.bubble 本周上线清单');
+      expect(formatAttachmentAnnotationsBatchForAgent(batch, { includeQuote: false })).toContain('button.icon');
+      expect(formatAttachmentAnnotationsBatchForAgent(batch, { includeQuote: false })).not.toContain('#pane-main');
     } finally {
       inbox.close();
       store.close();

@@ -963,6 +963,27 @@ export class Messaging {
             ? rawLabel.slice(0, MAX_ANNOTATION_LABEL_LENGTH)
             : rawLabel
           : undefined;
+        let headings: string[] | undefined;
+        if (raw.headings !== undefined) {
+          if (!Array.isArray(raw.headings) || raw.headings.length > 3) {
+            fail(422, 'invalid html-dom headings');
+          }
+          const cleanedHeadings: string[] = [];
+          for (const h of raw.headings) {
+            if (typeof h !== 'string') fail(422, 'invalid html-dom headings');
+            const cleanH = stripInvisible(h).replace(/\s+/g, ' ').trim();
+            if (cleanH.length > 80) fail(422, 'invalid html-dom heading length');
+            if (cleanH) cleanedHeadings.push(cleanH);
+          }
+          if (cleanedHeadings.length > 0) headings = cleanedHeadings;
+        }
+        let region: string | undefined;
+        if (raw.region !== undefined) {
+          if (typeof raw.region !== 'string') fail(422, 'invalid html-dom region');
+          const cleanR = stripInvisible(raw.region).replace(/\s+/g, ' ').trim();
+          if (cleanR.length > 80) fail(422, 'invalid html-dom region length');
+          if (cleanR) region = cleanR;
+        }
         return {
           kind: 'html-dom',
           target_kind: raw.target_kind,
@@ -972,6 +993,8 @@ export class Messaging {
           ...(suffix ? { suffix } : {}),
           ...textRange,
           ...(label ? { label } : {}),
+          ...(headings ? { headings } : {}),
+          ...(region ? { region } : {}),
         };
       }
       case 'image-region': {

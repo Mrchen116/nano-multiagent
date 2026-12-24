@@ -143,6 +143,8 @@ export const htmlPreviewFrameMessage = z.discriminatedUnion('type', [
     text_start: number.int().min(0).optional(),
     text_end: number.int().min(0).optional(),
     label: text.optional(),
+    headings: z.array(text).max(3).optional(),
+    region: text.optional(),
     rect: htmlPreviewRect,
     inView: bool,
   }),
@@ -297,6 +299,9 @@ var MAX_QUOTE=400;
 var MAX_CTX=64;
 var MAX_SEL=600;
 var MAX_LABEL=120;
+var MAX_HEADING=80;
+var MAX_HEADINGS=3;
+var MAX_REGION=80;
 var _postMessage=window.parent.postMessage.bind(window.parent);
 var _attachShadow=Element.prototype.attachShadow;
 var _getBoundingClientRect=Element.prototype.getBoundingClientRect;
@@ -780,6 +785,75 @@ if(matched.length>0)return isEnd?matched[matched.length-1].end:matched[0].start;
 }
 return -1;
 }
+function resolveAriaName(el,max){
+if(!el||el.nodeType!==1||!el.getAttribute)return"";
+var direct=normText(el.getAttribute("aria-label")||"",max);
+if(direct)return direct;
+var by=el.getAttribute("aria-labelledby")||"";
+if(by){
+var ids=by.trim().split(/\\s+/),parts=[];
+for(var i=0;i<ids.length;i++){
+var ref=ids[i]?document.getElementById(ids[i]):null;
+if(ref&&!isLayerNode(ref)){var t=normText(ref.textContent||"",max);if(t)parts.push(t);}
+}
+if(parts.length>0)return normText(parts.join(" "),max);
+}
+return"";
+}
+function collectSectionContext(el){
+var region="";
+var LANDMARK_TAGS={SECTION:1,NAV:1,MAIN:1,ASIDE:1,ARTICLE:1,DIALOG:1};
+var LANDMARK_ROLES={region:1,tabpanel:1,dialog:1,navigation:1,main:1,complementary:1,article:1};
+var cur=el&&el.nodeType===1?el:null;
+while(cur&&cur!==document.documentElement&&cur!==document.body){
+if(!isLayerNode(cur)){
+var role=(cur.getAttribute&&cur.getAttribute("role")||"").toLowerCase();
+var tag=(cur.tagName||"").toUpperCase();
+if(LANDMARK_ROLES[role]||LANDMARK_TAGS[tag]){
+var rName=resolveAriaName(cur,MAX_REGION);
+if(rName){region=rName;break;}
+}
+}
+cur=cur.parentElement;
+}
+var activeTabs=[];
+try{
+var tablists=_querySelectorAll.call(document,'[role="tablist"]');
+for(var ti=0;ti<tablists.length&&activeTabs.length<1;ti++){
+var tl=tablists[ti];
+if(isLayerNode(tl)||isHiddenOrDetached(tl))continue;
+var pos=el&&el.compareDocumentPosition?el.compareDocumentPosition(tl):0;
+if(!(pos&2)&&!(tl.contains&&tl.contains(el)))continue;
+var tab=tl.querySelector('[role="tab"].active,[role="tab"][aria-current="true"],[role="tab"][aria-current="page"]')||tl.querySelector('[role="tab"][aria-selected="true"]');
+if(tab&&!isHiddenOrDetached(tab)){
+var tabText=normText(tab.textContent||tab.getAttribute("aria-label")||"",MAX_HEADING);
+if(tabText)activeTabs.push(tabText);
+}
+}
+}catch(_){}
+var stack=[];
+try{
+var headingNodes=_querySelectorAll.call(document,'h1,h2,h3,h4,h5,h6,[role="heading"]');
+for(var hi=0;hi<headingNodes.length;hi++){
+var h=headingNodes[hi];
+if(isLayerNode(h)||isHiddenOrDetached(h))continue;
+var hPos=el&&el.compareDocumentPosition?el.compareDocumentPosition(h):0;
+if(h!==el&&!(hPos&2)&&!(h.contains&&h.contains(el)))continue;
+var hText=normText(h.textContent||h.getAttribute("aria-label")||"",MAX_HEADING);
+if(!hText)continue;
+var hTag=(h.tagName||"").toUpperCase();
+var lvl=hTag.length===2&&hTag.charAt(0)==="H"?parseInt(hTag.charAt(1),10):parseInt((h.getAttribute&&h.getAttribute("aria-level"))||"2",10);
+if(!Number.isFinite(lvl)||lvl<1||lvl>6)lvl=2;
+while(stack.length>0&&stack[stack.length-1].lvl>=lvl)stack.pop();
+stack.push({lvl:lvl,text:hText});
+}
+}catch(_){}
+var merged=[];
+for(var ai=0;ai<activeTabs.length;ai++){if(merged.indexOf(activeTabs[ai])===-1)merged.push(activeTabs[ai]);}
+for(var si=0;si<stack.length;si++){if(merged.indexOf(stack[si].text)===-1)merged.push(stack[si].text);}
+var headings=merged.length>MAX_HEADINGS?merged.slice(merged.length-MAX_HEADINGS):merged;
+return{headings:headings.length>0?headings:undefined,region:region||undefined};
+}
 function emitTextSelection(){
 if(!documentEpoch||mode.elements||!mode.text)return;
 var sel=window.getSelection?window.getSelection():null;
@@ -808,6 +882,7 @@ suffix=stripInv(idx.text.slice(textEnd,Math.min(idx.text.length,textEnd+MAX_CTX)
 var clip=computeClipRect(anc);
 var rawRect=range.getBoundingClientRect();
 var rc=intersectRect(rawRect,clip)||roundRect(rawRect);
+var secCtx=collectSectionContext(anc);
 send({
 type:"annotate-selected",
 target_kind:"text",
@@ -818,6 +893,8 @@ suffix:suffix||undefined,
 text_start:textStart,
 text_end:textEnd,
 label:normText(rawQuote,MAX_LABEL),
+headings:secCtx.headings,
+region:secCtx.region,
 rect:rc,
 inView:Boolean(intersectRect(rawRect,clip))
 });
@@ -914,6 +991,7 @@ textEnd=Math.max(textStart,elEnd-elTrail);
 prefix=stripInv(idx.text.slice(Math.max(0,textStart-MAX_CTX),textStart)).slice(-MAX_CTX);
 suffix=stripInv(idx.text.slice(textEnd,Math.min(idx.text.length,textEnd+MAX_CTX))).slice(0,MAX_CTX);
 }
+var secCtx=collectSectionContext(el);
 updateHover(null);
 send({
 type:"annotate-selected",
@@ -925,6 +1003,8 @@ suffix:suffix||undefined,
 text_start:textStart,
 text_end:textEnd,
 label:label||undefined,
+headings:secCtx.headings,
+region:secCtx.region,
 rect:rc,
 inView:Boolean(intersectRect(raw,clip))
 });

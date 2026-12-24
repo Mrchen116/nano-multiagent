@@ -118,6 +118,8 @@ describe("HtmlPreviewFrame DOM annotation bridge protocol & security invariants"
             quote: "本周上线清单",
             prefix: "禅 09:40 ",
             suffix: " 已整理完毕",
+            headings: ["侧边话题 · 招牌与未读", "竞品多话题切换体验调研"],
+            region: "原话题首条消息",
             rect: { x: 20, y: 40, w: 120, h: 24 },
             inView: true,
           },
@@ -169,7 +171,13 @@ describe("HtmlPreviewFrame DOM annotation bridge protocol & security invariants"
     expect(screen.getByTestId("html-preview-external-link-hotspots")).toBeTruthy();
     // Iframe-local rect (20, 40) translated by iframe origin (300, 80) -> host (320, 120)
     expect(onSelected).toHaveBeenCalledWith(
-      expect.objectContaining({ target_kind: "text", quote: "本周上线清单", prefix: "禅 09:40 " }),
+      expect.objectContaining({
+        target_kind: "text",
+        quote: "本周上线清单",
+        prefix: "禅 09:40 ",
+        headings: ["侧边话题 · 招牌与未读", "竞品多话题切换体验调研"],
+        region: "原话题首条消息",
+      }),
       expect.objectContaining({ left: 320, top: 120, width: 120, height: 24 }),
     );
     expect(onAnchored).toHaveBeenCalledWith([{ id: "posted-1", state: "orphaned" }]);

@@ -423,6 +423,9 @@ export function enforceAnnotationAnchorByteBudget(
     delete next.prefix;
     delete next.suffix;
     if (fits(next)) return next;
+    delete next.region;
+    delete next.headings;
+    if (fits(next)) return next;
     if (next.css_selector && next.css_selector.length > 240) {
       const shortened = trimCssSelectorBySegments(next.css_selector, 240);
       if (shortened) next.css_selector = shortened;

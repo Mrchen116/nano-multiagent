@@ -46,7 +46,7 @@ describe('Agent context projection for partial quotes & attachment annotations',
     };
     const formatted = formatAttachmentAnnotationForAgent(ref, { attachmentId: 'a_abc123' });
     expect(formatted).toBe(
-      '[Attachment annotation on `panel-layout.ts` · L12–18 (attachment_id=a_abc123)]\n> const width = Math.max(340, next);',
+      '[Attachment annotation on `panel-layout.ts` · L12–18 (attachment_id=a_abc123)]\n  File text (from the attachment, quoted):\n  > const width = Math.max(340, next);',
     );
   });
 
