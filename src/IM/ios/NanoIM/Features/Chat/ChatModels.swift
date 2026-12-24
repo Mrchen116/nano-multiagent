@@ -419,6 +419,18 @@ struct ChatAttachmentAnnotationBatchItem: Codable, Sendable, Equatable {
     }
 }
 
+enum MessageUpdateWait: String, Codable, Sendable {
+    case updating
+    case recoveryRequired = "recovery_required"
+
+    var notice: String {
+        switch self {
+        case .updating: L("等待节点更新完成", "Waiting for node update")
+        case .recoveryRequired: L("节点恢复后继续处理，无需重发", "Will continue when the node recovers. No need to resend.")
+        }
+    }
+}
+
 struct ChatMessage: Codable, Sendable, Identifiable {
     var id: String
     var conversation_id: String
@@ -495,6 +507,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var pa_agent_id: String?
     var agent_handling: String?
     var agent_wait: ChatAgentWait?
+    var update_wait: MessageUpdateWait?
     var receipts_requested: Bool?
     var receipts: [MessageReceipt]?
     var delegation: JSONValue?
