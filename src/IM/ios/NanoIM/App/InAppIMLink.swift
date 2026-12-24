@@ -320,7 +320,7 @@ enum InAppIMLinkScanner {
     private static let inAppTopSegments = ["chat", "tasks", "settings", "people", "me", "onboarding", "bind"]
 
     private static let previewTruncatedTailRegex: NSRegularExpression = {
-        let pattern = #"\[([^\]]+)\]\(([^\n]*)$"#
+        let pattern = #"\[([^\]]+)\]\(([^)\n]*)$"#
         return try! NSRegularExpression(pattern: pattern, options: [])
     }()
 

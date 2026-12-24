@@ -575,7 +575,7 @@ export function unwrapPreviewMarkdownLinks(text: string): string {
     },
   );
   return unwrappedComplete.replace(
-    /\[([^\]]+)\]\(([^\n]*)$/g,
+    /\[([^\]]+)\]\(([^)\n]*)$/g,
     (match, label: string, tail: string) => {
       if (isTruncatedInAppOrWebTail(tail)) {
         return label;

@@ -393,6 +393,14 @@ final class InAppIMLinkTests: XCTestCase {
             ChatText.plainPreview("本地路径 [hosts](/etc/hosts) 原样保留", participants: []),
             "本地路径 [hosts](/etc/hosts) 原样保留"
         )
+        XCTAssertEqual(
+            ChatText.plainPreview("链接 [含空格](https://example.com/a b) 后面还有正文", participants: []),
+            "链接 [含空格](https://example.com/a b) 后面还有正文"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview("参考 [坏路径](/settings/invalid path) 说明", participants: []),
+            "参考 [坏路径](/settings/invalid path) 说明"
+        )
     }
 
     func testEventSourceProposalCardConfirmedSettingsURLRoutesToEventsTab() throws {

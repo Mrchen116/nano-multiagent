@@ -301,9 +301,18 @@ describe("in-app-im-link", () => {
       }
     }
 
-    // Non-app paths must never be unwrapped as if they were in-app routes.
+    // Non-app paths and closed non-route/malformed links must never be unwrapped or swallow trailing text.
     expect(unwrapPreviewMarkdownLinks("参考 [本地文件](/etc/passwd) 说明")).toBe(
       "参考 [本地文件](/etc/passwd) 说明",
+    );
+    expect(unwrapPreviewMarkdownLinks("参考 [坏路径](/settings/invalid/deep/path) 说明")).toBe(
+      "参考 [坏路径](/settings/invalid/deep/path) 说明",
+    );
+    expect(unwrapPreviewMarkdownLinks("看看 [链接](/chat/a/b) 然后讨论一下需求")).toBe(
+      "看看 [链接](/chat/a/b) 然后讨论一下需求",
+    );
+    expect(unwrapPreviewMarkdownLinks("链接 [含空格](https://example.com/a b) 后面还有正文")).toBe(
+      "链接 [含空格](https://example.com/a b) 后面还有正文",
     );
   });
 });
