@@ -46,6 +46,7 @@ import {
 import { CliCatalogInspector, cliMainToolsForConfig } from './catalog-inspector.js';
 import { buildCliMainSystemPrompt } from './prompt-builder.js';
 import { LocalCliWorkers } from './cli-workers.js';
+import { WorkerWarmPool, type WorkerWarmPoolPolicy } from './worker-warm-pool.js';
 import type { HostScheduler } from '../scheduler/host-scheduler.js';
 import type { CliDreamingRunner } from '../knowledge/cli-dreaming-runner.js';
 
@@ -82,6 +83,8 @@ export interface CliMainRuntimeOptions {
   redaction?: SecretRedactionCore;
   /** Idle hibernation timeout (defaults to 15 minutes = 900_000ms). */
   idleTimeoutMs?: number;
+  /** Optional policy override for the shared external CLI worker warm pool. */
+  workerWarmPoolPolicy?: Partial<WorkerWarmPoolPolicy>;
   /** Optional CLI binary path overrides for tests. */
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
   /** Resolved custom ACP v1 launch configurations on this node (updated live on catalog refresh). */
@@ -260,6 +263,7 @@ export class CliMainRuntime {
   private readonly docFs = createNodeDocumentFileSystem();
   private readonly redaction: SecretRedactionCore;
   private readonly idleTimeoutMs: number;
+  private readonly workerWarmPool: WorkerWarmPool;
   private workerCatalog: WorkerRuntimeCatalogItem[] = [];
   private readonly acpWorkers = new Map<string, ResolvedAcpWorkerLaunchConfig>();
   private ownerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -270,6 +274,10 @@ export class CliMainRuntime {
   constructor(private readonly options: CliMainRuntimeOptions = {}) {
     this.redaction = options.redaction ?? options.credentials?.redaction ?? new SecretRedactionCore();
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_CLI_IDLE_TIMEOUT_MS;
+    this.workerWarmPool = new WorkerWarmPool({
+      policy: options.workerWarmPoolPolicy,
+      nowMs: () => this.nowMs(),
+    });
     for (const cfg of options.agents ?? []) {
       this.agents.set(cfg.agentId, cfg);
     }
@@ -529,6 +537,9 @@ export class CliMainRuntime {
       }
       const turn = restartRoot && slot.activeTurn && !slot.interrupting ? slot.activeTurnNumber : undefined;
       await this.interruptMain(slot);
+      if (switching) {
+        await slot.workers?.closeIdle().catch(() => {});
+      }
       if (turn !== undefined && this.ledgerFor(agentId).turnCancelled(slot.sessionId, turn)) {
         interruptedTurn = {turn, channel:restartChannel ?? 'user'};
       }
@@ -567,6 +578,7 @@ export class CliMainRuntime {
     for (const slot of [...this.sessions.values()]) {
       await this.closeSessionSlot(slot);
     }
+    this.workerWarmPool.dispose();
     this.sessions.clear();
     for (const ledger of this.ledgers.values()) ledger.close();
     this.ledgers.clear();
@@ -676,6 +688,7 @@ export class CliMainRuntime {
       case 'update.prepare': {
         const busy = [...this.sessions.values()].some(s => s.state === 'running' || s.workers?.hasActiveWorkers());
         if (busy) return { ready: false };
+        await Promise.allSettled([...this.sessions.values()].map(s => s.workers?.closeIdle()));
         this.updateHolding = true;
         return { ready: true };
       }
@@ -1965,6 +1978,7 @@ export class CliMainRuntime {
         resolveAcpLaunch: rt => this.resolveAcpLaunch(rt),
         redact: text => this.redaction.redactText(text),
         redactJson: value => this.redaction.redactJson(value).value,
+        warmPool: this.workerWarmPool,
       });
     }
 

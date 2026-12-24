@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { inspectAgentPluginsDirectory } from '../src/resident-catalog.js';
 import { definitionsForRole } from '@nano/product-contracts/capabilities';
 import { ConfigurationInspector, prepareProfile, RuntimeClient } from '../lib/client.js';
 import type { AgentConfiguration } from '../src/index.js';
@@ -54,6 +55,24 @@ export function normalizeCatalog(catalog: CatalogPayload) {
 }
 
 describe('refactor-1019 resident capability catalog parity', () => {
+  it('reads only the committed profile while DSH is replacing package.json', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-profile-commit-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const manifest = join(dir, 'package.json');
+    const pending = manifest + '.4192526b66cb.tmp';
+    await writeFile(manifest, JSON.stringify({ nano: { agentContextDefaultInitialized: true } }));
+    await writeFile(pending, '{"dependencies":');
+    expect(await inspectAgentPluginsDirectory(dir)).toEqual({ kind: 'standard', contextBundleEnabled: false });
+    await writeFile(manifest, JSON.stringify({ dependencies: { 'custom-plugin': '1' } }));
+    expect(await inspectAgentPluginsDirectory(dir)).toEqual({ kind: 'custom' });
+    await writeFile(manifest, '{}');
+    await mkdir(manifest + '.12345678abcd.tmp');
+    expect(await inspectAgentPluginsDirectory(dir)).toEqual({ kind: 'custom' });
+    await rm(manifest + '.12345678abcd.tmp', { recursive: true });
+    await writeFile(join(dir, 'owner-plugin.tmp'), '');
+    expect(await inspectAgentPluginsDirectory(dir)).toEqual({ kind: 'custom' });
+  });
+
   it('matches isolated inspector output across roles, modes, opt-outs, .env workspaces, and leaves zero preview sessions', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-resident-parity-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));

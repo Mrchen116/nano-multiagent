@@ -6,6 +6,8 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_bounds;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
@@ -50,12 +52,38 @@ impl LogicalBounds {
         }
     }
 
+    /// Shift DOM-relative `y` downward by a non-negative finite top content inset (macOS titlebar).
+    pub fn with_top_inset(self, top_inset: f64) -> Self {
+        let clamped = self.clamped();
+        let offset = if top_inset.is_finite() && top_inset > 0.0 {
+            top_inset
+        } else {
+            0.0
+        };
+        Self {
+            y: clamped.y + offset,
+            ..clamped
+        }
+    }
+
     pub fn to_tauri_rect(self) -> Rect {
         let c = self.clamped();
         Rect {
             position: LogicalPosition::new(c.x, c.y).into(),
             size: LogicalSize::new(c.width, c.height).into(),
         }
+    }
+}
+
+fn resolve_child_bounds_on_main_thread(app: &AppHandle, bounds: LogicalBounds) -> LogicalBounds {
+    #[cfg(target_os = "macos")]
+    {
+        macos_bounds::resolve_native_bounds(app, bounds)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        bounds.clamped()
     }
 }
 
@@ -665,11 +693,11 @@ impl SidebarBrowserManager {
         if let Some(snap) = existing_snapshot {
             let app_c = app.clone();
             let label_c = label.clone();
-            let rect = bounds.to_tauri_rect();
             let mgr_c = self.clone();
             // Do NOT force re-navigation on an already-live tab so SPA pushState/hash, scroll, and forms stay intact.
             let _ = app.run_on_main_thread(move || {
                 if let Some(wv) = app_c.get_webview(&label_c) {
+                    let rect = resolve_child_bounds_on_main_thread(&app_c, bounds).to_tauri_rect();
                     let _ = wv.set_bounds(rect);
                     let _ = wv.show();
                 }
@@ -734,10 +762,10 @@ impl SidebarBrowserManager {
             (guard.app.clone(), tab.label.clone())
         };
         let Some(app) = app else { return; };
-        let rect = bounds.to_tauri_rect();
         let app_c = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(wv) = app_c.get_webview(&label) {
+                let rect = resolve_child_bounds_on_main_thread(&app_c, bounds).to_tauri_rect();
                 let _ = wv.set_bounds(rect);
             }
         });
@@ -1371,11 +1399,12 @@ fn create_native_child_webview(
         }
     });
 
+    let native_bounds = resolve_child_bounds_on_main_thread(app, bounds);
     let child = main_win
         .add_child(
             builder,
-            LogicalPosition::new(bounds.x, bounds.y),
-            LogicalSize::new(bounds.width, bounds.height),
+            LogicalPosition::new(native_bounds.x, native_bounds.y),
+            LogicalSize::new(native_bounds.width, native_bounds.height),
         )
         .map_err(|e| format!("创建侧栏网页视图失败: {e}"))?;
 
@@ -1409,6 +1438,26 @@ fn create_native_child_webview(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn logical_bounds_with_top_inset_shifts_only_y_and_guards_invalid_offsets() {
+        let b = LogicalBounds {
+            x: 870.0,
+            y: 74.0,
+            width: 600.0,
+            height: 759.0,
+        };
+        let shifted = b.with_top_inset(28.0);
+        assert_eq!(shifted.x, 870.0);
+        assert_eq!(shifted.y, 102.0);
+        assert_eq!(shifted.width, 600.0);
+        assert_eq!(shifted.height, 759.0);
+
+        let unchanged = b.with_top_inset(-12.0);
+        assert_eq!(unchanged.y, 74.0);
+        let nan_safe = b.with_top_inset(f64::NAN);
+        assert_eq!(nan_safe.y, 74.0);
+    }
 
     #[test]
     fn oauth_popup_classifier_distinguishes_normal_target_blank_from_login_popups() {
