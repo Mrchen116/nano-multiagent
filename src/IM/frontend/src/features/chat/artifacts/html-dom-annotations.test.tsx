@@ -62,11 +62,11 @@ describe("html-dom helpers, duplicate-quote disambiguation, and orphaned badges"
     };
     expect(anchorsOverlapSpot(pdfPageOnly, pdfQuoted)).toBe(false);
 
-    // Oversized CJK html-dom anchor is trimmed safely under MAX_ANNOTATION_JSON_BYTES
+    // Oversized CJK html-dom anchor is trimmed safely under MAX_ANNOTATION_JSON_BYTES without corrupting CSS selector syntax
     const oversized: AttachmentAnnotationAnchor = {
       kind: "html-dom",
       target_kind: "element",
-      css_selector: `#${"长选择器".repeat(140)}`,
+      css_selector: Array.from({ length: 24 }, (_, idx) => `div.level-${idx}-长容器`).join(" > "),
       quote: "中文摘录".repeat(100),
       prefix: "前文".repeat(30),
       suffix: "后文".repeat(30),
@@ -81,6 +81,9 @@ describe("html-dom helpers, duplicate-quote disambiguation, and orphaned badges"
     const bytes = new TextEncoder().encode(JSON.stringify({ ...envelope, anchor: budgeted })).length;
     expect(bytes).toBeLessThanOrEqual(MAX_ANNOTATION_JSON_BYTES);
     expect(budgeted.kind).toBe("html-dom");
+    if (budgeted.kind === "html-dom" && budgeted.css_selector) {
+      expect(budgeted.css_selector.startsWith(">")).toBe(false);
+    }
   });
 
   it("renders an orphaned badge on HTML annotations unmatched in the active tab view", async () => {

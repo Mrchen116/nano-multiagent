@@ -175,10 +175,14 @@ export function HtmlPreviewFrame({
     };
   }, [controllerRef, focusAnnotation, clearHtmlSelection]);
 
+  const annotateEnabled = annotateMode !== undefined;
+  const annotateElements = annotateMode?.elements ?? false;
+  const annotateText = annotateMode?.text ?? false;
+
   useEffect(() => {
-    if (!annotateMode) return;
-    setAnnotateMode(annotateMode);
-  }, [annotateMode, setAnnotateMode]);
+    if (!annotateEnabled) return;
+    setAnnotateMode({ elements: annotateElements, text: annotateText });
+  }, [annotateEnabled, annotateElements, annotateText, setAnnotateMode]);
 
   useEffect(() => {
     if (!annotationMarks) return;
@@ -186,9 +190,9 @@ export function HtmlPreviewFrame({
   }, [annotationMarks, activeAnnotationId, showAnnotations]);
 
   useEffect(() => {
-    if (!annotateMode && trackAnnotationId === null) return;
+    if (!annotateEnabled && trackAnnotationId === null) return;
     trackAnnotation(trackAnnotationId);
-  }, [annotateMode, trackAnnotationId, trackAnnotation]);
+  }, [annotateEnabled, trackAnnotationId, trackAnnotation]);
 
   const framedSrc = useMemo(() => {
     if (previewUrl) return buildFramedSrc(previewUrl);

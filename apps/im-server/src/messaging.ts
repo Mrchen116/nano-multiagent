@@ -854,7 +854,7 @@ export class Messaging {
 
   private normalizeAnnotationAnchor(raw: AttachmentAnnotationAnchor): AttachmentAnnotationAnchor {
     const stripInvisible = (value: string): string =>
-      value.replace(/[\x00-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+      value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
     const cleanQuote = (value: unknown): string | undefined => {
       if (typeof value !== 'string') return undefined;
       const trimmed = stripInvisible(value).trim();

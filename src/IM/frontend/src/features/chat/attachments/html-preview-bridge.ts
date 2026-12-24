@@ -116,7 +116,7 @@ function createNonce(): string {
 }
 
 function stripInvisible(value: string): string {
-  return value.replace(/[\x00-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
+  return value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 }
 
 function sanitizeLabel(value: unknown, maxLength: number): string {

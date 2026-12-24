@@ -376,12 +376,24 @@ export function serializeAnnotationAnchorKey(anchor: AttachmentAnnotationAnchor)
   }
 }
 
+function trimCssSelectorBySegments(selector: string, maxLength: number): string | undefined {
+  if (selector.length <= maxLength) return selector;
+  const segments = selector.split(" > ");
+  while (segments.length > 1 && segments.join(" > ").length > maxLength) {
+    segments.shift();
+  }
+  const joined = segments.join(" > ");
+  return joined.length <= maxLength ? joined : undefined;
+}
+
 /** Trim optional re-anchoring fields when an annotation payload would exceed `MAX_ANNOTATION_JSON_BYTES` (4096 UTF-8 bytes). */
 export function enforceAnnotationAnchorByteBudget(
   anchor: AttachmentAnnotationAnchor,
   envelope: { attachment_message_id: string; attachment_url: string; file_name?: string; content_type?: string },
 ): AttachmentAnnotationAnchor {
   const encoder = new TextEncoder();
+  // Reserve 256 bytes of headroom for server-derived file_name/content_type when omitted by caller.
+  const limit = envelope.file_name ? MAX_ANNOTATION_JSON_BYTES : MAX_ANNOTATION_JSON_BYTES - 256;
   const fits = (candidate: AttachmentAnnotationAnchor) =>
     encoder.encode(
       JSON.stringify({
@@ -391,7 +403,7 @@ export function enforceAnnotationAnchorByteBudget(
         ...(envelope.content_type ? { content_type: envelope.content_type } : {}),
         anchor: candidate,
       }),
-    ).length <= MAX_ANNOTATION_JSON_BYTES;
+    ).length <= limit;
 
   if (fits(anchor)) return anchor;
 
@@ -412,7 +424,9 @@ export function enforceAnnotationAnchorByteBudget(
     delete next.suffix;
     if (fits(next)) return next;
     if (next.css_selector && next.css_selector.length > 240) {
-      next.css_selector = next.css_selector.slice(next.css_selector.length - 240);
+      const shortened = trimCssSelectorBySegments(next.css_selector, 240);
+      if (shortened) next.css_selector = shortened;
+      else if (next.quote) delete next.css_selector;
       if (fits(next)) return next;
     }
     if (next.label && next.label.length > 60) {

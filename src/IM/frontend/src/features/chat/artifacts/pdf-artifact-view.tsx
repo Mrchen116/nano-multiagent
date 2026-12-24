@@ -2,8 +2,13 @@ import { AlertCircle, MessageSquare, MessageSquarePlus, RotateCcw, ZoomIn, ZoomO
 import { getDocument, PDFWorker, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
-import { applyPersistentTextHighlights, flashAnchorElements, type PersistentQuoteTarget } from "./attachment-annotations";
-import { usePinchZoom } from "./use-pinch-zoom";
+import {
+  anchorsOverlapSpot,
+  applyPersistentTextHighlights,
+  flashAnchorElements,
+  type PersistentQuoteTarget,
+} from "./attachment-annotations";
+import { type PinchFocalPoint, usePinchZoom } from "./use-pinch-zoom";
 
 const PDF_BASE_DPI_SCALE = 96 / 72;
 const MAX_CANVAS_PIXELS = 16_777_216;
@@ -61,12 +66,21 @@ export function PdfArtifactView({
   onInspectQuote,
 }: PdfArtifactViewProps) {
   const scrollportRef = useRef<HTMLDivElement | null>(null);
+  const pagesRef = useRef<HTMLDivElement | null>(null);
   const [loadState, setLoadState] = useState<PdfLoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [zoomPref, setZoomPref] = useState<PdfZoomPreference>("fit");
   const [previewZoomPct, setPreviewZoomPct] = useState<number | null>(null);
+  const [previewOrigin, setPreviewOrigin] = useState<string>("50% 0px");
   const [containerWidth, setContainerWidth] = useState<number>(640);
   const [currentPage, setCurrentPage] = useState(1);
+  const pendingFocalRef = useRef<{
+    contentX: number;
+    contentY: number;
+    viewX: number;
+    viewY: number;
+    fromZoom: number;
+  } | null>(null);
 
   // Track available scrollport width for crisp Fit Width rendering.
   useEffect(() => {
@@ -183,23 +197,56 @@ export function PdfArtifactView({
     [effectiveZoomPct],
   );
 
+  const capturePdfFocal = useCallback((focal: PinchFocalPoint, fromZoom: number) => {
+    const sp = scrollportRef.current;
+    if (!sp) return;
+    const rect = sp.getBoundingClientRect();
+    const viewX = Math.max(0, Math.min(sp.clientWidth, focal.clientX - rect.left));
+    const viewY = Math.max(0, Math.min(sp.clientHeight, focal.clientY - rect.top));
+    const contentX = sp.scrollLeft + viewX;
+    const contentY = sp.scrollTop + viewY;
+    setPreviewOrigin(`${Math.round(contentX)}px ${Math.round(contentY)}px`);
+    pendingFocalRef.current = { contentX, contentY, viewX, viewY, fromZoom };
+  }, []);
+
   // Dual-track Ctrl/Cmd+wheel and WebKit gesturestart/gesturechange/gestureend pinch zoom.
-  // Applies lightweight CSS preview scaling during active gestures and commits PDF.js redraw once settled.
+  // Applies focal-anchored CSS preview scaling during active gestures and commits PDF.js redraw once settled.
   usePinchZoom({
     targetRef: scrollportRef,
     min: MIN_ZOOM_PCT,
     max: MAX_ZOOM_PCT,
     enabled: loadState.status === "ready",
     resolveCurrentZoom: () => previewZoomRef.current ?? effectiveZoomRef.current,
-    onZoomUpdate: nextZoom => {
+    onZoomUpdate: (nextZoom, focal) => {
+      if (previewZoomRef.current === null) {
+        capturePdfFocal(focal, effectiveZoomRef.current);
+      }
       setPreviewZoomPct(nextZoom);
     },
-    onZoomCommit: finalZoom => {
+    onZoomCommit: (finalZoom, focal) => {
+      if (!pendingFocalRef.current) {
+        capturePdfFocal(focal, effectiveZoomRef.current);
+      }
       setPreviewZoomPct(null);
       setZoomPref(clampZoom(finalZoom));
     },
     commitDebounceMs: 140,
   });
+
+  // Keep the pinch focal point stable across committed PDF.js zoom redraws.
+  useLayoutEffect(() => {
+    const focal = pendingFocalRef.current;
+    if (!focal || previewZoomPct !== null) return;
+    pendingFocalRef.current = null;
+    const sp = scrollportRef.current;
+    if (!sp || focal.fromZoom <= 0) return;
+    const ratio = effectiveZoomPct / focal.fromZoom;
+    if (!Number.isFinite(ratio) || Math.abs(ratio - 1) < 0.001) return;
+    const maxLeft = Math.max(0, sp.scrollWidth - sp.clientWidth);
+    const maxTop = Math.max(0, sp.scrollHeight - sp.clientHeight);
+    sp.scrollLeft = Math.max(0, Math.min(maxLeft, focal.contentX * ratio - focal.viewX));
+    sp.scrollTop = Math.max(0, Math.min(maxTop, focal.contentY * ratio - focal.viewY));
+  }, [effectiveZoomPct, previewZoomPct]);
 
   if (loadState.status === "loading") {
     return (
@@ -320,12 +367,13 @@ export function PdfArtifactView({
         aria-label={fileName}
       >
         <div
+          ref={pagesRef}
           className="artifact-pdf-pages"
           style={
             previewScaleRatio !== 1
               ? {
                   transform: `scale(${previewScaleRatio})`,
-                  transformOrigin: "top center",
+                  transformOrigin: previewOrigin,
                 }
               : undefined
           }
@@ -343,7 +391,7 @@ export function PdfArtifactView({
               stats={pageStats?.get(index + 1)}
               quoteTargets={quoteTargetsByPage?.get(index + 1)}
               jumpNonce={jumpTarget && jumpTarget.anchor.page === index + 1 ? jumpTarget.nonce : null}
-              jumpQuote={jumpTarget && jumpTarget.anchor.page === index + 1 ? jumpTarget.anchor.quote : undefined}
+              jumpAnchor={jumpTarget && jumpTarget.anchor.page === index + 1 ? jumpTarget.anchor : undefined}
               onBecomeVisible={setCurrentPage}
               onInspectPage={onInspectPage}
               onInspectQuote={onInspectQuote}
@@ -366,7 +414,7 @@ interface PdfPageCardProps {
   stats?: PdfPageAnnotationStats;
   quoteTargets?: readonly PersistentQuoteTarget[];
   jumpNonce?: number | null;
-  jumpQuote?: string;
+  jumpAnchor?: Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
   onBecomeVisible(pageNumber: number): void;
   onInspectPage?(page: number, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
   onInspectQuote?(anchor: AttachmentAnnotationAnchor, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
@@ -383,7 +431,7 @@ function PdfPageCard({
   stats,
   quoteTargets,
   jumpNonce = null,
-  jumpQuote,
+  jumpAnchor,
   onBecomeVisible,
   onInspectPage,
   onInspectQuote,
@@ -551,11 +599,12 @@ function PdfPageCard({
   }, [quoteTargets, textLayerSeq, onInspectQuote]);
 
   // Support jumping to a quote on a lazily-rendered PDF page: scroll the page into view first,
-  // then focus and flash the matching `<mark>` once its TextLayer finishes rendering.
+  // then focus and flash the exact matching `<mark>` segments once its TextLayer finishes rendering.
   useEffect(() => {
     if (jumpNonce === null || handledJumpNonceRef.current === jumpNonce) return;
     setShouldRender(true);
-    if (!jumpQuote?.trim()) {
+    const quote = jumpAnchor?.quote?.trim();
+    if (!quote) {
       handledJumpNonceRef.current = jumpNonce;
       if (cardRef.current) flashAnchorElements([cardRef.current]);
       return;
@@ -566,14 +615,20 @@ function PdfPageCard({
     }
     handledJumpNonceRef.current = jumpNonce;
     const textRoot = textLayerRef.current;
-    const marks = textRoot ? Array.from(textRoot.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]")) : [];
-    const targetMark = marks.find(m => (m.textContent ?? "").toLowerCase().includes(jumpQuote.trim().toLowerCase().slice(0, 24)));
-    if (targetMark) {
-      flashAnchorElements([targetMark]);
-    } else if (cardRef.current) {
-      flashAnchorElements([cardRef.current]);
+    if (textRoot && jumpAnchor && quoteTargets && quoteTargets.length > 0) {
+      const matchedTarget = quoteTargets.find(t => anchorsOverlapSpot(t.anchor, jumpAnchor));
+      if (matchedTarget) {
+        const exactMarks = Array.from(
+          textRoot.querySelectorAll<HTMLElement>("[data-artifact-highlight-id]"),
+        ).filter(m => m.dataset.artifactHighlightId === matchedTarget.id);
+        if (exactMarks.length > 0) {
+          flashAnchorElements(exactMarks);
+          return;
+        }
+      }
     }
-  }, [jumpNonce, jumpQuote, textLayerSeq]);
+    if (cardRef.current) flashAnchorElements([cardRef.current]);
+  }, [jumpNonce, jumpAnchor, quoteTargets, textLayerSeq]);
 
   const displayW = Math.round(pageSize.w * scale);
   const displayH = Math.round(pageSize.h * scale);

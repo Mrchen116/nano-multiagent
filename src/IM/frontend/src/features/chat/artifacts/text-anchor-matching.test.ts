@@ -117,4 +117,35 @@ describe("text-anchor-matching W3C context disambiguation & multi-node highlight
       root.remove();
     }
   });
+
+  it("preserves newlines across paragraphs and handles triple-click endOffset=0 without capturing the next paragraph", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p id='p1'>First paragraph</p><p id='p2'>Second paragraph</p>";
+    document.body.appendChild(root);
+    try {
+      const p1 = root.querySelector("#p1")!;
+      const p2 = root.querySelector("#p2")!;
+
+      // Cross-paragraph selection preserves newline and round-trips through locateTextQuoteRange
+      const crossRange = document.createRange();
+      crossRange.setStart(p1.firstChild!, 6);
+      crossRange.setEnd(p2.firstChild!, 6);
+      const crossCaptured = captureTextSelectionContext(root, crossRange);
+      expect(crossCaptured?.quote).toBe("paragraph\nSecond");
+      const index = buildFlatTextIndex(root);
+      expect(locateTextQuoteRange(index, crossCaptured!)).toEqual({
+        start: crossCaptured!.text_start,
+        end: crossCaptured!.text_end,
+      });
+
+      // Triple-click on p1 sets endContainer = p2, endOffset = 0 -> must NOT capture p2 text
+      const tripleRange = document.createRange();
+      tripleRange.setStart(p1.firstChild!, 0);
+      tripleRange.setEnd(p2, 0);
+      const tripleCaptured = captureTextSelectionContext(root, tripleRange);
+      expect(tripleCaptured?.quote).toBe("First paragraph");
+    } finally {
+      root.remove();
+    }
+  });
 });

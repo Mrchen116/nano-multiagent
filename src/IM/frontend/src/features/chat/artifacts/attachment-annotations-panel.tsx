@@ -220,6 +220,7 @@ export function AttachmentAnnotationsPanel({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverRef = useRef<HTMLFormElement | null>(null);
   const edgePillRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusOnReturnRef = useRef(false);
   const inspectPopoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<{
     left: number;
@@ -269,10 +270,15 @@ export function AttachmentAnnotationsPanel({
   }, [sortedEntries, onPostedAnchorsChange, onPostedEntriesChange]);
 
   useEffect(() => {
-    if (draftAnchor && canWrite) {
+    if (draftAnchor && canWrite && draftOffscreenEdge === null && pendingFocusOnReturnRef.current) {
+      pendingFocusOnReturnRef.current = false;
       requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [draftAnchor, canWrite]);
+  }, [draftAnchor, canWrite, draftOffscreenEdge]);
+
+  useEffect(() => {
+    if (!draftAnchor) pendingFocusOnReturnRef.current = false;
+  }, [draftAnchor]);
 
   useLayoutEffect(() => {
     if (!draftAnchor || !canWrite) {
@@ -631,6 +637,7 @@ export function AttachmentAnnotationsPanel({
   function renderDraftRow(item: QueuedDraftAnnotation, compact = false) {
     const quote = anchorQuoteText(item.anchor);
     const isEditing = editingDraftId === item.id;
+    const isDraftOrphaned = orphanedAnnotationIds?.has(`draft-${item.id}`) ?? false;
 
     return (
       <div
@@ -653,6 +660,14 @@ export function AttachmentAnnotationsPanel({
                 {formatAnchorBadgeLabel(item.anchor, zh)}
               </span>
             </button>
+          )}
+          {!compact && isDraftOrphaned && (
+            <span
+              className="artifact-annotation-orphaned-badge"
+              data-testid={`artifact-draft-orphaned-${item.id}`}
+            >
+              {zh ? "当前视图未匹配" : "Not in view"}
+            </span>
           )}
           <div className="artifact-annotation-draft-item-actions">
             {!isEditing && onUpdateQueuedDraft && (
@@ -772,8 +787,8 @@ export function AttachmentAnnotationsPanel({
             data-testid="artifact-draft-edge-pill"
             style={{ left: `${draftEdgeCoords.left}px`, top: `${draftEdgeCoords.top}px` }}
             onClick={() => {
+              pendingFocusOnReturnRef.current = true;
               onJumpToAnchor(draftAnchor);
-              window.requestAnimationFrame(() => inputRef.current?.focus());
             }}
           >
             <span>

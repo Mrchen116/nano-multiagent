@@ -169,7 +169,9 @@ export function ImageArtifactView({
     resolveCurrentZoom: resolveCurrentNumericZoom,
     onZoomUpdate: (nextZoom, focal) => {
       captureFocalPoint(focal);
-      onZoomChange(Math.round(nextZoom * 10) / 10);
+      const rounded = Math.round(nextZoom * 10) / 10;
+      zoomRef.current = rounded;
+      onZoomChange(rounded);
     },
     commitDebounceMs: 0,
   });

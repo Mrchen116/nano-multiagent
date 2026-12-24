@@ -76,6 +76,7 @@ import {
   type ArtifactTab,
 } from "./artifact-types";
 import {
+  anchorsOverlapSpot,
   applyPersistentTextHighlights,
   areQueuedDraftListsEqual,
   captureCodeLineAnchor,
@@ -113,6 +114,7 @@ const PdfArtifactView = lazy(() => import("./pdf-artifact-view"));
 const ExcelArtifactView = lazy(() => import("./excel-artifact-view"));
 
 const FRESHNESS_THROTTLE_MS = 1500;
+const EMPTY_HTML_MARKS: readonly HtmlPreviewAnnotateMark[] = [];
 
 type LoadedContent =
   | { status: "loading" }
@@ -1829,6 +1831,7 @@ export function ArtifactContentView({
 
   const openDraftAnchor = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
+      htmlTrackedRef.current = null;
       setSelectionPill(null);
       setInspectTarget(null);
       setActiveInspectHtmlMarkId(null);
@@ -1843,6 +1846,7 @@ export function ArtifactContentView({
 
   const openInspectSpot = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect, htmlMarkId?: string) => {
+      htmlTrackedRef.current = null;
       setSelectionPill(null);
       setDraftAnchor(null);
       setDraftAnchorRect(null);
@@ -1851,6 +1855,12 @@ export function ArtifactContentView({
     },
     [],
   );
+
+  useEffect(() => {
+    if (!draftAnchor && !inspectTarget) {
+      htmlTrackedRef.current = null;
+    }
+  }, [draftAnchor, inspectTarget]);
 
   // Persistent clickable highlights on quoted Markdown passages (useLayoutEffect ensures lossless unwrap before React reconciles).
   useLayoutEffect(() => {
@@ -1920,6 +1930,14 @@ export function ArtifactContentView({
 
   const handleHtmlAnnotationTracked = useCallback(
     (payload: HtmlPreviewTrackedPayload, screenRect: HtmlScreenRect | null) => {
+      if (payload.id === "__focus_miss__" && payload.state === "orphaned") {
+        showTemporaryJumpNotice(
+          zh
+            ? "未在当前视图中找到该批注的原文或元素（可能位于其他标签页）"
+            : "Could not locate this annotation in the current view (it may be in another tab).",
+        );
+        return;
+      }
       htmlTrackedRef.current = {
         id: payload.id,
         state: payload.state,
@@ -1928,7 +1946,18 @@ export function ArtifactContentView({
       };
       setTrackingRevision(n => n + 1);
     },
-    [],
+    [showTemporaryJumpNotice, zh],
+  );
+
+  const htmlAnnotateMode = useMemo(
+    () =>
+      annotationTarget
+        ? {
+            elements: htmlSelectingElement,
+            text: Boolean(canWrite && !isMobile),
+          }
+        : { elements: false, text: false },
+    [annotationTarget, htmlSelectingElement, canWrite, isMobile],
   );
 
   const resolveLiveAnchorPosition = useCallback(
@@ -1964,7 +1993,9 @@ export function ArtifactContentView({
         }
         if (tracked.state === "orphaned" || !tracked.inView) {
           const edge: "top" | "bottom" =
-            tracked.rect && bodyRect && tracked.rect.bottom < bodyRect.top ? "top" : "bottom";
+            tracked.rect && bodyRect && tracked.rect.top + tracked.rect.height / 2 < bodyRect.top + bodyRect.height / 2
+              ? "top"
+              : "bottom";
           return { rect: tracked.rect, inView: false, edge };
         }
         return tracked.rect ? { rect: tracked.rect, inView: true } : null;
@@ -1988,10 +2019,13 @@ export function ArtifactContentView({
         if (row) return checkRectVisibility(row.getBoundingClientRect());
       } else if (anchor.kind === "md-section") {
         if (anchor.quote?.trim()) {
-          const marks = Array.from(body.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]"));
-          const needle = anchor.quote.trim().toLowerCase().slice(0, 24);
-          const matchedMark = marks.find(m => (m.textContent ?? "").toLowerCase().includes(needle));
-          if (matchedMark) return checkRectVisibility(matchedMark.getBoundingClientRect());
+          const matchedTarget = markdownQuoteTargets.find(t => anchorsOverlapSpot(t.anchor, anchor));
+          if (matchedTarget) {
+            const exactMark = Array.from(body.querySelectorAll<HTMLElement>("[data-artifact-highlight-id]")).find(
+              m => m.dataset.artifactHighlightId === matchedTarget.id,
+            );
+            if (exactMark) return checkRectVisibility(exactMark.getBoundingClientRect());
+          }
         }
         const headings = Array.from(body.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
         const heading = headings.find(h => h.dataset.anchorHeadingId === anchor.heading_id);
@@ -2000,10 +2034,14 @@ export function ArtifactContentView({
         const pageEl = body.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
         if (pageEl) {
           if (anchor.quote?.trim()) {
-            const marks = Array.from(pageEl.querySelectorAll<HTMLElement>("[data-artifact-doc-highlight]"));
-            const needle = anchor.quote.trim().toLowerCase().slice(0, 24);
-            const matchedMark = marks.find(m => (m.textContent ?? "").toLowerCase().includes(needle));
-            if (matchedMark) return checkRectVisibility(matchedMark.getBoundingClientRect());
+            const pageTargets = pdfQuoteTargetsByPage.get(anchor.page) ?? [];
+            const matchedTarget = pageTargets.find(t => anchorsOverlapSpot(t.anchor, anchor));
+            if (matchedTarget) {
+              const exactMark = Array.from(pageEl.querySelectorAll<HTMLElement>("[data-artifact-highlight-id]")).find(
+                m => m.dataset.artifactHighlightId === matchedTarget.id,
+              );
+              if (exactMark) return checkRectVisibility(exactMark.getBoundingClientRect());
+            }
           }
           return checkRectVisibility(pageEl.getBoundingClientRect());
         }
@@ -2029,7 +2067,7 @@ export function ArtifactContentView({
       }
       return null;
     },
-    [activeInspectHtmlMarkId],
+    [activeInspectHtmlMarkId, markdownQuoteTargets, pdfQuoteTargetsByPage],
   );
 
   const rectFromSelection = useCallback((sel: Selection | null): AnchorScreenRect | null => {
@@ -3021,15 +3059,8 @@ export function ArtifactContentView({
                 fileName={effectiveFileName}
                 active={viewMode === "rich"}
                 zh={zh}
-                annotateMode={
-                  annotationTarget
-                    ? {
-                        elements: htmlSelectingElement,
-                        text: Boolean(canWrite && !isMobile),
-                      }
-                    : { elements: false, text: false }
-                }
-                annotationMarks={annotationTarget ? htmlMarks : []}
+                annotateMode={htmlAnnotateMode}
+                annotationMarks={annotationTarget ? htmlMarks : EMPTY_HTML_MARKS}
                 activeAnnotationId={
                   draftAnchor?.kind === "html-dom"
                     ? "__active-draft__"

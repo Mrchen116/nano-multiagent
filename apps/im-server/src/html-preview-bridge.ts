@@ -228,6 +228,14 @@ export function findEarlyBridgeInsertIndex(html: string, atEof = false): number 
       i = gt + 1;
       continue;
     }
+    if (lower.startsWith("<title", lt) && /[\s/>]/.test(lower[lt + 6] ?? "")) {
+      const end = lower.indexOf("</title", lt + 6);
+      if (end === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      const gt = lower.indexOf(">", end + 7);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      i = gt + 1;
+      continue;
+    }
     if (lower.startsWith("<meta", lt) && /[\s/>]/.test(lower[lt + 5] ?? "")) {
       const gt = scanTagEnd(lower, lt + 5);
       if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;

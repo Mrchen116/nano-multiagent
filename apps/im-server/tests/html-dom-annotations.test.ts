@@ -118,11 +118,11 @@ describe('html-dom anchors, W3C context fields, and legacy compatibility', () =>
                 kind: 'md-section',
                 heading_id: 'notes',
                 heading_title: 'Notes',
-                quote: 'latency budget',
+                quote: 'latency budget\nline two',
                 prefix: 'second ',
                 suffix: ' target',
                 text_start: 88,
-                text_end: 102,
+                text_end: 111,
               },
             },
             {
@@ -159,6 +159,7 @@ describe('html-dom anchors, W3C context fields, and legacy compatibility', () =>
       });
       expect(batchRes.statusCode).toBe(201);
       const items = batchRes.json().attachment_annotations;
+      expect(items[0].anchor.quote).toBe('latency budget\nline two');
       expect(items[0].anchor.prefix).toBe('second ');
       expect(items[1].anchor.suffix).toBe(' sandbox');
       expect(items[2].anchor.kind).toBe('html-region');

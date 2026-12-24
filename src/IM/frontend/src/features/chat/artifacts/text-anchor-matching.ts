@@ -78,7 +78,7 @@ const BLOCK_TAGS = new Set([
 ]);
 
 function stripInvisibleChars(value: string): string {
-  return value.replace(/[\x00-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
+  return value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 }
 
 function shouldSkipTextNode(node: Text, root: HTMLElement): boolean {
@@ -177,6 +177,15 @@ function resolveBoundaryOffset(
     if (children.length === 0) {
       const seg = index.segments.find(item => el.contains(item.node));
       return seg ? (isEnd ? seg.end : seg.start) : null;
+    }
+    if (isEnd && offset === 0) {
+      // Triple-click often lands endContainer on the next block with offset 0; stop before `el`.
+      const firstInEl = index.segments.find(item => el.contains(item.node));
+      return firstInEl ? firstInEl.start : null;
+    }
+    if (!isEnd && offset >= children.length) {
+      const allInEl = index.segments.filter(item => el.contains(item.node));
+      return allInEl.length > 0 ? allInEl[allInEl.length - 1]!.end : null;
     }
     const targetChild = isEnd
       ? children[Math.max(0, Math.min(children.length - 1, offset - 1))]

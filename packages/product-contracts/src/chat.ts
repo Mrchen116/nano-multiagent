@@ -222,7 +222,8 @@ export function formatMediaTimestamp(timeSec: number): string {
 
 function compactAnchorLabelText(value: string | undefined, maxChars = 48): string {
   if (!value) return '';
-  const clean = value.replace(/\s+/g, ' ').trim();
+  // Neutralize prompt-header delimiters (`[`, `]`, backticks) from untrusted HTML labels.
+  const clean = value.replace(/[\[\]`]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const chars = Array.from(clean);
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}…` : clean;
