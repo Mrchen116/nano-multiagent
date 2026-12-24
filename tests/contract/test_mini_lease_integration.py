@@ -91,3 +91,63 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
                 if p.poll() is None:
                     p.kill()
                 p.wait()
+
+
+def test_worker_crash_reaps_build_group(tmp_path):
+    import sys
+    import os
+    import signal
+
+    # A live sleep outlives its parent without the independent pipe watcher.
+    code = """
+from scripts.mini_ios import worker
+import os,signal,subprocess
+p=subprocess.Popen(["/bin/sleep","30"], start_new_session=True)
+print(p.pid,flush=True)
+with worker.reap_on_crash(p.pid):
+    os.kill(os.getpid(),signal.SIGKILL)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True
+    ) as parent:
+        pid = int(parent.stdout.readline())
+        try:
+            assert parent.wait(timeout=5) == -signal.SIGKILL
+            for _ in range(60):
+                if worker.group_gone(pid):
+                    break
+                time.sleep(0.1)
+            assert worker.group_gone(pid)
+        finally:
+            if not worker.group_gone(pid):
+                os.killpg(pid, signal.SIGKILL)
+
+
+def test_device_cleanup_without_volume(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(worker, "STATE", tmp_path)
+    monkeypatch.setattr(worker, "BASE", tmp_path / "missing")
+    monkeypatch.setattr(worker, "TASK", "ios")
+    ids = ["A" * 8 + "-0123-0123-0123-" + c * 12 for c in "123"]
+    devices = [
+        dict(name=name, udid=id_)
+        for name, id_ in zip(("NanoIM CI", "NanoIM CI", "NanoIM blank 26.4"), ids)
+    ]
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        lambda *a, **k: json.dumps({"devices": {"iOS": devices}}),
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    with pytest.raises(RuntimeError):
+        worker.clean_devices()
+
+    def delete(cmd, **kw):
+        assert cmd[:3] == ["xcrun", "simctl", "delete"]
+        devices[:] = [d for d in devices if d["udid"] != cmd[-1]]
+
+    monkeypatch.setattr(subprocess, "run", delete)
+    worker.clean_devices()
+    worker.clean_devices()
+    assert [d["udid"] for d in devices] == ids[2:]

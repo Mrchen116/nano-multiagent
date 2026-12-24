@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
@@ -305,19 +305,50 @@ def prepare():
             pending.unlink()
 
 
-def cleanup(work):
-    session = work / "session.env"
-    if session.is_file() and not session.is_symlink():
-        with session.open("rb") as f:
-            devices = re.findall(
-                rb"^NANO_IOS_SIMULATOR_ID=([0-9A-Fa-f-]{36})$", f.read(4096), re.M
+def clean_devices():
+    """Remove only ephemeral devices of the dedicated, serial iOS account."""
+    if TASK != "ios":
+        return
+
+    def clones():
+        result = json.loads(
+            subprocess.check_output(
+                ["xcrun", "simctl", "list", "devices", "--json"], timeout=30
             )
-        for device in devices:
-            with suppress(subprocess.TimeoutExpired):
-                subprocess.run(
-                    ["xcrun", "simctl", "delete", device.decode()], timeout=30
-                )
-    # Xcode helpers may still unlink temporary files during cancellation.
+        )
+        return [
+            d["udid"]
+            for devices in result["devices"].values()
+            for d in devices
+            if d["name"] == "NanoIM CI"
+        ]
+
+    # The first clone or a replacement can outlive both the shell and the SSD.
+    for udid in clones():
+        subprocess.run(["xcrun", "simctl", "delete", udid], check=True, timeout=30)
+    if clones():
+        raise RuntimeError("CI simulator cleanup unconfirmed")
+
+
+@contextmanager
+def reap_on_crash(pid):
+    """Keep an independent reader until the worker confirms group exit."""
+    # Only this parent holds the pipe writer. SIGKILL closes it without a
+    # completion byte. Never signal a pid recovered from an old on-disk marker.
+    watcher = subprocess.Popen(
+        [sys.executable, "-IB", __file__, "--reap", str(pid)],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        yield
+    finally:
+        watcher.communicate(b"1" if group_gone(pid) else b"", timeout=5)
+        if watcher.returncode:
+            raise RuntimeError("Worker crash watcher failed")
+
+
+def cleanup(work):
     subprocess.run(["/bin/rm", "-rf", str(work)], check=True, timeout=60)
 
 
@@ -384,11 +415,13 @@ def execute(job):
             marker = STATE / "group"
             # A crash before persisting the group closes stdin without
             # admitting a build. On restart the old group blocks readiness.
-            with proc.stdin:
-                marker.write_text(str(proc.pid))
-                proc.stdin.write(b"go\n")
-            result = monitor(proc, job)
+            with reap_on_crash(proc.pid):
+                with proc.stdin:
+                    marker.write_text(str(proc.pid))
+                    proc.stdin.write(b"go\n")
+                result = monitor(proc, job)
             if group_gone(proc.pid):
+                clean_devices()
                 marker.unlink()
             return result
     finally:
@@ -436,6 +469,7 @@ def main():
         if marker.exists():
             if not group_gone(int(marker.read_text())):
                 sys.exit("Previous process group still active")
+            clean_devices()
             marker.unlink()
         while True:
             if Path(__file__).stat().st_mtime_ns != version:
@@ -473,4 +507,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--reap"]:
+        if sys.stdin.buffer.read(1) != b"1":
+            with suppress(ProcessLookupError):
+                os.killpg(int(sys.argv[2]), signal.SIGKILL)
+    else:
+        main()

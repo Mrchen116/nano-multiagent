@@ -285,3 +285,46 @@ def test_policy_protects_both_sides_of_renames(tmp_path):
         "mac26=true",
         "mini_safe=false",
     ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/cli-runtime/src/drivers/drivers.ts",
+        "packages/cli-runtime/src/computer/browser-connection.ts",
+        "apps/node/src/browser-pairing.ts",
+        "packages/dsh-integration/src/policy/file-approval.ts",
+        "packages/unknown/src/new.ts",
+    ],
+)
+def test_mac_sensitive_sources(path):
+    from scripts.ci_mac import routes
+
+    assert routes("pull_request", True, True, [path], False) == (True, True)
+
+
+def test_platform_calls_in_ordinary_path(tmp_path):
+    from scripts.ci_mac import native_source
+
+    path = "apps/im-server/src/chat.ts"
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    source = tmp_path / path
+    source.parent.mkdir(parents=True)
+    for value in ("process.platform === 'darwin'", "1"):
+        source.write_text(value)
+        git("add", ".")
+        git(
+            "-c",
+            "user.name=CI",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "test",
+        )
+    assert native_source(["HEAD", "HEAD^"], [path], tmp_path)
+    assert not native_source(["HEAD"], [path], tmp_path)

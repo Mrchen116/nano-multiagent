@@ -14,7 +14,13 @@ CI_PATHS = (".github/", "scripts/ci_", "scripts/mini_ios/", "src/IM/ios/scripts/
 ORDINARY = (
     "apps/im-server/",
     "apps/node/",
-    "packages/",
+    "packages/channels/",
+    "packages/cli-runtime/",
+    "packages/dsh-integration/",
+    "packages/personal-assistant/",
+    "packages/product-contracts/",
+    "packages/trajectory-ui/",
+    "packages/dsh-trajectory-viewer/",
     "src/IM/frontend/src/",
     "tests/",
 )
@@ -36,6 +42,10 @@ def _low_risk(path: str) -> bool:
         and path.endswith((".ts", ".tsx", ".css"))
         and not path.startswith(
             (
+                "packages/cli-runtime/src/drivers/",
+                "packages/cli-runtime/src/computer/",
+                "packages/dsh-integration/src/policy/file-approval.",
+                "apps/node/src/browser-pairing.",
                 "packages/dsh-integration/src/computer/",
                 "apps/node/src/cli.",
                 "apps/node/src/bootstrap.",
@@ -47,6 +57,34 @@ def _low_risk(path: str) -> bool:
         and "/assets/" not in path
         and not NATIVE.search(path)
     )
+
+
+def native_source(revisions, paths, cwd=None):
+    """Check both Git trees, including removed platform branches and renamed files."""
+    sources = [
+        p for p in paths if p.endswith((".ts", ".tsx")) and not p.startswith("docs/")
+    ]
+    if not sources:
+        return False
+    # Unknown Git errors keep the 15 check. Avoid reading checkout symlinks.
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "grep",
+                "-qiE",
+                "darwin|macos|webview|sandbox-exec|/Applications/|/System/Library/|"
+                "CoreFoundation|Cocoa|AppKit|CoreServices|launchctl|xcrun|[.]dylib|@tauri-apps|osascript",
+                *revisions,
+                "--",
+                *sources,
+            ],
+            cwd=cwd,
+        )
+        return result.returncode != 1
+    except OSError:
+        return True
 
 
 def routes(
@@ -153,6 +191,12 @@ def main() -> None:
         paths,
         env["PACKAGE_MAC"] == "true",
     )
+    if (
+        mac26
+        and not mac15
+        and native_source([env["PR_BASE"], env["GITHUB_SHA"]], paths)
+    ):
+        mac15 = True
     safe = bool(paths) and not any(p.startswith(CI_PATHS) for p in paths)
     with Path(env["GITHUB_OUTPUT"]).open("a") as out:
         for key, value in (("mac15", mac15), ("mac26", mac26), ("mini_safe", safe)):
