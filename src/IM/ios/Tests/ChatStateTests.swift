@@ -1034,6 +1034,60 @@ private actor HistoryTransport: HTTPTransport {
 }
 
 extension ChatStateTests {
+    func testSharedUpdateWaitSurvivesEchoRefreshAndRecovery() async throws {
+        struct Step: Decodable {
+            let step: String
+            let snapshot: [String: String?]
+            let zh: String?
+            let en: String?
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "message-update-wait", withExtension: "json"))
+        let steps = try JSONDecoder().decode([Step].self, from: Data(contentsOf: url))
+        let transport = StubTransport(pair: try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture())
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+        store.selectedID = "chat"
+        store.connection = .online
+        let chat = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
+        await transport.setList(Data(#"{"items":["#.utf8) + chat + Data("]}".utf8))
+        store.inbox.projectList([try JSONDecoder().decode(Conversation.self, from: chat)])
+        let base: [String: Any] = ["id":"m1", "conversation_id":"chat", "sender":["type":"user","id":"user"],
+            "sender_user_id":"user", "sender_type":"user", "content":"hello", "attachments":[],
+            "delivery_status":"pending", "created_at":"2026-12-24T00:00:00Z", "permission_requests":[]]
+        for (index, step) in steps.enumerated() {
+            var fields = base
+            for (key, value) in step.snapshot { fields[key] = value as Any? ?? NSNull() }
+            let message = try JSONDecoder().decode(ChatMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+            let page = try JSONSerialization.data(withJSONObject: ["items":[["type":"message", "message":fields]], "next_before_message_id":NSNull()] as [String:Any])
+            await transport.setMessages(page)
+            switch step.step {
+            case "ordinary-offline", "send":
+                // First the WS echo, then HTTP confirmation of that same id with the wait reason.
+                await store.convergeOptimistic(key: "same-send", message: message, cleanupRevision: 0)
+            case "reconnect":
+                await store.loadChat("chat")
+            default:
+                let reads = await transport.messageReadCount()
+                let event = UserEvent(op: "event", event_type: "node.update_wait_changed", event_id: index + 1,
+                                      conversation_id: "chat", data: .object(["conversation_id": .string("chat"), "message_id": .string("m1")]))
+                await store.consume(event)
+                for _ in 0..<80 {
+                    if await transport.messageReadCount() > reads,
+                       store.history.timelines["chat"]?.first?.message?.update_wait == message.update_wait { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                let after = await transport.messageReadCount()
+                XCTAssertGreaterThan(after, reads)
+            }
+            let items = try XCTUnwrap(store.history.timelines["chat"])
+            XCTAssertEqual(items.map(\.id), ["m1"])
+            let expected = step.zh.map { L($0, step.en!) }
+            XCTAssertEqual(items.first?.message?.update_wait?.notice, expected, step.step)
+        }
+        let paths = await transport.postPaths()
+        XCTAssertFalse(paths.contains("/im/v1/conversations/chat/messages"))
+    }
+
     func testEphemeralReceiptsRefreshCurrentWaitWithoutWorkSubscription() async throws {
         let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         let transport = StubTransport(pair: pair)

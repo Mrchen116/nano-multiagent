@@ -1,0 +1,7 @@
+[
+  { "step": "ordinary-offline", "snapshot": {}, "en": null, "zh": null },
+  { "step": "send", "snapshot": { "update_wait": "updating" }, "en": "Waiting for node update", "zh": "等待节点更新完成" },
+  { "step": "reconnect", "snapshot": { "update_wait": "updating" }, "en": "Waiting for node update", "zh": "等待节点更新完成" },
+  { "step": "interrupted", "snapshot": { "update_wait": "recovery_required" }, "en": "Will continue when the node recovers. No need to resend.", "zh": "节点恢复后继续处理，无需重发" },
+  { "step": "recovered", "snapshot": { "update_wait": null }, "en": null, "zh": null }
+]

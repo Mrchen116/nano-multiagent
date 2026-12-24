@@ -1,3 +1,4 @@
+import updateWaitCases from "../../../../shared/message-update-wait.json";
 import { testConversation, messageCreatedEvent } from "../../test/chat-records";
 import { httpFixture, stubHttpOverride } from "../../test/http-fixture";
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
@@ -2299,6 +2300,34 @@ describe("ChatWorkspacePage — integration", () => {
       const bubbles = screen.getAllByText("Say hello briefly");
       expect(bubbles).toHaveLength(1);
     });
+  });
+
+  it("refreshes one message through the shared node update and recovery sequence", async () => {
+    let current = updateWaitCases[0];
+    const content = "Keep this message";
+    const read = vi.fn(() => historyPage([{...historyMessage("wait", 2, content), delivery_status: "pending", ...current.snapshot}]));
+    stubHistoryGet("c1", read);
+    renderAtRoute("/chat/c1");
+    await screen.findByText(content);
+    for (const [index, step] of updateWaitCases.entries()) {
+      current = step;
+      const reads = read.mock.calls.length;
+      if (step.step === "reconnect") {
+        await act(async () => { await capturedResyncHandler!(); });
+      } else if (index) {
+        act(() => emitSharedChatEvent({
+          type: "node.update_wait_changed", conversation_id: "c1", message_id: "wait", ...step.snapshot
+        }, 100 + index));
+      }
+      await waitFor(() => {
+        if (index) expect(read.mock.calls.length).toBeGreaterThan(reads);
+        const notices = new Set(updateWaitCases.flatMap(x => x.en ? [x.en] : []));
+        for (const text of notices) {
+          expect(screen.queryAllByText(text)).toHaveLength(text === step.en ? 1 : 0);
+        }
+        expect(screen.getAllByText(content)).toHaveLength(1);
+      });
+    }
   });
 
   it("keeps the update wait from POST when the message echo arrives first", async () => {
