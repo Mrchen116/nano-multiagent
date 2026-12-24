@@ -8,6 +8,23 @@ import pytest
 from scripts.mini_ios import worker
 
 
+@pytest.fixture(autouse=True)
+def healthy_lease(monkeypatch):
+    monkeypatch.setattr(worker, "leased", lambda job: True)
+
+
+def gone(pid, sig):
+    if sig == 0:
+        raise ProcessLookupError
+
+
+def interrupted(proc):
+    def wait(timeout):
+        proc.returncode = -signal.SIGTERM
+
+    proc.wait.side_effect = wait
+
+
 def test_only_pinned_job_and_plain_result(tmp_path, monkeypatch):
     path = tmp_path / "request.json"
     monkeypatch.setattr(worker, "REQUEST", path)
@@ -54,14 +71,20 @@ def test_disk_pressure_guards_ignore_load_average(
 )
 def test_monitor_stops_group_and_preserves_result(tmp_path, monkeypatch, code, result):
     monkeypatch.setattr(worker, "OUT", tmp_path)
-    kill = Mock()
+    kill = Mock(side_effect=gone)
     monkeypatch.setattr(worker.os, "killpg", kill)
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
     monkeypatch.setattr(worker, "request", lambda: None)
     proc = Mock(pid=123, returncode=code)
     proc.poll.return_value = code
+    if code is None:
+        interrupted(proc)
     assert worker.monitor(proc, {"nonce": "a" * 32}) == result
-    assert kill.call_args_list == [call(123, signal.SIGTERM), call(123, signal.SIGKILL)]
+    assert kill.call_args_list == [
+        call(123, signal.SIGTERM),
+        call(123, signal.SIGKILL),
+        call(123, 0),
+    ]
     proc.wait.assert_called_once()
 
 
@@ -74,7 +97,7 @@ def test_sustained_cpu_pressure(monkeypatch, samples, expected):
     monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "cpu_busy", lambda: samples.pop(0))
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
-    monkeypatch.setattr(worker.os, "killpg", Mock())
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     proc = Mock(pid=123, returncode=0)
     proc.poll.side_effect = lambda: None if samples or expected == "cloud" else 0
     assert worker.monitor(proc, {}) == expected
@@ -103,9 +126,11 @@ def test_sample_error_does_not_hide_completed_failure(monkeypatch, finished, exp
     monkeypatch.setattr(worker, "cpu_busy", Mock(side_effect=OSError()))
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
-    monkeypatch.setattr(worker.os, "killpg", Mock())
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     proc = Mock(pid=123, returncode=finished)
     proc.poll.side_effect = [None, finished, finished]
+    if finished is None:
+        interrupted(proc)
     assert worker.monitor(proc, {}) == expected
 
 
@@ -121,7 +146,8 @@ def test_guard_survives_denied_group_signal(monkeypatch):
     monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=PermissionError))
     proc = Mock(pid=123)
     proc.poll.side_effect = [None, None, None]
-    assert worker.monitor(proc, {}) == "cloud"
+    interrupted(proc)
+    assert worker.monitor(proc, {}) == "fail"
     proc.kill.assert_called_once()
     proc.wait.assert_called_once_with(timeout=10)
 
@@ -134,9 +160,10 @@ def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
     monkeypatch.setattr(worker.time, "monotonic", Mock(side_effect=range(1, 200)))
-    monkeypatch.setattr(worker.os, "killpg", Mock())
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     proc = Mock(pid=123)
     proc.poll.return_value = None
+    interrupted(proc)
     assert worker.monitor(proc, {}) == "cloud"
     assert 40 < proc.poll.call_count < 55
 
@@ -148,9 +175,10 @@ def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
-    monkeypatch.setattr(worker.os, "killpg", Mock())
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     proc = Mock(pid=123)
     proc.poll.return_value = None
+    interrupted(proc)
     (tmp_path / ("stop-" + job["nonce"])).touch()
     assert worker.monitor(proc, job) == "cloud"
     worker.publish.assert_has_calls(
@@ -200,7 +228,7 @@ def test_execution_phase_is_diagnostic(tmp_path, monkeypatch, phase, code, expec
     monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "cpu_busy", lambda: False)
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
-    monkeypatch.setattr(worker.os, "killpg", Mock())
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     work = tmp_path / "work"
     work.mkdir()
     for marker in ("download", "sync", "install", "regular"):

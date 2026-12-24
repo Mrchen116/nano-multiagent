@@ -5,6 +5,9 @@
 - reviewer 为独立审查者 /root/design_review，target 为 5bfd56ac5（基线 3b1dc2538）
 - review_mode 为 full，mode_reason 为 Gate 2 首审，覆盖完整 unit
 - started_at 2026-12-25T01:10:58+09:00，completed_at 2026-12-25T01:11:51+09:00，duration 53s
+
+### Verdict
+
 - Verdict **Issues Found**，1 CRITICAL / 1 WARNING
 
 ### Coverage 与证据
@@ -36,6 +39,9 @@
 - reviewer 为独立审查者 /root/design_review，target 为 4582f3324
 - review_mode 为 delta，mode_reason 为新增跨模块协议明确了 M1～M3 的通信、终止和重启条件，影响范围超过文字消歧，需求和里程碑不变
 - started_at 2026-12-25T01:12:48+09:00，completed_at 2026-12-25T01:13:06+09:00，duration 18s
+
+### Verdict
+
 - Verdict **Approved**，0 CRITICAL / 0 WARNING
 
 ### Coverage 与证据

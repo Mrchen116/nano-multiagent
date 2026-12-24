@@ -125,6 +125,45 @@ jobs:
       usage_distribution: ${{ inputs.usage_distribution }}
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
+  mac-15:
+    name: Release wire contracts (macos-15)
+    needs: source
+    if: needs.source.outputs.desktop == 'true'
+    permissions:
+      contents: read
+    runs-on: macos-15
+    steps:
+      # Use the workflow's checks even when releasing a commit predating this script.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: cp .github/scripts/mac-wire.sh "$RUNNER_TEMP/mac-wire.sh"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
+          restore-keys: npm-frontend-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Run Mac wire contracts
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: bash "$RUNNER_TEMP/mac-wire.sh" true
+
   sign-macos:
     needs: [source, desktop]
     if: needs.source.outputs.desktop == 'true' && inputs.macos_distribution == 'developer-id-notarized'
@@ -185,11 +224,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   publish:
-    needs: [source, windows, desktop, verify-macos]
+    needs: [source, windows, desktop, mac-15, verify-macos]
     if: >-
       always() && needs.source.result == 'success' &&
       (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
       (needs.desktop.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop.result == 'skipped')) &&
+      (needs.mac-15.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.mac-15.result == 'skipped')) &&
       ((inputs.macos_distribution == 'unnotarized' && needs.verify-macos.result == 'skipped') ||
        (inputs.macos_distribution == 'developer-id-notarized' && needs.verify-macos.result == 'success'))
     runs-on: ubuntu-latest
