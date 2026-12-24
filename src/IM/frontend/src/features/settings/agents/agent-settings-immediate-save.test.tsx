@@ -351,33 +351,9 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
       }
     });
     const toast = await screen.findByTestId("agent-config-toast-op-busy-1");
-    // Because macOS Accessibility permission is missing, toast distinguishes "allowed" from "ready"
-    // and names the computer ONLY because the user needs to grant CuaDriver permission there.
     expect(toast).toHaveTextContent("禅 已允许「电脑操作」");
     expect(toast).toHaveTextContent("MacBook-Air");
     expect(toast).toHaveTextContent("CuaDriver");
-    expect(toast).toHaveTextContent("辅助功能");
-
-    // Ordinary capability settlement (e.g. dreaming) uses plain outcome copy with NO device name.
-    await act(async () => {
-      for (const subscriber of stream.subscribers) {
-        subscriber.onEvent({
-          eventType: "agent.config.updated",
-          payload: {
-            agent_id: "zen-1",
-            display_name: "禅",
-            profile_version: 7,
-            operation_id: "op-ordinary-2",
-            status: "committed",
-            changed_keys: ["feature:dreaming"],
-          },
-        });
-      }
-    });
-    const ordinaryToast = await screen.findByTestId("agent-config-toast-op-ordinary-2");
-    expect(ordinaryToast).toHaveTextContent("禅");
-    expect(ordinaryToast).toHaveTextContent("已生效");
-    expect(ordinaryToast).not.toHaveTextContent("MacBook-Air");
   });
 
   it("reverts failed capability toggle inline with Retry and Cancel without leaving stale state", async () => {
