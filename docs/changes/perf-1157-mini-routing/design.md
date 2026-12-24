@@ -46,3 +46,7 @@
 | M2-cloud | 无 | A | Actions、范围与每日巡检 | [reviewer] 15 与 26 覆盖 [worker] 原步骤对照和失败门禁 |
 | M3-dispatch | 无 | A | controller、预算、候补 | [reviewer] 不串单且生产优先 [worker] 并发、失联、资源退出 |
 | M4-evidence | M1～3 | B | 集成、回放与文档 | [reviewer] 说明实际边界 [worker] 回放、契约、回退验证 |
+
+## 跨模块执行协议（R1 补充）
+- 单一受信控制器。iOS 沿用原目录与 context。desktop、archive 各自使用 /Users/Shared/nano-{desktop,archive}-live；每个根中的 request.json 含 nonce、sha、journey（桌面复用该布尔值表示需 platform 检查，归档 false）。本轮升级后的三 Worker 均要求同根 lease-<nonce>（受信控制器独占写的 Unix 秒）。独立监护每 5 秒完成健康和适用预算检查后原子续租；线程异常、冻结、关键监测失败不续租。Worker 在启动前和运行中独立检查，超 15 秒或无效立即停止，独立看门狗在控制器冻结、请求仍在时也要于最后续租后 20 秒内发终止信号并清理，未确认中断返回 fail。恢复须通过旧进程组已清理、请求撤销和新鲜 ready，禁止控制器重启把在途任务当空闲。成套升级，先停接单排空，不混用旧 worker。演练冻结、陈旧租约和残留进程。
+- 新 GitHub job 名为 Mini desktop #<PR> <mergeSHA> <true|false> 或 Mini archive #<PR> <mergeSHA> false。status context 为 Mini dispatch <run>/<attempt>/<mergeSHA>/<desktop|archive>。沿用 claimed/pass/fail/cloud:*，桌面 busy:<N> 明确绝对候补窗口（从 job started_at 起 60～220 秒）。控制器发出后不能延长，到期禁止领取，仍有效则立刻发 cloud:busy-timeout。GitHub 以同一时间基准独立截止，容纳在途回执与一次查询最多 20 秒，240 仅用于最长窗口加余量。临界期无可确认回执阻断，claimed 只等最终结果，严禁超时当作成功。覆盖默认与延长窗口、过期和已认领。回放报告本地等待和转云轮询开销。既有 iOS 协议保持。
