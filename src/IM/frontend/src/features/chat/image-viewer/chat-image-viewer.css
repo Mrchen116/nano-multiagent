@@ -1,0 +1,412 @@
+/* Crewden Chat Image Viewer — Tight Light Native Studio */
+
+.civ-window-root {
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #f2f3f6;
+  color: #1f2430;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Integrated 38px Translucent Header Bar (Desktop macOS Overlay & Web Standalone) */
+.civ-titlebar {
+  position: relative;
+  height: 38px;
+  flex-shrink: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 84px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.civ-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.civ-filename {
+  font-size: 13px;
+  font-weight: 500;
+  color: #1f2430;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.civ-counter {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #646b7d;
+  background: rgba(15, 23, 42, 0.055);
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* Desktop Web In-Page Lightbox — Clean Translucent Scrim (No Heavy Blur!) */
+.civ-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.50);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+
+.civ-lightbox-top-pill {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1220;
+  height: 36px;
+  max-width: min(560px, calc(100vw - 140px));
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.civ-lightbox-close {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 1220;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+  color: #2b3140;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.civ-lightbox-close:hover {
+  background: #ffffff;
+  color: #111827;
+}
+
+.civ-lightbox-close:focus-visible,
+.civ-nav:focus-visible,
+.civ-dock-btn:focus-visible,
+.civ-state-btn:focus-visible,
+.civ-blocked-retry:focus-visible {
+  outline: 2px solid var(--im-accent, #6843dd);
+  outline-offset: 2px;
+}
+
+/* Inline Popup-Blocked Notice Banner */
+.civ-blocked-banner {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1225;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 6px 14px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+  color: #92400e;
+  font-size: 12.5px;
+  font-weight: 500;
+  max-width: calc(100vw - 48px);
+}
+
+.civ-blocked-retry {
+  border: 1px solid rgba(146, 64, 14, 0.25);
+  background: #ffffff;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.civ-blocked-retry:hover {
+  background: #fef3c7;
+}
+
+/* Full-Bleed Interactive Stage */
+.civ-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.civ-stage-img {
+  position: absolute;
+  display: block;
+  max-width: none;
+  max-height: none;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: left, top, width, height;
+}
+
+.civ-lightbox-backdrop .civ-stage-img {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.34), 0 4px 16px rgba(15, 23, 42, 0.18);
+}
+
+.civ-stage-img--zoomed {
+  border-radius: 0;
+}
+
+.civ-stage-img--pannable {
+  cursor: grab;
+}
+
+.civ-stage-img--dragging {
+  cursor: grabbing;
+}
+
+/* Subtle Floating Edge Navigation Arrows */
+.civ-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 25;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.10);
+  color: #2b3140;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+}
+
+.civ-nav--prev { left: 14px; }
+.civ-nav--next { right: 14px; }
+
+.civ-lightbox-backdrop .civ-nav {
+  width: 40px;
+  height: 40px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.20);
+}
+
+.civ-lightbox-backdrop .civ-nav--prev { left: 20px; }
+.civ-lightbox-backdrop .civ-nav--next { right: 20px; }
+
+.civ-nav:hover:not(:disabled) {
+  background: #ffffff;
+  color: #111827;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.15);
+}
+
+.civ-nav:disabled {
+  opacity: 0.28;
+  cursor: default;
+  box-shadow: none;
+}
+
+/* Unified Floating Frosted-Glass Bottom Control Dock */
+.civ-dock {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  height: 36px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 24px);
+}
+
+.civ-lightbox-backdrop .civ-dock {
+  bottom: 18px;
+  height: 40px;
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10);
+}
+
+.civ-dock-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #2b3140;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.civ-lightbox-backdrop .civ-dock-btn {
+  height: 32px;
+  min-width: 32px;
+  font-size: 12.5px;
+}
+
+.civ-dock-btn--pill {
+  padding: 0 9px;
+}
+
+.civ-dock-btn--accent {
+  color: var(--im-accent, #6843dd);
+}
+
+.civ-dock-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+  color: #111827;
+}
+
+.civ-dock-btn--accent:hover:not(:disabled) {
+  background: rgba(104, 67, 221, 0.10);
+  color: var(--im-accent, #6843dd);
+}
+
+.civ-dock-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.civ-zoom-readout {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #2b3140;
+  padding: 0 4px;
+}
+
+.civ-lightbox-backdrop .civ-zoom-readout {
+  font-size: 12.5px;
+}
+
+.civ-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(15, 23, 42, 0.12);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+
+/* Loading, Load-Error, and Access-Revoked States */
+.civ-state-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 15;
+  min-width: 240px;
+  max-width: min(360px, calc(100vw - 48px));
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  color: #2b3140;
+}
+
+.civ-state-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #f3f4f8;
+  color: #646b7d;
+  display: grid;
+  place-items: center;
+}
+
+.civ-state-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2430;
+}
+
+.civ-state-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: #646b7d;
+  line-height: 1.5;
+}
+
+.civ-state-btn {
+  margin-top: 4px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--im-accent, #6843dd);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.civ-state-btn:hover {
+  filter: brightness(0.95);
+}

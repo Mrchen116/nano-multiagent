@@ -30,6 +30,9 @@ const handlers = {
   openMail: 'system_actions::open_mail', attachmentSave: 'system_actions::save',
   attachmentStatus: 'system_actions::status', attachmentPreview: 'system_actions::preview',
   attachmentCancel: 'system_actions::cancel', attachmentAction: 'system_actions::act',
+  imageViewerOpen: 'image_viewer::handle_image_viewer_open',
+  imageViewerState: 'image_viewer::handle_image_viewer_state',
+  imageViewerInvalidate: 'image_viewer::handle_image_viewer_invalidate',
   localSoloAssets: 'handle_local_solo_assets', localImportSoloModels: 'handle_local_import_solo_models', localCloneSoloAgent: 'handle_local_clone_solo_agent',
   localProbeWorkers: 'handle_local_probe_workers',
   localRefreshWorkers: 'handle_local_refresh_workers', localUpsertAcpWorker: 'handle_local_upsert_acp_worker', localDeleteAcpWorker: 'handle_local_delete_acp_worker', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
@@ -82,6 +85,7 @@ const clients = [
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
+    'imageViewerOpen','imageViewerState','imageViewerInvalidate',
     'sidebarBootstrap','sidebarUpdatePrefs','sidebarEventsPrepare','sidebarBrowserOpen','sidebarBrowserAction','sidebarBrowserSnapshot','sidebarBrowserSnapshotBytes','sidebarBrowserDownloadAction','sidebarRecentDelete','sidebarConversationClose','sidebarTerminalCreate','sidebarTerminalStatus','sidebarTerminalClose'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {

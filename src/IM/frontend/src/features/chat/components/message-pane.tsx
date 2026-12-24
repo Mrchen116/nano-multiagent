@@ -41,6 +41,7 @@ import {
 } from "./message-navigation";
 import { MessageContents, SystemNoticeBody } from "./message-contents";
 import { MessageBubble, MessageReceipt, ThreadEntry, replyPreview } from "./message-bubble";
+import { ChatImageStreamProvider } from "../image-viewer/chat-image-stream-context";
 import type { MessagePaneProps } from "./message-pane-props";
 import { useMessageTimeline } from "./use-message-timeline";
 import { useMessageIdentities } from "./use-message-identities";
@@ -444,6 +445,7 @@ export function MessagePane({
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <AvailableMessageIdsContext.Provider value={anchoredMessageIdsStore}>
+        <ChatImageStreamProvider conversationId={conversation.id} sourceKind="chat" messages={messages}>
         <div ref={messageListRef} className="chat-pane-message-list">
           {!!missingRoots?.length && (
             <nav className="desktop-history-topics" aria-label={t("chat.messagePane.savedTopics")}>
@@ -614,6 +616,7 @@ export function MessagePane({
           )}
           {collaborationContent}
         </div>
+        </ChatImageStreamProvider>
         </AvailableMessageIdsContext.Provider>
       </div>
       {showScrollBottomPill && (

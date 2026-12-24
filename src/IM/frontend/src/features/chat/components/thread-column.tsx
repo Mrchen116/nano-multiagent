@@ -1,4 +1,5 @@
 import { readingTimeline } from "../reading-timeline";
+import { ChatImageStreamProvider } from "../image-viewer/chat-image-stream-context";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
 import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { useDesktopHistoryPage, useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
@@ -1389,6 +1390,12 @@ export function ThreadColumn({
           )}
         </header>
         <div ref={scrollerRef} className="chat-pane-messages" onScroll={trackScroll}>
+          <ChatImageStreamProvider
+            conversationId={conversation.id}
+            sourceKind="thread"
+            threadRootMessageId={rootId}
+            messages={threadMessages}
+          >
           <div ref={listRef} className="chat-pane-message-list">
             {data && (
               <>
@@ -1460,6 +1467,7 @@ export function ThreadColumn({
               </button>
             )}
           </div>
+          </ChatImageStreamProvider>
         </div>
         {error && (
           <p role="alert" className="tasks-notice">

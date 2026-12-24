@@ -262,6 +262,30 @@ const savedAttachment = z.object({
   can_open: z.boolean(), remembered: z.boolean().optional(),
 });
 
+export const desktopImageViewerSourceKind = z.enum(['chat', 'thread']);
+export const desktopImageViewerItem = z.object({
+  url: z.string().min(1),
+  file_name: z.string().min(1),
+  message_id: z.string().min(1),
+});
+export const desktopImageViewerOpenReply = z.object({
+  ok: z.literal(true),
+  viewer_id: z.string().min(1),
+});
+export const desktopImageViewerStateReply = z.object({
+  ok: z.literal(true),
+  viewer_id: z.string().min(1),
+  context_epoch: z.number().int(),
+  conversation_id: z.string().min(1),
+  source_kind: desktopImageViewerSourceKind,
+  thread_root_message_id: z.string().nullable(),
+  items: z.array(desktopImageViewerItem),
+  initial_index: z.number().int().nonnegative(),
+});
+export type DesktopImageViewerSourceKind = z.output<typeof desktopImageViewerSourceKind>;
+export type DesktopImageViewerItem = z.output<typeof desktopImageViewerItem>;
+export type DesktopImageViewerState = z.output<typeof desktopImageViewerStateReply>;
+
 export const desktopSidebarLinkOpenMode = z.enum(['sidebar', 'external']);
 export const desktopSidebarSearchEngine = z.enum(['google', 'bing', 'duckduckgo', 'baidu']);
 export const desktopSidebarPreferences = z.object({
@@ -429,6 +453,9 @@ export const desktopHttp = {
   } as const,
   attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
   attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
+  imageViewerOpen: jsonRoute('POST', '/desktop/v1/image-viewer/open', 'json', desktopImageViewerOpenReply),
+  imageViewerState: jsonRoute('GET', '/desktop/v1/image-viewer/state', 'none', desktopImageViewerStateReply),
+  imageViewerInvalidate: jsonRoute('POST', '/desktop/v1/image-viewer/invalidate', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localSoloAssets: jsonRoute('GET', '/desktop/v1/local-node/solo-assets', 'none', localAdminCommands['inspect-solo-assets'].output),
   localImportSoloModels: jsonRoute('POST', '/desktop/v1/local-node/import-solo-models', 'optional-json', localAdminCommands['import-solo-models'].output),
@@ -479,6 +506,7 @@ export const desktopHttp = {
 export const desktopQueries = {
   bootstrap: {required:['nonce'], optional:['next','_cb']},
   localInspect: {required:[], optional:['log_query']},
+  imageViewerState: {required:['viewer'], optional:[]},
   workspaceHtmlPreview: {required:['preview_token'], optional:['bridge_nonce','bridge_parent_origin']},
   trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
   workSocket: {required:['ticket','agent_id'], optional:[]},
@@ -566,6 +594,15 @@ interface Bodies {
   attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html' | 'excel'};
   attachmentCancel: {context_epoch: number; request_id: string};
   attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
+  imageViewerOpen: {
+    context_epoch: number;
+    conversation_id: string;
+    source_kind: DesktopImageViewerSourceKind;
+    thread_root_message_id?: string | null;
+    items: DesktopImageViewerItem[];
+    initial_index: number;
+  };
+  imageViewerInvalidate: {context_epoch: number; conversation_id: string};
   localImportSoloModels: DesktopImportSoloModelsInput;
   localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;

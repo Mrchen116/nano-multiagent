@@ -39,6 +39,7 @@ const ModelsPage = lazyWithChunkRecovery(() => import('../features/settings/mode
 const OnboardingPage = lazyWithChunkRecovery(() => import('../features/onboarding/onboarding-page').then(m => ({ default: m.OnboardingPage })));
 const TaskGraphsPage = lazyWithChunkRecovery(() => import('../features/tasks/task-graphs-page').then(m => ({ default: m.TaskGraphsPage })));
 const ChatWorkspacePage = lazyWithChunkRecovery(() => import('../features/chat/chat-workspace-page').then(m => ({ default: m.ChatWorkspacePage })));
+const StandaloneImageViewerPage = lazyWithChunkRecovery(() => import('../features/chat/image-viewer/standalone-image-viewer-page').then(m => ({ default: m.StandaloneImageViewerPage })));
 
 function ChatRouteError() {
   const error = useRouteError();
@@ -71,6 +72,19 @@ function SoloHiddenTeamRoute({ children }: { children: ReactElement }) {
 }
 
 export const appRoutes: RouteObject[] = [
+  // Standalone image viewer MUST stay outside DesktopRouteAttentionLayout so opening it
+  // never overwrites the main window's active `current_route` or notification suppression.
+  {
+    path: "/image-viewer",
+    element: (
+      <RequireAuth>
+        <Suspense fallback={null}>
+          <StandaloneImageViewerPage />
+        </Suspense>
+      </RequireAuth>
+    ),
+    errorElement: <AppRouteError />,
+  },
   {
     element: <DesktopRouteAttentionLayout />,
     errorElement: <AppRouteError />,

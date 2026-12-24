@@ -112,6 +112,10 @@ impl TauriUiCoordinator {
         let handle = app.clone();
         let window = handle.get_window(MAIN_WINDOW_LABEL);
         let main_webview = handle.get_webview(MAIN_WEBVIEW_LABEL);
+        let handle_for_iv = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&handle_for_iv);
+        });
         if let Some(w) = window.clone() {
             let _ = handle.run_on_main_thread(move || {
                 // AppKit can keep drawing the order-out animation after isVisible
@@ -271,7 +275,7 @@ fn format_tray_tooltip(zh: bool, total_unread: u64) -> String {
     }
 }
 
-fn is_loopback_host_url(url: &url::Url, expected_port: Option<u16>) -> bool {
+pub(crate) fn is_loopback_host_url(url: &url::Url, expected_port: Option<u16>) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && expected_port.map(|port| url.port() == Some(port)).unwrap_or(true)
@@ -307,7 +311,11 @@ impl TauriUiCoordinator {
         self.attention.write().unwrap().current_route = route;
     }
 
-    fn build_bootstrap_url(&self, next_route: &str) -> Option<url::Url> {
+    pub(crate) fn expected_loopback_port(&self) -> Option<u16> {
+        self.bootstrap_base.lock().unwrap().as_ref().map(|(p, _)| *p)
+    }
+
+    pub(crate) fn build_bootstrap_url(&self, next_route: &str) -> Option<url::Url> {
         self.build_bootstrap_url_with_cache_bust(next_route, None)
     }
 
@@ -715,6 +723,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&app_clone);
             if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
                 let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
             }
@@ -741,6 +750,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let boot_url = self.build_bootstrap_url_with_cache_bust(&busted_route, Some(&bust));
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&app_clone);
             if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
                 if let Some(url) = boot_url {
                     let navigated_via_js = serde_json::to_string(url.as_str())
@@ -760,6 +770,42 @@ impl DesktopUiBridge for TauriUiCoordinator {
                     let _ = wv.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
                 }
             }
+        });
+    }
+
+    fn open_image_viewer_window(&self, viewer_id: &str, title: &str) {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        let coord = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
+        let app_clone = app.clone();
+        let vid = viewer_id.to_string();
+        let title_owned = title.to_string();
+        // Run off the main thread: Tauri's `WebviewWindowBuilder::build()` dispatches
+        // `Message::CreateWindow` to the main event loop and synchronously awaits completion,
+        // so invoking it inside `run_on_main_thread` would deadlock the event loop.
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = crate::image_viewer_window::ensure_image_viewer_window(
+                &coord,
+                &app_clone,
+                &vid,
+                &title_owned,
+            ) {
+                let paths = app_clone
+                    .try_state::<Arc<HostSharedState>>()
+                    .map(|s| s.paths.clone());
+                append_host_log(paths.as_ref(), "ERROR", &format!("open_image_viewer_window failed: {}", err));
+            }
+        });
+    }
+
+    fn close_image_viewer_window(&self) {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&app_clone);
         });
     }
 }
