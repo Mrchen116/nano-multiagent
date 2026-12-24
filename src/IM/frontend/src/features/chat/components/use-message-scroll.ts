@@ -698,7 +698,7 @@ export function useMessageScroll({
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || typeof ResizeObserver === "undefined") return;
 
     // Cards and media can grow after message data has already rendered.
     // Follow the tail when following, and preserve the browsing reading anchor in WebKit/WKWebView
@@ -706,23 +706,26 @@ export function useMessageScroll({
     const observer = new ResizeObserver(() => {
       const state = scrollStateRef.current;
       if (state.historyAnchor) return;
-      if (state.mode === "following") {
+      if (state.mode === "following" && !isHistoryContext) {
         writeScrollTop(scroller, scroller.scrollHeight);
         return;
       }
-      if (
-        state.mode === "browsing"
-        && state.lastScrollHeight > 0
-        && scroller.scrollHeight !== state.lastScrollHeight
-        && (state.lastClientWidth === 0 || Math.abs(scroller.clientWidth - state.lastClientWidth) < 1)
-      ) {
-        const delta = viewportReadingAnchorDelta(scroller, state.browsingAnchor);
-        if (delta !== 0) {
-          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-          const nextTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
-          writeScrollTop(scroller, nextTop);
-        } else {
+      if (state.mode === "browsing") {
+        // Horizontal width reflows are owned by `useReflowReadingAnchor`; refresh our baseline
+        // width/geometry without writing scrollTop so subsequent vertical resizes stay armed.
+        if (state.lastClientWidth > 0 && Math.abs(scroller.clientWidth - state.lastClientWidth) >= 1) {
           recordScrollGeometry(scroller);
+          return;
+        }
+        if (state.lastScrollHeight > 0 && scroller.scrollHeight !== state.lastScrollHeight) {
+          const delta = viewportReadingAnchorDelta(scroller, state.browsingAnchor);
+          if (delta !== 0) {
+            const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            const nextTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
+            writeScrollTop(scroller, nextTop);
+          } else {
+            recordScrollGeometry(scroller);
+          }
         }
       }
     });

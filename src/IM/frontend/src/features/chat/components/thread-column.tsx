@@ -469,6 +469,7 @@ export function ThreadColumn({
   const stickRef = useRef(true);
   const browsingAnchorRef = useRef<ViewportReadingAnchor | null>(null);
   const lastSizeRef = useRef({ scrollHeight: 0, clientWidth: 0 });
+  const pendingProgrammaticScrollRef = useRef<{ scrollTop: number; scrollHeight: number; clientHeight: number } | null>(null);
   const locatedRef = useRef<string | null>(null);
   const [quoteTarget, setQuoteTarget] = useState<{ id: string; route?: string | null } | null>(null);
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
@@ -561,12 +562,57 @@ export function ThreadColumn({
     trackScroll();
     return true;
   }
+  function recordThreadGeometry(node: HTMLElement) {
+    lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+    browsingAnchorRef.current = stickRef.current ? null : captureViewportReadingAnchor(node);
+  }
+  function writeThreadScrollTop(node: HTMLElement, nextTop: number) {
+    const beforeTop = node.scrollTop;
+    if (beforeTop !== nextTop) {
+      node.scrollTop = nextTop;
+      if (node.scrollTop !== beforeTop) {
+        recordThreadGeometry(node);
+        pendingProgrammaticScrollRef.current =
+          node.scrollHeight > 0 || node.clientHeight > 0
+            ? { scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }
+            : null;
+        return;
+      }
+    }
+    recordThreadGeometry(node);
+  }
   function trackScroll() {
     const node = scrollerRef.current;
     if (!node) return;
+    const pending = pendingProgrammaticScrollRef.current;
+    if (pending !== null && Math.abs(node.scrollTop - pending.scrollTop) <= 2) {
+      const geometryMatches =
+        node.scrollHeight === pending.scrollHeight && node.clientHeight === pending.clientHeight;
+      pendingProgrammaticScrollRef.current = null;
+      if (geometryMatches) {
+        recordThreadGeometry(node);
+        markVisibleTail();
+        return;
+      }
+      if (!stickRef.current) {
+        const prevWidth = lastSizeRef.current.clientWidth;
+        const delta =
+          prevWidth === 0 || Math.abs(node.clientWidth - prevWidth) < 1
+            ? viewportReadingAnchorDelta(node, browsingAnchorRef.current)
+            : 0;
+        if (delta !== 0) {
+          const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+          writeThreadScrollTop(node, Math.max(0, Math.min(maxTop, node.scrollTop + delta)));
+        } else {
+          recordThreadGeometry(node);
+        }
+        markVisibleTail();
+        return;
+      }
+    }
+    pendingProgrammaticScrollRef.current = null;
     stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-    lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
-    browsingAnchorRef.current = stickRef.current ? null : captureViewportReadingAnchor(node);
+    recordThreadGeometry(node);
     markVisibleTail();
   }
   function loadOlder() {
@@ -613,7 +659,12 @@ export function ThreadColumn({
     if (previous && previous.pageCount !== pageCount) {
       anchor.current = null;
       const row = document.getElementById(previous.id);
-      if (row && scrollerRef.current) scrollerRef.current.scrollTop += row.getBoundingClientRect().top - previous.top;
+      if (row && scrollerRef.current) {
+        writeThreadScrollTop(
+          scrollerRef.current,
+          scrollerRef.current.scrollTop + row.getBoundingClientRect().top - previous.top,
+        );
+      }
       return;
     }
     const node = scrollerRef.current;
@@ -622,38 +673,44 @@ export function ThreadColumn({
       return;
     }
     if (node && stickRef.current) {
-      node.scrollTop = node.scrollHeight;
-      lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
-      browsingAnchorRef.current = null;
+      writeThreadScrollTop(node, node.scrollHeight);
       markVisibleTail();
     }
   }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     const list = listRef.current;
+    pendingProgrammaticScrollRef.current = null;
+    browsingAnchorRef.current = null;
+    lastSizeRef.current = scroller
+      ? { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth }
+      : { scrollHeight: 0, clientWidth: 0 };
     if (!scroller || !list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (anchor.current) return;
       const prev = lastSizeRef.current;
       if (stickRef.current) {
         if (scroller.scrollHeight !== prev.scrollHeight) {
-          scroller.scrollTop = scroller.scrollHeight;
+          writeThreadScrollTop(scroller, scroller.scrollHeight);
+        } else {
+          recordThreadGeometry(scroller);
         }
-        lastSizeRef.current = { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth };
         return;
       }
-      if (
-        prev.scrollHeight > 0
-        && scroller.scrollHeight !== prev.scrollHeight
-        && (prev.clientWidth === 0 || Math.abs(scroller.clientWidth - prev.clientWidth) < 1)
-      ) {
+      // Horizontal width reflows are owned by `useReflowReadingAnchor`; refresh our baseline
+      // width/geometry without writing scrollTop so subsequent vertical resizes stay armed.
+      if (prev.clientWidth > 0 && Math.abs(scroller.clientWidth - prev.clientWidth) >= 1) {
+        recordThreadGeometry(scroller);
+        return;
+      }
+      if (prev.scrollHeight > 0 && scroller.scrollHeight !== prev.scrollHeight) {
         const delta = viewportReadingAnchorDelta(scroller, browsingAnchorRef.current);
         if (delta !== 0) {
           const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-          scroller.scrollTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
+          writeThreadScrollTop(scroller, Math.max(0, Math.min(maxTop, scroller.scrollTop + delta)));
+        } else {
+          recordThreadGeometry(scroller);
         }
-        lastSizeRef.current = { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth };
-        browsingAnchorRef.current = captureViewportReadingAnchor(scroller);
       }
     });
     observer.observe(list);
@@ -990,6 +1047,7 @@ export function ThreadColumn({
   useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
   useReflowReadingAnchor(scrollerRef, {
     isPinnedToBottom: () => stickRef.current,
+    writeScrollTop: writeThreadScrollTop,
     registerCapture: (fn) => workspaceLayout?.registerAnchorCapture("thread", fn),
   });
 

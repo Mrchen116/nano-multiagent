@@ -196,6 +196,7 @@ export function useDesktopHistoryPage(id: string, root: string | null, enabled: 
   // retained rows above the viewport. Any account, origin, generation, chat, or thread change
   // discards the fallback immediately, and deleted/forgotten message IDs are pruned synchronously.
   const lastLoadedRef = useRef<{
+    session: DesktopHistorySession | null;
     origin: string | undefined;
     userId: string | undefined;
     generation: string | undefined;
@@ -206,6 +207,7 @@ export function useDesktopHistoryPage(id: string, root: string | null, enabled: 
   const cached = lastLoadedRef.current;
   const matchesScope = Boolean(
     cached
+    && cached.session === session
     && cached.origin === session?.origin
     && cached.userId === session?.userId
     && cached.generation === generation
@@ -218,6 +220,7 @@ export function useDesktopHistoryPage(id: string, root: string | null, enabled: 
   }
   if (result.data) {
     lastLoadedRef.current = {
+      session,
       origin: session?.origin,
       userId: session?.userId,
       generation,
@@ -237,9 +240,9 @@ export function useDesktopHistoryPage(id: string, root: string | null, enabled: 
     }
     return { ...cached.data, messages, topics: scope.topics };
   }
-  if (!matchesScope) {
-    lastLoadedRef.current = null;
-  }
+  // Any non-fetching error/null settle or scope mismatch discards cached rows so a later refetch
+  // cannot resurrect pre-failure data.
+  lastLoadedRef.current = null;
   return result.data ?? null;
 }
 

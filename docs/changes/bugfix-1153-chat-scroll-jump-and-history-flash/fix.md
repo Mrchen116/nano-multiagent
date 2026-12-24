@@ -1,4 +1,4 @@
-# bugfix-1148: 修复主聊与话题连续滚动跳动、底部自发上跳、图片卡片异步展开漂移及本地历史闪断重挂
+# bugfix-1153: 修复主聊与话题连续滚动跳动、底部自发上跳、图片卡片异步展开漂移及本地历史闪断重挂
 
 ## Relations
 
@@ -55,7 +55,7 @@
 
 | 审查编组 | 必须回答的问题 | 能力 | 验证方法与已有证据 |
 |---|---|---|---|
-| M1-fix | 移除 `.chat-bubble` 的 `content-visibility: auto`、`useDesktopHistoryPage` 同域防闪断缓存（含退出/切换/清理/单条遗忘零残留校验）、主聊与话题浏览态 `ResizeObserver` 视口中线锚点补偿及 `pendingProgrammaticScroll` 解码竞态保护、图片 `600px` 预取边距与 `historyAnchorAt` 高行行内偏移修复，是否在 WebKit/Chromium 混排连续双向滚动（加载中+已加载后）与 Vitest 下彻底消除跳段/倒退/自跳且无回归 | change-code-review | 隔离环境真实前端 Playwright WebKit & Chromium 修前/修后定量对比（含图文卡片混排 144 步连续双向滚动、底部点输入框、话题本地历史）、9 文件 317/317 Vitest 全绿、`tsc -b` 与 `vite build` 全绿、独立只读代码审查 |
+| M1-fix | 移除 `.chat-bubble` 的 `content-visibility: auto`、`useDesktopHistoryPage` 同域防闪断缓存（含退出/切换/清理/单条遗忘/错误清缓存零残留校验）、主聊与话题浏览态 `ResizeObserver` 视口中线锚点补偿及 `pendingProgrammaticScroll` 解码竞态保护、水平重排与纵向锚点协同、图片 `.chat-pane-messages` 600px 预取边距与 `historyAnchorAt` 高行行内偏移修复，是否在 WebKit/Chromium 混排连续双向滚动（加载中+已加载后）与 Vitest 下彻底消除跳段/倒退/自跳且无回归 | change-code-review | 隔离环境真实前端 Playwright WebKit & Chromium 修前/修后定量对比（含图文卡片混排 144 步连续双向滚动、底部点输入框、话题本地历史）、10 文件 321/321 Vitest 全绿、`tsc -b` 与 `vite build` 全绿、独立只读代码审查 |
 
 **关键旅程录屏**: 不录：聚焦聊天滚动锚定、CSS 布局稳定性、异步图/卡加载锚点补偿与 Desktop 本地历史防闪断缺陷修复，无新增页面或交互流设计；改以真实 WebKit/Chromium 逐格位移/漂移定量对比与单元/集成测试作为核心验收证据。
 
@@ -64,16 +64,16 @@
 1. **移除 `.chat-bubble` 的 `content-visibility: auto`（`src/IM/frontend/src/styles/global.css`）**：
    - 删除 `.chat-bubble:not([data-streaming="true"]):not(:focus-within):not(:hover)` 下的 `content-visibility: auto; contain-intrinsic-size: auto 96px;`，并保留注释说明 WebKit / WKWebView 单帧 96px 塌陷与连续滚动跳段约束。
 2. **`useDesktopHistoryPage` 同域防闪断缓存与同步裁剪（`src/IM/frontend/src/features/chat/desktop-history-view.tsx`）**：
-   - 在 `useDesktopHistoryPage` 内维护按 `(origin, userId, generation, id, root)` 严格隔离的 `lastLoadedRef`。当同域内仅 `scope.message_ids` 变化触发新 `session.read()` 仍在途（`result.isFetching`）时，继续返回按最新 `scope.message_ids` 同步过滤后的留存行，避免本地历史行卸载/重挂；任何账号、源、代际、会话、话题切换或显式 `invalidate`（`available === false`）均立即清空缓存返回 `null`，单条淘汰/遗忘同步裁除，零跨会话/隐私残留。
+   - 在 `useDesktopHistoryPage` 内维护按 `(session, origin, userId, generation, id, root)` 严格隔离的 `lastLoadedRef`。当同域内仅 `scope.message_ids` 变化触发新 `session.read()` 仍在途（`result.isFetching`）时，继续返回按最新 `scope.message_ids` 同步过滤后的留存行，避免本地历史行卸载/重挂；任何账号、会话实例、源、代际、会话、话题切换、显式 `invalidate`（`available === false`）或非在途的错误/`null` 落盘均立即清空缓存返回 `null`，单条淘汰/遗忘同步裁除，零跨会话或失败后复活残留。
 3. **浏览态视口中线锚点补偿与图片提前预取（`message-scroll-geometry.ts`、`use-message-scroll.ts`、`thread-column.tsx`、`message-image.tsx`）**：
    - 在 `message-scroll-geometry.ts` 新增 `captureViewportReadingAnchor` 与 `viewportReadingAnchorDelta`，跟踪视口垂直中线最近的可见消息及其相对视口顶部偏移。
-   - 在 `use-message-scroll.ts` 与 `thread-column.tsx` 的 `ResizeObserver` 中，当处于浏览态且垂直 `scrollHeight` 变化、水平 `clientWidth` 未变（与 `useReflowReadingAnchor` 水平重排严格正交）时，按锚点位移 `delta` 同步补偿 `scrollTop`；Chromium 已有原生 `overflow-anchor` 时 `delta === 0` 自动无操作，避免双重补偿。
-   - 在 `use-message-scroll.ts` 的 `pendingProgrammaticScroll` 处理分支中，当异步 `scroll` 到达期间 `scrollHeight` 发生变化（如图片 `71px -> 0px -> 457px` 解码两帧竞态）时，先按已有 `browsingAnchor` 补齐位移，不再把未补偿的位移写入 `recordScrollGeometry`，同时仍抑制紧随其后的 `onLoadOlder` 连锁触发。
-   - 在 `message-image.tsx` 的 `PrivateMessageImage` 中为 `IntersectionObserver` 增加 `{ rootMargin: "600px 0px" }`（与 `MessageTaskCards` 一致），提前约一屏开始拉取缩略图。
+   - 在 `use-message-scroll.ts`（含 `isHistoryContext` 浏览态）与 `thread-column.tsx` 的 `ResizeObserver` 中，当处于浏览态且垂直 `scrollHeight` 变化、水平 `clientWidth` 未变时，按锚点位移 `delta` 同步补偿 `scrollTop`；发生水平宽度变化时刷新基线宽度与锚点但不抢写 `scrollTop`（由 `useReflowReadingAnchor` 通过共享 `writeScrollTop`/`writeThreadScrollTop` 负责水平重排，后续纵向高度变化保持生效）；Chromium 已有原生 `overflow-anchor` 时 `delta === 0` 自动无操作，避免双重补偿。
+   - 在 `use-message-scroll.ts` 与 `thread-column.tsx` 的 `pendingProgrammaticScroll` 处理分支中，当异步 `scroll` 到达期间 `scrollHeight` 发生变化（如图片 `71px -> 0px -> 457px` 解码两帧竞态）时，先按已有 `browsingAnchor` 补齐位移，不再把未补偿的位移写入几何基线；`ThreadColumn` 的 `loadOlder` 锚点恢复与贴底写入均统一走 `writeThreadScrollTop`。
+   - 在 `message-image.tsx` 的 `PrivateMessageImage` 中为 `IntersectionObserver` 指定 `{ root: placeholder.current.closest(".chat-pane-messages"), rootMargin: "600px 0px" }`，使 600px 提前预取在 `.chat-pane-messages` 滚动容器内真实生效。
 4. **修复高消息行内历史锚点（`message-scroll-geometry.ts`）**：
    - `historyAnchorAt` 改为匹配首个 `offsetTop + offsetHeight > scrollTop` 的行（jsdom `offsetHeight === 0` 场景保持兼容并在全部 `offsetTop < scrollTop` 时回退最后已定位行而非 `nodes[0]`），保存 `offsetWithinAnchor = scrollTop - resolved.offsetTop` 并在 `restoredScrollTop` 中还原 `row.offsetTop + anchor.offsetWithinAnchor`。
-5. **回归测试（`src/IM/frontend/src/features/chat/components/message-scroll-geometry.test.tsx`）**：
-   - 新增单测覆盖：高底消息行内历史锚点与回退最后定位行、视口中线浏览锚点与漂移计算、`.chat-bubble` 禁用 `content-visibility: auto` CSS 守卫、`useDesktopHistoryPage` 连续在途 `session.seen()` 防闪断 + 宿主淘汰同步裁剪 + `invalidate` 隐私清零 + 跨会话/跨话题隔离。
+5. **回归测试（`message-scroll-geometry.test.tsx`、`scroll-anchoring-regression.test.tsx`）**：
+   - 覆盖高底消息行内历史锚点与回退最后定位行、视口中线浏览锚点与漂移计算、`.chat-bubble` 禁用 `content-visibility: auto` CSS 守卫、`useDesktopHistoryPage` 连续在途防闪断 + 宿主淘汰同步裁剪 + 错误清缓存不复活 + `invalidate` 与跨会话/跨话题隔离、主聊与话题的 `ResizeObserver` 浏览态补偿 + 两帧解码竞态 + 水平重排后纵向补偿持续生效、以及 `PrivateMessageImage` 的 `root`/`rootMargin` 预取配置。
 
 ## 验证
 
@@ -92,8 +92,8 @@
   3. **Desktop 侧边话题（34 条回复，19 条本地旧回复 + 15 条在线回复）上翻实测**：
      - **WebKit / Chromium 修前**：上翻触发 `session.seen()` 时 `localRows` 反复 `19 -> 0 -> 19`（`scrollHeight` `±3559px`），WebKit 中被反复拉回底部 `m_r31`。
      - **WebKit / Chromium 修后**：`localRows` 全程恒为 `19`、`scrollHeight` 恒为 `7387`，连续上翻精确按 `-600px` 递进（`6118 -> 5518 -> 4918 -> 4318`），零回拉。
-- **前端 Vitest 回归套件（9 文件，317/317 全部通过）**：
-  - `src/features/chat/components/message-scroll-geometry.test.tsx`、`message-pane.test.tsx`、`message-image.test.tsx`、`desktop-read-history.test.tsx`、`desktop-history-recovery.test.tsx`、`draft-sidebar-scroll-fixes.test.tsx`、`sidebar-nav-and-scroll.test.tsx`、`chat-workspace.integration.test.tsx`、`chat-source-navigation.test.tsx` 全部通过。
+- **前端 Vitest 回归套件（10 文件，321/321 全部通过）**：
+  - `scroll-anchoring-regression.test.tsx`、`message-scroll-geometry.test.tsx`、`message-pane.test.tsx`、`message-image.test.tsx`、`desktop-read-history.test.tsx`、`desktop-history-recovery.test.tsx`、`draft-sidebar-scroll-fixes.test.tsx`、`sidebar-nav-and-scroll.test.tsx`、`chat-workspace.integration.test.tsx`、`chat-source-navigation.test.tsx` 全部通过。
 - **TypeScript 与生产构建**：
   - `src/IM/frontend` 下 `./node_modules/.bin/tsc -b --pretty false` 零错误通过；
   - `./node_modules/.bin/vite build` 2,945 模块构建成功（`dist/` 未提交）。
