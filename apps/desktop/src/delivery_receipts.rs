@@ -1,4 +1,4 @@
-use super::{non_empty_str, normalize_user_id, stream_credentials, stream_read, ActiveDaemonSession};
+use super::{non_empty_str, normalize_user_id, refresh_stream_credentials, stream_read, ActiveDaemonSession};
 use crate::host_server::desktop_http;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -169,7 +169,7 @@ pub(super) fn spawn_delivery_receipt_worker_with_backoff(
             if token.is_empty() {
                 let refreshed = tokio::select! {
                     _ = shutdown_rx.changed() => break,
-                    creds = stream_credentials(&host, &active, None) => creds,
+                    creds = refresh_stream_credentials(&host, &active) => creds,
                 };
                 if let Some((fresh, _)) = refreshed {
                     token = fresh;

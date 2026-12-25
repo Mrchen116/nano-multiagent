@@ -115,6 +115,16 @@ describe("auth session readiness", () => {
     expect(useAuthStore.getState().user?.id).toBe("user-a");
   });
 
+  it("returns retry and keeps the session when refresh receives an intermediary 403", async () => {
+    const expired = accessToken(-1);
+    session(USER_A, expired, "refresh-a");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(response(403, { detail: "proxy blocked" }));
+
+    await expect(ensureFreshSession()).resolves.toEqual({ status: "retry" });
+    expect(useAuthStore.getState().accessToken).toBe(expired);
+    expect(useAuthStore.getState().user?.id).toBe("user-a");
+  });
+
   it("returns retry and keeps the session when refresh cannot reach the server", async () => {
     const expired = accessToken(-1);
     session(USER_A, expired, "refresh-a");

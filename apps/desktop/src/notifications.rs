@@ -41,7 +41,9 @@ use dismiss::{
 
 mod reads;
 mod retry;
-use reads::{stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
+use reads::{refresh_stream_credentials, stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
+#[cfg(test)]
+pub(crate) use reads::stream_credentials as stream_credentials_for_test;
 #[cfg(test)]
 use retry::backoff_base_delay;
 use retry::{
@@ -245,7 +247,7 @@ async fn run_single_session_stream_with_receipts(
     let now = tokio::time::Instant::now();
     let credentials = match retry.reusable_cooldown_identity(now, &active.session.user_id) {
         Some(cached) => Some(cached),
-        None => stream_credentials(host_state, active, retry.token.take()).await,
+        None => stream_credentials(host_state, active, &mut retry.token).await,
     };
     let Some((mut access_token, user)) = credentials else {
         retry.record_failure();

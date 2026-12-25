@@ -216,7 +216,7 @@ function startRefresh(revision: number): Promise<SessionReadiness> {
       return { status: "ready", userId: session.user.id, accessToken: session.access_token };
     } catch (error) {
       if (useAuthStore.getState().revision !== revision) return { status: "retry" };
-      if (error instanceof AuthApiError && (error.status === 401 || error.status === 403)) {
+      if (error instanceof AuthApiError && error.status === 401) {
         stopOfflineRecovery();
         useAuthStore.getState().clear();
         return { status: "signed_out" };
@@ -365,8 +365,9 @@ export function retryOfflineSessionNow(options?: { queueIfInFlight?: boolean }):
  * Side Effects:
  *   When a non-sensitive cached profile exists, immediately enters `offline_cached` (`hydrated: true`)
  *   and reconciles in the background with exponential backoff + `online`/`visibilitychange` triggers.
- *   Without a cached profile, transitions to authenticated (`200`), signed-out (`401`/`403`), or
- *   retryable `hydrationError` on transient/unexpected failures unless superseded by a newer `revision`.
+ *   Without a cached profile, transitions to authenticated (`200`), signed-out (`401`), or
+ *   retryable `hydrationError` on transient/unexpected failures (including intermediary `403`) unless
+ *   superseded by a newer `revision`.
  */
 export async function restoreSession(): Promise<void> {
   const revision = useAuthStore.getState().revision;
