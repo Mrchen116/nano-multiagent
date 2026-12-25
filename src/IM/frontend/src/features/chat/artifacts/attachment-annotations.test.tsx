@@ -16,7 +16,6 @@ import {
   sortAttachmentAnnotations,
 } from "./attachment-annotations";
 import { AttachmentAnnotationsPanel } from "./attachment-annotations-panel";
-import { HtmlRegionOverlay } from "./html-region-overlay";
 
 function makeAnnotationMessage(
   id: string,
@@ -50,7 +49,9 @@ function selectionBetween(startNode: Node, endNode: Node, text: string): Selecti
   const range = {
     collapsed: false,
     startContainer: startNode,
+    startOffset: 0,
     endContainer: endNode,
+    endOffset: endNode.nodeValue?.length ?? 0,
   } as unknown as Range;
   return {
     isCollapsed: false,
@@ -82,10 +83,13 @@ describe("attachment-annotations helpers", () => {
     expect(formatAnchorBadgeLabel({ kind: "csv-rows", start: 3, end: 5 }, false)).toBe("Rows 3–5");
     expect(
       formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }, true),
-    ).toBe("框选区域");
+    ).toBe("旧框选区域");
     expect(
       formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }, false),
-    ).toBe("Selected region");
+    ).toBe("Legacy region");
+    expect(
+      formatAnchorBadgeLabel({ kind: "html-dom", target_kind: "element", css_selector: "#card", label: "div#card KPI" }, true),
+    ).toBe("div#card KPI");
     expect(
       anchorQuoteText({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }),
     ).toBe("KPI Card");
@@ -137,81 +141,17 @@ describe("attachment-annotations helpers", () => {
         selectionBetween(root.querySelector("#md-p")!.firstChild!, root.querySelector("#md-p")!.firstChild!, "Run migration first"),
         "doc.md",
       );
-      expect(mdAnchor).toEqual({
+      expect(mdAnchor).toMatchObject({
         kind: "md-section",
         heading_id: "deploy",
         heading_title: "Deploy",
         quote: "Run migration first",
       });
+      expect(typeof mdAnchor?.text_start).toBe("number");
+      expect(typeof mdAnchor?.text_end).toBe("number");
     } finally {
       root.remove();
     }
-  });
-});
-
-describe("HtmlRegionOverlay", () => {
-  it("captures drag rectangle coords and renders scaled highlight box", () => {
-    const onRegionSelected = vi.fn();
-    const { rerender } = render(
-      <HtmlRegionOverlay
-        selecting
-        highlightedRegion={null}
-        zh
-        onCancelSelect={vi.fn()}
-        onRegionSelected={onRegionSelected}
-      />,
-    );
-    const overlay = screen.getByTestId("artifact-html-region-overlay");
-    vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
-      left: 100,
-      top: 50,
-      width: 500,
-      height: 400,
-      right: 600,
-      bottom: 450,
-      x: 100,
-      y: 50,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    fireEvent.pointerDown(overlay, { button: 0, clientX: 150, clientY: 90, pointerId: 1 });
-    fireEvent.pointerMove(overlay, { clientX: 350, clientY: 210, pointerId: 1 });
-    fireEvent.pointerUp(overlay, { clientX: 350, clientY: 210, pointerId: 1 });
-
-    expect(onRegionSelected).toHaveBeenCalledWith(
-      {
-        kind: "html-region",
-        x: 50,
-        y: 40,
-        w: 200,
-        h: 120,
-        viewport_width: 500,
-        viewport_height: 400,
-      },
-      {
-        left: 150,
-        top: 90,
-        right: 350,
-        bottom: 210,
-        width: 200,
-        height: 120,
-      },
-    );
-
-    rerender(
-      <HtmlRegionOverlay
-        selecting={false}
-        highlightedRegion={{ kind: "html-region", x: 100, y: 80, w: 200, h: 100, viewport_width: 400, viewport_height: 400 }}
-        zh
-        onCancelSelect={vi.fn()}
-        onRegionSelected={onRegionSelected}
-      />,
-    );
-    const box = screen.getByTestId("artifact-html-region-highlight");
-    expect(box.style.left).toBe("25%");
-    expect(box.style.top).toBe("20%");
-    expect(box.style.width).toBe("50%");
-    expect(box.style.height).toBe("25%");
   });
 });
 
