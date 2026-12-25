@@ -51,7 +51,7 @@ export function createLocalNodeService(options: LocalOptions) {
     resumeChange,
     reportError,
   } = options;
-  const { runtime, cliDegradedAgents, runningSessionsByPartition } = options.hosts;
+  const { runtime, runningSessionsByPartition } = options.hosts;
   const { relay, localWorkHub, lan } = options.connection;
   const {
     applyNodeRuntimeSettings,
@@ -185,7 +185,7 @@ export function createLocalNodeService(options: LocalOptions) {
           progress: localWorkHub.latestProgress(agentId) ?? undefined,
           lifecycle_disabled: life?.desired === 'disabled' && life.observed === 'disabled',
           lifecycle_stopping: life?.desired === 'disabled' && life.observed !== 'disabled',
-          health: cliDegradedAgents.has(agentId) ? { state: 'degraded' } : { state: 'healthy' },
+          health: inbox.readAgentHealth(agentId) ?? { state: 'healthy' },
         };
       },
       turns: (agentId, ownerId, params) => {

@@ -241,6 +241,17 @@ describe('LocalNodeBridge work IPC', () => {
       const liveEv = await waitFor(f => f.type === 'work_event');
       expect(liveEv.event).toMatchObject({ kind: 'stream', phase: 'start', session_id: 'main-1' });
 
+      // Live health push
+      hub.publishHealth('pa-1', { state: 'degraded', failure_category: 'network_error', last_failure_at: '2026-12-25T07:31:50.887Z' });
+      const degradedEv = await waitFor(f => f.type === 'work_event' && (f.event as { kind?: string }).kind === 'health');
+      expect(degradedEv.event).toMatchObject({ kind: 'health', health: { state: 'degraded', failure_category: 'network_error' } });
+
+      hub.publishHealth('pa-1', { state: 'healthy' });
+      const healthyEv = await waitFor(
+        f => f.type === 'work_event' && (f.event as { kind?: string; health?: { state?: string } }).kind === 'health' && (f.event as { health?: { state?: string } }).health?.state === 'healthy',
+      );
+      expect(healthyEv.event).toMatchObject({ kind: 'health', health: { state: 'healthy' } });
+
       // On-demand full item fetch
       socket.write(
         JSON.stringify({

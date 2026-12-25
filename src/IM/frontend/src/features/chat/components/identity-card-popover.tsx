@@ -400,6 +400,7 @@ function IdentityCardWorkSection({
   const activity = useQuery({
     queryKey: ["chat-work-activity", agentId],
     queryFn: ({ signal }) => workRequest(workReads.activity(agentId), signal),
+    refetchOnMount: "always",
     refetchInterval: 15_000,
     retry: false,
   });
@@ -482,10 +483,10 @@ function IdentityCardWorkSection({
         ? (zh ? "运行异常" : "Degraded")
         : label(mainStatus);
   const progressConfirmed = useProgressConfirmed(activity);
-  const progress = progressConfirmed && online && mainStatus === "running" && activityDisplayStatus === "online" && !activity.isError
+  const progress = progressConfirmed && online && mainStatus === "running" && (activityDisplayStatus === "online" || activityDisplayStatus === "degraded") && !activity.isError
     ? data.progress : undefined;
   const retry = progress?.phase === "retrying" ? progress.retry : undefined;
-  const waiting = retry || progress?.quiet;
+  const waiting = retry || (activityDisplayStatus === "online" && progress?.quiet);
   const duration = useWaitDuration(retry ? retry.started_ms : progress?.quiet ? progress.since_ms : undefined, progress?.server_ms);
   const reason = retryReason(retry?.reason);
   const link = data ? waitWorkLink(agentId, waiting ? progress : undefined) : undefined;
@@ -549,7 +550,7 @@ function IdentityCardWorkSection({
               {retry ? (reason ? reason + (zh ? "，" : ". ") : "") + (zh ? `已等待 ${duration}` : `Waiting for ${duration}`)
                 : zh ? `${duration}未收到新进展` : `No new progress for ${duration}`}
             </p>}
-            {online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
+            {activityDisplayStatus === "online" && online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
               <p className="chat-identity-card-tool">
                 <span>{label("latestTool")}</span> <code>{data.latest_tool.name}</code> {data.latest_tool.label}
                 <small>{label(data.latest_tool.status || "unknown")}</small>

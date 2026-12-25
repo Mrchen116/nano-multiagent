@@ -109,7 +109,7 @@ it.each(maintenanceRuntimeCases)('pages local combined history through IPC after
     home, configPath:join(home,'config.yaml'), agents:[{agentId:'a',mode:'global'}],
     configuration:{value:{node:{node_id:'node',user_id:'alice'}}},
     connection:{relay:{},localWorkHub:{latestProgress:()=>null,subscribe:()=>()=>{}}},
-    workers:{},hosts:{runtime:{},cliDegradedAgents:new Set()},
+    workers:{},hosts:{runtime:{}},
     store:{bindings:()=>[],lifecycle:{snapshot:()=>null}}, inbox,
     deletionLedger:{read:()=>false},stopping:()=>false,
   } as unknown as Parameters<typeof createLocalNodeService>[0]);
@@ -137,5 +137,77 @@ it.each(maintenanceRuntimeCases)('pages local combined history through IPC after
     await bridge.close();
     inbox.close();
     await rm(home,{recursive:true,force:true});
+  }
+});
+
+it('serves persisted DSH health from InboxStore SSOT on local.work.prepare and pushes live health recovery over IPC', async () => {
+  const { InboxStore } = await import('@nano/personal-assistant');
+  const { LocalWorkHub } = await import('../src/local-work-hub.js');
+  const home = await mkdtemp(join(tmpdir(), 'nano-local-health-ssot-'));
+  const inbox = new InboxStore(join(home, 'inbox.db'));
+  const localWorkHub = new LocalWorkHub();
+  inbox.onHealthChanged((agentId, health) => localWorkHub.publishHealth(agentId, health));
+  inbox.append({
+    root_agent_id: 'chan',
+    session_id: 'main-chan',
+    type: 'session_registered',
+    payload: { scope: 'global_main', runtime: 'dsh' },
+    event_id: 'reg-1',
+    observed_at: '2026-12-25T07:00:00.000Z',
+  } as Parameters<typeof inbox.append>[0]);
+  inbox.saveHealthReport('chan', {
+    state: 'degraded',
+    failure_category: 'network_error',
+    failed_model: 'gpt-6.3-astra',
+    turn_id: '929',
+    detail: 'pi-ai stream idle timeout after 300000ms',
+    occurred_at: '2026-12-25T07:31:50.887Z',
+  });
+
+  const bridge = createLocalNodeService({
+    home,
+    configPath: join(home, 'config.yaml'),
+    agents: [{ agentId: 'chan', mode: 'global', mainRuntime: 'dsh' }],
+    configuration: { value: { node: { node_id: 'node', user_id: 'alice' } } },
+    connection: { relay: {}, localWorkHub },
+    workers: {},
+    hosts: { runtime: {} },
+    store: { bindings: () => [{ agentId: 'chan', conversationId: 'global:chan', sessionId: 'main-chan' }], lifecycle: { snapshot: () => null } },
+    inbox,
+    deletionLedger: { read: () => false },
+    stopping: () => false,
+  } as unknown as Parameters<typeof createLocalNodeService>[0]);
+
+  try {
+    await bridge.start();
+    const socket = connect(bridge.address);
+    try {
+      await once(socket, 'connect');
+      const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+      socket.write(JSON.stringify({ id: 'prep', observerId: 'obs-1', method: 'local.work.prepare', agentId: 'chan', ownerId: 'alice' }) + '\n');
+      const ready = JSON.parse((await lines.next()).value);
+      expect(ready.type).toBe('work_ready');
+      expect(ready.snapshot.health).toMatchObject({
+        state: 'degraded',
+        failure_category: 'network_error',
+        failed_model: 'gpt-6.3-astra',
+        last_failure_turn_id: '929',
+      });
+
+      inbox.saveHealthReport('chan', { state: 'healthy', occurred_at: '2026-12-25T07:34:39.659Z' });
+      const liveEv = JSON.parse((await lines.next()).value);
+      expect(liveEv).toMatchObject({
+        type: 'work_event',
+        observerId: 'obs-1',
+        event: { kind: 'health', health: { state: 'healthy' } },
+      });
+    } finally {
+      socket.destroy();
+    }
+  } finally {
+    localWorkHub.close();
+    await bridge.close();
+    inbox.close();
+    await rm(home, { recursive: true, force: true });
   }
 });

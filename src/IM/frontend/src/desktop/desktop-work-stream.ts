@@ -1,5 +1,5 @@
 import { TrajectoryValueDecoder } from "@nano/product-contracts/trajectory-wire";
-import type { WorkJournalEvent, WorkProgress } from "@nano/product-contracts";
+import type { AgentHealthSummary, WorkJournalEvent, WorkProgress } from "@nano/product-contracts";
 import type { WorkItem, WorkTurnPage, WorkView } from "@nano/product-contracts/im-work-http";
 import { desktopWorkSocketPath } from "./desktop-api";
 
@@ -13,6 +13,7 @@ export type LocalWorkStreamEvent =
       text?: string;
     }
   | { kind: "progress"; progress: WorkProgress | null }
+  | { kind: "health"; health: AgentHealthSummary }
   | { kind: "revoked"; reason: "deleted" | "access_lost" };
 
 export interface DesktopLocalWorkStreamOptions {
