@@ -745,7 +745,7 @@ export class NodeConfiguration {
       return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
-    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model) && names.size > 0) {
+    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) {
       throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');
     }
   }

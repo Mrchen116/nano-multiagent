@@ -40,7 +40,7 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
    - `runtime_id` 须符合 `acp:<slug>`（小写字母/数字开头，可含 `._-`）。
    - **`acp_worker` 为完整对象替换**，完整结构为：
      - `display_name`（必填 `string`）、`command`（必填 `string`）、`args`（必填 `string[]`）；
-     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`；若目标 ACP 客户端支持如 `auto` /「帮我审批」等内置自动审批权限模式，可轻提醒主人按需填写以兼顾流畅度与自身工具安全）；
+     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`；由于 Crewden 信任外部引擎自身管控单机常规工具权限、不再叠加第二层通用工具审批，为兼顾安全与流畅体验，**推荐**引导主人按目标 ACP 引擎文档填写类似 `auto` /「帮我审批」的自动审批权限模式，留空则沿用该引擎默认模式）；
      - `env_updates`（可选数组 `Array<{ key: string, value: string | null }>`，仅更新非敏感环境变量，传 `value: null` 删除对应键；不修改环境变量时**省略 `env_updates`** 即可保留既有环境变量；注意这些变量**仅作为该 ACP 进程私有环境变量**，不会自动供全电脑独立 AI 安全审核复用）；
      - `enable`（可选 `boolean`，是否在保存后同时启用该 Worker）。
    - **严禁索要、写入或复述密钥**：如果自定义 ACP 需要配置 API Key、Token 等敏感环境变量，请明确提醒主人前往 `/settings/nodes` 页面自行填写，不要在聊天里输入密钥。返回结果仅包含 `env_keys`（不含值）。

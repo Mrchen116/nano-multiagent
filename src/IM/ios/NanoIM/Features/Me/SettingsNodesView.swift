@@ -173,8 +173,8 @@ struct SettingsNodeView: View {
                         NodeRuntimeSettingsView(client: client, node: node, canManage: canManage)
                     } label: {
                         CrewdenNavRow(
-                            title: L("后台执行引擎与审批模型", "Execution engines & approval model"),
-                            subtitle: L("开放 Codex / Claude Code 等引擎及自动审批模型", "Configure engines and approval model"),
+                            title: L("后台执行引擎与安全审核模型", "Execution engines & safety review model"),
+                            subtitle: L("开放 Codex / Claude Code 等引擎及全电脑独立安全审核模型", "Configure engines and safety review model"),
                             symbol: "cpu",
                             tone: .warm
                         )

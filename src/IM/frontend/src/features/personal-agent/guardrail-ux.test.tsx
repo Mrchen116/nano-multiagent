@@ -243,16 +243,18 @@ describe("feat-1168 guardrail & harness UX", () => {
         </QueryClientProvider>,
       );
 
-    // 1. Online zero-API -> prominent amber risk card with safe returnTo CTA
+    // 1. Online zero-API -> prominent amber risk card with safe returnTo CTA pointing to PA Overview & post-creation copy
     const first = renderOverview({
       nodeState: "online",
       guardrail: { enabled: false, source: "none", model: null, model_display_name: null },
     });
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveAttribute("data-guardrail-state", "rule_only");
+    const riskCard = screen.getByTestId("pa-external-cli-risk-notice");
+    expect(riskCard).toHaveAttribute("data-guardrail-state", "rule_only");
+    expect(riskCard).not.toHaveTextContent("你仍可直接创建");
     const link = screen.getByTestId("pa-guardrail-configure-api-link");
     expect(link).toHaveAttribute(
       "href",
-      "/settings/models?node=n1&purpose=guardrail&returnTo=%2Fsettings%2Fagents%2Fpa-1",
+      "/settings/models?node=n1&purpose=guardrail&returnTo=%2Fsettings%2Fagents%2Fpa-1%3Fview%3Doverview",
     );
     first.unmount();
 
@@ -327,6 +329,51 @@ describe("feat-1168 guardrail & harness UX", () => {
       "href",
       "/settings/models?node=node-1&returnTo=%2Fsettings%2Fnodes&purpose=guardrail",
     );
+  });
+
+  it("displays human-readable default model label instead of raw nano-<uuid>/ prefix in NodeRuntimeSettingsSection", async () => {
+    const rawName = "nano-e0d3ee43-9b16-4600-baa4-41b7e096da9b/deepseek:deepseek-v4-flash";
+    vi.spyOn(agentApi, "getNodeCapabilities").mockResolvedValue({
+      node_id: "node-2",
+      node_name: "Alice MacBook",
+      node_status: "online",
+      fixed_tools: [],
+      inherited_approval_rules: null,
+      models: [{ name: rawName, display_name: "deepseek:deepseek-v4-flash", provider: "nano-e0d3ee43-9b16-4600-baa4-41b7e096da9b" }],
+      platform_default_model: rawName,
+      tool_approval_model: null,
+      guardrail: { enabled: true, source: "default_model", model: rawName, model_display_name: "deepseek:deepseek-v4-flash" },
+      skills: [],
+      tools: [],
+      features: [],
+      worker_runtimes: [
+        {
+          runtime: "dsh",
+          enabled: true,
+          available: true,
+          resolved_path: null,
+          detail: "Ready",
+          model_probe_status: "ready",
+          default_model: rawName,
+          models: [{ id: rawName, is_default: true }],
+          checked_at: "2026-12-26T00:00:00Z",
+        },
+        READY_CODEX,
+      ],
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <NodeRuntimeSettingsSection nodeId="node-2" canManage offline={false} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const select = await screen.findByLabelText("安全审核模型");
+    expect(select).toHaveTextContent("外部引擎用 deepseek:deepseek-v4-flash");
+    expect(select).not.toHaveTextContent("nano-e0d3ee43");
   });
 
   it("supports ?node/?purpose=guardrail/?returnTo, rejects unsafe returnTo, renders guardrail badges, and warns on removing last API", async () => {

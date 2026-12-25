@@ -180,7 +180,13 @@ export function PersonalAgentPrivacyNote({
         <strong>{text('未开启独立 AI 安全审核（仅基础规则保护）', 'Independent AI safety review is off (basic rule protection only)')}</strong>
         {offline && <span className="pa-guardrail-pill muted">{text('离线缓存', 'Last known')}</span>}
       </div>
-      <p>{runtime ? t('agents.form.behavior.paTeamEngineNotice') : t('agents.form.behavior.paUnknownEngineNotice')}</p>
+      <p>
+        {runtime
+          ? onboarding
+            ? t('agents.form.behavior.paTeamEngineNotice')
+            : t('agents.form.behavior.paTeamEngineSavedNotice')
+          : t('agents.form.behavior.paUnknownEngineNotice')}
+      </p>
       <p className="pa-guardrail-sub">{t('agents.form.behavior.paEnginePrivacyDetails')}</p>
       {ctaElement && <div className="pa-guardrail-actions">{ctaElement}</div>}
     </div>

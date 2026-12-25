@@ -161,6 +161,7 @@ interface LiveSessionSlot {
     stagedMedia: StagedInboxMedia[];
   }>;
   memoryNotice?: string;
+  guardrailNotice?: string;
   rehydrated?: 'reset' | 'lost';
   retryingRehydrate?: boolean;
   skippedHostToolCallIds?: Set<string>;
@@ -702,8 +703,21 @@ export class CliMainRuntime {
 
       case 'runtime.guardrail.updated': {
         const enabled = params.enabled === true;
+        const flippedAgents = new Set<string>();
         for (const [id, agent] of this.agents) {
+          const prev = agent.guardrailEnabled === true;
+          if (prev !== enabled) flippedAgents.add(id);
           this.agents.set(id, { ...agent, guardrailEnabled: enabled });
+        }
+        if (flippedAgents.size > 0) {
+          const notice = enabled
+            ? 'Platform safety review status changed: Independent AI safety review is now ENABLED on this computer. Inbound anti-injection, outbound disclosure (including images), and computer-use write actions are now reviewed by the node safety review model.'
+            : 'Platform safety review status changed: Independent AI safety review is now OFF (no LLM API configured on this computer). Deterministic host boundaries remain enforced, and you are now the sole semantic check before external delivery—verify owner authorization and avoid leaking private information.';
+          for (const slot of this.sessions.values()) {
+            if (flippedAgents.has(slot.agentId) && slot.driver && !slot.driver.ended) {
+              slot.guardrailNotice = notice;
+            }
+          }
         }
         return { ok: true };
       }
@@ -1733,6 +1747,11 @@ export class CliMainRuntime {
           message: '已新建引擎会话，沿用助手身份、记忆和近期工作记录。',
         }, this.nowMs());
         slot.rehydrated = undefined;
+      }
+
+      if (slot.guardrailNotice) {
+        extraNotes.push(slot.guardrailNotice);
+        slot.guardrailNotice = undefined;
       }
 
       const contextXml = buildRuntimeContextXml({
@@ -2831,13 +2850,15 @@ export class CliMainRuntime {
           const resultKey = `${toolName}_result`;
           historyRows.push({ [resultKey]: parsed });
           // Extract authentic participant owner/human messages from host inbox reads into retainedInstructions.
+          // InboxStore only emits `delivery` for personal agents; non-personal Global agents receive all
+          // inbox messages without a `delivery` field, so gate `delivery === 'participant'` only for PA.
           const delivery = typeof parsed.delivery === 'string' ? parsed.delivery : undefined;
           const messages = Array.isArray(parsed.messages) ? (parsed.messages as Record<string, unknown>[]) : [];
-          if (toolName === 'inbox' && delivery === 'participant') {
+          if (toolName === 'inbox' && (!isPersonal || delivery === 'participant')) {
             for (const m of messages) {
               const sender = m.sender && typeof m.sender === 'object' ? (m.sender as Record<string, unknown>) : undefined;
               const isOwner = sender?.is_owner === true;
-              const isHuman = (sender?.type ?? sender?.kind) === 'user';
+              const isHuman = (sender?.type ?? sender?.kind) === 'user' || Boolean(sender?.represents);
               if ((isPersonal && isOwner) || (!isPersonal && isHuman)) {
                 const body = extractText(m.content);
                 if (body.trim()) {

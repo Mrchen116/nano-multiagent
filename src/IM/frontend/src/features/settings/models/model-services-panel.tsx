@@ -677,8 +677,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       {heading && !!data?.services.length && !offline && <p className="model-list-hint">
         {data.guardrail?.enabled
           ? text(
-              `独立 AI 安全审核已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「助手设置」或「电脑详情」中调整。`,
-              `Independent AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust models in Assistant or Computer settings.`,
+              `独立 AI 安全审核已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「电脑详情」中调整。`,
+              `Independent AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust it in Computer settings.`,
             )
           : text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
       </p>}

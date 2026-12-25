@@ -191,7 +191,13 @@ describe('NodeConfiguration last-API removal with pinned tool_approval_model', (
         ),
       ).rejects.toThrow(/safety review model/i);
 
-      // Removing the very last provider succeeds and clears tool_approval_model cleanly!
+      // Removing the very last provider while explicitly pinned as tool_approval_model is blocked per spec!
+      await expect(
+        config.persistModels({ default_model: '', providers: [] }, config.modelRevision),
+      ).rejects.toThrow(/safety review model/i);
+
+      // Once unpinned (switched back to Auto), removing the very last provider succeeds cleanly!
+      await config.persistRuntimeSettings({ tool_approval_model: null });
       await config.persistModels({ default_model: '', providers: [] }, config.modelRevision);
       expect(config.value.llm.tool_approval_model).toBeUndefined();
       expect(config.guardrailStatus()).toEqual({

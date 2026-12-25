@@ -183,7 +183,7 @@ export function AgentOverviewPanel({
           guardrail={guardrail}
           offline={offline}
           nodeId={nodeId ?? config.node_id}
-          returnTo={`/settings/agents/${encodeURIComponent(config.agent_id)}`}
+          returnTo={`/settings/agents/${encodeURIComponent(config.agent_id)}?view=overview`}
         />
       )}
       {children}

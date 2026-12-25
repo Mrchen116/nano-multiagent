@@ -665,13 +665,13 @@ export function OnboardingPage() {
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
             {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('补配轻量 LLM API 开启安全审核', 'Add lightweight LLM API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{addingGuardrailApi ? text(`完成后将保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」作为主引擎，并自动为这台电脑开启独立 AI 安全审核。`, `Your "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" main engine will be preserved, and independent AI safety review will turn on automatically.`) : text('外部引擎（本机 CLI / 自定义 ACP）与 LLM API 可同时配置、互不冲突：任选其一即可开始，也可随时补配轻量 LLM API 开启独立 AI 安全审核。', 'Local external engines (CLI / custom ACP) and LLM APIs work together—pick either to start, and add a lightweight LLM API anytime for independent AI safety review.')}</p>
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('补配轻量 LLM API 开启安全审核', 'Add lightweight LLM API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2>{!addingGuardrailApi && <p className="onboarding-sub">{text('外部引擎（本机 CLI / 自定义 ACP）与 LLM API 可同时配置、互不冲突：任选其一即可开始，也可随时补配轻量 LLM API 开启独立 AI 安全审核。', 'Local external engines (CLI / custom ACP) and LLM APIs work together—pick either to start, and add a lightweight LLM API anytime for independent AI safety review.')}</p>}
             {addingGuardrailApi && (
               <div className="desktop-server-callout" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }} data-testid="onboarding-guardrail-api-banner">
                 <span>
                   {text(
-                    `正在为外部引擎补配轻量安全审核 API（完成后保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」为主引擎）`,
-                    `Adding lightweight safety-review API (keeping "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" as main engine)`,
+                    `完成后将保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」为主引擎，并自动为全电脑开启独立 AI 安全审核。`,
+                    `Your "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" main engine will stay selected, and independent AI safety review will turn on automatically.`,
                   )}
                 </span>
                 <button type="button" className="onboarding-link" data-testid="onboarding-guardrail-cancel-btn" onClick={cancelAddGuardrailApi}>
@@ -698,7 +698,7 @@ export function OnboardingPage() {
               </div>
             )}
             {!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' && !cliProxy ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
-            <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
+            {!addingGuardrailApi && <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
               <button
                 type="button"
                 role="tab"
@@ -719,7 +719,7 @@ export function OnboardingPage() {
               >
                 {text('配置 LLM API 服务商', 'Configure LLM API')}
               </button>
-            </div>
+            </div>}
             {activeStep2Tab === 'cli' ? (
               <div className="onboarding-cli-panel" data-testid="onboarding-cli-panel">
                 {node && cliProxy?.phase === 'open' && <ModelProxyDialog

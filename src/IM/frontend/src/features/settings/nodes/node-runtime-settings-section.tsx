@@ -412,7 +412,14 @@ export function NodeRuntimeSettingsSection({
                 ? (capabilitiesQuery.data?.platform_default_model ?? entry?.default_model ?? null)
                 : (entry?.default_model ?? null);
 
-              const shownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const rawShownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const shownDefault = rawShownDefault
+                ? (rt === "dsh"
+                    ? (models.find((m) => m.name === rawShownDefault)?.display_name ||
+                        capabilitiesQuery.data?.guardrail?.model_display_name ||
+                        rawShownDefault.replace(/^nano-[0-9a-f-]{8,}\//i, ""))
+                    : rawShownDefault)
+                : null;
               const labelText = runtimeDisplayName(rt, zh, catalog);
               const metaLine = !available
                 ? isCustom && entry?.detail
@@ -570,20 +577,31 @@ export function NodeRuntimeSettingsSection({
                 >
                   <option value="">
                     {capabilitiesQuery.data?.platform_default_model
-                      ? text(
-                          `自动使用默认模型（外部引擎用 ${capabilitiesQuery.data.platform_default_model}，内置引擎跟随各自模型）`,
-                          `Auto default (${capabilitiesQuery.data.platform_default_model} for external engines; own model for built-in)`,
-                        )
+                      ? (() => {
+                          const rawDef = capabilitiesQuery.data.platform_default_model;
+                          const defLabel =
+                            models.find((m) => m.name === rawDef)?.display_name ||
+                            capabilitiesQuery.data?.guardrail?.model_display_name ||
+                            rawDef.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                          return text(
+                            `自动使用默认模型（外部引擎用 ${defLabel}，内置引擎跟随各自模型）`,
+                            `Auto default (${defLabel} for external engines; own model for built-in)`,
+                          );
+                        })()
                       : text("自动使用节点默认模型（默认）", "Auto use node default model (default)")}
                   </option>
-                  {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel}</option>}
-                  {models.map((model) => (
-                    <option key={model.name} value={model.name}>
-                      {model.display_name && model.display_name !== model.name
-                        ? `${model.display_name} (${model.name})`
-                        : model.name}
-                    </option>
-                  ))}
+                  {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel.replace(/^nano-[0-9a-f-]{8,}\//i, "")}</option>}
+                  {models.map((model) => {
+                    const cleanName = model.name.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                    const label = model.display_name && model.display_name !== cleanName
+                      ? `${model.display_name} (${cleanName})`
+                      : (model.display_name || cleanName);
+                    return (
+                      <option key={model.name} value={model.name}>
+                        {label}
+                      </option>
+                    );
+                  })}
                 </select>
                 <span className="node-runtime-meta">
                   {text(

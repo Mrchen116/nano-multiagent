@@ -229,9 +229,14 @@ struct ModelServicesView: View {
                         ? L("自定义 API", "Custom API")
                         : state.catalog.first(where: { $0.provider == service.source })?.display_name ?? service.source
                 let activeGuardrailModel = status.guardrail?.enabled == true ? status.guardrail?.model : nil
-                let serviceHasGuardrail = activeGuardrailModel.map { target in
-                    service.models.contains { "\($0.id)" == target || "\(service.provider):\($0.id)" == target }
-                } ?? false
+                let matchesGuardrail: (ModelServiceModel) -> Bool = { model in
+                    guard let target = activeGuardrailModel else { return false }
+                    return model.name == target
+                        || model.id == target
+                        || "\(service.provider)/\(model.id)" == target
+                        || "\(service.provider):\(model.id)" == target
+                }
+                let serviceHasGuardrail = service.models.contains(where: matchesGuardrail)
                 CrewdenSection {
                     CrewdenRow(service.display_name, subtitle: sourceTitle, symbol: "square.stack.3d.up.fill", tone: .brand) {
                         HStack(spacing: 6) {
@@ -245,7 +250,7 @@ struct ModelServicesView: View {
                         CrewdenDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(service.models, id: \.id) { model in
-                                let isGuardrailModel = activeGuardrailModel == model.id || activeGuardrailModel == "\(service.provider):\(model.id)"
+                                let isGuardrailModel = matchesGuardrail(model)
                                 HStack(alignment: .center, spacing: 8) {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(model.display_name ?? model.id).font(.subheadline.weight(.medium))

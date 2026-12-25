@@ -81,6 +81,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var editorID = UUID()
     private var editingManualID = false
     var id: String
+    var name: String? = nil
     var display_name: String?
     var context_window: Int?
     var max_tokens: Int?
@@ -102,10 +103,11 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
+    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning_efforts }
 
     init(
         id: String,
+        name: String? = nil,
         display_name: String? = nil,
         context_window: Int? = nil,
         max_tokens: Int? = nil,
@@ -113,6 +115,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         reasoning_efforts: ReasoningEffortsWire? = nil
     ) {
         self.id = id
+        self.name = name
         self.display_name = display_name
         self.context_window = context_window
         self.max_tokens = max_tokens

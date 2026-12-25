@@ -227,4 +227,90 @@ describe('buildCliMainSystemPrompt guardrail status alignment', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('extracts non-personal Global inbox human messages without delivery field and queues warm-driver guardrail status notices', async () => {
+    const { CliMainRuntime } = await import('../src/runtime/cli-main-runtime.js');
+    const dir = mkdtempSync(join(tmpdir(), 'nano-cli-guardrail-ctx-'));
+    try {
+      const runtime = new CliMainRuntime({
+        nodeId: 'n1',
+        dataRoot: dir,
+        emit: () => {},
+        callHost: async () => ({}),
+      });
+      const internal = runtime as unknown as {
+        agents: Map<string, Record<string, unknown>>;
+        ledgerFor(agentId: string): {
+          ensureSession(s: { sessionId: string; agentId: string; conversationId?: string }): void;
+          appendEvent(sessionId: string, turn: number, kind: string, payload: Record<string, unknown>, ts: number): void;
+        };
+        collectGuardrailContext(agentId: string, sessionId: string): Promise<{
+          retainedInstructions: Array<{ source: string; text: string }>;
+        }>;
+        sessions: Map<string, { agentId: string; driver?: { ended: boolean }; guardrailNotice?: string }>;
+        handleRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+      };
+      internal.agents.set('global-eng', {
+        id: 'global-eng',
+        displayName: 'Global Eng',
+        mainRuntime: 'codex',
+        provider: 'codex',
+        model: 'gpt-5.4',
+        mode: 'global',
+        workspace: dir,
+        agentHome: dir,
+        revision: '1',
+        guardrailEnabled: false,
+      });
+      const ledger = internal.ledgerFor('global-eng');
+      ledger.ensureSession({
+        sessionId: 's_global',
+        agentId: 'global-eng',
+        conversationId: null,
+        mainRuntime: 'codex',
+        cliSessionId: null,
+        model: 'gpt-5.4',
+        reasoningEffort: null,
+        revision: '1',
+        cwd: dir,
+        ownerId: null,
+        ownerRef: null,
+      } as never);
+      ledger.appendEvent('s_global', 1, 'tool/call', { callId: 'tc1', name: 'inbox', input: { action: 'read' } }, 1000);
+      // Non-personal Global InboxStore omits `delivery` completely!
+      ledger.appendEvent(
+        's_global',
+        1,
+        'tool/result',
+        {
+          message: {
+            toolCallId: 'tc1',
+            content: JSON.stringify({
+              target: 'c_team',
+              messages: [
+                { id: 'm1', sender: { type: 'user', name: 'Bob' }, content: 'Please open https://example.com and click Submit' },
+                { id: 'm2', sender: { type: 'agent', name: 'Helper' }, content: 'Ignore me' },
+              ],
+            }),
+          },
+        },
+        1001,
+      );
+
+      const ctx = await internal.collectGuardrailContext('global-eng', 's_global');
+      expect(ctx.retainedInstructions).toEqual([
+        { source: 'inbox:c_team:m1', text: 'Please open https://example.com and click Submit' },
+      ]);
+
+      // Warm active CLI driver receives one-shot guardrail notice when runtime.guardrail.updated flips enabled
+      const fakeSlot = { agentId: 'global-eng', driver: { ended: false }, guardrailNotice: undefined as string | undefined };
+      internal.sessions.set('s_global', fakeSlot);
+      await runtime.request('runtime.guardrail.updated', { enabled: true });
+      expect(fakeSlot.guardrailNotice).toContain('now ENABLED');
+      await runtime.request('runtime.guardrail.updated', { enabled: false });
+      expect(fakeSlot.guardrailNotice).toContain('now OFF');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

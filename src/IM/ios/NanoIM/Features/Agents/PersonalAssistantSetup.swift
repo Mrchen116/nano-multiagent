@@ -231,6 +231,7 @@ struct PersonalAssistantSetup: View {
                         if let notice = draft.privacyNotice(for: personal, teamDiscoveryEnabled: teamDiscoveryEnabled) {
                             PersonalAssistantPrivacyNote(
                                 notice: notice,
+                                isCreating: true,
                                 guardrail: setup?.guardrail,
                                 offline: node?.status != "online",
                                 client: client,
@@ -571,10 +572,12 @@ func nodeOptionLabel(_ node: AssistantOnboarding.Computer, in allNodes: [Assista
 enum PersonalAssistantPrivacyNotice {
     case team, unknownTeam, privateForwarding
 
-    var message: String {
+    func message(isCreating: Bool) -> String {
         switch self {
         case .team:
-            return L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。你仍可直接创建，也建议随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. You can still continue, or add a lightweight LLM API anytime while keeping your external engine.")
+            return isCreating
+                ? L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。你仍可直接创建，也建议随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. You can still create now, or add a lightweight LLM API anytime while keeping your external engine.")
+                : L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。建议随时为这台电脑补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. Add a lightweight LLM API on this computer anytime while keeping your external engine.")
         case .unknownTeam:
             return L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查。可随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet, so independent AI safety review won’t run during team collaboration. Add a lightweight LLM API anytime while keeping your external engine.")
         case .privateForwarding:
@@ -585,6 +588,8 @@ enum PersonalAssistantPrivacyNotice {
 
 struct PersonalAssistantPrivacyNote: View {
     let notice: PersonalAssistantPrivacyNotice
+    var isCreating: Bool = false
+    var compact: Bool = false
     var guardrail: GuardrailStatus? = nil
     var offline: Bool = false
     var client: IMClient? = nil
@@ -610,7 +615,7 @@ struct PersonalAssistantPrivacyNote: View {
             let sourceText = guardrail.source == "explicit"
                 ? L("指定安全审核模型", "Dedicated safety review model")
                 : L("自动使用默认模型", "Auto node default")
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: compact ? 3 : 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
                     Text(L("独立 AI 安全审核已开启", "Independent AI safety review is on"))
@@ -619,11 +624,13 @@ struct PersonalAssistantPrivacyNote: View {
                         CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
                     }
                 }
-                Text(L("当前审核模型：\(modelLabel)（\(sourceText)）。即使使用外部引擎，同事来信防注入、外发/图片防泄密审核与电脑操作审核均由独立模型自动复查。", "Active review model: \(modelLabel) (\(sourceText)). Even with an external engine, inbound anti-injection, outbound/image privacy checks, and computer-use actions are automatically reviewed."))
+                Text(compact
+                     ? "\(modelLabel) · \(sourceText)"
+                     : L("当前审核模型：\(modelLabel)（\(sourceText)）。即使使用外部引擎，同事来信防注入、外发/图片防泄密审核与电脑操作审核均由独立模型自动复查。", "Active review model: \(modelLabel) (\(sourceText)). Even with an external engine, inbound anti-injection, outbound/image privacy checks, and computer-use actions are automatically reviewed."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            .padding(12)
+            .padding(compact ? 10 : 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.green.opacity(0.28), lineWidth: 1) }
@@ -642,7 +649,7 @@ struct PersonalAssistantPrivacyNote: View {
                         CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
                     }
                 }
-                Text(notice.message)
+                Text(notice.message(isCreating: isCreating))
                     .font(.footnote)
                     .foregroundStyle(.primary)
                 Text(L("确定性硬边界（聊天权限矩阵、排除会话、黑名单、外部事件拦截与系统剪贴板保护）仍全程强制生效；补配任意轻量 LLM API 后，全电脑所有外部引擎助手将自动启用独立 AI 安全审核。", "Deterministic boundaries (chat access matrix, excluded chats, blocked contacts, external-event fail-closed, and clipboard protection) always stay enforced. Adding any lightweight LLM API automatically enables independent review node-wide."))
