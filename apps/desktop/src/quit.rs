@@ -182,6 +182,7 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
         );
     }
     state.set_notification_session(None);
+    state.close_and_clear_image_viewer();
     state.sidebar_browser.teardown_live_all();
     if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
         let _ = tx.send(true);

@@ -340,6 +340,37 @@ export async function actOnDesktopAttachment(downloadId: string, action: "open" 
   await systemAction((context_epoch) => desktopRequest("attachmentAction", { download_id: downloadId, action, context_epoch }));
 }
 
+/** Open or reuse the Desktop independent native chat image viewer window. */
+export async function openDesktopImageViewer(input: {
+  conversation_id: string;
+  source_kind: "chat" | "thread";
+  thread_root_message_id?: string | null;
+  items: Array<{ url: string; file_name: string; message_id: string }>;
+  initial_index: number;
+}): Promise<DesktopReply<"imageViewerOpen">> {
+  return systemAction((context_epoch) =>
+    desktopRequest("imageViewerOpen", { ...input, context_epoch }),
+  );
+}
+
+/** Read the host-memory image viewer session state for the standalone Desktop window. */
+export async function getDesktopImageViewerState(
+  viewerId: string,
+): Promise<DesktopReply<"imageViewerState">> {
+  const request = desktopRequest("imageViewerState");
+  return authedDesktopJson({
+    ...request,
+    path: desktopQueryPath("imageViewerState", { viewer: viewerId }),
+  });
+}
+
+/** Invalidate and close any Desktop image viewer bound to a revoked conversation. */
+export async function invalidateDesktopImageViewer(conversationId: string): Promise<void> {
+  await systemAction((context_epoch) =>
+    desktopRequest("imageViewerInvalidate", { conversation_id: conversationId, context_epoch }),
+  );
+}
+
 /** Bind cached observations to the workspace and login that requested them. */
 export function localInspectionScope() {
   const boot = getDesktopBootContext();

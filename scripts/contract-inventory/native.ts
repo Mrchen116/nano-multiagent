@@ -174,7 +174,7 @@ function discoverRust(doc: Document, add: RecordSite) {
     const fallback = call[1] === 'fallback';
     const path = fallback ? '<fallback>' : literal(args[0]) ?? dynamic(args[0]);
     const handlers = fallback ? args[0] : args[1] ?? '';
-    const methods = [...handlers.matchAll(/(?:^|\.)\s*(get|post|put|patch|delete|head|options|any)\s*\(\s*(\w+)?/g)];
+    const methods = [...handlers.matchAll(/(?:^|\.)\s*(get|post|put|patch|delete|head|options|any)\s*\(\s*(?:[\w:]+::)?(\w+)?/g)];
     if (!methods.length) add(call.index, 'desktop-http', 'provider', dynamic(handlers) + ' ' + path, call[1]);
     for (const method of methods) add(call.index, 'desktop-http', 'provider', method[1].toUpperCase() + ' ' + path, method[2] ?? call[1]);
   }

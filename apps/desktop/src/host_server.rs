@@ -68,6 +68,7 @@ mod history;
 mod host_control;
 mod html_preview;
 mod identity;
+mod image_viewer;
 mod im_proxy;
 mod im_websocket;
 mod local_bridge;
@@ -245,6 +246,7 @@ pub struct HostSharedState {
     pub(crate) sidebar_terminal: Arc<crate::sidebar_terminal::SidebarTerminalManager>,
     pub(crate) sidebar_events_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarEventsTicket>>,
     pub(crate) sidebar_terminal_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarTerminalTicket>>,
+    pub(crate) image_viewer_store: Mutex<image_viewer::ImageViewerStore>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
     pub session_epoch_tx: watch::Sender<u64>,
     pub notification_center: Arc<NotificationCenterState>,
@@ -269,6 +271,12 @@ impl HostSharedState {
         if let Ok(next) = ImClients::via_broker(&self.network_proxy) {
             *self.im_clients.write().unwrap() = next;
         }
+    }
+
+    /// Clear in-memory image viewer state and close any open independent native image viewer window.
+    pub fn close_and_clear_image_viewer(&self) {
+        self.image_viewer_store.lock().unwrap().clear();
+        self.ui_bridge.close_image_viewer_window();
     }
 }
 
@@ -457,6 +465,7 @@ pub async fn start_host_server_full(
         sidebar_terminal,
         sidebar_events_tickets: Mutex::new(HashMap::new()),
         sidebar_terminal_tickets: Mutex::new(HashMap::new()),
+        image_viewer_store: Mutex::new(image_viewer::ImageViewerStore::default()),
         session_tx,
         session_epoch_tx,
         notification_center: notification_center.clone(),

@@ -261,6 +261,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
+  messageId,
   participants,
   onCopyCode,
   onMentionClick,
@@ -268,6 +269,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   streaming = false,
 }: {
   content: string;
+  messageId?: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
   onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
@@ -281,7 +283,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
 
   const components: Components = useMemo(() => ({
     ...MD_TABLE_COMPONENTS,
-    img: ({ src, alt, title }) => <MessageImage src={src} alt={alt} title={title} />,
+    img: ({ src, alt, title }) => <MessageImage src={src} alt={alt} title={title} messageId={messageId} />,
     // CR-2: node prop 不透传 DOM。
     // remarkMention sets data-mention-target-id on the injected <span>.
     span: (props: any) => {
@@ -342,7 +344,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
     pre: ({ node: _node, ...props }) => (
       <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
     ),
-  }), [participantMap, participants, onCopyCode, onMentionClick, inlineTaskTag, t]);
+  }), [participantMap, participants, messageId, onCopyCode, onMentionClick, inlineTaskTag, t]);
 
   const streamingBlocks = useMemo(
     () => (streaming ? splitStreamingMarkdownBlocks(content) : null),

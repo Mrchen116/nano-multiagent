@@ -50,9 +50,9 @@ class RenderBoundary extends Component<{ children: React.ReactNode; fallback: Re
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-function CardMessageImage({ url, alt, report }: { url: string; alt: string; report?: InteractiveCardProps['onAttachmentVisibility'] }) {
+function CardMessageImage({ url, alt, messageId, report }: { url: string; alt: string; messageId?: string; report?: InteractiveCardProps['onAttachmentVisibility'] }) {
   const onCardVisibility = useCallback((visible: boolean) => report?.(url, visible), [url, report]);
-  return <MessageImage src={url} alt={alt} onCardVisibility={onCardVisibility} />;
+  return <MessageImage src={url} alt={alt} messageId={messageId} onCardVisibility={onCardVisibility} />;
 }
 
 function RouterBridge({
@@ -267,7 +267,7 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
     if (!isRasterImageMime(attachment?.content_type) || !protectedResourceUrl(attachment?.url, message.conversation_id)) {
       return <MessageImage alt={alt} />;
     }
-    return <CardMessageImage url={attachment.url} alt={alt} report={onAttachmentVisibility} />;
+    return <CardMessageImage url={attachment.url} alt={alt} messageId={message.id} report={onAttachmentVisibility} />;
   };
   const fallback = <p role="status">{t('chat.interactive.fallback')}</p>;
   function markTouched(event: React.SyntheticEvent) {

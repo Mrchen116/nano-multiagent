@@ -842,7 +842,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
+      /^\/(blog|chat|image-viewer|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {

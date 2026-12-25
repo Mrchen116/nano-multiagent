@@ -21,6 +21,8 @@ pub trait DesktopUiBridge: Send + Sync {
     fn focus_window(&self) {}
     fn notify_host_context_updated(&self) {}
     fn reload_webview(&self, target_route: Option<&str>);
+    fn open_image_viewer_window(&self, _viewer_id: &str, _title: &str) {}
+    fn close_image_viewer_window(&self) {}
     fn set_locale(&self, _locale: &str) {}
 }
 
@@ -30,6 +32,8 @@ pub struct NoopUiBridge {
     pub activated_routes: Mutex<Vec<String>>,
     pub focus_count: Mutex<u64>,
     pub context_update_count: Mutex<u64>,
+    pub opened_image_viewers: Mutex<Vec<(String, String)>>,
+    pub closed_image_viewers: Mutex<u64>,
     pub attention: RwLock<WindowAttentionState>,
     pub pending_route: Mutex<Option<String>>,
 }
@@ -97,4 +101,15 @@ impl DesktopUiBridge for NoopUiBridge {
     }
 
     fn reload_webview(&self, _target_route: Option<&str>) {}
+
+    fn open_image_viewer_window(&self, viewer_id: &str, title: &str) {
+        self.opened_image_viewers
+            .lock()
+            .unwrap()
+            .push((viewer_id.to_string(), title.to_string()));
+    }
+
+    fn close_image_viewer_window(&self) {
+        *self.closed_image_viewers.lock().unwrap() += 1;
+    }
 }

@@ -122,7 +122,7 @@ export function AttachmentChip({ attachment, messageId, threadRootMessageId, onR
   if (isRasterImageMime(attachment.content_type)) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--image">
-        <MessageImage src={attachment.url} alt={name} messageId={messageId} />
+        <MessageImage src={attachment.url} alt={name} messageId={messageId} disableStreamViewer={Boolean(onRemove)} />
         {onRemove && (
           <button
             type="button"
