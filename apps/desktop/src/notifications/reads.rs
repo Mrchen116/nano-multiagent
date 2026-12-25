@@ -57,7 +57,7 @@ pub(super) async fn refresh_stream_credentials(
 ///
 /// Preserves `retry_token` across transient failures and only clears/refreshes on HTTP 401
 /// or when no access token is held yet.
-pub(super) async fn stream_credentials(
+pub(crate) async fn stream_credentials(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     retry_token: &mut Option<String>,

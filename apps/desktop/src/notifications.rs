@@ -42,15 +42,8 @@ use dismiss::{
 mod reads;
 mod retry;
 use reads::{refresh_stream_credentials, stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
-
 #[cfg(test)]
-pub(crate) async fn stream_credentials_for_test(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    retry_token: &mut Option<String>,
-) -> Option<(String, Value)> {
-    stream_credentials(host, active, retry_token).await
-}
+pub(crate) use reads::stream_credentials as stream_credentials_for_test;
 #[cfg(test)]
 use retry::backoff_base_delay;
 use retry::{
