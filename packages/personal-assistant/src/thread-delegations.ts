@@ -72,6 +72,7 @@ interface PendingMessageRow {
   payload: string;
   received_at: number;
   delivered_at: number | null;
+  consumed_at: number | null;
   fallback_sent_at: number | null;
   answered_at: number | null;
 }
@@ -173,6 +174,7 @@ export class ThreadDelegationStore {
         payload TEXT NOT NULL,
         received_at INTEGER NOT NULL,
         delivered_at INTEGER,
+        consumed_at INTEGER,
         fallback_sent_at INTEGER,
         answered_at INTEGER,
         PRIMARY KEY (agent_id, message_id)
@@ -181,6 +183,10 @@ export class ThreadDelegationStore {
         ON thread_delegation_pending_messages(agent_id, worker_id, received_at)
         WHERE answered_at IS NULL AND fallback_sent_at IS NULL AND sender_type = 'user';
     `);
+    const pendingCols = (db.prepare('PRAGMA table_info(thread_delegation_pending_messages)').all() as { name: string }[]).map(c => c.name);
+    if (!pendingCols.includes('consumed_at')) {
+      db.exec('ALTER TABLE thread_delegation_pending_messages ADD COLUMN consumed_at INTEGER');
+    }
   }
 
   /** Persist a new active 1:1 thread delegation binding. */
@@ -324,6 +330,74 @@ export class ThreadDelegationStore {
       .run(deliveredAt, agentId, messageId);
   }
 
+  /**
+   * Record that delegated messages were actually consumed by the Worker's model context.
+   *
+   * Args:
+   *   agentId: Owner Agent ID.
+   *   workerId: Active delegated Worker ID.
+   *   threadTarget: Canonical delegated thread target.
+   *   messageIds: Candidate IM message IDs reported by `worker.thread.consumed`.
+   *   consumedAt: UTC timestamp in milliseconds.
+   * Returns:
+   *   Matched message IDs belonging to this `(agentId, workerId, threadTarget)` queue.
+   */
+  markConsumed(
+    agentId: string,
+    workerId: string,
+    threadTarget: string,
+    messageIds: readonly string[],
+    consumedAt: number,
+  ): string[] {
+    const unique = [...new Set(messageIds.filter(id => typeof id === 'string' && id.length > 0))];
+    if (!unique.length) return [];
+    const encoded = JSON.stringify(unique);
+    return writeTransaction(this.db, () => {
+      const rows = this.db
+        .prepare(`
+          SELECT message_id FROM thread_delegation_pending_messages
+          WHERE agent_id=? AND worker_id=? AND thread_target=? AND message_id IN (SELECT value FROM json_each(?))
+        `)
+        .all(agentId, workerId, threadTarget, encoded) as { message_id: string }[];
+      if (!rows.length) return [];
+      this.db
+        .prepare(`
+          UPDATE thread_delegation_pending_messages
+          SET consumed_at=coalesce(consumed_at,?)
+          WHERE agent_id=? AND worker_id=? AND thread_target=? AND message_id IN (SELECT value FROM json_each(?))
+        `)
+        .run(consumedAt, agentId, workerId, threadTarget, encoded);
+      return rows.map(row => row.message_id);
+    });
+  }
+
+  /**
+   * Select delegated message IDs eligible for receipt advancement after a successful `thread_reply`.
+   *
+   * Strictly includes ONLY messages proven consumed by the worker model (`consumed_at IS NOT NULL`)
+   * or explicitly quoted by `reply_to_message_id` — never unconsumed messages merely transported
+   * (`delivered_at`) while the worker was formulating an earlier reply.
+   */
+  collectReplyReadReceiptIds(
+    agentId: string,
+    workerId: string,
+    threadTarget: string,
+    replyToMessageId?: string,
+  ): string[] {
+    const replyTo = replyToMessageId ?? null;
+    const rows = this.db
+      .prepare(`
+        SELECT message_id FROM thread_delegation_pending_messages
+        WHERE agent_id=? AND worker_id=? AND thread_target=?
+          AND (
+            consumed_at IS NOT NULL
+            OR (? IS NOT NULL AND message_id=?)
+          )
+      `)
+      .all(agentId, workerId, threadTarget, replyTo, replyTo) as { message_id: string }[];
+    return rows.map(row => row.message_id);
+  }
+
   /** Silently overwrite the single-line progress summary on an active delegation. */
   updateProgress(agentId: string, workerId: string, summary: string, now: number): ThreadDelegationRecord | undefined {
     return writeTransaction(this.db, () => {
@@ -336,29 +410,50 @@ export class ThreadDelegationStore {
     });
   }
 
-  /** Atomically settle pending messages answered by a Worker thread_reply call. */
-  settlePendingOnReply(agentId: string, workerId: string, replyAt: number): string[] {
+  /**
+   * Atomically settle pending messages answered by a Worker `thread_reply` call.
+   *
+   * When consumption tracking or an explicit `replyToMessageId` identifies the answered message(s),
+   * unconsumed concurrent messages (`consumed_at IS NULL`) remain unsettled so a subsequent crash or
+   * handback still replays them to the main Agent's Inbox instead of silently dropping them.
+   */
+  settlePendingOnReply(
+    agentId: string,
+    workerId: string,
+    replyAt: number,
+    replyToMessageId?: string,
+  ): string[] {
     return writeTransaction(this.db, () => {
       const active = this.activeByWorker(agentId, workerId);
       if (!active) return [];
-      const rows = this.db
+      const replyTo = replyToMessageId ?? null;
+      const candidates = this.db
         .prepare(`
-          SELECT message_id FROM thread_delegation_pending_messages
+          SELECT message_id, consumed_at FROM thread_delegation_pending_messages
           WHERE agent_id=? AND worker_id=? AND thread_target=? AND answered_at IS NULL AND received_at <= ?
         `)
-        .all(agentId, workerId, active.threadTarget, replyAt) as { message_id: string }[];
-      if (rows.length > 0) {
+        .all(agentId, workerId, active.threadTarget, replyAt) as { message_id: string; consumed_at: number | null }[];
+      const hasKnownConsumedOrTarget = candidates.some(
+        row => row.consumed_at !== null || (replyTo !== null && row.message_id === replyTo),
+      );
+      const settled = hasKnownConsumedOrTarget
+        ? candidates.filter(row => row.consumed_at !== null || (replyTo !== null && row.message_id === replyTo))
+        : candidates;
+      const ids = settled.map(row => row.message_id);
+      if (ids.length > 0) {
         this.db
           .prepare(`
             UPDATE thread_delegation_pending_messages SET answered_at=?
-            WHERE agent_id=? AND worker_id=? AND thread_target=? AND answered_at IS NULL AND received_at <= ?
+            WHERE agent_id=? AND worker_id=? AND thread_target=?
+              AND answered_at IS NULL
+              AND message_id IN (SELECT value FROM json_each(?))
           `)
-          .run(replyAt, agentId, workerId, active.threadTarget, replyAt);
+          .run(replyAt, agentId, workerId, active.threadTarget, JSON.stringify(ids));
       }
       this.db
         .prepare("UPDATE thread_delegations SET updated_at=? WHERE agent_id=? AND worker_id=? AND status='active'")
         .run(replyAt, agentId, workerId);
-      return rows.map(row => row.message_id);
+      return ids;
     });
   }
 
@@ -471,7 +566,7 @@ export class ThreadDelegationStore {
     selector: { workerId: string } | { threadTarget: string },
     endReason: ThreadDelegationEndReason,
     now: number,
-  ): { record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[] } | undefined {
+  ): { record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[]; consumedMessageIds: string[] } | undefined {
     return writeTransaction(this.db, () => {
       const active = 'workerId' in selector
         ? this.activeByWorker(agentId, selector.workerId)
@@ -484,6 +579,13 @@ export class ThreadDelegationStore {
           ORDER BY seq ASC
         `)
         .all(agentId, active.threadTarget, active.workerId) as unknown as PendingMessageRow[];
+      const consumedRows = this.db
+        .prepare(`
+          SELECT message_id FROM thread_delegation_pending_messages
+          WHERE agent_id=? AND thread_target=? AND worker_id=? AND consumed_at IS NOT NULL
+          ORDER BY seq ASC
+        `)
+        .all(agentId, active.threadTarget, active.workerId) as { message_id: string }[];
       const unanswered: RelayInput[] = [];
       const settledMessageIds: string[] = [];
       for (const row of pending) {
@@ -511,6 +613,7 @@ export class ThreadDelegationStore {
         record: { ...active, status: 'ended', fallbackReplyBudget: 0, updatedAt: now, endedAt: now, endReason },
         unanswered,
         settledMessageIds,
+        consumedMessageIds: consumedRows.map(row => row.message_id),
       };
     });
   }
@@ -523,9 +626,9 @@ export class ThreadDelegationStore {
     endReason: ThreadDelegationEndReason,
     now: number,
     filter?: (record: ThreadDelegationRecord) => boolean,
-  ): Array<{ record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[] }> {
+  ): Array<{ record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[]; consumedMessageIds: string[] }> {
     const active = this.listActive(agentId).filter(record => !filter || filter(record));
-    const released: Array<{ record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[] }> = [];
+    const released: Array<{ record: ThreadDelegationRecord; unanswered: RelayInput[]; settledMessageIds: string[]; consumedMessageIds: string[] }> = [];
     for (const record of active) {
       const item = this.releaseAndCollectUnanswered(agentId, { workerId: record.workerId }, endReason, now);
       if (item) released.push(item);

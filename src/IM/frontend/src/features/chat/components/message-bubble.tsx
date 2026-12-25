@@ -76,8 +76,13 @@ export function MessageReceipt({ receipts: cached, load }: {
   const [fetched, setFetched] = useState<Message["receipts"]>();
   const loadRef = useRef(load);
   loadRef.current = load;
+  const cachedKey = cached.map(receipt => `${receipt.recipient_id}:${receipt.status}`).join(",");
   useEffect(() => {
-    if (!position) return;
+    if (!position) {
+      setFetched(undefined);
+      return;
+    }
+    setFetched(undefined);
     const request = new AbortController();
     void loadRef.current?.(request.signal).then(message => {
       if (!request.signal.aborted) setFetched(message.receipts);
@@ -91,13 +96,15 @@ export function MessageReceipt({ receipts: cached, load }: {
       timeline?.removeEventListener("scroll", close);
       window.removeEventListener("resize", close);
     };
-  }, [position]);
+  }, [position, cachedKey]);
   const order = { sent: 0, received: 1, read: 2 };
-  const fetchedById = new Map(fetched?.map(receipt => [receipt.recipient_id, receipt]));
-  const receipts = cached.map(receipt => {
-    const current = fetchedById.get(receipt.recipient_id);
-    return current && order[current.status] >= order[receipt.status] ? current : receipt;
-  });
+  const cachedById = new Map(cached.map(receipt => [receipt.recipient_id, receipt]));
+  const receipts = fetched
+    ? fetched.map(receipt => {
+        const current = cachedById.get(receipt.recipient_id);
+        return current && order[current.status] > order[receipt.status] ? current : receipt;
+      })
+    : cached;
   const status = receipts.some(receipt => receipt.status === "sent") ? "sent"
     : receipts.some(receipt => receipt.status === "received") ? "received" : "read";
   const Icon = status === "sent" ? Check : CheckCheck;

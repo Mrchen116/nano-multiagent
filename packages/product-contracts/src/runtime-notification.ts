@@ -40,6 +40,10 @@ export const runtimeNotifications = {
     ...agent, ...session, workerId: id, threadTarget: id, bindingCreatedAt: z.number().optional(),
     state: z.enum(['failed', 'interrupted']), reason: text,
   }),
+  'worker.thread.consumed': z.object({
+    ...agent, ...session, workerId: id, threadTarget: id, bindingCreatedAt: z.number().optional(),
+    messageIds: z.array(id).min(1),
+  }),
 };
 
 export type RuntimeNotification = keyof typeof runtimeNotifications;

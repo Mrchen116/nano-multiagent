@@ -131,6 +131,13 @@ export class GlobalAgent {
           .catch(options.onError);
         return;
       }
+      if (method === 'worker.thread.consumed') {
+        const data = params as { agentId: string; sessionId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; messageIds: string[] };
+        this.options.store.lifecycle
+          .run(data.agentId, undefined, () => this.handleWorkerThreadConsumed(data))
+          .catch(options.onError);
+        return;
+      }
       if (method !== 'session.event' && method !== 'model.changed' && method !== 'session.status' && method !== 'session.work.changed') return;
       const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean; event?:{type:string} };
       const binding = options.store.bindingForSession(data.rootSessionId ?? data.sessionId);
@@ -418,9 +425,22 @@ export class GlobalAgent {
     const isTaskNotice = (input.message.system_notice as { kind?: string } | undefined)?.kind === 'task_graph';
     const addressedOnlyElsewhere = this.isAddressedOnlyElsewhere(config, input);
     const isDelegatedStopCommand = !!activeDelegation && !addressedOnlyElsewhere && input.message.sender_type === 'user' && command === '/stop';
+    const isDelegatedStopPhrase = !!activeDelegation && !addressedOnlyElsewhere && input.message.sender_type === 'user' && matchDelegatedStopPhrase(String(input.message.content ?? ''));
     const isRootOnlyControl = input.message.sender_type === 'user' && (command === '/new' || (!activeDelegation && command === '/stop') || sessionControl(input,config)!==undefined);
     if (activeDelegation && !isRootOnlyControl && !isTaskNotice) {
       const saved = structuredClone(input);
+      // Persist ordinary delegated messages before ACKing 'accepted' so a crash cannot lose them.
+      const preEnqueued = !isDelegatedStopCommand && !isDelegatedStopPhrase
+        ? this.options.store.threadDelegations.enqueuePendingMessage({
+            agentId: config.agentId,
+            threadTarget: activeDelegation.threadTarget,
+            workerId: activeDelegation.workerId,
+            messageId: saved.message.id,
+            senderType: saved.message.sender_type,
+            payload: saved,
+            receivedAt: this.clockNow(),
+          })
+        : undefined;
       this.options.inbox.acceptDelegatedRelay(saved);
       this.scheduleReceipts();
       const key = `${input.agent_id}:${input.message.id}`;
@@ -429,7 +449,7 @@ export class GlobalAgent {
         if (isDelegatedStopCommand) {
           await this.handleDelegatedStopCommand(config, activeDelegation, saved);
         } else {
-          await this.ingestDelegatedMessage(config, activeDelegation, saved);
+          await this.ingestDelegatedMessage(config, activeDelegation, saved, preEnqueued);
         }
       })().catch(error => {
         this.scheduleAgentRecovery(config.agentId);
@@ -1767,7 +1787,13 @@ export class GlobalAgent {
         } };
       }
       if (call.method === 'inbox.prepare') {
-        this.options.inbox.prepareRead(call.sessionId, call.callId, call.args.content as { type: string; text?: string }[]); return { prepared: true };
+        this.options.inbox.prepareRead(
+          call.sessionId,
+          call.callId,
+          call.args.content as { type: string; text?: string }[],
+          Boolean(call.args.redacted),
+        );
+        return { prepared: true };
       }
       if (call.method === 'memory.conversations') {
         const { action, target, cutoff, afterTime, message_id } = call.args;
@@ -2746,6 +2772,9 @@ export class GlobalAgent {
       if (config) this.replayDelegatedMessage(config, binding, msg, now);
       else this.options.inbox.receive(msg, true, now, true);
     }
+    if (released.consumedMessageIds.length) {
+      this.options.inbox.markDelegatedDeliveredAndRead(binding.agentId, released.consumedMessageIds);
+    }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
     }
@@ -2991,6 +3020,7 @@ export class GlobalAgent {
         }, paths, filePaths, call.args.attachments)
       : call.args.attachments === undefined ? undefined : chatAttachments(call.args.attachments);
     if (!this.options.store.threadDelegations.isCurrent(active)) throw new Error('thread_not_delegated: Thread ownership changed during upload.');
+    const replyStartedAt = this.clockNow();
     const response = await this.publishMessage({
       node_id: this.options.nodeId,
       to: `conversation:${active.conversationId}`,
@@ -3002,14 +3032,25 @@ export class GlobalAgent {
       from_session_id: `${binding.agentId}|tool_call:worker_thread:${workerId}:${call.operationId}`,
     });
     const messageId = typeof response.payload.message_id === 'string' ? response.payload.message_id : '';
-    const replyAt = this.clockNow();
-    const settledIds = this.options.store.threadDelegations.isCurrent(active)
-      ? this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyAt)
+    const isCurrent = this.options.store.threadDelegations.isCurrent(active);
+    const settledIds = isCurrent
+      ? this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyStartedAt, replyTo)
       : [];
+    const readReceiptIds = isCurrent
+      ? this.options.store.threadDelegations.collectReplyReadReceiptIds(
+          binding.agentId,
+          workerId,
+          active.threadTarget,
+          replyTo,
+        )
+      : [];
+    if (readReceiptIds.length) {
+      this.options.inbox.markDelegatedDeliveredAndRead(binding.agentId, readReceiptIds);
+    }
     for (const msgId of settledIds) {
       this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
     }
-    if (settledIds.length) this.scheduleReceipts();
+    if (settledIds.length || readReceiptIds.length) this.scheduleReceipts();
     this.armBackground();
     return {
       status: 'sent',
@@ -3083,6 +3124,9 @@ export class GlobalAgent {
       if (config) this.replayDelegatedMessage(config, binding, msg, now);
       else this.options.inbox.receive(msg, true, now, true);
     }
+    if (released.consumedMessageIds.length) {
+      this.options.inbox.markDelegatedDeliveredAndRead(binding.agentId, released.consumedMessageIds);
+    }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
     }
@@ -3129,6 +3173,9 @@ export class GlobalAgent {
       text: '已停止当前操作。',
       from_session_id: `${config.agentId}|tool_call:thread_stop:${input.message.id}`,
     });
+    if (released.consumedMessageIds.length) {
+      this.options.inbox.markDelegatedDeliveredAndRead(config.agentId, released.consumedMessageIds);
+    }
     const replayedIds = new Set<string>();
     for (const msg of released.unanswered) {
       replayedIds.add(msg.message.id);
@@ -3168,6 +3215,7 @@ export class GlobalAgent {
     config: AgentConfiguration,
     delegation: ThreadDelegationRecord,
     input: RelayInput,
+    preEnqueued?: { inserted: boolean; seq: number },
   ): Promise<void> {
     const now = this.clockNow();
     const rawContent = String(input.message.content ?? '');
@@ -3186,6 +3234,9 @@ export class GlobalAgent {
         workerId: delegation.workerId,
         reason: 'stop_word',
       }).catch(this.options.onError);
+      if (released.consumedMessageIds.length) {
+        this.options.inbox.markDelegatedDeliveredAndRead(config.agentId, released.consumedMessageIds);
+      }
       const replayList = [...released.unanswered, input];
       const replayedIds = new Set<string>();
       for (const msg of replayList) {
@@ -3209,7 +3260,7 @@ export class GlobalAgent {
       return;
     }
     // Persist before session.ensure can yield to handback and its ordered replay.
-    const enqueued = this.options.store.threadDelegations.enqueuePendingMessage({
+    const enqueued = preEnqueued ?? this.options.store.threadDelegations.enqueuePendingMessage({
       agentId: config.agentId,
       threadTarget: delegation.threadTarget,
       workerId: delegation.workerId,
@@ -3412,6 +3463,31 @@ export class GlobalAgent {
       data.state === 'failed' ? 'worker_failed' : 'worker_interrupted',
       `Worker ${active.workerId} ("${active.label}") ended unexpectedly (${data.state}: ${data.reason}) in thread`,
     );
+  }
+
+  private async handleWorkerThreadConsumed(data: {
+    agentId: string;
+    sessionId: string;
+    workerId: string;
+    threadTarget: string;
+    bindingCreatedAt?: number;
+    messageIds: string[];
+  }): Promise<void> {
+    const config = this.options.agents.find(agent => agent.agentId === data.agentId && agent.mode === 'global');
+    if (!config || !this.options.store.lifecycle.allowed(data.agentId)) return;
+    const active = this.options.store.threadDelegations.activeByWorker(data.agentId, data.workerId);
+    if (!active || active.threadTarget !== data.threadTarget ||
+        (data.bindingCreatedAt !== undefined && data.bindingCreatedAt !== active.createdAt)) return;
+    const matched = this.options.store.threadDelegations.markConsumed(
+      data.agentId,
+      data.workerId,
+      data.threadTarget,
+      data.messageIds,
+      this.clockNow(),
+    );
+    if (!matched.length) return;
+    this.options.inbox.markDelegatedDeliveredAndRead(data.agentId, matched);
+    this.scheduleReceipts();
   }
 
   /** Replay an unanswered delegated-thread message to the main Inbox while preserving trusted PA owner-DM provenance. */

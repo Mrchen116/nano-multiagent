@@ -149,6 +149,9 @@ extension ChatStore {
             if location.resolveThread {
                 let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(location.messageID.pathComponent)")
                 try checkLocation()
+                if detail.message.requiresRecipientReceipt(for: user.id) {
+                    receipts.confirmMessageDelivery([detail.message.id], client: client)
+                }
                 rootID = detail.message.thread_root_message_id
             }
         }
@@ -156,6 +159,9 @@ extension ChatStore {
             if let root = cached.first(where: { $0.id == rootID }) { return .thread(root) }
             let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(rootID.pathComponent)")
             try checkLocation()
+            if detail.message.requiresRecipientReceipt(for: user.id) {
+                receipts.confirmMessageDelivery([detail.message.id], client: client)
+            }
             return .thread(detail.message)
         }
         let page = try await readMessageContext(id, cursor: location.messageID, direction: .around)
@@ -179,6 +185,12 @@ extension ChatStore {
         guard owner == sendEpoch, !Task.isCancelled, access.canRead(id),
               page.execution_cleanup_revision >= (history.executionCleanupRevisions[id] ?? 0) else { throw CancellationError() }
         observeExecutionCleanup(id, revision: page.execution_cleanup_revision)
+        let deliveryIDs = page.items.compactMap(\.message)
+            .filter { $0.requiresRecipientReceipt(for: user.id) }
+            .map(\.id)
+        if !deliveryIDs.isEmpty {
+            receipts.confirmMessageDelivery(deliveryIDs, client: client)
+        }
         return page
     }
 
@@ -254,7 +266,7 @@ extension ChatStore {
             let waiting = try await applyNetworkPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
             guard await isCurrent(request), revision == (history.executionCleanupRevisions[id] ?? 0) else { return }
             receipts.confirmMessageDelivery(page.items.compactMap(\.message).filter {
-                $0.receipts_requested == true && $0.sender_user_id != user.id
+                $0.requiresRecipientReceipt(for: user.id)
             }.map(\.id), client: client)
             if older || replaceWindow || history.before[id] == nil { history.before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
