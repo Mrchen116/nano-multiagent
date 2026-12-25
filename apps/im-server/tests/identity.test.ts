@@ -85,7 +85,7 @@ async function post(
 }
 
 describe("durable identity compatibility", () => {
-  it("reads Python bcrypt users, rotates refresh once across restart, and revokes access at logout", async () => {
+  it("reads Python bcrypt users, keeps program refresh idempotent across restart, and revokes access at logout", async () => {
     const dir = mkdtempSync(join(tmpdir(), "im-identity-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const { identity } = fixture(join(dir, "im.db"));
@@ -96,20 +96,57 @@ describe("durable identity compatibility", () => {
     );
     const migrated = identity.refresh(legacyRefresh);
     expect(migrated.user.id).toBe("alice");
-    expect(() => identity.refresh(legacyRefresh)).toThrow();
+    // Replaying the same refresh token after a dropped response remains idempotent.
+    const migratedReplay = identity.refresh(legacyRefresh);
+    expect(migratedReplay.user.id).toBe("alice");
     const login = await identity.login("alice", "old-password");
     expect(login.user).not.toHaveProperty("password_hash");
     const replacement = identity.refresh(login.refresh_token);
-    expect(() => identity.refresh(login.refresh_token)).toThrow();
+    const replaySame = identity.refresh(login.refresh_token);
+    expect(replaySame.user.id).toBe("alice");
     const restarted = fixture(join(dir, "im.db")).identity;
-    expect(() => restarted.refresh(login.refresh_token)).toThrow();
+    const replayAfterRestart = restarted.refresh(login.refresh_token);
+    expect(replayAfterRestart.user.id).toBe("alice");
     expect(restarted.accessSession(replacement.access_token).sub).toBe("alice");
     const ticket = restarted.issueTicket(restarted.accessSession(replacement.access_token).sid);
     expect(restarted.consumeTicket(ticket)?.user_id).toBe("alice");
     expect(restarted.consumeTicket(ticket)).toBeUndefined();
     restarted.logout(replacement.refresh_token);
     expect(() => identity.accessSession(login.access_token)).toThrow();
+    expect(() => identity.refresh(login.refresh_token)).toThrow();
     expect(() => identity.refresh(replacement.refresh_token)).toThrow();
+  });
+
+  it("keeps program refresh idempotent across concurrent retries while revoking immediately on suspension and password change", async () => {
+    const { identity } = fixture();
+    human(identity, "owner");
+    human(identity, "alice");
+    identity.initializeCompany("owner", ["alice"]);
+    const owner = identity.user("owner")!;
+    const session = await identity.login("alice", "old-password");
+    const app = await server(identity);
+
+    // Concurrent and repeated refreshes using the same refresh token (simulating dropped response) all succeed.
+    const responses = await Promise.all([
+      post(app, "/im/v1/auth/refresh", { refresh_token: session.refresh_token }),
+      post(app, "/im/v1/auth/refresh", { refresh_token: session.refresh_token }),
+    ]);
+    for (const res of responses) {
+      expect(res.statusCode).toBe(200);
+      expect(res.json().user.id).toBe("alice");
+    }
+    const extendedRefresh = responses[0]!.json().refresh_token as string;
+
+    // Changing password immediately invalidates both original and extended refresh tokens.
+    const changed = await identity.changePassword("alice", "old-password", "new-password-123");
+    expect((await post(app, "/im/v1/auth/refresh", { refresh_token: session.refresh_token })).statusCode).toBe(401);
+    expect((await post(app, "/im/v1/auth/refresh", { refresh_token: extendedRefresh })).statusCode).toBe(401);
+
+    // Suspending the member immediately revokes the newly issued session and all of its refresh tokens.
+    const postChangeExtended = (await post(app, "/im/v1/auth/refresh", { refresh_token: changed.pair.refresh_token })).json().refresh_token as string;
+    identity.transition("owner", "alice", "suspend");
+    expect((await post(app, "/im/v1/auth/refresh", { refresh_token: changed.pair.refresh_token })).statusCode).toBe(401);
+    expect((await post(app, "/im/v1/auth/refresh", { refresh_token: postChangeExtended })).statusCode).toBe(401);
   });
 
   it("keeps ten password login records across restart and extends sessions for thirty days", async () => {
@@ -250,11 +287,14 @@ describe("durable identity compatibility", () => {
   it("keeps consumed legacy tokens invalid and applies account revocation to stable browser sessions", async () => {
     const { identity } = fixture();
     human(identity, "alice");
-    const legacy = await identity.login("alice", "old-password");
-    const latest = identity.refresh(legacy.refresh_token);
+    const consumedLegacy = await identity.login("alice", "old-password");
+    const consumedSid = identity.decode(consumedLegacy.refresh_token, "refresh").sid;
+    // Simulate a legacy pre-bugfix-1167 rotated session whose stored refresh_hash moved past the old JWT.
+    identity.run("UPDATE auth_sessions SET refresh_hash=? WHERE session_id=?", digest("superseded-jti"), consumedSid);
+    const latest = await identity.login("alice", "old-password");
     const app = await server(identity);
     const headers = { "x-im-session": "browser", origin: "https://im.example.test" };
-    expect((await post(app, "/im/v1/auth/refresh", {}, { ...headers, cookie: `im_refresh=${legacy.refresh_token}` })).statusCode).toBe(401);
+    expect((await post(app, "/im/v1/auth/refresh", {}, { ...headers, cookie: `im_refresh=${consumedLegacy.refresh_token}` })).statusCode).toBe(401);
     const upgraded = await post(app, "/im/v1/auth/refresh", {}, { ...headers, cookie: `im_refresh=${latest.refresh_token}` });
     expect(upgraded.statusCode).toBe(200);
     const cookie = String(upgraded.headers["set-cookie"]).split(";")[0]!;

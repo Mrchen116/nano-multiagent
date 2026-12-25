@@ -212,11 +212,64 @@ pub(crate) fn persist_auth_session_from_im(
     Ok(out)
 }
 
+fn sanitize_upstream_error_summary(raw: &str, secret_token: &str) -> String {
+    let extracted = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("detail").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| raw.to_owned());
+    let without_secret = if secret_token.is_empty() {
+        extracted
+    } else {
+        extracted.replace(secret_token, "[redacted]")
+    };
+    let mut cleaned = String::new();
+    let mut prev_bearer = false;
+    for part in without_secret.split(|c: char| c.is_whitespace() || c.is_control()) {
+        if part.is_empty() {
+            continue;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        if prev_bearer {
+            cleaned.push_str("[redacted]");
+            prev_bearer = false;
+            continue;
+        }
+        if part.eq_ignore_ascii_case("bearer") {
+            cleaned.push_str("Bearer");
+            prev_bearer = true;
+            continue;
+        }
+        let trimmed = part.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | '[' | ']'));
+        if trimmed.starts_with("eyJ") && trimmed.len() >= 16 {
+            cleaned.push_str("[redacted-jwt]");
+        } else {
+            cleaned.push_str(part);
+        }
+    }
+    let truncated: String = cleaned.chars().take(160).collect();
+    if truncated.is_empty() {
+        "empty body".to_string()
+    } else {
+        truncated
+    }
+}
+
 pub(super) fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, expected_token: Option<&str>) -> bool {
+    clear_auth_session_for_origin_with_outcome(state, storage_key, expected_token).1
+}
+
+/// Remove a stored session for `storage_key`, returning `(removed_stored, cleared_active)`.
+fn clear_auth_session_for_origin_with_outcome(
+    state: &HostSharedState,
+    storage_key: &str,
+    expected_token: Option<&str>,
+) -> (bool, bool) {
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
     if expected_token.is_some_and(|t| sessions.by_origin.get(storage_key).is_none_or(|s| s.refresh_token != t)) {
-        return false;
+        return (false, false);
     }
     let retired_sidebar_uuids = if let Some(old) = sessions.by_origin.get(storage_key) {
         // Revocation proceeds even if the disk is full. The deletion is retried on
@@ -230,7 +283,7 @@ pub(super) fn clear_auth_session_for_origin(state: &HostSharedState, storage_key
     } else {
         Vec::new()
     };
-    sessions.by_origin.remove(storage_key);
+    let removed_stored = sessions.by_origin.remove(storage_key).is_some();
     state.usage.invalidate(storage_key);
     let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
     // A late rejection still removes the old service's credentials, but must
@@ -242,7 +295,7 @@ pub(super) fn clear_auth_session_for_origin(state: &HostSharedState, storage_key
                 .teardown_origin_and_wipe_partitions(storage_key, retired_sidebar_uuids);
             state.sidebar_terminal.teardown_storage_key(storage_key);
         }
-        return false;
+        return (removed_stored, false);
     }
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
@@ -258,7 +311,7 @@ pub(super) fn clear_auth_session_for_origin(state: &HostSharedState, storage_key
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
-    true
+    (removed_stored, true)
 }
 
 /// Share one upstream exchange among concurrent consumers of the same rotating credential.
@@ -297,8 +350,12 @@ pub async fn refresh_stored_session_serialized(
         let entry = sessions.by_origin.get(storage_key)
             .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not signed in".to_string()))?;
         let mut active = state.refresh_flight.lock().unwrap();
-        if let Some(flight) = active.upgrade().filter(|f| f.storage_key == storage_key
-            && f.epoch == config.context_epoch && f.refresh_token == entry.refresh_token) {
+        if let Some(flight) = active.upgrade().filter(|f| {
+            f.storage_key == storage_key
+                && f.epoch == config.context_epoch
+                && f.refresh_token == entry.refresh_token
+                && f.result.borrow().is_none()
+        }) {
             flight
         } else {
             let (sender, result) = watch::channel(None);
@@ -312,7 +369,7 @@ pub async fn refresh_stored_session_serialized(
             *active = Arc::downgrade(&flight);
             let host = Arc::clone(state);
             let exchange = Arc::clone(&flight);
-            // A closed window must not abandon a token rotation already accepted by IM.
+            // A closed window must not abandon a refresh already accepted by IM.
             tokio::spawn(async move {
                 let _guard = host.refresh_lock.lock().await;
                 let result = if host.finishing_session.load(std::sync::atomic::Ordering::SeqCst) {
@@ -328,6 +385,14 @@ pub async fn refresh_stored_session_serialized(
                     )
                     .await
                 };
+                // Clear the slot before publishing so a same-second identical token or 503 never
+                // lets a subsequent caller join an already-settled flight.
+                {
+                    let mut slot = host.refresh_flight.lock().unwrap();
+                    if slot.ptr_eq(&Arc::downgrade(&exchange)) {
+                        *slot = std::sync::Weak::new();
+                    }
+                }
                 sender.send_replace(Some(result));
             });
             flight
@@ -362,7 +427,7 @@ async fn exchange_refresh_token(
     };
 
     let code = res.status().as_u16();
-    if code == 401 || code == 403 {
+    if code == 401 {
         // D4.4: In Solo mode (foreground or background keep-alive), 30-day refresh token expiration
         // auto-heals via in-memory `solo-bootstrap` instead of clearing the local session.
         if storage_key == SOLO_STORAGE_KEY
@@ -370,12 +435,40 @@ async fn exchange_refresh_token(
         {
             return rebootstrap_active_solo_session(state).await;
         }
-        if !clear_auth_session_for_origin(state, storage_key, Some(token)) {
+        let body = res.text().await.unwrap_or_default();
+        let summary = sanitize_upstream_error_summary(&body, token);
+        let (removed_stored, cleared_active) =
+            clear_auth_session_for_origin_with_outcome(state, storage_key, Some(token));
+        if removed_stored {
+            crate::config::append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!(
+                    "Cleared Desktop session for {storage_key} after upstream refresh HTTP 401: {summary}"
+                ),
+            );
+        }
+        if !cleared_active {
             return Err(session_changed());
         }
         return Err((
             StatusCode::UNAUTHORIZED,
             "Session expired or revoked".to_string(),
+        ));
+    }
+    if code == 403 {
+        let body = res.text().await.unwrap_or_default();
+        let summary = sanitize_upstream_error_summary(&body, token);
+        crate::config::append_host_log(
+            Some(&state.paths),
+            "WARN",
+            &format!(
+                "Preserved Desktop session for {storage_key} after non-revocation upstream refresh HTTP 403: {summary}"
+            ),
+        );
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Upstream IM refresh rejected by intermediary (HTTP 403); session preserved".to_string(),
         ));
     }
     if code >= 500 {

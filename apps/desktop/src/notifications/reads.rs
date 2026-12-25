@@ -39,33 +39,57 @@ impl JoinRequestTracker {
     }
 }
 
-// A failed upgrade consumes a ticket, not the access token. Recheck the role
-// on each attempt without rotating the persisted session on every network error.
-pub(super) async fn stream_credentials(
+/// Refresh stream credentials through the shared serialized host refresh flight.
+///
+/// Only called on cold start (no access token yet) or after an explicit HTTP 401.
+pub(super) async fn refresh_stream_credentials(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
-    retry_token: Option<String>,
 ) -> Option<(String, Value)> {
     crate::host_server::lan::check(host, &active.storage_key, &active.im_origin).await.ok()?;
-    if let Some(token) = retry_token {
-        if let Ok(response) = desktop_http::IM_ME.request(&host.im_api_client(&active.storage_key), &active.im_origin)
-            .bearer_auth(&token).send().await
-        {
-            if response.status().is_success() {
-                if let Ok(user) = response.json::<Value>().await {
-                    return (user["id"] == active.session.user_id).then_some((token, user));
-                }
-            }
-        }
-        // A failed profile lookup must not consume the whole reconnect attempt.
-    }
     let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
     if session["user"]["id"] != active.session.user_id { return None; }
     Some((session["access_token"].as_str()?.to_owned(), session["user"].clone()))
 }
 
+/// Revalidate an existing access token via `GET /im/v1/auth/me` without refreshing on
+/// transient transport errors, 5xx, 403, or truncated 2xx bodies.
+///
+/// Preserves `retry_token` across transient failures and only clears/refreshes on HTTP 401
+/// or when no access token is held yet.
+pub(crate) async fn stream_credentials(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    retry_token: &mut Option<String>,
+) -> Option<(String, Value)> {
+    crate::host_server::lan::check(host, &active.storage_key, &active.im_origin).await.ok()?;
+    if let Some(token) = retry_token.clone() {
+        let Ok(response) = desktop_http::IM_ME
+            .request(&host.im_api_client(&active.storage_key), &active.im_origin)
+            .bearer_auth(&token)
+            .send()
+            .await
+        else {
+            return None;
+        };
+        if response.status().is_success() {
+            let Ok(user) = response.json::<Value>().await else {
+                return None;
+            };
+            return (user["id"] == active.session.user_id).then_some((token, user));
+        }
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return None;
+        }
+        *retry_token = None;
+    }
+    let (fresh, user) = refresh_stream_credentials(host, active).await?;
+    *retry_token = Some(fresh.clone());
+    Some((fresh, user))
+}
+
 // Resident streams outlive access tokens. Retry a rejected read once through
-// the same serialized rotation as the WebView, then keep the new credential.
+// the same serialized refresh as the WebView, then keep the new credential.
 pub(super) async fn stream_read(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
@@ -75,7 +99,7 @@ pub(super) async fn stream_read(
     crate::host_server::lan::check(host, &active.storage_key,&active.im_origin).await?;
     let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        if let Some((fresh, _)) = stream_credentials(host, active, None).await {
+        if let Some((fresh, _)) = refresh_stream_credentials(host, active).await {
             *token = fresh;
             return request().bearer_auth(&*token).send().await.map_err(|e|e.to_string());
         }
@@ -155,10 +179,13 @@ mod tests {
                 async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
             }))
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
-                if headers["authorization"] == "Bearer unavailable" {
-                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                match headers["authorization"].to_str().unwrap_or("") {
+                    "Bearer unavailable" => (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+                    "Bearer forbidden" => (axum::http::StatusCode::FORBIDDEN, Json(json!({"detail":"waf"}))),
+                    "Bearer expired-me" => (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"}))),
+                    "Bearer wrong-user" => (axum::http::StatusCode::OK, Json(json!({"id":"other-user","team_role":"member"}))),
+                    _ => (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"}))),
                 }
-                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
             }))
             .route("/im/v1/auth/refresh", post(move || {
                 count.fetch_add(1, Ordering::SeqCst);
@@ -190,15 +217,31 @@ mod tests {
         assert_eq!(token, "fresh");
         sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
         assert!(tracker.join_requests.seen_ids.contains("new-request"));
-        let (_, user) = stream_credentials(&host.state, &active, Some(token)).await.unwrap();
+        let mut cached = Some(token);
+        let (_, user) = stream_credentials(&host.state, &active, &mut cached).await.unwrap();
         assert_eq!(user["team_role"], "admin");
         assert_eq!(rotations.load(Ordering::SeqCst), 1);
         let mut expired = "expired".to_owned();
         sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
         assert_eq!(expired, "fresh");
         assert_eq!(rotations.load(Ordering::SeqCst), 2);
-        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
+        // Transient 503, intermediary 403, and mismatched principal on IM_ME must preserve retry_token and never refresh.
+        let mut transient_tok = Some("unavailable".to_string());
+        assert!(stream_credentials(&host.state, &active, &mut transient_tok).await.is_none());
+        assert_eq!(transient_tok.as_deref(), Some("unavailable"));
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let mut forbidden_tok = Some("forbidden".to_string());
+        assert!(stream_credentials(&host.state, &active, &mut forbidden_tok).await.is_none());
+        assert_eq!(forbidden_tok.as_deref(), Some("forbidden"));
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let mut wrong_user_tok = Some("wrong-user".to_string());
+        assert!(stream_credentials(&host.state, &active, &mut wrong_user_tok).await.is_none());
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        // Explicit 401 on IM_ME clears the expired token and triggers a single refresh.
+        let mut expired_tok = Some("expired-me".to_string());
+        let (renewed, _) = stream_credentials(&host.state, &active, &mut expired_tok).await.unwrap();
         assert_eq!(renewed, "fresh");
+        assert_eq!(expired_tok.as_deref(), Some("fresh"));
         assert_eq!(rotations.load(Ordering::SeqCst), 3);
         let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
         for _ in 0..2 {
@@ -208,6 +251,34 @@ mod tests {
         }
         assert_eq!(tickets.load(Ordering::SeqCst), 1);
         assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_credentials_preserves_token_on_truncated_200_body_without_refreshing() {
+        use axum::{body::Body, http::{Response, StatusCode}, routing::{get, post}, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = refreshes.clone();
+        let app = Router::new()
+            .route("/im/v1/auth/me", get(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{\"id\":\"owner\""))
+                    .unwrap()
+            }))
+            .route("/im/v1/auth/refresh", post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({})) }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let mut tok = Some("still-valid".to_string());
+        assert!(stream_credentials(&host.state, &active, &mut tok).await.is_none());
+        assert_eq!(tok.as_deref(), Some("still-valid"));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 0);
         server.abort();
     }
 
