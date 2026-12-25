@@ -33,6 +33,7 @@ pub fn apply_server_switch(
     state.sidebar_terminal_tickets.lock().unwrap().clear();
     state.sidebar_browser.teardown_live_all();
     state.sidebar_terminal.teardown_all_async();
+    state.close_and_clear_image_viewer();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
     let storage_key = next_cfg.storage_key();
@@ -143,6 +144,7 @@ pub(super) async fn handle_put_server(
             state.sidebar_terminal_tickets.lock().unwrap().clear();
             state.sidebar_browser.teardown_live_all();
             state.sidebar_terminal.teardown_all_async();
+            state.close_and_clear_image_viewer();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
             let missing_session = !state
                 .sessions
@@ -222,6 +224,7 @@ pub(super) async fn handle_put_server(
         state.sidebar_terminal_tickets.lock().unwrap().clear();
         state.sidebar_browser.teardown_live_all();
         state.sidebar_terminal.teardown_all_async();
+        state.close_and_clear_image_viewer();
         let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
         let daemon_session = state
             .sessions

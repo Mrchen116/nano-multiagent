@@ -164,6 +164,7 @@ pub(crate) fn persist_auth_session_from_im(
             .sidebar_browser
             .teardown_and_wipe_partitions(retired_sidebar_uuids);
         state.sidebar_terminal.teardown_all_async();
+        state.close_and_clear_image_viewer();
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     } else if !retired_sidebar_uuids.is_empty() {
@@ -253,6 +254,7 @@ pub(super) fn clear_auth_session_for_origin(state: &HostSharedState, storage_key
         .sidebar_browser
         .teardown_and_wipe_partitions(retired_sidebar_uuids);
     state.sidebar_terminal.teardown_all_async();
+    state.close_and_clear_image_viewer();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
@@ -423,6 +425,7 @@ impl HostSharedState {
             };
             if changed {
                 clear_stale_notifications(&self.paths, None);
+                self.close_and_clear_image_viewer();
                 self.ui_bridge.clear_session_navigation();
                 self.notification_center.clear_conversations(self.ui_bridge.as_ref());
                 self.notification_center.set_ws_connected(false);

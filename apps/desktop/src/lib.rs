@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod config;
 pub mod display_zoom;
 mod file_io;
+mod image_viewer_window;
 pub mod generated_contracts;
 pub mod host_server;
 pub mod local_im;
@@ -885,6 +886,12 @@ pub fn run_from_env() -> Result<(), String> {
                             coord.quit_after_history(app, state.clone());
                         }
                         "window-close" => {
+                            if crate::image_viewer_window::is_image_viewer_key_window() {
+                                if let Some(iv_win) = app.get_webview_window(crate::image_viewer_window::IMAGE_VIEWER_WINDOW_LABEL) {
+                                    let _ = iv_win.close();
+                                    return;
+                                }
+                            }
                             match crate::sidebar_browser::macos::resolve_cmd_w_action(app, &state.sidebar_browser) {
                                 crate::sidebar_browser::macos::MacosCmdWAction::ClosedPopup => {}
                                 crate::sidebar_browser::macos::MacosCmdWAction::CloseSidebarTab => {

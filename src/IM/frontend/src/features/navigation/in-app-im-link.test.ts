@@ -195,6 +195,8 @@ describe("in-app-im-link", () => {
       "/forgot-password",
       "/reset-password",
       "/auth/oauth/complete",
+      // Ephemeral standalone image viewer route (never navigated to via chat in-app links).
+      "/image-viewer",
     ]);
 
     function joinRoutePath(parent: string, segment: string): string {

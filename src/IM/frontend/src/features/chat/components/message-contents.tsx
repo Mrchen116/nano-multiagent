@@ -205,7 +205,7 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
                 lang,
                 enlargeHumanInlineEmoji,
               )
-            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} streaming={message.delivery_status === "running"} />
+            : <MarkdownContent content={visibleText} messageId={message.id} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} streaming={message.delivery_status === "running"} />
         )}
         {foldedUrls.length > 0 && (
           <span className="sr-only">

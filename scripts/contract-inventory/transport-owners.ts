@@ -40,7 +40,7 @@ const owners = {
   'host-bridge': [
     // Private telemetry worker pair; real worker lifecycle/consent/ingest covered by usage-http.test.ts.
     'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
-    'apps/desktop/src/host_server/boot_context.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
+    'apps/desktop/src/host_server/boot_context.rs', 'apps/desktop/src/image_viewer_window.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
     'src/IM/frontend/src/desktop/desktop-sidebar-stream.ts', 'src/IM/frontend/src/desktop/desktop-terminal-stream.ts',
@@ -48,6 +48,8 @@ const owners = {
     'src/IM/frontend/src/features/home/public-download-section.tsx',
     'src/IM/frontend/src/features/home/showcase-videos.tsx',
     'src/IM/frontend/src/features/chat/attachments/html-preview-bridge.ts',
+    'src/IM/frontend/src/features/chat/image-viewer/image-viewer-handoff.ts',
+    'src/IM/frontend/src/features/chat/image-viewer/standalone-image-viewer-page.tsx',
     'src/IM/frontend/src/features/chat/interactive/open-intelligent-ui/components/html-view.tsx',
     'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
     'src/IM/frontend/src/features/settings/agents/trajectory-frame-port.ts',
