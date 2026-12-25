@@ -290,7 +290,7 @@ const managementResults={
     node:managedPresence({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
     lifecycle:managementLifecycle,
     config_source:z.enum(['current','last_known','saved_only']),
-    pending_operation:z.object({operation_id:id,status:text}).nullable(),
+    pending_operation:z.object({operation_id:id,status:text,changed_keys:z.array(text).optional(),reason:z.enum(['applying','waiting_idle']).optional(),started_at:text.optional()}).nullable(),
     capabilities:managementCompactCapabilities.optional(),
     last_known_summary:record.optional(),
     catalog_error:z.object({code:text,message:text}).nullable().optional(),

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import { subscribeUserStream, type UserStreamEvent } from "../../../realtime/user-stream";
 import { lifecycleFlagsFromSnapshot, parseHealthPatch, parseWireNodeStatus } from "../../chat/agent-presence";
+import { notifyAgentConfigUpdated } from "./agent-config-toast-store";
 import type { AgentSummary, AgentConfig } from "./im-agent-config-api";
 
 interface AgentDetailStateCacheShape {
@@ -23,6 +24,14 @@ interface AgentDetailStateCacheShape {
  * - 仅 `health` / `lifecycle` / `runtime_unavailable` 变化时就地 patch `config`，绝不打断用户正在编辑的配置草稿。
  */
 export function applyAgentStatusEvent(client: QueryClient, event: UserStreamEvent): void {
+  if (event.eventType === "agent.config.updated") {
+    const agentId = typeof event.payload.agent_id === "string" ? event.payload.agent_id : null;
+    if (!agentId) return;
+    notifyAgentConfigUpdated(event.payload);
+    void client.invalidateQueries({ queryKey: ["settings", "agents", agentId] });
+    void client.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
+    return;
+  }
   if (event.eventType === "agent.channel.status_changed") {
     const agentId = typeof event.payload.agent_id === "string" ? event.payload.agent_id : null;
     const channelId = typeof event.payload.channel_id === "string" ? event.payload.channel_id : null;

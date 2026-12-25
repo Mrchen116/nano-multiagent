@@ -5,6 +5,7 @@ import { type AgentSignatures } from './agent-signatures.js';
 import { type NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
 import { type NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { type RuntimePartitions, type RuntimePartition } from './runtime-partitions.js';
 import { type NodeConfiguration } from './configuration.js';
@@ -20,7 +21,7 @@ import {
   type ManagedEventSources,
   type ManagedChannels,
 } from '@nano/personal-assistant';
-import { type AgentConfiguration } from '@nano/product-contracts';
+import { type AgentConfiguration, type ConfigurationResult } from '@nano/product-contracts';
 import { type NodeRelease } from '@nano/product-contracts/node-update';
 
 interface SessionOptions {
@@ -295,6 +296,18 @@ export function createRelaySession(options: SessionOptions) {
     },
     cancelRecovery() {
       registrationRetry?.cancel();
+    },
+    /** Report an asynchronously settled configuration result to IM over the active relay. */
+    reportConfigApplyResult(result: ConfigurationResult) {
+      if (result.status !== 'applied' && result.status !== 'rejected') return;
+      if (!relay.ready) return;
+      void relay
+        .request('agent.config.apply.result', {
+          ...result,
+          request_id: `settled:${result.operation_id}:${randomUUID()}`,
+          node_id: config.node.node_id,
+        })
+        .catch(() => {});
     },
   };
 }

@@ -74,22 +74,21 @@ def test_reject(fixture, index, key, value):
 def test_receipts(monkeypatch, tmp_path, fixture, result):
     run, pr, job = fixture
     monkeypatch.setattr(c, "ROOT", tmp_path)
-    monkeypatch.setattr(c, "REQUEST", tmp_path / "request.json")
     monkeypatch.setattr(c, "services_ok", lambda: True)
-    monkeypatch.setattr(c, "ready", lambda: True)
+    monkeypatch.setattr(c, "ready", lambda root: True)
     monkeypatch.setattr(c, "age", lambda _: 20)
     monkeypatch.setattr(c, "current", lambda *_: True)
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
-    monkeypatch.setattr(c, "read_signal", lambda _: result)
+    monkeypatch.setattr(c, "read_signal", lambda *_: result)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job, "c" * 32, 35)
+    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots(), c.services_ok))
     assert [call.kwargs["description"] for call in api.call_args_list] == [
         "claimed",
         result,
     ]
     assert api.call_args.kwargs["context"] == "Mini dispatch 24/2/" + "b" * 40
-    assert not c.REQUEST.exists()
+    assert not (c.ROOT / "request.json").exists()
 
 
 def test_no_links(monkeypatch, tmp_path):
@@ -97,7 +96,7 @@ def test_no_links(monkeypatch, tmp_path):
     (tmp_path / "out").mkdir()
     (tmp_path / "other").write_text("pass")
     (tmp_path / "out/result").symlink_to(tmp_path / "other")
-    assert not c.read_signal("result")
+    assert not c.read_signal("result", tmp_path)
 
 
 def test_base_moves_after_claim(fixture):
@@ -127,15 +126,15 @@ def test_unhealthy_services_decline_before_claim(monkeypatch, fixture):
     monkeypatch.setattr(c, "services_ok", lambda: False)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job, "c" * 32, 35)
+    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots(), c.services_ok))
     assert api.call_count == 1
     assert api.call_args.kwargs["description"] == "cloud"
 
 
 @pytest.fixture
 def dispatch(fixture, monkeypatch, tmp_path):
-    from types import SimpleNamespace
     from datetime import datetime
+    from types import SimpleNamespace
 
     run, pr, job = fixture
     start = datetime.fromisoformat("2026-12-22T13:58:37+00:00")
@@ -143,10 +142,19 @@ def dispatch(fixture, monkeypatch, tmp_path):
         started_at=start.isoformat(),
         steps=[dict(name="Wait for authenticated Mini result v2")],
     )
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    monkeypatch.setattr(c, "services_ok", lambda: True)
+    monkeypatch.setattr(
+        c,
+        "roots",
+        lambda: dict(
+            ios=tmp_path, desktop=tmp_path / "desktop", archive=tmp_path / "archive"
+        ),
+    )
     d = c.Dispatcher(Mock())
-    d.active = Mock()
-    d.active.done.return_value = False
-    d.nonce = "e" * 32
+    d.slots["ios"].active = Mock()
+    d.slots["ios"].active.done.return_value = False
+    d.slots["ios"].nonce = "e" * 32
     out = tmp_path / "out"
     out.mkdir()
     ctx = SimpleNamespace(
@@ -178,12 +186,9 @@ def dispatch(fixture, monkeypatch, tmp_path):
         return next(r for r in ctx.runs if r["id"] == rid)
 
     monkeypatch.setattr(c, "api", api)
-    monkeypatch.setattr(c, "ROOT", tmp_path)
-    monkeypatch.setattr(c, "REQUEST", tmp_path / "request.json")
-    monkeypatch.setattr(c, "services_ok", lambda: True)
     monkeypatch.setattr(c.time, "time", lambda: ctx.now)
     monkeypatch.setattr(c.time, "monotonic", lambda: ctx.now)
-    (out / "busy").write_text(f"{d.nonce} {int(ctx.now)}")
+    (out / "busy").write_text(f"{d.slots['ios'].nonce} {int(ctx.now)}")
     return ctx
 
 
@@ -195,25 +200,27 @@ def test_overlap_879_oldest_ticket_survives_handoff(dispatch, monkeypatch):
     x.jobs[25] = dict(x.job, id=35, run_id=25, started_at="2026-12-22T13:58:38+00:00")
     for offset in (10, 60, 150):
         x.now = c.datetime.fromisoformat(x.job["started_at"]).timestamp() + offset
-        (x.out / "busy").write_text(f"{d.nonce} {int(x.now)}")
+        (x.out / "busy").write_text(f"{d.slots['ios'].nonce} {int(x.now)}")
         d.poll()
     assert x.receipts == ["busy"]
-    assert d.pending == (x.run, x.job)
+    assert d.slots["ios"].pending == (x.run, x.job)
     d.pool.submit.assert_not_called()
     x.now += 9
-    d.active.done.return_value = True
+    d.slots["ios"].active.done.return_value = True
     d.poll()
     x.now += 11
     (x.out / "ready").write_text(str(int(x.now)))
     d.poll()
-    d.pool.submit.assert_called_once_with(c.execute, x.run, x.job, d.nonce, 220)
+    d.pool.submit.assert_called_once_with(
+        c.execute, x.run, x.job, d.slots["ios"].nonce, 220, d.guard
+    )
 
     def finish(_):
         import json
 
-        request = json.loads(c.REQUEST.read_text())
-        assert request == dict(nonce=d.nonce, sha="b" * 40, journey=False)
-        (x.out / d.nonce).write_text("fail")
+        request = json.loads((c.ROOT / "request.json").read_text())
+        assert request == dict(nonce=d.slots["ios"].nonce, sha="b" * 40, journey=False)
+        (x.out / d.slots["ios"].nonce).write_text("fail")
 
     monkeypatch.setattr(c.time, "sleep", finish)
     fn, *args = d.pool.submit.call_args.args
@@ -231,18 +238,18 @@ def test_no_extension(dispatch, kind, monkeypatch):
     elif kind == "stale":
         x.now += 16
     elif kind == "nonce":
-        x.router.nonce = "d" * 32
+        x.router.slots["ios"].nonce = "d" * 32
     elif kind == "legacy":
         x.job["steps"] = []
     elif kind == "production":
         monkeypatch.setattr(c, "services_ok", lambda: False)
     elif kind == "stopped":
-        (c.ROOT / ("stop-" + x.router.nonce)).touch()
+        (c.ROOT / ("stop-" + x.router.slots["ios"].nonce)).touch()
     elif kind == "late":
         x.now += 35
-        (x.out / "busy").write_text(f"{x.router.nonce} {int(x.now)}")
+        (x.out / "busy").write_text(f"{x.router.slots['ios'].nonce} {int(x.now)}")
     x.router.poll()
-    assert not x.receipts and not x.router.pending
+    assert not x.receipts and not x.router.slots["ios"].pending
 
 
 @pytest.mark.parametrize("kind", ["expired", "cancelled", "attempt", "lost"])
@@ -255,7 +262,7 @@ def test_reservation_invalidated(dispatch, kind):
         x.router.poll()
         assert x.receipts == ["busy", "cloud:unavailable"]
     else:
-        x.router.active.done.return_value = True
+        x.router.slots["ios"].active.done.return_value = True
         if kind == "expired":
             x.now += 189
         if kind == "cancelled":
@@ -265,7 +272,7 @@ def test_reservation_invalidated(dispatch, kind):
         (x.out / "ready").write_text(str(int(x.now)))
         x.router.poll()
         assert x.receipts == ["busy"]
-    assert not x.router.pending
+    assert not x.router.slots["ios"].pending
     x.router.pool.submit.assert_not_called()
 
 
@@ -277,10 +284,10 @@ def test_reason_version(dispatch, legacy, expected, monkeypatch):
     if legacy:
         x.job.pop("steps")
     (x.out / "ready").write_text(str(int(x.now)))
-    (x.out / x.router.nonce).write_text("cloud")
-    (x.out / (x.router.nonce + ".reason")).write_text("download")
+    (x.out / x.router.slots["ios"].nonce).write_text("cloud")
+    (x.out / (x.router.slots["ios"].nonce + ".reason")).write_text("download")
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
-    c.execute(x.run, x.job, x.router.nonce, 35)
+    c.execute(x.run, x.job, x.router.slots["ios"].nonce, 35, x.router.guard)
     assert x.receipts == ["claimed", expected]
 
 
@@ -306,7 +313,7 @@ def test_ready_during_final_github_recheck(dispatch, monkeypatch):
     x = dispatch
     x.router.poll()
     x.now += 29
-    x.router.active.done.return_value = True
+    x.router.slots["ios"].active.done.return_value = True
     original = c.current
 
     def current(*args):
@@ -318,6 +325,157 @@ def test_ready_during_final_github_recheck(dispatch, monkeypatch):
     monkeypatch.setattr(c, "current", current)
     x.router.poll()
     x.router.pool.submit.assert_called_once_with(
-        c.execute, x.run, x.job, x.router.nonce, 220
+        c.execute, x.run, x.job, x.router.slots["ios"].nonce, 220, x.router.guard
     )
     assert x.receipts == ["busy"]
+
+
+@pytest.mark.parametrize("task", ["desktop", "archive"])
+def test_new_context_and_exact_name(fixture, monkeypatch, task):
+    run, pr, job = fixture
+    job["name"] = job["name"].replace("iOS", task)
+    assert c.matches(run, pr, job)
+    api = Mock()
+    monkeypatch.setattr(c, "api", api)
+    c.notify(run, job, "cloud:production")
+    assert (
+        api.call_args.kwargs["context"] == "Mini dispatch 24/2/" + "b" * 40 + "/" + task
+    )
+    assert api.call_args.kwargs["description"] == "cloud:production"
+    job["name"] = job["name"].replace("false", "true")
+    assert bool(c.matches(run, pr, job)) == (task == "desktop")
+
+
+def test_live_job_flag_substitution(dispatch, monkeypatch):
+    x = dispatch
+    original = c.api
+
+    def api(path, **kw):
+        if path.startswith("actions/jobs/"):
+            return dict(x.job, name=x.job["name"].replace("false", "true"))
+        return original(path, **kw)
+
+    monkeypatch.setattr(c, "api", api)
+    assert not c.current(x.run, x.job)
+
+
+def test_recovery_requires_new_ready(tmp_path):
+    request = tmp_path / "request.json"
+    request.write_text('{"nonce":"123"}')
+    (tmp_path / "lease-123").touch()
+    (tmp_path / "out").mkdir()
+    ready = tmp_path / "out/ready"
+    ready.write_text(str(int(c.time.time())))
+    c.recover(tmp_path)
+    assert not request.exists() and not (tmp_path / "lease-123").exists()
+    assert not c.ready(tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["desktop", "archive"])
+def test_pending_by_task(dispatch, monkeypatch, kind):
+    x = dispatch
+    x.job["name"] = x.job["name"].replace("iOS", kind)
+    (c.ROOT / (kind + "-enabled")).touch()
+    monkeypatch.setattr(c, "safe_files", lambda *_: True)
+    x.router.poll()
+    if kind == "archive":
+        assert x.receipts == []
+        return
+    assert x.receipts == ["busy:60"]
+    x.now += 60
+    x.router.poll()
+    assert x.receipts == ["busy:60", "cloud:busy-timeout"]
+    x.router.pool.submit.assert_not_called()
+
+
+def test_protected_rename_or_truncated_files(fixture, monkeypatch):
+    run, pr, _ = fixture
+    changed = [dict(filename="app.md")]
+    pr["changed_files"] = 1
+    monkeypatch.setattr(c, "api", lambda path: changed if "files?" in path else pr)
+    assert c.safe_files(run)
+    changed[0]["previous_filename"] = ".github/workflows/ci.yml"
+    assert not c.safe_files(run)
+    changed[0].pop("previous_filename")
+    pr["changed_files"] = 101
+    assert not c.safe_files(run)
+
+
+def test_same_run_two_jobs_and_restart(dispatch, monkeypatch):
+    x = dispatch
+    d = x.router
+    x.jobs[25] = dict(x.job, id=35, name=x.job["name"].replace("iOS", "desktop"))
+    (c.ROOT / "desktop-enabled").touch()
+    api = c.api
+
+    def both(path, **kw):
+        if "jobs?" in path:
+            return {"jobs": list(reversed(x.jobs.values()))}
+        return api(path, **kw)
+
+    calls = Mock(side_effect=both)
+    monkeypatch.setattr(c, "api", calls)
+    files = Mock(return_value=True)
+    monkeypatch.setattr(c, "safe_files", files)
+    d.poll()
+    assert x.receipts == ["busy", "busy:60"]
+    d.poll()
+    d.poll()
+    files.assert_called_once()
+    assert sum("jobs?" in call.args[0] for call in calls.call_args_list) == 2
+    after = c.Dispatcher(Mock())
+    (x.out / "ready").write_text(str(int(x.now)))
+    after.poll()
+    after.pool.submit.assert_not_called()
+
+
+def test_dynamic_window_not_extended_and_expired_on_final_query(dispatch, monkeypatch):
+    x = dispatch
+    x.job["name"] = x.job["name"].replace("iOS", "desktop")
+    (c.ROOT / "desktop-enabled").touch()
+    (c.ROOT / "prediction.json").write_text(
+        '{"ios_seconds":300,"cloud_wait_seconds":200}'
+    )
+    monkeypatch.setattr(c, "safe_files", lambda *_: True)
+    x.router.slots["ios"].started = x.now - 190
+    x.router.poll()
+    assert x.receipts == ["busy:125"]
+    x.now += 124
+    x.router.slots["ios"].active.done.return_value = True
+
+    def final(*_):
+        x.now += 2
+        return True
+
+    monkeypatch.setattr(c, "current", final)
+    x.router.poll()
+    assert x.receipts == ["busy:125", "cloud:busy-timeout"]
+    x.router.pool.submit.assert_not_called()
+
+
+def test_desktop_result_bound_to_own_worker(dispatch, monkeypatch):
+    import json
+
+    x = dispatch
+    x.job["name"] = x.job["name"].replace("iOS", "desktop").replace("false", "true")
+    root = x.router.guard.roots["desktop"]
+    out = root / "out"
+    out.mkdir(parents=True)
+    (out / "ready").write_text(str(int(x.now)))
+    nonce = "d" * 32
+    (x.out / nonce).write_text("pass")
+    (out / ("e" * 32)).write_text("pass")
+
+    def finish(_):
+        assert (root / ("lease-" + nonce)).read_text() == str(int(x.now))
+        assert json.loads((root / "request.json").read_text()) == dict(
+            nonce=nonce, sha="b" * 40, journey=True
+        )
+        (out / nonce).write_text("cloud")
+        (out / (nonce + ".reason")).write_text("withdrawn")
+
+    monkeypatch.setattr(c.time, "sleep", finish)
+    c.execute(x.run, x.job, nonce, 35, x.router.guard)
+    assert x.receipts == ["claimed", "fail"]
+    assert not (root / ("lease-" + nonce)).exists()
+    assert not (root / "request.json").exists()

@@ -190,6 +190,7 @@ const routes = {
   '/im/v1/nodes/:node_id/agents': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/approval': read,
   '/im/v1/nodes/:node_id/browser': route({ POST: 'json' }),
+  '/im/v1/nodes/:node_id/desktop-control/ensure': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/capabilities': read,
   '/im/v1/nodes/:node_id/config': route({ PATCH: 'json' }),
   '/im/v1/nodes/:node_id/prompt-preview': route({ POST: 'json' }),

@@ -1,17 +1,74 @@
 import Foundation
 import Observation
 
+/// Request payload for `POST /im/v1/message-receipts`.
+struct MessageReceiptsRequestBody: Encodable, Sendable, IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.chatRelayReceipts]
+    let message_ids: [String]
+    let read_message_ids: [String]?
+
+    init(message_ids: [String], read_message_ids: [String]? = nil) {
+        self.message_ids = message_ids
+        self.read_message_ids = read_message_ids
+    }
+}
+
+/// Request payload for `POST /im/v1/conversations/:conversation_id/read`.
+struct MarkConversationReadBody: Encodable, Sendable, IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.chatMarkConversationRead]
+    let last_read_message_id: String
+    let receipt_message_ids: [String]?
+
+    init(last_read_message_id: String, receipt_message_ids: [String]? = nil) {
+        self.last_read_message_id = last_read_message_id
+        self.receipt_message_ids = receipt_message_ids
+    }
+}
+
+extension ChatMessage {
+    /// True when the message originated from an external bridged peer whose `sender_user_id` mirrors the owner.
+    var isExternalPeerSender: Bool {
+        sender.avatar_id?.hasPrefix("external:") == true
+    }
+
+    /// True when the viewer should acknowledge delivery or read receipts for this message.
+    func requiresRecipientReceipt(for userID: String) -> Bool {
+        receipts_requested == true && (sender_user_id != userID || isExternalPeerSender)
+    }
+}
+
 @MainActor @Observable
 final class ChatReadReceipts {
+    private struct Acknowledgment: Decodable, Sendable, IMHTTPReply {
+        static let imReplies: Set<IMNativeOperation> = [.chatRelayReceipts]
+        let ok: Bool
+    }
+
     private(set) var unreadThreads: [String: [UnreadThreadSummary]] = [:]
     @ObservationIgnored private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
 
     @ObservationIgnored private var deliveryTask: Task<Void, Never>?
     @ObservationIgnored private var pendingDelivery: Set<String> = []
+    @ObservationIgnored private var confirmedDelivery: Set<String> = []
+
+    @ObservationIgnored private var readTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingRead: Set<String> = []
+    @ObservationIgnored private(set) var confirmedRead: Set<String> = []
+
+    @ObservationIgnored var retrySleep: @Sendable (TimeInterval) async throws -> Void = {
+        try await Task.sleep(for: .seconds($0))
+    }
+
+    private static func isPermanentClientError(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return false }
+        return (400..<500).contains(api.status) && ![401, 408, 429].contains(api.status)
+    }
 
     func stop() {
         deliveryTask?.cancel()
         deliveryTask = nil
+        readTask?.cancel()
+        readTask = nil
     }
 
     func reset() {
@@ -19,6 +76,9 @@ final class ChatReadReceipts {
         threadReads.removeAll()
         unreadThreads.removeAll()
         pendingDelivery.removeAll()
+        confirmedDelivery.removeAll()
+        pendingRead.removeAll()
+        confirmedRead.removeAll()
     }
 
     func observeRead(_ id: String, rootID: String, remaining: Int) {
@@ -69,31 +129,68 @@ final class ChatReadReceipts {
     }
 
     func confirmMessageDelivery(_ ids: [String], client: IMClient) {
-        pendingDelivery.formUnion(ids)
+        pendingDelivery.formUnion(ids.filter { !$0.isEmpty && !$0.contains(":relay:") && !confirmedDelivery.contains($0) })
         guard deliveryTask == nil, !pendingDelivery.isEmpty else { return }
         deliveryTask = Task { [weak self] in
             guard let self else { return }
-            struct Acknowledgment: Decodable, Sendable, IMHTTPReply {
-                static let imReplies: Set<IMNativeOperation> = [.chatRelayReceipts]
-                let ok: Bool
-            }
-            var delay = 1.0
+            var delay: TimeInterval = 1.0
             while !Task.isCancelled, !pendingDelivery.isEmpty {
                 let batch = Array(pendingDelivery.prefix(100))
                 do {
-                    let _: Acknowledgment = try await client.send("/im/v1/message-receipts", body: ["message_ids": batch])
-                } catch let error as APIError where (400..<500).contains(error.status) && ![408, 429].contains(error.status) {
-                    // The server rejected this batch permanently.
+                    let _: Acknowledgment = try await client.send(
+                        "/im/v1/message-receipts",
+                        body: MessageReceiptsRequestBody(message_ids: batch)
+                    )
+                } catch let error where Self.isPermanentClientError(error) {
+                    // The server rejected this batch permanently (4xx except 401/408/429).
+                    guard !Task.isCancelled else { return }
+                    pendingDelivery.subtract(batch)
+                    delay = 1
+                    continue
                 } catch {
-                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    do { try await retrySleep(delay) } catch { return }
                     delay = min(30, delay * 2)
                     continue
                 }
                 guard !Task.isCancelled else { return }
                 pendingDelivery.subtract(batch)
+                confirmedDelivery.formUnion(batch)
                 delay = 1
             }
             if !Task.isCancelled { deliveryTask = nil }
+        }
+    }
+
+    func confirmMessageRead(_ ids: [String], client: IMClient) {
+        pendingRead.formUnion(ids.filter { !$0.isEmpty && !$0.contains(":relay:") && !confirmedRead.contains($0) })
+        guard readTask == nil, !pendingRead.isEmpty else { return }
+        readTask = Task { [weak self] in
+            guard let self else { return }
+            var delay: TimeInterval = 1.0
+            while !Task.isCancelled, !pendingRead.isEmpty {
+                let batch = Array(pendingRead.prefix(100))
+                do {
+                    let _: Acknowledgment = try await client.send(
+                        "/im/v1/message-receipts",
+                        body: MessageReceiptsRequestBody(message_ids: [], read_message_ids: batch)
+                    )
+                } catch let error where Self.isPermanentClientError(error) {
+                    // Permanently rejected (4xx except 401/408/429); drop without marking confirmed.
+                    guard !Task.isCancelled else { return }
+                    pendingRead.subtract(batch)
+                    delay = 1
+                    continue
+                } catch {
+                    do { try await retrySleep(delay) } catch { return }
+                    delay = min(30, delay * 2)
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                pendingRead.subtract(batch)
+                confirmedRead.formUnion(batch)
+                delay = 1
+            }
+            if !Task.isCancelled { readTask = nil }
         }
     }
 }
@@ -108,9 +205,20 @@ struct ChatReadSubmission {
     let receipts: ChatReadReceipts
 
     @discardableResult
-    private func submitReadBoundary(_ id: String, messageID: String, request: ChatStore.ReadRequest) async -> Error? {
+    private func submitReadBoundary(
+        _ id: String,
+        messageID: String,
+        receiptMessageIDs: [String]? = nil,
+        request: ChatStore.ReadRequest
+    ) async -> Error? {
         do {
-            let updated: Conversation = try await client.send("/im/v1/conversations/\(id.pathComponent)/read", body: ["last_read_message_id": messageID])
+            let updated: Conversation = try await client.send(
+                "/im/v1/conversations/\(id.pathComponent)/read",
+                body: MarkConversationReadBody(
+                    last_read_message_id: messageID,
+                    receipt_message_ids: receiptMessageIDs
+                )
+            )
             guard await session.isCurrent(request) else { return nil }
             do {
                 try await conversationUpdates.persistConversation(updated, request: request)
@@ -127,13 +235,16 @@ struct ChatReadSubmission {
         }
     }
 
-    func markRead(_ id: String, messageID: String) async {
-        guard session.selectedID == id, let request = try? await session.readRequest() else { return }
-        _ = await submitReadBoundary(id, messageID: messageID, request: request)
+    @discardableResult
+    func markRead(_ id: String, messageID: String, receiptMessageIDs: [String]? = nil) async -> Bool {
+        guard session.selectedID == id, let request = try? await session.readRequest() else { return false }
+        return await submitReadBoundary(id, messageID: messageID, receiptMessageIDs: receiptMessageIDs, request: request) == nil
     }
 
     /// Marks an entire conversation (main timeline + all unread threads) as read from the chat list,
     /// fetching authoritative server tails instead of trusting potentially stale local caches.
+    /// Explicitly passes `receipt_message_ids: []` to clear the reader's unread badge without marking
+    /// unseen messages read for senders.
     func markConversationAllRead(_ id: String) async {
         guard let chat = (inbox.inspectedConversation?.id == id ? inbox.inspectedConversation : inbox.conversations.first(where: { $0.id == id })) else { return }
         let token = session.epoch
@@ -148,7 +259,7 @@ struct ChatReadSubmission {
                     guard item.type == "message", let msg = item.message, !msg.id.contains(":relay:") else { return nil }
                     return msg.id
                 }).first, let request = try? await session.readRequest() {
-                    if let err = await submitReadBoundary(id, messageID: latestMainID, request: request) {
+                    if let err = await submitReadBoundary(id, messageID: latestMainID, receiptMessageIDs: [], request: request) {
                         firstError = firstError ?? err.localizedDescription
                     }
                 }
@@ -197,7 +308,7 @@ struct ChatReadSubmission {
                             continue
                         }
                         guard let replyID = pair.replyID, let request = try? await session.readRequest() else { continue }
-                        if let err = await submitReadBoundary(id, messageID: replyID, request: request) {
+                        if let err = await submitReadBoundary(id, messageID: replyID, receiptMessageIDs: [], request: request) {
                             firstError = firstError ?? err.localizedDescription
                         } else {
                             history.zeroCachedThreadUnread(conversationID: id, rootID: pair.rootID)

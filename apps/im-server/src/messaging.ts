@@ -1,6 +1,6 @@
 import { agentMessageSources } from './pa-principal.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
-import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { chatHttp, chatRelayHttp, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
 import {
   isViewerAgentOwner,
@@ -99,7 +99,7 @@ import { conversationAccess, conversationRowAccess, qualifiedUser, readableConve
 import { searchMessages } from './message-search.js';
 import { extractAnnotationSearchText, summarizeBatchAnnotations } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
-import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
+import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, resolveMainUnreadAnchor, resolveThreadUnreadAnchor, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
 import { WorkerPermissionCards } from './worker-permission-cards.js';
@@ -1382,7 +1382,7 @@ export class Messaging {
     return timezone;
   }
   /** Persist a task event inside the caller's graph transaction; never publish early. */
-  persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
+  persistTaskNotice(id: string, sender: string, content: string, metadata: ChatSystemNotice, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
     const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,
       ...(this.ctx.now ? {created_at:new Date(this.ctx.now()).toISOString()} : {}),...(threadRootId?{thread_root_id:threadRootId}:{})});
     this.queueTaskNotice(m,contextOnlyAgentId);
@@ -2056,7 +2056,19 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (cursorOnly && !qualifiedUser(db, p.id)) fail(403, "account access required");
     const max_event_id = one(db, "SELECT COALESCE(MAX(event_id),0) AS n FROM conversation_events")!.n;
     const cleanup = all(db,'SELECT * FROM conversation_execution_cleanup').filter(row=>conversationAccess(db,row.conversation_id,p.id));
-    const snapshot = {max_event_id, contacts_revision:contactsRevision(db),...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
+    const pendingReceipts = all(db, `
+      SELECT r.message_id FROM message_receipts r
+      JOIN messages m ON m.id=r.message_id
+      JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.user_id=r.recipient_id
+      WHERE r.recipient_id=? AND r.status=0
+      ORDER BY m.rowid DESC LIMIT 500
+    `, p.id).map(row => String(row.message_id));
+    const snapshot = {
+      max_event_id,
+      contacts_revision:contactsRevision(db),
+      ...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {}),
+      ...(pendingReceipts.length ? {pending_receipt_message_ids:pendingReceipts} : {}),
+    };
     return cursorOnly ? chatRelayHttp.syncCursor.response.parse(snapshot) : chatRelayHttp.sync.response.parse(attachHumanAvatars(db,{items:s.conversations(p.id),...snapshot}));
   } });
   app.route({ ...chatRoute('getConversation'), handler: (req) => {
@@ -2249,10 +2261,17 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
     const publishContacts = projectContactChanges(ctx, id);
     const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
+    let removedPendingReceipts = 0;
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
+      removedPendingReceipts = Number(db.prepare(`
+        DELETE FROM message_receipts
+        WHERE recipient_id=? AND status=0
+          AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)
+      `).run(uid, id).changes);
     }, notice => s.queueTaskNotice(notice));
+    if (removedPendingReceipts > 0) s.event(id, null, 'message.receipts_changed', {});
     publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -2280,12 +2299,21 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const conv = one(db, 'SELECT type, external_source FROM conversations WHERE id=?', id);
     const tracksThreads = !conv?.external_source;
     const topic = tracksThreads ? (m.thread_root_id ?? null) : null;
+    const receiptMessageIds = boundary.data.receipt_message_ids;
+    const isMember = Boolean(one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', id, p.id));
     let remainingThreadUnread: number | undefined;
     const changed = transaction(db, () => {
       if (topic) remainingThreadUnread = markThreadRead(db, id, topic, p.id, lastRead, m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
         WHERE conversation_id=? AND user_id=? AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<=?`)
         .run(lastRead, listUnread(db, id, p.id, m.rowid), id, p.id, m.rowid);
+      if (!isMember) return 0;
+      if (receiptMessageIds !== undefined) {
+        if (!receiptMessageIds.length) return 0;
+        return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
+          (SELECT id FROM messages WHERE conversation_id=? AND id IN (SELECT value FROM json_each(?))${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
+          .run(p.id, id, JSON.stringify(receiptMessageIds), ...(tracksThreads ? [topic] : [])).changes;
+      }
       return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
         (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
         .run(p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])).changes;
@@ -2314,13 +2342,24 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const input = chatRelayHttp.receipts.body.safeParse(body(req));
     if (!input.success) fail(400,'invalid message IDs');
     const ids = input.data.message_ids;
-    const changed = transaction(db, () => all(db,`
-      UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
-        AND message_id IN (SELECT value FROM json_each(?))
-        AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
-          ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
-      RETURNING message_id
-    `,p.id,JSON.stringify(ids),p.id));
+    const readIds = input.data.read_message_ids ?? [];
+    const changed = transaction(db, () => {
+      const delivered = ids.length ? all(db, `
+        UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
+          AND message_id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
+            ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
+        RETURNING message_id
+      `, p.id, JSON.stringify(ids), p.id) : [];
+      const read = readIds.length ? all(db, `
+        UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2
+          AND message_id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
+            ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
+        RETURNING message_id
+      `, p.id, JSON.stringify(readIds), p.id) : [];
+      return [...delivered, ...read];
+    });
     const conversations = new Set(changed.map(row=>s.records.find(row.message_id)?.conversation_id));
     for (const id of conversations) if (id) s.event(id,null,'message.receipts_changed',{});
     return chatRelayHttp.receipts.response.parse({ok:true});
@@ -2451,8 +2490,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const replies = limit === undefined
       ? rows.map(row => s.records.senderView(s.message(row.id),reader))
       : s.records.historyPage(id,rows.map(row => row.id),false,reader);
+    const threadUnreadAnchor = !q.before && !q.from_cursor && p.kind !== 'gateway'
+      ? resolveThreadUnreadAnchor(db, id, root, reader)
+      : undefined;
     const res = {
       ...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}),
+      ...(threadUnreadAnchor ?? {}),
       root:s.records.senderView(s.message(root),reader), following:follow?.following===1,
       items:replies.map(message => ({type:'message',message})),
     };
@@ -2578,10 +2621,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const page = rows.slice(0, limit).reverse();
     const items = historyItems(id, page, p.id, q.view === "summary");
     const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    const mainUnreadAnchor = !q.before_message_id && p.kind !== "gateway" ? resolveMainUnreadAnchor(db, id, p.id) : undefined;
     const res = {
       items,
       ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
       ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
+      ...(mainUnreadAnchor ?? {}),
       next_before_message_id: more ? page[0]!.id : null,
       execution_cleanup_revision:executionCleanupRevision(ctx,id),
     };

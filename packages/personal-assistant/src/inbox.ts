@@ -79,7 +79,7 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,data TEXT);
       CREATE TABLE IF NOT EXISTS reads(session_id TEXT,call_id TEXT,fragments TEXT,body TEXT,digest TEXT,PRIMARY KEY(session_id,call_id));
       CREATE TABLE IF NOT EXISTS computer_clipboard_claims(owner TEXT,message TEXT,PRIMARY KEY(owner,message));
-      CREATE TABLE IF NOT EXISTS query_reads(session_id TEXT,call_id TEXT,fragments TEXT,digest TEXT,PRIMARY KEY(session_id,call_id));
+      CREATE TABLE IF NOT EXISTS query_reads(session_id TEXT,call_id TEXT,fragments TEXT,digest TEXT,body TEXT,PRIMARY KEY(session_id,call_id));
       CREATE TABLE IF NOT EXISTS wakes(agent_id TEXT PRIMARY KEY,watermark INTEGER);
       CREATE TABLE IF NOT EXISTS inbox_notifications(session_id TEXT,input_id TEXT,agent_id TEXT,seqs TEXT,summary TEXT,delivered INTEGER DEFAULT 0,PRIMARY KEY(session_id,input_id));
       CREATE TABLE IF NOT EXISTS inbox_schedule(ord INTEGER PRIMARY KEY,seq INTEGER UNIQUE NOT NULL,agent_id TEXT NOT NULL,due_at INTEGER NOT NULL,notified INTEGER NOT NULL DEFAULT 0);
@@ -119,6 +119,9 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS inbox_dispatches(seq INTEGER PRIMARY KEY,session_id TEXT NOT NULL,input_id TEXT NOT NULL,relay_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS inbox_dispatches_session ON inbox_dispatches(session_id,input_id);
     `);
+    const queryReadColumns = (this.db.prepare('PRAGMA table_info(query_reads)').all() as {name:string}[]).map(c => c.name);
+    if (!queryReadColumns.includes('body'))
+      this.db.exec('ALTER TABLE query_reads ADD COLUMN body TEXT');
     const relayReceiptColumns = (this.db.prepare('PRAGMA table_info(relay_receipts)').all() as {name:string}[]).map(c => c.name);
     if (!relayReceiptColumns.includes('read_pending'))
       this.db.exec('ALTER TABLE relay_receipts ADD COLUMN read_pending INTEGER NOT NULL DEFAULT 0');
@@ -547,6 +550,37 @@ export class InboxStore {
         coalesce((SELECT min(read_pending,1) FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),0))`)
         .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), input.agent_id, input.message.id, input.agent_id, input.message.id);
       this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
+    });
+  }
+  /**
+   * Advance delegated-thread relay receipts after the Worker's model genuinely consumed the messages.
+   *
+   * Advances `accepted -> sent` (`confirmed=0`) and `read_pending: 0 -> 1` (strictly guarding
+   * `read_pending = 0` so already-confirmed `read_pending = 2` never regresses).
+   *
+   * Args:
+   *   agentId: Owner Agent ID.
+   *   messageIds: Canonical IM message IDs proven consumed by the Worker model.
+   */
+  markDelegatedDeliveredAndRead(agentId: string, messageIds: readonly string[]): void {
+    if (this.deletedAgent(agentId) || !messageIds.length) return;
+    const unique = [...new Set(messageIds.filter(id => typeof id === 'string' && id.length > 0))];
+    if (!unique.length) return;
+    const encoded = JSON.stringify(unique);
+    writeTransaction(this.db, () => {
+      this.db.prepare(`
+        UPDATE relay_receipts
+        SET status='sent', confirmed=0
+        WHERE agent_id=? AND message_id IN (SELECT value FROM json_each(?))
+          AND confirmed>=0 AND status='accepted'
+      `).run(agentId, encoded);
+      this.db.prepare(`
+        UPDATE relay_receipts
+        SET read_pending=1
+        WHERE agent_id=? AND message_id IN (SELECT value FROM json_each(?))
+          AND confirmed>=0 AND status!='skipped'
+          AND read_pending=0 AND json_extract(input,'$.metadata.agent_receipt')=1
+      `).run(agentId, encoded);
     });
   }
   /** Check whether an Agent currently has any unconsumed Inbox messages for one exact canonical target. */
@@ -1421,12 +1455,30 @@ export class InboxStore {
     return this.db.prepare('INSERT OR IGNORE INTO computer_clipboard_claims VALUES(?,?)').run(owner,id).changes === 1;
   }
 
-  prepareRead(session: string, call: string, content: { type: string; text?: string }[]): void {
+  prepareRead(session: string, call: string, content: { type: string; text?: string }[], redacted = false): void {
     const row = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
-    if (!row || content[0]?.text !== row.body || content.filter(part => part.type === 'image').length !== this.imageReferences(session, call).length) throw new Error('Incomplete prepared inbox content');
-    // A mixed page may retain only some of its images when the scope narrows.
-    const digest=content.length>1?JSON.stringify(content.map(block=>hash(JSON.stringify(block)))):hash(JSON.stringify(content));
-    this.db.prepare('INSERT INTO read_content VALUES(?,?,?) ON CONFLICT(session_id,call_id) DO UPDATE SET digest=excluded.digest').run(session,call,digest);
+    if (row) {
+      const text = content[0]?.type === 'text' ? content[0].text : undefined;
+      const textValid = redacted
+        ? typeof text === 'string' && text.length > 0 && matchesRedactedMessageIds(row.body, text, 'id')
+        : text === row.body;
+      if (!textValid || content.filter(part => part.type === 'image').length !== this.imageReferences(session, call).length) {
+        throw new Error('Incomplete prepared inbox content');
+      }
+      // A mixed page may retain only some of its images when the scope narrows.
+      const digest = content.length > 1 ? JSON.stringify(content.map(block => hash(JSON.stringify(block)))) : hash(JSON.stringify(content));
+      this.db.prepare('INSERT INTO read_content VALUES(?,?,?) ON CONFLICT(session_id,call_id) DO UPDATE SET digest=excluded.digest').run(session, call, digest);
+      return;
+    }
+    if (redacted) {
+      const queryRow = this.db.prepare('SELECT body FROM query_reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string | null } | undefined;
+      const text = content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
+      if (queryRow?.body && typeof text === 'string' && text.length > 0 && matchesRedactedMessageIds(queryRow.body, text, 'message_id')) {
+        this.db.prepare('UPDATE query_reads SET digest=? WHERE session_id=? AND call_id=?').run(hash(text), session, call);
+        return;
+      }
+    }
+    throw new Error('Incomplete prepared inbox content');
   }
   /** Carry recent, already consumed chat text and confirmed public replies across a root change. */
   architectureHandoff(agent: string, session: string): string {
@@ -1506,8 +1558,9 @@ export class InboxStore {
       selected.push({ seq: row.seq, part: 0 });
     }
     if (!selected.length) return;
-    const digest = hash(JSON.stringify(projectedResult));
-    this.db.prepare('INSERT OR REPLACE INTO query_reads VALUES(?,?,?,?)').run(session, call, JSON.stringify(selected), digest);
+    const body = JSON.stringify(projectedResult);
+    const digest = hash(body);
+    this.db.prepare('INSERT OR REPLACE INTO query_reads(session_id,call_id,fragments,digest,body) VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(selected), digest, body);
   }
 
   /** Return canonical source refs committed by a read_messages call, if any. */
@@ -1982,4 +2035,25 @@ export class InboxStore {
     });
   }
   close(): void { this.db.close(); }
+}
+
+function matchesRedactedMessageIds(expectedJson: string, actualJson: string, idField: 'id' | 'message_id'): boolean {
+  try {
+    const expected = JSON.parse(expectedJson) as { target?: unknown; messages?: unknown };
+    const actual = JSON.parse(actualJson) as { target?: unknown; messages?: unknown };
+    if (!expected || typeof expected !== 'object' || !actual || typeof actual !== 'object') return false;
+    if (expected.target !== undefined && actual.target !== expected.target) return false;
+    if (!Array.isArray(expected.messages) || !Array.isArray(actual.messages)) return false;
+    if (expected.messages.length !== actual.messages.length) return false;
+    for (let i = 0; i < expected.messages.length; i++) {
+      const expItem = expected.messages[i] as Record<string, unknown> | null | undefined;
+      const actItem = actual.messages[i] as Record<string, unknown> | null | undefined;
+      if (!expItem || !actItem || typeof expItem[idField] !== 'string' || expItem[idField] !== actItem[idField]) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

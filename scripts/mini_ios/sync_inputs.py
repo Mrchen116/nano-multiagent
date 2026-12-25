@@ -33,7 +33,17 @@ def _inputs():
             # catalog time too when only the linked JSON changes.
             link = os.readlink(path)
             target = Path(os.path.normpath(path.parent / link))
-            if target.parent != Path("src/IM/shared") or target not in hashes:
+            fixture = Path(
+                "packages/product-contracts/tests/fixtures/capabilities.json"
+            )
+            if (
+                path == Path("src/IM/ios/Tests/capabilities.json")
+                and link == f"../../../../{fixture}"
+                and fixture.resolve() == Path.cwd() / fixture
+                and fixture.is_file()
+            ):
+                visit(fixture)
+            elif target.parent != Path("src/IM/shared") or target not in hashes:
                 raise ValueError("unsupported iOS input link")
             data = (link + hashes[target]).encode()
         elif stat.S_ISREG(mode):
@@ -110,5 +120,5 @@ def prepare(cache, pending, environment):
 
 if __name__ == "__main__":
     prepare(
-        Path.home() / "mini-ios/DerivedData", Path("../inputs.pending"), sys.argv[1:]
+        Path(os.environ["NANO_IOS_BUILD_ROOT"]), Path("../inputs.pending"), sys.argv[1:]
     )

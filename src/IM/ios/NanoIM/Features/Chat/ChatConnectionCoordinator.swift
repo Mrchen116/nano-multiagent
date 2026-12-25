@@ -213,6 +213,7 @@ extension ChatStore {
                 guard token == epoch, !Task.isCancelled else { return }
                 guard currentUser.accountEnabled else { connection = .deactivated; return }
                 receipts.confirmMessageDelivery([], client: client)
+                receipts.confirmMessageRead([], client: client)
                 let request = try await readRequest()
                 let sync: SyncSnapshot
                 do {
@@ -226,6 +227,7 @@ extension ChatStore {
                 }
                 guard token == epoch, !Task.isCancelled else { return }
                 guard !connection.requiresSignOut else { return }
+                receipts.confirmMessageDelivery(sync.pending_receipt_message_ids ?? [], client: client)
                 // A content snapshot cannot prove that the real-time stream is usable.
                 fullSyncSucceeded(request)
                 directory.contactsChanged(nil)

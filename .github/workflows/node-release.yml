@@ -37,7 +37,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: node-release-${{ inputs.version }}
@@ -125,6 +125,45 @@ jobs:
       usage_distribution: ${{ inputs.usage_distribution }}
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
+  mac-15:
+    name: Release wire contracts (macos-15)
+    needs: source
+    if: needs.source.outputs.desktop == 'true'
+    permissions:
+      contents: read
+    runs-on: macos-15
+    steps:
+      # Use the workflow's checks even when releasing a commit predating this script.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: cp .github/scripts/mac-wire.sh "$RUNNER_TEMP/mac-wire.sh"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
+          restore-keys: npm-frontend-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Run Mac wire contracts
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: bash "$RUNNER_TEMP/mac-wire.sh" true
+
   sign-macos:
     needs: [source, desktop]
     if: needs.source.outputs.desktop == 'true' && inputs.macos_distribution == 'developer-id-notarized'
@@ -184,12 +223,74 @@ jobs:
           path: signed/
           if-no-files-found: error
           compression-level: 0
+  node-candidate:
+    needs: source
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      package_sha: ${{ steps.built.outputs.package_sha }}
+      manifest_sha: ${{ steps.built.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the YAML dependency for the Python evaluation client
+        run: python -m pip install "PyYAML>=6,<7"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - run: pnpm install --frozen-lockfile
+      - name: Install Web dependencies for client to IM wire tests
+        run: npm --prefix src/IM/frontend ci
+      - name: Build candidate exactly once
+        run: pnpm build
+      - name: Record the package before testing
+        id: built
+        env:
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          cd dist/node-release
+          package=$(sha256sum nano-node.tgz)
+          manifest=$(sha256sum manifest.candidate.json)
+          echo "package_sha=${package%% *}" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha=${manifest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Verify runtime and installer
+        run: pnpm typecheck && pnpm test
+      - name: Check the tested checkout and package
+        env:
+          PACKAGE_SHA: ${{ steps.built.outputs.package_sha }}
+          MANIFEST_SHA: ${{ steps.built.outputs.manifest_sha }}
+        run: |
+          git diff --quiet HEAD --
+          cd dist/node-release
+          printf '%s  %s\n' "$PACKAGE_SHA" nano-node.tgz "$MANIFEST_SHA" manifest.candidate.json | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: node-candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.commit }}
+          path: |
+            dist/node-release/nano-node.tgz
+            dist/node-release/manifest.candidate.json
+          compression-level: 0
+          if-no-files-found: error
+
   publish:
-    needs: [source, windows, desktop, verify-macos]
+    permissions:
+      contents: write
+    needs: [source, node-candidate, windows, desktop, mac-15, verify-macos]
     if: >-
-      always() && needs.source.result == 'success' &&
+      always() && needs.source.result == 'success' && needs.node-candidate.result == 'success' &&
       (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
       (needs.desktop.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop.result == 'skipped')) &&
+      (needs.mac-15.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.mac-15.result == 'skipped')) &&
       ((inputs.macos_distribution == 'unnotarized' && needs.verify-macos.result == 'skipped') ||
        (inputs.macos_distribution == 'developer-id-notarized' && needs.verify-macos.result == 'success'))
     runs-on: ubuntu-latest
@@ -204,16 +305,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
-      - uses: pnpm/action-setup@v4
+      - name: Require the successful producer's artifact ID
+        env:
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          ARTIFACT_ID: ${{ needs.node-candidate.outputs.artifact_id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Rerun node-candidate and its dependents"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+      - uses: actions/download-artifact@v4
         with:
-          version: 11.7.0
-      - run: pnpm install --frozen-lockfile
-      - name: Install Web dependencies for client to IM wire tests
-        run: npm --prefix src/IM/frontend ci
-      - name: Build candidate exactly once
-        run: pnpm build
-      - name: Verify runtime and installer
-        run: pnpm typecheck && pnpm test
+          artifact-ids: ${{ needs.node-candidate.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/node-release
+      - name: Verify the tested Node package before collecting platform installers
+        id: verify_node
+        env:
+          PACKAGE_SHA: ${{ needs.node-candidate.outputs.package_sha }}
+          MANIFEST_SHA: ${{ needs.node-candidate.outputs.manifest_sha }}
+        run: |
+          cd dist/node-release
+          shopt -s dotglob nullglob
+          files=(*)
+          [[ ${#files[@]} == 2 ]] || exit 1
+          for file in nano-node.tgz manifest.candidate.json; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          [[ "$PACKAGE_SHA" =~ ^[a-f0-9]{64}$ && "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          printf '%s  %s\n' "$PACKAGE_SHA" nano-node.tgz "$MANIFEST_SHA" manifest.candidate.json | sha256sum -c -
       - uses: actions/download-artifact@v4
         if: needs.windows.result == 'success'
         with:

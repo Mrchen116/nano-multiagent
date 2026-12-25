@@ -25,7 +25,7 @@ export async function listConversations(): Promise<Conversation[]> {
 
 export type MessageSearchResult = ChatResult<'searchMessages'>;
 
-export function searchMessages(query: string, kind: ChatQuery<'searchMessages'>['kind'], cursor?: string, signal?: AbortSignal): Promise<MessageSearchResult> {
+export async function searchMessages(query: string, kind: ChatQuery<'searchMessages'>['kind'], cursor?: string, signal?: AbortSignal): Promise<MessageSearchResult> {
   return readChat(chatRequest('searchMessages',{query:{q:query, kind, cursor:cursor || undefined}},{signal}), 'searchMessages');
 }
 
@@ -68,7 +68,7 @@ export async function markConversationAllRead(
       .reverse()
       .find((item) => item.type === "message" && !item.message.id.includes(":relay:"));
     if (latestMain && latestMain.type === "message") {
-      await markConversationRead(conversation.id, latestMain.message.id);
+      await markConversationRead(conversation.id, latestMain.message.id, []);
     }
   }
 
@@ -92,7 +92,7 @@ export async function markConversationAllRead(
             .reverse()
             .find((item) => !item.message.id.includes(":relay:"));
           if (latestReply) {
-            await markConversationRead(conversation.id, latestReply.message.id);
+            await markConversationRead(conversation.id, latestReply.message.id, []);
           }
         } catch {
           // Best-effort per-thread tolerance so one unavailable thread does not abort others.
@@ -129,16 +129,26 @@ export async function listMessages(
  * Returns:
  *   Chronological items, continuation cursors and the execution cleanup revision.
  */
-export function getMessageContext(
+export async function getMessageContext(
   conversationId: string, messageId: string, direction: ChatQuery<'messageContext'>['direction'], signal: AbortSignal
 ) {
-  return readChat(chatRequest('messageContext', {
+  const viewer = useAuthStore.getState().user?.id;
+  const page = await readChat(chatRequest('messageContext', {
     params: {conversation_id: conversationId, message_id: messageId}, query: {direction}
   }), 'messageContext', signal);
+  if (viewer && useAuthStore.getState().user?.id === viewer && !signal.aborted) {
+    confirmMessageDelivery(page.items.flatMap(item => item.type === "message" ? [item.message] : []));
+  }
+  return page;
 }
 
-export function getMessageDetail(conversationId: string, messageId: string, signal: AbortSignal) {
-  return readChat(chatRequest('getMessageDetail',{params:{conversation_id:conversationId,message_id:messageId}},{signal}), 'getMessageDetail');
+export async function getMessageDetail(conversationId: string, messageId: string, signal: AbortSignal) {
+  const viewer = useAuthStore.getState().user?.id;
+  const detail = await readChat(chatRequest('getMessageDetail',{params:{conversation_id:conversationId,message_id:messageId}},{signal}), 'getMessageDetail');
+  if (viewer && useAuthStore.getState().user?.id === viewer && !signal.aborted) {
+    confirmMessageDelivery([detail.message]);
+  }
+  return detail;
 }
 
 /** Retry processing for an attributed agent_processing_failed system notice (owner-only). */
@@ -474,8 +484,21 @@ export interface AgentRow {
 }
 
 /** Advance this person's read boundary only through a message actually displayed. */
-export async function markConversationRead(conversationId: string, messageId: string): Promise<Conversation> {
-  return readChat(chatRequest('markConversationRead',{params:{conversation_id:conversationId},body:{last_read_message_id:messageId}}), 'markConversationRead');
+export async function markConversationRead(
+  conversationId: string,
+  messageId: string,
+  receiptMessageIds?: string[],
+): Promise<Conversation> {
+  return readChat(
+    chatRequest('markConversationRead', {
+      params: { conversation_id: conversationId },
+      body: {
+        last_read_message_id: messageId,
+        ...(receiptMessageIds !== undefined ? { receipt_message_ids: receiptMessageIds } : {}),
+      },
+    }),
+    'markConversationRead',
+  );
 }
 
 export type ConversationCommands = ChatResult<'getConversationCommands'>['items'][number];

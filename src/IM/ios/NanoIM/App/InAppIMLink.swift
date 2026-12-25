@@ -307,6 +307,57 @@ enum InAppIMLinkResolver {
 /// Scans plain text for bare `http(s)://` URLs, including URLs immediately adjacent to CJK
 /// punctuation, while preserving balanced parentheses and stripping trailing punctuation.
 enum InAppIMLinkScanner {
+    private static let previewCompleteLinkRegex: NSRegularExpression = {
+        let pattern = #"\[([^\]]+)\]\((?:\/(?:chat|tasks|settings|people|me|onboarding|bind)(?:\/|\?|#)|https?:\/\/)[^)\s]*\)"#
+        return try! NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    private static let previewExactRouteLinkRegex: NSRegularExpression = {
+        let pattern = #"\[([^\]]+)\]\(\/(?:chat|tasks|settings|people|me|onboarding|bind)\)"#
+        return try! NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    private static let inAppTopSegments = ["chat", "tasks", "settings", "people", "me", "onboarding", "bind"]
+
+    private static let previewTruncatedTailRegex: NSRegularExpression = {
+        let pattern = #"\[([^\]]+)\]\(([^)\n]*)$"#
+        return try! NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    private static func isTruncatedInAppOrWebTail(_ tail: String) -> Bool {
+        if tail.hasPrefix("http://") || tail.hasPrefix("https://") { return true }
+        guard tail.hasPrefix("/"), !tail.hasPrefix("//"), tail.count > 1 else { return false }
+        let afterSlash = tail.dropFirst()
+        if let end = afterSlash.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            let firstSegment = String(afterSlash[..<end])
+            return inAppTopSegments.contains(firstSegment)
+        }
+        let partial = String(afterSlash)
+        return inAppTopSegments.contains { $0.hasPrefix(partial) }
+    }
+
+    /// Unwraps Markdown links pointing at web URLs or Crewden in-app paths into their visible labels for plain previews.
+    static func unwrapPreviewMarkdownLinks(_ text: String) -> String {
+        var result = previewExactRouteLinkRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "$1"
+        )
+        result = previewCompleteLinkRegex.stringByReplacingMatches(
+            in: result,
+            range: NSRange(result.startIndex..., in: result),
+            withTemplate: "$1"
+        )
+        if let match = previewTruncatedTailRegex.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),
+           let fullRange = Range(match.range, in: result),
+           let labelRange = Range(match.range(at: 1), in: result),
+           let tailRange = Range(match.range(at: 2), in: result),
+           isTruncatedInAppOrWebTail(String(result[tailRange])) {
+            result.replaceSubrange(fullRange, with: String(result[labelRange]))
+        }
+        return result
+    }
+
     enum Segment: Equatable, Sendable {
         case plain(String)
         case url(raw: String, resolved: URL)

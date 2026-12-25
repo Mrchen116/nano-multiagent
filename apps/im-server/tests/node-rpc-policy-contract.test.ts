@@ -35,7 +35,8 @@ function budget(command: NodeCommand, windows: boolean, action?: SetupAction) {
     case 'node.acp_workers.upsert':
     case 'node.agent.signature.request': return timed(60_000);
     case 'node.acp_workers.delete':
-    case 'node.runtime_settings.update': return timed(15_000);
+    case 'node.runtime_settings.update':
+    case 'node.desktop_control.ensure': return timed(15_000);
     case 'node.work.query': return timed(5_000);
     case 'node.runtime.verify': return timed(40_000);
     default: return short;

@@ -38,3 +38,26 @@ export function useDesktopLocalAgentMap(): ReadonlyMap<string, { display_name: s
     return map;
   }, [query.data]);
 }
+
+/** Return the `node_id` bound to the current local Desktop host, or `null` on Web / unbound hosts. */
+export function useDesktopLocalNodeId(): string | null {
+  const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const sessionMode = useAuthStore((s) => s.sessionMode);
+  const enabled =
+    isDesktopClient() &&
+    Boolean(user && accountEnabled(user) && (accessToken || sessionMode === "offline_cached"));
+
+  const query = useQuery({
+    queryKey: ["desktop", "local-node", user?.id],
+    queryFn: () => inspectDesktopLocalNode(),
+    enabled,
+    staleTime: 10_000,
+  });
+
+  const data = query.data;
+  if (!data || (data.ownership !== "managed_online" && data.ownership !== "managed_stopped")) {
+    return null;
+  }
+  return data.node_id ?? null;
+}

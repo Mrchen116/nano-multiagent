@@ -24,12 +24,7 @@ final class MessageReferencesTests: XCTestCase {
     }
 
     func testSharedMessageReferenceVectorsMatchExactly() throws {
-        let testFileURL = URL(fileURLWithPath: #filePath)
-        let sharedURL = testFileURL
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // ios
-            .deletingLastPathComponent() // IM
-            .appendingPathComponent("shared/message-reference-vectors.json")
+        let sharedURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "message-reference-vectors", withExtension: "json"))
         let data = try Data(contentsOf: sharedURL)
         let file = try JSONDecoder().decode(VectorFile.self, from: data)
         let origin = try XCTUnwrap(URL(string: file.origin))

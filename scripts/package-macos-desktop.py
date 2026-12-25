@@ -86,6 +86,18 @@ def main() -> None:
     parser.add_argument(
         "--usage-write-token", default=os.environ.get("CREWDEN_USAGE_WRITE_TOKEN", "")
     )
+    parser.add_argument("--cache-dir", type=Path, default=None)
+    parser.add_argument(
+        "--cua-driver-archive",
+        type=Path,
+        default=None,
+        help="Optional local CuaDriver darwin-arm64 tarball for offline builds or tests",
+    )
+    parser.add_argument(
+        "--skip-cua-driver",
+        action="store_true",
+        help="Skip bundling CuaDriver seed archive (for offline test fixtures only)",
+    )
     args = parser.parse_args()
 
     out_dir = args.out_dir.resolve()
@@ -150,6 +162,12 @@ def main() -> None:
             archive_cmd.append("--usage-allow-private-http")
         if args.extra_app_note:
             archive_cmd.extend(["--extra-app-note", args.extra_app_note])
+        if args.cache_dir is not None:
+            archive_cmd.extend(["--cache-dir", str(args.cache_dir)])
+        if args.cua_driver_archive is not None:
+            archive_cmd.extend(["--cua-driver-archive", str(args.cua_driver_archive)])
+        if args.skip_cua_driver:
+            archive_cmd.append("--skip-cua-driver")
         archive_env = dict(os.environ)
         archive_env["CREWDEN_USAGE_WRITE_TOKEN"] = args.usage_write_token
         subprocess.run(archive_cmd, cwd=ROOT, check=True, env=archive_env)
@@ -189,6 +207,12 @@ def main() -> None:
             shutil.copy2(
                 out_dir / "desktop-defaults.json", seed_dir / "desktop-defaults.json"
             )
+        for cua_asset in (
+            "desktop-cua-driver-darwin-arm64.tar.gz",
+            "desktop-cua-driver-darwin-arm64.json",
+        ):
+            if (out_dir / cua_asset).is_file():
+                shutil.copy2(out_dir / cua_asset, seed_dir / cua_asset)
 
         subprocess.run(
             ["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_bundle)],

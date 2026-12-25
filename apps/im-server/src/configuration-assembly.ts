@@ -23,6 +23,7 @@ export function configurationDependencies(ctx: ImContext): ConfigurationDependen
     queueTaskNotice: message => ctx.messaging.queueTaskNotice(message),
     publishScopeTransition: (agent, operationId, effects) =>
       publishCollaborationScopeTransitionEffects(ctx, agent, operationId, effects),
+    publishConfigUpdated: event => ctx.gateway.publishAgentConfigUpdated?.(event),
   };
 }
 

@@ -11,7 +11,6 @@ import { timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
 import { CooperationGuide } from "./cooperation-guide";
 import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
-import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
@@ -45,11 +44,13 @@ import type { MessagePaneProps } from "./message-pane-props";
 import { useMessageTimeline } from "./use-message-timeline";
 import { useMessageIdentities } from "./use-message-identities";
 import { useMessageScroll } from "./use-message-scroll";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { MessagePaneComposerHost } from "./message-pane-composer";
 import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
 import { useBubbleActions } from "./use-bubble-actions";
 import { MessagePaneHeader } from "./message-pane-header";
+import { ConfigurationBoundaryDivider, ScrollToBottomPill, UnreadBoundaryDivider } from "./unread-divider";
 
 export type { ComposerSnapshot };
 export {
@@ -92,6 +93,8 @@ export function MessagePane({
   lifecycleNotice,
   headerActions,
   focusMessageId,
+  firstUnreadMessageId,
+  awaitingUnreadAnchor,
   initialThreadId,
   directReadThroughId,
   threadMessageId,
@@ -197,20 +200,25 @@ export function MessagePane({
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const {
     messagesContainerRef, messageListRef, forceScrollToBottomRef, isScrolledUp,
-    unseenWhileScrolledUp, scrollToLatestBottom, handleMessagesScroll
+    unseenWhileScrolledUp, entryFirstUnreadId, scrollToLatestBottom, handleMessagesScroll
   } = useMessageScroll({
-    conversation, focusMessageId, onExitContext, readingPositions, directReadThroughId,
+    conversation, focusMessageId, firstUnreadMessageId, awaitingUnreadAnchor, onExitContext, readingPositions, directReadThroughId,
     isMobile, sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder,
     onReadMessage, messages, hasSavedRows: rows.length > 0, tailOptimistic, openThreadId
+  });
+  useVisibleReadReceipts({
+    containerRef: messagesContainerRef,
+    messages,
+    enabled: !isOffline && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(isMobile && openThreadId) || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.main),
   });
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
-  const composerBusy = Boolean(
-    conversation.can_write === false
-    || Boolean(conversation.dissolved_at)
-  );
+  const composerBusy = Boolean(conversation.can_write === false || conversation.dissolved_at);
 
   const {
     composerBlocksCooperationStart, editDraft, insertMention, commit, sendSticker, retrySend,
@@ -498,7 +506,11 @@ export function MessagePane({
                   item.type === "text"
                     ? { kind: "history", message: item.message }
                     : { kind: "live", message: item.message };
-                const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, timeDividers.has(m.id));
+                const grouped = shouldGroupWithPreviousMessage(
+                  prevGroupable,
+                  currGroupable,
+                  timeDividers.has(m.id) || entryFirstUnreadId === m.id,
+                );
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
 
@@ -509,6 +521,13 @@ export function MessagePane({
                         className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
                         {timeDividers.get(m.id)}
                       </time>
+                    )}
+                    {entryFirstUnreadId === m.id && (
+                      <UnreadBoundaryDivider
+                        id="chat-unread-divider"
+                        testId="chat-unread-divider"
+                        label={t("chat.messagePane.unreadDivider")}
+                      />
                     )}
                     {item.type === "text" ? (
                       <ReadTextMessage message={item.message}
@@ -617,32 +636,12 @@ export function MessagePane({
         </AvailableMessageIdsContext.Provider>
       </div>
       {showScrollBottomPill && (
-        <button
-          type="button"
-          className="chat-scroll-to-bottom-pill"
-          data-testid="chat-scroll-to-bottom-pill"
+        <ScrollToBottomPill
+          count={unseenWhileScrolledUp}
+          zh={zh}
+          testId="chat-scroll-to-bottom-pill"
           onClick={scrollToLatestBottom}
-          aria-label={
-            unseenWhileScrolledUp > 0
-              ? zh
-                ? `${unseenWhileScrolledUp} 条新消息，回到底部`
-                : `${unseenWhileScrolledUp} new messages, jump to bottom`
-              : zh
-                ? "回到底部"
-                : "Back to bottom"
-          }
-        >
-          <ArrowDown size={14} aria-hidden="true" />
-          <span>
-            {unseenWhileScrolledUp > 0
-              ? zh
-                ? `${unseenWhileScrolledUp} 条新消息`
-                : `${unseenWhileScrolledUp} new`
-              : zh
-                ? "回到底部"
-                : "Back to bottom"}
-          </span>
-        </button>
+        />
       )}
       </div>
         );
@@ -718,7 +717,7 @@ export function MessagePane({
         <>
         {!slot3Superseded && <WorkspaceSplitter kind="s2" />}
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
-          visitKey={threadVisitKey}
+          visitKey={threadVisitKey} slot3Superseded={slot3Superseded}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
@@ -728,10 +727,7 @@ export function MessagePane({
           onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
-          onCopyRequest={requestCopy}
-          onCopyPlainText={requestCopyPlainText}
-          onCopyLink={requestCopyLink}
-          onForward={openForwardModal}
+          onCopyRequest={requestCopy} onCopyPlainText={requestCopyPlainText} onCopyLink={requestCopyLink} onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           quickMentionFor={!isMobile ? (message => {
             const target = quickMentionTargetFor(message, "thread");
@@ -785,13 +781,5 @@ export function MessagePane({
       {overlays}
     </section>
     </AvatarIdentities>
-  );
-}
-
-function ConfigurationBoundaryDivider() {
-  return (
-    <div className="chat-configuration-boundary" role="separator" aria-label="Agent 配置已更新">
-      <span>Agent 配置已更新 · 后续请求将不再命中此前的上下文缓存</span>
-    </div>
   );
 }

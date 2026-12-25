@@ -1,12 +1,24 @@
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
-import { isSystemMessage } from "./message-actions";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Message } from "../chat-types";
 import type { MessagePaneProps } from "./message-pane-props";
 import type { OptimisticSendItem } from "../optimistic-send-store";
 import { listenForMessageBrowsing } from "./message-scroll-gestures";
-import { type HistoryScrollAnchor, historyAnchorAt, restoredScrollTop } from "./message-scroll-geometry";
+import {
+  type HistoryScrollAnchor,
+  type ViewportReadingAnchor,
+  captureViewportReadingAnchor,
+  historyAnchorAt,
+  restoredScrollTop,
+  viewportReadingAnchorDelta,
+} from "./message-scroll-geometry";
 import { useMessageReadBoundary } from "./use-message-read-boundary";
+import {
+  countUnreadBelowViewport,
+  isScrollerAtTrueBottom,
+  useIncomingUnseenTracker,
+  useUnreadAnchor,
+} from "./use-unread-anchor";
 import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
 import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 
@@ -27,6 +39,8 @@ const SCROLL_TO_BOTTOM_SETTLE_MS = 700;
 interface MessageScrollOptions {
   conversation: MessagePaneProps["conversation"];
   focusMessageId: MessagePaneProps["focusMessageId"];
+  firstUnreadMessageId: MessagePaneProps["firstUnreadMessageId"];
+  awaitingUnreadAnchor: MessagePaneProps["awaitingUnreadAnchor"];
   onExitContext: MessagePaneProps["onExitContext"];
   readingPositions: MessagePaneProps["readingPositions"];
   directReadThroughId: MessagePaneProps["directReadThroughId"];
@@ -44,7 +58,7 @@ interface MessageScrollOptions {
 }
 
 export function useMessageScroll({
-  conversation, focusMessageId, onExitContext, readingPositions, directReadThroughId, isMobile,
+  conversation, focusMessageId, firstUnreadMessageId, awaitingUnreadAnchor, onExitContext, readingPositions, directReadThroughId, isMobile,
   sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder, onReadMessage,
   messages, hasSavedRows, tailOptimistic, openThreadId
 }: MessageScrollOptions) {
@@ -61,6 +75,8 @@ export function useMessageScroll({
     lastScrollTop: number;
     lastScrollHeight: number;
     lastClientHeight: number;
+    lastClientWidth: number;
+    browsingAnchor: ViewportReadingAnchor | null;
     pendingProgrammaticScroll: PendingProgrammaticScroll | null;
     historyAnchor: HistoryScrollAnchor | null;
     anchorEpoch: number;
@@ -73,6 +89,8 @@ export function useMessageScroll({
     lastScrollTop: 0,
     lastScrollHeight: 0,
     lastClientHeight: 0,
+    lastClientWidth: 0,
+    browsingAnchor: null,
     pendingProgrammaticScroll: null,
     historyAnchor: null,
     anchorEpoch: 0,
@@ -94,12 +112,15 @@ export function useMessageScroll({
 
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const [remainingUnreadBelow, setRemainingUnreadBelow] = useState(0);
 
   function recordScrollGeometry(el: HTMLElement) {
     const state = scrollStateRef.current;
     state.lastScrollTop = el.scrollTop;
     state.lastScrollHeight = el.scrollHeight;
     state.lastClientHeight = el.clientHeight;
+    state.lastClientWidth = el.clientWidth;
+    state.browsingAnchor = state.mode === "browsing" ? captureViewportReadingAnchor(el) : null;
   }
 
   function recordProgrammaticScroll(el: HTMLElement) {
@@ -216,8 +237,10 @@ export function useMessageScroll({
     if (distanceFromBottom <= NEAR_BOTTOM_PX) {
       state.mode = "following";
       state.unseenDuringJump = 0;
+      state.browsingAnchor = null;
     } else {
       state.mode = "browsing";
+      state.browsingAnchor = captureViewportReadingAnchor(el);
     }
     // Always skip auto-scroll on the restore commit itself so the anchor position holds;
     // subsequent arrivals still follow when distanceFromBottom stayed near bottom.
@@ -282,6 +305,7 @@ export function useMessageScroll({
 
   const interruptToBrowsingRef = useRef<() => void>(() => {});
   interruptToBrowsingRef.current = () => {
+    unreadAnchor.tripUserScroll();
     const el = messagesContainerRef.current;
     const state = scrollStateRef.current;
     if (!el || el.scrollHeight <= el.clientHeight) return;
@@ -304,25 +328,15 @@ export function useMessageScroll({
     return listenForMessageBrowsing(el, () => interruptToBrowsingRef.current());
   }, [conversation.id]);
 
-  const seenTailRef = useRef<{
-    conversationId: string;
-    hydrated: boolean;
-    tailId: string | null;
-    knownIds: Set<string>;
-  }>({
-    conversationId: conversation.id,
-    hydrated: false,
-    tailId: null,
-    knownIds: new Set(),
-  });
-
   function scrollToLatestBottom() {
+    unreadAnchor.tripUserScroll();
     cancelJumpTracking();
     invalidateHistoryAnchor();
     const state = scrollStateRef.current;
     state.pendingProgrammaticScroll = null;
     state.unseenDuringJump = 0;
     setUnseenWhileScrolledUp(0);
+    setRemainingUnreadBelow(0);
     setIsScrolledUp(false);
     if (onExitContext) {
       state.mode = "following";
@@ -363,11 +377,77 @@ export function useMessageScroll({
     scheduleJumpSettle(el);
   }
 
+  const refreshRemainingUnreadRef = useRef<() => void>(() => {});
+  const reportReadBoundaryRef = useRef<() => void>(() => {});
+  const unreadAnchor = useUnreadAnchor({
+    scopeKey: conversation.id,
+    firstUnreadMessageId,
+    awaitingUnreadAnchor: Boolean(awaitingUnreadAnchor),
+    hasExplicitTarget: hasFocusedMessage || isHistoryContext,
+    messages,
+    hasMoreOlder: hasMoreHistory,
+    isLoadingOlder: isLoadingHistory,
+    onLoadOlder,
+    maxAutoPages: 3,
+    containerRef: messagesContainerRef,
+    elementIdPrefix: "chat-message-",
+    dividerElementId: "chat-unread-divider",
+    writeScrollTop,
+    onAnchored: ({ atBottom }) => {
+      cancelJumpTracking();
+      invalidateHistoryAnchor();
+      const state = scrollStateRef.current;
+      state.mode = atBottom ? "following" : "browsing";
+      state.unseenDuringJump = 0;
+      lastMessageIdRef.current = tailOptimistic.at(-1)?.key ?? messages.at(-1)?.id ?? null;
+      const el = messagesContainerRef.current;
+      if (el) {
+        recordScrollGeometry(el);
+        syncScrollUI(Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop));
+      }
+      refreshRemainingUnreadRef.current();
+    },
+    onSettled: () => {
+      const el = messagesContainerRef.current;
+      if (el && isScrollerAtTrueBottom(el, messages, "chat-message-", NEAR_BOTTOM_PX) && scrollStateRef.current.mode !== "jumping") {
+        scrollStateRef.current.mode = "following";
+        recordScrollGeometry(el);
+        syncScrollUI(0);
+      }
+      refreshRemainingUnreadRef.current();
+      reportReadBoundaryRef.current();
+    },
+    onSkipped: (reason) => {
+      refreshRemainingUnreadRef.current();
+      if (reason === "no-unread") reportReadBoundaryRef.current();
+    },
+  });
+  const hasPendingAnchorRef = useRef(false);
+  hasPendingAnchorRef.current = unreadAnchor.hasPendingAnchor;
+
   const { reportReadBoundary, scheduleScrollReadBoundary, lastReadRef } = useMessageReadBoundary({
     conversationId: conversation.id,
     isFollowing: () => scrollStateRef.current.mode === "following",
     messages, directReadThroughId, isMobile, openThreadId, onReadMessage,
+    containerRef: messagesContainerRef,
+    elementIdPrefix: "chat-message-",
+    suppressInitialRead: unreadAnchor.shouldSuppressInitialRead,
+    isAtBottom: () => {
+      const el = messagesContainerRef.current;
+      return el ? isScrollerAtTrueBottom(el, messages, "chat-message-", NEAR_BOTTOM_PX) : true;
+    },
+    allowProgressiveBrowsingRead: Boolean(unreadAnchor.entryFirstUnreadId),
+    onWatermarkAdvanced: () => refreshRemainingUnreadRef.current(),
   });
+  reportReadBoundaryRef.current = reportReadBoundary;
+  refreshRemainingUnreadRef.current = () => {
+    setRemainingUnreadBelow(
+      countUnreadBelowViewport(
+        messagesContainerRef.current, messages, unreadAnchor.entryFirstUnreadId,
+        lastReadRef.current, selfUserId, "chat-message-",
+      ),
+    );
+  };
 
   function handleMessagesScroll() {
     const el = messagesContainerRef.current;
@@ -400,15 +480,34 @@ export function useMessageScroll({
       const geometryMatches =
         el.scrollHeight === pending.scrollHeight && el.clientHeight === pending.clientHeight;
       state.pendingProgrammaticScroll = null;
-      // Suppress an immediate reload cascade in browsing if content-visibility changed height right after anchor restore.
-      if (geometryMatches || state.mode === "browsing") {
+      if (geometryMatches) {
         recordScrollGeometry(el);
         syncScrollUI(distanceFromBottom);
         scheduleScrollReadBoundary();
         return;
       }
+      if (state.mode === "browsing") {
+        // Content height changed (e.g. an image decoded) between our programmatic scroll write
+        // and this async scroll event: keep the existing browsingAnchor anchored instead of
+        // baking the uncompensated shift into recordScrollGeometry, while still suppressing
+        // an immediate onLoadOlder cascade.
+        const delta =
+          state.lastClientWidth === 0 || Math.abs(el.clientWidth - state.lastClientWidth) < 1
+            ? viewportReadingAnchorDelta(el, state.browsingAnchor)
+            : 0;
+        if (delta !== 0) {
+          const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+          writeScrollTop(el, Math.max(0, Math.min(maxTop, el.scrollTop + delta)));
+        } else {
+          recordScrollGeometry(el);
+        }
+        syncScrollUI(el.scrollHeight - el.clientHeight - el.scrollTop);
+        scheduleScrollReadBoundary();
+        return;
+      }
     }
     state.pendingProgrammaticScroll = null;
+    unreadAnchor.tripUserScroll();
 
     const isDownwardScroll = prevScrollHeight > 0 && el.scrollTop > prevScrollTop;
 
@@ -438,6 +537,7 @@ export function useMessageScroll({
       maybeLoadOlderFromScroll(isDownwardScroll);
     }
 
+    refreshRemainingUnreadRef.current();
     scheduleScrollReadBoundary();
   }
 
@@ -477,6 +577,8 @@ export function useMessageScroll({
     state.lastScrollTop = 0;
     state.lastScrollHeight = 0;
     state.lastClientHeight = 0;
+    state.lastClientWidth = 0;
+    state.browsingAnchor = null;
     state.pendingProgrammaticScroll = null;
     state.historyAnchor = null;
     state.anchorEpoch += 1;
@@ -484,74 +586,24 @@ export function useMessageScroll({
     state.unseenDuringJump = 0;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
-    seenTailRef.current = {
-      conversationId: conversation.id,
-      hydrated: false,
-      tailId: null,
-      knownIds: new Set(),
-    };
+    setRemainingUnreadBelow(0);
   }, [conversation.id, hasFocusedMessage, cancelJumpTracking]);
 
-  useEffect(() => {
-    const tracker = seenTailRef.current;
-    if (tracker.conversationId !== conversation.id) {
-      seenTailRef.current = {
-        conversationId: conversation.id,
-        hydrated: messages.length > 0,
-        tailId: messages.at(-1)?.id ?? null,
-        knownIds: new Set(messages.map((m) => m.id)),
-      };
-      return;
-    }
-    // Historical context view never counts context loads as newly arrived messages.
-    if (isHistoryContext) {
-      for (const m of messages) tracker.knownIds.add(m.id);
-      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
-      tracker.hydrated = messages.length > 0;
-      return;
-    }
-    if (!tracker.hydrated) {
-      if (messages.length > 0) {
-        for (const m of messages) tracker.knownIds.add(m.id);
-        tracker.tailId = messages.at(-1)?.id ?? null;
-        tracker.hydrated = true;
-      }
-      return;
-    }
-    // Only messages strictly after the previous tail (or last known message if tail was replaced)
-    // count as newly arrived; older-history prepends before the anchor are never counted.
-    let anchorIdx = tracker.tailId ? messages.findIndex((m) => m.id === tracker.tailId) : -1;
-    if (anchorIdx < 0) {
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        if (tracker.knownIds.has(messages[i].id)) {
-          anchorIdx = i;
-          break;
-        }
-      }
-    }
-    const appendedSlice = anchorIdx >= 0 ? messages.slice(anchorIdx + 1) : [];
-    let incomingCount = 0;
-    for (const m of appendedSlice) {
-      if (tracker.knownIds.has(m.id)) continue;
-      if (isSystemMessage(m)) continue;
-      const isSelf =
-        Boolean(selfUserId) &&
-        (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
-      if (!isSelf) incomingCount += 1;
-    }
-    for (const m of messages) tracker.knownIds.add(m.id);
-    if (messages.length > 0) {
-      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
-    }
-    if (incomingCount > 0) {
+  useIncomingUnseenTracker(
+    `${conversation.id}:${hasFocusedMessage ? "focus" : "live"}`,
+    messages,
+    selfUserId,
+    isHistoryContext,
+    (incomingCount) => {
       const state = scrollStateRef.current;
       if (state.mode === "browsing") {
         setUnseenWhileScrolledUp((prev) => prev + incomingCount);
       } else if (state.mode === "jumping") {
         state.unseenDuringJump += incomingCount;
       }
-    }
-  }, [conversation.id, hasFocusedMessage, isHistoryContext, messages, selfUserId]);
+    },
+    () => refreshRemainingUnreadRef.current(),
+  );
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
@@ -588,18 +640,21 @@ export function useMessageScroll({
     const forceSendFollow = forceScrollToBottomRef.current && lastMessageChanged && lastMessageIsSelfAuthored;
     if (forceSendFollow) {
       // Sending a message always overrides in-flight history anchors, returnPosition, and skipNextAutoScroll.
+      unreadAnchor.tripUserScroll();
       cancelJumpTracking();
       invalidateHistoryAnchor();
       lastMessageIdRef.current = lastMessageId;
       state.mode = "following";
       state.unseenDuringJump = 0;
+      setRemainingUnreadBelow(0);
       writeScrollTop(el, el.scrollHeight);
       syncScrollUI(0);
       reportReadBoundary();
       forceScrollToBottomRef.current = false;
       return;
     }
-    if (!hasFocusedMessage && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
+    if (unreadAnchor.hasPendingAnchor) return;
+    if (!hasFocusedMessage && !unreadAnchor.entryFirstUnreadId && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
       lastMessageIdRef.current = latest?.id ?? null;
       syncModeFromDom(el);
       returnPosition.current = undefined;
@@ -647,8 +702,8 @@ export function useMessageScroll({
     }
     if (state.historyAnchor) return;
     const shouldFollowBottom =
-      (isInitialHydration && !hasFocusedMessage)
-      || state.mode === "following";
+      state.mode === "following"
+      && (!isInitialHydration || (!hasFocusedMessage && !unreadAnchor.entryFirstUnreadId));
     lastMessageIdRef.current = lastMessageId;
     if (shouldFollowBottom) {
       state.mode = "following";
@@ -658,18 +713,40 @@ export function useMessageScroll({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, isHistoryContext, latestAt, hasMoreHistory, isLoadingHistory]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, isHistoryContext, latestAt, hasMoreHistory, isLoadingHistory, unreadAnchor.hasPendingAnchor, unreadAnchor.entryFirstUnreadId]);
 
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || typeof ResizeObserver === "undefined") return;
 
-    // Cards, media, and content-visibility bubbles can grow after message data has already rendered.
+    // Cards and media can grow after message data has already rendered.
+    // Follow the tail when following, and preserve the browsing reading anchor in WebKit/WKWebView
+    // (which lacks CSS overflow-anchor) when content above the viewport expands asynchronously.
     const observer = new ResizeObserver(() => {
       const state = scrollStateRef.current;
-      if (state.mode === "following" && !state.historyAnchor) {
+      if (state.historyAnchor || hasPendingAnchorRef.current) return;
+      if (state.mode === "following" && !isHistoryContext) {
         writeScrollTop(scroller, scroller.scrollHeight);
+        return;
+      }
+      if (state.mode === "browsing") {
+        // Horizontal width reflows are owned by `useReflowReadingAnchor`; refresh our baseline
+        // width/geometry without writing scrollTop so subsequent vertical resizes stay armed.
+        if (state.lastClientWidth > 0 && Math.abs(scroller.clientWidth - state.lastClientWidth) >= 1) {
+          recordScrollGeometry(scroller);
+          return;
+        }
+        if (state.lastScrollHeight > 0 && scroller.scrollHeight !== state.lastScrollHeight) {
+          const delta = viewportReadingAnchorDelta(scroller, state.browsingAnchor);
+          if (delta !== 0) {
+            const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            const nextTop = Math.max(0, Math.min(maxTop, scroller.scrollTop + delta));
+            writeScrollTop(scroller, nextTop);
+          } else {
+            recordScrollGeometry(scroller);
+          }
+        }
       }
     });
     observer.observe(list);
@@ -685,6 +762,8 @@ export function useMessageScroll({
 
   return {
     messagesContainerRef, messageListRef, forceScrollToBottomRef, isScrolledUp,
-    unseenWhileScrolledUp, scrollToLatestBottom, handleMessagesScroll
+    unseenWhileScrolledUp: Math.max(remainingUnreadBelow, unseenWhileScrolledUp),
+    entryFirstUnreadId: unreadAnchor.entryFirstUnreadId,
+    scrollToLatestBottom, handleMessagesScroll
   };
 }
