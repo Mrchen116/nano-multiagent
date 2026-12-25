@@ -201,6 +201,9 @@ def test_shared_golden_vectors_are_symlinked_into_ios_tests() -> None:
     for name in (
         "avatar-test-cases.json",
         "agent-status-vectors.json",
+        "credential-handoff-vectors.json",
+        "message-reference-vectors.json",
+        "lan-address-vectors.json",
         "group-title-vectors.json",
         "unread-badge-test-cases.json",
         "timeline-divider-test-cases.json",
@@ -210,6 +213,13 @@ def test_shared_golden_vectors_are_symlinked_into_ios_tests() -> None:
         assert shared_target.is_file(), f"Missing canonical vector {shared_target}"
         assert ios_link.is_symlink(), f"Expected tracked symlink at {ios_link}"
         assert ios_link.resolve() == shared_target.resolve()
+
+
+def test_ios_capabilities_fixture_links_to_product_contracts() -> None:
+    link = ROOT / "src/IM/ios/Tests/capabilities.json"
+    target = ROOT / "packages/product-contracts/tests/fixtures/capabilities.json"
+    assert link.is_symlink() and target.is_file()
+    assert link.resolve() == target.resolve()
 
 
 def test_platform_parity_gate_and_docs_matrix_validator(tmp_path: Path) -> None:

@@ -98,7 +98,11 @@ struct ThreadView: View {
         let cleanup: Int
         let checkingAccess: Bool
     }
+    @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @State private var isAppeared = false
+    @State private var visibilityTracker = ChatVisibleReceiptTracker()
+    @State private var visibleMessageIDs: Set<String> = []
     @State private var voice = VoiceDraft()
     @State private var composing = false
     private var draftText: String { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
@@ -214,8 +218,27 @@ struct ThreadView: View {
         confirmed && window.root != nil && !unavailable && acceptedCleanup == cleanup
     }
     private var loadingLatest: Bool { latestLoadToken != nil }
+    private var isOccluded: Bool {
+        !isAppeared
+            || work.activity != nil
+            || work.destination != nil
+            || work.failureDestination != nil
+            || card != nil
+            || forwardingMessage != nil
+            || pickingPhoto
+            || showEmojiPicker
+            || importing
+            || previewDraftImage != nil
+            || confirmReeditKey != nil
+            || store.activeMediaCoverCount > 0
+    }
     private var canMarkThreadRead: Bool {
-        isConfirmedLive && !offline && liveConversation.is_observer != true && liveConversation.is_member != false
+        phase == .active
+            && !isOccluded
+            && isConfirmedLive
+            && !offline
+            && liveConversation.is_observer != true
+            && liveConversation.is_member != false
     }
     private var canFollow: Bool {
         isConfirmedLive && canCompose && !offline && conversation.type == "group"
@@ -280,6 +303,10 @@ struct ThreadView: View {
     }
 
     var body: some View {
+        applyThreadLifecycle(to: threadBodyBase)
+    }
+
+    private var threadBodyBase: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if let error, !shouldSuppressTopError {
@@ -322,10 +349,18 @@ struct ThreadView: View {
             if inaccessible { work.activity = nil; work.destination = nil }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if canCompose {
-                composer
-            } else if !unavailable && !store.access.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
-                readOnlyFooter
+            Group {
+                if canCompose {
+                    composer
+                } else if !unavailable && !store.access.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
+                    readOnlyFooter
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                visibilityTracker.updateBottomInset(frame)
+            }
+            .onDisappear {
+                visibilityTracker.updateBottomInset(.zero)
             }
         }
         .background(NanoTheme.surface)
@@ -442,17 +477,43 @@ struct ThreadView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
         }
-        .onAppear {
-            store.openThreadRoot = root.id
-        }
-        .onDisappear {
-            paging?.cancel()
-            cardPresentations.clear()
-            if store.openThreadRoot == root.id { store.openThreadRoot = nil }
-        }
-        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.access.checkingAccess.contains(conversation.id))) {
-            if !store.access.checkingAccess.contains(conversation.id) { await load() }
-        }
+    }
+
+    private func applyThreadLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
+                isAppeared = true
+                store.openThreadRoot = root.id
+                visibilityTracker.onVisibleIDsChanged = { ids in
+                    visibleMessageIDs = ids
+                }
+                visibleMessageIDs = visibilityTracker.visibleIDs
+                submitVisibleThreadReads()
+            }
+            .onDisappear {
+                isAppeared = false
+                visibilityTracker.onVisibleIDsChanged = nil
+                visibilityTracker.reset()
+                visibleMessageIDs = []
+                paging?.cancel()
+                cardPresentations.clear()
+                if store.openThreadRoot == root.id { store.openThreadRoot = nil }
+            }
+            .onChange(of: visibleMessageIDs) { _, _ in
+                submitVisibleThreadReads()
+            }
+            .onChange(of: canMarkThreadRead) { _, active in
+                if active {
+                    submitVisibleThreadReads()
+                }
+            }
+            .onChange(of: visibleMessages.map(\.id)) { _, ids in
+                visibilityTracker.prune(validIDs: Set(ids))
+                submitVisibleThreadReads()
+            }
+            .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.access.checkingAccess.contains(conversation.id))) {
+                if !store.access.checkingAccess.contains(conversation.id) { await load() }
+            }
     }
 
     private func timeline(_ proxy: ScrollViewProxy) -> some View {
@@ -527,6 +588,9 @@ struct ThreadView: View {
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+            visibilityTracker.updateViewport(frame)
+        }
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
@@ -582,7 +646,7 @@ struct ThreadView: View {
         }
         .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
             guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
-            await store.readStatus.markRead(conversation.id, messageID: tailID)
+            await store.readStatus.markRead(conversation.id, messageID: tailID, receiptMessageIDs: [])
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
         .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
@@ -676,8 +740,26 @@ struct ThreadView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
         .animation(.easeInOut(duration: 0.25), value: highlightedID == message.id)
         .id(message.id)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+            visibilityTracker.rowChanged(message.id, frame: frame)
+        }
+        .onDisappear {
+            visibilityTracker.rowDisappeared(message.id)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityActions { if !message.isSystemMessage { threadMessageActions(message) } }
+    }
+
+    private func submitVisibleThreadReads() {
+        guard canMarkThreadRead else { return }
+        let ids = ChatVisibleReceiptTracker.receiptMessageIDs(
+            visibleIDs: visibleMessageIDs,
+            in: visibleMessages,
+            selfUserID: store.user.id
+        )
+        if !ids.isEmpty {
+            store.receipts.confirmMessageRead(ids, client: store.client)
+        }
     }
 
     @ViewBuilder

@@ -520,6 +520,7 @@ export const desktopUpstreamHttp = {
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method, 'fast_api'),
   attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method, 'fast_api'),
   sync: upstream('/im/v1/sync', 'GET', 'sync'),
+  receipts: upstream('/im/v1/message-receipts', 'POST', 'fast_api'),
   conversations: upstream('/im/v1/conversations', 'GET', 'sync'),
   wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST', 'fast_api'),
   userSocket: upstream('/im/ws/user', 'GET', 'socket'),

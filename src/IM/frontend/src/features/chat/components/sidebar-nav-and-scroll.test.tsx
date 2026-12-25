@@ -383,8 +383,8 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
       .filter(([url]) => String(url).endsWith("/read"))
       .map(([, init]) => JSON.parse(String(init?.body)));
     expect(readBodies).toEqual([
-      { last_read_message_id: "m-latest" },
-      { last_read_message_id: "reply-9" },
+      { last_read_message_id: "m-latest", receipt_message_ids: [] },
+      { last_read_message_id: "reply-9", receipt_message_ids: [] },
     ]);
     fetchMock.mockRestore();
   });

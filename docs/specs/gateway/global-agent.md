@@ -707,6 +707,19 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **THEN** Inbox 按聊天目标和消息顺序提供未读，@ 影响提醒时机，不额外插入任务正文。操作者 Agent 不收自己的回流，重投不重复消费。
 - **AND** 系统动态通过系统来源识别，无发信联系人。任务保留实际操作者、消息和会话定位、时间、任务图与节点标识、版本、标题及具体变更。展示、引用和提及不提供真人授权。
 
+### Requirement: 话题直接委派与外部主引擎保持严格回执语义
+
+#### Scenario: 话题直接委派先持久入队，模型实际消费后推进送达与已读
+- **WHEN** 处于直接委派状态的话题收到新的真人消息
+- **THEN** 节点先持久记录该条待处理消息，再登记 `accepted` 中继接单（此时回执仍为待送达）；仅当直答 worker（DSH 子会话或外部 CLI worker）的模型实际收到该消息正文并产出有效模型输出（或基于已投递消息成功发布 `thread_reply`）时，才推进为已送达与已读
+- **AND** 若直答 worker 在模型收到前崩溃或触发 2 分钟超时回退至主会话 Inbox，不得误报已送达或已读，也不得因回复途中新到达的消息而提前将其标为已读
+
+#### Scenario: 外部 CLI 主引擎准确上报收件提醒送达与含图/脱敏消息已读
+- **WHEN** 外部 CLI 主引擎（Codex / Claude / Antigravity / ACP）承载一条或多条收件箱提醒（含运行中 `steer` 注入）并在发送后产出有效模型输出
+- **THEN** 持久化记录并确认 `inboxDelivered`，触发 `sent` 回执推进至已送达；失败或中断不误报
+- **WHEN** 外部 CLI 主引擎调用 `inbox(action="read")` 完整读取含光栅图片或命中密钥脱敏的消息
+- **THEN** 宿主按需加载图片并以轻量摘要块完成 `inbox.prepare`（脱敏场景校验消息列表完整性与图片数量），确保 `commitRead` 持久化并推进至已读
+
 ### Requirement: 外部 CLI 一级 Worker 采用有界分层热驻留与 fail-closed 回收机制
 
 Global / PA 主 Agent（无论采用 DSH 主引擎还是外部 CLI 主引擎）派发的外部 CLI 一级 Worker（`codex`、`claude`、`antigravity` 及本地自定义 ACP v1 引擎 `acp:<slug>`）在正常完成回合且进程存活、已建立可恢复 `cliSessionId` 时，不再于回合结束 0 秒强杀，而是由宿主共享热池按任务层级与引擎冷启动代价保留热进程（直交话题：`codex`/`claude` 默认 10 分钟，`antigravity`/自定义 ACP 默认 15 分钟；普通后台 Worker 默认 2 分钟），并在有界双层优先 LRU 容量上限（默认每运行分区最多 3 个空闲热 Worker，启动新进程前满池预腾挪，优先淘汰普通后台且禁止后台任务驱逐直交话题）内复用热进程，同时对终结态、交还、能力漂移与空闲意外退出维持确定性 fail-closed 与无损自愈。

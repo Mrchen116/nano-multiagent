@@ -498,6 +498,9 @@ export class SingleThread {
       const chat = !!chatBatch || !input.metadata.origin && !input.metadata.runtime_input_id &&
         ['direct','group'].includes(String(input.metadata.conversation_type));
       const teamChat = chat && chatDelivery(input,{...config,collaborationScope:'owner_only'},this.options.ownerId) === 'skip';
+      const trackReceipt = (members.length ? members : [input]).some(
+        member => member.metadata.conversation_type === 'group' && Boolean(member.metadata.agent_receipt),
+      );
       const computerRequest = config.toolAllowlist?.includes('computer_use') && computerOwnerText(input,binding.ownerId,!!config.personal);
       const credentialResume = input.metadata.channel === 'credential-handoff' && input.metadata.credential_resume
         ? input.metadata.credential_resume as import('@nano/product-contracts/runtime-rpc').CredentialResumeContext
@@ -531,7 +534,7 @@ export class SingleThread {
             : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,
         mode:chatBatch ? 'steer' : input.metadata.context_only ? 'inject' : 'followup', content,
-        attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {})}});
+        attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {}),...(trackReceipt ? {trackReceipt:true} : {})}});
       if (newlyRenderedThreads.length) {
         let seen = this.seenThreads.get(binding.sessionId);
         if (!seen) { seen = new Set(); this.seenThreads.set(binding.sessionId, seen); }
