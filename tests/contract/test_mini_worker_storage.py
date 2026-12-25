@@ -233,3 +233,35 @@ def test_external_slot_permissions_and_config_loss(slot, monkeypatch):
     assert worker.storage_reason() == ""
     (slot / "volume-uuid").unlink()
     assert worker.storage_reason() == "volume"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin sandbox")
+def test_sandbox_allows_path_metadata_without_directory_listing(tmp_path):
+    home = tmp_path.resolve()
+    tools = home / "tools"
+    tools.mkdir()
+    (tools / "request.json").touch()
+    subprocess.run(
+        [
+            "/usr/bin/sandbox-exec",
+            "-D",
+            f"HOME={home}",
+            "-D",
+            f"TOOLS={tools}",
+            "-D",
+            f"STATE={home}/state",
+            "-D",
+            "SLOT=/Volumes/NanoCI/ios",
+            "-f",
+            worker.ROOT / "worker.sb",
+            "/bin/bash",
+            "-ec",
+            'for d in /Users /Users/Shared /Volumes "$1"; do '
+            'stat -f %i "$d"; if ls "$d"; then exit 1; fi; done; '
+            'if cat "$1/request.json"; then exit 1; fi',
+            "check",
+            tools,
+        ],
+        cwd=home,
+        check=True,
+    )
