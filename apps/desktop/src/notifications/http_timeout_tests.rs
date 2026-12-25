@@ -51,15 +51,7 @@ async fn hung_notification_http_calls_time_out_without_waiting_150s() {
             (start.elapsed(), out)
         },
         async {
-            let mut tracker = SessionCursorTracker {
-                storage_key: active_ticket.storage_key.clone(),
-                user_id: "owner".into(),
-                locale: "zh".into(),
-                cursor: None,
-                notified_completed_messages: VecDeque::new(),
-                notified_dedupe_keys: VecDeque::new(),
-                join_requests: JoinRequestTracker::default(),
-            };
+            let mut tracker = SessionCursorTracker::new(active_ticket.storage_key.clone(), "owner".into());
             let mut retry = StreamRetry {
                 token: Some("tok-ticket".into()),
                 ..Default::default()
