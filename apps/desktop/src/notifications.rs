@@ -3,6 +3,7 @@
 mod classification;
 #[path = "delivery_receipts.rs"]
 mod delivery_receipts;
+mod dismiss;
 mod ui;
 mod unread;
 
@@ -29,11 +30,24 @@ mod toast;
 mod windows_notify;
 
 pub use delivery::ActiveDaemonSession;
-pub(crate) use delivery::clear_stale_notifications;
-use delivery::{deliver_os_notification, matches_notification_scope};
+pub(crate) use delivery::{clear_stale_notifications, delivered_notification_summaries};
+use delivery::{deliver_os_notification, dismiss_notifications, matches_notification_scope};
+use dismiss::{
+    dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,
+    dismiss_filter_for_sync_items, extract_permission_request_id,
+    permission_dismiss_filters_for_event, record_permission_request, DismissFilter,
+    PendingPermissionIndex,
+};
 
 mod reads;
+mod retry;
 use reads::{stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
+#[cfg(test)]
+use retry::backoff_base_delay;
+use retry::{
+    StreamRetry, DEFAULT_429_COOLDOWN, HEALTHY_STREAM_UPTIME, TICKET_COOLDOWN_POLL,
+    WS_1013_COOLDOWN, WS_4009_REPLACED_COOLDOWN,
+};
 
 use crate::host_server::desktop_http;
 use futures_util::{SinkExt, StreamExt};
@@ -54,6 +68,22 @@ struct SessionCursorTracker {
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
     join_requests: JoinRequestTracker,
+    pending_permissions: PendingPermissionIndex,
+}
+
+impl SessionCursorTracker {
+    fn new(storage_key: String, user_id: String) -> Self {
+        Self {
+            storage_key,
+            user_id,
+            locale: "zh".to_string(),
+            cursor: None,
+            notified_completed_messages: VecDeque::with_capacity(64),
+            notified_dedupe_keys: VecDeque::with_capacity(128),
+            join_requests: JoinRequestTracker::default(),
+            pending_permissions: PendingPermissionIndex::default(),
+        }
+    }
 }
 
 /// Spawn the resident Rust background `/im/ws/user` notification & badge daemon.
@@ -79,15 +109,10 @@ pub fn spawn_notification_daemon(
                 .map(|t| t.storage_key == active.storage_key && t.user_id == active.session.user_id)
                 .unwrap_or(false);
             if !same_principal {
-                tracker = Some(SessionCursorTracker {
-                    storage_key: active.storage_key.clone(),
-                    user_id: active.session.user_id.clone(),
-                    locale: "zh".to_string(),
-                    cursor: None,
-                    notified_completed_messages: VecDeque::with_capacity(64),
-                    notified_dedupe_keys: VecDeque::with_capacity(128),
-                    join_requests: JoinRequestTracker::default(),
-                });
+                tracker = Some(SessionCursorTracker::new(
+                    active.storage_key.clone(),
+                    active.session.user_id.clone(),
+                ));
             }
             let tracker_ref = tracker.as_mut().unwrap();
 
@@ -123,6 +148,19 @@ pub fn spawn_notification_daemon(
     });
 }
 
+fn dismiss_permission_events(
+    host: &crate::host_server::HostSharedState,
+    active: &ActiveDaemonSession,
+    scope: &str,
+    event_type: &str,
+    payload: &Value,
+    pending_permissions: &mut PendingPermissionIndex,
+) {
+    for filter in permission_dismiss_filters_for_event(scope, event_type, payload, pending_permissions) {
+        dismiss_notifications(host, active, filter);
+    }
+}
+
 #[cfg(test)]
 async fn sync_conversations_and_cursor(
     host: &Arc<crate::host_server::HostSharedState>,
@@ -151,6 +189,7 @@ async fn sync_conversations_and_cursor_with_receipts(
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
                     host.with_notification_session(active, || center.replace_conversations(items, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), items));
                 }
                 if let Some(queue) = delivery_queue {
                     queue.update_token(access_token.clone());
@@ -173,86 +212,13 @@ async fn sync_conversations_and_cursor_with_receipts(
                     .or_else(|| conv_json.as_array())
                 {
                     host.with_notification_session(active, || center.replace_conversations(list, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), list));
                     return (None, true);
                 }
             }
         }
     }
     (None, false)
-}
-
-const STREAM_RETRY_BASE_SECS: u64 = 2;
-const STREAM_RETRY_MAX_SECS: u64 = 30;
-const TICKET_COOLDOWN_POLL: Duration = Duration::from_secs(10);
-const DEFAULT_429_COOLDOWN: Duration = Duration::from_secs(10);
-const WS_1013_COOLDOWN: Duration = Duration::from_secs(30);
-const WS_4009_REPLACED_COOLDOWN: Duration = Duration::from_secs(60);
-const HEALTHY_STREAM_UPTIME: Duration = Duration::from_secs(5);
-
-fn backoff_base_delay(consecutive_failures: u32) -> Duration {
-    if consecutive_failures == 0 {
-        return Duration::from_secs(STREAM_RETRY_BASE_SECS);
-    }
-    let shift = (consecutive_failures - 1).min(4);
-    let secs = (STREAM_RETRY_BASE_SECS << shift).min(STREAM_RETRY_MAX_SECS);
-    Duration::from_secs(secs)
-}
-
-#[derive(Default)]
-struct StreamRetry {
-    token: Option<String>,
-    verified_user: Option<Value>,
-    ticket_after: Option<tokio::time::Instant>,
-    consecutive_failures: u32,
-}
-
-impl StreamRetry {
-    fn record_failure(&mut self) {
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        self.verified_user = None;
-    }
-
-    fn reset_failures(&mut self) {
-        self.consecutive_failures = 0;
-    }
-
-    fn delay_at(&self, now: tokio::time::Instant, jitter_factor: f64) -> Duration {
-        let clamped_jitter = jitter_factor.clamp(0.85, 1.15);
-        if self.consecutive_failures == 0 {
-            if let Some(at) = self.ticket_after.filter(|at| *at > now) {
-                return (at - now).min(TICKET_COOLDOWN_POLL);
-            }
-        }
-        let base = backoff_base_delay(self.consecutive_failures);
-        let jittered = base.mul_f64(clamped_jitter);
-        if let Some(at) = self.ticket_after.filter(|at| *at > now) {
-            return jittered.max((at - now).min(TICKET_COOLDOWN_POLL));
-        }
-        jittered
-    }
-
-    fn delay(&self) -> Duration {
-        use rand::Rng;
-        let jitter = rand::thread_rng().gen_range(0.85..=1.15);
-        self.delay_at(tokio::time::Instant::now(), jitter)
-    }
-
-    fn reusable_cooldown_identity(
-        &mut self,
-        now: tokio::time::Instant,
-        expected_user_id: &str,
-    ) -> Option<(String, Value)> {
-        if !self.ticket_after.is_some_and(|at| at > now) {
-            self.verified_user = None;
-            return None;
-        }
-        let user = self.verified_user.take()?;
-        if user["id"].as_str() != Some(expected_user_id) {
-            return None;
-        }
-        let token = self.token.take()?;
-        Some((token, user))
-    }
 }
 
 #[cfg(test)]
@@ -292,9 +258,12 @@ async fn run_single_session_stream_with_receipts(
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
     ui.set_locale(&tracker.locale);
+    let scope = active.notification_scope();
     let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
         sync_join_requests(host_state, active, tracker, &mut access_token).await;
+    } else {
+        dismiss_notifications(host_state, active, DismissFilter::JoinRequests { scope: scope.clone() });
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
@@ -541,8 +510,19 @@ async fn run_single_session_stream_with_receipts(
                     "team.join_requests_changed" if can_review_join_requests => {
                         sync_join_requests(host_state, active, tracker, &mut access_token).await;
                     }
-                    "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
+                    "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_read(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.preference_updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                    }
+                    "permission.submitted" | "permission.resolved" | "relay.failed" => {
+                        dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                     }
                     "conversation.membership_changed"
                     | "conversation.deleted"
@@ -554,6 +534,7 @@ async fn run_single_session_stream_with_receipts(
                         if receipt {
                             if let Some(update) = receipt_badge_update(&payload, frame_hint.as_ref()) {
                                 host_state.with_notification_session(active, || center.upsert_conversation(&update, ui.as_ref()));
+                                if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &update) { dismiss_notifications(host_state, active, f); }
                                 continue;
                             }
                         }
@@ -562,6 +543,7 @@ async fn run_single_session_stream_with_receipts(
                                 pending_agent_senders.remove(mid);
                                 pending_agent_cards.remove(mid);
                             }
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                         }
                         let _ = sync_conversations_and_cursor_with_receipts(
                             host_state,
@@ -644,6 +626,11 @@ async fn run_single_session_stream_with_receipts(
                         }
                     }
                     "message.completed" | "permission.request" => {
+                        if event_type == "permission.request" {
+                            record_permission_request(&mut tracker.pending_permissions, &payload, frame_hint.as_ref().map(|h| h.dedupe_key.as_str()));
+                        } else {
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
+                        }
                         if let Some(ref hint) = frame_hint {
                             let attention_now = ui.window_attention();
                             host_state.with_notification_session(active, || apply_hint_conversation_unread(
@@ -671,13 +658,19 @@ async fn run_single_session_stream_with_receipts(
                     }
                     let (muted_by_conv, titles_by_conv) = center.snapshot_maps();
                     let attention = ui.window_attention();
-                    if let Some(notif) = classify_from_notification_hint(
+                    if let Some(mut notif) = classify_from_notification_hint(
                         hint,
                         &muted_by_conv,
                         &titles_by_conv,
                         &attention,
                         &tracker.locale,
                     ) {
+                        if notif.kind == "chat_permission" {
+                            notif.request_id = extract_permission_request_id(
+                                &payload,
+                                Some(&hint.dedupe_key),
+                            );
+                        }
                         if tracker.notified_dedupe_keys.len() >= 128 {
                             tracker.notified_dedupe_keys.pop_front();
                         }
@@ -753,6 +746,10 @@ async fn run_single_session_stream_with_receipts(
 mod classification_tests;
 #[cfg(test)]
 mod delivery_receipt_tests;
+#[cfg(test)]
+mod dismiss_stream_tests;
+#[cfg(test)]
+mod dismiss_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]
