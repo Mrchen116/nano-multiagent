@@ -199,6 +199,8 @@ struct AgentConfigView: View {
     @State private var viewToken = UUID()
     @State private var capabilityUsageTask: Task<Void, Never>? = nil
     @State private var refreshingPermissions = false
+    @State private var retryingDesktopControl = false
+    @State private var desktopControlError: String? = nil
     @State private var conflicted = false
     @State private var currentConfig: AgentConfig?
     @State private var confirmLeave = false
@@ -500,6 +502,15 @@ struct AgentConfigView: View {
                 lifecycleContact = try? await client.agentContact(id: agentID, userID: lifecycleContact?.user_id)
                 try? await Task.sleep(for: .seconds(3))
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active,
+                  entry == .abilities,
+                  nodeOnline,
+                  draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true,
+                  let perms = capabilities?.desktop_permissions,
+                  perms.needsAttention || perms.resolvedState == "starting" else { return }
+            Task { await refreshPermissionsNow() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
             guard note.object as? IMClient === client,
@@ -1022,11 +1033,20 @@ struct AgentConfigView: View {
         let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
         let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
         let computerName = resolvedComputerName
+        let computerUseEnabling = capQueue.contains {
+            $0.targetKey == "feature:computer_use" && $0.desiredEnabled && $0.phase != .error
+        }
+        let effectivePerms: DesktopPermissions? = {
+            guard var perms = capabilities?.desktop_permissions else { return nil }
+            if perms.platform == "darwin" && !perms.available && computerUseEnabling {
+                perms.state = "starting"
+            }
+            return perms
+        }()
         let computerUseNeedsPerm: Bool = {
             guard resolved["computer_use"] == true, nodeOnline,
-                  let perms = capabilities?.desktop_permissions,
-                  perms.platform == "darwin" else { return false }
-            return perms.accessibility == false || perms.screen_recording == false || !perms.available
+                  let perms = effectivePerms else { return false }
+            return perms.needsAttention
         }()
         return VStack(alignment: .leading, spacing: 10) {
             AgentFeatureRows(
@@ -1053,9 +1073,14 @@ struct AgentConfigView: View {
             if entry == .abilities,
                resolved["computer_use"] == true,
                nodeOnline,
-               let perms = capabilities?.desktop_permissions,
-               perms.platform == "darwin" {
-                desktopPermissionsCard(perms: perms, computerName: computerName)
+               let perms = effectivePerms,
+               perms.needsAttention || perms.resolvedState == "starting" {
+                desktopPermissionsCard(
+                    perms: perms,
+                    agentName: config?.display_name ?? draft.display_name,
+                    computerName: computerName,
+                    nodeID: config?.node_id ?? capabilities?.node_id ?? ""
+                )
             }
         }
     }
@@ -1108,47 +1133,100 @@ struct AgentConfigView: View {
     }
 
     @ViewBuilder
-    private func desktopPermissionsCard(perms: DesktopPermissions, computerName: String) -> some View {
-        let missing: [String] = [
-            perms.accessibility == false ? L("辅助功能", "Accessibility") : nil,
-            perms.screen_recording == false ? L("屏幕录制", "Screen Recording") : nil,
-        ].compactMap { $0 }
-        let daemonUnavailable = !perms.available && missing.isEmpty
-        let needsAction = !missing.isEmpty || daemonUnavailable
-        let host = computerName.isEmpty ? L("运行电脑", "your Mac") : computerName
+    private func desktopPermissionsCard(
+        perms: DesktopPermissions,
+        agentName: String,
+        computerName: String,
+        nodeID: String
+    ) -> some View {
+        let state = perms.resolvedState
+        let missingScreen = perms.screen_recording == false
+        let missingAccessibility = perms.accessibility == false
+        let agent = agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L("该助手", "This assistant")
+            : agentName
+        let host = computerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L("运行电脑", "your Mac")
+            : computerName
+        let appName = perms.displayAppName
+
+        let title: String = {
+            if state == "needs_permissions" { return L("需要 Mac 系统权限", "Mac permissions needed") }
+            if state == "starting" { return L("正在准备桌面控制", "Preparing desktop control") }
+            return L("桌面控制组件暂未启动", "Desktop control not started")
+        }()
+
+        let bodyCopy: String = {
+            if state == "needs_permissions" {
+                let missingBoth = (missingScreen && missingAccessibility) || (!missingScreen && !missingAccessibility)
+                if missingBoth {
+                    return L(
+                        "\(agent)可以操作网页。要让它看见窗口并操作 Mac 应用，请前往「\(host)」开启「屏幕录制」和「辅助功能」。",
+                        "\(agent) can control web pages. To see windows and control Mac apps, enable Screen Recording and Accessibility on \(host)."
+                    )
+                }
+                if missingScreen {
+                    return L(
+                        "\(agent)可以操作网页。要让它看见 Mac 应用窗口，请前往「\(host)」开启「屏幕录制」。",
+                        "\(agent) can control web pages. To see Mac app windows, enable Screen Recording on \(host)."
+                    )
+                }
+                return L(
+                    "\(agent)可以操作网页。要让它操作 Mac 应用，请前往「\(host)」开启「辅助功能」。",
+                    "\(agent) can control web pages. To control Mac apps, enable Accessibility on \(host)."
+                )
+            }
+            if state == "starting" {
+                return L(
+                    "\(agent)可以操作网页。正在自动准备 Mac 桌面控制组件…",
+                    "\(agent) can control web pages. Preparing Mac desktop control…"
+                )
+            }
+            return L(
+                "\(agent)可以操作网页。\(host)上的桌面控制组件暂未启动，请重试恢复。",
+                "\(agent) can control web pages. Desktop control on \(host) hasn't started yet. Retry to recover."
+            )
+        }()
+
         CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label(L("本机桌面权限", "Desktop permissions"), systemImage: needsAction ? "exclamationmark.triangle" : "checkmark.shield")
+                    Label(title, systemImage: "exclamationmark.triangle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(needsAction ? Color.orange : Color.green)
+                        .foregroundStyle(Color.orange)
                     Spacer()
-                    Button(refreshingPermissions ? L("检测中…", "Checking…") : L("重新检测", "Check again")) {
-                        Task { await refreshPermissionsNow() }
+                    if state == "start_failed" || state == "not_installed" {
+                        Button(retryingDesktopControl ? L("正在恢复…", "Recovering…") : L("重试", "Retry")) {
+                            Task { await retryDesktopControl(nodeID: nodeID) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .disabled(retryingDesktopControl || nodeID.isEmpty)
+                    } else {
+                        Button(refreshingPermissions ? L("检测中…", "Checking…") : L("刷新状态", "Refresh status")) {
+                            Task { await refreshPermissionsNow() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .disabled(refreshingPermissions)
                     }
-                    .font(.caption.weight(.semibold))
-                    .disabled(refreshingPermissions)
                 }
-                if !missing.isEmpty {
-                    Text(L(
-                        "还需在 \(host) 上开启以下 macOS 权限：\(missing.joined(separator: "、"))。请在「系统设置 → 隐私与安全性」勾选 CuaDriver 后点击重新检测。",
-                        "Enable \(missing.joined(separator: ", ")) for CuaDriver on \(host) in System Settings → Privacy & Security, then tap Check again."
-                    ))
+                Text(bodyCopy)
                     .font(.caption)
                     .foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                } else if daemonUnavailable {
+                if state == "needs_permissions" {
                     Text(L(
-                        "\(host) 上的桌面控制组件 CuaDriver 尚未运行或未安装。请在该电脑打开 CuaDriver 后点击重新检测。",
-                        "CuaDriver is not running or not installed on \(host). Open CuaDriver on that Mac, then tap Check again."
+                        "请在「\(host)」的系统设置 → 隐私与安全性中勾选「\(appName)」。",
+                        "Open System Settings → Privacy & Security on \(host) and enable \"\(appName)\"."
                     ))
                     .font(.caption)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(NanoTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text(L("本机桌面权限已就绪（辅助功能与屏幕录制已开启）", "Desktop permissions ready (Accessibility and Screen Recording enabled)"))
+                }
+                if let desktopControlError {
+                    Text(desktopControlError)
                         .font(.caption)
-                        .foregroundStyle(NanoTheme.muted)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1594,10 +1672,17 @@ struct AgentConfigView: View {
             client: client,
             viewToken: viewToken,
             onConfirmed: { updated in
+                let wasComputerUse = self.config?.features["computer_use"] == true
                 self.config = updated
                 self.pending = false
                 self.pendingOperation = nil
                 self.reprojectCapabilityDraft()
+                if !wasComputerUse,
+                   updated.features["computer_use"] == true,
+                   self.capabilities?.desktop_permissions?.platform == "darwin",
+                   self.capabilities?.desktop_permissions?.available == false {
+                    Task { await self.refreshPermissionsNow() }
+                }
             },
             onPending: { pendingOp in
                 self.pending = true
@@ -1629,6 +1714,20 @@ struct AgentConfigView: View {
             query: IMQuery.controlSettings(refresh: "1")
         ), let live = refreshed.live_capabilities {
             capabilities = live
+        }
+    }
+
+    private func retryDesktopControl(nodeID: String) async {
+        guard !nodeID.isEmpty else { return }
+        retryingDesktopControl = true
+        desktopControlError = nil
+        defer { retryingDesktopControl = false }
+        do {
+            let res = try await client.ensureNodeDesktopControl(nodeID: nodeID, repair: true)
+            capabilities?.desktop_permissions = res.desktop_permissions
+            await refreshPermissionsNow()
+        } catch {
+            desktopControlError = L("暂未恢复桌面控制组件，请稍后重试。", "Could not recover desktop control yet. Try again shortly.")
         }
     }
 

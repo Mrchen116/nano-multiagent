@@ -1646,3 +1646,11 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 切换预告与恢复
 - **WHEN** 主人切换已保存的架构
 - **THEN** 保存前预告开启新上下文和历史保留。忙碌时说明如何结束工作或收回话题，明确拒绝时保留草稿可重试，结果未定时显示待确认并恢复原操作。
+
+### Requirement: 电脑操作权限引导与故障恢复
+#### Scenario: 区分网页可用与实际缺失的 Mac 权限
+- **WHEN** 助手开启「电脑操作」且运行在在线 macOS 节点上，客户端展示其能力页
+- **THEN** 权限齐备（`ready`）时保持安静不弹警告卡；缺少权限（`needs_permissions`）时区分说明当前可操作网页以及操作 Mac 应用实际缺少的权限项，明确指示在系统设置中勾选「Cua Driver」；在运行该助手的本机 Mac Desktop 提供一键「打开系统设置」且切回窗口自动复检（不依赖手动「重新检测」），在 iPhone 或其他设备上明确指明目标电脑名并在回前台时自动刷新。
+#### Scenario: 组件未启动时提供一键重试恢复
+- **WHEN** `desktop_permissions.state` 为 `start_failed` 或 `not_installed`
+- **THEN** 卡片与生效提示均不引导用户手工安装或寻找 `CuaDriver`，而是提供「重试」按钮调用 `POST /im/v1/nodes/:node_id/desktop-control/ensure` 触发节点修复并刷新能力状态。

@@ -257,6 +257,7 @@ async fn delivery_receipt_worker_confirms_ws_and_sync_ids_with_401_refresh_and_b
         notified_completed_messages: VecDeque::new(),
         notified_dedupe_keys: VecDeque::new(),
         join_requests: JoinRequestTracker::default(),
+        pending_permissions: PendingPermissionIndex::default(),
     };
     let mut retry = StreamRetry {
         token: Some("expired".to_string()),

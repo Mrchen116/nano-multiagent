@@ -79,6 +79,7 @@ const NODE_RPC_POLICIES = {
   'node.cron.delete.request': ordinary,
   'node.setup.request': {...temporary, budget: SETUP_ACTION_TIMEOUTS},
   'node.browser.request': ordinary,
+  'node.desktop_control.ensure': control,
   'node.wechat.setup.request': ordinary,
   'node.distill.prompt.request': ordinary,
   'session.fork.request': ordinary,

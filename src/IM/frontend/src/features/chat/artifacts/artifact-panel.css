@@ -1992,8 +1992,15 @@
 .artifact-annotation-item-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+}
+.artifact-annotation-item-top .artifact-annotation-badge {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .artifact-annotation-badge {
   display: inline-flex;
@@ -2008,8 +2015,11 @@
   white-space: nowrap;
 }
 .artifact-annotation-author {
+  margin-left: auto;
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--im-text-muted);
+  white-space: nowrap;
 }
 .artifact-annotation-quote {
   font-size: 11.5px;
@@ -2215,6 +2225,45 @@ tr:has(.artifact-anchor-gutter--draft) {
 .artifact-pdf-text-layer .artifact-doc-highlight {
   color: transparent;
   pointer-events: auto;
+}
+.artifact-doc-highlight--active-draft {
+  background: color-mix(in srgb, var(--im-accent) 22%, transparent);
+  outline: 1.5px dashed color-mix(in srgb, var(--im-accent) 75%, transparent);
+  border-radius: 3px;
+}
+.artifact-annotation-orphaned-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgb(148 163 184 / 0.16);
+  color: var(--im-text-muted, #64748b);
+  white-space: nowrap;
+}
+.artifact-draft-edge-pill {
+  position: fixed;
+  z-index: 96;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--im-accent) 35%, var(--im-border));
+  border-radius: 999px;
+  background: var(--im-bg-elevated, #ffffff);
+  color: var(--im-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgb(15 23 42 / 0.18);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-draft-edge-pill:hover {
+  background: color-mix(in srgb, var(--im-accent) 10%, var(--im-bg-elevated, #ffffff));
 }
 
 .artifact-media-pin-chip {

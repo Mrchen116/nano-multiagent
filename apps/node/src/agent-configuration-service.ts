@@ -22,7 +22,7 @@ import {
 } from '@nano/personal-assistant';
 import { type AgentConfiguration } from '@nano/product-contracts';
 import { InspectionError, RpcError } from '@nano/dsh-integration/client';
-import { type HostScheduler, type RuntimeHandoffStore } from '@nano/cli-runtime';
+import { ensureDesktopDriverRunning, type HostScheduler, type RuntimeHandoffStore } from '@nano/cli-runtime';
 import { type RuntimeHosts } from './runtime-hosts.js';
 import { type RuntimeRecovery } from './runtime-recovery.js';
 
@@ -565,6 +565,11 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         await tasks.recoverStops([next.agentId]);
         await scheduleDeletions.recover([next.agentId]);
         await tasks.changed(next.agentId);
+      }
+      // Best-effort silent start of bundled macOS desktop component when Computer Use is newly turned on;
+      // never fail or roll back the agent configuration save if the helper cannot start.
+      if (process.platform === 'darwin' && next.features?.computer_use === true && previous?.features?.computer_use !== true) {
+        await ensureDesktopDriverRunning(AbortSignal.timeout(3_000), { timeoutMs: 2_500 }).catch(reportError);
       }
     },
   });

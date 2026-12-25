@@ -28,6 +28,10 @@ export interface MessagePaneProps {
   lifecycleNotice?: React.ReactNode;
   headerActions?: React.ReactNode;
   focusMessageId?: string | null;
+  /** Authoritative first unread main message id from initial page (`undefined` = loading/absent, `null` = no unread). */
+  firstUnreadMessageId?: string | null;
+  /** True while waiting for initial online page metadata on a conversation expected to have main unread. */
+  awaitingUnreadAnchor?: boolean;
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;

@@ -103,35 +103,92 @@ const background = z.object({
   agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
   duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
 });
-const attachmentAnnotationAnchor = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('md-section'), heading_id: string.min(1).max(200), heading_title: string.min(1).max(200), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({
-    kind: z.literal('html-region'),
-    x: number.min(0).max(100000),
-    y: number.min(0).max(100000),
-    w: number.positive().max(100000),
-    h: number.positive().max(100000),
-    viewport_width: number.positive().max(100000),
-    viewport_height: number.positive().max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('image-region'),
-    x: number.min(0).max(1),
-    y: number.min(0).max(1),
-    w: number.min(0).max(1),
-    h: number.min(0).max(1),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('pdf-page'),
-    page: z.int().min(1).max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
-]);
+const attachmentAnnotationAnchor = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('md-section'),
+      heading_id: string.min(1).max(200),
+      heading_title: string.min(1).max(200),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('html-region'),
+      x: number.min(0).max(100000),
+      y: number.min(0).max(100000),
+      w: number.positive().max(100000),
+      h: number.positive().max(100000),
+      viewport_width: number.positive().max(100000),
+      viewport_height: number.positive().max(100000),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('html-dom'),
+      target_kind: z.enum(['element', 'text']),
+      css_selector: string.max(600).optional(),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+      label: string.max(120).optional(),
+      headings: z.array(string.max(80)).max(3).optional(),
+      region: string.max(80).optional(),
+    }),
+    z.object({
+      kind: z.literal('image-region'),
+      x: number.min(0).max(1),
+      y: number.min(0).max(1),
+      w: number.min(0).max(1),
+      h: number.min(0).max(1),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('pdf-page'),
+      page: z.int().min(1).max(100000),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
+  ])
+  .superRefine((anchor, ctx) => {
+    if (anchor.kind === 'html-dom') {
+      const hasSelector = Boolean(anchor.css_selector?.trim());
+      const hasQuote = Boolean(anchor.quote?.trim());
+      if (!hasSelector && !hasQuote) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'html-dom anchor requires css_selector or quote',
+          path: ['css_selector'],
+        });
+      }
+    }
+    if (anchor.kind === 'html-dom' || anchor.kind === 'md-section' || anchor.kind === 'pdf-page') {
+      const hasStart = anchor.text_start !== undefined;
+      const hasEnd = anchor.text_end !== undefined;
+      if (hasStart !== hasEnd) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_start and text_end must be provided together',
+          path: [hasStart ? 'text_end' : 'text_start'],
+        });
+      } else if (hasStart && hasEnd && anchor.text_end! < anchor.text_start!) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_end must be greater than or equal to text_start',
+          path: ['text_end'],
+        });
+      }
+    }
+  });
 const attachmentAnnotationInput = z.object({
   attachment_message_id: string.min(1),
   attachment_url: string.min(1),
@@ -257,6 +314,7 @@ const unreadThread=z.object({
 const unreadThreads=z.object({unread_threads:z.array(unreadThread)});
 const historyPage = unreadThreads.partial().extend({
   items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
+  viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),
 });
 const named = z.object({name:string,description:string});
 const commands = z.object({agent_id:string,display_name:string,status:string,skills:z.array(named.extend({skill_key:string})),commands:z.array(named)});
@@ -414,7 +472,11 @@ export const chatRelayHttp = {
   syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
   receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
   unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
-  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,next_before:string.nullable().optional(),items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  thread:imJsonOperation(threadPath,'GET',z.object({
+    root:resultMessage,following:bool,next_before:string.nullable().optional(),
+    viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),unread_count:z.int().nonnegative().optional(),
+    items:z.array(z.object({type:z.literal('message'),message:resultMessage})),
+  })),
   follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
   permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
     z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),

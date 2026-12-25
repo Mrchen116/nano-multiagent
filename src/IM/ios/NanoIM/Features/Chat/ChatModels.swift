@@ -603,6 +603,9 @@ struct ThreadPage: Codable, Sendable {
     let following: Bool
     let items: [TimelineItem]
     let next_before: String?
+    var viewer_last_read_message_id: String? = nil
+    var first_unread_message_id: String? = nil
+    var unread_count: Int? = nil
     var replies: [ChatMessage] { items.compactMap(\.message) }
 }
 struct MessagePage: Codable, Sendable {
@@ -610,6 +613,8 @@ struct MessagePage: Codable, Sendable {
     var unread_threads: [UnreadThreadSummary]? = nil
     var next_before_message_id: String?
     var execution_cleanup_revision: Int?
+    var viewer_last_read_message_id: String? = nil
+    var first_unread_message_id: String? = nil
 }
 struct SyncSnapshot: Decodable, Sendable {
     var items: [Conversation]

@@ -416,6 +416,7 @@ export const desktopHttp = {
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  openDesktopPermissions: jsonRoute('POST', '/desktop/v1/system/open-desktop-permissions', 'json', ok),
   openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
   attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', savedAttachment),
   attachmentStatus: jsonRoute('POST', '/desktop/v1/attachment/status', 'json', z.object({
@@ -561,6 +562,7 @@ interface Bodies {
   soloDockerExport: DesktopSoloDockerExportInput;
   soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  openDesktopPermissions: {target: 'accessibility' | 'screen_recording' | 'privacy'; ensure_running?: boolean};
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
   attachmentStatus: {context_epoch: number; paths: string[]};

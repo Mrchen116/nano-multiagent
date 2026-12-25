@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: bugfix-1029
+> 对齐: feat-1144
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -1029,19 +1029,19 @@ IM SHALL 支持来自内置官方默认贴纸目录的结构化贴纸消息（`s
 - **WHEN** Gateway 或 Agent 身份向消息接口提交 `sticker` 字段，或任意调用方提交不在内置目录中的 `sticker`、同时携带正文/附件的贴纸请求，或以同一 `Idempotency-Key` 提交另一枚不同贴纸
 - **THEN** 非真人贴纸提交返回 403 且不入库；非法目录 ID 或混合负载返回 422 且不入库；同幂等键不同贴纸返回 409
 
-### Requirement: 聊天附件支持复用原消息话题的七类结构化锚点批注、原子批量提交与消息局部摘录引用
+### Requirement: 聊天附件支持复用原消息话题的八类结构化锚点批注、原子批量提交与消息局部摘录引用
 
-IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元，冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。顶层 `content` 为空的批量批注消息在话题摘要、`threadRelayMetadata`、引用回复 `reply_to.content`、消息链接预览 `content_excerpt`、历史回读投影及全文/字面消息检索中均自动回退或索引其结构化批注可读文本。
+IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元，冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。顶层 `content` 为空的批量批注消息在话题摘要、`threadRelayMetadata`、引用回复 `reply_to.content`、消息链接预览 `content_excerpt`、历史回读投影及全文/字面消息检索中均自动回退或索引其结构化批注可读文本（`html-dom` 无 `quote` 时回退索引 `label`）。
 
 #### Scenario: 局部引用摘录持久化、防孤立与幂等冲突校验
 - **GIVEN** 成员在可写会话（主聊天或话题内）针对一条可回复消息选中部分片段发起引用回复
 - **WHEN** 客户端携带 `reply_to_message_id` 与 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元）提交消息，或误携带孤立 `reply_quoted_text`、与 `interaction_reply` 混用、或复用同一 `Idempotency-Key` 但更换摘录内容
 - **THEN** 合法请求将摘录冻结写入 `reply_to.quoted_text` 并随历史摘要与 `forkConversation` 原样保留；超过 1200 UTF-16 代码单元、孤立 `reply_quoted_text` 或与 `interaction_reply` 混用返回 `422`；同 `Idempotency-Key` 变更摘录返回 `409`
 
-#### Scenario: 七类封闭锚点校验、原子批量提交、检索摘要回退、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
-- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`、`image-region`、`pdf-page`、`media-timestamp`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..10,000`）
+#### Scenario: 八类封闭锚点校验、原子批量提交、检索摘要回退、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
+- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`（向后兼容历史批注）、`html-dom`（`target_kind: 'element' | 'text'`，至少含 `css_selector` `<= 600` 字或 `quote` `<= 400` 字之一，可选 `label <= 120` 字、语义上下文 `headings`（至多 3 条，每条 `<= 80` 字）与 `region`（`<= 80` 字）、以及 W3C `prefix`/`suffix <= 64` 字和成对非负整数 `text_start`/`text_end`）、`image-region`、`pdf-page`、`media-timestamp`；其中 `md-section` 与 `pdf-page` 支持可选 `prefix`/`suffix`（保留词边界空格）与成对 `text_start`/`text_end`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..100,000`）
 - **WHEN** 服务端校验每项 `attachment_message_id` 与 `attachment_url` 确属同会话宿主消息且 `thread_root_message_id` 等于该宿主消息的话题根，或客户端调用批注列表、消息搜索、引用回复、消息链接预览与历史回读接口
-- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要、`threadRelayMetadata`、`reply_to.content`、消息链接预览 `content_excerpt` 与 `readHistoryItems` 在空 `content` 时均自动回退至包含文件名与评论的可读批注摘要，全文检索与字面回退检索均可按批注评论或文件名命中且同一批量消息多处匹配仅返回一条消息），同时对外部影子会话、非宿主附件、越界锚点、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
+- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要、`threadRelayMetadata`、`reply_to.content`、消息链接预览 `content_excerpt` 与 `readHistoryItems` 在空 `content` 时均自动回退至包含文件名与评论的可读批注摘要，全文检索与字面回退检索均可按批注评论、文件名、`quote` 或 `html-dom.label` 命中且同一批量消息多处匹配仅返回一条消息），同时对外部影子会话、非宿主附件、越界锚点、缺 `css_selector` 与 `quote` 的 `html-dom`、未成对或倒序 `text_start`/`text_end`、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
 - **AND** 只读查询端点返回包含该 `(attachment_message_id, attachment_url)` 的单条与批量批注消息及 `thread_root_message_id`（不混入同话题普通聊天或其他附件批注）；若任一宿主消息作者为具备当前会话权限的 Agent，服务端将其纳入自动寻址与话题关注（含退订后重新唤醒，批量消息仅产生一次中继投递），严格遵守 `owner_only` / `project` 既有协作范围边界
 
 ### Requirement: 站内未命名群聊按全体成员动态命名，手动命名后永久锁定
@@ -1063,3 +1063,14 @@ IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply
 - **WHEN** 创建群聊时显式传入非空 `title`（前后空白自动修剪），或对未命名群通过 `PATCH /im/v1/conversations/{id}` 修改为非空群名，或读取升级前已存在的历史群聊
 - **THEN** 群名永久固定为该指定或既有标题，后续成员增删或成员改显示名均不再改动其标题也不为其触发标题变更广播
 - **AND** `PATCH /im/v1/conversations/{id}` 提交空白 `title` 仍被拒绝，原名与锁定状态不变；外部渠道镜像群与站内 1:1 私聊继续沿用各自原有规则
+
+### Requirement: 主时间线与话题首屏查询暴露查看者权威首次未读标识并支持已读回执解耦
+
+主时间线首屏历史读取（`GET /im/v1/conversations/:id/messages` 不带 `before_message_id`）与话题首屏读取（`GET /im/v1/conversations/:id/threads/:root_id` 不带 `before` 且不带 `from_cursor`）SHALL 为已认证的真人成员暴露个人已读水位线（`viewer_last_read_message_id`）与权威首条未读消息标识（`first_unread_message_id`），并在 `POST /im/v1/conversations/:id/read` 兼容可选 `receipt_message_ids` 参数，以支撑多端打开有未读会话或话题时精准停在第一条未读顶部，且个人未读收敛不误改未露面消息的对外已读回执（`message_receipts`）。
+
+#### Scenario: 存在未读时返回精确首条未读消息 ID 并正确处理空水位线
+- **GIVEN** 真人成员在某会话主时间线（按纯主时间线未读数 `main_unread_count > 0` 门控，不与话题未读混淆）或某已关注话题中存在 1 条及以上未读消息（含普通会话、外部影子会话对端入站消息以及新入群成员 `last_read_message_id IS NULL` 场景）
+- **WHEN** 客户端发起该会话主时间线或话题的首屏读取请求
+- **THEN** 响应返回精确的 `first_unread_message_id`（主时间线在水位线非空时取水位线后最早合格主消息，水位线为空时按合格主消息倒序取第 `main_unread_count` 条；话题按 `thread_deliveries.unread=1` 最早一条计算）及 `viewer_last_read_message_id`
+- **AND** 当查看者无主未读（即便存在未读话题）、未关注该群话题、或为只读观察者/非成员时，`first_unread_message_id` 返回 `null`
+- **AND** 客户端调用 `POST /conversations/:id/read` 显式传入 `receipt_message_ids: []` 时仅推进个人未读水位线而不更新 `message_receipts`；旧客户端省略该字段时保持既有行为

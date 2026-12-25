@@ -6,6 +6,7 @@ import {focusManager} from "@tanstack/react-query";
 import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {afterEach, beforeEach, vi} from "vitest";
 import {useAuthStore} from "../../auth/auth-store";
+import {useAgentCapabilityQueueStore} from "./agent-capability-queue-store";
 import {appRoutes} from "../../../app/router";
 import {renderRouter, TEST_AUTH_USER, TEST_ACCESS_TOKEN} from "../../../test/render-router";
 import type {UserStreamSubscriber} from "../../../realtime/user-stream";
@@ -53,6 +54,7 @@ const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `$
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
 
 beforeEach(() => {
+  useAgentCapabilityQueueStore.getState().resetAll();
   showPeer=false; online = true; pending = false;
   role = {content: "", version: null};
   config = {

@@ -119,6 +119,7 @@ use host_control::{
     handle_post_updater_check, handle_put_updater_preferences, handle_post_updater_apply,
     handle_post_updater_cancel, handle_post_updater_open_installer,
     handle_post_updater_dismiss, handle_internal_shutdown, handle_open_external,
+    handle_open_desktop_permissions,
 };
 use html_preview::handle_workspace_html_preview;
 use identity::{CAP_COOKIE_NAME, VerifiedAuthIdentity, extract_bearer_token, authenticate_at};
@@ -322,6 +323,7 @@ pub async fn start_host_server_full(
     initial_deep_link: Option<&str>,
     ui_bridge: Arc<dyn DesktopUiBridge>,
 ) -> Result<RunningHostServer, String> {
+    crate::local_node::record_active_seed_archives_dir(seed_archives_dir.as_deref());
     sync_seed_desktop_defaults(&paths, seed_archives_dir.as_deref());
     reconcile_ready_seed_bundle(&paths, seed_archives_dir.as_deref())?;
     let mut host_cfg = load_or_init_host_config(
@@ -507,6 +509,25 @@ pub async fn start_host_server_full(
             && is_solo_available(&state))
     {
         spawn_solo_workspace_startup(state.clone());
+    }
+
+    // Best-effort non-fatal extraction of bundled macOS desktop helper (CuaDriver.app)
+    // so clean Macs have it ready without blocking chat or browser readiness.
+    #[cfg(target_os = "macos")]
+    {
+        let bg_paths = state.paths.clone();
+        let bg_seed = state.seed_archives_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) =
+                crate::local_node::ensure_bundled_cua_driver_extracted(&bg_paths, bg_seed.as_deref())
+            {
+                append_host_log(
+                    Some(&bg_paths),
+                    "WARN",
+                    &format!("Bundled CuaDriver extraction skipped/failed: {err}"),
+                );
+            }
+        });
     }
 
     lan::observe(&state);

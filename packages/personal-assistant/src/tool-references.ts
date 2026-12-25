@@ -1,7 +1,7 @@
 import {taskNoticeFields} from './system-notice.js';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { isRasterImageMime, projectInlineEmojisForAgent } from '@nano/product-contracts';
+import { isRasterImageMime, projectAttachmentAnnotationAnchorForAgent, projectInlineEmojisForAgent, type AttachmentAnnotationAnchor } from '@nano/product-contracts';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -526,6 +526,9 @@ export class ToolReferences {
         const ref = this.attachmentRef(agent, ann.attachment_url);
         if (ref) ann.attachment_id = ref;
       }
+      if (ann.anchor && typeof ann.anchor === 'object' && !Array.isArray(ann.anchor) && typeof (ann.anchor as ObjectValue).kind === 'string') {
+        ann.anchor = projectAttachmentAnnotationAnchorForAgent(ann.anchor as AttachmentAnnotationAnchor);
+      }
       out.attachment_annotation = ann;
     }
     if (Array.isArray(out.attachment_annotations)) {
@@ -538,6 +541,9 @@ export class ToolReferences {
         if (typeof ann.attachment_url === 'string') {
           const ref = this.attachmentRef(agent, ann.attachment_url);
           if (ref) ann.attachment_id = ref;
+        }
+        if (ann.anchor && typeof ann.anchor === 'object' && !Array.isArray(ann.anchor) && typeof (ann.anchor as ObjectValue).kind === 'string') {
+          ann.anchor = projectAttachmentAnnotationAnchorForAgent(ann.anchor as AttachmentAnnotationAnchor);
         }
         return ann;
       });

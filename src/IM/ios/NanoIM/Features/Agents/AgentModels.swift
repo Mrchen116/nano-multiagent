@@ -470,9 +470,40 @@ struct AgentFeature: Codable, Identifiable, Sendable {
 struct DesktopPermissions: Codable, Sendable, Equatable {
     var platform: String
     var available: Bool
+    var state: String? = nil
     var accessibility: Bool? = nil
     var screen_recording: Bool? = nil
+    var app_name: String? = nil
+    var install_source: String? = nil
     var message: String? = nil
+
+    var resolvedState: String {
+        guard platform == "darwin" else { return "unsupported" }
+        if let state, !state.isEmpty { return state }
+        if available && accessibility == true && screen_recording == true { return "ready" }
+        return available ? "needs_permissions" : "start_failed"
+    }
+
+    var needsAttention: Bool {
+        ["needs_permissions", "start_failed", "not_installed"].contains(resolvedState)
+    }
+
+    var displayAppName: String {
+        let trimmed = app_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "Cua Driver" : trimmed
+    }
+}
+
+struct DesktopControlEnsureRequest: Encodable, Sendable, IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.controlEnsureDesktopControl]
+    var repair: Bool = true
+}
+
+struct DesktopControlEnsureResponse: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlEnsureDesktopControl]
+    var node_id: String
+    var desktop_permissions: DesktopPermissions
+    var recovered: Bool
 }
 
 struct AgentPendingOperation: Codable, Sendable, Equatable {

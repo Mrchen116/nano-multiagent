@@ -47,6 +47,22 @@ export function useChatHistory({
 }: ChatHistoryOptions) {
   const queryClient = useQueryClient();
   const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
+  const [initialUnreadAnchor, setInitialUnreadAnchor] = useState<{
+    conversationId: string;
+    firstUnreadMessageId: string | null;
+  } | null>(null);
+  const visitUnreadBaselineRef = useRef<{ conversationId: string | undefined; dataUpdatedAt: number }>({
+    conversationId,
+    dataUpdatedAt: messagesQuery.dataUpdatedAt,
+  });
+  if (visitUnreadBaselineRef.current.conversationId !== conversationId) {
+    // Capture the warm-cache timestamp already present when entering this conversation so we
+    // wait for a post-entry fetch instead of latching stale `first_unread_message_id`.
+    visitUnreadBaselineRef.current = {
+      conversationId,
+      dataUpdatedAt: messagesQuery.dataUpdatedAt,
+    };
+  }
   const jumpAbortRef = useRef<AbortController | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
@@ -207,6 +223,7 @@ export function useChatHistory({
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
     setUnreadThreads([]);
+    setInitialUnreadAnchor(null);
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
@@ -269,6 +286,30 @@ export function useChatHistory({
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
   }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
+
+  // Latch initial unread anchor in a separate effect so background refetch state
+  // transitions (`isFetching` / `dataUpdatedAt`) never re-dispatch `reset` on the live timeline.
+  useEffect(() => {
+    if (!conversationId || !activeConversation || !messagesQuery.data) return;
+    const isFreshForVisit =
+      !messagesQuery.isPlaceholderData
+      && (messagesQuery.dataUpdatedAt > visitUnreadBaselineRef.current.dataUpdatedAt
+        || (!messagesQuery.isFetching && messagesQuery.isFetchedAfterMount));
+    if (!isFreshForVisit) return;
+    setInitialUnreadAnchor((current) =>
+      current?.conversationId === conversationId
+        ? current
+        : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
+    );
+  }, [
+    conversationId,
+    Boolean(activeConversation),
+    messagesQuery.data,
+    messagesQuery.dataUpdatedAt,
+    messagesQuery.isFetching,
+    messagesQuery.isFetchedAfterMount,
+    messagesQuery.isPlaceholderData,
+  ]);
 
   const historyCursorRef = useRef<string | null>(null);
   historyCursorRef.current = historyCursor;
@@ -383,8 +424,14 @@ export function useChatHistory({
   const isDiscarded = (id: string) => visitDiscards.current.has(id);
   const clearDeltas = () => deltaBatcherRef.current?.clear();
 
+  const initialFirstUnreadMessageId =
+    initialUnreadAnchor !== null && initialUnreadAnchor.conversationId === conversationId
+      ? initialUnreadAnchor.firstUnreadMessageId
+      : undefined;
+
   return {
     unreadThreads, setUnreadThreads, streamState, dispatch,
+    initialFirstUnreadMessageId,
     handleJumpToUnreadThread, appendCreated, observeExecutionCleanup,
     paging: {
       hasMoreHistory, isLoadingHistory, loadOlderMessages, isDiscarded,

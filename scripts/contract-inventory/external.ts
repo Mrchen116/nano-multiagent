@@ -69,7 +69,13 @@ const contracts: Record<string, string[]> = {
     'gh release upload tag ...assets --repo repository',
     'curl GET asset.url',
   ],
-  [archives]: ['curl GET url', 'GET {NODE_DIST_BASE}/SHASUMS256.txt', 'GET {NODE_DIST_BASE}/{archive_name}', 'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz'],
+  [archives]: [
+    'curl GET url',
+    'GET {NODE_DIST_BASE}/SHASUMS256.txt',
+    'GET {NODE_DIST_BASE}/{archive_name}',
+    'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz',
+    'GET https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz',
+  ],
   [tunnel]: ['httpx.get GET <dynamic: PUBLIC_URL>', 'httpx.get GET <dynamic: METRICS + "/ready">', 'httpx.get GET <dynamic: METRICS + "/metrics">'],
   [windows]: [
     'GET https://raw.githubusercontent.com/jrsoftware/issrc/cfdf48923178df4b4f040e038b423aa555a61ffc/Files/Languages/Unofficial/ChineseSimplified.isl',

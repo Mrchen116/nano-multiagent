@@ -172,13 +172,13 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         try triggerServerPost("/__sim/settle")
         let permBannerTitle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", agentName, "已允许电脑操作")).firstMatch
         XCTAssertTrue(permBannerTitle.waitForExistence(timeout: 15), "Banner should clearly say 已允许电脑操作 when macOS permission is missing")
-        let permBannerDetail = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", nodeName, "CuaDriver")).firstMatch
-        XCTAssertTrue(permBannerDetail.waitForExistence(timeout: 5), "Banner detail should name the Mac and CuaDriver when permission is missing")
+        let permBannerDetail = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", nodeName, "Cua Driver")).firstMatch
+        XCTAssertTrue(permBannerDetail.waitForExistence(timeout: 5), "Banner detail should name the Mac and Cua Driver when permission is missing")
         assertBannerDoesNotOverlapPrimaryActions()
         saveShot("ios-05a-chat-toast-needs-perm")
         app.buttons["config-settlement-dismiss"].firstMatch.tap()
 
-        // 7. Return to Abilities -> verify CuaDriver missing permissions card -> tap 重新检测 -> ready.
+        // 7. Return to Abilities -> verify Cua Driver missing permissions card -> tap 刷新状态 -> quietly ready.
         agentsTab.tap()
         XCTAssertTrue(agentRow.waitForExistence(timeout: 10))
         agentRow.tap()
@@ -186,22 +186,23 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         abilitiesRow.tap()
 
         XCTAssertTrue(computerToggle.waitForExistence(timeout: 10))
-        let permHeader = app.staticTexts["本机桌面权限"].firstMatch
+        let permHeader = app.staticTexts["需要 Mac 系统权限"].firstMatch
         if !permHeader.waitForExistence(timeout: 5) {
             app.swipeUp()
         }
-        XCTAssertTrue(permHeader.waitForExistence(timeout: 10), "Desktop permissions card should appear when Computer Use is ON")
-        let missingPerm = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "CuaDriver")).firstMatch
-        XCTAssertTrue(missingPerm.waitForExistence(timeout: 10), "Missing permission copy should name CuaDriver")
+        XCTAssertTrue(permHeader.waitForExistence(timeout: 10), "Desktop permissions card should appear when Computer Use is ON and permissions are missing")
+        let missingPerm = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Cua Driver")).firstMatch
+        XCTAssertTrue(missingPerm.waitForExistence(timeout: 10), "Missing permission copy should name Cua Driver")
         saveShot("ios-06-abilities-settled-missing-perms")
 
         try triggerServerPost("/__sim/grant-perms")
-        let recheckBtn = app.buttons["重新检测"].firstMatch
-        XCTAssertTrue(recheckBtn.waitForExistence(timeout: 5), "Check again button should exist")
-        recheckBtn.tap()
+        let refreshBtn = app.buttons["刷新状态"].firstMatch
+        XCTAssertTrue(refreshBtn.waitForExistence(timeout: 5), "Refresh status button should exist")
+        refreshBtn.tap()
 
-        let readyPerm = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本机桌面权限已就绪")).firstMatch
-        XCTAssertTrue(readyPerm.waitForExistence(timeout: 15), "Tapping 重新检测 should refresh permissions to ready via ?refresh=1")
+        let dismissed = NSPredicate(format: "exists == false")
+        expectation(for: dismissed, evaluatedWith: permHeader)
+        waitForExpectations(timeout: 15)
         saveShot("ios-07-abilities-perms-ready")
 
         // 8. Toggle an ordinary capability (dreaming) -> leave to Chats -> settle -> verify ordinary

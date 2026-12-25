@@ -103,7 +103,7 @@ describe("AgentConfigToastHost settlement copy", () => {
     const toast = await screen.findByTestId("agent-config-toast-op-toast-cu-perm");
     expect(toast).toHaveClass("is-needs-permission");
     expect(toast).toHaveTextContent("禅 已允许「电脑操作」");
-    expect(toast).toHaveTextContent("还需在 MacBook-Air 上为 CuaDriver 开启系统权限（辅助功能）");
+    expect(toast).toHaveTextContent("还需在 MacBook-Air 上为「Cua Driver」开启系统权限（辅助功能）");
   });
 
   it("uses plain green success without device name when computer_use is enabled and permissions are ready", async () => {
