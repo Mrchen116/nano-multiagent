@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createChangeGate } from './change-gate.js';
 import { AgentSignatures } from './agent-signatures.js';
 import { parseEnv } from 'node:util';
@@ -457,6 +458,8 @@ const { operations, recoverAssistant, isRecovering, restorePending } = createAge
     return heartbeat;
   },
   reportError,
+  pendingGraceMs: 2_500,
+  onConfigSettled: (result) => connection.reportConfigApplyResult(result),
 });
 await restorePending();
 const history = new ConversationHistory({

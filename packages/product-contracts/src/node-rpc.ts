@@ -43,12 +43,22 @@ const verifyResult = z.object({status:z.enum(['verified','failed','timeout','uns
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
   runtime_verification:runtimeVerification.optional(),authorization_deadline:z.number().optional(),agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
+  reason:z.enum(['applying','waiting_idle']).optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
+const desktopPermissions = z.object({
+  platform:z.enum(['darwin','win32','linux','other']),
+  available:z.boolean(),
+  accessibility:z.boolean().optional(),
+  screen_recording:z.boolean().optional(),
+  message:text.optional(),
+});
+export type DesktopPermissions = z.infer<typeof desktopPermissions>;
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
-  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish()});
+  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish(),
+  desktop_permissions:desktopPermissions.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));

@@ -97,6 +97,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var agent_id: String
     var owner_id: String
     var node_id: String?
+    var node_name: String? = nil
     var display_name: String
     var description: String
     var signature: String? = nil
@@ -466,6 +467,22 @@ struct AgentFeature: Codable, Identifiable, Sendable {
     }
     var id: String { key }
 }
+struct DesktopPermissions: Codable, Sendable, Equatable {
+    var platform: String
+    var available: Bool
+    var accessibility: Bool? = nil
+    var screen_recording: Bool? = nil
+    var message: String? = nil
+}
+
+struct AgentPendingOperation: Codable, Sendable, Equatable {
+    var operation_id: String
+    var status: String
+    var changed_keys: [String]? = nil
+    var reason: String? = nil
+    var started_at: String? = nil
+}
+
 struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
@@ -473,6 +490,7 @@ struct AgentCapabilities: Codable, Sendable {
     var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var desktop_permissions: DesktopPermissions? = nil
     func featuresForMode(mode: String, personal: Bool = false, mainRuntime: String = "dsh") -> [AgentFeature] {
         let role = personal ? "personal" : "root"
         let effectiveMode = personal ? "global" : (mode == "single_thread" ? "single_thread" : "global")
