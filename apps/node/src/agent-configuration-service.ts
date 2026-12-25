@@ -71,6 +71,8 @@ interface AgentConfigurationOptions {
   recovery: RuntimeRecovery;
   readonly heartbeat: Heartbeat;
   reportError(error: unknown): void;
+  pendingGraceMs?: number;
+  onConfigSettled?(result: import('@nano/product-contracts/node-rpc').NodeReply<'agent.config.apply'>): void;
 }
 
 /** Coordinate configuration receipts and engine handoffs behind a per-root recovery barrier. */
@@ -215,6 +217,9 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
   }
   const operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
     current: (agentId) => configuration.current(agentId),
+    pendingGraceMs: options.pendingGraceMs,
+    onSettled: options.onConfigSettled,
+    onError: reportError,
     onConflict: (diagnostic) => {
       process.stderr.write(
         `${JSON.stringify({ component: 'configuration_operations', event: 'operation_conflict', node_id: config.node.node_id, agent_id: diagnostic.agent_id, operation_id: diagnostic.operation_id, differing_fields: diagnostic.differing_fields })}\n`,

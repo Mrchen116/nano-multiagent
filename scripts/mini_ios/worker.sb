@@ -1,10 +1,22 @@
 (version 1)
 (allow default)
-(deny file-read* file-write*
-  (subpath "/Users/czj")
-  (subpath "/Volumes")
-  (subpath "/Users/Shared/nano-ios-live/out")
-  (literal "/Users/Shared/nano-ios-live/request.json"))
+(deny file-read* file-write* (subpath "/Users") (subpath "/Volumes"))
+(allow file-read* file-write* (subpath (param "HOME")))
+(deny file-read* file-write* (subpath (param "STATE")) (subpath (param "TOOLS")))
+(allow file-read* file-write* (subpath (param "SLOT")))
+(allow file-read*
+  (subpath (string-append (param "TOOLS") "/node"))
+  (subpath (string-append (param "TOOLS") "/rust"))
+  (literal (string-append (param "TOOLS") "/run.sh"))
+  (literal (string-append (param "TOOLS") "/sync_inputs.py")))
 (deny network-outbound (remote tcp "*:8011") (remote tcp "*:4000"))
 ; Node checks the inherited stdout/stderr descriptor at startup.
-(allow file-read-metadata (literal "/Users/Shared/nano-ios-live/out/last.log"))
+(allow file-read-metadata (literal (string-append (param "TOOLS") "/out/last.log")))
+; Node resolves each ancestor with lstat. Do not grant directory listing.
+(allow file-read-metadata
+  (literal "/Users" "/Users/Shared" (param "TOOLS") "/Volumes" "/Volumes/NanoCI"))
+; Xcode stages atomic writes in the build account's per-volume directory.
+(allow file-read-metadata (literal "/Volumes/NanoCI/.TemporaryItems" (param "TEMP_USER")))
+(allow file-write-create (literal (param "TEMP_USER")))
+(allow file-read* file-write*
+  (subpath (string-append (param "TEMP_USER") "/TemporaryItems")))

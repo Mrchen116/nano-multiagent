@@ -95,10 +95,11 @@ struct CapabilitySelectionTests {
         struct Case: Decodable { var name: String; var draft: Draft; var catalog: Catalog; var actions: [CapabilityAction]; var expected: Result }
         var definitions: [Definition]; var cases: [Case]
     }
+    private final class BundleMarker {}
+
     @Test func sharedSelectionFixtures() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }
-        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("packages/product-contracts/tests/fixtures/capabilities.json")))
+        let url = try #require(Bundle(for: BundleMarker.self).url(forResource: "capabilities", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
         for item in fixture.cases {
             let features = fixture.definitions.map(\.feature)
             let tools = item.catalog.tools ?? Array(Set(features.flatMap { $0.requires.tools }))

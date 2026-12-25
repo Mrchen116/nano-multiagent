@@ -1,5 +1,6 @@
 import {definitionsForRole, featureClosure, fixedTools} from '@nano/product-contracts/capabilities';
 import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product-contracts";
+import type { DesktopPermissions } from "@nano/product-contracts/node-rpc";
 import { resolveModelReasoning, type RuntimeModelReasoningFallback } from "./providers.js";
 import type { NodeConfigurationFile } from "./configuration.js";
 
@@ -80,6 +81,7 @@ export function projectCapabilities(
   node: NodeConfigurationFile,
   agent?: AgentConfiguration,
   workerRuntimesCatalog?: readonly WorkerRuntimeCatalogItem[],
+  desktopPermissions?: DesktopPermissions | null,
 ) {
   const workflowEnabled =
     catalog.tools.some((tool) => tool.name === "workflow") &&
@@ -112,6 +114,7 @@ export function projectCapabilities(
     config_sync: true,
     channel_bootstrap: true,
     ...modelCatalog,
+    ...(desktopPermissions ? { desktop_permissions: desktopPermissions } : {}),
     tools: catalog.tools.filter(tool => tool.name !== 'memory').map((tool) => ({
       name: tool.name,
       description: tool.description,

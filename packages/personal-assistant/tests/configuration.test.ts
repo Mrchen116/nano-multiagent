@@ -293,3 +293,88 @@ it('allows lazy ordinary readiness to recover without waiting for its own pendin
       .toMatchObject({status:'applied'});
   } finally { await operations.close(); }
 });
+
+it('fast-returns pending waiting_idle only after entering apply, deduplicates active retries, and calls onSettled on completion', async () => {
+  let current = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: '/tmp/a', display_name: 'A' });
+  const candidate = canonicalAgentConfiguration({ ...current, features: { computer_use: true } });
+  const intent = {
+    operation_id: 'fast-pending-op',
+    expected_previous_fingerprint: agentConfigurationFingerprint(current),
+    candidate_fingerprint: agentConfigurationFingerprint(candidate),
+    agent: candidate,
+  };
+  let releaseApply!: () => void;
+  let applyCalls = 0;
+  const settled: Array<{ operation_id?: string; status?: string }> = [];
+  const operations = new ConfigurationOperations(':memory:', {
+    current: () => current,
+    resolve: async value => value,
+    persist: async value => { current = value; },
+    apply: async () => {
+      applyCalls += 1;
+      await new Promise<void>(resolve => { releaseApply = resolve; });
+    },
+    pendingGraceMs: 25,
+    onSettled: result => { settled.push(result); },
+  });
+  try {
+    const first = await operations.handle('apply', intent);
+    expect(first).toMatchObject({
+      operation_id: 'fast-pending-op',
+      status: 'pending',
+      reason: 'waiting_idle',
+    });
+    expect(operations.status('fast-pending-op')).toMatchObject({
+      operation_id: 'fast-pending-op',
+      status: 'pending',
+      reason: 'waiting_idle',
+    });
+    // Same operation_id retried while still executing must deduplicate without re-queuing apply.
+    const duplicate = await operations.handle('apply', intent);
+    expect(duplicate).toMatchObject({
+      operation_id: 'fast-pending-op',
+      status: 'pending',
+      reason: 'waiting_idle',
+    });
+    expect(applyCalls).toBe(1);
+    expect(settled).toHaveLength(0);
+    releaseApply();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({ operation_id: 'fast-pending-op', status: 'applied' });
+    expect(operations.status('fast-pending-op')).toMatchObject({ status: 'applied' });
+  } finally {
+    await operations.close();
+  }
+});
+
+it('does not arm pendingGraceMs before entering apply so slow prepare rejections still return synchronously', async () => {
+  const current = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: '/tmp/a', display_name: 'A' });
+  const candidate = canonicalAgentConfiguration({ ...current, features: { computer_use: false } });
+  const intent = {
+    operation_id: 'slow-prepare-reject',
+    expected_previous_fingerprint: agentConfigurationFingerprint(current),
+    candidate_fingerprint: agentConfigurationFingerprint(candidate),
+    agent: candidate,
+  };
+  const settled: unknown[] = [];
+  const operations = new ConfigurationOperations(':memory:', {
+    current: () => current,
+    resolve: async value => value,
+    prepare: async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return { ready: false, error_code: 'agent_busy', message: 'busy' };
+    },
+    persist: async () => { throw new Error('must not persist'); },
+    apply: async () => { throw new Error('must not apply'); },
+    pendingGraceMs: 10,
+    onSettled: result => { settled.push(result); },
+  });
+  try {
+    const result = await operations.handle('apply', intent);
+    expect(result).toMatchObject({ status: 'rejected', error_code: 'agent_busy' });
+    expect(settled).toHaveLength(0);
+  } finally {
+    await operations.close();
+  }
+});

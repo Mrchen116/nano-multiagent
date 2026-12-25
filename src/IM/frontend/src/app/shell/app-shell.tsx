@@ -21,6 +21,7 @@ import { useTranslation } from "../../i18n";
 import { listConversations } from "../../features/chat/chat-api";
 import { useAuthStore } from "../../features/auth/auth-store";
 import { useLocalUnreadFeedback } from "../../features/notifications/local-unread-feedback";
+import { AgentConfigToastHost } from "../../features/settings/agents/agent-config-toast-host";
 import { AgentsNavIcon, ChatNavIcon, MeNavIcon, PeopleNavIcon, TasksNavIcon } from "./mobile-nav-icons";
 import { NanoBrand } from "./nano-brand";
 import "./app-shell.css";
@@ -120,6 +121,7 @@ export function AppShell({ children }: PropsWithChildren) {
         {isMobile && <DesktopNarrowUpdateBanner />}
         {children}
         <DesktopNodeOnboardingBanner />
+        {authedOnline && <AgentConfigToastHost />}
       </main>
       {isMobile && !isMobileConversation && (
         <nav aria-label="mobile" className="im-shell-bottombar">

@@ -92,6 +92,10 @@ extension ChatStore {
             _ = try? await client.session.updateUser()
         }
         if event.event_type == "team.join_requests_changed" { joinRequestsRevision += 1 }
+        if event.event_type == "agent.config.updated" {
+            NotificationCenter.default.post(name: .crewdenAgentConfigUpdated, object: client, userInfo: ["data": data])
+            return
+        }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
             directory.applyAgentStatusEvent(data)
             NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])

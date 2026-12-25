@@ -1,7 +1,7 @@
 import { testConversation } from "../../../test/chat-records";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { i18n } from "../../../i18n";
@@ -219,5 +219,64 @@ describe("structured system notice", () => {
     await userEvent.click(screen.getByText("@PA · 个人助手"));
     const agentDialog = await screen.findByRole("dialog", { name: /PA · 个人助手/ });
     expect(agentDialog.textContent).not.toContain("pa_75ec7e281fe6");
+  });
+
+  it("renders event_source_alert with a clickable in-app SPA link and clean sidebar preview", async () => {
+    await changeLanguage("zh");
+    const alertContent =
+      '外部事件源「Nano 仓库新增 GitHub Issue」运行异常（gh exited with code 1: Post "https://api.github.com/graphql": EOF）。请前往[事件源设置页](/settings/agents/nano-manager?view=events)检查或重试。';
+    const item = notice({
+      id: "event-alert-1",
+      content: alertContent,
+      system_notice: {
+        kind: "event_source_alert",
+        source_id: "src-1",
+        agent_id: "nano-manager",
+        runtime_state: "error",
+        error_code: "plugin_crashed",
+        settings_url: "/settings/agents/nano-manager?view=events",
+      },
+    });
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/chat/group-1",
+          element: pane(conversation, { messages: [item], isDirectChat: true, selfUserId: "user-1" }),
+        },
+        {
+          path: "/settings/agents/:agentId",
+          element: <div data-testid="agent-events-destination">Agent Events Destination</div>,
+        },
+      ],
+      { initialEntries: ["/chat/group-1"] },
+    );
+
+    render(<RouterProvider router={router} />);
+
+    const link = screen.getByRole("link", { name: "事件源设置页" });
+    expect(link).toHaveAttribute("href", "/settings/agents/nano-manager?view=events");
+    expect(link).not.toHaveAttribute("target", "_blank");
+
+    await userEvent.click(link);
+    expect(await screen.findByTestId("agent-events-destination")).toBeVisible();
+    expect(`${router.state.location.pathname}${router.state.location.search}`).toBe(
+      "/settings/agents/nano-manager?view=events",
+    );
+
+    // Sidebar preview unwraps the in-app Markdown link without leaking raw brackets or path.
+    expect(
+      conversationPreview(
+        {
+          ...conversation,
+          type: "direct",
+          last_message_preview: alertContent,
+          last_message_system_notice: item.system_notice,
+        },
+        i18n.t,
+      ),
+    ).toBe(
+      '外部事件源「Nano 仓库新增 GitHub Issue」运行异常（gh exited with code 1: Post "https://api.github.com/graphql": EOF）。请前往事件源设置页检查或重试。',
+    );
   });
 });

@@ -25,9 +25,10 @@ const actor = z.object({
 });
 const attachment = z.object({url:string, content_type:text, file_name:text});
 const taskActor = z.object({type:z.enum(['user','agent']),id:string,name:string.optional()});
-const notice = z.object({
+export const chatSystemNoticeSchema = z.object({
   kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
   agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
+  source_id:string.optional(),runtime_state:string.optional(),error_code:text,settings_url:string.optional(),
   source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
   title:string.optional(),actor_display_name:string.optional(),revision:number.optional(),event_time:string.optional(),
@@ -42,6 +43,8 @@ const notice = z.object({
   retry_state:agentRetryStateSchema.optional(),retry_interrupted:bool.optional(),retry_count:number.int().nonnegative().optional(),
   detail:text,can_retry:bool.optional(),notify_agent_id:text,
 });
+export type ChatSystemNotice = z.infer<typeof chatSystemNoticeSchema>;
+const notice = chatSystemNoticeSchema;
 const visibility = z.enum(['public','private']);
 const conversation = z.object({
   id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
