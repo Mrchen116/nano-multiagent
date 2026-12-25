@@ -30,7 +30,7 @@ import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {deleteNodeAcpWorker, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
+import {deleteNodeAcpWorker, ensureNodeDesktopControl, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
@@ -191,6 +191,11 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     return refreshNodeWorkers(ctx, u.owner_id, nodeId);
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.ensureDesktopControl), handler: async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    return ensureNodeDesktopControl(ctx, u.owner_id, controlRouteId(req, "node_id"), req.body);
   }});
   app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
     const u = await user(req);
@@ -594,7 +599,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         });
       }
       requireSettingsNodeOnline(ctx, p);
-      const updated=await ops.update(p, {...candidateFor(p),runtime_verification:b.runtime_verification}, u.owner_id);
+      const candidate = candidateFor(p);
+      const updated=await ops.update(p, {...candidate,runtime_verification:b.runtime_verification}, u.owner_id);
+      if (candidate.features?.computer_use === true) catalogs.invalidateNode(p.node_id);
       return {...updated,...signatureView(ctx.db,updated),...settingsNodeNamePatch(ctx.db,updated)};
     });
   }});

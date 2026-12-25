@@ -75,3 +75,40 @@ Approved，0 CRITICAL / 0 WARNING。只通过设计。可按现有授权独立�
 ### Author Resolutions
 
 R2 无新增 finding。核对受审设计 b92f4f18b2b9b88349f4ecd94193889888fe1cb1，接受三个问题关闭。仅进入 M2-offline，实物验收和授权条件保留。
+
+## Round 3
+
+### Metadata
+
+- reviewer 为 Codex /root/review1159，target 为 prep/perf-1162-mini-release@d4dfb291ada590964a02b07ee3d39717c7893524，工作区 motivation.md 和 design.md 的 blob 分别为 9af730f0d513eb99c81168c6ed24dadb389c803a 和 94b0ab46ecf692f2d8506b0782013abcbd0f5092，含两个 milestone 骨架。
+- review_mode 为 full。mode_reason 为用户收窄本轮目标，取消原调度、传输与身份方案，重新审查交付入口和实物验收设计，含 product-journey-review。
+- started_at 2026-12-25T11:40:25+09:00，completed_at 2026-12-25T11:41:35+09:00，duration 0:01:10。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅限修订后的 M2-offline 设计。正式包继续由 GitHub 构建，当前没有消除 Mac 排队。M2-mini 需另行设计、授权与真实验收。
+
+### Coverage 与证据
+
+- 用户约束与职责。取消新账户、私网端点、额外调度及注册 runner，符合本次常规 CI 前置准备。共用脚本承接 desktop-candidate.yml:31-137 的构建、打包、DMG 实测和宿主生命周期，演练脚本只负责指定 SHA 干净检出、临时目录、缓存和失败回收。演练无上传和晋级通道，不影响生产及在跑 PR。沿用同用户隔离的适用范围，不作跨身份隔离承诺。
+- PR 入口。ci.yml:106-116 依赖 scripts/ci_change_scope.py:705-722 的 package_mac。实调用 candidate_packages，最初 .github/scripts/mac-candidate.sh 单独修改返回全 false。反馈后作者已在 design.md:39 改用 packaging/desktop/macos/mac-candidate.sh，实测仅 package_mac 为 true，并要求单文件回归。PR 读取合并 SHA，老发行使用工作流版本脚本，保留原开关和渠道。
+- 发行与恢复。对照 node-release.yml:119-225,227-270，独立的 mac-15 合约及 Windows 作业保留。默认包按 desktop 输出取件，公证时依次经签名与最终验证的成功上游 ID 取件。空缺或过期阻断，补跑使用原生产者输出，避免从当前 attempt 反推。同一发布器保留包与源码、版本、镜像及渠道校验。与 perf-1160 共改发布工作流，集成时核对 Node 条件和验证步骤不变。
+- 契约与里程碑。docs/specs/im/desktop-client.md:14,19,114 的系统、升级与公证承诺不变，no spec delta 成立，无新界面、模型信息或历史迁移。design.md:57-58,72-81 保留代码及产品旅程审查，隔离打包与 GitHub macOS 15 真实 PR 运行须核对同 SHA、DMG、种子、独立 IM、退出、升级及清理。没有实物证据时保留 active，设计通过不等于实测完成。无需新增原型或界面录屏。
+
+### 历史问题闭环
+
+- R1-C1 accepted，closed。R2 的专户传输设计已退出本轮，本轮没有新增监听或容量决策者。
+- R1-C2 accepted，closed。云候选与 15 合约维持原独立路径，无新增等待回执，按成功上游 ID 补跑。此前 Mini 方案不再作为未来上线依据。
+- R1-W1 accepted，closed。M2-offline 可在开发隔离环境和现有 GitHub PR 中完成，M2-mini 单列后续工作。R2 无遗留问题。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无额外建议。
+
+### Author Resolutions
+
+R3 无新增 finding，接受 M2-offline 范围的独立审查。Mini 正式自动接单仍未启用，单文件 package_mac 检查纳入测试。

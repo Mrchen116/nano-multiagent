@@ -1661,3 +1661,11 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: 目标已变化
 - **WHEN** 从工作记录发起的停止到达节点时目标已结束或被替换
 - **THEN** 节点拒绝对新一轮执行停止及其关联的任务操作，原有聊天控制命令保持原行为。
+
+### Requirement: macOS 桌面控制组件随包准备、自动拉起与重启恢复
+#### Scenario: 首次开启电脑操作与能力探测
+- **WHEN** 主人首次为某 macOS 节点上的助手开启「电脑操作」，或查看已启用该能力的未停用助手的能力目录
+- **THEN** 节点自动解析并静默拉起桌面控制组件（优先复用既有 `/Applications/CuaDriver.app`，否则使用校验后解压的随包 `helpers/CuaDriver.app`），上报结构化 `desktop_permissions`（含 `state`、`app_name`、`install_source`、`accessibility`、`screen_recording`）；组件启动失败绝不回滚助手配置保存，亦不向用户提示手工安装组件。
+#### Scenario: 节点重启自动恢复与单助手开关隔离
+- **WHEN** macOS 节点冷启动/重启后存在至少一个未停用且开启「电脑操作」的助手，或桌面工具在执行前发现组件未运行，或收到 `node.desktop_control.ensure` 恢复指令
+- **THEN** 节点按单飞锁静默拉起或先停后启修复组件；无启用助手（或全部已停用）时不自动启动；关闭单助手的「电脑操作」开关仅撤回该助手资格，不影响同机其他已允许助手。

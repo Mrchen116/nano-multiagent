@@ -38,6 +38,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
   let desktopPerms: DesktopPermissions;
   let patchHandler: (body: Record<string, unknown>) => Response;
   let settingsCalls: string[];
+  let ensureCalls: Array<{ url: string; body: Record<string, unknown> }>;
 
   function makeSettingsPayload() {
     return {
@@ -86,6 +87,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     useAgentConfigToastStore.setState({ toasts: [], activeView: null });
     useAgentCapabilityQueueStore.getState().resetAll();
     settingsCalls = [];
+    ensureCalls = [];
     pendingOp = null;
     desktopPerms = {
       platform: "darwin",
@@ -139,6 +141,10 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
       }
       if (url.includes("/settings/sections/")) {
         return json({ source: "current", captured_at: "2026-12-24T00:00:00Z", data: [], error: null });
+      }
+      if (url === "/im/v1/nodes/node-mac/desktop-control/ensure" && init?.method === "POST") {
+        ensureCalls.push({ url, body: init.body ? JSON.parse(String(init.body)) : {} });
+        return json({ node_id: "node-mac", recovered: true, desktop_permissions: desktopPerms });
       }
       if (url === "/im/v1/agents") return json([]);
       return new Response(null, { status: 404 });
@@ -208,20 +214,54 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     const permCard = await screen.findByTestId("desktop-permissions-card");
     expect(permCard).toHaveTextContent("MacBook-Air");
     expect(permCard).toHaveTextContent("辅助功能");
-    expect(permCard).toHaveTextContent("CuaDriver");
+    expect(permCard).toHaveTextContent("Cua Driver");
     expect(cuToggle.checked).toBe(true);
 
-    // When daemon is unavailable (available=false without booleans), still shows amber warning (never green ready).
-    desktopPerms = { platform: "darwin", available: false, message: "CuaDriver not running" };
-    await user.click(screen.getByRole("button", { name: "重新检测" }));
-    await waitFor(() => expect(screen.getByTestId("desktop-permissions-card")).toHaveTextContent("CuaDriver"));
-    expect(screen.getByTestId("desktop-permissions-card")).not.toHaveTextContent("已就绪");
+    // When daemon is unavailable (available=false without booleans), shows retry recovery without telling user to install CuaDriver.
+    desktopPerms = { platform: "darwin", available: false, state: "start_failed", message: "CuaDriver not running" };
+    await user.click(screen.getByTestId("refresh-desktop-permissions-btn"));
+    await waitFor(() => expect(screen.getByTestId("desktop-permissions-card")).toHaveTextContent("桌面控制组件暂未启动"));
+    expect(screen.getByTestId("desktop-permissions-card")).not.toHaveTextContent(/CuaDriver|已就绪/);
 
-    // Clicking 重新检测 again after daemon + permissions are granted updates card to ready.
-    desktopPerms = { platform: "darwin", available: true, accessibility: true, screen_recording: true };
-    await user.click(screen.getByRole("button", { name: "重新检测" }));
+    // Clicking 重试 calls POST /desktop-control/ensure and hides the card quietly once ready.
+    desktopPerms = { platform: "darwin", available: true, state: "ready", accessibility: true, screen_recording: true };
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(ensureCalls.length).toBeGreaterThan(0));
     await waitFor(() => expect(settingsCalls.some((u) => u.includes("refresh=1"))).toBe(true));
-    await waitFor(() => expect(screen.getByTestId("desktop-permissions-card")).toHaveTextContent("本机桌面权限已就绪"));
+    await waitFor(() => expect(screen.queryByTestId("desktop-permissions-card")).toBeNull());
+  });
+
+  it("shows starting state while first-time enabling computer_use and refreshes desktop permissions automatically on commit", async () => {
+    const user = userEvent.setup();
+    desktopPerms = { platform: "darwin", available: false, state: "start_failed", message: "daemon stopped" };
+    let resolvePatch!: (res: Response) => void;
+    patchHandler = () => {
+      // Simulate backend auto-starting bundled CuaDriver during PATCH so subsequent ?refresh=1 sees ready.
+      return new Promise<Response>((resolve) => {
+        resolvePatch = resolve;
+      }) as unknown as Response;
+    };
+    renderApp();
+
+    const cuToggle = await waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    await user.click(cuToggle);
+
+    // While enabling computer_use, card projects starting instead of flashing start_failed.
+    const startingCard = await screen.findByTestId("desktop-permissions-card");
+    expect(startingCard).toHaveTextContent("正在准备桌面控制");
+
+    // Once PATCH commits, backend has started CuaDriver and settings refreshes with ?refresh=1.
+    config = { ...config, features: { computer_use: true, dreaming: true }, profile_version: 6 };
+    desktopPerms = { platform: "darwin", available: true, state: "ready", accessibility: true, screen_recording: true };
+    resolvePatch(json(config));
+
+    await waitFor(() => expect(settingsCalls.some((u) => u.includes("refresh=1"))).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId("desktop-permissions-card")).toBeNull());
   });
 
   it("reverts optimistic toggle and unlocks UI when a background waiting_idle op settles as rejected", async () => {
@@ -356,7 +396,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     const toast = await screen.findByTestId("agent-config-toast-op-busy-1");
     expect(toast).toHaveTextContent("禅 已允许「电脑操作」");
     expect(toast).toHaveTextContent("MacBook-Air");
-    expect(toast).toHaveTextContent("CuaDriver");
+    expect(toast).toHaveTextContent("Cua Driver");
   });
 
   it("reverts failed capability toggle inline with Retry and Cancel without leaving stale state", async () => {
@@ -390,5 +430,110 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(cuToggle.checked).toBe(true));
     await waitFor(() => expect(screen.queryByTestId("feature-status-pill-computer_use")).toBeNull());
+  });
+
+  it("re-enabling computer_use works immediately after a waiting_idle disable settles while away in Chat", async () => {
+    const user = userEvent.setup();
+    config = {
+      ...config,
+      profile_version: 16,
+      features: { computer_use: true, dreaming: true },
+      tool_allowlist: ["read", "computer_use"],
+      skills: [],
+    };
+    desktopPerms = { platform: "darwin", available: true, state: "ready", accessibility: true, screen_recording: true };
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let firstPatchPending = true;
+    patchHandler = (body) => {
+      patchBodies.push(body);
+      if (firstPatchPending) {
+        firstPatchPending = false;
+        pendingOp = {
+          operation_id: "op-v17",
+          status: "pending",
+          changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+          reason: "waiting_idle",
+          started_at: "2026-12-24T07:27:37Z",
+        };
+        return json(
+          {
+            detail: {
+              code: "config_apply_pending",
+              message: "Configuration application is still being confirmed.",
+              operation_id: "op-v17",
+              changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+              reason: "waiting_idle",
+              started_at: "2026-12-24T07:27:37Z",
+            },
+          },
+          503,
+        );
+      }
+      config = { ...config, ...(body as Partial<AgentConfig>), profile_version: config.profile_version + 1 };
+      return json(config);
+    };
+
+    const { router } = renderApp();
+    const cuToggle1 = await waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]');
+      expect(el?.checked).toBe(true);
+      return el!;
+    });
+
+    // 1. Disable computer_use while agent is busy -> 503 waiting_idle.
+    await user.click(cuToggle1);
+    await waitFor(() => expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("等待生效"));
+
+    // 2. Navigate away to Chat (AgentDetailPage unmounts while query cache still holds v16).
+    await act(async () => {
+      await router.navigate("/chat");
+    });
+    expect(screen.getByTestId("chat-screen")).toBeInTheDocument();
+
+    // 3. Server commits v17 (computer_use=false) while user is in Chat and emits WS agent.config.updated.
+    config = {
+      ...config,
+      profile_version: 17,
+      features: { computer_use: false, dreaming: true },
+      tool_allowlist: ["read"],
+      skills: ["nano-computer-use"],
+    };
+    pendingOp = null;
+    await act(async () => {
+      for (const subscriber of stream.subscribers) {
+        subscriber.onEvent({
+          eventType: "agent.config.updated",
+          payload: {
+            agent_id: "zen-1",
+            display_name: "禅",
+            profile_version: 17,
+            operation_id: "op-v17",
+            status: "committed",
+            changed_keys: ["feature:computer_use", "tool:computer_use", "skill:nano-computer-use"],
+          },
+        });
+      }
+    });
+    // Wait for background reconciliation in AgentConfigToastHost to clear the queue.
+    await waitFor(() => expect(useAgentCapabilityQueueStore.getState().itemsByAgent["zen-1"] ?? []).toHaveLength(0));
+
+    // 4. Return to Abilities page (mounts with cached v16, then refetches v17).
+    await act(async () => {
+      await router.navigate("/settings/agents/zen-1?view=abilities");
+    });
+    const cuToggle2 = await waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]');
+      expect(el).not.toBeNull();
+      expect(el!.checked).toBe(false);
+      expect(el!.disabled).toBe(false);
+      return el!;
+    });
+
+    // 5. Immediately click computer_use ON -> must send PATCH with computer_use=true and stay checked!
+    const beforeCount = patchBodies.length;
+    await user.click(cuToggle2);
+    await waitFor(() => expect(patchBodies.length).toBe(beforeCount + 1));
+    expect((patchBodies.at(-1)?.features as Record<string, boolean>)?.computer_use).toBe(true);
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[data-feature-key="computer_use"]')?.checked).toBe(true));
   });
 });
