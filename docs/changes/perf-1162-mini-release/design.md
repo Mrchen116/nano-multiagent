@@ -1,77 +1,96 @@
-# perf-1162 Mini 分流设计草案
+# perf-1162 在 Mini 构建正式 Mac 候选
 
-依赖 perf-1160，未通过设计审查。需先解决 perf-1160 R1-C1 的私有传输和演练环境问题，保持关闭。
+对齐 [motivation](motivation.md)，与 perf-1160 并行。仅实施 Mac 候选，Node 并行由 perf-1160 负责。
 
 ## Changelog
 
 ## 现状分析
 
-基线 4c922bb25746109334aa60215e349639976704a6。perf-1160 时间回放表明常规发布与异常长尾需要分别处理。
+### 涉及范围
 
-- node-release.yml 的 source 校验发行输入、镜像和平台。publish 在所有构建后才安装依赖、构建一次 Node 包、执行全量测试、下载平台包、发布并匿名验证。
-- desktop-candidate.yml 同时服务 PR 和正式发行。现有 package_mac 只在 PR 事件生效。直接传 false 仍会启动 Release 的云端 Mac 构建。sign-macos 又依赖整个 desktop，包括 Windows。
-- scripts/mini_ios/controller.py 只接可信 PR。run.sh 的 desktop 分支只执行 mac-wire.sh；回执是测试结果，不能证明安装包来自某次构建。现有账号、缓存、发布权限均不能直接复用作发行信任根。
-- scripts/publish-node-release.mjs 使用当前 Git HEAD 和工作流版本的校验逻辑，检查源码、镜像、平台、摘要和分发方式。默认包和公证包有不同的最终准入要求。
+63c005daa 上 node-release.yml 的 source 校验明确版本、源码与镜像，desktop-candidate.yml 为 PR 和发行共用，两个 package 开关仅对 PR 生效。正式发行有两个 macos-15 作业，分别打包与运行 mac-wire.sh。sign-macos 等 desktop 成功后按固定名称下载，verify-macos 校验最终签名包，publish 汇总各平台并匿名验证。固定名称不足以区分重跑。
+
+### 既有约束
+
+[桌面客户端](../../specs/im/desktop-client.md) 要求 macOS 15 arm64 实际可安装，默认未经公证，选择公证必须完成保护环境签名、公证、装订和 Gatekeeper 验证。唯一生产 IM 与 Gateway 共用 Mini，不能在此注册公开仓库 runner，也不能复用生产 Tunnel 或开放公网收包端口。
+
+### 可复用能力
+
+只读现场为 Mini 26.5.2、Tailscale Running、NanoCI APFS 外盘约 455 GiB 可用、IM health 200。已有 nanoci、nanodesktop、nanoarchive 和 PR 控制器，未见独立发行账户或目录。主仓公开，变量名清单仅统计配置与 MINI_IOS_ENABLED，无发行凭据。未发现获准复用的私有对象存储或私有工作流。PR 的 Guard.begin/end、worker 租约、UUID 及沙箱可扩展；Guard.check 在单任务时跳过部分持续监测，发行须单独强制。PR 的成功信号无法传包。
+
+### 相关历史
+
+perf-1160 [R1-C1](../perf-1160-release-routing/design-review.md) 要求传输、身份绑定、隔离演练及唯一晋级。外盘 PR 51706125443 只证明当时 PR 成功。perf-1157 和 bugfix-1159 的 PR 账户、缓存和回执不作为发行信任根。[六次发行](../perf-1160-release-routing/baseline.md) 中的长尾包含 Mac 空排队和独立发布失败，保留两类分母。
 
 ## 架构总览
 
-先独立交付 M1。云端 source 成功后并发执行 Node、Windows、桌面候选和 macOS 15 合约。publish 等依赖全部收口后仅负责收集、复核和发布。M2 只替换 Mac 候选的来源，保留 M1 的发布关口。M2 默认关闭，在 Mini 完整 CI 和发行演练完成前不得接正式包。
+source 后 Windows、Mac 选路、Node 各自开始。正式 desktop 可复用工作流保留 Windows 作业，调用端增加只读 Ubuntu 协调、云 Mac 及唯一来源输出。mac-15 在获知路线后跑原合约并按需复验 Mini 实际 DMG。签名和发布按同一获准 ID 取包。未配置时原云路径仍有效。PR 和 desktop 独立 dispatch 不联系 Mini 发行端。
 
-## 关键决策与数据流
+## 关键决策
 
-### M1 在 GitHub 提前验证 Node
+1. 推荐现有 Tailscale 私网直传，不存入第三方中转。仅协调作业用受保护环境的短期、一次性、预授权、专属标签入网密钥，ACL 只允许该标签访问 Mini 专用端口，禁止横向访问。服务只绑定 Mini 的 Tailscale 地址，双向 TLS 证书分别保存在受保护环境和受信控制器，双方固定 CA 和端点身份。构建进程无权读证书、控制目录或 GitHub 凭据。配置为必需前提，不能把现有客户端视为已授权。一次性入网凭据须每次预置，用尽时走云。
+2. 无公网监听、无公开中转链接、无 PR 缓存。既有正式工作流将合格候选上传本次 Actions artifact，沿用原可见性。传输身份只用于本次协调，不赋予发布权限。预置授权未获确认，不能写 ACL、生成凭据、创建账户、改服务或发版。
+3. 发行源限定为受信 develop 当前固定 workflow SHA 本身，其他历史源码照旧走云。启用须受保护环境只允许 develop，控制端配置明确准入 workflow SHA、仓库 ID、workflow ID、actor 与 triggering_actor ID。独立演练另设只读 workflow ID 与审定 SHA，环境和端口隔离，无签名或发布写入权限。
+4. 并行只保留一次 macos-15 合约排队，避免新增候机。原云构建继续在 15 上执行全部验证。mac-15 不另行重建。时长与成本须记录。
 
-1. source 原有输入、版本并发组、平台判断、镜像校验全保留。新增只读 Ubuntu 作业 node-candidate，仅依赖 source，按 inputs.commit 检出，禁止保留凭据。保留 Node 24.22.1、pnpm 11.7.0、冻结安装、前端 npm ci、pnpm build、pnpm typecheck 和 pnpm test，顺序不变。保留在原工作区检查 git diff --quiet HEAD，避免拆开后只检查全新检出。构建后和测试后核对包及候选清单未经替换。
-2. 仅成功时上传 dist/node-release 下的 nano-node.tgz 和 manifest.candidate.json。名称包含 run_id、生产任务的 run_attempt 和源码 SHA。输出不可变 artifact ID、包及清单 SHA-256。按 ID 下载并验证同次运行和输入，拒绝多余路径、缺件和篡改。选择性重跑可沿用本次运行成功上游的原 ID；若输出丢失则阻断并提示补跑上游，不靠文件名前缀取最新。
-3. publish 的 needs 和 always 条件显式要求 node-candidate 成功，原有 Windows、desktop、mac-15 和 verify-macos 的必需与允许跳过条件逐项保留。仅发布任务取得 contents:write。仍从工作流版本保存 publish-node-release.mjs 和 release-im-image.mjs，再切换到指定源码，设置相同 Node 版本，不重复构建。照旧下载各平台包、复核、创建版本、匿名下载校验并保存 IM 部署清单，禁止自动部署。失败时不覆盖已有 tag。
-4. 分别测上传、重新检出、下载和复核开销。三次同条件的无重试对照中位数目标 30 分钟内，所有失败及排队另报。M1 不更改 Mac 路由，不依赖任何 Mini 权限。
+## 接口与数据流
 
-### M2 仅分流正式 Mac 候选
+### 端点与容量边界
 
-1. 独立 release 开关，默认 false。仅允许受信仓库、明确准入的工作流版本、授权发布人及重跑人、workflow_dispatch 和 source 已核验的完整 SHA。旧版本或未在受信发布历史中的源码留云。PR 匹配规则保持原样。不要以 run.head_sha 替代 inputs.commit。任务键包含仓库、run_id、attempt、工作流 SHA、源码 SHA、版本、镜像 digest、统计模式、Mac 分发方式和一次性随机值。
-2. 由受信控制器接收仅含上述非敏感参数的任务。Mini 使用独立无管理权限发行账户、外盘专用目录及独立冷缓存，不信任 PR 写过的内容。调度复用生产健康、外盘 UUID、磁盘空间、内存压力、租约和退出清理。首期发行独占构建资源。已有 PR 不被终止；有发布等待时优先分配下一个空闲时段。自云端分流任务启动最多等 50 秒，无可用资源立即转云，过期释放优先权。不额外增加第三个并发。
-3. 统一复用 Mac 候选步骤，包括产品部署目标、前端和 Tauri、平台一致性、Cargo 测试、种子包和统计配置校验、DMG 打包、安装启动、内置 Node 及退出清理。支持原统计配置且不在日志和任务单传递令牌；未安全配置时直接留云。Mini 不持有 GitHub 发布、Apple 签名或公证凭据。Mac 15 合约任务和两组 ignored 测试保持阻断。Mini 26 构建的包必须在 macOS 15 上复验实际 DMG、启动和运行时，复用现有 mac-15 作业的机器完成，避免增加一次排队；合约先跑，若尚未收到候选则限时等待。公证时继续由受保护的 sign-macos 处理，最终 verify-macos 在 15 验证票据及 Gatekeeper。
-4. Windows 与 Mac 调度拆开，不能由 Mini 分流决定拖慢 Windows。保留 PR 原有 package_mac/package_win 语义。正式发行选定唯一 Mac 来源后只把已验过的候选传给后续签名和发布，公证分支不能降级为未经公证。原有 Windows 和所有 Mac 结果在发布前显式汇总，未选路线可跳过，选中路线必须成功。
-5. 交接采用受控临时存储。云端只读协调作业申请按任务键隔离、限时且仅可写一次的上传地址，仅交给独立的受信传输进程。构建进程不接触地址。传输进程只接受规定文件，拒绝符号链接、越界、重名和异常大小，计算文件长度及 SHA-256，将任务键、清单及摘要通过受认证通道回传。云端按键收取并独立验摘要和发布器要求的内容，转成同次运行唯一的 GitHub artifact，再删除中转对象。禁用公开链接和 PR 可写缓存。未确认私有存储、身份绑定、成本与保留策略前不配置外部服务，路由保持关闭。M2 设计审查须确认实际可用的传输后端及演练环境。
-6. 无接单、资源保护退出或明确基础设施故障可一次性切换到原云构建。收回租约、丢弃迟到结果且只允许一路晋级。已开始构建后原因不明的失联、测试失败、来源不符、签名或完整性失败必须阻断。保留原始失败记录。单独重跑时旧任务不得提交给新尝试。
+- 受信主账户的 controller.py 持有唯一 Dispatcher.guard，只监听本机受限 Unix socket，不接收私网 HTTP。可选 mTLS 端点以独立非管理传输身份 nanotransfer 运行，只能读取其服务证书和自己的 0700 快照目录。端点无 gh、生产目录或控制器目录访问权。部署须明确授权发行和传输两种身份，现有三个 CI UID 均已分配，不能挪用。未获授权时不启动任何端点。
+- 控制 socket 由主控制器创建，父目录禁止其他账户写，ACL 仅传输身份可连接，双方核对 peer UID。仅收固定长度上限的结构化 reserve/start/status/ack，不接受任意路径、命令、网址或 GitHub 请求。控制器在锁外验证 GitHub 运行，再与 Guard.begin 在同锁内兑现预约，监测和租约不依赖网络调用。控制器重启先依现有 recover 撤租、等发行和 PR worker 新心跳与 draining 清零，保留控制器专有持久化的 run/attempt 已用记录，丢失状态不再允许开工。
+- nanorelease 的受信 worker 从只读工具目录启动，沙箱内只执行 git 按完整 SHA 浅拉的干净检出，核验 HEAD，保留 .git 供打包器验证。不能沿用 PR 的无 Git tarball 或指向其他位置的 CARGO_TARGET_DIR。构建子进程与其 HOME 均不得读控制 socket、传输 socket 和证书。worker 确认沙箱进程已结束后，在主控制器下发的任务键下，以本机 Unix socket 将规定文件流式写给 nanotransfer。目录 ACL 和双方 peer UID 核验限定 nanorelease 与 nanotransfer，发送固定枚举及有界字节，无路径访问授权。接收方独立计算摘要且按 nonce 独占新建，需同时收到控制器同键成功状态方可晋级。失败、重启、过期和 ACK 都清理快照，受信 worker 自行回收原始 0700 目录。专户内有未回收子进程则失败、隔离并禁止下一任务。
+
+### 调度与传输
+
+- 仅 node-release 的 mac-route 显式读取发行开关，默认 false。选路开关、可信 ref、同 SHA、配置就绪全部满足才进入受保护会话。否则 Ubuntu 输出 cloud。Windows 不依赖选路。协调请求以 repo/run_id/run_attempt/workflow_sha/source_sha/version/image_digest/usage_distribution/macos_distribution 和 256 位 nonce 绑定；统计启用时用 TLS 传递原配置至受隔离进程环境，不进入任务单、参数、日志或工件元数据。控制器从 GitHub API 复核原始运行和活跃 job、事件、身份、分支和 SHA，使用客户端证书认证 source 校验后的输入。每 run/attempt 只受理一个键。
+- POST reserve 在协调作业起算 50 秒内返回保留。无身份材料或连接超时且尚未发送 start 时走云，身份验证失败阻断。控制器在 Guard 同锁中登记限时等待标记，等待期间不派新 PR，不停已执行 PR，过期清除；仅所有存量任务及 draining 清零时独占 begin。专用 worker 仅在第二阶段 POST start 确认后执行，失联保留租约期限后清理，start 发出后不明确的超时一律阻断。GET status 只接受同键，完整性失败、测试失败、构建失败与结果不明均阻断。明确生产保护退出且控制器确认进程组回收、无既有失败后才返回 cloud。写入终态后拒绝迟到结果，不自动重派。重启丢失记录时旧 start 禁用，需新 attempt。
+- admission 要求生产在线、无维护、健康快照新鲜、空闲和内存压力正常、无 swap 增长、无积压增长、延迟比不超过 1.1、内外盘余量分别大于 32/50 GiB，持续监测沿用 Guard 阈值与停机机制。独立无管理权限 nanorelease 使用独立 0700 目录，校验挂载 UUID、所有权、外盘实际子进程读写，临时 HOME、依赖缓存和源码均按 nonce 重建，工具只读。限制访问生产端口、其他用户目录和凭据。退出回收整个进程组、挂载、工作目录及临时数据。
+- 从 desktop-candidate.yml 提取同一受审构建脚本，保留 Node 24.22.1、pnpm 11.7.0、Python 3.12、Rust、最低部署目标、冻结依赖、前端与 Tauri、平台一致性、Cargo、种子统计校验、DMG、安装启动与完整宿主生命周期。mac-15 原样保留 mac-wire.sh true 及两组 ignored；Mini 构建后在 15 复用 distribution.py verify 和宿主 smoke，宿主路径取自 DMG 实际拷贝，校验 Node、CLI、独立 IM 和退出。未签名内测包不得进入正式候选。
+- 专户受信 worker 在构建子进程退出后将本任务规定的 DMG、描述符、清单、两份 tar.gz 与按源定义的可选 defaults 以固定文件名逐一无跟随打开，拒绝目录、链接、重复、额外文件和总量超过 4 GiB。经上述受限 socket 交给 nanotransfer 建立只读快照并计算长度、SHA256，经同一身份的 GET manifest 与 GET file 返回键及逐文件数据。Ubuntu 验证键、文件全集、长度、哈希、清单版本、源码、架构、镜像和渠道，ACK 后立即清理，未确认最迟 60 分钟清理。无需解压任意路径。失配不转云。
+### 唯一晋级与补跑
+
+- 将正式发行的协调作业从可复用 desktop 移到 node-release.yml 的独立 mac-route，直接 needs source，输出 route、生产 attempt、输入摘要，Mini 胜出还输出不可变 artifact ID 和逐文件哈希。cloud 决定只提供路线，不等待云 Mac，未配置时立即输出 cloud。mac-15 直接 needs [source, mac-route]，收到 cloud 后只跑原合约，不等待云构建，包括云排队超过 45 分钟时。收到 mini 后跑合约并通过 needs 的原生产 attempt、ID 和摘要取包复验。此处取舍为 Mini 成功时合约在其构建后进行，避免并发轮询误认旧结果；云端不推迟 Windows 或 Mac 候机。记录这一串行开销。
+- desktop 仍直接 needs source，正式发行仅运行 Windows。新增 mac-cloud 同样调用 desktop-candidate.yml，明确仅构建 Mac，且仅当 mac-route 成功并选 cloud，输出 artifact ID、输入摘要、生产 attempt 和逐文件哈希。PR 和独立 dispatch 入口保持。独立 mac-selected 汇总两路与 mac-15，要求 source 成功、route 决定有效、合约成功、恰有一路产包、另一条符合跳过条件；Mini 强制所验 ID 等于 mac-route 的 ID，云必须在 15 实测通过才上传。未选中、失败和无效输出都不能晋级。sign-macos 保留 desktop 依赖并增加 mac-selected，publish 同样要求 desktop 与 mac-selected 成功，只有无桌面时允许跳过。二者按获准 ID 下载并复核。签名及最终验证也各自输出不可变 ID，按 ID 消费。名称均含 run、生产 attempt、源码和阶段。
+- 使用 needs 成功上游的原输出，禁止按名查询最新。下载用本 run 的 artifact ID，结合 API 元数据核对 run、含生产 attempt 的名称、输入及文件摘要。仅补跑零步骤取消的 mac-15 时复用原 mac-route 输出，不需要重新入网。仅重跑签名或 publish 同理。上游重建产生新 ID 后下游必须重新验证，新旧 ID 不同或原输出缺失即阻断。未发布演练使用原 SHA 和只读同构路径，无发布与签名权限。
+- 原 Windows、非桌面跳过条件、签名环境、最终 15 公证验证、发布器及匿名下载验证完整保留。perf-1160 的 Node 作业和 publish 准入原样保留，集成时逐项核对。
 
 ## 五端对齐矩阵
 
-| 平台 | 处置方式 | 理由与验证投影 |
+| 平台 | 处置 | 依据 |
 |---|---|---|
-| Web | platform-exempt | 不改 Web 行为，保留前端安装、构建和通信测试。 |
-| Desktop (macOS) | platform-exempt | 仅调整构建地点与顺序，验证实际 DMG、升级清单、公证和 macOS 15 兼容性。 |
-| Desktop (Windows) | platform-exempt | 原构建、覆盖安装和卸载测试继续阻断发布。 |
-| iOS | platform-exempt | 本工作流不发行 iOS，不改变 PR 分流范围。 |
-| Node (macOS / Windows / Linux) | platform-exempt | 不改变安装及更新协议，复核测试后发布的同一份包。 |
+| Web | platform-exempt | 保留前端构建和测试 |
+| Desktop (macOS) | platform-exempt | 只改交付路径，实物验证 15 安装启动和升级 |
+| Desktop (Windows) | platform-exempt | 全部构建、覆盖与卸载检查保留 |
+| iOS | platform-exempt | 仅共享调度，既有 PR 不抢占 |
+| Node (macOS / Windows / Linux) | platform-exempt | 安装器协议不动，包内版本实测 |
 
 ## 本次审查安排
 
-| 审查编组 | 必须回答的问题 | 能力与阶段 | 证据方法 |
+| 编组 | 关键问题 | 能力与阶段 | 证据 |
 |---|---|---|---|
-| 发行链 | 是否并行且只发布通过验证的同一包，旧版本与重跑行为是否一致 | change-design-reviewer、change-code-review | 工作流依赖、条件真值表、候选清单、摘要、拒绝用例、历史回放 |
-| 实物与隔离 | 能否在 15 启动 26 构建的包，能否防止跨任务污染和生产退化 | product-journey-review 与独立代码审查 | 同 SHA 原始产物、隔离安装启动记录、租约和资源记录、云端兜底演练 |
+| 发行链 | 唯一 ID、认证、兜底与阻断是否闭合 | change-design-reviewer、change-code-review | 工作流真值表、选择性重跑、传输和调度日志 |
+| 实物 | Mini 实包能否在 15 运行且生产不中断 | product-journey-review、change-code-review | 同 SHA 实物、原始 job 链接、安装及清理记录 |
 
-无产品 UI 变化，不录制界面视频。真实安装和运行证据仍必需。
+无 UI 变化，不录制界面视频。不得以受控测试替代真实 DMG。
 
 ## 契约层增量
 
-no spec delta。保持 docs/specs/im/desktop-client.md 的安装、更新、默认未经公证说明及公证失败阻断约定；不修改模型输入、发行接口和清单格式。长期运维说明随实现更新。
+no spec delta。桌面安装、升级协议、统计配置、公证要求和消费者保证不变。无模型信息变化。新建可选 CI 环境无需迁移历史数据或替换生产配置。
 
 ## 风险与回退
 
-M1 出现工件不一致即停止发布，按原流程重新构建，不能重签或覆盖已有版本。M2 先关云端入口、排空租约再停本机发行能力，PR 控制器和生产服务保持运行。无历史数据迁移，不在本阶段创建账户、存储、凭据或修改线上路由。
+关闭入口，排空后撤销发行专用私网权限与凭据，保留 PR 与生产服务。失败不覆盖已有 tag。外盘权限、非 GUI 账户挂载 DMG、私网 ACL、单次入网凭据和 15 实测为独立风险；实际确认前不得启用。
 
 ## Runbook for Reviewer
 
-1. 以基线和同一指定 SHA 运行隔离的非发布演练，不赋予创建 Release 权限。记录 source、Node、各平台和发布前校验的时间戳。核对并行、仅一次构建、测试前后与下载后的摘要。覆盖旧源码、选择性重跑、测试失败、缺件、错 SHA、错镜像、误用内测包及公证失败。确认任一失败均无发布写操作。
-2. Mini 现有外盘 CI 先取得完整通过记录。在独立发行账户验证挂载、实际构建子进程读写、工具版本和签名信任边界。对同一 SHA 分别在云端和 Mini 打包；比较版本、镜像、架构、最低系统要求、归档内容及安装行为，不能用两个构建的字节相等替代上述验证。
-3. 在干净 macOS 15 环境打开所选 DMG，验证种子解压、Node 版本、CLI、独立 IM、退出和清理；签名模式复验最终票据。演练 PR 正在执行、外盘缺失、生产忙、租约过期、重复回执、坏包、重跑。逐项保存 job 链接、耗时和退出结果。未经授权不发正式版本，不接触生产数据。
-4. 历史对照见 baseline.md。初始基线在本地运行 tests/unit/test_macos_distribution.py 与 tests/contract/test_ci_feedback.py 共 33 项，Node 24.22.1 运行 tests/integration/release-im-image.test.mjs 和 desktop-release.test.mjs 共 7 项，均通过。仅为改动前基线。
+1. 本地用隔离临时目录和 loopback 测试传输协议，真实 TLS 留至获准环境。另 测试预约过期、多 PR、重复键、身份不符、切换、断连、篡改、迟到结果、清理、未启用直达云、云端长排队、仅补跑 15、重建换 ID、控制器重启、越权访问及条件矩阵。核对全量原测试与发布禁止路径。
+2. 获授权后在独立 nanorelease 和专用私网端点，用只读 rehearsal workflow 对同一审定 SHA 跑云与 Mini，核对实际跨端传包、版本、最低系统要求、架构、镜像、种子和统计。校验仅专用端口可达、发行进程无证书和生产数据权限。记录外盘读写、PR 先到、生产保护与关停恢复。禁止影响真实生产负载，以隔离快照模拟故障。
+3. 在 GitHub macos-15 上下载指定 ID，验证 DMG 内应用、独立 IM、CLI、退出、升级与清理。按既有受保护流程验证公证路径，不越权签名或发版。记录前三次同条件墙钟中位数及全部失败与排队。当前无授权的专户、入网身份与 ACL，实际演练尚不可执行。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-cloud | 提前验证 Node | 独立设计审查通过 | 云端 | node-release.yml、发行契约测试、运维说明 | [reviewer] 版本与安装行为一致，验证失败无发布；[worker] 同包摘要闭合、并发时间记录、选择性重跑及失败矩阵通过 |
-| M2-mini | 正式 Mac 包分流 | M1 稳定接口，启用前完成外盘验收、可信传输及隔离演练 | Mini | desktop-candidate.yml、node-release.yml、调度和隔离、发行演练与运维说明 | [reviewer] 实物通过 15 验证且不抢占 PR；[worker] 同 SHA 对照、生产保护、失联与篡改用例、关闭开关返回云端均通过 |
+| M2-offline | 发行预约与可信交接 | Gate 2 | 独立于 perf-1160 | Guard、传输协议、工作流及构建脚本、隔离测试 | [reviewer] 默认云和 PR 不受影响，模拟在跑 PR 优先结束、坏包不能晋级；[worker] 本地目录及 loopback 传输、调度和重跑矩阵通过，无线上写入 |
+| M2-mini | Mini 正式候选 | M2-offline、专户与私网授权 | 独立于 perf-1160 开发 | desktop-candidate、node-release、mini_ios、发行传输、实物演练和运维 | [reviewer] 同 SHA 实物在 15 安装、升级、退出，生产及在跑 PR 不受影响；[worker] 可信身份、唯一 ID、重跑、生产保护、云兜底与阻断矩阵全部通过 |
