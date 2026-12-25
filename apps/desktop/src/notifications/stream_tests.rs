@@ -329,3 +329,20 @@ async fn ws_pre_upgrade_503_enters_cooldown_and_stream_ready_marks_connected() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn stream_locale_fallback_respects_explicit_display_locale() {
+    let (_tmp, host, _active) =
+        isolated_session("https://im.example.com".to_string()).await;
+    let ui = NoopUiBridge::default();
+
+    // When display_locale is None, stream falls back to server user["locale"].
+    assert_eq!(host.state.host_config.read().unwrap().display_locale, None);
+    apply_stream_locale_if_unset(&host.state, &ui, "en");
+    assert_eq!(ui.locale.lock().unwrap().as_deref(), Some("en"));
+
+    // Once user explicitly chooses a local display_locale, server reconnects must not overwrite it.
+    host.state.host_config.write().unwrap().display_locale = Some("en".to_string());
+    apply_stream_locale_if_unset(&host.state, &ui, "zh");
+    assert_eq!(ui.locale.lock().unwrap().as_deref(), Some("en"));
+}

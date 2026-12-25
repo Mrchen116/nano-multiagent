@@ -119,18 +119,22 @@ pub fn update_display_preferences(
             (current, false)
         };
 
-        cfg.display_zoom_percent = target_zoom;
+        let mut next_cfg = cfg.clone();
+        next_cfg.display_zoom_percent = target_zoom;
         if let Some(ref loc) = normalized_locale {
-            cfg.display_locale = Some(loc.clone());
+            next_cfg.display_locale = Some(loc.clone());
         }
-        let snapshot = cfg.clone();
-        if let Err(err) = write_private_json(&state.paths.host_config_path(), &snapshot) {
+        // Persist before committing to memory so disk failures never leave
+        // host_config diverged from disk or the live WebView.
+        if let Err(err) = write_private_json(&state.paths.host_config_path(), &next_cfg) {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to persist display preferences: {}", err),
             ));
         }
-        (target_zoom, snapshot.display_locale, zoom_requested)
+        let persisted_locale = next_cfg.display_locale.clone();
+        *cfg = next_cfg;
+        (target_zoom, persisted_locale, zoom_requested)
     };
 
     if apply_zoom {
@@ -396,5 +400,42 @@ mod tests {
         assert_eq!(loc_body["zoom_percent"], 150);
         assert_eq!(loc_body["locale"], "zh");
         assert_eq!(ui.locale.lock().unwrap().as_deref(), Some("zh"));
+    }
+
+    #[tokio::test]
+    async fn persist_failure_leaves_in_memory_config_and_ui_bridge_unchanged() {
+        use crate::config::{DesktopCliOptions, DesktopPaths};
+        use crate::host_server::start_host_server;
+        use crate::notifications::NoopUiBridge;
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths.clone(), Some("https://im.example.com"), None, ui.clone())
+            .await
+            .unwrap();
+
+        // Replace host-config.json with a directory so write_private_json fails.
+        let cfg_path = paths.host_config_path();
+        if cfg_path.exists() {
+            std::fs::remove_file(&cfg_path).unwrap();
+        }
+        std::fs::create_dir_all(&cfg_path).unwrap();
+
+        let err = update_display_preferences(&host.state, Some(125), None, Some("en"))
+            .expect_err("persist failure must return 500");
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+        // In-memory state and UI bridge must remain untouched at 100 / None.
+        let cfg = host.state.host_config.read().unwrap();
+        assert_eq!(cfg.display_zoom_percent, 100);
+        assert_eq!(cfg.display_locale, None);
+        assert_eq!(*ui.display_zoom_percent.lock().unwrap(), None);
+        assert_eq!(*ui.locale.lock().unwrap(), None);
     }
 }

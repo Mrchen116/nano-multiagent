@@ -67,16 +67,10 @@ function writeDisplayZoomCache(nextRaw: number): number {
 export function getDesktopDisplayZoomPercent(): number {
   if (!isDesktopClient()) return DEFAULT_DISPLAY_ZOOM_PERCENT;
   const fromGlobal = readWindowGlobalZoom();
-  if (fromGlobal !== null) {
-    cachedZoomPercent = fromGlobal;
-    return fromGlobal;
-  }
+  if (fromGlobal !== null) return fromGlobal;
   if (cachedZoomPercent !== null) return cachedZoomPercent;
   const fromBoot = readBootZoom();
-  if (fromBoot !== null) {
-    cachedZoomPercent = fromBoot;
-    return fromBoot;
-  }
+  if (fromBoot !== null) return fromBoot;
   return DEFAULT_DISPLAY_ZOOM_PERCENT;
 }
 

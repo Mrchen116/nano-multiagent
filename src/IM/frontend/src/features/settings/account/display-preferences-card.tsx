@@ -16,7 +16,7 @@ import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "..
 export function DisplayPreferencesCard() {
   const { t } = useTranslation();
   const desktop = isDesktopClient();
-  const isMac = getDesktopBootContext()?.platform === "darwin-arm64";
+  const isMac = Boolean(getDesktopBootContext()?.platform?.startsWith("darwin"));
   const currentLanguage = getCurrentLanguage();
   const zoomPercent = useDesktopDisplayZoomPercent();
   const [savingZoom, setSavingZoom] = useState(false);
