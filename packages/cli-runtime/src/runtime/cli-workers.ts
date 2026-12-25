@@ -11,20 +11,22 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
-import {
-  PA_RECEIVER_REPRESENTATION_NOTE,
-  PA_REPRESENTATION_RULE,
-} from '@nano/product-contracts/pa-representation';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
-import { workerReportBridge, type WorkerThreadBridge } from '../drivers/report-bridge.js';
+import { workerReportBridge } from '../drivers/report-bridge.js';
 import { buildCliSkillContext } from '../drivers/cli-skills.js';
 import { resolveWorkerDispatch } from '../drivers/policy.js';
 import type { WorkerPermissionHandler } from '../drivers/worker-permissions.js';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
 import type { HostComputerExecutor } from '../mcp/host-gateway.js';
 import type { ActiveTurnContext } from '../mcp/security-gate.js';
-import { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
-import type { ComputerSurface, NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
+import type { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
+import type { NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
+import {
+  buildWorkerBaseInstructions,
+  createWorkerComputerCall,
+  createWorkerThreadBridge,
+  type WorkerThreadBinding,
+} from './cli-worker-bridge.js';
 import {
   formatThreadDeliveryWithImages,
   isValidCliModelOutputDetail,
@@ -55,7 +57,7 @@ interface ManagedWorkerHandle {
   requestedModel?: string;
   requestedReasoningEffort?: string;
   hadThreadOrigin?: boolean;
-  thread?: { target: string; canonical: string; bindingCreatedAt?: number };
+  thread?: WorkerThreadBinding;
   // Keep the current turn silent even when handback or a stop has already cleared thread.
   threadTurn?: boolean;
   pendingHandback?: Record<string, unknown>;
@@ -520,68 +522,39 @@ export class LocalCliWorkers {
       throw new Error(`Custom ACP worker runtime "${runtime}" is not configured on this node.`);
     }
 
-    const threadBridge: WorkerThreadBridge | undefined = handle.hadThreadOrigin || handle.thread
-      ? {
-          callTool: async (tool, toolArgs, toolCallId, toolSignal) => {
-            const thread = handle.thread;
-            if (!thread) throw new Error('thread_not_delegated: This worker no longer holds a thread.');
-            this.flushThreadConsumed(handle);
-            const methodMap: Record<typeof tool, ProductCallMethod> = {
-              thread_read: 'worker.thread.read',
-              thread_reply: 'worker.thread.reply',
-              parent_report: 'worker.thread.report',
-              thread_handback: 'worker.thread.handback',
+    const threadBridge = handle.hadThreadOrigin || handle.thread
+      ? createWorkerThreadBridge({
+          workerId,
+          getThread: () => handle.thread,
+          flushConsumed: () => this.flushThreadConsumed(handle),
+          onProductCall: this.options.onProductCall,
+          onHandbackReleased: (expectedThread, receipt) => {
+            if (handle.thread !== expectedThread) return;
+            // Revoke immediately. Only turn_end knows the cost of this turn.
+            this.threadConsumption.clear(workerId);
+            handle.thread = undefined;
+            handle.pendingHandback = {
+              worker_id: workerId,
+              thread_target: expectedThread.target,
+              status: receipt.status,
+              summary: receipt.summary,
+              worth_remembering: receipt.worth_remembering,
+              replayed_count: receipt.replayed_count,
             };
-            const res = await this.options.onProductCall(
-              methodMap[tool],
-              { ...(toolArgs as Record<string, unknown>), worker_id: workerId },
-              toolCallId,
-              toolSignal,
-            );
-            if (tool === 'thread_handback') {
-              const receipt = res as Record<string, unknown>;
-              if (receipt?.ok !== true || receipt.released !== true) throw new Error('Thread handback failed.');
-              if (handle.thread === thread) {
-                // Revoke immediately. Only turn_end knows the cost of this turn.
-                this.threadConsumption.clear(workerId);
-                handle.thread = undefined;
-                handle.pendingHandback = {
-                  worker_id: workerId, thread_target: thread.target, status: receipt.status,
-                  summary: receipt.summary, worth_remembering: receipt.worth_remembering, replayed_count: receipt.replayed_count,
-                };
-              }
-              return [{ type: 'text', text: JSON.stringify({ ok: true, released: true, thread_target: thread.target }) }];
-            }
-            return [{ type: 'text', text: typeof res === 'string' ? res : JSON.stringify(res) }];
           },
-        }
+        })
       : undefined;
 
     const computerCall = this.options.computer && config.toolAllowlist?.includes('computer_use')
-      ? async (computerArgs: unknown, computerSignal: AbortSignal) => {
-          const parsed = computerArgs as { surface: ComputerSurface; action: string; input?: Record<string, unknown> };
-          const latestConfig = this.options.getConfig();
-          const executor =
-            this.options.computerGate ??
-            new HostComputerGateExecutor({
-              computer: this.options.computer!,
-              surfaceLock: this.options.surfaceLock,
-              isToolAllowed: name => Boolean(this.options.getConfig().toolAllowlist?.includes(name)),
-              isGuardrailEnabled: () => Boolean(this.options.getConfig().guardrailEnabled),
-            });
-          return executor.execute(
-            parsed,
-            {
-              agentId: this.options.agentId,
-              sessionId: this.options.rootSessionId,
-              mode: latestConfig.mode === 'global' ? 'global' : 'single_thread',
-              personal: Boolean(latestConfig.personal),
-              turn: handle.dispatchTurn,
-              isWorker: true,
-            },
-            computerSignal,
-          );
-        }
+      ? createWorkerComputerCall({
+          agentId: this.options.agentId,
+          rootSessionId: this.options.rootSessionId,
+          getConfig: this.options.getConfig,
+          getDispatchTurn: () => handle.dispatchTurn,
+          computer: this.options.computer,
+          computerGate: this.options.computerGate,
+          surfaceLock: this.options.surfaceLock,
+        })
       : undefined;
 
     const bridge = await workerReportBridge(
@@ -600,12 +573,13 @@ export class LocalCliWorkers {
 
     try {
       const skillCtx = await buildCliSkillContext(config, runtime, { includeRootOnly: false });
-      const threadRepresentationGuidance = Boolean(config.personal)
-        ? PA_RECEIVER_REPRESENTATION_NOTE
-        : PA_REPRESENTATION_RULE;
-      const baseInstructions = handle.thread
-        ? `You are a delegated thread worker (${label}) for Nano Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}${skillCtx.instructionsSuffix}`
-        : `You are a delegated background worker (${label}) for Nano Agent ${this.options.agentId}. Report major milestones via send_message and return a concise final result when done.${skillCtx.instructionsSuffix}`;
+      const baseInstructions = buildWorkerBaseInstructions({
+        agentId: this.options.agentId,
+        label,
+        hasThread: Boolean(handle.thread),
+        personal: Boolean(config.personal),
+        skillsInstructionsSuffix: skillCtx.instructionsSuffix,
+      });
 
       const modelOverride =
         handle.requestedModel ?? config.workerPolicy?.runtime_models?.[runtime]?.default_model ?? undefined;
