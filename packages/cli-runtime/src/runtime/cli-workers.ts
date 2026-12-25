@@ -11,6 +11,10 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
+import {
+  PA_RECEIVER_REPRESENTATION_NOTE,
+  PA_REPRESENTATION_RULE,
+} from '@nano/product-contracts/pa-representation';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { workerReportBridge } from '../drivers/report-bridge.js';
 import { buildCliSkillContext } from '../drivers/cli-skills.js';
@@ -22,7 +26,6 @@ import type { ActiveTurnContext } from '../mcp/security-gate.js';
 import type { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
 import type { NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
 import {
-  buildWorkerBaseInstructions,
   createWorkerComputerCall,
   createWorkerThreadBridge,
   type WorkerThreadBinding,
@@ -573,13 +576,12 @@ export class LocalCliWorkers {
 
     try {
       const skillCtx = await buildCliSkillContext(config, runtime, { includeRootOnly: false });
-      const baseInstructions = buildWorkerBaseInstructions({
-        agentId: this.options.agentId,
-        label,
-        hasThread: Boolean(handle.thread),
-        personal: Boolean(config.personal),
-        skillsInstructionsSuffix: skillCtx.instructionsSuffix,
-      });
+      const threadRepresentationGuidance = Boolean(config.personal)
+        ? PA_RECEIVER_REPRESENTATION_NOTE
+        : PA_REPRESENTATION_RULE;
+      const baseInstructions = handle.thread
+        ? `You are a delegated thread worker (${label}) for Nano Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}${skillCtx.instructionsSuffix}`
+        : `You are a delegated background worker (${label}) for Nano Agent ${this.options.agentId}. Report major milestones via send_message and return a concise final result when done.${skillCtx.instructionsSuffix}`;
 
       const modelOverride =
         handle.requestedModel ?? config.workerPolicy?.runtime_models?.[runtime]?.default_model ?? undefined;

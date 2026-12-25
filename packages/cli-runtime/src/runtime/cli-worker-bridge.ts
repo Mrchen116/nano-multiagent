@@ -1,9 +1,5 @@
 import type { AgentConfiguration } from '@nano/product-contracts';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
-import {
-  PA_RECEIVER_REPRESENTATION_NOTE,
-  PA_REPRESENTATION_RULE,
-} from '@nano/product-contracts/pa-representation';
 import type { WorkerThreadBridge } from '../drivers/report-bridge.js';
 import type { ComputerContent } from '../computer/backend.js';
 import type { HostComputerExecutor } from '../mcp/host-gateway.js';
@@ -119,23 +115,4 @@ export function createWorkerComputerCall(
       computerSignal,
     );
   };
-}
-
-/**
- * Assemble the base system instructions for a delegated external CLI worker.
- */
-export function buildWorkerBaseInstructions(params: {
-  agentId: string;
-  label: string;
-  hasThread: boolean;
-  personal: boolean;
-  skillsInstructionsSuffix: string;
-}): string {
-  const threadRepresentationGuidance = params.personal
-    ? PA_RECEIVER_REPRESENTATION_NOTE
-    : PA_REPRESENTATION_RULE;
-  if (params.hasThread) {
-    return `You are a delegated thread worker (${params.label}) for Nano Agent ${params.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}${params.skillsInstructionsSuffix}`;
-  }
-  return `You are a delegated background worker (${params.label}) for Nano Agent ${params.agentId}. Report major milestones via send_message and return a concise final result when done.${params.skillsInstructionsSuffix}`;
 }
