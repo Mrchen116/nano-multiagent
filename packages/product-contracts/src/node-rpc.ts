@@ -46,11 +46,23 @@ const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:tex
   reason:z.enum(['applying','waiting_idle']).optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
-const desktopPermissions = z.object({
+export const desktopPermissionState = z.enum([
+  'ready',
+  'needs_permissions',
+  'starting',
+  'start_failed',
+  'not_installed',
+  'unsupported',
+]);
+export type DesktopPermissionState = z.infer<typeof desktopPermissionState>;
+export const desktopPermissions = z.object({
   platform:z.enum(['darwin','win32','linux','other']),
   available:z.boolean(),
+  state:desktopPermissionState.optional(),
   accessibility:z.boolean().optional(),
   screen_recording:z.boolean().optional(),
+  app_name:text.optional(),
+  install_source:z.enum(['system','bundled','missing']).optional(),
   message:text.optional(),
 });
 export type DesktopPermissions = z.infer<typeof desktopPermissions>;
@@ -288,6 +300,12 @@ export const nodeCommands = {
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),
   'node.setup.request':command('node.setup',setupInput,setup,{error_code:'setup_invalid',message:'Model setup is unavailable'}),
   'node.browser.request':command('node.browser',browserInput,browserReply,{error_code:'browser_invalid',message:'Browser pairing is unavailable'}),
+  'node.desktop_control.ensure':command(
+    'node.desktop_control.ensure.result',
+    z.object({repair:z.boolean().optional()}),
+    z.object({desktop_permissions:desktopPermissions,recovered:z.boolean()}),
+    {desktop_permissions:{platform:'other',available:false,state:'start_failed',message:'Desktop control recovery is unavailable'},recovered:false},
+  ),
   'node.wechat.setup.request':command('node.wechat.setup.result',wechatSetupInput,wechatSetupResult,{state:'failed',error_code:'setup_invalid',message:'WeChat setup is unavailable'}),
   'node.distill.prompt.request':command('node.distill.prompt',z.object({sources:z.array(z.object({conversation_id:id,source_agent_id:id,
     external_source:text.optional(),external_chat_id:text.optional()})).nonempty(),execution_agent_id:id,target_scope:z.enum(['agent','global'])}),

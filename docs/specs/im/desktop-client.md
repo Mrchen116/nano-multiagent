@@ -563,6 +563,14 @@ Crewden Desktop 侧边栏原生网页标签 SHALL 按会话严格隔离，在同
 - **WHEN** 其他配置的进程仍在运行，或切换用户、工作区、进程或无法核验诊断
 - **THEN** 冲突时可重新检查，不停止其他进程。旧诊断不可见，已有授权与生命周期控制条件保持不变。
 
+### Requirement: macOS 桌面端随包分发桌面控制组件与安全系统设置直达
+#### Scenario: 随包种子分发与已有系统授权复用
+- **WHEN** 构建 macOS `arm64` 安装包并在目标 Mac 启动 Crewden Desktop
+- **THEN** 经 SHA-256 校验的官方签名公证 `CuaDriver.app` 以压缩包形态随 `Contents/Resources/seed-archives/` 分发，避免 `codesign --deep` 破坏其公证签名；启动时在已有 `/Applications/CuaDriver.app` 的设备上直接复用原有授权不解包副本，在全新 Mac 上以非阻塞方式加跨进程锁校验并解压至 `<desktop_home>/helpers/CuaDriver.app`（不主动清除 `com.apple.quarantine`，尊重 macOS Gatekeeper 校验边界），同时向受管 Node 传递种子与 helpers 目录环境变量。
+#### Scenario: 本机系统设置隐私面板白名单直达
+- **WHEN** 本机 macOS Desktop WebView 调用 `POST /desktop/v1/system/open-desktop-permissions`
+- **THEN** 宿主校验 capability guard 后仅允许打开 `Privacy_ScreenCapture`、`Privacy_Accessibility`、`Privacy` 三个静态白名单深链，并按需静默确保桌面组件已就绪；非 macOS 平台返回确定性 `unsupported_platform` 错误。
+
 ### Requirement: Desktop 主窗口支持本机持久化界面缩放并与右侧内置浏览器缩放隔离
 
 Crewden Desktop（macOS 与 Windows）SHALL 为主窗口提供 80%–150% 范围内的等比界面缩放与复位能力，按当前电脑本地持久化而不跨设备同步；缩放可通过主窗口快捷键、设置页「界面与显示」卡片及 macOS 顶部「显示 / View」菜单触发并保持状态一致，且与右侧内置浏览器标签页的独立网页缩放保持焦点与几何位置隔离。

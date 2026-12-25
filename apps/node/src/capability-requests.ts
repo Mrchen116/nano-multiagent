@@ -4,7 +4,7 @@ import type {DesktopPermissions, NodeParams,NodeReply,NodeRequestContext} from '
 import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError, RpcError} from '@nano/dsh-integration/client';
 import type {AgentConfiguration} from '@nano/product-contracts';
-import {CliCatalogInspector, desktopStatus} from '@nano/cli-runtime';
+import {CliCatalogInspector, desktopStatus, ensureDesktopDriverRunning} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities, projectModelCatalog} from './capabilities.js';
 import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
@@ -27,6 +27,7 @@ interface Options {
   packageManager:ReturnType<typeof installedPackageManager>;
   workerCatalogSnapshot?:()=>Promise<WorkerRuntimeCatalogItem[]>;
   residentCatalog?:(params: ResidentCatalogParams)=>Promise<CatalogPayload | undefined>;
+  isAgentDisabled?:(agentId: string)=>boolean;
 }
 
 function diagnosticCode(error: unknown): string | undefined {
@@ -115,30 +116,30 @@ export class CapabilityRequests {
           process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
             ? process.platform
             : 'other';
-        if (platform !== 'darwin') return { platform, available: false };
+        if (platform !== 'darwin') return { platform, available: false, state: 'unsupported' };
+        const shouldAutoEnsure = Boolean(
+          agent && agent.features?.computer_use === true && !this.options.isAgentDisabled?.(agent.agent_id),
+        );
         const probeController = new AbortController();
         const forwardAbort = () => probeController.abort(signal.reason);
         signal.addEventListener('abort', forwardAbort, { once: true });
-        const timer = setTimeout(() => probeController.abort(new Error('desktop status probe timeout')), 1500);
+        const timer = setTimeout(
+          () => probeController.abort(new Error('desktop status probe timeout')),
+          shouldAutoEnsure ? 3500 : 1500,
+        );
         timer.unref?.();
         try {
-          const result = await desktopStatus(probeController.signal);
-          return {
-            platform,
-            available: result.available === true,
-            ...(result.available
-              ? {
-                  accessibility: result.accessibility === true,
-                  screen_recording: result.screen_recording === true,
-                }
-              : result.message
-                ? { message: result.message }
-                : {}),
-          };
+          let result = await desktopStatus(probeController.signal);
+          if (!result.available && shouldAutoEnsure) {
+            ({ status: result } = await ensureDesktopDriverRunning(probeController.signal, { timeoutMs: 2500 }));
+          }
+          return result;
         } catch (error) {
           return {
             platform,
             available: false,
+            state: 'start_failed',
+            app_name: 'Cua Driver',
             message: error instanceof Error ? error.message : String(error),
           };
         } finally {

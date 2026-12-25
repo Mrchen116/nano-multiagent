@@ -10,7 +10,7 @@ import {
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
-import type { NodeInput } from '@nano/product-contracts/node-rpc';
+import type { DesktopPermissions, NodeInput } from '@nano/product-contracts/node-rpc';
 import { fail, type ImContext } from './context.js';
 import { requireOwnedNode } from './agent-creation.js';
 import { settingsConnection } from './agent-settings.js';
@@ -396,6 +396,55 @@ export async function deleteNodeAcpWorker(
     }
     if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
       fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Ensure the macOS desktop control component is running on an owned online node and invalidate its catalog cache. */
+export async function ensureNodeDesktopControl(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  raw?: unknown,
+): Promise<{
+  node_id: string;
+  desktop_permissions: DesktopPermissions;
+  recovered: boolean;
+}> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  const repair = isRecord(raw) && typeof raw.repair === 'boolean' ? raw.repair : true;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Desktop control recovery timed out'), { statusCode: 504 })),
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
+  );
+  try {
+    const response = await ctx.gateway.request(
+      nodeId,
+      'node.desktop_control.ensure',
+      { repair },
+      controller.signal,
+    );
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    catalogReads(ctx).invalidateNode(nodeId);
+    return {
+      node_id: nodeId,
+      desktop_permissions: response.desktop_permissions,
+      recovered: response.recovered === true,
+    };
+  } catch (error) {
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'desktop_control_timeout', message: 'Desktop control recovery timed out' });
     }
     throw error;
   } finally {

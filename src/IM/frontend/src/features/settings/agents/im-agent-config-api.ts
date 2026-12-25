@@ -649,6 +649,11 @@ export function refreshNodeWorkers(nodeId:string) {
   return requestJson(controlHttp.refreshWorkers.request({params:{node_id:nodeId},body:{}}));
 }
 
+/** Ensure the bundled or system macOS desktop control component is running on an online node. */
+export function ensureNodeDesktopControl(nodeId: string, repair = true) {
+  return requestJson(controlHttp.ensureDesktopControl.request({ params: { node_id: nodeId }, body: { repair } }));
+}
+
 /** Hot-update node-level runtime policy through the connected Node. */
 export function updateNodeRuntimeSettings(
   nodeId:string, payload:Parameters<typeof controlHttp.updateRuntimeSettings.request>[0]['body'],

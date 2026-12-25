@@ -281,6 +281,14 @@ export async function openDesktopExternal(url: string): Promise<void> {
   await hostFetchJson(desktopRequest('openExternal', { url }));
 }
 
+/** Open the exact macOS System Settings privacy pane on this Mac (and ensure the helper is running). */
+export async function openDesktopPermissions(
+  target: 'accessibility' | 'screen_recording' | 'privacy',
+  ensureRunning = true,
+): Promise<void> {
+  await hostFetchJson(desktopRequest('openDesktopPermissions', { target, ensure_running: ensureRunning }));
+}
+
 // Signing out and back in changes the host epoch without reloading the WebView.
 async function systemActionEpoch(): Promise<number> {
   const boot = getDesktopBootContext();

@@ -3,7 +3,14 @@ import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {agentHealthSummarySchema} from './agent-health.js';
 import {nodeUpdateView} from './im-node-update-http.js';
-import {nodeCommands,runtimeVerification} from './node-rpc.js';
+import {
+  desktopPermissions,
+  nodeCommands,
+  runtimeVerification,
+  type DesktopPermissions,
+  type DesktopPermissionState,
+} from './node-rpc.js';
+export type {DesktopPermissions, DesktopPermissionState};
 
 const text = z.string();
 const strings = z.array(text);
@@ -59,14 +66,6 @@ const model = z.object({name:text,provider:text,display_name:text.optional(),pro
 const feature = z.object({key:text,roles:z.array(z.enum(['root','personal'])).optional(),modes:z.array(workMode).optional(),
   dsh_only:flag.optional(),
   label_i18n:text,help_i18n:text,default_on:flag,available:flag,requires:z.object({features:strings,tools:strings,skills:strings})});
-const desktopPermissions = z.object({
-  platform:z.enum(['darwin','win32','linux','other']),
-  available:flag,
-  accessibility:flag.optional(),
-  screen_recording:flag.optional(),
-  message:text.optional(),
-});
-export type DesktopPermissions = z.output<typeof desktopPermissions>;
 const pendingOperation = z.object({
   operation_id:text,
   status:text,
