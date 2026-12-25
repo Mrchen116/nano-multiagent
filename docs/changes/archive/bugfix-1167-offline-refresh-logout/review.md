@@ -20,12 +20,19 @@
 
 无存活 findings（独立 Gate 4 审查 `0` findings）。
 
+## 桌面原生验收表
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+|---|---|---|---|---|---|---|
+| 通知 | macOS WKWebView | 不涉及 | `e28a07f85` | 无（未改动系统通知 UI 或原生通知投递/撤回） | 无 | 本次仅在 `apps/desktop/src/notifications.rs` 调整后台重连调用 `stream_credentials` 时保留有效 `access_token`，不涉及 macOS 系统通知投递、撤回、点击唤醒或 WKWebView 交互；后台重连逻辑已由 Rust 单测与真实跨进程集成测试验证 |
+| 通知 | Windows WebView2 | 不涉及 | `e28a07f85` | 无（未改动系统通知 UI 或原生通知投递/撤回） | 无 | 本次仅在 `apps/desktop/src/notifications.rs` 调整后台重连调用 `stream_credentials` 时保留有效 `access_token`，不涉及 Windows Toast 投递、撤回、点击唤醒或 WebView2 交互；后台重连逻辑已由 Rust 单测与真实跨进程集成测试验证 |
+
 ## 流程收口
 
 - 重要目标和关键设计覆盖：全部覆盖 `incident.md` 两条 Requirement / 四条 Scenario 与 `design.md` `M1-resilient-refresh` 全部退出标准（含 Gate 2 `R1-C1`、`R1-W1`–`R1-W4`、`R1-R1`–`R1-R3`）。
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对（适用时）：`docs/specs/im/auth-tenancy.md` 与 `docs/specs/im/desktop-client.md` 已按 `aligned` delta 归并并更新 `> 对齐: bugfix-1167`；`ios-client.md` 与 `web-chat-ux.md` 为 `no spec delta`。
-- 版本变化后保留 / 补验的判断与依据：归并 canonical specs、`review.md` 与归档目录迁移未修改任何产品代码或测试，保留 `e28a07f85` 的独立审查全部 `pass` / `aligned` 结论，并复跑 `docs-check`、`check_change_unit_archived.py` 与 `check_platform_parity.py`。
+- 版本变化后保留 / 补验的判断与依据：归并 canonical specs、`review.md`（含桌面原生验收表）、归档目录迁移及 `apps/desktop/tests/im_auth.rs` 旧轮换断言测试更新未修改任何产品源码，保留 `e28a07f85` 的独立审查全部 `pass` / `aligned` 结论，并补跑 `cargo test --test im_auth -- --ignored`（1 passed）、`docs-check`、`check_desktop_acceptance.py`、`check_change_unit_archived.py` 与 `check_platform_parity.py`。
 - 关键旅程录屏（适用时）：不适用 — 本次无新增或变更的视觉界面与交互流程，已通过真实跨进程故障注入测试及三端自动化测试覆盖全部协议与状态机边界。
 - 测试资源回收结果 / 例外保留项、owner 与回收触发（适用时）：全部测试均使用进程内临时目录与 RAII 子进程守卫（`ChildGuard`），已自动回收且零残留进程；开发 worktree `/Users/czj/Repos/nano-multiagent/.worktrees/bugfix-1167-offline-refresh-logout` 按 PR 合入前规则保留，待 PR 合入后由合并或接手 Agent 清理。
 - 交付范围与剩余事项：分支 `unit/bugfix-1167-offline-refresh-logout` 已完成开发、独立审查与归档闭环，待推送与 PR 合入 `develop`（后续需将含本修复的 `im-server` 与 Desktop 版本发布/部署后，本机正式安装版 Crewden Desktop 才会生效）。
