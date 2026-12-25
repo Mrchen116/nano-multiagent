@@ -236,7 +236,7 @@ export class GlobalAgent {
   /** Submit a durable host diagnostic wakeup for pending managed event-source failures. */
   async wakeEventSourceDiagnostics(config: AgentConfiguration): Promise<void> {
     if (!this.eventSources || this.stopped || this.recoveryHolds.has(config.agentId) || !this.options.store.lifecycle.allowed(config.agentId)) return;
-    const pending = this.eventSources.pendingFailureAlerts(config.agentId);
+    const pending = this.eventSources.pendingFailureAlerts?.(config.agentId) ?? [];
     if (!pending.length) return;
     const binding = await this.options.store.lifecycle.run(config.agentId, undefined, () => this.main(config));
     const latest = pending[pending.length - 1]!;
@@ -282,7 +282,7 @@ export class GlobalAgent {
     if (!submitted.accepted || !submitted.durable) {
       throw new Error('Event source diagnostic wakeup has no durable admission ACK');
     }
-    this.eventSources.ackFailureAlerts(config.agentId, pending.map(item => item.alert_id));
+    this.eventSources.ackFailureAlerts?.(config.agentId, pending.map(item => item.alert_id));
   }
   /** Pause new Inbox delivery while the active root is being drained. Incoming relays still persist. */
   async holdRecovery(agentId: string): Promise<void> {
@@ -384,7 +384,7 @@ export class GlobalAgent {
   get busy(): boolean {
     const now = this.clockNow();
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
-      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now) || (this.eventSources?.pendingFailureAlerts(agent.agentId).length ?? 0) > 0));
+      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now) || (this.eventSources?.pendingFailureAlerts?.(agent.agentId).length ?? 0) > 0));
   }
   /** Reuse or create the global root without initiating a model turn. */
   binding(config: AgentConfiguration): SessionBinding {
@@ -1011,7 +1011,7 @@ export class GlobalAgent {
     if (this.eventInbox && this.eventInbox.pendingWakeEvents(config.agentId).length > 0) {
       await this.wakeExternalEvents(config);
     }
-    if (this.eventSources && this.eventSources.pendingFailureAlerts(config.agentId).length > 0) {
+    if (this.eventSources && (this.eventSources.pendingFailureAlerts?.(config.agentId).length ?? 0) > 0) {
       await this.wakeEventSourceDiagnostics(config);
     }
     if(isExternalCliMainRuntime(config) || this.options.inbox.unreadAttention(config.agentId)===undefined)return;
@@ -1217,7 +1217,7 @@ export class GlobalAgent {
     const background=inbox.background(config.agentId);
     const obligations=coldDelegations.length > 0 || inbox.legacyReceiptWake(config.agentId)!==undefined || inbox.wakePending(config.agentId)!==undefined || inbox.unreadAttention(config.agentId)!==undefined ||
       (this.eventInbox?.pendingWakeEvents(config.agentId).length ?? 0) > 0 ||
-      (this.eventSources?.pendingFailureAlerts(config.agentId).length ?? 0) > 0 ||
+      (this.eventSources?.pendingFailureAlerts?.(config.agentId).length ?? 0) > 0 ||
       (!!config.personal && inbox.reviews.duePending(config.agentId, now)) ||
       !!background && (background.pending || background.dueAt<=this.clockNow()) ||
       store.pendingControls(config.agentId).length>0 || store.lookupInputIds(binding.sessionId).length>0;
