@@ -34,12 +34,7 @@ final class CredentialHandoffTests: XCTestCase {
     }
 
     func testCrossLanguageX25519VectorsMatchByteForByte() throws {
-        let testFileURL = URL(fileURLWithPath: #filePath)
-        let sharedURL = testFileURL
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // ios
-            .deletingLastPathComponent() // IM
-            .appendingPathComponent("shared/credential-handoff-vectors.json")
+        let sharedURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "credential-handoff-vectors", withExtension: "json"))
         let data = try Data(contentsOf: sharedURL)
         let file = try JSONDecoder().decode(VectorFile.self, from: data)
         XCTAssertGreaterThanOrEqual(file.vectors.count, 2)
