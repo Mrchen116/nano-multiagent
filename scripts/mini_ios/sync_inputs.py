@@ -33,7 +33,9 @@ def _inputs():
             # catalog time too when only the linked JSON changes.
             link = os.readlink(path)
             target = Path(os.path.normpath(path.parent / link))
-            fixture = Path("packages/product-contracts/tests/fixtures/capabilities.json")
+            fixture = Path(
+                "packages/product-contracts/tests/fixtures/capabilities.json"
+            )
             if (
                 path == Path("src/IM/ios/Tests/capabilities.json")
                 and link == f"../../../../{fixture}"
