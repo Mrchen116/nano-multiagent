@@ -6,10 +6,31 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { copyText } from "../../../clipboard";
 import {
   HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS,
+  type HtmlPreviewAnchorResult,
+  type HtmlPreviewAnnotateMark,
+  type HtmlPreviewAnnotateMode,
+  type HtmlPreviewAnnotateSelection,
+  type HtmlPreviewFocusPayload,
+  type HtmlPreviewRect,
+  type HtmlPreviewTrackedPayload,
   type ValidatedExternalLink,
   useHtmlPreviewBridge,
   validateHtmlPreviewExternalLink,
 } from "./html-preview-bridge";
+
+export interface HtmlScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface HtmlPreviewAnnotationController {
+  focus(payload: HtmlPreviewFocusPayload): void;
+  clearSelection(): void;
+}
 
 export interface HtmlPreviewFrameProps {
   previewUrl?: string;
@@ -18,12 +39,36 @@ export interface HtmlPreviewFrameProps {
   fileName: string;
   active: boolean;
   zh: boolean;
-  describeRegionRef?: React.MutableRefObject<
-    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
-  >;
+  annotateMode?: HtmlPreviewAnnotateMode;
+  annotationMarks?: readonly HtmlPreviewAnnotateMark[];
+  activeAnnotationId?: string | null;
+  trackAnnotationId?: string | null;
+  controllerRef?: React.MutableRefObject<HtmlPreviewAnnotationController | null>;
+  onAnnotationSelected?(selection: HtmlPreviewAnnotateSelection, screenRect: HtmlScreenRect): void;
+  onAnnotationUnselected?(): void;
+  onAnnotationCancelled?(): void;
+  onAnnotationsAnchored?(results: HtmlPreviewAnchorResult[]): void;
+  onAnnotationActivated?(id: string, screenRect: HtmlScreenRect): void;
+  onAnnotationTracked?(payload: HtmlPreviewTrackedPayload, screenRect: HtmlScreenRect | null): void;
 }
 
-/** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
+function toHostScreenRect(iframe: HTMLIFrameElement | null, rect: HtmlPreviewRect): HtmlScreenRect {
+  const frameRect = iframe?.getBoundingClientRect();
+  const offsetX = frameRect ? frameRect.left : 0;
+  const offsetY = frameRect ? frameRect.top : 0;
+  const left = offsetX + rect.x;
+  const top = offsetY + rect.y;
+  return {
+    left,
+    top,
+    right: left + rect.w,
+    bottom: top + rect.h,
+    width: rect.w,
+    height: rect.h,
+  };
+}
+
+/** Sandboxed HTML preview iframe with parent-owned external-link hotspots & DOM annotation bridge. */
 export function HtmlPreviewFrame({
   previewUrl,
   srcDocHtml,
@@ -31,7 +76,17 @@ export function HtmlPreviewFrame({
   fileName,
   active,
   zh,
-  describeRegionRef,
+  annotateMode,
+  annotationMarks,
+  activeAnnotationId = null,
+  trackAnnotationId = null,
+  controllerRef,
+  onAnnotationSelected,
+  onAnnotationUnselected,
+  onAnnotationCancelled,
+  onAnnotationsAnchored,
+  onAnnotationActivated,
+  onAnnotationTracked,
 }: HtmlPreviewFrameProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [failedExternalLink, setFailedExternalLink] = useState<ValidatedExternalLink | null>(null);
@@ -51,6 +106,34 @@ export function HtmlPreviewFrame({
   }, []);
 
   const isLocalSandboxMode = !previewUrl && localBytes === undefined && typeof srcDocHtml === "string";
+  const iframeRefHolder = useRef<HTMLIFrameElement | null>(null);
+
+  const annotateCallbacks = useMemo(
+    () => ({
+      onSelected: (sel: HtmlPreviewAnnotateSelection) => {
+        onAnnotationSelected?.(sel, toHostScreenRect(iframeRefHolder.current, sel.rect));
+      },
+      onUnselected: () => onAnnotationUnselected?.(),
+      onCancelled: () => onAnnotationCancelled?.(),
+      onAnchored: (results: HtmlPreviewAnchorResult[]) => onAnnotationsAnchored?.(results),
+      onActivated: (id: string, rect: HtmlPreviewRect) => {
+        onAnnotationActivated?.(id, toHostScreenRect(iframeRefHolder.current, rect));
+      },
+      onTracked: (payload: HtmlPreviewTrackedPayload) => {
+        const screenRect = payload.rect ? toHostScreenRect(iframeRefHolder.current, payload.rect) : null;
+        onAnnotationTracked?.(payload, screenRect);
+      },
+    }),
+    [
+      onAnnotationSelected,
+      onAnnotationUnselected,
+      onAnnotationCancelled,
+      onAnnotationsAnchored,
+      onAnnotationActivated,
+      onAnnotationTracked,
+    ],
+  );
+
   const {
     nonce,
     iframeRef,
@@ -58,22 +141,58 @@ export function HtmlPreviewFrame({
     ready,
     activateDocument,
     buildFramedSrc,
-    describeRegion,
+    setAnnotateMode,
+    showAnnotations,
+    focusAnnotation,
+    trackAnnotation,
+    clearHtmlSelection,
   } = useHtmlPreviewBridge({
     active,
     viewportRef: stageRef,
     sandboxHtml: isLocalSandboxMode ? srcDocHtml : undefined,
+    annotateCallbacks,
   });
 
+  const setMergedIframeRef = useCallback(
+    (node: HTMLIFrameElement | null) => {
+      iframeRef.current = node;
+      iframeRefHolder.current = node;
+    },
+    [iframeRef],
+  );
+
   useEffect(() => {
-    if (!describeRegionRef) return;
-    describeRegionRef.current = describeRegion;
+    if (!controllerRef) return;
+    const ctrl: HtmlPreviewAnnotationController = {
+      focus: focusAnnotation,
+      clearSelection: clearHtmlSelection,
+    };
+    controllerRef.current = ctrl;
     return () => {
-      if (describeRegionRef.current === describeRegion) {
-        describeRegionRef.current = null;
+      if (controllerRef.current === ctrl) {
+        controllerRef.current = null;
       }
     };
-  }, [describeRegion, describeRegionRef]);
+  }, [controllerRef, focusAnnotation, clearHtmlSelection]);
+
+  const annotateEnabled = annotateMode !== undefined;
+  const annotateElements = annotateMode?.elements ?? false;
+  const annotateText = annotateMode?.text ?? false;
+
+  useEffect(() => {
+    if (!annotateEnabled) return;
+    setAnnotateMode({ elements: annotateElements, text: annotateText });
+  }, [annotateEnabled, annotateElements, annotateText, setAnnotateMode]);
+
+  useEffect(() => {
+    if (!annotationMarks) return;
+    showAnnotations(annotationMarks, activeAnnotationId);
+  }, [annotationMarks, activeAnnotationId, showAnnotations]);
+
+  useEffect(() => {
+    if (!annotateEnabled && trackAnnotationId === null) return;
+    trackAnnotation(trackAnnotationId);
+  }, [annotateEnabled, trackAnnotationId, trackAnnotation]);
 
   const framedSrc = useMemo(() => {
     if (previewUrl) return buildFramedSrc(previewUrl);
@@ -83,7 +202,7 @@ export function HtmlPreviewFrame({
   const srcDoc = useMemo(() => {
     if (localBytes === undefined) return undefined;
     // srcDoc has no response headers or query string. Install our restrictions and
-    // geometry reporter before any attachment markup, inside the same opaque sandbox.
+    // geometry/annotation reporter before any attachment markup, inside the same opaque sandbox.
     const policy = `<meta http-equiv="Content-Security-Policy" content="${buildHtmlPreviewCsp(true)}">`;
     const bridge = htmlPreviewBridgeScript({ nonce, parentOrigin: window.location.origin });
     return "<!doctype html>" + policy + bridge + new TextDecoder().decode(localBytes);
@@ -97,8 +216,10 @@ export function HtmlPreviewFrame({
     lastAttemptAtRef.current = Number.NEGATIVE_INFINITY;
   }, [activateDocument, dismissFailedLink, isLocalSandboxMode]);
 
+  const suppressHotspots = Boolean(annotateMode?.elements);
+
   const hotspots = useMemo(() => {
-    if (!active || !ready) return [];
+    if (!active || !ready || suppressHotspots) return [];
     return externalLinks.flatMap((candidate, linkIdx) => {
       const validated = validateHtmlPreviewExternalLink(candidate.href);
       if (!validated.ok) return [];
@@ -109,7 +230,7 @@ export function HtmlPreviewFrame({
         rect,
       }));
     });
-  }, [active, ready, externalLinks]);
+  }, [active, ready, suppressHotspots, externalLinks]);
 
   const handleHotspotClick = useCallback(
     (event: MouseEvent<HTMLAnchorElement>, link: ValidatedExternalLink) => {
@@ -145,7 +266,7 @@ export function HtmlPreviewFrame({
           interactive charts/reports, but omit allow-same-origin/top-navigation/forms/popups
           so the document executes in an opaque origin isolated from IM auth & DOM. */}
       <iframe
-        ref={iframeRef}
+        ref={setMergedIframeRef}
         src={framedSrc}
         srcDoc={srcDoc}
         title={zh ? `HTML 预览：${fileName}` : `HTML preview: ${fileName}`}

@@ -5,8 +5,15 @@ import type {
 } from '@nano/product-contracts';
 
 function anchorQuote(anchor: AttachmentAnnotationAnchor | undefined): string {
-  if (!anchor || !('quote' in anchor) || typeof anchor.quote !== 'string') return '';
-  return anchor.quote.replace(/\s+/g, ' ').trim();
+  if (!anchor) return '';
+  if ('quote' in anchor && typeof anchor.quote === 'string') {
+    const clean = anchor.quote.replace(/\s+/g, ' ').trim();
+    if (clean) return clean;
+  }
+  if (anchor.kind === 'html-dom' && typeof anchor.label === 'string') {
+    return anchor.label.replace(/\s+/g, ' ').trim();
+  }
+  return '';
 }
 
 function clampCodePoints(text: string, maxChars: number): string {

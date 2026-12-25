@@ -103,35 +103,92 @@ const background = z.object({
   agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
   duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
 });
-const attachmentAnnotationAnchor = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('md-section'), heading_id: string.min(1).max(200), heading_title: string.min(1).max(200), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({
-    kind: z.literal('html-region'),
-    x: number.min(0).max(100000),
-    y: number.min(0).max(100000),
-    w: number.positive().max(100000),
-    h: number.positive().max(100000),
-    viewport_width: number.positive().max(100000),
-    viewport_height: number.positive().max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('image-region'),
-    x: number.min(0).max(1),
-    y: number.min(0).max(1),
-    w: number.min(0).max(1),
-    h: number.min(0).max(1),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('pdf-page'),
-    page: z.int().min(1).max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
-]);
+const attachmentAnnotationAnchor = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('md-section'),
+      heading_id: string.min(1).max(200),
+      heading_title: string.min(1).max(200),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('html-region'),
+      x: number.min(0).max(100000),
+      y: number.min(0).max(100000),
+      w: number.positive().max(100000),
+      h: number.positive().max(100000),
+      viewport_width: number.positive().max(100000),
+      viewport_height: number.positive().max(100000),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('html-dom'),
+      target_kind: z.enum(['element', 'text']),
+      css_selector: string.max(600).optional(),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+      label: string.max(120).optional(),
+      headings: z.array(string.max(80)).max(3).optional(),
+      region: string.max(80).optional(),
+    }),
+    z.object({
+      kind: z.literal('image-region'),
+      x: number.min(0).max(1),
+      y: number.min(0).max(1),
+      w: number.min(0).max(1),
+      h: number.min(0).max(1),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('pdf-page'),
+      page: z.int().min(1).max(100000),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
+  ])
+  .superRefine((anchor, ctx) => {
+    if (anchor.kind === 'html-dom') {
+      const hasSelector = Boolean(anchor.css_selector?.trim());
+      const hasQuote = Boolean(anchor.quote?.trim());
+      if (!hasSelector && !hasQuote) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'html-dom anchor requires css_selector or quote',
+          path: ['css_selector'],
+        });
+      }
+    }
+    if (anchor.kind === 'html-dom' || anchor.kind === 'md-section' || anchor.kind === 'pdf-page') {
+      const hasStart = anchor.text_start !== undefined;
+      const hasEnd = anchor.text_end !== undefined;
+      if (hasStart !== hasEnd) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_start and text_end must be provided together',
+          path: [hasStart ? 'text_end' : 'text_start'],
+        });
+      } else if (hasStart && hasEnd && anchor.text_end! < anchor.text_start!) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_end must be greater than or equal to text_start',
+          path: ['text_end'],
+        });
+      }
+    }
+  });
 const attachmentAnnotationInput = z.object({
   attachment_message_id: string.min(1),
   attachment_url: string.min(1),
