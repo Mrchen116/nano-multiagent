@@ -75,7 +75,9 @@ def test_lost_lease_stops_group_even_during_slow_sampling(slot, monkeypatch):
     lease.write_text(str(time.time()))
     assert worker.leased(JOB)
 
-    def sample(active):
+    worker.BASE.mkdir(parents=True, mode=0o700)
+
+    def sample(active, fd):
         lease.write_text(str(time.time() - 16))
         assert proc.wait(timeout=4) == -signal.SIGTERM
         return ""
@@ -275,3 +277,110 @@ def test_sandbox_allows_path_metadata_without_directory_listing(tmp_path):
         cwd=home,
         check=True,
     )
+
+
+def test_diskutil_timeout_after_admission_does_not_stop_build(slot, monkeypatch):
+    worker.BASE.mkdir(parents=True, mode=0o700)
+    (slot / ("lease-" + JOB["nonce"])).write_text(str(time.time()))
+    info = plistlib.dumps(
+        dict(
+            VolumeUUID=UUID,
+            MountPoint=str(worker.MOUNT),
+            GlobalPermissionsEnabled=True,
+            WritableVolume=True,
+            Internal=False,
+            FilesystemType="apfs",
+        )
+    )
+    probes = []
+
+    def sample(cmd, **kwargs):
+        if cmd[0].endswith("diskutil"):
+            probes.append(cmd)
+            if len(probes) > 1:
+                raise subprocess.TimeoutExpired(cmd, 3)
+            return info
+        return b"1"
+
+    monkeypatch.setattr(worker.subprocess, "check_output", sample)
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda p: Mock(free=90 * 2**30))
+    monkeypatch.setattr(worker, "cpu_busy", lambda: False)
+    monkeypatch.setattr(worker, "mount_attributes", lambda fd: (0, UUID))
+    assert not worker.pressure_reason()
+    proc = Mock(returncode=0)
+    proc.poll.side_effect = [None, None, 0]
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    assert worker.observe(proc, JOB) == "pass"
+    assert len(probes) == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "replace",
+        "detach",
+        "uuid",
+        "readonly",
+        "owners",
+        "mode",
+        "space",
+        "io",
+        "config",
+    ],
+)
+def test_active_slot_rejects_live_changes(slot, monkeypatch, fault):
+    worker.BASE.mkdir(parents=True, mode=0o700)
+    fd = os.open(worker.BASE, os.O_RDONLY)
+    flags = 0
+    uuid = UUID
+    free = 26
+
+    def attributes(handle):
+        assert handle == fd
+        return flags, uuid
+
+    monkeypatch.setattr(worker, "mount_attributes", attributes)
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda p: Mock(free=free * 2**30))
+    try:
+        assert worker.storage_reason(True, fd) == ""
+        if fault == "replace":
+            worker.BASE.rename(worker.MOUNT / "old")
+            worker.BASE.mkdir(mode=0o700)
+        elif fault == "detach":
+            worker.MOUNT.rename(slot / "removed")
+        elif fault == "uuid":
+            uuid = "0" * 36
+        elif fault == "readonly":
+            flags = os.ST_RDONLY
+        elif fault == "owners":
+            flags = 0x00200000
+        elif fault == "mode":
+            worker.BASE.chmod(0o755)
+        elif fault == "space":
+            free = 25
+        elif fault == "io":
+            monkeypatch.setattr(
+                worker, "mount_attributes", Mock(side_effect=OSError("detached"))
+            )
+        elif fault == "config":
+            (slot / "volume-uuid").unlink()
+        assert worker.storage_reason(True, fd) == "volume"
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin volume attributes")
+def test_live_volume_matches_diskutil():
+    info = plistlib.loads(
+        subprocess.check_output(
+            ["/usr/sbin/diskutil", "info", "-plist", "/System/Volumes/Data"], timeout=10
+        )
+    )
+    fd = os.open("/System/Volumes/Data", os.O_RDONLY)
+    try:
+        flags, uuid = worker.mount_attributes(fd)
+        assert uuid == info["VolumeUUID"]
+        assert bool(flags & os.ST_RDONLY) == (not info["WritableVolume"])
+        assert bool(flags & 0x00200000) == (not info["GlobalPermissionsEnabled"])
+    finally:
+        os.close(fd)

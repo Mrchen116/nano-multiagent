@@ -1,5 +1,6 @@
 """Serial, unprivileged worker. Only the controller can write requests."""
 
+import ctypes
 import fcntl
 import json
 import os
@@ -8,11 +9,13 @@ import plistlib
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
@@ -51,7 +54,21 @@ def publish(name, value):
     tmp.replace(OUT / name)
 
 
-def volume_reason(root, task, active=False):
+def mount_attributes(fd):
+    """Read live mount flags and volume UUID without waiting on Disk Arbitration."""
+    # Darwin sys/attr.h: ATTR_VOL_INFO | ATTR_VOL_MOUNTFLAGS | ATTR_VOL_UUID.
+    attrs = struct.pack("HH5I", 5, 0, 0, 0x80044000, 0, 0, 0)
+    data = ctypes.create_string_buffer(24)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.fgetattrlist(fd, attrs, data, len(data), 0):
+        raise OSError(ctypes.get_errno(), "fgetattrlist")
+    size, flags, raw = struct.unpack("II16s", data.raw)
+    if size != len(data):
+        raise ValueError("incomplete volume attributes")
+    return flags, str(UUID(bytes=raw)).upper()
+
+
+def volume_reason(root, task, active=False, slot_fd=None):
     """Check the configured external slot without creating any mount path."""
     try:
         config = root / "volume-uuid"
@@ -68,7 +85,24 @@ def volume_reason(root, task, active=False):
             or slot.resolve() != slot
             or slot.stat().st_dev != MOUNT.stat().st_dev
         ):
+            print("volume: slot path or device changed", flush=True)
             return "volume"
+        if slot_fd is not None:
+            if not os.path.samestat(os.fstat(slot_fd), slot.stat()):
+                print("volume: slot replaced", flush=True)
+                return "volume"
+            flags, current = mount_attributes(slot_fd)
+            # Darwin MNT_RDONLY and MNT_IGNORE_OWNERSHIP.
+            if current != uuid.upper():
+                print("volume: UUID changed", flush=True)
+                return "volume"
+            if flags & (os.ST_RDONLY | 0x00200000):
+                print("volume: mount permissions changed", hex(flags), flush=True)
+                return "volume"
+            if shutil.disk_usage(slot_fd).free <= 25 * 2**30:
+                print("volume: low space", flush=True)
+                return "volume"
+            return ""
         info = plistlib.loads(
             subprocess.check_output(
                 ["/usr/sbin/diskutil", "info", "-plist", str(MOUNT)], timeout=3
@@ -89,16 +123,16 @@ def volume_reason(root, task, active=False):
         subprocess.SubprocessError,
         ValueError,
         plistlib.InvalidFileException,
-    ):
-        pass
+    ) as exc:
+        print("volume:", type(exc).__name__, str(exc), flush=True)
     return "volume"
 
 
-def storage_reason(active=False):
+def storage_reason(active=False, slot_fd=None):
     external = BASE == MOUNT / TASK
     if external != (ROOT / "volume-uuid").exists():
         return "volume"
-    reason = volume_reason(ROOT, TASK, active)
+    reason = volume_reason(ROOT, TASK, active, slot_fd)
     if external and not reason:
         stat = BASE.stat()
         if (
@@ -106,12 +140,13 @@ def storage_reason(active=False):
             or stat.st_mode & 0o077
             or not os.access(BASE, os.W_OK)
         ):
+            print("volume: slot ownership or permissions changed", flush=True)
             return "volume"
     return reason
 
 
-def pressure_reason(active=False):
-    reason = storage_reason(active)
+def pressure_reason(active=False, slot_fd=None):
+    reason = storage_reason(active, slot_fd)
     if reason:
         return reason
     free = shutil.disk_usage(HOME).free / 2**30
@@ -245,6 +280,21 @@ def monitor(proc, job):
 
 
 def observe(proc, job):
+    if BASE != MOUNT / TASK:
+        return _observe(proc, job, pressure_reason)
+    # Pin this slot for the whole build, including across a forced unmount.
+    try:
+        fd = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        print("volume: open slot", exc, flush=True)
+        return fallback(job, "volume")
+    try:
+        return _observe(proc, job, lambda active: pressure_reason(active, fd))
+    finally:
+        os.close(fd)
+
+
+def _observe(proc, job, sample_pressure):
     def stopped(reason):
         if proc.poll() is not None:
             return verdict(proc.returncode)
@@ -258,7 +308,7 @@ def observe(proc, job):
         try:
             if request() != job:
                 return stopped("withdrawn")
-            pressure = pressure_reason(active=True)
+            pressure = sample_pressure(active=True)
             if pressure:
                 return stopped(pressure)
             if job and (ROOT / ("stop-" + job["nonce"])).exists():
