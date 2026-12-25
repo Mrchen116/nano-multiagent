@@ -328,3 +328,40 @@ def test_platform_calls_in_ordinary_path(tmp_path):
         )
     assert native_source(["HEAD", "HEAD^"], [path], tmp_path)
     assert not native_source(["HEAD"], [path], tmp_path)
+
+
+@pytest.mark.parametrize(
+    "path,enabled,expected",
+    [
+        ("apps/node/src/chat.ts", True, ("false", "true", "true")),
+        ("apps/node/src/chat.ts", False, ("true", "false", "true")),
+        ("apps/desktop/src/app.rs", True, ("true", "true", "true")),
+        ("scripts/mini_ios/worker.py", True, ("true", "false", "false")),
+    ],
+)
+def test_mini_desktop_independent_of_nightly(
+    tmp_path, monkeypatch, path, enabled, expected
+):
+    from scripts import ci_mac
+
+    output = tmp_path / "outputs"
+    for key, value in dict(
+        GITHUB_EVENT_NAME="pull_request",
+        PR_BASE="base",
+        GITHUB_SHA="head",
+        GREEN="",
+        MINI_DESKTOP=str(enabled).lower(),
+        DESKTOP="true",
+        PACKAGE_MAC="false",
+        GITHUB_OUTPUT=str(output),
+    ).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda *a, **kw: path.encode() + b"\0"
+    )
+    monkeypatch.setattr(ci_mac, "native_source", lambda *a: False)
+    ci_mac.main()
+    assert output.read_text().splitlines() == [
+        f"{key}={value}"
+        for key, value in zip(("mac15", "mac26", "mini_safe"), expected, strict=True)
+    ]

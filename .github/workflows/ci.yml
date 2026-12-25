@@ -88,6 +88,12 @@ jobs:
           DESKTOP: ${{ steps.scope.outputs.desktop }}
           PACKAGE_MAC: ${{ steps.scope.outputs.package_mac }}
           GREEN: ${{ steps.daily.outputs.green }}
+          MINI_DESKTOP: >-
+            ${{ vars.MINI_DESKTOP_ENABLED == 'true' && github.event_name == 'pull_request' &&
+            github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+            github.event.pull_request.head.repo.id == 1157761512 &&
+            github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+            github.triggering_actor == 'Mrchen116' }}
         run: python3 scripts/ci_mac.py
 
   windows-smoke:

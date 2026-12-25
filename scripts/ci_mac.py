@@ -184,10 +184,13 @@ def main() -> None:
             )
         except (subprocess.SubprocessError, UnicodeError):
             print("::warning::Cannot classify Mac paths, keeping hosted 15")
+    safe = bool(paths) and not any(p.startswith(CI_PATHS) for p in paths)
+    # A trusted Mini PR runs the same 26 suite even when unrelated nightly jobs fail.
+    mini = safe and env.get("MINI_DESKTOP") == "true"
     mac15, mac26 = routes(
         event,
         env["DESKTOP"] == "true",
-        env["GREEN"] == "true",
+        mini or env["GREEN"] == "true",
         paths,
         env["PACKAGE_MAC"] == "true",
     )
@@ -197,7 +200,6 @@ def main() -> None:
         and native_source([env["PR_BASE"], env["GITHUB_SHA"]], paths)
     ):
         mac15 = True
-    safe = bool(paths) and not any(p.startswith(CI_PATHS) for p in paths)
     with Path(env["GITHUB_OUTPUT"]).open("a") as out:
         for key, value in (("mac15", mac15), ("mac26", mac26), ("mini_safe", safe)):
             print(f"{key}={str(value).lower()}", file=out)

@@ -177,7 +177,7 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 
 ### Mac CI 分流与生产保护
 
-普通桌面 PR 的 [策略 B](../../scripts/ci_mac.py) 由 MAC_CI_B_ENABLED 开启。只有同仓 develop PR 且最新 develop 全量 dispatch 在 24 小时内创建、整体成功、有同 SHA 的 macOS 15 真实契约步骤通过时，才允许普通路径只测 26。原生、安装、种子、依赖、路由与未知风险保留 15。无有效证据时回到 15。候选和正式 Mac 安装包继续验收 15，发布前另对固定发行 SHA 运行桌面契约。操作系统最低支持仍为 15.0。Linux、Windows 与发布凭据均不入本地池。
+开启 MINI_DESKTOP_ENABLED 后，受信维护者的同仓 develop PR 若未修改 CI 或构建控制脚本，桌面检查独立选择 26，不依赖夜间回归结论。普通路径的 15 检查留给夜间回归，原生、安装、依赖和未知风险仍保留 15。Mini 不接单时由 GitHub 26 执行，真实失败仍阻断。其余普通桌面 PR 的 [策略 B](../../scripts/ci_mac.py) 由 MAC_CI_B_ENABLED 开启。只有同仓 develop PR 且最新 develop 全量 dispatch 在 24 小时内创建、整体成功、有同 SHA 的 macOS 15 真实契约步骤通过时，才允许普通路径只测 26。原生、安装、种子、依赖、路由与未知风险保留 15。无有效证据时回到 15。候选和正式 Mac 安装包继续验收 15，发布前另对固定发行 SHA 运行桌面契约。操作系统最低支持仍为 15.0。Linux、Windows 与发布凭据均不入本地池。
 
 夜间 dispatch 跑 15 和 26。将 [独立巡检](../../.github/workflows/mac-nightly-watch.yml) 和 [检查脚本](../../scripts/ci_mini_watch.py) 发布到默认分支并核实 Actions 通知，开 B 前先手动验证。北京时间 04:00 看触发，06:00 看两项成功，按实际运行时刻判断。漏跑先查已有 dispatch，避免重复；零步骤容量取消仅补缺项，保留原失败，正在执行不取消。15 失败追踪最后成功至当前的变化，修复并重新取得全量绿证据。确认合入保护包含 Mac CI coverage 等实际必需检查，未设置保护时工作流失败本身不能阻止手动合入。
 
