@@ -14,7 +14,7 @@
 
 ### 既有约束
 
-[桌面客户端](../../specs/im/desktop-client.md) 要求 macOS 15 arm64 实际可安装，默认未经公证，选择公证必须完成保护环境签名、公证、装订和 Gatekeeper 验证。唯一生产 IM 与 Gateway 共用 Mini，不能在此注册公开仓库 runner，也不能复用生产 Tunnel 或开放公网收包端口。
+[桌面客户端](../../../specs/im/desktop-client.md) 要求 macOS 15 arm64 实际可安装，默认未经公证，选择公证必须完成保护环境签名、公证、装订和 Gatekeeper 验证。唯一生产 IM 与 Gateway 共用 Mini，不能在此注册公开仓库 runner，也不能复用生产 Tunnel 或开放公网收包端口。
 
 ### 可复用能力
 
@@ -22,7 +22,7 @@
 
 ### 相关历史
 
-perf-1160 [R1-C1](../archive/perf-1160-release-routing/design-review.md) 要求传输、身份绑定、隔离演练及唯一晋级。外盘 PR 51706125443 只证明当时 PR 成功。perf-1157 和 bugfix-1159 的 PR 账户、缓存和回执不作为发行信任根。[六次发行](../archive/perf-1160-release-routing/baseline.md) 中的长尾包含 Mac 空排队和独立发布失败，保留两类分母。
+perf-1160 [R1-C1](../perf-1160-release-routing/design-review.md) 要求传输、身份绑定、隔离演练及唯一晋级。外盘 PR 51706125443 只证明当时 PR 成功。perf-1157 和 bugfix-1159 的 PR 账户、缓存和回执不作为发行信任根。[六次发行](../perf-1160-release-routing/baseline.md) 中的长尾包含 Mac 空排队和独立发布失败，保留两类分母。
 
 ## 架构总览
 

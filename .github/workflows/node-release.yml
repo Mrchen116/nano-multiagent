@@ -165,6 +165,8 @@ jobs:
         run: bash "$RUNNER_TEMP/mac-wire.sh" true
 
   sign-macos:
+    outputs:
+      mac_id: ${{ steps.mac_upload.outputs.artifact-id }}
     needs: [source, desktop]
     if: needs.source.outputs.desktop == 'true' && inputs.macos_distribution == 'developer-id-notarized'
     environment: macos-distribution
@@ -180,9 +182,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: mac_id
+        env:
+          CANDIDATE: ${{ needs.desktop.outputs.mac_id }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$CANDIDATE" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: unnotarized-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: candidate
       - name: Install Mac disk image builder
         run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
@@ -192,12 +201,15 @@ jobs:
           MACOS_NOTARY_PROFILE: ${{ vars.MACOS_NOTARY_PROFILE }}
         run: python3 packaging/desktop/macos/distribution.py sign candidate signed
       - uses: actions/upload-artifact@v4
+        id: mac_upload
         with:
-          name: signed-desktop-darwin-arm64-${{ inputs.commit }}
+          name: signed-desktop-darwin-arm64-${{ inputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: signed/
           if-no-files-found: error
           compression-level: 0
   verify-macos:
+    outputs:
+      mac_id: ${{ steps.mac_upload.outputs.artifact-id }}
     needs: sign-macos
     runs-on: macos-15
     permissions:
@@ -209,17 +221,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: mac_id
+        env:
+          CANDIDATE: ${{ needs.sign-macos.outputs.mac_id }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$CANDIDATE" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: signed-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: signed
       - name: Check tickets, publisher, Gatekeeper, seed and first startup from the final DMG
         env:
           MACOS_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
         run: python3 packaging/desktop/macos/distribution.py verify signed --mode developer-id-notarized
       - uses: actions/upload-artifact@v4
+        id: mac_upload
         with:
-          name: verified-notarized-desktop-darwin-arm64-${{ inputs.commit }}
+          name: verified-notarized-desktop-darwin-arm64-${{ inputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: signed/
           if-no-files-found: error
           compression-level: 0
@@ -337,10 +357,26 @@ jobs:
         with:
           name: windows-x64-${{ inputs.commit }}
           path: dist/node-release/windows
+      - id: mac_id
+        if: needs.desktop.result == 'success'
+        env:
+          CANDIDATE: ${{ needs.desktop.outputs.mac_id }}
+          SIGNED: ${{ needs.verify-macos.outputs.mac_id }}
+          MODE: ${{ inputs.macos_distribution }}
+        run: |
+          # A missing verified artifact must never select the unsigned build.
+          case "$MODE" in
+            unnotarized) id="$CANDIDATE" ;;
+            developer-id-notarized) id="$SIGNED" ;;
+            *) exit 1 ;;
+          esac
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         if: needs.desktop.result == 'success'
         with:
-          name: ${{ inputs.macos_distribution == 'developer-id-notarized' && 'verified-notarized' || 'unnotarized' }}-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: dist/node-release/desktop-darwin-arm64
       - uses: actions/download-artifact@v4
         if: needs.desktop.result == 'success'
