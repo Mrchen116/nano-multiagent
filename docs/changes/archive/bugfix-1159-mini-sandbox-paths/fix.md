@@ -31,3 +31,7 @@
 ## 验证
 
 旧沙箱在新增 Darwin 测试中 stat /Users 报 EPERM。修复后 tests/contract/test_mini*.py 共 162 项通过。Mini 真实工具链在该沙箱下返回 pnpm 11.7.0、npm 11.19.1 和外盘槽位的真实路径。列举 /Users、/Volumes、NanoCI 根和控制根、读取 controller.py 均被拒绝。以上验证仅覆盖路径问题，完整 iOS 流水线另行观察。
+
+## 外盘实测补充
+
+#948 第三次执行完成安装和 Swift 包解析。Xcode 在创建 DerivedData/info.plist 前需要用同卷 TemporaryItems 原子替换文件。系统日志显示 NanoCI 根下 .TemporaryItems/folders.502/TemporaryItems 的创建请求被沙箱拒绝。16bdf00b3 由执行账户的实际 UID 构造临时目录，保持跨账户隔离。新建临时文件在旧规则下报 EPERM，修复后同账户文件移入工作槽通过，跨账户写入仍失败。162 项 Mini 测试通过。

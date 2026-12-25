@@ -17,3 +17,9 @@
 
 - 开放问题：无
 - 结论：Approved
+
+## 外盘临时写入复审
+
+- effective_base 为 4c922bb25，合并 #936 的客户端与服务端增量未修改 Mini 规则和任务入口。
+- effective_through: 16bdf00b358a3118172b79af6bc396a431b39e63
+- review1159 对 a32055491..16bdf00b3 独立复审 Approved。复核实际 UID 和临时目录权限、原始 Xcode 失败日志、账户内原子替换和跨账户隔离。独立运行存储契约 19 项通过。无产品契约变化。
