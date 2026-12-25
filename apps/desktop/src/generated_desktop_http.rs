@@ -514,6 +514,7 @@ pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize", timeout: TimeoutClass::FastApi };
 pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment", timeout: TimeoutClass::FastApi };
 pub(crate) const SYNC: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/sync", timeout: TimeoutClass::Sync };
+pub(crate) const RECEIPTS: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/message-receipts", timeout: TimeoutClass::FastApi };
 pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/conversations", timeout: TimeoutClass::Sync };
 pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket", timeout: TimeoutClass::FastApi };
 pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user", timeout: TimeoutClass::ClientDefault };

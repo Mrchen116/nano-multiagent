@@ -45,6 +45,7 @@ import type { MessagePaneProps } from "./message-pane-props";
 import { useMessageTimeline } from "./use-message-timeline";
 import { useMessageIdentities } from "./use-message-identities";
 import { useMessageScroll } from "./use-message-scroll";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { MessagePaneComposerHost } from "./message-pane-composer";
 import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
@@ -203,14 +204,19 @@ export function MessagePane({
     isMobile, sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder,
     onReadMessage, messages, hasSavedRows: rows.length > 0, tailOptimistic, openThreadId
   });
+  useVisibleReadReceipts({
+    containerRef: messagesContainerRef,
+    messages,
+    enabled: !isOffline && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(isMobile && openThreadId) || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.main),
+  });
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
-  const composerBusy = Boolean(
-    conversation.can_write === false
-    || Boolean(conversation.dissolved_at)
-  );
+  const composerBusy = Boolean(conversation.can_write === false || conversation.dissolved_at);
 
   const {
     composerBlocksCooperationStart, editDraft, insertMention, commit, sendSticker, retrySend,
@@ -718,7 +724,7 @@ export function MessagePane({
         <>
         {!slot3Superseded && <WorkspaceSplitter kind="s2" />}
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
-          visitKey={threadVisitKey}
+          visitKey={threadVisitKey} slot3Superseded={slot3Superseded}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
@@ -728,10 +734,7 @@ export function MessagePane({
           onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
-          onCopyRequest={requestCopy}
-          onCopyPlainText={requestCopyPlainText}
-          onCopyLink={requestCopyLink}
-          onForward={openForwardModal}
+          onCopyRequest={requestCopy} onCopyPlainText={requestCopyPlainText} onCopyLink={requestCopyLink} onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           quickMentionFor={!isMobile ? (message => {
             const target = quickMentionTargetFor(message, "thread");

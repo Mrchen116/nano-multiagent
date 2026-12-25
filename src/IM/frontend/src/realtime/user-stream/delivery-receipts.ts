@@ -39,12 +39,7 @@ async function flushDelivery(queue: DeliveryQueue) {
   }
 }
 
-/** Confirm actual receipt after an authenticated client has decoded message content. */
-export function confirmMessageDelivery(messages: { id?: unknown; sender_user_id?: unknown; receipts_requested?: unknown }[]) {
-  const viewer = useAuthStore.getState().user?.id;
-  if (!viewer) return;
-  const ids = messages.flatMap(message => message.receipts_requested === true && message.sender_user_id !== viewer
-    && typeof message.id === "string" ? [message.id] : []);
+function enqueueDeliveryIds(viewer: string, ids: string[]) {
   if (!ids.length) return;
   if (delivery?.viewer === viewer) {
     for (const id of ids) delivery.pending.add(id);
@@ -52,4 +47,21 @@ export function confirmMessageDelivery(messages: { id?: unknown; sender_user_id?
     delivery = { viewer, pending: new Set(ids) };
     void flushDelivery(delivery);
   }
+}
+
+/** Confirm actual receipt after an authenticated client has decoded message content. */
+export function confirmMessageDelivery(messages: { id?: unknown; sender_user_id?: unknown; receipts_requested?: unknown }[]) {
+  const viewer = useAuthStore.getState().user?.id;
+  if (!viewer) return;
+  const ids = messages.flatMap(message => message.receipts_requested === true && message.sender_user_id !== viewer
+    && typeof message.id === "string" && message.id.length > 0 && !message.id.includes(":relay:") ? [message.id] : []);
+  enqueueDeliveryIds(viewer, ids);
+}
+
+/** Confirm delivery for message IDs explicitly reported as pending by /im/v1/sync. */
+export function confirmMessageDeliveryIds(ids: readonly string[] | undefined) {
+  const viewer = useAuthStore.getState().user?.id;
+  if (!viewer || !ids?.length) return;
+  const valid = ids.filter((id): id is string => typeof id === "string" && id.length > 0 && !id.includes(":relay:"));
+  enqueueDeliveryIds(viewer, valid);
 }

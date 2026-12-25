@@ -9,6 +9,7 @@ interface NanoInputIdentity {
   directHumanText?: string;
   computerOwnerRequest?: string;
   nanoTeamChat?: boolean;
+  trackReceipt?: boolean;
   sender?: Record<string, unknown>;
   represents?: { id: string; name: string };
   representedAccountId?: string;
