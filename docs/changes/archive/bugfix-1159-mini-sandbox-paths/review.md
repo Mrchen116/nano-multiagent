@@ -23,3 +23,9 @@
 - effective_base 为 4c922bb25，合并 #936 的客户端与服务端增量未修改 Mini 规则和任务入口。
 - effective_through: 16bdf00b358a3118172b79af6bc396a431b39e63
 - review1159 对 a32055491..16bdf00b3 独立复审 Approved。复核实际 UID 和临时目录权限、原始 Xcode 失败日志、账户内原子替换和跨账户隔离。独立运行存储契约 19 项通过。无产品契约变化。
+
+## 输入同步增量复审
+
+- effective_base 为 527dace55，仅新增 bugfix-1161 首文档。
+- effective_through: 3bd7886ee8a28b1b1b0c87ba389f259c393a06c3
+- review1159 对 10e499e5f..3bd7886ee 独立复审 Approved。用 #952 原树复现旧版拒绝，新版恢复 677 项，改样本后命中 673 项。文件或祖先目录被换为链接时拒绝。同步契约复跑 10 项通过，无产品契约变化。

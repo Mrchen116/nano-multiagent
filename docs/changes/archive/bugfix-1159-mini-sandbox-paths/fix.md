@@ -35,3 +35,7 @@
 ## 外盘实测补充
 
 #948 第三次执行完成安装和 Swift 包解析。Xcode 在创建 DerivedData/info.plist 前需要用同卷 TemporaryItems 原子替换文件。系统日志显示 NanoCI 根下 .TemporaryItems/folders.502/TemporaryItems 的创建请求被沙箱拒绝。16bdf00b3 由执行账户的实际 UID 构造临时目录，保持跨账户隔离。新建临时文件在旧规则下报 EPERM，修复后同账户文件移入工作槽通过，跨账户写入仍失败。162 项 Mini 测试通过。
+
+## 样本路径增量
+
+#952 首次运行在输入同步阶段拒绝了 capabilities.json。旧规则只接受 src/IM/shared，能力样本位于产品契约测试目录。3bd7886ee 单列这一个固定链接及其常规文件目标，将两者计入输入指纹。目标改为其他文件或经由符号链接跳转均拒绝。旧版新增用例失败，新版 Mini 契约 163 项通过。
