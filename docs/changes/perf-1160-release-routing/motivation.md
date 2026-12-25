@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: perf-1157-mini-routing、bugfix-1159-mini-sandbox-paths、bugfix-811-macos-distribution
+- Related: perf-1162-mini-release、 perf-1157-mini-routing、bugfix-1159-mini-sandbox-paths、bugfix-811-macos-distribution
 
 ## 原始诉求
 
@@ -19,6 +19,8 @@
 [近期六次正式发布](baseline.md)中，三次无重试运行耗时 35～46 分钟。Node 验证在平台构建后才开始，单独耗时 17～23 分钟。12 月 23 日 Mac 候选连续六次取消且无执行步骤，整次发布耗时 207 分钟。只做并行仍会遇到 Mac 资源不足。另有一次是发布阶段失败，不能归因到 Mac。
 
 ## 目标状态
+
+本单独立交付 Node 并行。Mini 发行分流由 perf-1162 接续，继续保留原云端 Mac 构建。
 
 - 同一发布版本在镜像检查后同时准备各平台候选与 Node 候选。以没有重试、未公证、同等平台组合的发布为对照，前三次试运行的中位总耗时目标不超过 30 分钟，另报全部尝试的墙钟及失败原因。
 - 在 Mini 空闲、外盘和生产保护满足要求时，让正式 Mac 包构建免于等待云端编译机。Mini 不可用时仍可在 GitHub 完成。单独统计保留的 macOS 15 验证等待，不承诺消除所有排队。
@@ -44,7 +46,7 @@
 
 ## 影响范围
 
-正式发布工作流、Mac 桌面候选、Mini 调度与发行隔离、相关契约测试及部署说明。不改变 Docker 构建、Windows 测试范围、iOS 发行或客户端协议。
+本阶段仅调整正式发布工作流的 Node 候选和交付、相关契约测试及运维说明。不改变 Docker 构建、Windows 测试范围、iOS 发行或客户端协议。
 
 ## 迁移与回滚策略
 
