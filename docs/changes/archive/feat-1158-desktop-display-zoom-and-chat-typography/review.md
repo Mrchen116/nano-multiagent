@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)
 - 实际 `executed_base` / `validated_at`：`7a24312f57da4230abac94f504084816e5aaa3ae` / `7e368cd5bd04c871f066ac5a90364cf2d5121437`（G2 独立实测提交为 `5adefe38bf298cb9383d78a193345ce6e5d77f92`，G1 Round 2 闭环复审覆盖 `5adefe38b..7e368cd5b`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`origin/develop` (`4c922bb25746109334aa60215e349639976704a6`) / `a4628f9026174ebb2112861be44900fd8ce702cc`（无冲突 rebase；上游增量仅含 PR #936 `feat-1135` 智能体设置保存与 `bugfix-1159` 文档，与本单账号设置「界面与显示」、聊天默认排版及桌面缩放零语义冲突；G1 补丁 `5adefe38b..7e368cd5b` 仅涉及写盘失败回滚、纯只读 getter 去副作用、`startsWith("darwin")` 及单测补充，不改变 G2 已实测视觉与交互行为，故 G2 `Approved` 结论保留有效）
+- 最终 `effective_base` / `effective_through` 与保留依据：`origin/develop` (`63c005daa`) / `c8ff827b1`（无冲突合并最新 `origin/develop`，并在合并提交 `c8ff827b1` 上重新编译 macOS 候选包完成原生顶栏菜单与快捷键复核；上游增量仅含回执语义 `bugfix-1129` 与 Mini CI/iOS 测试包修复，与本单界面缩放及聊天排版零语义冲突，G1/G2 独立结论均保持有效）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -27,9 +27,9 @@
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 |---|---|---|---|---|---|---|
-| 快捷键 | macOS WKWebView | 实测 | `a4628f902` | 隔离 `crewden-desktop`（`5adefe38b` PID 32447 全流程 + `a4628f902` PID 52059 复核，1280×840）主界面前景 `⌘=` / `⌘-` / `⌘0`、macOS 顶栏唯一「显示 / View」菜单项（含中英切换与边界禁用态），以及右侧内置浏览器网页聚焦时 `⌘=` / `⌘-` | 主窗口按 80%–150% 离散档位等比缩放/复位并落盘 `host-config.json`（`a4628f902` 复测 `100 → 110 → 100`），冷重启后保留 `125%` 与中文顶栏菜单；右侧内置浏览器与主窗口快捷键焦点完全隔离，100%/125%/140% 下 6px 蓝框四边零错位贴合 | `/Users/czj/.cache/nano-evidence/journeys/feat-1158-desktop-display-zoom-and-chat-typography/01-desktop-zoom-and-typography.mp4`、截图 `04~10-*.png`，以及独立审查者 `31c477f0` 现场与 `a4628f902` 候选包实测复核 |
+| 快捷键 | macOS WKWebView | 实测 | `c8ff827b1` | 隔离 `crewden-desktop`（`5adefe38b` PID 32447 全流程 + `c8ff827b1` PID 12379 复核，1280×840）主界面前景 `⌘=` / `⌘-` / `⌘0`、macOS 顶栏唯一「显示 / View」菜单项（含中英切换与边界禁用态），以及右侧内置浏览器网页聚焦时 `⌘=` / `⌘-` | 主窗口按 80%–150% 离散档位等比缩放/复位并落盘 `host-config.json`（`c8ff827b1` 复测 `100 → 110 → 100`），冷重启后保留 `125%` 与中文顶栏菜单；右侧内置浏览器与主窗口快捷键焦点完全隔离，100%/125%/140% 下 6px 蓝框四边零错位贴合 | `/Users/czj/.cache/nano-evidence/journeys/feat-1158-desktop-display-zoom-and-chat-typography/01-desktop-zoom-and-typography.mp4`、截图 `04~10-*.png`，以及独立审查者 `31c477f0` 现场与 `c8ff827b1` 候选包实测复核 |
 | 快捷键 | Windows WebView2 | 缺口 | — | — | — | 本机为 macOS，无可用 Windows 交互真机环境，未执行 Windows WebView2 真机交互实测（Windows `Ctrl + / - / 0`、小键盘键码与 `sidebar_browser/windows.rs` 路径已通过源码审查及 Rust/Vitest 单测覆盖） |
-| 全屏 | macOS WKWebView | 实测 | `a4628f902` | 隔离 `crewden-desktop`（`5adefe38b` PID 32447 及 `a4628f902` PID 52059）打开顶栏「显示 / View」子菜单并检查原生菜单树 | 原地扩展既有 `View` / `显示` 子菜单后未产生重复子菜单，系统原生 `Toggle Full Screen` / `Enter Full Screen` 菜单项完整保留在缩放项与分隔线下方 | `/Users/czj/.cache/nano-evidence/journeys/feat-1158-desktop-display-zoom-and-chat-typography/01-desktop-zoom-and-typography.mp4` 及 `cua-driver` 对 `a4628f902` 顶栏菜单树实测输出 |
+| 全屏 | macOS WKWebView | 实测 | `c8ff827b1` | 隔离 `crewden-desktop`（`5adefe38b` PID 32447 及 `c8ff827b1` PID 12379）打开顶栏「显示 / View」子菜单并检查原生菜单树 | 原地扩展既有 `View` / `显示` 子菜单后未产生重复子菜单，系统原生 `Toggle Full Screen` / `Enter Full Screen` 菜单项完整保留在缩放项与分隔线下方 | `/Users/czj/.cache/nano-evidence/journeys/feat-1158-desktop-display-zoom-and-chat-typography/01-desktop-zoom-and-typography.mp4` 及 `cua-driver` 对 `c8ff827b1` 顶栏菜单树实测输出 |
 | 全屏 | Windows WebView2 | 不涉及 | — | — | — | Windows 桌面端不设传统顶栏菜单条，本次未改动 Windows 窗口全屏能力 |
 | 通知 | macOS WKWebView | 不涉及 | — | — | — | `apps/desktop/src/notifications.rs` 仅新增 `apply_stream_locale_if_unset` 保护本机显式 `display_locale` 不被流重连覆写，未改动系统通知触发、分类、权限或点击跳转逻辑 |
 | 通知 | Windows WebView2 | 不涉及 | — | — | — | 同上，`apps/desktop/src/notifications.rs` 仅保护本机显式 `display_locale`，未改动 Windows 系统通知行为 |
