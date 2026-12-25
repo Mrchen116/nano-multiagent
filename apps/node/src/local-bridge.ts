@@ -53,7 +53,7 @@ export interface LocalNodeBridgeOptions {
   updateRuntimeSettings?: (patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
-  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
+  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null; guardrail?: import('@nano/product-contracts').GuardrailStatus | null }>;
   importModels?: (input: {
     providers: unknown[];
     credentials: unknown;

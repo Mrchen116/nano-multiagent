@@ -22,6 +22,8 @@ import { resolveWorkerDispatch } from '../drivers/policy.js';
 import type { WorkerPermissionHandler } from '../drivers/worker-permissions.js';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
 import type { HostComputerExecutor } from '../mcp/host-gateway.js';
+import type { ActiveTurnContext } from '../mcp/security-gate.js';
+import { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
 import type { ComputerSurface, NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
 import {
   formatThreadDeliveryWithImages,
@@ -62,6 +64,7 @@ interface ManagedWorkerHandle {
   switching?: boolean;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   activeCallId: string;
+  dispatchTurn?: ActiveTurnContext;
   launchedTurns: Set<string>;
   cliSessionId?: string;
   lastSummary: string;
@@ -90,7 +93,9 @@ export interface LocalCliWorkersOptions {
   onThreadTerminated: (event: { workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string }) => void;
   onThreadConsumed?: (event: { workerId: string; threadTarget: string; bindingCreatedAt?: number; messageIds: string[] }) => void;
   onPermission?: WorkerPermissionHandler;
+  getActiveTurn?: () => ActiveTurnContext | undefined;
   computer?: HostComputerExecutor;
+  computerGate?: HostComputerGateExecutor;
   surfaceLock?: NodeSurfaceLockCoordinator;
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
   resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
@@ -409,6 +414,8 @@ export class LocalCliWorkers {
         if (action !== 'send') throw new Error('Unsupported worker action.');
         const prompt = args.prompt ?? args.message;
         if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required to send to worker');
+        const currentTurn = this.options.getActiveTurn?.();
+        if (currentTurn) worker.dispatchTurn = currentTurn;
         return await this.send(worker, prompt, threadTarget, callId, signal);
       } finally {
         worker.switching = false;
@@ -470,6 +477,7 @@ export class LocalCliWorkers {
       hadThreadOrigin: Boolean(threadTarget),
       state: 'starting',
       activeCallId: callId,
+      dispatchTurn: this.options.getActiveTurn?.(),
       launchedTurns: new Set<string>(),
       lastSummary: '',
       reports: [],
@@ -552,14 +560,27 @@ export class LocalCliWorkers {
     const computerCall = this.options.computer && config.toolAllowlist?.includes('computer_use')
       ? async (computerArgs: unknown, computerSignal: AbortSignal) => {
           const parsed = computerArgs as { surface: ComputerSurface; action: string; input?: Record<string, unknown> };
-          const lease = this.options.surfaceLock
-            ? await this.options.surfaceLock.acquire(parsed.surface, computerSignal)
-            : undefined;
-          try {
-            return await this.options.computer!.execute(parsed, computerSignal);
-          } finally {
-            lease?.release();
-          }
+          const latestConfig = this.options.getConfig();
+          const executor =
+            this.options.computerGate ??
+            new HostComputerGateExecutor({
+              computer: this.options.computer!,
+              surfaceLock: this.options.surfaceLock,
+              isToolAllowed: name => Boolean(this.options.getConfig().toolAllowlist?.includes(name)),
+              isGuardrailEnabled: () => Boolean(this.options.getConfig().guardrailEnabled),
+            });
+          return executor.execute(
+            parsed,
+            {
+              agentId: this.options.agentId,
+              sessionId: this.options.rootSessionId,
+              mode: latestConfig.mode === 'global' ? 'global' : 'single_thread',
+              personal: Boolean(latestConfig.personal),
+              turn: handle.dispatchTurn,
+              isWorker: true,
+            },
+            computerSignal,
+          );
         }
       : undefined;
 

@@ -5,6 +5,7 @@ import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { RuntimePartitions } from './runtime-partitions.js';
 import { acpWorkerSecretsPath, type NodeConfiguration } from './configuration.js';
+import { NodeGuardrailService } from './guardrail-service.js';
 import { installedPackageManager } from './release.js';
 import { updatePath } from './node-updater.js';
 import { shouldKeepGatewayReadyOnOrdinaryUnavailable } from './lifecycle.js';
@@ -162,8 +163,10 @@ export function createRuntimeHosts(options: HostOptions) {
       .catch(reportError);
   }
   let reclaimingDormantOrdinary = false;
+  let guardrailService: NodeGuardrailService;
   async function reclaimDormantOrdinary(): Promise<boolean> {
     if (runningSessionsByPartition.get('ordinary')?.size || options.modelSetup?.busy) return false;
+    if (guardrailService && !guardrailService.requestReclaim()) return false;
     reclaimingDormantOrdinary = true;
     try {
       const reclaimed = await runtime.reclaimDormantOrdinaryIfEmpty();
@@ -189,6 +192,16 @@ export function createRuntimeHosts(options: HostOptions) {
     configurationBusy: () => options.operations.busy,
     // Pending configuration receipts are recovered by ordinary.onReady, even on an empty node.
     lazyOrdinaryDsh: () => !options.operations?.pending().length && !options.modelSetup?.needsRecovery,
+    onCliMainPaReview: (params) =>
+      guardrailService.reviewPa(
+        params as {
+          agentId: string;
+          kind: 'input' | 'action';
+          evidence: Record<string, unknown>;
+          sessionId?: string;
+          callId?: string;
+        },
+      ),
     beforeDshSubmit: (sessionId, params) => {
       const binding = store.bindingForSession(sessionId);
       if (!binding) return params;
@@ -211,6 +224,7 @@ export function createRuntimeHosts(options: HostOptions) {
           credentials: hostCredentialVault,
           dynamicMcp: hostDynamicMcp,
           computer: hostComputer,
+          reviewComputerUse: (req, signal) => guardrailService.reviewComputerUse(req, signal),
           surfaceLock: nodeSurfaceLock,
           hostScheduler,
           dreamingRunner: cliDreamingRunner,
@@ -505,12 +519,27 @@ export function createRuntimeHosts(options: HostOptions) {
     },
   });
 
+  guardrailService = new NodeGuardrailService({
+    configuration,
+    startOrdinary: () => runtime.startOrdinary(),
+    getCliMain: () => cliMainRuntime,
+    findAgent: (agentId) =>
+      agents.find((a) => a.agentId === agentId) ??
+      [...runtime.partitions.values()].flatMap((p) => p.agents).find((a) => a.agentId === agentId),
+    onReclaimIfIdle: async () => {
+      if (!configuration.guardrailStatus().enabled) {
+        await reclaimDormantOrdinary().catch(reportError);
+      }
+    },
+  });
+
   function instanceFor(agentId: string) {
     const key = runtime.forAgent(agentId).key;
     return key === 'cli-main' ? cliMainInstanceId : supervisors.get(key)?.processInstanceId;
   }
   return {
     runtime,
+    guardrailService,
     instanceFor,
     cliMainInstanceId,
     cliDegradedAgents,

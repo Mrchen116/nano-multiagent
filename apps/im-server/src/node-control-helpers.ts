@@ -205,6 +205,7 @@ export async function updateNodeRuntimeSettings(
   node_id: string;
   worker_runtimes: NormalizedWorkerRuntimeItem[];
   tool_approval_model: string | null;
+  guardrail?: import('@nano/product-contracts').GuardrailStatus | null;
 }> {
   requireOwnedNode(ctx, nodeId, ownerId);
   if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
@@ -267,6 +268,7 @@ export async function updateNodeRuntimeSettings(
       node_id: nodeId,
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
       tool_approval_model: response.tool_approval_model ?? null,
+      ...(response.guardrail !== undefined ? { guardrail: response.guardrail } : {}),
     };
   } catch (error) {
     if (isRecord(error) && error.code === 'node_offline') {

@@ -2,7 +2,7 @@ import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
-import { isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
+import { hasIndependentGuardrail, isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
 import { SessionControls, sessionControl } from './session-controls.js';
@@ -811,7 +811,7 @@ export class GlobalAgent {
     if(this.outsideScope(input,config)){this.options.inbox.skip(input);this.scheduleReceipts();return;}
     const high=!unaddressedControl && !input.metadata.context_only && chatDelivery(input,config,this.options.ownerId)==='high';
     const nowMs = this.options.clockNow?.() ?? Date.now();
-    if (config.personal && !isExternalCliMainRuntime(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
+    if (config.personal && hasIndependentGuardrail(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
       const currentState = this.options.inbox.reviews.get(config.agentId, input.message.id)?.state;
       if (currentState !== 'admitted') {
         const dueAt = input.metadata.context_only ? null : (high ? 0 : nowMs + 600_000);

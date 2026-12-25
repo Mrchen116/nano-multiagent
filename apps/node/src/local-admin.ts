@@ -307,7 +307,7 @@ function sameEnvironment(
 }
 
 export type BridgeRuntimeUpdateOutcome =
-  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }
+  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null; guardrail?: import('@nano/product-contracts').GuardrailStatus | null }
   | { ok: false; status: number; code: string; message: string };
 
 /** Request an online hot update of `worker_runtimes` / `tool_approval_model` over `LocalNodeBridge` IPC. */
@@ -1066,6 +1066,7 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
     browser,
     proxy,
     tool_approval_model: value.llm.tool_approval_model ?? null,
+    guardrail: config.guardrailStatus(),
     registered_models: value.llm.providers.flatMap(provider =>
       provider.models.map(model => ({
         name: model.name,

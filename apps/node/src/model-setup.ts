@@ -257,6 +257,7 @@ export class ModelSetup {
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
       ...(catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,
+      guardrail: this.configuration.guardrailStatus(),
       workspace_base: dirname(this.configuration.defaultWorkspace('placeholder')),
       ...(this.operation ? { operation: { ...this.operation } } : {}),
       ...(error ? { error } : {}),

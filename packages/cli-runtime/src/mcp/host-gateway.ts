@@ -15,7 +15,8 @@ import {
 import { MAX_TASK_CARDS_PER_MESSAGE } from '@nano/product-contracts/task-graphs';
 import { z } from 'zod';
 import { taskGraphArgumentError, taskGraphInputSchema } from './task-graph-schema.js';
-import type { ComputerContent } from '../computer/backend.js';
+import type { ComputerContent, PreparedAction } from '../computer/backend.js';
+import { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
 import type { ComputerSurface, NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
 import type { HostCredentialVault } from '../credentials/host-credential-vault.js';
 import type { HostDynamicMcpProxy, McpMountSpec } from '../credentials/host-dynamic-mcp.js';
@@ -47,6 +48,10 @@ export interface HostWorkerBridge {
 }
 
 export interface HostComputerExecutor {
+  prepare?(
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    signal: AbortSignal,
+  ): Promise<PreparedAction>;
   execute(
     args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
     signal: AbortSignal,
@@ -78,6 +83,7 @@ export interface HostMcpGatewayOptions {
     isError?: boolean;
   }) => void;
   computer?: HostComputerExecutor;
+  computerGate?: HostComputerGateExecutor;
   surfaceLock?: NodeSurfaceLockCoordinator;
   workers?: HostWorkerBridge;
   scheduler?: HostScheduleBridge;
@@ -940,23 +946,33 @@ export class HostMcpGateway {
     if (toolName === 'computer_use') {
       if (!this.options.computer) throw new Error('computer_use is unavailable on this node.');
       const surface = (args.surface === 'desktop' ? 'desktop' : 'browser') as ComputerSurface;
-      const lease = this.options.surfaceLock
-        ? await this.options.surfaceLock.acquire(surface, signal)
-        : undefined;
-      try {
-        const blocks = await this.options.computer.execute(
-          {
-            surface,
-            action: String(args.action ?? ''),
-            input: args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : undefined,
-            request_ref: typeof args.request_ref === 'string' ? args.request_ref : undefined,
-          },
-          signal,
-        );
-        return { content: blocks };
-      } finally {
-        lease?.release();
-      }
+      const executor =
+        this.options.computerGate ??
+        new HostComputerGateExecutor({
+          computer: this.options.computer,
+          surfaceLock: this.options.surfaceLock,
+          isToolAllowed: this.options.isToolAllowed,
+          isGuardrailEnabled: () => false,
+          requestHumanApproval: this.options.requestHumanApproval,
+        });
+      const blocks = await executor.execute(
+        {
+          surface,
+          action: String(args.action ?? ''),
+          input: args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : undefined,
+          request_ref: typeof args.request_ref === 'string' ? args.request_ref : undefined,
+        },
+        {
+          agentId: this.options.agentId,
+          sessionId: this.options.sessionId,
+          mode: this.options.mode,
+          personal: this.options.personal,
+          turn,
+          isWorker: false,
+        },
+        signal,
+      );
+      return { content: blocks };
     }
 
     if (toolName === 'schedule_create' || toolName === 'schedule_list' || toolName === 'schedule_view' || toolName === 'schedule_edit') {

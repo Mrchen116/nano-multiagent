@@ -6,7 +6,7 @@ import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools';
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval';
 import type {} from '@deepseek-ai/dsh-permission-presets';
 import type {} from '@deepseek-ai/dsh-working-directory';
-import { isCustomAcpWorkerRuntime, type ApprovalConfiguration, type MessageApprovalContext } from '@nano/product-contracts';
+import { type ApprovalConfiguration, type MessageApprovalContext } from '@nano/product-contracts';
 import type {} from '../product-bridge.js';
 import type { AgentConfiguration } from '../index.js';
 import { cordisInspectTools } from '../capabilities.js';
@@ -567,46 +567,22 @@ export class NanoApproval extends Service {
     const dispatchCtx = this.createWorkerDispatchContext(agent, row, assignment, dispatchCallId, ask, frozenDispatch);
     const config = this.config(agent);
     const policy = config?.approval;
-    const owner = config?.personal?.ownerId;
-    const usesHostAuto = row.runtime === 'antigravity' || isCustomAcpWorkerRuntime(row.runtime);
-    const delegation = usesHostAuto && dispatchCtx.dispatchSeq !== undefined ? {
-      root: agent.id, turn: dispatchCtx.dispatchTurn, dispatchCallId, assignment,
-      humanEvidence: dispatchCtx.humanEvidence,
-    } : undefined;
 
     return async (action, signal) => {
       signal.throwIfAborted();
       if (!config || !policy || dispatchCtx.dispatchSeq === undefined) return {allow:false, reason:'Worker approval has no bound dispatch or policy.'};
       const callId = ToolCallId(randomUUID());
       const exec: ReviewAction = {agent, callId, signal, name:'external_worker_action', arguments:{
-        worker:{workerId:row.workerId, label:row.label, runtime:row.runtime}, delegation, tool:action.name, input:action.input,
+        worker:{workerId:row.workerId, label:row.label, runtime:row.runtime}, tool:action.name, input:action.input,
       }};
-      let decision: PreToolDecision = {kind:'ask', reason:'Worker requested permission.'};
-      const workerScopeKey = `worker:${row.workerId}:${dispatchCallId}`;
-      if (usesHostAuto) {
-        if (policy.dangerouslySkipPermissions) decision = {kind:'allow'};
-        else if (policy.enabled) {
-          const before = JSON.stringify(retainInstructions(agent, [], owner));
-          decision = await this.classifyAction(exec, config, undefined, async (reason, source) =>
-            source === 'worker_evidence_changed' && !dispatchCtx.interactive ? {kind:'deny', reason} : {kind:'ask', reason}, () => {
-            if (JSON.stringify(retainInstructions(agent, [], owner)) !== before)
-              throw new Error('Root human evidence changed during worker review');
-          }, false, undefined, workerScopeKey);
-        }
-      }
+      const reason = 'Worker requested permission.';
       signal.throwIfAborted();
-      if (decision.kind === 'ask') {
-        if (dispatchCtx.interactive) {
-          const humanResult = await ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
-          if (humanResult.allow) this.recordCircuitAllow(workerScopeKey);
-          return humanResult;
-        }
-        const allow = !dispatchCtx.externalEvent && !dispatchCtx.represented && policy.unattendedFallback === 'allow';
-        await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : dispatchCtx.represented ? 'return_to_agent' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
-        return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : dispatchCtx.represented ? (decision.reason ?? 'Requires direct confirmation from the represented user.') : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
+      if (dispatchCtx.interactive) {
+        return await ask(callId, action.name, action.summary, reason, signal, policy.askTimeoutSec);
       }
-      return {allow:decision.kind === 'allow', reason:decision.kind === 'deny' ? decision.reason ?? 'Worker action denied.' : decision.kind,
-        report:!dispatchCtx.interactive};
+      const allow = !dispatchCtx.externalEvent && !dispatchCtx.represented && policy.unattendedFallback === 'allow';
+      await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : dispatchCtx.represented ? 'return_to_agent' : 'unattended', allow ? 'allow' : 'deny', reason, policy);
+      return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : dispatchCtx.represented ? 'Requires direct confirmation from the represented user.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
     };
   }
 

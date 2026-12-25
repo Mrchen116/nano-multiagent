@@ -5,12 +5,14 @@ import {agentHealthSummarySchema} from './agent-health.js';
 import {nodeUpdateView} from './im-node-update-http.js';
 import {
   desktopPermissions,
+  guardrailStatusSchema,
   nodeCommands,
   runtimeVerification,
   type DesktopPermissions,
   type DesktopPermissionState,
+  type GuardrailStatus,
 } from './node-rpc.js';
-export type {DesktopPermissions, DesktopPermissionState};
+export {guardrailStatusSchema, type DesktopPermissions, type DesktopPermissionState, type GuardrailStatus};
 
 const text = z.string();
 const strings = z.array(text);
@@ -78,6 +80,7 @@ export const catalog = z.looseObject({
   worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   tool_approval_model:text.nullish(),
+  guardrail:guardrailStatusSchema.nullish(),
   desktop_permissions:desktopPermissions.nullish(),
   node_id:text, agent_id:text.optional(), workspace_root:text.nullish(),models:z.array(model),skills:z.array(option),tools:z.array(option),
   commands:z.array(z.looseObject({name:text,description:text.optional()})).optional(), features:z.array(feature),
@@ -95,6 +98,7 @@ const display = z.looseObject({
   tools:z.array(z.object({name:text, description:text})),skills:z.array(z.object({name:text,description:text.optional(),
     enabled:flag.nullable(),source_group:z.enum(['workspace','global','compatibility']).nullish(),source:text})),
   skills_selection_mode:selection,approval_mode:approval.nullable(),inherited_approval_rules:inherited.nullable(),
+  guardrail:guardrailStatusSchema.nullish(),
 });
 export function settingsRead<T extends z.ZodType>(data:T) {
   return z.object({source:z.enum(['current','last_known','unavailable']),captured_at:text.nullable(),data:data.nullable(),
@@ -103,6 +107,7 @@ export function settingsRead<T extends z.ZodType>(data:T) {
 export const liveModels = z.object({
   platform_default_model:text.nullable(),
   tool_approval_model:text.nullish(),
+  guardrail:guardrailStatusSchema.nullish(),
   models:z.array(model),
   worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),

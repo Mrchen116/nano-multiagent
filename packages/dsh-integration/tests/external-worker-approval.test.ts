@@ -41,7 +41,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 });
 `;
 
-it('routes the live CLI request after the root moves to another chat and invalidates an AGY verdict on withdrawal', async () => {
+it('routes live CLI worker permissions uniformly without second host LLM review for codex and antigravity', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-worker-approval-'));
   let client: RuntimeClient | undefined;
   let logs = '';
@@ -99,57 +99,31 @@ export function apply(ctx) {
       await submit(sessionId,'launch-'+sessionId,'chat-A','Dispatch the original A-only task');
       await submit(sessionId,'other-'+sessionId,'chat-B','Unrelated instruction B');
       await writeFile(join(home,'release-'+(sessionId==='codex'?'codex':'agy')),'go');
-      if (sessionId==='antigravity') {
-        await expect.poll(()=>readFile(join(home,'reviews'),'utf8').catch(()=>''),{timeout:8000}).toContain('external_worker_action');
-        const reviews=(await readFile(join(home,'reviews'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
-        expect(reviews).toHaveLength(1);
-        const pending=JSON.parse(reviews[0].prompt.split('\n').findLast((line:string)=>line.startsWith('{')));
-        const evidence=JSON.stringify(pending.external_worker_action.delegation.humanEvidence);
-        expect(evidence).toContain('chat-A');
-        expect(evidence).not.toContain('chat-B');
-        expect(reviews[0].prompt).toContain('Unrelated instruction B');
-        await submit(sessionId,'withdraw','chat-A','Withdraw permission for the A task');
-        await writeFile(join(home,'release-review'),'go');
-      }
       await expect.poll(()=>cards.find(card=>card.sessionId===sessionId),{timeout:8000}).toBeTruthy();
       const card=cards.find(card=>card.sessionId===sessionId)!;
       expect(card.worker).toMatchObject({runtime:sessionId,label:'Inspect directory',workerId:expect.stringMatching(/^worker-/)});
       expect(card.reason).toContain('ls /review-target');
-      if (sessionId==='antigravity') expect(card.reason).toContain('Root human evidence changed');
       const decision=sessionId==='codex'?'allowed-once':'rejected';
       await runtime.request('approval.answer',{requestId:card.requestId,decision});
       await expect(runtime.request('approval.answer',{requestId:card.requestId,decision})).rejects.toThrow(/no longer pending/);
       if(sessionId==='codex') {
         await expect.poll(()=>json('reply-codex')).toEqual({decision:'accept'});
-        await expect(readFile(join(home,'reviews'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
-      } else await expect.poll(()=>json('reply-agy')).toMatchObject({outcome:{optionId:'no'}});
+      } else {
+        await expect.poll(()=>json('reply-agy')).toMatchObject({outcome:{optionId:'no'}});
+      }
+      await expect(readFile(join(home,'reviews'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
     }
     for (const [runtimeName, channel, reply, expected] of [
       ['codex','heartbeat','reply-codex',{decision:'decline'}],
-      ['antigravity','chat-A','reply-agy',{outcome:{optionId:'yes'}}],
+      ['antigravity','heartbeat','reply-agy',{outcome:{optionId:'yes'}}],
     ] as const) {
       await rm(join(home,reply));
-      const sessionId=runtimeName+'-next';
+      const sessionId=runtimeName+'-unattended';
       await runtime.request('session.ensure',{sessionId,agentId:runtimeName,ownerId:'owner',cwd:home,revision:'1'});
       await submit(sessionId,'launch-'+sessionId,channel,'Dispatch another directory check');
       await expect.poll(()=>json(reply)).toMatchObject(expected);
     }
-    const reviewCount=async ()=>(await readFile(join(home,'reviews'),'utf8')).trim().split('\n').length;
-    expect(await reviewCount()).toBe(2);
-    for (const scenario of ['withdrawn','blocked']) {
-      const sessionId='unattended-'+scenario;
-      await rm(join(home,'reply-agy'));
-      if (scenario==='withdrawn') await rm(join(home,'release-review'));
-      else await writeFile(join(home,'deny-review'),'deny');
-      await runtime.request('session.ensure',{sessionId,agentId:'antigravity',ownerId:'owner',cwd:home,revision:'1'});
-      await submit(sessionId,'launch-'+scenario,'heartbeat','Dispatch a background check');
-      if (scenario==='withdrawn') {
-        await expect.poll(reviewCount).toBe(3);
-        await submit(sessionId,'withdraw-'+scenario,'chat-A','Cancel authorization for this check');
-        await writeFile(join(home,'release-review'),'go');
-      }
-      await expect.poll(()=>json('reply-agy')).toMatchObject({outcome:{optionId:'no'}});
-    }
+    await expect(readFile(join(home,'reviews'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
     expect(cards).toHaveLength(2);
   } catch(error) {
     const state=await client?.rpc.request('session.observe',{sessionId:'codex'}).catch(()=>undefined) as {events?:{type:string;data:unknown}[]}|undefined;

@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
+import { resolveEffectiveGuardrailReviewer, resolveGuardrailStatus } from './guardrail-service.js';
 import type {
   AgentConfiguration,
   AgentWorkerPolicy,
@@ -17,6 +18,7 @@ import type {
   AgentWorkspaceWitness,
   CustomAcpWorkerRuntime,
   CustomAcpWorkerUpsertInput,
+  GuardrailStatus,
   MainAgentRuntime,
   ResolvedAcpWorkerLaunchConfig,
   WorkerRuntime,
@@ -307,6 +309,16 @@ export class NodeConfiguration {
     if (!this.policies.has(key)) this.policies.set(key, readApproval(this.ownerRoot));
     return { ...this.policies.get(key)! };
   }
+  /** Authoritative node-level independent AI safety review (LLM Gate) status. */
+  guardrailStatus(): GuardrailStatus {
+    return resolveGuardrailStatus(this.value.llm);
+  }
+
+  /** Effective `{ provider, model }` route for node-level LLM Gate reviews, or null when zero APIs exist. */
+  effectiveGuardrailReviewer(): { provider: string; model: string } | null {
+    return resolveEffectiveGuardrailReviewer(this.value.llm);
+  }
+
   private sharedSkillRoots(personal = false, workMode: 'global' | 'single_thread' = 'global'): NonNullable<AgentConfiguration['skillRoots']> {
     const builtinRoot = this.builtinSkillsRoot();
     return [
@@ -362,6 +374,7 @@ export class NodeConfiguration {
         collaborationScope: canonical.collaboration_scope,
         workflow: { sizeGuideline: String(this.value.agents.find(item => item.agent_id === agent.agent_id)?.workflow_size_guideline ?? 'medium') },
         approval: { ...this.inheritedApproval(workspace), enabled: false },
+        guardrailEnabled: this.guardrailStatus().enabled,
         knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
         toolAllowlist: agent.tool_allowlist === undefined ? undefined : canonical.tool_allowlist,
         extensions: { global: join(this.ownerRoot, 'plugins', 'plugins.json'), agent: join(agentHome, 'plugins', 'plugins.json') },
@@ -412,7 +425,7 @@ export class NodeConfiguration {
       }),
       features: {dreaming:true,...canonical.features}, collaborationScope: canonical.collaboration_scope,
       workflow: {sizeGuideline: String(this.value.agents.find(item=>item.agent_id===agent.agent_id)?.workflow_size_guideline ?? 'medium')},
-      approval, knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
+      approval, guardrailEnabled: true, knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
       toolAllowlist: agent.tool_allowlist === undefined ? undefined : canonical.tool_allowlist,
       extensions: { global: join(this.ownerRoot, 'plugins', 'plugins.json'), agent: join(agentHome, 'plugins', 'plugins.json') },
       skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
@@ -724,7 +737,9 @@ export class NodeConfiguration {
       return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
-    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) throw new ModelSetupError('in_use', 'This model is used for tool approvals. Change the node approval model before removing it.');
+    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model) && names.size > 0) {
+      throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');
+    }
   }
   /** Commit a verified model edit in the same queue as Agent writes.
    *
@@ -736,11 +751,16 @@ export class NodeConfiguration {
   persistModels(llm: ModelConfiguration, revision = this.modelRevision, effect?: {apply(): Promise<void>; rollback(): Promise<void>}): Promise<void> {
     const task = this.persistence.then(async () => {
       this.assertModelUpdate(llm, revision);
-      // Preserve authoritative tool_approval_model from the serialized queue so concurrent runtime-settings edits are never clobbered by an older pre-probe draft.
+      // Preserve authoritative tool_approval_model from the serialized queue when still registered;
+      // clear it automatically when removing the very last LLM API on the computer.
       const nextRevision = randomUUID();
       const next: ModelConfiguration = { ...llm, revision: nextRevision };
-      if (this.value.llm.tool_approval_model) next.tool_approval_model = this.value.llm.tool_approval_model;
-      else delete next.tool_approval_model;
+      const nextModelNames = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
+      if (this.value.llm.tool_approval_model && nextModelNames.has(this.value.llm.tool_approval_model)) {
+        next.tool_approval_model = this.value.llm.tool_approval_model;
+      } else {
+        delete next.tool_approval_model;
+      }
       try {
         await effect?.apply();
         await this.writeFile({ ...this.value, llm: next });

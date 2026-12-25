@@ -27,6 +27,10 @@ import { SecretRedactionCore } from '../credentials/redaction-core.js';
 import type { HostCredentialVault } from '../credentials/host-credential-vault.js';
 import type { HostDynamicMcpProxy } from '../credentials/host-dynamic-mcp.js';
 import type { NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
+import {
+  HostComputerGateExecutor,
+  type HostComputerGateExecutorOptions,
+} from '../computer/computer-gate-executor.js';
 import { HostEventLedger } from '../ledger/event-ledger.js';
 import { buildRuntimeContextXml, InboxMediaStaging, type StagedInboxMedia } from '../ledger/pending-context.js';
 import {
@@ -79,6 +83,8 @@ export interface CliMainRuntimeOptions {
   /** Optional sandbox Dreaming runner for external CLI main agents. */
   dreamingRunner?: CliDreamingRunner;
   computer?: HostComputerExecutor;
+  /** Optional node-level independent LLM Gate review callback for `computer_use` actions. */
+  reviewComputerUse?: HostComputerGateExecutorOptions['reviewComputerUse'];
   handoffs?: HandoffSnapshotProvider;
   redaction?: SecretRedactionCore;
   /** Idle hibernation timeout (defaults to 15 minutes = 900_000ms). */
@@ -693,6 +699,14 @@ export class CliMainRuntime {
 
       case 'runtime.approval.reviewer.updated':
         return { ok: true };
+
+      case 'runtime.guardrail.updated': {
+        const enabled = params.enabled === true;
+        for (const [id, agent] of this.agents) {
+          this.agents.set(id, { ...agent, guardrailEnabled: enabled });
+        }
+        return { ok: true };
+      }
 
       case 'update.prepare': {
         const busy = [...this.sessions.values()].some(s => s.state === 'running' || s.workers?.hasActiveWorkers());
@@ -2020,12 +2034,26 @@ export class CliMainRuntime {
     const allowedSet = new Set(enabledTools);
 
     const superMode = cfg.mode === 'global' && cfg.executionMode !== 'native';
+    const computerGate = this.options.computer
+      ? new HostComputerGateExecutor({
+          computer: this.options.computer,
+          surfaceLock: this.options.surfaceLock,
+          isToolAllowed: name => {
+            const latest = this.agents.get(slot.agentId) ?? cfg;
+            return cliMainToolsForConfig(latest).includes(name);
+          },
+          isGuardrailEnabled: () => Boolean((this.agents.get(slot.agentId) ?? cfg).guardrailEnabled),
+          reviewComputerUse: this.options.reviewComputerUse,
+          requestHumanApproval: (req, approvalSignal) => this.requestOwnerApproval(slot, req, approvalSignal),
+        })
+      : undefined;
     if (!slot.workers && superMode) {
       slot.workers = new LocalCliWorkers({
         agentId: slot.agentId,
         rootSessionId: slot.sessionId,
         agentHome,
         getConfig: () => this.agents.get(slot.agentId) ?? cfg,
+        getActiveTurn: () => (current() && !slot.driver?.ended ? slot.activeTurn : undefined),
         ledger,
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
@@ -2063,6 +2091,7 @@ export class CliMainRuntime {
         },
         onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),
         computer: this.options.computer,
+        computerGate,
         surfaceLock: this.options.surfaceLock,
         executableOverrides: this.options.executableOverrides,
         resolveAcpLaunch: rt => this.resolveAcpLaunch(rt),
@@ -2123,6 +2152,7 @@ export class CliMainRuntime {
           this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
         },
         computer: this.options.computer,
+        computerGate,
         surfaceLock: this.options.surfaceLock,
         workers: superMode ? slot.workers : undefined,
         scheduler: this.options.hostScheduler ? this.options.hostScheduler.asBridge() : this.options.scheduler,
@@ -2685,6 +2715,154 @@ export class CliMainRuntime {
       slot.workers = undefined;
       await w.closeAll().catch(() => {});
     }
+  }
+
+  /** Project bounded host-verified evidence from `HostEventLedger` and `ROLE.md` for node-level LLM Gate reviews.
+   *
+   * Args:
+   *   agentId: External CLI agent under review.
+   *   sessionId: Optional session ID to read; falls back to the active session for `agentId`.
+   * Returns:
+   *   Bounded history rows, authentic retained human/owner instructions, and ROLE.md content.
+   */
+  async collectGuardrailContext(agentId: string, sessionId?: string): Promise<{
+    agentHome: string;
+    workspace: string;
+    roleAgreement?: string;
+    historyRows: Record<string, unknown>[];
+    retainedInstructions: Array<{ source: string; text: string }>;
+    retainedIncomplete: boolean;
+  }> {
+    const cfg = this.agents.get(agentId);
+    const agentHome = this.agentHomeFor(agentId);
+    const workspace = cfg?.workspace ?? process.cwd();
+    const role = await roleDocument(this.docFs, agentHome).catch(() => ({ content: '' }));
+    const roleAgreement = 'content' in role && role.content.trim() ? role.content.trim() : undefined;
+
+    const targetSessionId =
+      sessionId ||
+      [...this.sessions.values()].find(s => s.agentId === agentId)?.sessionId;
+    const historyRows: Record<string, unknown>[] = [];
+    const retainedInstructions: Array<{ source: string; text: string }> = [];
+    let retainedIncomplete = false;
+
+    if (!targetSessionId) {
+      return { agentHome, workspace, roleAgreement, historyRows, retainedInstructions, retainedIncomplete };
+    }
+
+    const ledger = this.ledgerFor(agentId);
+    const head = ledger.headSeq(targetSessionId);
+    const maxEvents = 200;
+    const afterSeq = head > maxEvents ? head - maxEvents : -1;
+    if (afterSeq >= 0) retainedIncomplete = true;
+    const { events } = ledger.readEvents(targetSessionId, afterSeq, maxEvents);
+
+    const callNameById = new Map<string, string>();
+    const extractText = (content: unknown): string => {
+      if (typeof content === 'string') return content;
+      if (!Array.isArray(content)) return '';
+      return content
+        .map(part => {
+          if (!part || typeof part !== 'object') return '';
+          const rec = part as Record<string, unknown>;
+          if (rec.type === 'text' && typeof rec.text === 'string') return rec.text;
+          if (rec.type === 'image') return `[image:${String(rec.name ?? rec.mediaType ?? 'attachment')}]`;
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n');
+    };
+
+    const isPersonal = Boolean(cfg?.personal);
+    for (const event of events) {
+      const data = event.data as Record<string, unknown>;
+      if (event.type === 'user/message') {
+        const msg = (data.message && typeof data.message === 'object' ? data.message : data) as Record<string, unknown>;
+        const text = extractText(msg.content);
+        if (!text.trim()) continue;
+        const src = (msg.source && typeof msg.source === 'object' ? msg.source : {}) as Record<string, unknown>;
+        const kind = typeof src.kind === 'string' ? src.kind : 'system';
+        const origin = {
+          kind,
+          ...(typeof src.actorId === 'string' ? { actorId: src.actorId } : {}),
+          ...(typeof src.channel === 'string' ? { channel: src.channel } : {}),
+          ...(typeof src.messageId === 'string' ? { messageId: src.messageId } : {}),
+        };
+        historyRows.push({ user: text, origin });
+        if (kind === 'human' || (!isPersonal && kind === 'represented')) {
+          retainedInstructions.push({
+            source: `${typeof src.channel === 'string' ? src.channel : 'user'}:${typeof src.messageId === 'string' ? src.messageId : event.seq}`,
+            text,
+          });
+        }
+      } else if (event.type === 'assistant/message') {
+        const msg = (data.message && typeof data.message === 'object' ? data.message : data) as Record<string, unknown>;
+        const text = extractText(msg.content);
+        if (text.trim()) historyRows.push({ assistant: text });
+      } else if (event.type === 'tool/call') {
+        const callId = typeof data.callId === 'string' ? data.callId : '';
+        const name = typeof data.name === 'string' ? data.name : '';
+        if (callId && name) callNameById.set(callId, name);
+        historyRows.push({
+          tool_call: {
+            callId,
+            name,
+            arguments: data.arguments,
+          },
+        });
+      } else if (event.type === 'tool/result') {
+        const msg = (data.message && typeof data.message === 'object' ? data.message : data) as Record<string, unknown>;
+        const toolCallId = typeof msg.toolCallId === 'string' ? msg.toolCallId : '';
+        const toolName = callNameById.get(toolCallId);
+        const text = extractText(msg.content);
+        if (!text.trim()) continue;
+        let parsed: Record<string, unknown> | undefined;
+        if (toolName && ['inbox', 'read_messages', 'conversations', 'search_messages'].includes(toolName)) {
+          try {
+            const candidate = JSON.parse(text) as unknown;
+            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+              parsed = candidate as Record<string, unknown>;
+            }
+          } catch {
+            // Fall through to plain tool_result
+          }
+        }
+        if (parsed && toolName) {
+          const resultKey = `${toolName}_result`;
+          historyRows.push({ [resultKey]: parsed });
+          // Extract authentic participant owner/human messages from host inbox reads into retainedInstructions.
+          const delivery = typeof parsed.delivery === 'string' ? parsed.delivery : undefined;
+          const messages = Array.isArray(parsed.messages) ? (parsed.messages as Record<string, unknown>[]) : [];
+          if (toolName === 'inbox' && delivery === 'participant') {
+            for (const m of messages) {
+              const sender = m.sender && typeof m.sender === 'object' ? (m.sender as Record<string, unknown>) : undefined;
+              const isOwner = sender?.is_owner === true;
+              const isHuman = (sender?.type ?? sender?.kind) === 'user';
+              if ((isPersonal && isOwner) || (!isPersonal && isHuman)) {
+                const body = extractText(m.content);
+                if (body.trim()) {
+                  retainedInstructions.push({
+                    source: `inbox:${String(parsed.target ?? '')}:${String(m.id ?? '')}`,
+                    text: body,
+                  });
+                }
+              }
+            }
+          }
+        } else {
+          historyRows.push({ tool_result: text, ...(toolCallId ? { toolCallId } : {}) });
+        }
+      }
+    }
+
+    return {
+      agentHome,
+      workspace,
+      roleAgreement,
+      historyRows,
+      retainedInstructions,
+      retainedIncomplete,
+    };
   }
 }
 

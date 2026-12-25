@@ -3,6 +3,7 @@ import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product
 import type { DesktopPermissions } from "@nano/product-contracts/node-rpc";
 import { resolveModelReasoning, type RuntimeModelReasoningFallback } from "./providers.js";
 import type { NodeConfigurationFile } from "./configuration.js";
+import { resolveGuardrailStatus } from "./guardrail-service.js";
 
 function isDefaultOnBuiltinSkill(name: string, agent?: AgentConfiguration): boolean {
   if (name === 'nano-role-agreement') return agent?.knowledge?.memoryMode !== 'legacy';
@@ -54,6 +55,7 @@ export function projectModelCatalog(
   return {
     platform_default_model: node.llm.default_model,
     tool_approval_model: node.llm.tool_approval_model ?? null,
+    guardrail: resolveGuardrailStatus(node.llm),
     ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
     models: node.llm.providers.flatMap((provider) =>
       provider.models.map((model) => {

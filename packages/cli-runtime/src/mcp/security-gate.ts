@@ -215,6 +215,8 @@ export class HostToolSecurityGate {
     }
 
     // 4. computer_use (`nano-computer`)
+    // Deterministic pre-dispatch checks stay here; post-prepare `observe` / `system_clipboard` / `review`
+    // branching (LLM Gate vs flattened ordinary tool behavior) is owned by `HostComputerGateExecutor`.
     if (toolName === 'computer_use') {
       const action = String(args.action ?? '');
       const surface = String(args.surface ?? 'browser');
@@ -224,6 +226,23 @@ export class HostToolSecurityGate {
           code: 'fail_closed',
           reason: 'computer_use is unconditionally blocked during external_event turns.',
         };
+      }
+      if (action === 'read_clipboard') {
+        if (route === 'return_to_agent') {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: 'computer_use(desktop:read_clipboard) requires direct confirmation from the represented user in person.',
+          };
+        }
+        if (route === 'unattended') {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: 'computer_use(desktop:read_clipboard) is blocked during unattended turns.',
+          };
+        }
+        return { allow: true, requiresHumanApproval: false };
       }
       const isReadOnly = READ_ONLY_COMPUTER_ACTIONS.has(action);
       if (route === 'return_to_agent') {
@@ -245,13 +264,6 @@ export class HostToolSecurityGate {
           };
         }
         return { allow: true, requiresHumanApproval: false };
-      }
-      if (!isReadOnly) {
-        return {
-          allow: true,
-          requiresHumanApproval: true,
-          summary: `computer_use(${surface}:${action})`,
-        };
       }
       return { allow: true, requiresHumanApproval: false };
     }
