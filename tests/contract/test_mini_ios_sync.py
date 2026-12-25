@@ -86,3 +86,26 @@ def test_invalidate(previous, change):
         (CACHE / ".inputs").write_text("invalid")
     sync_inputs.prepare(CACHE, PENDING, "Xcode2" if change == "tool" else "Xcode1")
     assert not PRODUCT.exists()
+
+
+def test_capability_fixture_is_tracked_and_confined(previous):
+    target = Path("packages/product-contracts/tests/fixtures/capabilities.json")
+    target.parent.mkdir(parents=True)
+    target.write_text("good")
+    link = TEST.with_name("capabilities.json")
+    link.symlink_to(Path("../../../..") / target)
+    before, _ = sync_inputs._inputs()
+    target.write_text("edit")
+    after, _ = sync_inputs._inputs()
+    for path in (target, link, TEST.parent):
+        assert before[path] != after[path]
+
+    other = target.with_name("other.json")
+    target.rename(other)
+    target.symlink_to(other.name)
+    with pytest.raises(ValueError, match="unsupported iOS input link"):
+        sync_inputs._inputs()
+    link.unlink()
+    link.symlink_to(Path("../../../..") / other)
+    with pytest.raises(ValueError, match="unsupported iOS input link"):
+        sync_inputs._inputs()
