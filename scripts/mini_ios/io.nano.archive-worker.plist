@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>io.nano.archive-worker</string>
+    <key>UserName</key><string>nanoarchive</string>
+    <key>WorkingDirectory</key><string>/Users/nanoarchive</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key><string>/Users/nanoarchive</string>
+        <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>LANG</key><string>en_US.UTF-8</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>-IB</string>
+        <string>/Users/Shared/nano-archive-live/worker.py</string>
+    </array>
+    <key>Nice</key><integer>12</integer>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>15</integer>
+</dict>
+</plist>

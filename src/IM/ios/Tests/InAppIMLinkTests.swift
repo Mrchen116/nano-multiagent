@@ -351,4 +351,64 @@ final class InAppIMLinkTests: XCTestCase {
             origin: origin
         ))
     }
+
+    func testSystemNoticeAttributedTextParsesEventSourceAndGenericLinksSafely() throws {
+        let content = #"外部事件源「Nano 仓库新增 GitHub Issue」运行异常（gh exited with code 1）。请前往[事件源设置页](/settings/agents/nano-manager?view=events)检查或重试。"#
+        let rendered = ChatText.systemNoticeAttributedText(content, participants: [], baseURL: origin)
+        let links = rendered.runs.compactMap(\.link)
+        XCTAssertEqual(links.map(\.absoluteString), ["https://im.nanoim.win/settings/agents/nano-manager?view=events"])
+        XCTAssertEqual(
+            InAppIMRoute.parse(try XCTUnwrap(links.first), origin: origin),
+            .agentDetail(id: "nano-manager", requestedTab: .events)
+        )
+
+        let unsafe = ChatText.systemNoticeAttributedText("请点击[危险](javascript:alert(1))或[设置](/settings/nodes?pair_browser=1)", participants: [], baseURL: origin)
+        let safeLinks = unsafe.runs.compactMap(\.link)
+        XCTAssertEqual(safeLinks.map(\.absoluteString), ["https://im.nanoim.win/settings/nodes?pair_browser=1"])
+    }
+
+    func testPlainPreviewUnwrapsAllInAppAndTruncatedMarkdownLinks() {
+        XCTAssertEqual(
+            ChatText.plainPreview(
+                "外部事件源异常。请前往[事件源设置页](/settings/agents/nano-manager?view=events)检查或重试。",
+                participants: []
+            ),
+            "外部事件源异常。请前往事件源设置页检查或重试。"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview(
+                "查看[原消息](/chat/c_1?message_id=m_1)、[连接日常 Chrome](/settings/nodes?pair_browser=1)、[多设备与团队邀请](/settings/remote-access)、[同事资料](/people/u_1)与[设置](/settings)",
+                participants: []
+            ),
+            "查看原消息、连接日常 Chrome、多设备与团队邀请、同事资料与设置"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview(
+                "请前往[事件源设置页](/settings/agents/nano-",
+                participants: []
+            ),
+            "请前往事件源设置页"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview("本地路径 [hosts](/etc/hosts) 原样保留", participants: []),
+            "本地路径 [hosts](/etc/hosts) 原样保留"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview("链接 [含空格](https://example.com/a b) 后面还有正文", participants: []),
+            "链接 [含空格](https://example.com/a b) 后面还有正文"
+        )
+        XCTAssertEqual(
+            ChatText.plainPreview("参考 [坏路径](/settings/invalid path) 说明", participants: []),
+            "参考 [坏路径](/settings/invalid path) 说明"
+        )
+    }
+
+    func testEventSourceProposalCardConfirmedSettingsURLRoutesToEventsTab() throws {
+        let url = try XCTUnwrap(ChatEventSourceProposalCard.settingsURL(for: "nano-manager", origin: origin))
+        XCTAssertEqual(url.absoluteString, "https://im.nanoim.win/settings/agents/nano-manager?view=events")
+        XCTAssertEqual(
+            InAppIMRoute.parse(url, origin: origin),
+            .agentDetail(id: "nano-manager", requestedTab: .events)
+        )
+    }
 }

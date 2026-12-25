@@ -131,6 +131,9 @@ function PrivateMessageImage({ url, signedIn, alt, title, messageId, onCardVisib
     if (inView || !placeholder.current) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setInView(true);
+    }, {
+      root: placeholder.current.closest(".chat-pane-messages"),
+      rootMargin: "600px 0px",
     });
     observer.observe(placeholder.current);
     return () => observer.disconnect();
