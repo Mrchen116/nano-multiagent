@@ -384,9 +384,17 @@ def execute(job):
                 return fallback(job, "production")
             if not leased(job):
                 return "fail"
+            # Foundation stages atomic replacements on the destination volume.
+            temp_user = (
+                MOUNT / ".TemporaryItems" / f"folders.{os.getuid()}"
+                if BASE == MOUNT / TASK
+                else BASE
+            )
             proc = subprocess.Popen(
                 [
                     "/usr/bin/sandbox-exec",
+                    "-D",
+                    "TEMP_USER=" + str(temp_user),
                     "-D",
                     "SLOT=" + str(BASE),
                     "-D",
