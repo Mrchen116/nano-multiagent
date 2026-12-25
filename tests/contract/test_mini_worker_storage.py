@@ -185,14 +185,14 @@ def test_real_entrypoints_with_local_toolchain_doubles(tmp_path, task, flag, cod
     tools = tmp_path / "node/bin"
     tools.mkdir(parents=True)
     for name, cmd in {
-        "node": "echo v24.22.1",
+        "node": 'if [[ $1 == -p ]]; then echo "$0"; else echo v24.22.1; fi',
         "pnpm": "if [[ $1 == -v ]]; then echo 11.7.0; fi",
         "sw_vers": "echo 26.5.2",
         "xcodebuild": "echo Xcode 26.4.1",
         "xcrun": "echo 26.4",
         "curl": 'tar czf - -C "$NANO_SLOT" fixture',
         "rustc": "echo 'rustc 1.95.0 (stub)'",
-        "cargo": 'if [[ $1 == test ]]; then echo "$CARGO_BUILD_JOBS $RUST_TEST_THREADS" >> "$TRACE"; exit "$CODE"; fi',
+        "cargo": 'if [[ $1 == test ]]; then echo "$CREWDEN_NODE_BIN $SHELL $CARGO_BUILD_JOBS $RUST_TEST_THREADS" >> "$TRACE"; exit "$CODE"; fi',
         "npm": "true",
     }.items():
         tool = tools / name
@@ -217,7 +217,7 @@ def test_real_entrypoints_with_local_toolchain_doubles(tmp_path, task, flag, cod
     assert "npm --prefix src/IM/frontend ci" in commands
     if task == "desktop":
         assert ("platform-conformance" in commands) == (flag == "true")
-        assert commands.count("2 2\n") == (1 if code else 3)
+        assert commands.count(f"{tools}/node /bin/bash 2 2\n") == (1 if code else 3)
     else:
         assert "build archive" in commands
 

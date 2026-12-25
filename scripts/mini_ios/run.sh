@@ -44,6 +44,8 @@ case "$NANO_TASK" in
     export PATH="$tools/rust/bin:$PATH"
     export CARGO_HOME="$NANO_SLOT/cargo" CARGO_TARGET_DIR="$NANO_SLOT/target"
     export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2
+    # Avoid the host Homebrew Node and the service account’s disabled login shell.
+    export CREWDEN_NODE_BIN="$tools/node/bin/node" SHELL=/bin/bash
     rustc -Vv
     [[ $(rustc --version) =~ ^rustc[[:space:]][0-9]+\.[0-9]+\.[0-9]+[[:space:]] ]]
     cargo --version
