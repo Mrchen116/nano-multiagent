@@ -116,8 +116,8 @@ use history::{
 use host_control::{
     handle_bootstrap, handle_internal_reload, handle_internal_deep_link,
     handle_internal_attention, handle_v1_attention, handle_get_updater,
-    handle_post_updater_check, handle_put_updater_preferences, handle_post_updater_apply,
-    handle_post_updater_cancel, handle_post_updater_open_installer,
+    handle_post_updater_check, handle_put_display_preferences, handle_put_updater_preferences,
+    handle_post_updater_apply, handle_post_updater_cancel, handle_post_updater_open_installer,
     handle_post_updater_dismiss, handle_internal_shutdown, handle_open_external,
 };
 use html_preview::handle_workspace_html_preview;

@@ -200,6 +200,7 @@ export const desktopSoloStartupStates = z.enum(['ready','starting','failed']);
 export type DesktopWorkspaceMode = z.output<typeof desktopWorkspaceModes>;
 export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 
+export const desktopDisplayZoomPercent = int.min(80).max(150);
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
 export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), appVersion:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
@@ -214,6 +215,7 @@ export const desktopBootPayload = z.object({
   workspaceMode:desktopWorkspaceModes.optional(), storageKey:str.optional(), soloAvailable:bool.optional(),
   soloStartupState:desktopSoloStartupStates.optional(), soloStartupError:str.nullable().optional(),
   lastRemoteImOrigin:str.nullable().optional(),
+  displayZoomPercent:desktopDisplayZoomPercent.optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 

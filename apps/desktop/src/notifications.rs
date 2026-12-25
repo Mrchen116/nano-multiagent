@@ -249,7 +249,17 @@ async fn run_single_session_stream(
     let initial_token = access_token.clone();
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
-    ui.set_locale(&tracker.locale);
+    // Respect an explicit client-side language choice persisted on this machine so
+    // notification stream reconnects never overwrite the native menu language.
+    let explicit_display_locale = host_state
+        .host_config
+        .read()
+        .unwrap()
+        .display_locale
+        .clone();
+    if explicit_display_locale.is_none() {
+        ui.set_locale(&tracker.locale);
+    }
     let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
         sync_join_requests(host_state, active, tracker, &mut access_token).await;

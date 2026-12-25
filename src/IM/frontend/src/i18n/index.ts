@@ -56,12 +56,25 @@ export function getCurrentLanguage(): Locale {
   return isSupported(current) ? current : "en";
 }
 
+const languageListeners = new Set<(locale: Locale) => void>();
+
+/** Subscribe to explicit UI language switches triggered through `setLanguage`. */
+export function subscribeLanguageChange(listener: (locale: Locale) => void): () => void {
+  languageListeners.add(listener);
+  return () => {
+    languageListeners.delete(listener);
+  };
+}
+
 export function setLanguage(next: Locale) {
   if (!isSupported(next)) return;
   i18n.changeLanguage(next);
   syncDocumentLanguage(next);
   if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
     window.localStorage.setItem(I18N_STORAGE_KEY, next);
+  }
+  for (const listener of languageListeners) {
+    listener(next);
   }
 }
 

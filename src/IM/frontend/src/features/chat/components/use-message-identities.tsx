@@ -200,7 +200,7 @@ export function useMessageIdentities({
       // The same root message can be visible in both panes at once.
       const anchorKey = `${surface}:${message.id}`;
       const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
-        <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
+        <Avatar id={sender.avatar_id ?? message.sender_user_id} size={32} />
       </span>;
 
       if (sender.type === "system" || isExternalUnmappedActor(sender)) {

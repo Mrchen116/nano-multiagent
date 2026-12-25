@@ -131,6 +131,7 @@ pub(super) fn build_context_payload(state: &HostSharedState) -> Value {
         "network_proxy_effective": network_proxy_effective,
         "network_proxy_auth_required": network_proxy_auth_required,
         "local_node_error": local_node_error,
+        "display_zoom_percent": crate::display_zoom::clamp_display_zoom(cfg.display_zoom_percent),
     })
 }
 

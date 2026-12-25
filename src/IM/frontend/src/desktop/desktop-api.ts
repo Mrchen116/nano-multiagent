@@ -3,6 +3,9 @@ import {
   desktopRequest,
   type DesktopCloneSoloAgentInput,
   type DesktopCloneSoloAgentResponse,
+  type DesktopDisplayPreferencesInput,
+  type DesktopDisplayPreferencesReply,
+  type DesktopDisplayZoomAction,
   type DesktopHistoryWrite,
   type DesktopImportSoloModelsInput,
   type DesktopImportSoloModelsResponse,
@@ -59,6 +62,9 @@ export type DesktopSidebarTerminalStatusResponse = DesktopReply<'sidebarTerminal
 export type {
   DesktopCloneSoloAgentInput,
   DesktopCloneSoloAgentResponse,
+  DesktopDisplayPreferencesInput,
+  DesktopDisplayPreferencesReply,
+  DesktopDisplayZoomAction,
   DesktopImportSoloModelsInput,
   DesktopImportSoloModelsResponse,
   DesktopManageWorkspaceInput,
@@ -560,6 +566,13 @@ export function updateDesktopSidebarPreferences(input: {
   search_engine?: DesktopSidebarSearchEngine;
 }): Promise<DesktopSidebarPreferencesResponse> {
   return hostFetchJson(desktopRequest("sidebarUpdatePrefs", input));
+}
+
+/** Persist and apply machine-local Desktop main window zoom and/or native menu locale. */
+export function updateDesktopDisplayPreferences(
+  input: DesktopDisplayPreferencesInput,
+): Promise<DesktopDisplayPreferencesReply> {
+  return hostFetchJson(desktopRequest("displayUpdatePrefs", input));
 }
 
 /** Mint a 20s one-time ticket for the Desktop sidebar events WebSocket. */

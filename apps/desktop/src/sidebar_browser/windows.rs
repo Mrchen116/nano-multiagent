@@ -36,8 +36,8 @@ use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{IStream, STATSTG, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_F5, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
-    VK_SHIFT, VK_TAB,
+    GetKeyState, VK_ADD, VK_CONTROL, VK_F5, VK_LEFT, VK_MENU, VK_NUMPAD0, VK_OEM_MINUS,
+    VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_TAB,
 };
 
 fn active_downloads() -> &'static Mutex<HashMap<String, SendDownload>> {
@@ -433,9 +433,9 @@ pub fn attach_platform_hooks(
                         (true, 0x53) => Some(json!({ "type": "shortcut", "action": "toggle_conversation_list" })), // Ctrl+Shift+S
                         (true, 0x45) => Some(json!({ "type": "shortcut", "action": "toggle_thread_focus" })),      // Ctrl+Shift+E
                         (_, v) if v == VK_TAB.0 as u32 => Some(json!({ "type": "shortcut", "action": if shift { "prev_tab" } else { "next_tab" } })),
-                        (_, v) if v == VK_OEM_PLUS.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_in" })),
-                        (false, v) if v == VK_OEM_MINUS.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_out" })),
-                        (false, 0x30) => Some(json!({ "type": "shortcut", "action": "zoom_reset" })),
+                        (_, v) if v == VK_OEM_PLUS.0 as u32 || v == VK_ADD.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_in" })),
+                        (false, v) if v == VK_OEM_MINUS.0 as u32 || v == VK_SUBTRACT.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_out" })),
+                        (false, v) if v == 0x30 || v == VK_NUMPAD0.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_reset" })),
                         (false, 0x31..=0x39) => Some(json!({ "type": "shortcut", "action": "select_tab_index", "index": (vk - 0x31) as i64 })),
                         _ => None,
                     }

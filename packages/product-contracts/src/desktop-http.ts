@@ -4,7 +4,7 @@ import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
 import {
-  desktopBootPayload, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands,
+  desktopBootPayload, desktopDisplayZoomPercent, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands,
   type DesktopCloneSoloAgentInput, type DesktopImportSoloModelsInput, type DesktopImportSoloModelsResponse,
   type DesktopSoloBridgeAgentSummary, type DesktopSoloBridgeAssets, type DesktopSoloBridgeModelService,
 } from './desktop-local-wire.js';
@@ -137,7 +137,19 @@ const context = z.object({
   network_proxy_effective: networkProxyEffectiveSummary.optional(),
   network_proxy_auth_required: networkProxyAuthRequiredSummary.nullable().optional(),
   local_node_error: localNodeError.nullable().optional(),
+  display_zoom_percent: desktopDisplayZoomPercent.optional(),
 });
+const desktopDisplayPreferencesReply = z.object({
+  zoom_percent: desktopDisplayZoomPercent,
+  locale: z.enum(['zh', 'en']).optional(),
+});
+export type DesktopDisplayZoomAction = 'zoom_in' | 'zoom_out' | 'zoom_reset';
+export type DesktopDisplayPreferencesInput = {
+  zoom_percent?: number;
+  action?: DesktopDisplayZoomAction;
+  locale?: 'zh' | 'en';
+};
+export type DesktopDisplayPreferencesReply = z.output<typeof desktopDisplayPreferencesReply>;
 const soloNetworkStatus = z.object({
   lan_enabled: z.boolean(),
   lan_origins: z.array(z.string()),
@@ -376,6 +388,7 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  displayUpdatePrefs: jsonRoute('PUT', '/desktop/v1/display/preferences', 'json', desktopDisplayPreferencesReply),
   networkProxy: jsonRoute('GET', '/desktop/v1/network-proxy', 'none', desktopNetworkProxySnapshot),
   updateNetworkProxy: jsonRoute('PUT', '/desktop/v1/network-proxy', 'json', desktopNetworkProxySnapshot),
   usagePreference: jsonRoute('GET', '/desktop/v1/usage/preference', 'none', usagePreference),
@@ -535,6 +548,7 @@ export const desktopUpstreamHttp = {
 type EmptyAction = Record<string, never>;
 type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
 interface Bodies {
+  displayUpdatePrefs: DesktopDisplayPreferencesInput;
   setUsagePreference: {enabled:boolean;receiver:string;context_epoch:number};
   updateNetworkProxy: DesktopNetworkProxyUpdateInput;
   usageEvent: {kind:'entered'|'active'|'model_ready'|'assistant_ready'|'feedback_helpful'|'feedback_problem';context_epoch:number};

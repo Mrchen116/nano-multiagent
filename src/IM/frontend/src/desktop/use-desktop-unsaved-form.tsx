@@ -5,6 +5,7 @@ import { getDesktopBootContext, getDesktopImOrigin, isDesktopClient } from "./de
 import { DesktopLinkContextMenu, type DesktopExternalLinkMenuState } from "./desktop-link-context-menu";
 import { openDesktopWebLink } from "./desktop-link-router";
 import { DesktopNetworkProxyHost } from "./desktop-network-proxy-dialog";
+import { useDesktopDisplayZoom } from "./desktop-display-zoom";
 import { protectedResourceUrl } from "../features/chat/components/message-image";
 import {
   resolveDesktopExternalFallbackUrl,
@@ -182,6 +183,7 @@ function useDesktopGlobalLinkNavigation() {
 /** Root router layout wrapper ensuring standalone routes outside `AppShell` report Desktop route & dirty form state. */
 export function DesktopRouteAttentionLayout() {
   useDesktopAttentionReporter();
+  useDesktopDisplayZoom();
   const { linkMenu, closeLinkMenu } = useDesktopGlobalLinkNavigation();
   return (
     <>

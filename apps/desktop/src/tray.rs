@@ -96,6 +96,9 @@ pub struct TauriUiCoordinator {
     pub explicit_quit: AtomicBool,
     tray_unread: Mutex<u64>,
     locale: Mutex<String>,
+    display_zoom_percent: Mutex<u16>,
+    #[cfg(target_os = "macos")]
+    display_zoom_menu: Mutex<Option<crate::display_zoom::DisplayZoomMenuHandles>>,
     updater_phase: Mutex<String>,
     updater_target_version: Mutex<Option<String>>,
     tray_icon: Mutex<Option<TrayIcon>>,
@@ -146,6 +149,19 @@ impl TauriUiCoordinator {
         coord.attention.write().unwrap().window_visible = window_visible;
         coord
     }
+
+    pub fn set_initial_display_preferences(&self, zoom_percent: u16, locale: Option<&str>) {
+        *self.display_zoom_percent.lock().unwrap() =
+            crate::display_zoom::clamp_display_zoom(zoom_percent);
+        if let Some(loc) = locale.and_then(crate::display_zoom::normalize_display_locale) {
+            *self.locale.lock().unwrap() = loc.to_string();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_display_zoom_menu(&self, handles: Option<crate::display_zoom::DisplayZoomMenuHandles>) {
+        *self.display_zoom_menu.lock().unwrap() = handles;
+    }
 }
 
 impl Default for TauriUiCoordinator {
@@ -163,6 +179,9 @@ impl Default for TauriUiCoordinator {
             explicit_quit: AtomicBool::new(false),
             tray_unread: Mutex::new(0),
             locale: Mutex::new("zh".to_string()),
+            display_zoom_percent: Mutex::new(crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT),
+            #[cfg(target_os = "macos")]
+            display_zoom_menu: Mutex::new(None),
             updater_phase: Mutex::new("idle".to_string()),
             updater_target_version: Mutex::new(None),
             tray_icon: Mutex::new(None),
@@ -412,8 +431,10 @@ impl TauriUiCoordinator {
         }
 
         let main_wv_builder = WebviewBuilder::new(MAIN_WEBVIEW_LABEL, WebviewUrl::External(url))
-            // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
+            // Let the chat and thread drop zones receive DOM File events on both desktop platforms,
+            // and disable WebView2 built-in zoom hotkeys so all zoom goes through host state.
             .disable_drag_drop_handler()
+            .zoom_hotkeys_enabled(false)
             .auto_resize();
         #[cfg(target_os = "windows")]
         let main_wv_builder = main_wv_builder.data_directory(
@@ -469,6 +490,11 @@ impl TauriUiCoordinator {
                 append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
                 msg
             })?;
+
+        let initial_zoom = *self.display_zoom_percent.lock().unwrap();
+        if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
+            crate::display_zoom::apply_zoom_to_webview(&wv, initial_zoom);
+        }
 
         let minimum = MainWindowMinimum::default();
         let _ = minimum.update(&win);
@@ -654,9 +680,15 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let items = self.menu_items.lock().unwrap().clone();
+        #[cfg(target_os = "macos")]
+        let zoom_menu = self.display_zoom_menu.lock().unwrap().clone();
         let upd_phase = self.updater_phase.lock().unwrap().clone();
         let upd_target = self.updater_target_version.lock().unwrap().clone();
         let _ = app.run_on_main_thread(move || {
+            #[cfg(target_os = "macos")]
+            if let Some(handles) = zoom_menu {
+                crate::display_zoom::update_menu_locale(&handles, zh);
+            }
             if let Some(status) = status_item {
                 let _ = status.set_text(format_status_label(zh, total_unread));
             }
@@ -721,6 +753,33 @@ impl DesktopUiBridge for TauriUiCoordinator {
         });
     }
 
+    fn apply_display_zoom(&self, zoom_percent: u16) {
+        let clamped = crate::display_zoom::clamp_display_zoom(zoom_percent);
+        *self.display_zoom_percent.lock().unwrap() = clamped;
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let zoom_menu = self.display_zoom_menu.lock().unwrap().clone();
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let applied = crate::display_zoom::apply_zoom_to_webview(&wv, clamped);
+                let _ = wv.eval(&format!(
+                    "window.{}={};window.dispatchEvent(new CustomEvent('{}',{{detail:{{zoom_percent:{}}}}}));",
+                    crate::display_zoom::DISPLAY_ZOOM_GLOBAL,
+                    applied,
+                    desktop_http::WINDOW_ZOOM,
+                    applied,
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(handles) = zoom_menu {
+                crate::display_zoom::update_menu_enabled(&handles, clamped);
+            }
+        });
+    }
+
     fn reload_webview(&self, target_route: Option<&str>) {
         let Some(app) = self.app_handle.lock().unwrap().clone() else {
             return;
@@ -739,9 +798,11 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let busted_route = append_reload_cache_buster(&preserved);
         let bust = random_hex_token(8);
         let boot_url = self.build_bootstrap_url_with_cache_bust(&busted_route, Some(&bust));
+        let zoom = *self.display_zoom_percent.lock().unwrap();
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                crate::display_zoom::apply_zoom_to_webview(&wv, zoom);
                 if let Some(url) = boot_url {
                     let navigated_via_js = serde_json::to_string(url.as_str())
                         .ok()
