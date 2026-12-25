@@ -35,3 +35,35 @@ Issues Found，1 CRITICAL / 0 WARNING。整体旅程设计判定 Blocked (Inconc
 ### Author Resolutions
 
 - R1-C1 accepted。拆出独立 perf-1162，保留完整待审草案与未满足条件。perf-1160 只交付云端并行，不开通外部设施、不启用发行分流。Mini 已有 PR 验收 51706125443，不代替发行账户与传输演练。
+
+## Round 2
+
+### Metadata
+
+- reviewer 为 Codex /root/releasegate，target 为 prep/perf-1160-release-routing@0022182ac51d1b58688f4d4ac26ef0b9b68bbc96 的 perf-1160 全部设计、动机、基线和 M1-cloud 骨架。
+- review_mode 为 full。mode_reason 为移出整个 Mini 里程碑，需复核交付范围、实际发行入口与验收职责。合并 product-journey-review 设计检查。
+- started_at 2026-12-25T11:20:20+09:00，completed_at 2026-12-25T11:20:49+09:00，duration 0:00:29。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。perf-1160 的 M1 旅程设计 pass。此结论仅适用于设计，不代表已完成实物验收、达到性能目标或批准 perf-1162。
+
+### Coverage 与证据
+
+- 需求和基线。motivation.md 的目标状态首段与影响范围明确限定云端并行，Mini 目标随原始诉求保留给后续单。baseline.md 六次样本未变，三次无重试的估算中位为 1518 秒。30 分钟目标仍须同条件实测，失败、重试及排队另记。不得为验证主动发版。
+- 实际入口。对比 4c922bb25 和本轮目标，node-release.yml、desktop-candidate.yml、build-node-release.mjs、publish-node-release.mjs、release-im-image.mjs 均无变化。复核 source 分出的 Windows、desktop、mac-15 和签名复验链，当前构建与全量测试仍串行处于 publish。设计仅迁出 Node 构建与测试，保留原工作区清洁度、固定版本和云端平台门禁，未授权改变 Mini、签名环境或正式发布行为。
+- 架构与数据流。build-node-release.mjs:38-44 输出指定源码的包与清单，候选作业负责一次构建、验证与交接，发布作业独占写权限。生产者 ID、同次运行、两个摘要和指定 SHA 固定选择性重跑的输入，丢失则阻断。复用工作流版本发布器核对指定检出、包内元数据、平台与镜像，保持创建后匿名验证、验证后上传升级清单的顺序。Runbook 的失败无写入适用于发布前演练。
+- 实物与验收。design.md 明确要求真实安装和运行证据。对 Runbook 第 1、2 项，应按此要求在隔离环境安装并运行传输复核后的真实 Node 包，记录源码与摘要，验证坏包拒绝。仅模拟传输边界，不可以离线验摘要或源码启动替代包运行。既有平台验证继续阻断发布。无 UI、模型上下文或数据迁移变化，无需录屏、原型或迁移提示。
+- 契约及里程碑。docs/specs/im/desktop-client.md:19,114 的公证与更新行为不变，不新增协议约束，no spec delta 合理。M1-cloud 为唯一交付目录，worker 与 reviewer 分工覆盖同包、失败、重跑、时间和交付校验，无并行改写同一工作流的冲突。回退可单独恢复原串行流程。
+
+### 历史问题闭环
+
+R1-C1，Author Resolution 为 accepted，拆分 perf-1162。核对 perf-1160 的架构总览、里程碑及目录均已排除 Mini 交付。perf-1162/design.md 开头明确待审且关闭，依赖方向仅从 perf-1162 指向 perf-1160。对本单判定 closed。私有传输、身份和演练入口在后续单仍待确认，PR 外盘运行无法替代。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无额外建议。
