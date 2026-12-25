@@ -225,7 +225,7 @@ def sign_candidate(candidate, target, identity, profile):
         release.rename(target)
 
 
-def verify(directory, mode, team):
+def verify(directory, mode, team, *, lifecycle=False):
     dmg = directory / DMG
     manifest = read_json(directory / MANIFEST)
     verify_hash(dmg, manifest["installer"])
@@ -296,6 +296,15 @@ def verify(directory, mode, team):
             tmp / "Crewden.app",
             manifest["sha256"],
         )
+        if lifecycle:
+            # Only the mounted package, not the producer's build tree, is available.
+            run(
+                "bash",
+                Path(__file__).with_name("mac-candidate.sh"),
+                "lifecycle",
+                installed,
+                manifest["sha256"],
+            )
     # Mark the outer manifest only after the exact DMG passes the selected checks.
     manifest["macos_distribution"] = mode
     write_json(directory / MANIFEST, manifest)
@@ -310,6 +319,11 @@ def main():
     verifier = commands.add_parser("verify")
     verifier.add_argument("directory", type=Path)
     verifier.add_argument(
+        "--lifecycle",
+        action="store_true",
+        help="Exercise the host copied from this DMG before admitting the candidate",
+    )
+    verifier.add_argument(
         "--mode",
         choices=("unsigned-test", "unnotarized", "developer-id-notarized"),
         required=True,
@@ -323,7 +337,12 @@ def main():
             os.environ.get("MACOS_NOTARY_PROFILE", ""),
         )
     else:
-        verify(args.directory, args.mode, os.environ.get("MACOS_TEAM_ID", ""))
+        verify(
+            args.directory,
+            args.mode,
+            os.environ.get("MACOS_TEAM_ID", ""),
+            lifecycle=args.lifecycle,
+        )
 
 
 if __name__ == "__main__":

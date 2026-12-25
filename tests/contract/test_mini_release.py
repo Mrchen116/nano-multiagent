@@ -190,7 +190,11 @@ cp phases dist/desktop-macos-release/test.dmg
         "verify",
         "lifecycle",
     ]
+    subprocess.run([*args, "--build-only"], env=env, cwd=source, check=True)
+    staged = list(output.glob("*-unchecked/test.dmg"))
+    assert len(staged) == 1
+    assert staged[0].read_text().splitlines() == ["build", "package"]
     shared.write_text("exit 7\n")
     assert subprocess.run(args, cwd=source, env=env).returncode == 7
-    assert len(list(output.iterdir())) == 1
+    assert len(list(output.iterdir())) == 2
     assert (source / "content").read_text() == "dirty"

@@ -19,18 +19,19 @@ case "$1" in
     python3 packaging/desktop/macos/distribution.py verify dist/desktop-macos-release --mode "$MACOS_CHANNEL"
     ;;
   lifecycle)
+    APP="${2:-dist/desktop/Crewden.app}"
     ISO_ROOT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/crewden-mac-smoke.XXXXXX")"
     HOST_PID=""
     cleanup_smoke() {
       if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then
-        dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --stop 2>/dev/null || true
+        "$APP/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop 2>/dev/null || true
         kill "$HOST_PID" 2>/dev/null || true
         wait "$HOST_PID" 2>/dev/null || true
       fi
       rm -rf "$ISO_ROOT"
     }
     trap cleanup_smoke EXIT
-    IM_OFFICIAL_RELEASE_FALLBACK=0 PATH="/usr/bin:/bin:/usr/sbin:/sbin" dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --headless-host &
+    IM_OFFICIAL_RELEASE_FALLBACK=0 PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$APP/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --headless-host &
     HOST_PID=$!
     HOST_READY=0
     for _ in $(seq 1 300); do
@@ -61,17 +62,20 @@ pid_info = json.loads((root / "nano/solo-im/.solo-im.pid").read_text())
 print(pid_info["pid"])
 ' "$ISO_ROOT")"
     kill -0 "$SOLO_IM_PID"
-    SHA="$(python3 -c 'import json; print(json.load(open("dist/desktop-macos-release/manifest.desktop-darwin-arm64.json"))["sha256"])')"
+    SHA="${3:-}"
+    if [[ -z "$SHA" ]]; then
+      SHA="$(python3 -c 'import json; print(json.load(open("dist/desktop-macos-release/manifest.desktop-darwin-arm64.json"))["sha256"])')"
+    fi
     NODE_BIN="$ISO_ROOT/desktop/versions/$SHA/runtime/bin/node"
     test "$("$NODE_BIN" -v)" = "v24.22.1"
     "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/apps/node/lib/cli.js" --help >/dev/null
     "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"
-    dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --stop
+    "$APP/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop
     wait "$HOST_PID" || true
     HOST_PID=""
     test ! -e "$ISO_ROOT/nano/solo-im/.solo-im.pid"
     if kill -0 "$SOLO_IM_PID" 2>/dev/null; then exit 1; fi
-    "$NODE_BIN" apps/desktop/tests/node-lifecycle.mjs dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop "$ISO_ROOT/desktop/versions/$SHA"
+    "$NODE_BIN" apps/desktop/tests/node-lifecycle.mjs "$APP/Contents/MacOS/crewden-desktop" "$ISO_ROOT/desktop/versions/$SHA"
     ;;
   *) exit 2 ;;
 esac

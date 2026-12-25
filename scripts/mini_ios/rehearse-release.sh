@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run manually in an idle, approved build workspace. Never publish from here.
 set -euo pipefail
-[[ $# == 4 ]] || { echo "Usage: $0 SHA VERSION IM_IMAGE EXISTING_WORK_DIR" >&2; exit 2; }
+[[ $# == 4 || ( $# == 5 && "$5" == --build-only ) ]] || { echo "Usage: $0 SHA VERSION IM_IMAGE EXISTING_WORK_DIR [--build-only]" >&2; exit 2; }
 [[ "$1" =~ ^[0-9a-f]{40}$ && "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 [[ "$3" =~ ^ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64}$ ]] || exit 2
 script="$(cd "$(dirname "$0")/../.." && pwd)/packaging/desktop/macos/mac-candidate.sh"
@@ -17,7 +17,7 @@ env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" RUNNER_TEMP="$work/tmp"
   XDG_CACHE_HOME="$work/cache" PIP_CACHE_DIR="$work/pip" CI=true \
   CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 RELEASE_VERSION="$2" \
   CREWDEN_RELEASE_IM_IMAGE="$3" MACOS_CHANNEL=unnotarized \
-  /bin/bash -euo pipefail -s -- "$repo" "$1" "$work" "$script" <<'BUILD'
+  /bin/bash -euo pipefail -s -- "$repo" "$1" "$work" "$script" "${5:-}" <<'BUILD'
 git clone -q --no-local --no-checkout --depth=1 "$1" "$3/source"
 cd "$3/source"
 git fetch -q --depth=1 origin "$2"
@@ -34,10 +34,14 @@ export MACOSX_DEPLOYMENT_TARGET
 bash "$4" build
 python3 -m pip install -r packaging/desktop/macos/requirements.txt
 bash "$4" package
-bash "$4" verify
-bash "$4" lifecycle
+if [[ "$5" != --build-only ]]; then
+  bash "$4" verify
+  bash "$4" lifecycle
+fi
 mv dist/desktop-macos-release "$3/candidate"
 BUILD
 shasum -a 256 "$work/candidate/"*
-mv "$work/candidate" "$work-result"
-echo "Local rehearsal only: $work-result"
+target="$work-result"
+if [[ "${5:-}" == --build-only ]]; then target="$work-unchecked"; fi
+mv "$work/candidate" "$target"
+echo "Local rehearsal only: $target"
