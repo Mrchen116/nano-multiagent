@@ -616,6 +616,7 @@ struct SyncSnapshot: Decodable, Sendable {
     var max_event_id: Int
     var contacts_revision: String?
     var execution_cleanup_revisions: [String: Int]?
+    var pending_receipt_message_ids: [String]? = nil
 }
 struct ChatCommandSet: Codable, Sendable, Identifiable {
     var agent_id: String; var display_name: String; var status: String

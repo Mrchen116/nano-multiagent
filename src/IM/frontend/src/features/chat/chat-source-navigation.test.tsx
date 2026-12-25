@@ -317,6 +317,8 @@ it("tracks the ordinary read boundary when a search result is already on the liv
 });
 
 it("keeps the main timeline visible on /context 404/503, preserves window on page 404, and resumes live reads", async () => {
+  const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
   await signIn();
   let contextMode: "404" | "503" | "ok" = "404";
   const reads: string[] = [];
@@ -369,6 +371,9 @@ it("keeps the main timeline visible on /context 404/503, preserves window on pag
   expect(screen.getByRole("button", { name: "Back to latest" })).toBeVisible();
   expect(screen.queryByText("Unable to read this chat")).not.toBeInTheDocument();
   view.unmount(); client.clear();
+  } finally {
+    focusSpy.mockRestore();
+  }
 });
 
 it("opens canonical ?thread=&message_id= links directly and surfaces chat read error when history fails", async () => {

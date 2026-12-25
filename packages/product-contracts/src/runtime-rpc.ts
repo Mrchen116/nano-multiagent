@@ -45,7 +45,7 @@ export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
 const representedPrincipalSchema = z.object({ id, name: text });
 const source = z.object({
   kind: z.enum(['human','represented','system']), actorId: id, channel: id, messageId: id,
-  lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
+  lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), trackReceipt: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
   taskSignals: z.array(z.object({messageId:id,human:bool})).optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
   sender: dataObject.optional(), represents: representedPrincipalSchema.optional(), representedAccountId: id.optional(),

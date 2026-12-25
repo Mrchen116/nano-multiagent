@@ -11,11 +11,15 @@ import {
   discardInteractionBackground,
   deleteConversation,
   forkConversation,
+  getMessageContext,
+  getMessageDetail,
   listConversations,
   listMessages,
   listUnreadThreads,
+  markConversationAllRead,
   markConversationRead,
   removeParticipant,
+  searchMessages,
   updateConversation
 } from "./chat-api";
 
@@ -415,6 +419,99 @@ describe("chat-api", () => {
       f.mockResolvedValueOnce(new Response("boom", { status: 500 }));
       await expect(discardInteractionBackground("c1", "2026-05-01T00:00:01.000Z"))
         .rejects.toMatchObject({ status: 500 });
+    });
+  });
+
+  it("confirms message delivery in getMessageContext, getMessageDetail, and searchMessages", async () => {
+    const f = fetch as unknown as ReturnType<typeof vi.fn>;
+    const peerMsg = (id: string) => ({
+      ...completedMessage({
+        id,
+        conversation_id: "c1",
+        sender: { type: "user", id: "peer-2" },
+        sender_user_id: "peer-2",
+        content: `content-${id}`,
+      }),
+      receipts_requested: true as const,
+    });
+    f.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/context")) {
+        return jsonResponse({
+          items: [{ type: "message", message: peerMsg("m-ctx") }],
+          previous_cursor: null,
+          next_cursor: null,
+          execution_cleanup_revision: 0,
+        });
+      }
+      if (url.includes("/messages/m-detail")) {
+        return jsonResponse({
+          message: peerMsg("m-detail"),
+          execution_cleanup_revision: 0,
+        });
+      }
+      if (url.includes("/messages/search")) {
+        return jsonResponse({
+          messages: [
+            {
+              message_id: "m-search",
+              conversation_id: "c1",
+              conversation_name: "Chat",
+              sender_name: "Peer",
+              sender_user_id: "peer-2",
+              receipts_requested: true,
+              created_at: "2026-01-01T00:00:00Z",
+              snippet: "hit",
+            },
+          ],
+        });
+      }
+      if (url === "/im/v1/message-receipts") {
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({});
+    });
+
+    const signal = new AbortController().signal;
+    await getMessageContext("c1", "m-ctx", "around", signal);
+    await getMessageDetail("c1", "m-detail", signal);
+    await searchMessages("hit", "all", undefined, signal);
+
+    await vi.waitFor(() => {
+      const delivered = f.mock.calls
+        .filter(([url]) => String(url) === "/im/v1/message-receipts")
+        .flatMap(([, init]) => JSON.parse(String((init as RequestInit)?.body)).message_ids as string[]);
+      expect(delivered).toEqual(expect.arrayContaining(["m-ctx", "m-detail"]));
+      expect(delivered).not.toContain("m-search");
+    });
+  });
+
+  it("markConversationAllRead clears unread badges with receipt_message_ids: []", async () => {
+    const f = fetch as unknown as ReturnType<typeof vi.fn>;
+    const peerMsg = completedMessage({
+      id: "m-main",
+      conversation_id: "c1",
+      sender: { type: "user", id: "peer-2" },
+      sender_user_id: "peer-2",
+      content: "hello",
+    });
+    f.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/messages?")) {
+        return jsonResponse({ items: [{ type: "message", message: peerMsg }], next_before_message_id: null });
+      }
+      if (url.endsWith("/read")) {
+        return jsonResponse(groupBody());
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    await markConversationAllRead(testConversation("c1", "Chat", "user-1", { unread_count: 3, main_unread_count: 3 }));
+    const readCall = f.mock.calls.find(([url]) => String(url).endsWith("/read"));
+    expect(readCall).toBeDefined();
+    expect(JSON.parse(String((readCall![1] as RequestInit).body))).toEqual({
+      last_read_message_id: "m-main",
+      receipt_message_ids: [],
     });
   });
 });

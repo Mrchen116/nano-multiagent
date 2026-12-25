@@ -448,8 +448,7 @@ extension SessionTests {
 
     func testLANSharedInputs() throws {
         struct Vector: Decodable { let input: String; let origin: String? }
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "shared/lan-address-vectors.json")
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "lan-address-vectors", withExtension: "json"))
         for vector in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: file)) {
             XCTAssertEqual(LANBinding.parse(vector.input)?.absoluteString, vector.origin, vector.input)
         }

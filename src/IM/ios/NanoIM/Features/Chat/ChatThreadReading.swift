@@ -107,6 +107,12 @@ struct ChatThreadReading {
         guard page.root.id == rootID, page.root.conversation_id == conversationID else {
             throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
         }
+        let deliveryIDs = ([page.root] + page.replies)
+            .filter { $0.requiresRecipientReceipt(for: user.id) }
+            .map(\.id)
+        if !deliveryIDs.isEmpty {
+            receipts.confirmMessageDelivery(deliveryIDs, client: client)
+        }
         // Only persist full latest windows; a short retained-range (`fromCursor != nil`) refresh must not overwrite a 15-reply cache.
         let isCacheableLatestWindow = before == nil && (fromCursor == nil || page.replies.count >= 15)
         if isCacheableLatestWindow {
@@ -178,6 +184,9 @@ struct ChatThreadReading {
               access.canRead(conversationID),
               detail.execution_cleanup_revision >= threadCleanupRevision(conversationID),
               history.timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
+        if detail.message.requiresRecipientReceipt(for: user.id) {
+            receipts.confirmMessageDelivery([detail.message.id], client: client)
+        }
         var updated = detail.message
         if let remaining = receipts.counts(for: request)?[rootID] { updated.thread?.unread_count = remaining }
         _ = history.refreshMessage(updated, in: conversationID, replacing: rootID)
