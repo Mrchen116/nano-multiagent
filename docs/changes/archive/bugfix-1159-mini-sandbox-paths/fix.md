@@ -23,3 +23,11 @@
 | M1-fix | 工具和外盘路径能否解析且父目录内容和旁路文件仍不可读 | 代码和契约审查 | Darwin 沙箱正反例、Mini 实际工具链 |
 
 **关键旅程录屏** 无界面的 CI 基础设施，用命令退出状态和任务日志验证。
+
+## 修复
+
+75690449e 为工具根及固定父路径添加 literal 元数据读取，仅允许逐级解析。部署时把原有 pnpm 11.7.0 完整复制到 node/lib/node_modules/pnpm，比较一致后切换 node/bin/pnpm 相对链接。原工具包保留。未更改测试步骤或云端兜底。
+
+## 验证
+
+旧沙箱在新增 Darwin 测试中 stat /Users 报 EPERM。修复后 tests/contract/test_mini*.py 共 162 项通过。Mini 真实工具链在该沙箱下返回 pnpm 11.7.0、npm 11.19.1 和外盘槽位的真实路径。列举 /Users、/Volumes、NanoCI 根和控制根、读取 controller.py 均被拒绝。以上验证仅覆盖路径问题，完整 iOS 流水线另行观察。
