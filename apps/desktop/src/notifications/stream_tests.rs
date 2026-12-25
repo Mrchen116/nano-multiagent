@@ -37,15 +37,7 @@ async fn stream_retry_backs_off_exponentially_offline_and_caches_profile_during_
     // 2. Offline endpoint increments consecutive_failures instead of flat 2s spin.
     let (_off_tmp, off_host, off_active) =
         isolated_session("http://127.0.0.1:1".to_string()).await;
-    let mut off_tracker = SessionCursorTracker {
-        storage_key: off_active.storage_key.clone(),
-        user_id: "owner".into(),
-        locale: "zh".into(),
-        cursor: None,
-        notified_completed_messages: VecDeque::new(),
-        notified_dedupe_keys: VecDeque::new(),
-        join_requests: JoinRequestTracker::default(),
-    };
+    let mut off_tracker = SessionCursorTracker::new(off_active.storage_key.clone(), "owner".into());
     let mut off_retry = StreamRetry::default();
     for expected in 1..=3 {
         run_single_session_stream(&off_host.state, &off_active, &mut off_tracker, &mut off_retry).await;
@@ -88,15 +80,7 @@ async fn stream_retry_backs_off_exponentially_offline_and_caches_profile_during_
         }));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
     let (_tmp, host, active) = isolated_session(origin).await;
-    let mut tracker = SessionCursorTracker {
-        storage_key: active.storage_key.clone(),
-        user_id: "owner".into(),
-        locale: "zh".into(),
-        cursor: None,
-        notified_completed_messages: VecDeque::new(),
-        notified_dedupe_keys: VecDeque::new(),
-        join_requests: JoinRequestTracker::default(),
-    };
+    let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
     let mut retry = StreamRetry {
         token: Some("tok-1".to_string()),
         ..Default::default()
@@ -184,15 +168,7 @@ async fn ws_close_1013_enters_cooldown_and_normal_close_preserves_access_token()
         *cur = Some(active.clone());
         false
     });
-    let mut tracker = SessionCursorTracker {
-        storage_key: active.storage_key.clone(),
-        user_id: "owner".into(),
-        locale: "zh".into(),
-        cursor: None,
-        notified_completed_messages: VecDeque::new(),
-        notified_dedupe_keys: VecDeque::new(),
-        join_requests: JoinRequestTracker::default(),
-    };
+    let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
     let mut retry = StreamRetry {
         token: Some("tok-live".to_string()),
         ..Default::default()
@@ -295,15 +271,7 @@ async fn ws_pre_upgrade_503_enters_cooldown_and_stream_ready_marks_connected() {
         *cur = Some(active.clone());
         false
     });
-    let mut tracker = SessionCursorTracker {
-        storage_key: active.storage_key.clone(),
-        user_id: "owner".into(),
-        locale: "zh".into(),
-        cursor: None,
-        notified_completed_messages: VecDeque::new(),
-        notified_dedupe_keys: VecDeque::new(),
-        join_requests: JoinRequestTracker::default(),
-    };
+    let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
     let mut retry = StreamRetry {
         token: Some("tok-ready".to_string()),
         ..Default::default()

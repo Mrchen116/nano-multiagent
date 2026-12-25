@@ -1,4 +1,8 @@
-use super::{deliver_os_notification, ActiveDaemonSession, DesktopNotificationRecord, SessionCursorTracker};
+use super::dismiss::DismissFilter;
+use super::{
+    deliver_os_notification, dismiss_notifications, ActiveDaemonSession, DesktopNotificationRecord,
+    SessionCursorTracker,
+};
 use crate::host_server::desktop_http;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -25,6 +29,7 @@ impl JoinRequestTracker {
                     title: if zh { "新的团队加入申请" } else { "New crew join request" }.to_string(),
                     body: if zh { format!("{name} 申请加入团队") } else { format!("{name} requested to join your crew") },
                     target_route: "/chat?join_requests=1".to_string(),
+                    request_id: None,
                 });
             }
         }
@@ -104,6 +109,18 @@ async fn pending_join_requests(
 pub(super) async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker, token: &mut String) {
     if let Some(members) = pending_join_requests(host, active, token).await {
+        let has_pending = members
+            .iter()
+            .any(|m| m["membership_status"].as_str() == Some("pending"));
+        if !has_pending {
+            dismiss_notifications(
+                host,
+                active,
+                DismissFilter::JoinRequests {
+                    scope: active.notification_scope(),
+                },
+            );
+        }
         let attention = host.ui_bridge.window_attention();
         let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
         for notification in notifications {
@@ -119,7 +136,7 @@ mod tests {
     use crate::notifications::{
         isolated_session, run_single_session_stream, sync_conversations_and_cursor, StreamRetry,
     };
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
     use serde_json::json;
     use std::sync::atomic::Ordering;
 
@@ -166,7 +183,8 @@ mod tests {
             }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
         let (_tmp, host, active) = isolated_session(origin).await;
-        let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
+        let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
+        tracker.locale = "en".into();
         let mut token = "expired".to_string();
         assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, (Some(42), true));
         assert_eq!(token, "fresh");

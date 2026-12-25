@@ -1899,6 +1899,7 @@
       "latestContext": "回到最新消息",
       "historyLoading": "正在加载更早消息…",
       "historyEnd": "没有更早消息了",
+      "unreadDivider": "以下为新消息",
       "toolCall": "次工具调用",
       "toolCalls": "次工具调用",
       "process": "过程",

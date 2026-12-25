@@ -1916,6 +1916,7 @@
       "latestContext": "Back to latest",
       "historyLoading": "Loading earlier messages…",
       "historyEnd": "No earlier messages",
+      "unreadDivider": "New messages",
       "toolCall": "tool call",
       "toolCalls": "tool calls",
       "process": "Process",

@@ -2008,6 +2008,33 @@ body {
   max-width: min(100%, 32rem);
 }
 
+.chat-unread-divider {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 2px;
+  padding: 3px 2px;
+  color: var(--im-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+}
+
+.chat-unread-divider::before,
+.chat-unread-divider::after {
+  content: "";
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+  background: var(--im-border-strong, var(--im-border));
+}
+
+.chat-unread-divider > span {
+  white-space: nowrap;
+}
+
 .chat-history-spinner {
   width: 13px;
   height: 13px;

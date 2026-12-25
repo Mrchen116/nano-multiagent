@@ -95,7 +95,7 @@ import { conversationAccess, conversationRowAccess, qualifiedUser, readableConve
 import { searchMessages } from './message-search.js';
 import { extractAnnotationSearchText, summarizeBatchAnnotations } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
-import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
+import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, resolveMainUnreadAnchor, resolveThreadUnreadAnchor, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
 import { WorkerPermissionCards } from './worker-permission-cards.js';
@@ -2381,8 +2381,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const replies = limit === undefined
       ? rows.map(row => s.records.senderView(s.message(row.id),reader))
       : s.records.historyPage(id,rows.map(row => row.id),false,reader);
+    const threadUnreadAnchor = !q.before && !q.from_cursor && p.kind !== 'gateway'
+      ? resolveThreadUnreadAnchor(db, id, root, reader)
+      : undefined;
     const res = {
       ...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}),
+      ...(threadUnreadAnchor ?? {}),
       root:s.records.senderView(s.message(root),reader), following:follow?.following===1,
       items:replies.map(message => ({type:'message',message})),
     };
@@ -2508,10 +2512,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const page = rows.slice(0, limit).reverse();
     const items = historyItems(id, page, p.id, q.view === "summary");
     const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    const mainUnreadAnchor = !q.before_message_id && p.kind !== "gateway" ? resolveMainUnreadAnchor(db, id, p.id) : undefined;
     const res = {
       items,
       ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
       ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
+      ...(mainUnreadAnchor ?? {}),
       next_before_message_id: more ? page[0]!.id : null,
       execution_cleanup_revision:executionCleanupRevision(ctx,id),
     };
