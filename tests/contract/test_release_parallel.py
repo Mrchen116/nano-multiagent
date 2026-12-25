@@ -34,6 +34,9 @@ def test_node_parallel_and_publish_dependencies():
     assert "needs.node-candidate.result == 'skipped'" not in publish["if"]
     steps = candidate["steps"]
     commands = [s.get("run") for s in steps]
+    assert commands.index('python -m pip install "PyYAML>=6,<7"') < commands.index(
+        "pnpm typecheck && pnpm test"
+    )
     upload = next(
         i for i, s in enumerate(steps) if s.get("uses") == "actions/upload-artifact@v4"
     )

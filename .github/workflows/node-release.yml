@@ -235,6 +235,11 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the YAML dependency for the Python evaluation client
+        run: python -m pip install "PyYAML>=6,<7"
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
