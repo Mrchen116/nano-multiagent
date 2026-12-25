@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# This job owns the check. A routing receipt alone is never a passing test.
+set -euo pipefail
+lane=${1:?}
+case "$lane" in desktop|archive) ;; *) exit 1 ;; esac
+context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane"
+base="repos/$GITHUB_REPOSITORY"
+# Checkout and runner preparation also consume the claim window.
+started=$(timeout 10 gh api "$base/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+  jq -er --arg prefix "Mini $lane #" '[.jobs[] | select((.name|startswith($prefix)) and .status=="in_progress")] | if length==1 then .[0].started_at else empty end')
+start=$(jq -nr --arg ts "$started" '$ts|fromdateiso8601')
+deadline=$((start+50))
+claimed=false
+reserved=false
+reason=no-claim
+while true; do
+  now=$(date +%s)
+  if result=$(timeout 10 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
+      jq -r --arg key "$context" 'first(.[]|select(.creator.id==45305047 and .context==$key)|.description) // empty'); then
+    case "$result" in
+      pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+      fail) echo "::error::Mini $lane failed"; exit 1 ;;
+      claimed)
+        if ! $claimed; then deadline=$((now+1290)); claimed=true; fi ;;
+      busy:*)
+        if ! $claimed && ! $reserved; then
+          n=${result#busy:}
+          [[ $lane == desktop && $n =~ ^[1-9][0-9]{1,2}$ && $n -ge 60 && $n -le 220 ]] || exit 1
+          deadline=$((start+n+20))
+          reason=busy-timeout
+          reserved=true
+        fi ;;
+      cloud:*)
+        reason=${result#cloud:}
+        case "$reason" in
+          production|disk|memory|cpu|sample|idle|setup|download|sync|install|resolve|boot|busy-timeout|unavailable|policy|volume) break ;;
+          *) echo "::error::Unknown Mini interruption"; exit 1 ;;
+        esac ;;
+      '') ;;
+      *) exit 1 ;;
+    esac
+    if ! $claimed && (( now >= deadline )); then break; fi
+  fi
+  if (( now >= deadline )); then echo "::error::Mini dispatch lost contact"; exit 1; fi
+  sleep 5
+done
+echo "Mini $lane → hosted ($reason, $((now-start))s)" >> "$GITHUB_STEP_SUMMARY"
+echo route=hosted >> "$GITHUB_OUTPUT"

@@ -1,5 +1,6 @@
 /** Shared parsing and name resolution for user_id mention tags. */
 
+import { unwrapPreviewMarkdownLinks } from "../../navigation/in-app-im-link";
 import {
   MENTION_TRIGGER_RE,
   resolveMentionSpans,
@@ -97,11 +98,9 @@ export function mentionPlainText(content: string, names: ReadonlyMap<string, str
     : `@${mentionDisplayName(segment.target_id, names, directory)}`).join("");
 }
 
-/** Format plain-text message previews by resolving mentions and unwrapping task/web markdown links (including truncated tails). */
+/** Format plain-text message previews by resolving mentions and unwrapping in-app/web markdown links (including truncated tails). */
 export function plainPreviewText(content: string, names: ReadonlyMap<string, string>, directory?: ReadonlyMap<string, string>): string {
-  return mentionPlainText(content, names, directory)
-    .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$/g, "$1")
+  return unwrapPreviewMarkdownLinks(mentionPlainText(content, names, directory))
     .replace(/<mention\b[^>]*$/g, "")
     .trimEnd();
 }

@@ -431,7 +431,9 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     )
     assert "branch=develop&event=push&status=success" in lookup["run"]
     assert (
-        jobs["changes"]["steps"][-1]["env"]["DEVELOP_BASE"]
+        next(step for step in jobs["changes"]["steps"] if step.get("id") == "scope")[
+            "env"
+        ]["DEVELOP_BASE"]
         == "${{ steps.green.outputs.base }}"
     )
     assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE) | {
@@ -439,6 +441,9 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "package_win",
         "package_node",
         "windows_smoke",
+        "mac15",
+        "mac26",
+        "mini_safe",
     }
 
     tooling = jobs["tooling"]
@@ -499,7 +504,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         if "ci-test.sh journey" in step.get("run", "")
     )
     assert journey_step["if"] == "needs.changes.outputs.ios_journey == 'true'"
-    assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
+    assert "needs.changes.outputs.ios_archive == 'true'" in jobs["ios-archive"]["if"]
     assert jobs["desktop-contracts"]["if"] == "needs.changes.outputs.desktop == 'true'"
     assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
 
@@ -691,19 +696,22 @@ def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
     workflow = yaml.load(
         (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
     )
-    job = workflow["jobs"]["desktop-contracts"]
-    assert "macos-15" in job["strategy"]["matrix"]["os"]
-    steps = job["steps"]
-    cargo = "cargo test --manifest-path apps/desktop/Cargo.toml"
-    runs = [step.get("run") for step in steps]
-    prepare = "mkdir -p apps/desktop/capabilities"
-    assert prepare in runs
-    assert steps[runs.index(prepare)]["if"] == "runner.os == 'macOS'"
-    assert runs.index(prepare) < runs.index(cargo)
-    for command in (
-        cargo,
-        f"{cargo} --test im_auth -- --ignored",
-        f"""CREWDEN_NODE_BIN="$(node -p 'process.execPath')" {cargo} --lib -- --ignored""",
-    ):
-        step = steps[runs.index(command)]
+    jobs = workflow["jobs"]
+    assert jobs["desktop-contracts"]["strategy"]["matrix"]["os"] == ["windows-2025"]
+    for version in ("15", "26"):
+        job = jobs[f"mac-{version}"]
+        assert job["runs-on"] == f"macos-{version}"
+        assert job["name"] == f"Desktop wire contracts (macos-{version})"
+        assert f"needs.changes.outputs.mac{version} == 'true'" in job["if"]
+        step = job["steps"][-1]
+        assert (
+            step["run"]
+            == "bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}"
+        )
         assert "if" not in step and "continue-on-error" not in step
+        assert step["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
+    script = (REPO_ROOT / ".github/scripts/mac-wire.sh").read_text()
+    assert script.index("mkdir -p apps/desktop/capabilities") < script.index(
+        "cargo test"
+    )
+    assert "CREWDEN_NODE_BIN=" in script and "node -p 'process.execPath'" in script

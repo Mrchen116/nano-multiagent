@@ -1165,11 +1165,12 @@ export class EventSourceService {
       if (!cid) return;
       const sender = this.ctx.messaging.agentUser(source.agent_id).id;
       const settingsPath = `/settings/agents/${encodeURIComponent(source.agent_id)}?view=events`;
+      const settingsLink = `[事件源设置页](${settingsPath})`;
       const isAuth = frame.runtime_state === 'auth_expired';
       const detail = frame.error_message ? `（${frame.error_message}）` : '';
       const text = isAuth
-        ? `外部事件源「${source.display_name}」授权已过期，已停止监听${detail}。请前往事件源设置页重新授权：${settingsPath}`
-        : `外部事件源「${source.display_name}」运行异常${detail}。请前往事件源设置页检查或重试：${settingsPath}`;
+        ? `外部事件源「${source.display_name}」授权已过期，已停止监听${detail}。请前往${settingsLink}重新授权。`
+        : `外部事件源「${source.display_name}」运行异常${detail}。请前往${settingsLink}检查或重试。`;
       const message = this.ctx.messaging.records.insert(cid, sender, 'system', text, [], null, 'completed', {
         publish: false,
         system_notice: {

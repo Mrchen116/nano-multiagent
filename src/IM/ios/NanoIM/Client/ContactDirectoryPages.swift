@@ -3,6 +3,7 @@ import SwiftUI
 extension Notification.Name {
     static let crewdenContactsInvalidated = Self("crewdenContactsInvalidated")
     static let crewdenContactStatus = Self("crewdenContactStatus")
+    static let crewdenAgentConfigUpdated = Self("crewdenAgentConfigUpdated")
 }
 
 extension Notification {

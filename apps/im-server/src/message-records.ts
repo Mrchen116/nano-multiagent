@@ -1,4 +1,4 @@
-import { chatHttp } from '@nano/product-contracts/im-chat-http';
+import { chatHttp, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { formatStickerPreview, type ChatActor, type ChatAttachment, type ChatEvent, type ChatEventSourceProposal, type ChatHistoryMessage, type ChatMessage, type ChatPermission, type ChatProcessItem, type ChatProcessSummary, type ChatStreamFact, type ChatThinking, type ChatToolCall, type InteractionSnapshot, type MessageInteractive, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
@@ -57,7 +57,7 @@ export interface MessageMetadata {
   pendingRelayAgents?: string[];
   provider_facts?: ProviderFacts;
   created_at?:string; sender_display_name?:string; sender_source_id?:string; timezone?:string|null;
-  system_notice?:unknown; interactive?:unknown; interaction_reply?:InteractionSnapshot; publish?:boolean;
+  system_notice?:ChatSystemNotice|null; interactive?:unknown; interaction_reply?:InteractionSnapshot; publish?:boolean;
   personal_source?:{binding_id:string; agent_id:string; owner_user_id:string; display_name:string; operation_id?:string|null};
 }
 export interface MessageEventRecord {event_id:number; conversation_id:string; message_id:string|null; event_type:string; delivery_status:string; payload_json:string; created_at:string}

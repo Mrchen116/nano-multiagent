@@ -1,6 +1,6 @@
 import { agentMessageSources } from './pa-principal.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
-import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { chatHttp, chatRelayHttp, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
 import {
   isViewerAgentOwner,
@@ -1273,7 +1273,7 @@ export class Messaging {
     return timezone;
   }
   /** Persist a task event inside the caller's graph transaction; never publish early. */
-  persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
+  persistTaskNotice(id: string, sender: string, content: string, metadata: ChatSystemNotice, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
     const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,
       ...(this.ctx.now ? {created_at:new Date(this.ctx.now()).toISOString()} : {}),...(threadRootId?{thread_root_id:threadRootId}:{})});
     this.queueTaskNotice(m,contextOnlyAgentId);
