@@ -144,7 +144,15 @@ export class NodeConfiguration {
   }
   private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
-    const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;const config=new NodeConfiguration(path,value);
+    const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;
+    if (!value.llm || typeof value.llm !== 'object') {
+      value.llm = { default_model: '', providers: [] };
+    } else {
+      if (typeof value.llm.default_model !== 'string') value.llm.default_model = '';
+      if (!Array.isArray(value.llm.providers)) value.llm.providers = [];
+    }
+    if (!Array.isArray(value.agents)) value.agents = [];
+    const config=new NodeConfiguration(path,value);
     const allowedCustom = config.allowedCustomRuntimeIds(value);
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);

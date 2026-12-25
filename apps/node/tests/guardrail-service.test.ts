@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeConfiguration } from '../src/configuration.js';
@@ -201,6 +201,34 @@ describe('NodeConfiguration last-API removal with pinned tool_approval_model', (
         model_display_name: null,
       });
       expect(config.runtime(config.value.agents[0]!).guardrailEnabled).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes omitted llm section in zero-API config.yaml so external-CLI-only nodes start cleanly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nano-guardrail-no-llm-'));
+    try {
+      const configPath = join(dir, 'config.yaml');
+      writeFileSync(
+        configPath,
+        [
+          'node:',
+          '  node_id: zero-api-node',
+          'im_service:',
+          '  url: http://127.0.0.1:8011',
+          '  token: tok',
+        ].join('\n'),
+      );
+      const config = await NodeConfiguration.read(configPath);
+      expect(config.value.llm).toEqual({ default_model: '', providers: [] });
+      expect(() => config.validateNodeSettings()).not.toThrow();
+      expect(config.guardrailStatus()).toEqual({
+        enabled: false,
+        source: 'none',
+        model: null,
+        model_display_name: null,
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
