@@ -98,10 +98,14 @@ pub(super) async fn authenticate_at(
         .send()
         .await
         .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Upstream IM unavailable"))?;
-    if res.status() == reqwest::StatusCode::UNAUTHORIZED
-        || res.status() == reqwest::StatusCode::FORBIDDEN
-    {
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Invalid or expired session"));
+    }
+    if res.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Upstream IM identity check rejected by intermediary (HTTP 403)",
+        ));
     }
     if !res.status().is_success() {
         return Err(json_error(
