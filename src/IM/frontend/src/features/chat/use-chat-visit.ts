@@ -60,6 +60,7 @@ export function useChatVisit({
     queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, view: "summary", signal }),
     refetchInterval: () => isOnlineAuth && conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
     staleTime: 0,
+    refetchOnMount: "always",
     refetchOnWindowFocus: query => query.state.data?.items.some(item =>
       item.type === "message" && item.message.agent_handling === "thinking") ?? false,
     retry: (count, error) => !isAccessDenied(error) && count < 3

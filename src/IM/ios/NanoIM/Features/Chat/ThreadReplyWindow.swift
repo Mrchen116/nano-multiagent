@@ -15,6 +15,9 @@ struct ThreadReplyWindow {
     private(set) var root: ChatMessage?
     var following: Bool?
     private(set) var nextBefore: String?
+    private(set) var initialFirstUnreadMessageID: String?
+    private(set) var initialUnreadCount: Int = 0
+    private(set) var hasCapturedInitialUnread = false
     private(set) var range = LiveRange.latest
     private var earlier: [ChatMessage] = []
     private var live: [ChatMessage] = []
@@ -48,6 +51,11 @@ struct ThreadReplyWindow {
         following = head.following
         if range == .latest {
             nextBefore = head.next_before
+            if !hasCapturedInitialUnread {
+                hasCapturedInitialUnread = true
+                initialFirstUnreadMessageID = head.first_unread_message_id
+                initialUnreadCount = max(0, head.unread_count ?? 0)
+            }
         } else if let lower = head.next_before {
             earlier += bridge
             // Older live pages are now fixed history; later refreshes stay bounded by the new edge.

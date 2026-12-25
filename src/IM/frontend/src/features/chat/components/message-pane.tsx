@@ -11,7 +11,6 @@ import { timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
 import { CooperationGuide } from "./cooperation-guide";
 import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
-import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
@@ -51,6 +50,7 @@ import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
 import { useBubbleActions } from "./use-bubble-actions";
 import { MessagePaneHeader } from "./message-pane-header";
+import { ConfigurationBoundaryDivider, ScrollToBottomPill, UnreadBoundaryDivider } from "./unread-divider";
 
 export type { ComposerSnapshot };
 export {
@@ -93,6 +93,8 @@ export function MessagePane({
   lifecycleNotice,
   headerActions,
   focusMessageId,
+  firstUnreadMessageId,
+  awaitingUnreadAnchor,
   initialThreadId,
   directReadThroughId,
   threadMessageId,
@@ -198,9 +200,9 @@ export function MessagePane({
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const {
     messagesContainerRef, messageListRef, forceScrollToBottomRef, isScrolledUp,
-    unseenWhileScrolledUp, scrollToLatestBottom, handleMessagesScroll
+    unseenWhileScrolledUp, entryFirstUnreadId, scrollToLatestBottom, handleMessagesScroll
   } = useMessageScroll({
-    conversation, focusMessageId, onExitContext, readingPositions, directReadThroughId,
+    conversation, focusMessageId, firstUnreadMessageId, awaitingUnreadAnchor, onExitContext, readingPositions, directReadThroughId,
     isMobile, sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder,
     onReadMessage, messages, hasSavedRows: rows.length > 0, tailOptimistic, openThreadId
   });
@@ -504,7 +506,11 @@ export function MessagePane({
                   item.type === "text"
                     ? { kind: "history", message: item.message }
                     : { kind: "live", message: item.message };
-                const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, timeDividers.has(m.id));
+                const grouped = shouldGroupWithPreviousMessage(
+                  prevGroupable,
+                  currGroupable,
+                  timeDividers.has(m.id) || entryFirstUnreadId === m.id,
+                );
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
 
@@ -515,6 +521,13 @@ export function MessagePane({
                         className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
                         {timeDividers.get(m.id)}
                       </time>
+                    )}
+                    {entryFirstUnreadId === m.id && (
+                      <UnreadBoundaryDivider
+                        id="chat-unread-divider"
+                        testId="chat-unread-divider"
+                        label={t("chat.messagePane.unreadDivider")}
+                      />
                     )}
                     {item.type === "text" ? (
                       <ReadTextMessage message={item.message}
@@ -623,32 +636,12 @@ export function MessagePane({
         </AvailableMessageIdsContext.Provider>
       </div>
       {showScrollBottomPill && (
-        <button
-          type="button"
-          className="chat-scroll-to-bottom-pill"
-          data-testid="chat-scroll-to-bottom-pill"
+        <ScrollToBottomPill
+          count={unseenWhileScrolledUp}
+          zh={zh}
+          testId="chat-scroll-to-bottom-pill"
           onClick={scrollToLatestBottom}
-          aria-label={
-            unseenWhileScrolledUp > 0
-              ? zh
-                ? `${unseenWhileScrolledUp} 条新消息，回到底部`
-                : `${unseenWhileScrolledUp} new messages, jump to bottom`
-              : zh
-                ? "回到底部"
-                : "Back to bottom"
-          }
-        >
-          <ArrowDown size={14} aria-hidden="true" />
-          <span>
-            {unseenWhileScrolledUp > 0
-              ? zh
-                ? `${unseenWhileScrolledUp} 条新消息`
-                : `${unseenWhileScrolledUp} new`
-              : zh
-                ? "回到底部"
-                : "Back to bottom"}
-          </span>
-        </button>
+        />
       )}
       </div>
         );
@@ -788,13 +781,5 @@ export function MessagePane({
       {overlays}
     </section>
     </AvatarIdentities>
-  );
-}
-
-function ConfigurationBoundaryDivider() {
-  return (
-    <div className="chat-configuration-boundary" role="separator" aria-label="Agent 配置已更新">
-      <span>Agent 配置已更新 · 后续请求将不再命中此前的上下文缓存</span>
-    </div>
   );
 }

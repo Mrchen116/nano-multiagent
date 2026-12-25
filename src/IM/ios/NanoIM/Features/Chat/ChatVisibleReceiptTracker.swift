@@ -9,7 +9,9 @@ final class ChatVisibleReceiptTracker {
     private(set) var bottomInsetFrame: CGRect = .zero
     private var rowFrames: [String: CGRect] = [:]
     private(set) var visibleIDs: Set<String> = []
+    private(set) var bottomVisibleIDs: Set<String> = []
     var onVisibleIDsChanged: ((Set<String>) -> Void)?
+    var onBottomVisibleIDsChanged: ((Set<String>) -> Void)?
 
     /// Viewport clipped above the bottom composer/footer inset in global coordinates.
     var effectiveViewport: CGRect {
@@ -33,6 +35,12 @@ final class ChatVisibleReceiptTracker {
         return intersection.height >= min(44, rowFrame.height)
     }
 
+    /// True when the row's bottom edge has entered the unobstructed viewport (preventing >1-screen replies from clearing on entry).
+    static func isRowBottomVisible(_ rowFrame: CGRect, in visibleViewport: CGRect, tolerance: CGFloat = 8) -> Bool {
+        guard !visibleViewport.isEmpty, !rowFrame.isEmpty else { return false }
+        return rowFrame.maxY <= visibleViewport.maxY + tolerance && rowFrame.minY < visibleViewport.maxY
+    }
+
     /// Select visible incoming message IDs eligible for per-message read receipts (`status=2`).
     static func receiptMessageIDs(visibleIDs: Set<String>, in messages: [ChatMessage], selfUserID: String) -> [String] {
         guard !visibleIDs.isEmpty else { return [] }
@@ -50,6 +58,12 @@ final class ChatVisibleReceiptTracker {
         return messages.reversed().first { visibleIDs.contains($0.id) }?.id
     }
 
+    /// Select the latest readable message ID whose bottom edge has entered the unobstructed viewport.
+    static func latestBottomVisibleMessageID(bottomVisibleIDs: Set<String>, in messages: [ChatMessage]) -> String? {
+        guard !bottomVisibleIDs.isEmpty else { return nil }
+        return messages.reversed().first { !$0.id.contains(":relay:") && bottomVisibleIDs.contains($0.id) }?.id
+    }
+
     func updateViewport(_ frame: CGRect) {
         guard viewport != frame else { return }
         viewport = frame
@@ -64,17 +78,26 @@ final class ChatVisibleReceiptTracker {
 
     func rowChanged(_ id: String, frame: CGRect) {
         rowFrames[id] = frame
-        let nowVisible = Self.isRowVisible(frame, in: effectiveViewport)
-        let wasVisible = visibleIDs.contains(id)
-        guard nowVisible != wasVisible else { return }
-        if nowVisible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
-        onVisibleIDsChanged?(visibleIDs)
+        let rect = effectiveViewport
+        let nowVisible = Self.isRowVisible(frame, in: rect)
+        if nowVisible != visibleIDs.contains(id) {
+            if nowVisible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
+            onVisibleIDsChanged?(visibleIDs)
+        }
+        let nowBottomVisible = Self.isRowBottomVisible(frame, in: rect)
+        if nowBottomVisible != bottomVisibleIDs.contains(id) {
+            if nowBottomVisible { bottomVisibleIDs.insert(id) } else { bottomVisibleIDs.remove(id) }
+            onBottomVisibleIDsChanged?(bottomVisibleIDs)
+        }
     }
 
     func rowDisappeared(_ id: String) {
         rowFrames[id] = nil
         if visibleIDs.remove(id) != nil {
             onVisibleIDsChanged?(visibleIDs)
+        }
+        if bottomVisibleIDs.remove(id) != nil {
+            onBottomVisibleIDsChanged?(bottomVisibleIDs)
         }
     }
 
@@ -86,6 +109,11 @@ final class ChatVisibleReceiptTracker {
             visibleIDs = nextVisible
             onVisibleIDsChanged?(visibleIDs)
         }
+        let nextBottomVisible = bottomVisibleIDs.intersection(validIDs)
+        if nextBottomVisible != bottomVisibleIDs {
+            bottomVisibleIDs = nextBottomVisible
+            onBottomVisibleIDsChanged?(bottomVisibleIDs)
+        }
     }
 
     func reset() {
@@ -96,18 +124,29 @@ final class ChatVisibleReceiptTracker {
             visibleIDs.removeAll()
             onVisibleIDsChanged?(visibleIDs)
         }
+        if !bottomVisibleIDs.isEmpty {
+            bottomVisibleIDs.removeAll()
+            onBottomVisibleIDsChanged?(bottomVisibleIDs)
+        }
     }
 
     private func recomputeAll() {
         let rect = effectiveViewport
         var next = Set<String>()
+        var nextBottom = Set<String>()
         if !rect.isEmpty {
-            for (id, frame) in rowFrames where Self.isRowVisible(frame, in: rect) {
-                next.insert(id)
+            for (id, frame) in rowFrames {
+                if Self.isRowVisible(frame, in: rect) { next.insert(id) }
+                if Self.isRowBottomVisible(frame, in: rect) { nextBottom.insert(id) }
             }
         }
-        guard next != visibleIDs else { return }
-        visibleIDs = next
-        onVisibleIDsChanged?(visibleIDs)
+        if next != visibleIDs {
+            visibleIDs = next
+            onVisibleIDsChanged?(visibleIDs)
+        }
+        if nextBottom != bottomVisibleIDs {
+            bottomVisibleIDs = nextBottom
+            onBottomVisibleIDsChanged?(bottomVisibleIDs)
+        }
     }
 }

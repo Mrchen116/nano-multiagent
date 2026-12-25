@@ -143,7 +143,7 @@ export function ChatWorkspacePage() {
     displayConversation, closeThread, openThread, showList
   });
   const {
-    unreadThreads, setUnreadThreads, paging,
+    unreadThreads, setUnreadThreads, paging, initialFirstUnreadMessageId,
     streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
     appendCreated, events
   } = useChatHistory({
@@ -560,6 +560,13 @@ export function ChatWorkspacePage() {
               }
             } : undefined}
             timeline={displayedTimeline}
+            firstUnreadMessageId={hasContextWindow ? null : initialFirstUnreadMessageId}
+            awaitingUnreadAnchor={
+              !hasContextWindow
+              && !locatorMessageId
+              && initialFirstUnreadMessageId === undefined
+              && (displayConversation.main_unread_count ?? (displayConversation.unread_thread_count ? 0 : displayConversation.unread_count) ?? 0) > 0
+            }
             directReadThroughId={displayConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
             focusMessageId={locatorMessageId}
             initialThreadId={activeConversation || showSavedHistory ? threadLocator : null}
