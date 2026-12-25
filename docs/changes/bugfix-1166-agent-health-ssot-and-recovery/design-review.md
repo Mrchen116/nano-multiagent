@@ -176,3 +176,68 @@
 | `R1-W5` | `accepted` | 在 `design.md` §关键决策 #3、§接口与数据流 #1 明确 `InboxStore.saveHealthReport` 幂等去重语义：已确认 `healthy -> healthy` 短路无操作；冷启动 `null -> healthy` 落盘外发一次自愈；仅实质状态或故障元数据变化时触发 `onHealthChanged`。 |
 | `R1-R1` | `accepted` | 采纳：在 `projectRootPage`（含 L2299–L2305 retry/stream-only fast-path）纳入 `assistant/attempt` 的 `data.first_output_ms` 作为 DSH 早恢复信号。 |
 | `R1-R2` | `accepted` | 采纳：在 `CliMainRuntime.recoverAgent` 同步复位内存中的 `slot.state === 'degraded_paused'` 为 `'hibernated'`。 |
+
+---
+
+## Round 2
+
+### Metadata
+
+- **Reviewer**: independent Gate 2 design reviewer (`change-design-reviewer`, subagent `a8165618-2246-4296-903e-289aa7994535`)
+- **Review Target**: `docs/changes/bugfix-1166-agent-health-ssot-and-recovery/`（`incident.md`、`design.md`、`M1-health-ssot/.gitkeep`）at commit `28a7b44421085054dd3abf50ec0bf6a826834522`
+- **review_mode**: `delta`
+- **mode_reason**: 本轮围绕 Round 1 提出的 3 CRITICAL、5 WARNING 与 2 Recommendations 对 `design.md` 进行了有界修订（外部 CLI 写入主权拆分、早恢复单页收口与 ISO 时间戳、去重语义、节点重连补发与接线、前端/iOS 展示细则、审查安排/录屏/Runbook、delta-spec 精确锚点与 milestone 退出标准），未改变 `incident.md` 原始需求与整体分层架构，采用 `delta` 模式重点核实全部变更、波及范围与历史问题闭环，未受影响项引用 Round 1 证据。
+- **started_at**: `2026-12-25T17:21:16+09:00`
+- **completed_at**: `2026-12-25T17:24:00+09:00`
+- **duration**: `2m 44s`
+
+### Verdict
+
+**Approved** — **0 CRITICAL**, **0 WARNING**, **0 Recommendations**
+
+---
+
+### Coverage 与证据
+
+#### 1. 本轮变更与波及范围核实
+
+- **外部 CLI 单一写入主权与探针保留**：已复核 `packages/cli-runtime/src/runtime/cli-main-runtime.ts`（L771–L776、L1831–L1895）、`packages/cli-runtime/src/ledger/event-ledger.ts`（L571–L586 `workRootPage` 返回 `modelRuns`）、`packages/personal-assistant/src/global-agent.ts`（L2348–L2373）与 `packages/product-contracts/src/agent-health.ts`（L129–L158）。`CliMainRuntime.handleTurnFailure` 经零 Token 探针裁决后将 `healthCategory ?? state` 写入 `modelRuns.attempts[0].error.code`，`workRootPage` 完整回传 `modelRuns`；`projectRootPage` 对 `!dsh` 调用 `classifyAgentFailure({ code, message, model })`（不传 `mainRuntime`）可精确保留探针确认的 `cli_auth_required` / `cli_rate_limited`，并将未探针确认的下游 401 降归 `auth_failed`，绝不误触发 `isCliPausedDegraded`。Global Agent 降级与 SingleThread CLI 写入职责无重叠。
+- **DSH / CLI 早恢复、ISO 时间戳与去重闭环**：`occurred_at` 统一为 ISO-8601 字符串，满足 `inbox.ts:611` SQLite `TEXT` 单调守卫与 `apps/im-server/src/agent-health.ts` 校验；`projectRootPage` 限定 `event.seq > prevThroughSeq` 并按单页最终结论 `pendingHealthReport` 一次性落盘，覆盖 L2299–L2305 fast-path 的 `first_output_ms`；`InboxStore.saveHealthReport` 的 `{ changed, queued }` 幂等短路兼顾已确认 `healthy` 零噪音与冷启动 `null -> healthy` 自愈。
+- **节点接线与重连补发**：`InboxStore` 注入路径、`apps/node/src/` 全部 6 处 `cliDegradedAgents` 替换落点及 `relay-session.ts` 重连回调显式触发 `scheduleReceipts()` 已闭合，所有核心源码符号已校准。
+- **前端展示一致性**：`identity-card-popover.tsx` 隔离 `degraded` 下 `progress.quiet` 并限定 `latest_tool` 仅 `online`；`sidebar-agent-work-view.tsx` 修正 `isDegraded` 优先级（排除停用/停用中/离线）、`degraded + retrying` 文案及 `saw-status-dot` 警告优先；`sidebar-agent-work-stream.ts` 准确承接现有 `agent.status_changed` 订阅并增加原地合并 `health` 与 `local_direct` `{ kind: 'health' }`。
+- **审查安排、录屏与 Runbook**：已补齐 `product-journey-review` 与 `change-code-review` / `frontend-experience-review` 共享隔离运行栈，核实 `scripts/e2e-up.sh`（支持 `--profile daily`）与 `scripts/e2e-down.sh` 存在可执行，关键旅程录屏计划（1 条桌面 Web 短录屏至 `~/.cache/nano-evidence/journeys/bugfix-1166-agent-health-ssot-and-recovery/`）与可见状态变化相称，`M1-health-ssot` 退出标准已同步更新。
+- **Delta-spec 与文档完整性**：所有 `MODIFIED` 条目均已逐字核对精确匹配 canonical spec 的 `### Requirement:` 标题（`global-agent.md` L609/L630、`web-chat-ux.md` L973/L1153/L1295/L1335、`ios-client.md` L589/L732），并保留既有 Scenario 与兜底语义；`python3 scripts/docs_check.py` 实跑通过（261 maintained Markdown sources, 77 required routes）。
+
+#### 2. 未受影响项（`retained_from: Round 1`）
+
+- `incident.md` 原始需求与澄清约束：`retained_from: Round 1`（文件未变更）。
+- `docs/specs/im/gateway-relay.md` `no spec delta` 判定：`retained_from: Round 1`（IM Server `upsertAgentHealth` 与 `agent.status_changed` 语义未变）。
+- 五端对齐矩阵结构与 `Desktop` `work_event` `z.json()` 透传边界：`retained_from: Round 1`（矩阵 5 行处置方式不变，`docs_check.py` 复验通过）。
+- 原型免生成判定与一次性部署迁移“无”判定：`retained_from: Round 1`（界面改动范围仍限定既有卡片/工作栏状态与文案，无 schema/配置迁移）。
+
+---
+
+### 历史问题闭环
+
+| Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted` | 核对 `design.md` §架构总览、§关键决策 #2、§接口与数据流 #2/#4 及源码 `cli-main-runtime.ts:1831-1895`、`event-ledger.ts:571-586`、`agent-health.ts:129-158`：Global Agent 终态写入收口至 `projectRootPage` 且 `!dsh` 不传 `mainRuntime`，仅信任探针确认写入 `error.code` 的 `cli_auth_required`/`cli_rate_limited`；SingleThread 由 `onHealthSignal` 独占；Global CLI 仅早恢复且去重，无双写竞态。 | `closed` |
+| `R1-C2` | `accepted` | 核对 `design.md` §关键决策 #1、§接口与数据流 #1/#2：所有 `occurred_at` 统一 ISO-8601 字符串并在 `InboxStore.saveHealthReport` 规范化；`projectRootPage` 仅评估 `event.seq > prevThroughSeq` 并以单页 `pendingHealthReport` 收口提交，同批次早恢复后失败直接写 `degraded` 不闪绿。 | `closed` |
+| `R1-C3` | `accepted` | 核对 `design.md` §本次审查安排、§Runbook for Reviewer、§Milestones 及 `scripts/e2e-up.sh`/`scripts/e2e-down.sh`：已纳入 `product-journey-review` 与 `frontend-experience-review` 共享隔离实栈，明确启停、健康检查、真实浏览器驱动、禁止提前清栈与 `[reviewer]`/`[worker]` 退出标准。 | `closed` |
+| `R1-W1` | `accepted` | 核对 `design.md` §本次审查安排 `**关键旅程录屏**`：改为交付 1 条桌面 Web（`1280x800`）短关键旅程录屏至 `~/.cache/nano-evidence/journeys/bugfix-1166-agent-health-ssot-and-recovery/`，与 `docs/development/journey-recording.md` 相称。 | `closed` |
+| `R1-W2` | `accepted` | 核对 `design.md` §现状分析、§关键决策 #4、§接口与数据流 #5：`identity-card-popover.tsx` 隔离 `degraded` 下 `progress.quiet` 并限定 `latest_tool` 仅 `online`；`sidebar-agent-work-view.tsx` 修正 `isDegraded` 优先级、重试文案与 `saw-status-dot`；`sidebar-agent-work-stream.ts` 现状描述与增量已校准。 | `closed` |
+| `R1-W3` | `accepted` | 核对 `design.md` §现状分析、§关键决策 #3、§接口与数据流 #4：`relay-session.ts` 重连恢复回调显式触发 `scheduleReceipts()`；明确 `InboxStore` 注入全部 5 个宿主工厂与全部 6 处 `cliDegradedAgents` 替换点；`InboxStore`/`purgeAgent`/`projectRootPage`/`work.snapshot`/`recoverAssistant`/`operations.apply` 符号名均已校准。 | `closed` |
+| `R1-W4` | `accepted` | 逐条对照 canonical specs 核实 `design.md` §契约层增量：`global-agent.md`（L609/L630）、`web-chat-ux.md`（L973/L1153/L1295/L1335）、`ios-client.md`（L589/L732）锚点标题完全精确且明确保留既有 Scenario。 | `closed` |
+| `R1-W5` | `accepted` | 核对 `design.md` §关键决策 #3、§接口与数据流 #1：`InboxStore.saveHealthReport` 明确 `{ changed, queued }` 语义，已确认 `healthy -> healthy` 短路，冷启动 `null -> healthy` 落盘外发一次，仅实质摘要变化触发 `onHealthChanged`。 | `closed` |
+| `R1-R1` | `accepted` | 核对 `design.md` §关键决策 #1、§接口与数据流 #2：DSH `assistant/attempt` `first_output_ms` 已纳入早恢复（含 L2299–L2305 fast-path），与 `work-page.ts:16-22` 一致。 | `closed` |
+| `R1-R2` | `accepted` | 核对 `design.md` §关键决策 #2、§接口与数据流 #3：`CliMainRuntime.recoverAgent` 同步复位 `slot.state === 'degraded_paused'` 为 `'hibernated'`。 | `closed` |
+
+---
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
