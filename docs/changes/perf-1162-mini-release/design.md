@@ -22,7 +22,7 @@
 
 ### 相关历史
 
-perf-1160 [R1-C1](../perf-1160-release-routing/design-review.md) 要求传输、身份绑定、隔离演练及唯一晋级。外盘 PR 51706125443 只证明当时 PR 成功。perf-1157 和 bugfix-1159 的 PR 账户、缓存和回执不作为发行信任根。[六次发行](../perf-1160-release-routing/baseline.md) 中的长尾包含 Mac 空排队和独立发布失败，保留两类分母。
+perf-1160 [R1-C1](../archive/perf-1160-release-routing/design-review.md) 要求传输、身份绑定、隔离演练及唯一晋级。外盘 PR 51706125443 只证明当时 PR 成功。perf-1157 和 bugfix-1159 的 PR 账户、缓存和回执不作为发行信任根。[六次发行](../archive/perf-1160-release-routing/baseline.md) 中的长尾包含 Mac 空排队和独立发布失败，保留两类分母。
 
 ## 架构总览
 
