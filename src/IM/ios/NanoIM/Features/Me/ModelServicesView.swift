@@ -183,9 +183,13 @@ struct ModelServicesView: View {
             }
             Button(L("保留服务", "Keep service"), role: .cancel) { removing = nil }
         } message: {
-            Text(removing?.provider == "openai-codex"
-                ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
-                : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
+            if (state.status?.services.count ?? 0) <= 1 {
+                Text(L("这是这台电脑最后一个模型服务。移除后，全电脑的独立 AI 安全审核将关闭并降级为仅基础规则保护（外部引擎助手仍可继续运行）。在用模型需先为对应助手更换。", "This is the last model service on this computer. Removing it turns off independent AI safety review node-wide (falling back to basic rule protection while external-engine assistants keep running). Switch any assistants using its models first."))
+            } else {
+                Text(removing?.provider == "openai-codex"
+                    ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
+                    : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
+            }
         }
         .task(id: scenePhase) { if scenePhase == .active { await state.load() } }
         .task(id: state.shouldPoll && scenePhase == .active) {
@@ -209,7 +213,7 @@ struct ModelServicesView: View {
                     VStack(spacing: 10) {
                         CrewdenIconBadge(symbol: "cpu", tone: .brand, size: 42)
                         Text(L("还没有模型服务", "No model services yet")).font(.headline)
-                        Text(L("添加 API 服务，供此节点上的助手使用。", "Add an API service for assistants on this node."))
+                        Text(L("模型服务同时支持两种用途：供内置引擎助手对话，以及为本机所有外部引擎自动开启独立 AI 安全审核（同事防注入、外发防泄密、电脑操作审核）。", "Model services power both built-in engine chats and automatic independent AI safety review (anti-injection, privacy checks, computer-use review) for all external-engine assistants on this computer."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                         Button(L("添加服务", "Add service")) { state.open() }
                             .buttonStyle(.crewdenPrimary)
@@ -224,18 +228,34 @@ struct ModelServicesView: View {
                     : service.source == "custom"
                         ? L("自定义 API", "Custom API")
                         : state.catalog.first(where: { $0.provider == service.source })?.display_name ?? service.source
+                let activeGuardrailModel = status.guardrail?.enabled == true ? status.guardrail?.model : nil
+                let serviceHasGuardrail = activeGuardrailModel.map { target in
+                    service.models.contains { "\($0.id)" == target || "\(service.provider):\($0.id)" == target }
+                } ?? false
                 CrewdenSection {
                     CrewdenRow(service.display_name, subtitle: sourceTitle, symbol: "square.stack.3d.up.fill", tone: .brand) {
-                        CrewdenStatusPill(text: L("\(service.models.count) 模型", "\(service.models.count) models"), tone: .neutral)
+                        HStack(spacing: 6) {
+                            if serviceHasGuardrail {
+                                CrewdenStatusPill(text: L("✓ 安全审核", "✓ Safety review"), tone: .success)
+                            }
+                            CrewdenStatusPill(text: L("\(service.models.count) 模型", "\(service.models.count) models"), tone: .neutral)
+                        }
                     }
                     if !service.models.isEmpty {
                         CrewdenDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(service.models, id: \.id) { model in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(model.display_name ?? model.id).font(.subheadline.weight(.medium))
-                                    if model.display_name != nil {
-                                        Text(model.id).font(.caption.monospaced()).foregroundStyle(NanoTheme.muted)
+                                let isGuardrailModel = activeGuardrailModel == model.id || activeGuardrailModel == "\(service.provider):\(model.id)"
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(model.display_name ?? model.id).font(.subheadline.weight(.medium))
+                                        if model.display_name != nil {
+                                            Text(model.id).font(.caption.monospaced()).foregroundStyle(NanoTheme.muted)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    if isGuardrailModel {
+                                        CrewdenStatusPill(text: L("✓ 安全审核", "✓ Safety review"), tone: .success)
                                     }
                                 }
                                 .textSelection(.enabled)

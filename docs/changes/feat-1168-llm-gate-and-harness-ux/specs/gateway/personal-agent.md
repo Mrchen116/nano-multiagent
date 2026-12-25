@@ -7,7 +7,7 @@
 
 ### Requirement: 独立披露检查限定于对外行为
 
-PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权限矩阵](../im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核)（PA 固定两档：`owner_only` 与 `team`）。独立披露审核取决于所属节点是否具备可用的独立 AI 安全审核（LLM Gate）模型，不再与 PA 是否使用 `main_runtime = "dsh"` 绑定：节点存在可用 LLM API 时，内置引擎与所有第三方外部引擎（Codex / Claude Code / Antigravity / 自定义 ACP）PA 均执行独立外发披露审核；仅当节点无任何可用 LLM API（处于基础规则保护）时，外部引擎 PA 跳过独立外发 LLM 审核并在出站审计中显式标记 `external_cli_self_governed`，同时仍严格保留全部确定性宿主身份、受众范围、排除来源与屏蔽硬边界，并由界面按协作档位向主人展示显著知情提示与不换引擎的补配入口。
+PA 与普通/全局 Agent 各档位的协作与免审边界遵循 `docs/specs/im/auth-tenancy.md`（PA 固定两档：`owner_only` 与 `team`）。独立披露审核取决于所属节点是否具备可用的独立 AI 安全审核（LLM Gate）模型，不再与 PA 是否使用 `main_runtime = "dsh"` 绑定：节点存在可用 LLM API 时，内置引擎与所有第三方外部引擎（Codex / Claude Code / Antigravity / 自定义 ACP）PA 均执行独立外发披露审核；仅当节点无任何可用 LLM API（处于基础规则保护）时，外部引擎 PA 跳过独立外发 LLM 审核并在出站审计中显式标记 `external_cli_self_governed`，同时仍严格保留全部确定性宿主身份、受众范围、排除来源与屏蔽硬边界，并由界面按协作档位向主人展示显著知情提示与不换引擎的补配入口。
 
 #### Scenario: 纯主人私有域免审与跨圈强制审核
 - **WHEN** 所属节点已开启独立 AI 安全审核的 PA 向主人专属私聊（Web PA 私聊或已绑定的飞书/微信主人单聊），或向仅含主人本人与同主人「私有」（`owner_only`）助手的纯主人私有会话发送消息、任意合法图片与通用附件（含 GIF、超长图、PDF 等文件，图片 `≤ 10 MiB`、通用文件 `≤ 25 MiB`，不受多模态审核图片帧数/像素上限限制）或修改任务内容

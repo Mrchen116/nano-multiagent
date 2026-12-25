@@ -514,6 +514,23 @@ struct AgentPendingOperation: Codable, Sendable, Equatable {
     var started_at: String? = nil
 }
 
+struct GuardrailStatus: Codable, Sendable, Equatable {
+    var enabled: Bool
+    var source: String
+    var model: String? = nil
+    var model_display_name: String? = nil
+
+    static func decode(from value: JSONValue?) -> GuardrailStatus? {
+        guard let obj = value?.objectValue, let enabled = obj["enabled"]?.boolValue else { return nil }
+        return GuardrailStatus(
+            enabled: enabled,
+            source: obj["source"]?.stringValue ?? (enabled ? "default_model" : "none"),
+            model: obj["model"]?.stringValue,
+            model_display_name: obj["model_display_name"]?.stringValue
+        )
+    }
+}
+
 struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
@@ -521,6 +538,7 @@ struct AgentCapabilities: Codable, Sendable {
     var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var guardrail: GuardrailStatus? = nil
     var desktop_permissions: DesktopPermissions? = nil
     func featuresForMode(mode: String, personal: Bool = false, mainRuntime: String = "dsh") -> [AgentFeature] {
         let role = personal ? "personal" : "root"

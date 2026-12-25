@@ -30,9 +30,9 @@ struct NodeRuntimeSettingsView: View {
                     CrewdenRow(
                         node.status != "online" ? L("节点当前离线", "Node offline") : L("暂不可编辑", "Editing unavailable"),
                         subtitle: node.status != "online"
-                            ? L("恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Reconnect to view or edit execution engines and approval model.")
+                            ? L("恢复在线后可查看或修改后台执行引擎与安全审核模型。", "Reconnect to view or edit execution engines and safety review model.")
                             : updateBlocked
-                                ? L("节点正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Node is updating or recovering. Wait until ready to edit these settings.")
+                                ? L("节点正在升级切换或恢复中，完成后可修改后台执行引擎与安全审核模型。", "Node is updating or recovering. Wait until ready to edit these settings.")
                                 : L("暂时无法编辑此节点的运行设置，请刷新状态后重试。", "Unable to edit this node's runtime settings right now. Refresh status and try again."),
                         symbol: node.status != "online" ? "wifi.slash" : "clock",
                         tone: .warm
@@ -131,38 +131,62 @@ struct NodeRuntimeSettingsView: View {
 
                 let approvalModelLabel: String = {
                     if draft.tool_approval_model.isEmpty {
-                        return L("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")
+                        if let defaultModel = capabilities.platform_default_model, !defaultModel.isEmpty {
+                            let label = models.first(where: { $0.name == defaultModel })?.displayLabel ?? defaultModel
+                            return L("自动跟随节点默认模型（\(label)）", "Auto follow node default (\(label))")
+                        }
+                        return L("自动跟随节点默认模型", "Auto follow node default")
                     }
                     return models.first(where: { $0.name == draft.tool_approval_model })?.displayLabel ?? draft.tool_approval_model
                 }()
 
                 CrewdenSection(
-                    L("工具审批模型", "Tool approval model"),
-                    footer: L("开启自动审批策略时用于评估命令与文件操作；切回默认后可在「模型服务」安全移除原占用模型。", "Used to review automatic tool approval requests; switch back to default before removing an in-use model.")
+                    L("安全审核模型", "Safety review model"),
+                    footer: L("统一用于全电脑的工具审批、外部引擎同事来信防注入、外发/图片防泄密审核与电脑操作审核；默认自动使用节点默认模型，也可指定轻量专用模型。", "Used node-wide for tool approval, inbound anti-injection, outbound/image privacy review, and computer-use review. Defaults to the node's default model or a dedicated lightweight model.")
                 ) {
-                    Menu {
-                        Picker(L("当前模型", "Model"), selection: Binding(
-                            get: { draft.tool_approval_model },
-                            set: { nextVal in
-                                success = nil; error = nil
-                                draft.tool_approval_model = nextVal
+                    if models.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            CrewdenRow(
+                                L("未配置 LLM API（仅基础规则保护）", "No LLM API configured (basic rules only)"),
+                                subtitle: L("配置任意轻量 LLM API 后，全电脑所有外部引擎助手将自动启用独立 AI 安全审核，无需更换外部引擎。", "Add any lightweight LLM API to automatically enable independent AI safety review for all external-engine assistants without switching engines."),
+                                symbol: "exclamationmark.shield",
+                                tone: .warm
+                            )
+                            NavigationLink {
+                                ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
+                            } label: {
+                                Text(L("前往模型设置补配 LLM API", "Open Model Services to add LLM API"))
+                                    .frame(maxWidth: .infinity)
                             }
-                        )) {
-                            Text(L("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")).tag("")
-                            if !draft.tool_approval_model.isEmpty && !models.contains(where: { $0.name == draft.tool_approval_model }) {
-                                Text(draft.tool_approval_model).tag(draft.tool_approval_model)
+                            .buttonStyle(.crewdenSecondaryFull)
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 12)
+                        }
+                    } else {
+                        Menu {
+                            Picker(L("当前模型", "Model"), selection: Binding(
+                                get: { draft.tool_approval_model },
+                                set: { nextVal in
+                                    success = nil; error = nil
+                                    draft.tool_approval_model = nextVal
+                                }
+                            )) {
+                                Text(L("自动跟随节点默认模型（默认）", "Auto follow node default (default)")).tag("")
+                                if !draft.tool_approval_model.isEmpty && !models.contains(where: { $0.name == draft.tool_approval_model }) {
+                                    Text(draft.tool_approval_model).tag(draft.tool_approval_model)
+                                }
+                                ForEach(models) { model in
+                                    Text(model.displayLabel).tag(model.name)
+                                }
                             }
-                            ForEach(models) { model in
-                                Text(model.displayLabel).tag(model.name)
+                        } label: {
+                            CrewdenRow(L("安全审核模型", "Safety review model"), subtitle: approvalModelLabel, symbol: "checkmark.shield", tone: .brand) {
+                                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                             }
                         }
-                    } label: {
-                        CrewdenRow(L("审批模型", "Approval model"), subtitle: approvalModelLabel, symbol: "checkmark.shield", tone: .warm) {
-                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
-                        }
+                        .buttonStyle(.plain)
+                        .disabled(saving)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(saving)
                 }
             } else {
                 Button(L("重试加载", "Retry")) {
@@ -183,7 +207,7 @@ struct NodeRuntimeSettingsView: View {
                 onSave: { Task { await save() } }
             )
         }
-        .navigationTitle(L("后台执行引擎与审批模型", "Engines & approval model"))
+        .navigationTitle(L("后台执行引擎与安全审核模型", "Engines & safety review model"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .nanoUnsavedChanges(dirty)
@@ -237,6 +261,7 @@ struct NodeRuntimeSettingsView: View {
             let res = try await client.updateNodeRuntimeSettings(nodeID: node.node_id, draft: draft)
             capabilities?.worker_runtimes = res.worker_runtimes
             capabilities?.tool_approval_model = res.tool_approval_model
+            capabilities?.guardrail = res.guardrail
             let enabled = res.worker_runtimes.filter(\.enabled).map(\.runtime)
             let committed = NodeRuntimeSettingsDraft(
                 worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.ordered(enabled),

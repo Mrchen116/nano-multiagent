@@ -171,7 +171,7 @@ function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => 
     case 'verification_timeout':
       return text(`模型验证超时${statusTag}。请确认这台电脑可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this computer can reach the service and retry.`);
     case 'in_use':
-      return text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message);
+      return text('此模型仍被助手或安全审核模型使用，请先更换对应模型，再移除。', error.message);
     case 'busy':
       return text('这台电脑正在处理另一项模型修改，请等待完成。', error.message);
     case 'conflict':
@@ -663,19 +663,37 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     </form> : <>
       {!heading && <div className="model-list-heading"><h2>{text('已连接的服务', 'Connected services')}</h2>{addButton}</div>}
       {feedback}
-      {removing && <div className="model-notice model-error"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除这台电脑上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
+      {removing && <div className="model-notice model-error" data-testid="model-remove-confirm"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除这台电脑上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
+        {data && data.services.length === 1 && (
+          <p data-testid="model-remove-last-guardrail-warning" style={{ fontWeight: 600 }}>
+            {text(
+              '注意：这是该电脑上最后一个 LLM API 服务商。移除后，此电脑上所有外部引擎助手将退回基础规则保护，独立 AI 安全审核（防注入、防泄密与电脑操作审核）将关闭。',
+              'Warning: this is the last LLM API provider on this computer. Removing it disables independent AI safety review and returns external-engine assistants to basic rule protection only.',
+            )}
+          </p>
+        )}
         {data && removing.revision !== data.revision && <p>{text('配置已更新。请保留并重新选择最新列表中的服务。', 'Configuration changed. Keep this service and select it again from the latest list.')}</p>}
         <div className="model-actions"><button disabled={!canWrite || removing.revision !== data?.revision} onClick={() => mutation.mutate({ action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
       {heading && !!data?.services.length && !offline && <p className="model-list-hint">
-        {text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
+        {data.guardrail?.enabled
+          ? text(
+              `独立 AI 安全审核已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「助手设置」或「电脑详情」中调整。`,
+              `Independent AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust models in Assistant or Computer settings.`,
+            )
+          : text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
       </p>}
       <div className="model-card">
         {!data ? <p>{offline ? text('连接后即可读取模型服务。', 'Reconnect to load model services.') : text('正在读取模型服务…', 'Loading model services…')}</p> : data.services.length ? data.services.map(service => {
           const serviceTitle = service.provider === 'openai-codex' && (!service.display_name || service.display_name === 'openai-codex' || /codex/i.test(service.display_name))
             ? 'ChatGPT'
             : service.display_name;
+          const activeGuardrailModel = data.guardrail?.enabled ? data.guardrail.model : null;
+          const serviceHasGuardrail = Boolean(
+            activeGuardrailModel &&
+              service.models.some(m => m.name === activeGuardrailModel || m.id === activeGuardrailModel || `${service.provider}:${m.id}` === activeGuardrailModel),
+          );
           return <div className="model-service-row" key={service.provider}>
-          <div className="model-service-info"><h3>{serviceTitle}</h3>
+          <div className="model-service-info"><h3>{serviceTitle}{serviceHasGuardrail && <span className="pa-guardrail-pill enabled" style={{ marginLeft: 8 }} data-testid="model-service-guardrail-badge">{text('✓ 安全审核', '✓ Safety review')}</span>}</h3>
             <small>{service.provider === 'openai-codex' ? text('ChatGPT 订阅', 'ChatGPT subscription') : service.source === 'custom' ? text('自定义 API', 'Custom API') : catalog.find(p => p.provider === service.source)?.display_name || service.source}</small>
           </div>
           <div className="model-row-actions">
@@ -685,16 +703,32 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           <details className="model-inventory">
             <summary>{text(`已配置 ${service.models.length} 个模型`, `${service.models.length} model${service.models.length === 1 ? '' : 's'} configured`)}</summary>
             <ul>
-              {service.models.map(model => (
-                <li key={model.id}>
-                  {model.display_name && model.display_name !== model.id && <strong>{model.display_name}</strong>}
-                  <code>{model.id}</code>
-                </li>
-              ))}
+              {service.models.map(model => {
+                const isGuardrailModel = Boolean(
+                  activeGuardrailModel &&
+                    (model.name === activeGuardrailModel || model.id === activeGuardrailModel || `${service.provider}:${model.id}` === activeGuardrailModel),
+                );
+                return (
+                  <li key={model.id}>
+                    {model.display_name && model.display_name !== model.id && <strong>{model.display_name}</strong>}
+                    <code>{model.id}</code>
+                    {isGuardrailModel && <span className="pa-guardrail-pill enabled" style={{ marginLeft: 6 }} data-testid="model-item-guardrail-badge">{text('✓ 安全审核', '✓ Safety review')}</span>}
+                  </li>
+                );
+              })}
             </ul>
           </details>
         </div>;
-        }) : !offline && <div className="model-empty"><h3>{text('还没有模型服务', 'No model services yet')}</h3><p>{text('添加一个 API 服务，供这台电脑上的助手使用。', 'Add an API service for assistants on this computer.')}</p></div>}
+        }) : !offline && <div className="model-empty" data-testid="models-empty-dual-purpose">
+          <h3>{text('还没有配置 LLM API 模型服务', 'No LLM API model services yet')}</h3>
+          <p>{text('在这台电脑添加 LLM API 服务有两个用途：', 'Adding an LLM API service on this computer serves two purposes:')}</p>
+          <p style={{ marginTop: 6 }}>
+            {text(
+              '1. 作为内置引擎助手的主模型；2. 即使助手使用 Codex / Claude Code / Antigravity / 自定义 ACP 等外部引擎，添加任意轻量 LLM API 即可自动为全电脑开启独立 AI 安全审核（个人助手防注入、防泄密与电脑操作审核）。',
+              '1. Power built-in engine assistants; 2. Even if your assistants run on external engines (Codex, Claude Code, Antigravity, or custom ACP), adding any lightweight LLM API automatically enables independent AI safety review (PA anti-injection, disclosure review, and computer-use review) node-wide.',
+            )}
+          </p>
+        </div>}
       </div>
     </>}
     {!firstConnection && codex && !codexConnected && <details className="model-subscription" open={authorization || undefined}>

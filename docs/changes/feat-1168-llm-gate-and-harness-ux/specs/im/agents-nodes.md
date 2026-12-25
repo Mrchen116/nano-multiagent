@@ -19,7 +19,7 @@
 
 #### Scenario: 编辑模型服务的验证反馈
 - **WHEN** 用户在 Web、桌面或 iOS 编辑服务
-- **THEN** 说明验证范围遵循[节点的按实际变化验证规则](../gateway/agent-capabilities.md#scenario-按实际变化验证)，保存成功时不暗示全部模型都通过了本次试答。
+- **THEN** 说明验证范围遵循 `docs/specs/gateway/agent-capabilities.md`（按实际变化验证），保存成功时不暗示全部模型都通过了本次试答。
 - **AND** 验证失败保留草稿，可继续修改。展示节点返回的出错模型和 HTTP 状态。403 提示检查模型权限与服务访问策略。
 
 #### Scenario: 未完成保存保留草稿

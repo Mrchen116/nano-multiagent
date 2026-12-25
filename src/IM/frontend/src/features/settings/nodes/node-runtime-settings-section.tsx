@@ -9,6 +9,7 @@ import {
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import {
   AgentConfigRequestError,
@@ -77,8 +78,8 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "unregistered_approval_model" || detail.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选工具审批模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
-      : "The selected tool approval model is not registered on this computer.";
+      ? "所选安全审核模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
+      : "The selected safety review model is not registered on this computer.";
   }
   if (code === "invalid_worker_runtimes") {
     return zh
@@ -217,6 +218,7 @@ export function NodeRuntimeSettingsSection({
                 ...prev,
                 worker_runtimes: res.worker_runtimes,
                 tool_approval_model: res.tool_approval_model,
+                ...(res.guardrail !== undefined ? { guardrail: res.guardrail } : {}),
               }
             : prev,
       );
@@ -327,7 +329,7 @@ export function NodeRuntimeSettingsSection({
   return (
     <section className="node-runtime-section" data-testid="node-runtime-settings">
       <div className="node-runtime-head">
-        <h4 className="node-runtime-title">{text("后台执行引擎与审批模型", "Execution engines & approval model")}</h4>
+        <h4 className="node-runtime-title">{text("后台执行引擎与安全审核模型", "Execution engines & safety review model")}</h4>
         {canManage && (
           <div className="node-runtime-head-actions">
             <button
@@ -356,16 +358,16 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "选择全局助手可用的执行引擎和工具自动审批模型。修改后立即生效。",
-          "Control which execution engines this computer exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
+          "管理这台电脑开放的执行引擎以及全节点独立 AI 安全审核模型（覆盖个人助手防注入/防泄密、电脑操作审核与内置引擎工具审批）。修改后立即生效。",
+          "Manage enabled execution engines and the node-wide independent AI safety review model (PA anti-injection/disclosure, computer use, and built-in tool approval). Changes apply live.",
         )}
       </p>
 
       {!canManage ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {offline
-            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Computer is offline. Reconnect to view or edit execution engines and approval model.")
-            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
+            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与安全审核模型。", "Computer is offline. Reconnect to view or edit execution engines and safety review model.")
+            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与安全审核模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
         </p>
       ) : capabilitiesQuery.isPending ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
@@ -524,37 +526,73 @@ export function NodeRuntimeSettingsSection({
             })}
           </div>
 
-          <div className="node-runtime-field">
+          <div className="node-runtime-field" data-testid="node-guardrail-model-section">
             <label htmlFor={`node-tool-approval-model-${nodeId}`}>
-              {text("工具审批模型", "Tool approval model")}
+              {text("安全审核模型", "Safety review model")}
             </label>
-            <select
-              id={`node-tool-approval-model-${nodeId}`}
-              className="node-runtime-select"
-              disabled={saveMutation.isPending}
-              value={approvalModel}
-              onChange={(event) => {
-                setSaveSuccess(null);
-                setSaveError(null);
-                setApprovalModel(event.target.value);
-              }}
-            >
-              <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")}</option>
-              {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel}</option>}
-              {models.map((model) => (
-                <option key={model.name} value={model.name}>
-                  {model.display_name && model.display_name !== model.name
-                    ? `${model.display_name} (${model.name})`
-                    : model.name}
-                </option>
-              ))}
-            </select>
-            <span className="node-runtime-meta">
-              {text(
-                "开启自动审批策略时用于判断命令/文件操作是否放行；切回默认后可在「模型」页安全移除原占用模型。",
-                "Used to evaluate automatic tool approval requests; switch back to default to free a model for removal.",
-              )}
-            </span>
+            {models.length === 0 ? (
+              <div
+                className="pa-guardrail-card warning"
+                style={{ margin: "4px 0 0" }}
+                data-testid="node-guardrail-zero-api-guide"
+              >
+                <div className="pa-guardrail-head">
+                  <strong>{text("未启用独立 AI 安全审核（尚未配置 LLM API）", "Independent AI safety review is off (no LLM API configured)")}</strong>
+                </div>
+                <p>
+                  {text(
+                    "只要为这台电脑添加任意轻量 LLM API，即可自动为所有外部引擎助手开启独立 AI 安全审核（个人助手防注入/防泄密与电脑操作审核），无需更换助手引擎。",
+                    "Add any lightweight LLM API on this computer to automatically enable independent AI safety review (PA anti-injection/disclosure and computer use) for all external-engine assistants.",
+                  )}
+                </p>
+                <div className="pa-guardrail-actions">
+                  <Link
+                    className="pa-guardrail-cta"
+                    data-testid="node-guardrail-add-api-link"
+                    to={`/settings/models?node=${encodeURIComponent(nodeId)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
+                  >
+                    {text("前往「模型」添加轻量 LLM API", "Add lightweight LLM API under Models")}
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <>
+                <select
+                  id={`node-tool-approval-model-${nodeId}`}
+                  className="node-runtime-select"
+                  disabled={saveMutation.isPending}
+                  value={approvalModel}
+                  onChange={(event) => {
+                    setSaveSuccess(null);
+                    setSaveError(null);
+                    setApprovalModel(event.target.value);
+                  }}
+                >
+                  <option value="">
+                    {capabilitiesQuery.data?.platform_default_model
+                      ? text(
+                          `自动使用默认模型（外部引擎用 ${capabilitiesQuery.data.platform_default_model}，内置引擎跟随各自模型）`,
+                          `Auto default (${capabilitiesQuery.data.platform_default_model} for external engines; own model for built-in)`,
+                        )
+                      : text("自动使用节点默认模型（默认）", "Auto use node default model (default)")}
+                  </option>
+                  {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel}</option>}
+                  {models.map((model) => (
+                    <option key={model.name} value={model.name}>
+                      {model.display_name && model.display_name !== model.name
+                        ? `${model.display_name} (${model.name})`
+                        : model.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="node-runtime-meta">
+                  {text(
+                    "覆盖个人助手入站防注入/出站防泄密、电脑操作审核与内置引擎工具审批；可指定更轻快便宜的专用模型，或切回默认以释放原模型。",
+                    "Covers PA inbound anti-injection / outbound privacy review, computer-use review, and built-in tool approvals. Pin a lightweight model or switch back to default to free a model.",
+                  )}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="node-runtime-footer">

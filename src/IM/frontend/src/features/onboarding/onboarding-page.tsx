@@ -148,6 +148,12 @@ export function OnboardingPage() {
   const [editingModel, setEditingModel] = useState(false);
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
   const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
+  const [addingGuardrailApi, setAddingGuardrailApi] = useState(false);
+  const [preservedCli, setPreservedCli] = useState<{
+    runtime: Exclude<MainAgentRuntime, 'dsh'>;
+    model: string;
+    effort: string;
+  } | null>(null);
   const [cliRuntime, setCliRuntime] = useState<Exclude<MainAgentRuntime, 'dsh'> | null>(
     draft.mainRuntime && isExternalCliMainRuntime(draft.mainRuntime) ? draft.mainRuntime : null,
   );
@@ -415,6 +421,36 @@ export function OnboardingPage() {
   function modelConnected(id?:string) {
     setSetupReceipt(id && currentNodeId ? {nodeId:currentNodeId,id} : undefined);
     usage.milestone('model_ready')();
+    if (addingGuardrailApi && preservedCli) {
+      setStep2Tab('cli');
+      setCliRuntime(preservedCli.runtime);
+      setCliModel(preservedCli.model);
+      setCliEffort(preservedCli.effort);
+      setAddingGuardrailApi(false);
+      setPreservedCli(null);
+      setEditingModel(false);
+      void cache.invalidateQueries({ queryKey: ['node-setup', user.id, currentNodeId] });
+    }
+    setViewStep(2);
+  }
+  function startAddGuardrailApi() {
+    const rt = (cliRuntime ?? selectedCliEntry?.runtime) as Exclude<MainAgentRuntime, 'dsh'> | undefined;
+    if (!rt) return;
+    setPreservedCli({ runtime: rt, model: cliModel, effort: cliEffort });
+    setAddingGuardrailApi(true);
+    setStep2Tab('api');
+    setViewStep(1);
+  }
+  function cancelAddGuardrailApi() {
+    if (preservedCli) {
+      setStep2Tab('cli');
+      setCliRuntime(preservedCli.runtime);
+      setCliModel(preservedCli.model);
+      setCliEffort(preservedCli.effort);
+    }
+    setAddingGuardrailApi(false);
+    setPreservedCli(null);
+    setEditingModel(false);
     setViewStep(2);
   }
   const submitted = create.variables;
@@ -629,7 +665,20 @@ export function OnboardingPage() {
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
             {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('可使用本机已登录的 CLI（免配 API），或配置你自己的 LLM API 服务商。', 'Run directly on a signed-in local CLI without an API key, or connect your own LLM API provider.')}</p>
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('补配轻量 LLM API 开启安全审核', 'Add lightweight LLM API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{addingGuardrailApi ? text(`完成后将保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」作为主引擎，并自动为这台电脑开启独立 AI 安全审核。`, `Your "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" main engine will be preserved, and independent AI safety review will turn on automatically.`) : text('外部引擎（本机 CLI / 自定义 ACP）与 LLM API 可同时配置、互不冲突：任选其一即可开始，也可随时补配轻量 LLM API 开启独立 AI 安全审核。', 'Local external engines (CLI / custom ACP) and LLM APIs work together—pick either to start, and add a lightweight LLM API anytime for independent AI safety review.')}</p>
+            {addingGuardrailApi && (
+              <div className="desktop-server-callout" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }} data-testid="onboarding-guardrail-api-banner">
+                <span>
+                  {text(
+                    `正在为外部引擎补配轻量安全审核 API（完成后保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」为主引擎）`,
+                    `Adding lightweight safety-review API (keeping "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" as main engine)`,
+                  )}
+                </span>
+                <button type="button" className="onboarding-link" data-testid="onboarding-guardrail-cancel-btn" onClick={cancelAddGuardrailApi}>
+                  {text('取消并返回创建页', 'Cancel & return')}
+                </button>
+              </div>
+            )}
             {canReuseSoloModels && (
               <div className="desktop-server-callout" style={{ marginBottom: 16 }} data-testid="onboarding-solo-models-banner">
                 <strong>{text('检测到本机团队已配置模型服务（无需重新填写 API Key）', 'Model services found in your local crew (no need to re-enter API keys)')}</strong>
@@ -918,7 +967,15 @@ export function OnboardingPage() {
                   <p className="onboarding-scope-help">{scope === 'owner_only'
                     ? text('对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。', 'Hidden from teammates and never messages externally; still silently observes allowed chats.')
                     : text('团队同事可见并可发起协作；创建后随时可在设置中调整。', 'Visible to teammates for collaboration; change anytime in settings.')}</p>
-                  <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope={scope === 'owner_only'} />
+                  <PersonalAgentPrivacyNote
+                    onboarding
+                    runtime={effectiveMainRuntime}
+                    privateScope={scope === 'owner_only'}
+                    soloMode={isSoloPersonalOnly}
+                    guardrail={setup.data?.guardrail}
+                    nodeId={currentNodeId}
+                    onConfigureGuardrailApi={effectiveMainRuntime !== 'dsh' && !setup.data?.guardrail?.enabled ? startAddGuardrailApi : undefined}
+                  />
                 </div>
               )}
             </div>
@@ -933,7 +990,6 @@ export function OnboardingPage() {
               </span>
             </div>
             <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={working}/>
-            {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {!create.error && modelReady && <RuntimeFeedback check={check} intent="create"
@@ -949,7 +1005,10 @@ export function OnboardingPage() {
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           {step === 3 && personal.data?.creation && <PersonalAgentPrivacyNote onboarding
             runtime={retryRuntime ?? (step2CanContinue ? effectiveMainRuntime : undefined)}
-            privateScope={isSoloPersonalOnly || (existingAgent?.collaboration_scope ?? personal.data.creation.collaboration_scope ?? scope) === 'owner_only'} />}
+            privateScope={isSoloPersonalOnly || (existingAgent?.collaboration_scope ?? personal.data.creation.collaboration_scope ?? scope) === 'owner_only'}
+            soloMode={isSoloPersonalOnly}
+            guardrail={setup.data?.guardrail}
+            nodeId={currentNodeId} />}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && (showStep1Footer || usage.choice) && <div className="onboarding-footer onboarding-create-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{usage.choice}{step1RightAction}</div>}

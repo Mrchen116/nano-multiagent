@@ -42,6 +42,7 @@ struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
     var node_id: String
     var worker_runtimes: [WorkerRuntimeCatalogItem]
     var tool_approval_model: String? = nil
+    var guardrail: GuardrailStatus? = nil
 }
 
 extension NodeWorkersRefreshResponse: IMHTTPReply {

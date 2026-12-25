@@ -361,13 +361,19 @@ export function CustomAcpWorkerModal({
               className="acp-modal-input acp-modal-mono"
               type="text"
               value={mode}
-              placeholder={text("留空表示保持该引擎默认模式", "Leave empty to keep target default mode")}
+              placeholder={text("例如：auto（留空表示保持该引擎默认模式）", "e.g. auto (leave empty for target default mode)")}
               disabled={submitting}
               onChange={(e) => {
                 setMode(e.target.value);
                 setLocalError(null);
               }}
             />
+            <div className="acp-modal-callout info" data-testid="acp-mode-auto-hint">
+              {text(
+                "权限模式建议：外部引擎各自管理单机工具权限，Crewden 不在其上叠加第二层工具审批。为兼顾安全与流畅体验，建议按目标引擎文档填写类似 auto /「帮我审批」的权限模式（不同引擎名称可能不同，留空则沿用其默认模式）。",
+                "Permission mode tip: external engines manage their own single-machine tool permissions without a second host tool gate. For the best balance of safety and smoothness, consider setting an auto / approval-assist mode supported by your engine (leave empty for default).",
+              )}
+            </div>
           </div>
 
           <div className="acp-modal-field">
@@ -388,6 +394,12 @@ export function CustomAcpWorkerModal({
                 "Stored in a protected local secrets file on this node. Values are never echoed back or shared with other engines.",
               )}
             </span>
+            <div className="acp-modal-callout neutral" data-testid="acp-env-guardrail-note">
+              {text(
+                "边界说明：此处环境变量仅供该 ACP 引擎子进程私用，不会作为平台级独立 AI 安全审核（LLM Gate）的凭据；如需为该电脑开启独立安全审核，请在「模型」页添加轻量 LLM API。",
+                "Boundary: these environment variables are private to this ACP engine subprocess and are never used as platform LLM Gate credentials. To enable independent AI safety review on this computer, add a lightweight LLM API under Models.",
+              )}
+            </div>
 
             {existingEnvRows.length > 0 && (
               <div className="acp-modal-env-list" data-testid="acp-existing-env-list">

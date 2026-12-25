@@ -76,6 +76,7 @@ struct AssistantCreationDraft: Equatable {
     }
 
     func privacyNotice(for state: NativePersonalAgentState?, teamDiscoveryEnabled: Bool) -> PersonalAssistantPrivacyNotice? {
+        guard teamDiscoveryEnabled else { return nil }
         let binding = state?.binding
         if let creation = state?.creation {
             // Until a profile is committed, a binding reports dsh even for an external operation.
@@ -88,8 +89,7 @@ struct AssistantCreationDraft: Equatable {
             }
         }
         guard mainRuntime != "dsh" else { return nil }
-        let scope = teamDiscoveryEnabled ? collaborationScope : "owner_only"
-        return scope == "team" ? .team : .privateForwarding
+        return collaborationScope == "team" ? .team : .privateForwarding
     }
 
     mutating func submission(for state: NativePersonalAgentState, teamDiscoveryEnabled: Bool = true) -> [String: JSONValue] {
@@ -174,6 +174,7 @@ struct PersonalAssistantSetup: View {
         let default_model: String
         let models: [Choice]
         let main_runtimes: [WorkerRuntimeCatalogItem]?
+        let guardrail: GuardrailStatus?
         var apiModels: [String] { models.map(\.model).filter { !$0.isEmpty } }
         var catalog: MainRuntimeCatalog { .init(hasAPI: !apiModels.isEmpty, entries: main_runtimes) }
         var ready: Bool { catalog.hasReadyRuntime }
@@ -228,7 +229,14 @@ struct PersonalAssistantSetup: View {
                             }
                         }
                         if let notice = draft.privacyNotice(for: personal, teamDiscoveryEnabled: teamDiscoveryEnabled) {
-                            PersonalAssistantPrivacyNote(notice: notice)
+                            PersonalAssistantPrivacyNote(
+                                notice: notice,
+                                guardrail: setup?.guardrail,
+                                offline: node?.status != "online",
+                                client: client,
+                                nodeID: draft.nodeID,
+                                nodeName: node?.name
+                            )
                         }
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
@@ -566,37 +574,101 @@ enum PersonalAssistantPrivacyNotice {
     var message: String {
         switch self {
         case .team:
-            return L("助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。", "Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+            return L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。你仍可直接创建，也建议随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. You can still continue, or add a lightweight LLM API anytime while keeping your external engine.")
         case .unknownTeam:
-            return L("如果使用外部引擎，Crewden 不会在助手回复同事前额外检查私人信息。建议使用内置引擎（LLM API）获得这项保护。", "If you use an external engine, Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+            return L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查。可随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet, so independent AI safety review won’t run during team collaboration. Add a lightweight LLM API anytime while keeping your external engine.")
         case .privateForwarding:
-            return L("使用外部引擎时，向你名下的团队公开或项目级助手转发内容没有额外的隐私检查。建议使用内置引擎（LLM API）。", "With an external engine, messages forwarded to your own team-public or project assistants get no extra privacy check. We recommend the built-in engine (LLM API).")
+            return L("私有模式仅对你自己和名下助手可见；如需为转发给团队/项目助手的内容或电脑操作增加独立 AI 安全复查，可随时为这台电脑补配轻量 LLM API（无需更换外部引擎）。", "Private scope is visible only to you and your own assistants. Add a lightweight LLM API on this computer anytime for independent AI safety review without changing your external engine.")
         }
     }
 }
 
 struct PersonalAssistantPrivacyNote: View {
     let notice: PersonalAssistantPrivacyNotice
-    @State private var showDetails = false
+    var guardrail: GuardrailStatus? = nil
+    var offline: Bool = false
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var nodeName: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(notice.message)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button { showDetails.toggle() } label: {
-                    Image(systemName: "questionmark.circle").font(.body)
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
+        if offline && guardrail == nil {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(L("电脑当前离线，暂无法确认独立 AI 安全审核状态", "Computer offline — safety review status unavailable"), systemImage: "shield.slash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(L("恢复在线后将自动同步此电脑的 LLM API 与独立安全审核状态。", "Reconnect this computer to refresh its LLM API and independent safety review status."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            .fixedSize(horizontal: false, vertical: true)
+        } else if let guardrail, guardrail.enabled {
+            let modelLabel = guardrail.model_display_name ?? guardrail.model ?? L("节点默认模型", "Node default model")
+            let sourceText = guardrail.source == "explicit"
+                ? L("指定安全审核模型", "Dedicated safety review model")
+                : L("自动使用默认模型", "Auto node default")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
+                    Text(L("独立 AI 安全审核已开启", "Independent AI safety review is on"))
+                        .font(.subheadline.weight(.semibold))
+                    if offline {
+                        CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
+                    }
                 }
-                .accessibilityLabel(L("了解隐私检查", "About privacy checks"))
-                .tint(NanoTheme.accent)
+                Text(L("当前审核模型：\(modelLabel)（\(sourceText)）。即使使用外部引擎，同事来信防注入、外发/图片防泄密审核与电脑操作审核均由独立模型自动复查。", "Active review model: \(modelLabel) (\(sourceText)). Even with an external engine, inbound anti-injection, outbound/image privacy checks, and computer-use actions are automatically reviewed."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            if showDetails {
-                Text(L("你可以继续使用外部引擎，无需配置 API。即使设为私有，转给你名下团队公开或项目级助手的内容也没有这道检查。电脑和聊天权限仍然生效。", "You can keep using an external engine without setting up an API. Even in Private mode, forwarding to your own team-public or project assistants skips this check. Computer and chat permissions still apply."))
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.green.opacity(0.28), lineWidth: 1) }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            let isWarning = notice != .privateForwarding
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: isWarning ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
+                        .foregroundStyle(isWarning ? .orange : .secondary)
+                    Text(isWarning
+                         ? L("未开启独立 AI 安全审核（仅基础规则保护）", "Independent AI safety review is off (basic rules only)")
+                         : L("当前仅基础规则保护（私有模式）", "Basic rule protection only (Private scope)"))
+                        .font(.subheadline.weight(.semibold))
+                    if offline {
+                        CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
+                    }
+                }
+                Text(notice.message)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                Text(L("确定性硬边界（聊天权限矩阵、排除会话、黑名单、外部事件拦截与系统剪贴板保护）仍全程强制生效；补配任意轻量 LLM API 后，全电脑所有外部引擎助手将自动启用独立 AI 安全审核。", "Deterministic boundaries (chat access matrix, excluded chats, blocked contacts, external-event fail-closed, and clipboard protection) always stay enforced. Adding any lightweight LLM API automatically enables independent review node-wide."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !offline, let client, let nodeID, !nodeID.isEmpty {
+                    NavigationLink {
+                        ModelServicesView(client: client, nodeID: nodeID, nodeName: nodeName)
+                    } label: {
+                        Text(L("配置轻量 LLM API 开启审核（保留当前外部引擎）", "Add lightweight LLM API (keep current engine)"))
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                    .padding(.top, 2)
+                }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background((isWarning ? Color.orange.opacity(0.1) : NanoTheme.canvas), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if isWarning {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
