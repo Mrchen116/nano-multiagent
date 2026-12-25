@@ -514,23 +514,6 @@ struct AgentPendingOperation: Codable, Sendable, Equatable {
     var started_at: String? = nil
 }
 
-struct GuardrailStatus: Codable, Sendable, Equatable {
-    var enabled: Bool
-    var source: String
-    var model: String? = nil
-    var model_display_name: String? = nil
-
-    static func decode(from value: JSONValue?) -> GuardrailStatus? {
-        guard let obj = value?.objectValue, let enabled = obj["enabled"]?.boolValue else { return nil }
-        return GuardrailStatus(
-            enabled: enabled,
-            source: obj["source"]?.stringValue ?? (enabled ? "default_model" : "none"),
-            model: obj["model"]?.stringValue,
-            model_display_name: obj["model_display_name"]?.stringValue
-        )
-    }
-}
-
 struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
