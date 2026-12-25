@@ -110,8 +110,20 @@ Agent 新建页与编辑页的主模型选择器仍在原位置。备用模型�
 - **GIVEN** IM 已保存一个 Agent 配置 operation，Gateway 已落盘候选配置和 applied receipt
 - **WHEN** ACK frame 丢失、连接重连或 IM 在 profile 持久化前重启
 - **THEN** IM 使用同一 operation id 重试或查询 Gateway operation status
-- **AND** 结果仍不可确认时 API 返回 `503 config_apply_pending`，页面显示正在确认且禁止重复编辑，不把旧 profile 显示为已经保存的当前配置
+- **AND** 结果仍不可确认时 API 返回结构化 `503 config_apply_pending`（可含 `operation_id`、`changed_keys`、`reason`、`started_at`），不把旧 profile 显示为已经保存的当前配置；节点重连同样自动触发未决操作收敛
 - **AND** 完整请求已收到后，HTTP 连接允许等待既有节点确认流程返回；不因短于该流程的 socket 空闲超时提前断开。请求体接收时限与大小限制继续生效。
+
+#### Scenario: 独立能力开关单项即时提交与忙碌等待非阻塞收敛
+- **GIVEN** 节点在线且用户位于「能力管理」或「自动化」页
+- **WHEN** 用户拨动任意独立能力开关（含 `computer_use`、其他 Features、单项 Tool 或 Skill）
+- **THEN** 通过依赖与占用校验后立即以服务端已确认配置为基线提交该项变更，无二次确认弹窗，能力管理页不显示底部整页保存栏；基本资料、模型/引擎/推理强度与 Heartbeat 间隔表单保留整组保存且互不干扰
+- **AND** 若助手正在执行回复，节点在进入 `apply` 阶段后短宽限内快返 `pending`（`reason: waiting_idle`）并在后台完成应用后主动向 IM 上报 `agent.config.apply.result`；IM 收敛落账后广播 `agent.config.updated`，前端原位或以非遮挡后台轻提示更新结果
+- **AND** `pending_operation` 存在期间，`GET /im/v1/agents/:agent_id/settings` 采用缓存优先策略（不因慢节点 RPC 阻塞）保留返回在线节点已缓存的 `live_capabilities` 与结构化 `pending_operation`（冷缓存时回退快照展示，`?refresh=1` 触发实时探测），前端（Web/Desktop/iOS）不清空工具/技能目录、不阻断离开或切去聊天，也不因后台刷新造成垂直布局跳动
+
+#### Scenario: 电脑操作开关与本机桌面权限分层呈现
+- **GIVEN** 节点能力目录携带只读 `desktop_permissions` 快照且 `computer_use` 已开启
+- **WHEN** macOS 节点缺少「辅助功能」或「屏幕录制」权限
+- **THEN** 「电脑操作」开关保持开启态，页面分层展示「本机桌面权限」缺项说明并指名运行电脑，提供「重新检测」入口以 `GET /im/v1/agents/:agent_id/settings?refresh=1` 绕过缓存刷新权限状态
 
 #### Scenario: 配置接口遇到代理错误页面
 - **WHEN** 加载或保存 Agent 配置时，代理返回 HTML 或其他非业务 JSON 错误
@@ -1634,3 +1646,11 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 切换预告与恢复
 - **WHEN** 主人切换已保存的架构
 - **THEN** 保存前预告开启新上下文和历史保留。忙碌时说明如何结束工作或收回话题，明确拒绝时保留草稿可重试，结果未定时显示待确认并恢复原操作。
+
+### Requirement: 电脑操作权限引导与故障恢复
+#### Scenario: 区分网页可用与实际缺失的 Mac 权限
+- **WHEN** 助手开启「电脑操作」且运行在在线 macOS 节点上，客户端展示其能力页
+- **THEN** 权限齐备（`ready`）时保持安静不弹警告卡；缺少权限（`needs_permissions`）时区分说明当前可操作网页以及操作 Mac 应用实际缺少的权限项，明确指示在系统设置中勾选「Cua Driver」；在运行该助手的本机 Mac Desktop 提供一键「打开系统设置」且切回窗口自动复检（不依赖手动「重新检测」），在 iPhone 或其他设备上明确指明目标电脑名并在回前台时自动刷新。
+#### Scenario: 组件未启动时提供一键重试恢复
+- **WHEN** `desktop_permissions.state` 为 `start_failed` 或 `not_installed`
+- **THEN** 卡片与生效提示均不引导用户手工安装或寻找 `CuaDriver`，而是提供「重试」按钮调用 `POST /im/v1/nodes/:node_id/desktop-control/ensure` 触发节点修复并刷新能力状态。

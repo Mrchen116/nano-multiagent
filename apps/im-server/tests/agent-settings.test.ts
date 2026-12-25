@@ -121,7 +121,7 @@ it('persists only selected display metadata and reads committed settings while o
     expect(changed.display.data.skills.find((s:any)=>s.name==='enabled').enabled).toBe(false);
     db.prepare("INSERT INTO agent_config_operations(operation_id,root_operation_id,agent_id,owner_id,node_id,operation_kind,status,candidate_json,candidate_fingerprint,created_at,updated_at) VALUES('pending','pending','a','o1','n','update','pending','{\"secret\":true}','hash',datetime('now'),datetime('now'))").run();
     const pending=(await app.inject('/im/v1/agents/a/settings')).json();
-    expect(pending.pending_operation).toEqual({operation_id:'pending',status:'pending'}); expect(pending.config.profile_version).toBe(2); expect(JSON.stringify(pending)).not.toContain('secret');
+    expect(pending.pending_operation).toMatchObject({operation_id:'pending',status:'pending',started_at:expect.any(String)}); expect(pending.config.profile_version).toBe(2); expect(JSON.stringify(pending)).not.toContain('secret');
     db.prepare('UPDATE node_binding_state SET node_epoch=2').run();
     expect((await app.inject('/im/v1/agents/a/settings')).json().display).toMatchObject({source:'unavailable',data:null});
   } finally {await app.close();}
@@ -567,6 +567,204 @@ it('projects three-state cron status, rejects malformed cron jobs without status
     const invalidLive = await app.inject('/im/v1/agents/a/settings/sections/cron');
     expect(invalidLive.statusCode, invalidLive.body).toBe(200);
     expect(invalidLive.json()).toMatchObject({ source: 'unavailable', data: null, error: { code: 'read_failed' } });
+  } finally {
+    await app.close();
+  }
+});
+
+it('keeps cached live_capabilities with desktop_permissions while pending, returns structured pending_operation, absorbs async settled result, and supports refresh=1', async () => {
+  const { Gateway } = await import('../src/gateway.js');
+  const { app, ctx, db, connection } = setup();
+  const gateway = new Gateway(ctx);
+  gateway.nodes.set('n', connection);
+  const configEvents: Array<{ eventType: string; payload: Record<string, unknown> }> = [];
+  ctx.gateway.publishAgentConfigUpdated = (event: any) => {
+    configEvents.push({ eventType: 'agent.config.updated', payload: event });
+  };
+  let desktopAccessible = false;
+  let applyCalls = 0;
+  let lastApply: { operation_id: string; candidate_fingerprint: string; agent: Record<string, unknown> } | null = null;
+  let catalogCalls = 0;
+  ctx.gateway.request = async (_node, action, payload) => {
+    if (action === 'agent.capabilities.resolve') {
+      catalogCalls += 1;
+      return {
+        capabilities: {
+          ...capabilities,
+          tools: [
+            ...capabilities.tools,
+            { name: 'computer_use', description: 'Desktop control' },
+            { name: 'send_message', description: 'Send' },
+            { name: 'skill', description: 'Skill' },
+            { name: 'task_graph', description: 'Task graph' },
+            { name: 'read', description: 'Read' },
+          ],
+          desktop_permissions: {
+            platform: 'darwin',
+            available: true,
+            accessibility: desktopAccessible,
+            screen_recording: true,
+          },
+        },
+      };
+    }
+    if (action === 'agent.config.apply') {
+      applyCalls += 1;
+      lastApply = {
+        operation_id: payload.operation_id,
+        candidate_fingerprint: payload.candidate_fingerprint,
+        agent: payload.agent,
+      };
+      return {
+        status: 'pending',
+        reason: 'waiting_idle',
+        operation_id: payload.operation_id,
+        candidate_fingerprint: payload.candidate_fingerprint,
+      };
+    }
+    if (action === 'agent.config.operation.status') {
+      return {
+        status: 'pending',
+        reason: 'waiting_idle',
+        operation_id: payload.operation_id,
+        candidate_fingerprint: lastApply?.candidate_fingerprint,
+      };
+    }
+    return null as never;
+  };
+  try {
+    // 1. Warm catalog cache with desktop_permissions.
+    const initial = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(initial.live_capabilities.desktop_permissions).toMatchObject({
+      platform: 'darwin',
+      available: true,
+      accessibility: false,
+      screen_recording: true,
+    });
+    expect(catalogCalls).toBe(1);
+
+    // 2. PATCH toggles computer_use -> node fast-returns pending waiting_idle -> 503 structured error, no duplicate apply.
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: '/im/v1/agents/a/config',
+      payload: {
+        display_name: 'Agent',
+        collaboration_scope: 'team',
+        profile_version: 1,
+        features: { computer_use: true, intelligent_ui: false, task_graph: false, heartbeat: false },
+        tool_allowlist: ['bash', 'computer_use'],
+        skills: [],
+        skills_selection_mode: 'explicit_denylist',
+      },
+    });
+    expect(patch.statusCode, patch.body).toBe(503);
+    expect(patch.json().detail).toMatchObject({
+      code: 'config_apply_pending',
+      operation_id: lastApply!.operation_id,
+      reason: 'waiting_idle',
+      changed_keys: expect.arrayContaining(['feature:computer_use']),
+      started_at: expect.any(String),
+    });
+    expect(applyCalls).toBe(1);
+
+    // 3. GET /settings while pending retains cached live_capabilities (no Catalog unavailable) and structured pending_operation.
+    const pendingRead = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(pendingRead.ready).toBe(false);
+    expect(pendingRead.live_capabilities).not.toBeNull();
+    expect(pendingRead.live_capabilities.tools.length).toBeGreaterThan(0);
+    expect(pendingRead.live_capabilities.desktop_permissions).toMatchObject({
+      platform: 'darwin',
+      accessibility: false,
+    });
+    expect(pendingRead.pending_operation).toMatchObject({
+      operation_id: lastApply!.operation_id,
+      status: 'pending',
+      reason: 'waiting_idle',
+      changed_keys: expect.arrayContaining(['feature:computer_use']),
+    });
+    // Background status check returned reason=waiting_idle, so it must NOT have sent a second agent.config.apply.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(applyCalls).toBe(1);
+
+    // 4. Channel B async agent.config.apply.result settles the operation and emits agent.config.updated.
+    const ack = await (gateway as any).handleFrame(connection, 'agent.config.apply.result', {
+      request_id: `settled:${lastApply!.operation_id}:test`,
+      node_id: 'n',
+      operation_id: lastApply!.operation_id,
+      candidate_fingerprint: lastApply!.candidate_fingerprint,
+      status: 'applied',
+      agent: lastApply!.agent,
+    });
+    expect(ack).toMatchObject({ type: 'ack' });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(one(db, 'SELECT profile_version FROM agent_profiles')?.profile_version).toBe(2);
+    expect(configEvents.some(e => e.payload.operationId === lastApply!.operation_id && e.payload.status === 'committed')).toBe(true);
+
+    // 5. refresh=1 bypasses the 5-minute catalog cache to observe updated desktop_permissions.
+    desktopAccessible = true;
+    const refreshed = (await app.inject('/im/v1/agents/a/settings?refresh=1')).json();
+    expect(catalogCalls).toBe(2);
+    expect(refreshed.live_capabilities.desktop_permissions).toMatchObject({
+      platform: 'darwin',
+      available: true,
+      accessibility: true,
+      screen_recording: true,
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+it('includes computer display name (preferring alias over node_name) on settings, capabilities, and config reads', async () => {
+  const { app, ctx, db } = setup();
+  db.prepare("UPDATE nodes SET node_name='Mac mini', alias=NULL WHERE node_id='n'").run();
+  ctx.gateway.request = vi.fn(async (_node, action, args) => {
+    if (action === 'agent.capabilities.resolve') return { capabilities };
+    if (action === 'agent.config.apply') {
+      return {
+        status: 'applied',
+        operation_id: args.operation_id,
+        candidate_fingerprint: args.candidate_fingerprint,
+        agent: args.agent,
+      };
+    }
+    return {};
+  });
+  try {
+    const initial = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(initial.config.node_name).toBe('Mac mini');
+    expect(initial.live_capabilities.node_name).toBe('Mac mini');
+
+    const caps = (await app.inject('/im/v1/agents/a/capabilities')).json();
+    expect(caps.node_name).toBe('Mac mini');
+
+    const cfgRes = await app.inject({
+      url: '/im/v1/agents/a/config?source=mirror',
+      headers: { authorization: 'Bearer test-user' },
+    });
+    expect(cfgRes.statusCode, cfgRes.body).toBe(200);
+    expect(cfgRes.json().node_name).toBe('Mac mini');
+
+    // User-defined alias overrides hardware node_name across settings and PATCH /config responses.
+    db.prepare("UPDATE nodes SET alias='卧室 Mac mini' WHERE node_id='n'").run();
+    const aliased = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(aliased.config.node_name).toBe('卧室 Mac mini');
+    expect(aliased.live_capabilities.node_name).toBe('卧室 Mac mini');
+
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: '/im/v1/agents/a/config',
+      payload: {
+        profile_version: 1,
+        display_name: 'A',
+        tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'],
+        skills: [],
+        skills_selection_mode: 'explicit_denylist',
+        collaboration_scope: 'team',
+      },
+    });
+    expect(patch.statusCode, patch.body).toBe(200);
+    expect(patch.json().node_name).toBe('卧室 Mac mini');
   } finally {
     await app.close();
   }

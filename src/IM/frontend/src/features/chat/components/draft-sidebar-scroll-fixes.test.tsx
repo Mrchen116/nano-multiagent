@@ -309,87 +309,92 @@ describe("bugfix-992 draft store, sidebar, date & jump pill fixes", () => {
       content: "Newer incoming message",
       created_at: "2026-12-16T01:05:00Z",
     };
-    const onReadMessage = vi.fn();
-    const { container, rerender } = render(
-      <MessagePane
-        conversation={conv}
-        messages={[msg]}
-        mentionCandidates={[]}
-        selfUserId="u_me"
-        isSending={false}
-        onSend={vi.fn().mockResolvedValue(undefined)}
-        onReadMessage={onReadMessage}
-      />,
-    );
+    const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const onReadMessage = vi.fn();
+      const { container, rerender } = render(
+        <MessagePane
+          conversation={conv}
+          messages={[msg]}
+          mentionCandidates={[]}
+          selfUserId="u_me"
+          isSending={false}
+          onSend={vi.fn().mockResolvedValue(undefined)}
+          onReadMessage={onReadMessage}
+        />,
+      );
 
-    const scroller = container.querySelector(".chat-pane-messages") as HTMLDivElement;
-    // Distance from bottom is 600 <= 1.5 * 500 (750), exercising the short-distance smooth-scroll path.
-    let scrollTop = 900;
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 500 });
-    Object.defineProperty(scroller, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (v: number) => {
-        scrollTop = v;
-      },
-    });
-    // Simulate async browser smooth scroll (does not jump synchronously to bottom).
-    scroller.scrollTo = vi.fn();
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLDivElement;
+      // Distance from bottom is 600 <= 1.5 * 500 (750), exercising the short-distance smooth-scroll path.
+      let scrollTop = 900;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 500 });
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (v: number) => {
+          scrollTop = v;
+        },
+      });
+      // Simulate async browser smooth scroll (does not jump synchronously to bottom).
+      scroller.scrollTo = vi.fn();
 
-    fireEvent.scroll(scroller);
-    // Arrive a new message while user is scrolled up (so `lastReadRef` is still on `m_scroll`).
-    rerender(
-      <MessagePane
-        conversation={conv}
-        messages={[msg, msg2]}
-        mentionCandidates={[]}
-        selfUserId="u_me"
-        isSending={false}
-        onSend={vi.fn().mockResolvedValue(undefined)}
-        onReadMessage={onReadMessage}
-      />,
-    );
-    const pill = screen.getByTestId("chat-scroll-to-bottom-pill");
-    onReadMessage.mockClear();
+      fireEvent.scroll(scroller);
+      // Arrive a new message while user is scrolled up (so `lastReadRef` is still on `m_scroll`).
+      rerender(
+        <MessagePane
+          conversation={conv}
+          messages={[msg, msg2]}
+          mentionCandidates={[]}
+          selfUserId="u_me"
+          isSending={false}
+          onSend={vi.fn().mockResolvedValue(undefined)}
+          onReadMessage={onReadMessage}
+        />,
+      );
+      const pill = screen.getByTestId("chat-scroll-to-bottom-pill");
+      onReadMessage.mockClear();
 
-    // Click pill: hides pill immediately, does NOT report read before actually reaching bottom.
-    fireEvent.click(pill);
-    expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
-    expect(onReadMessage).not.toHaveBeenCalled();
+      // Click pill: hides pill immediately, does NOT report read before actually reaching bottom.
+      fireEvent.click(pill);
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      expect(onReadMessage).not.toHaveBeenCalled();
 
-    // A bare scrollTop dip without a user gesture (e.g. DOM height jitter) must NOT cancel jumping.
-    scrollTop = 850;
-    fireEvent.scroll(scroller);
-    expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      // A bare scrollTop dip without a user gesture (e.g. DOM height jitter) must NOT cancel jumping.
+      scrollTop = 850;
+      fireEvent.scroll(scroller);
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
 
-    // A real upward wheel gesture interrupts smooth scroll -> re-shows pill immediately.
-    fireEvent.wheel(scroller, { deltaY: -100 });
-    scrollTop = 800;
-    fireEvent.scroll(scroller);
-    expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
+      // A real upward wheel gesture interrupts smooth scroll -> re-shows pill immediately.
+      fireEvent.wheel(scroller, { deltaY: -100 });
+      scrollTop = 800;
+      fireEvent.scroll(scroller);
+      expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
 
-    // Click again, receive a newer message mid-smooth-scroll, then reach bottom -> scrollend settles with latest boundary `m_scroll_3`.
-    const msg3: Message = {
-      ...msg2,
-      id: "m_scroll_3",
-      content: "Arrived mid-smooth-scroll",
-      created_at: "2026-12-16T01:06:00Z",
-    };
-    fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
-    rerender(
-      <MessagePane
-        conversation={conv}
-        messages={[msg, msg2, msg3]}
-        mentionCandidates={[]}
-        selfUserId="u_me"
-        isSending={false}
-        onSend={vi.fn().mockResolvedValue(undefined)}
-        onReadMessage={onReadMessage}
-      />,
-    );
-    scrollTop = 1500;
-    fireEvent(scroller, new Event("scrollend"));
-    expect(onReadMessage).toHaveBeenCalledWith("m_scroll_3");
+      // Click again, receive a newer message mid-smooth-scroll, then reach bottom -> scrollend settles with latest boundary `m_scroll_3`.
+      const msg3: Message = {
+        ...msg2,
+        id: "m_scroll_3",
+        content: "Arrived mid-smooth-scroll",
+        created_at: "2026-12-16T01:06:00Z",
+      };
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      rerender(
+        <MessagePane
+          conversation={conv}
+          messages={[msg, msg2, msg3]}
+          mentionCandidates={[]}
+          selfUserId="u_me"
+          isSending={false}
+          onSend={vi.fn().mockResolvedValue(undefined)}
+          onReadMessage={onReadMessage}
+        />,
+      );
+      scrollTop = 1500;
+      fireEvent(scroller, new Event("scrollend"));
+      expect(onReadMessage).toHaveBeenCalledWith("m_scroll_3");
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 });

@@ -97,6 +97,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var agent_id: String
     var owner_id: String
     var node_id: String?
+    var node_name: String? = nil
     var display_name: String
     var description: String
     var signature: String? = nil
@@ -466,6 +467,53 @@ struct AgentFeature: Codable, Identifiable, Sendable {
     }
     var id: String { key }
 }
+struct DesktopPermissions: Codable, Sendable, Equatable {
+    var platform: String
+    var available: Bool
+    var state: String? = nil
+    var accessibility: Bool? = nil
+    var screen_recording: Bool? = nil
+    var app_name: String? = nil
+    var install_source: String? = nil
+    var message: String? = nil
+
+    var resolvedState: String {
+        guard platform == "darwin" else { return "unsupported" }
+        if let state, !state.isEmpty { return state }
+        if available && accessibility == true && screen_recording == true { return "ready" }
+        return available ? "needs_permissions" : "start_failed"
+    }
+
+    var needsAttention: Bool {
+        ["needs_permissions", "start_failed", "not_installed"].contains(resolvedState)
+    }
+
+    var displayAppName: String {
+        let trimmed = app_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "Cua Driver" : trimmed
+    }
+}
+
+struct DesktopControlEnsureRequest: Encodable, Sendable, IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.controlEnsureDesktopControl]
+    var repair: Bool = true
+}
+
+struct DesktopControlEnsureResponse: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlEnsureDesktopControl]
+    var node_id: String
+    var desktop_permissions: DesktopPermissions
+    var recovered: Bool
+}
+
+struct AgentPendingOperation: Codable, Sendable, Equatable {
+    var operation_id: String
+    var status: String
+    var changed_keys: [String]? = nil
+    var reason: String? = nil
+    var started_at: String? = nil
+}
+
 struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
@@ -473,6 +521,7 @@ struct AgentCapabilities: Codable, Sendable {
     var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var desktop_permissions: DesktopPermissions? = nil
     func featuresForMode(mode: String, personal: Bool = false, mainRuntime: String = "dsh") -> [AgentFeature] {
         let role = personal ? "personal" : "root"
         let effectiveMode = personal ? "global" : (mode == "single_thread" ? "single_thread" : "global")

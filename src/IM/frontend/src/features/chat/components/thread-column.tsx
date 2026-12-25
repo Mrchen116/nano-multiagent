@@ -2,22 +2,21 @@ import { readingTimeline } from "../reading-timeline";
 import { ChatImageStreamProvider } from "../image-viewer/chat-image-stream-context";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
 import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
-import { useDesktopHistoryPage, useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
+import { useDesktopHistoryPage, useDesktopHistory } from "../desktop-history-view";
 import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, BellRing, FileText, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
-import {
-  type ViewportReadingAnchor,
-  captureViewportReadingAnchor,
-  viewportReadingAnchorDelta,
-} from "./message-scroll-geometry";
 import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { ScrollToBottomPill, UnreadBoundaryDivider } from "./unread-divider";
+import { useThreadScroll } from "./use-thread-scroll";
 import { MarkdownSurfaceContext } from "./message-markdown";
 import { authFetchJson } from "../../auth/auth-fetch";
+import { useAuthStore } from "../../auth/auth-store";
+import { confirmMessageDelivery } from "../../../realtime/user-stream/delivery-receipts";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MessageSticker, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
 import { isDesktopClient } from "../../../desktop/desktop-context";
@@ -82,6 +81,9 @@ interface ThreadPage {
   root: Message;
   following: boolean;
   next_before?: string | null;
+  viewer_last_read_message_id?: string | null;
+  first_unread_message_id?: string | null;
+  unread_count?: number;
   items: { message: Message }[];
 }
 
@@ -106,6 +108,8 @@ interface ThreadColumnProps {
   slashCommands?: SlashCommandCandidate[];
   uploadAttachment?(file: File): Promise<Attachment>;
   isMobile: boolean;
+  /** True when transient GroupSettings occupies Slot 3 while ThreadColumn stays mounted hidden. */
+  slot3Superseded?: boolean;
   /** Gate remote thread fetches until auth and conversation detail are ready (defaults to true). */
   remoteEnabled?: boolean;
   /** Allow Desktop read-history fallback rows before online replies arrive (defaults to true). */
@@ -116,7 +120,7 @@ interface ThreadColumnProps {
   threadInputRef?: RefObject<HTMLTextAreaElement | null>;
   activeMenuMessageId?: string | null;
   onDismissMenu?(): void;
-  onRead?(id: string): void;
+  onRead?(id: string): void | Promise<boolean | void>;
   onSent(message: Message): void;
   onClose(): void;
   onPickerOpenChange?(open: boolean): void;
@@ -320,6 +324,7 @@ export function ThreadColumn({
   slashCommands = [],
   uploadAttachment,
   isMobile,
+  slot3Superseded = false,
   remoteEnabled = true,
   allowSavedHistory = true,
   isOffline = false,
@@ -352,8 +357,13 @@ export function ThreadColumn({
   const params = { conversation_id: conversation.id, root_id: rootId };
   const [cursors, setCursors] = useState<string[]>([]);
   async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
+    const viewer = useAuthStore.getState().user?.id;
     const op = chatRelayHttp.thread.request({ params, query: { limit: lower ? 50 : 15, before, from_cursor: lower } });
-    return op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    const page = op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    if (viewer && useAuthStore.getState().user?.id === viewer && !signal.aborted) {
+      confirmMessageDelivery([page.root, ...page.items.map((item) => item.message)]);
+    }
+    return page;
   }
   const retry = (count: number, error: Error) => ![403, 404, 422].includes((error as { status?: number }).status ?? 0) && count < 3;
   const latest = useQuery({
@@ -467,15 +477,8 @@ export function ThreadColumn({
   const inputRef = threadInputRef ?? fallbackInputRef;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
-  const browsingAnchorRef = useRef<ViewportReadingAnchor | null>(null);
-  const lastSizeRef = useRef({ scrollHeight: 0, clientWidth: 0 });
-  const pendingProgrammaticScrollRef = useRef<{ scrollTop: number; scrollHeight: number; clientHeight: number } | null>(null);
-  const locatedRef = useRef<string | null>(null);
   const [quoteTarget, setQuoteTarget] = useState<{ id: string; route?: string | null } | null>(null);
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
-  const anchor = useRef<{ id: string; top: number; pageCount: number } | null>(null);
-  const readRef = useRef<string | undefined>(undefined);
   const onSentRef = useRef(onSent);
   onSentRef.current = onSent;
   const refetchLatestRef = useRef(() => {
@@ -485,7 +488,6 @@ export function ThreadColumn({
     void latest.refetch();
   };
 
-  const lastId = data?.items.at(-1)?.message.id;
   useEffect(() => {
     if (!activeMenuMessageId) return;
     const present =
@@ -504,11 +506,12 @@ export function ThreadColumn({
     reconcileConfirmedMessages(optimisticOwner, data.items.map((item) => item.message));
   }, [optimisticOwner, data?.items]);
 
+  const forceFollowTailRef = useRef<() => void>(() => {});
   useEffect(() => {
     return registerOptimisticCallbacks(optimisticOwner, {
       onConfirmed: (created) => {
         if (created.conversation_id !== conversation.id || created.thread_root_message_id !== rootId) return;
-        stickRef.current = true;
+        forceFollowTailRef.current();
         queryClient.setQueryData<ThreadPage>(key, (page) =>
           page && {
             ...page,
@@ -533,12 +536,6 @@ export function ThreadColumn({
     if (composerVisible && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
   }, [composerVisible, isMobile, targetId, inputRef]);
 
-  function markVisibleTail() {
-    if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
-      readRef.current = lastId;
-      onRead?.(lastId);
-    }
-  }
   useEffect(
     () => () => {
       if (highlightTimerRef.current !== null) {
@@ -549,7 +546,9 @@ export function ThreadColumn({
     [],
   );
 
-  function locate(id: string) {
+  const handleThreadScrollRef = useRef<() => void>(() => {});
+  const capturePrependAnchorRef = useRef<() => void>(() => {});
+  const locate = useCallback((id: string) => {
     const element = document.getElementById(`thread-message-${id}`);
     if (!element) return false;
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -560,63 +559,11 @@ export function ThreadColumn({
     }, 1800);
     element.scrollIntoView?.({ block: "center" });
     element.focus({ preventScroll: true });
-    trackScroll();
+    handleThreadScrollRef.current();
     return true;
-  }
-  function recordThreadGeometry(node: HTMLElement) {
-    lastSizeRef.current = { scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
-    browsingAnchorRef.current = stickRef.current ? null : captureViewportReadingAnchor(node);
-  }
-  function writeThreadScrollTop(node: HTMLElement, nextTop: number) {
-    const beforeTop = node.scrollTop;
-    if (beforeTop !== nextTop) {
-      node.scrollTop = nextTop;
-      if (node.scrollTop !== beforeTop) {
-        recordThreadGeometry(node);
-        pendingProgrammaticScrollRef.current =
-          node.scrollHeight > 0 || node.clientHeight > 0
-            ? { scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }
-            : null;
-        return;
-      }
-    }
-    recordThreadGeometry(node);
-  }
-  function trackScroll() {
-    const node = scrollerRef.current;
-    if (!node) return;
-    const pending = pendingProgrammaticScrollRef.current;
-    if (pending !== null && Math.abs(node.scrollTop - pending.scrollTop) <= 2) {
-      const geometryMatches =
-        node.scrollHeight === pending.scrollHeight && node.clientHeight === pending.clientHeight;
-      pendingProgrammaticScrollRef.current = null;
-      if (geometryMatches) {
-        recordThreadGeometry(node);
-        markVisibleTail();
-        return;
-      }
-      if (!stickRef.current) {
-        const prevWidth = lastSizeRef.current.clientWidth;
-        const delta =
-          prevWidth === 0 || Math.abs(node.clientWidth - prevWidth) < 1
-            ? viewportReadingAnchorDelta(node, browsingAnchorRef.current)
-            : 0;
-        if (delta !== 0) {
-          const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
-          writeThreadScrollTop(node, Math.max(0, Math.min(maxTop, node.scrollTop + delta)));
-        } else {
-          recordThreadGeometry(node);
-        }
-        markVisibleTail();
-        return;
-      }
-    }
-    pendingProgrammaticScrollRef.current = null;
-    stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-    recordThreadGeometry(node);
-    markVisibleTail();
-  }
-  function loadOlder() {
+  }, []);
+
+  const loadOlder = useCallback(() => {
     if (!nextCursor || fetchingOlder || cursors.includes(nextCursor)) return;
     if (
       !cursors.length &&
@@ -624,104 +571,57 @@ export function ThreadColumn({
         queryClient.getQueryData<ThreadPage>(key)?.next_before !== nextCursor)
     )
       return;
-    const pane = scrollerRef.current;
-    const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
-    const first =
-      rows &&
-      Array.from(rows).find(
-        (row) => row.id !== `thread-message-${rootId}` && row.getBoundingClientRect().bottom >= pane!.getBoundingClientRect().top,
-      );
-    if (first) anchor.current = { id: first.id, top: first.getBoundingClientRect().top, pageCount };
-    stickRef.current = false;
+    capturePrependAnchorRef.current();
     setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
-  }
-  useLayoutEffect(() => { locatedRef.current = null; }, [visitKey]);
-  useLayoutEffect(() => {
-    if (!data) {
-      const node = scrollerRef.current;
-      if (node && tailOptimistic.length > 0 && stickRef.current) {
-        node.scrollTop = node.scrollHeight;
-      }
-      return;
-    }
-    if (pendingTarget && pendingTarget !== locatedRef.current) {
-      if (locate(pendingTarget)) {
-        locatedRef.current = targetId ?? null;
-        if (quoteTarget) setQuoteTarget(null);
-        anchor.current = null;
-        return;
-      }
-      if (nextCursor && !olderError) {
-        if (!fetchingOlder && !cursors.includes(nextCursor)) loadOlder();
-        return;
-      }
-    }
-    const previous = anchor.current;
-    if (previous && previous.pageCount !== pageCount) {
-      anchor.current = null;
-      const row = document.getElementById(previous.id);
-      if (row && scrollerRef.current) {
-        writeThreadScrollTop(
-          scrollerRef.current,
-          scrollerRef.current.scrollTop + row.getBoundingClientRect().top - previous.top,
-        );
-      }
-      return;
-    }
-    const node = scrollerRef.current;
-    if (node && !targetId && restoreDesktopReadingAnchor(desktopHistory, node, conversation.id, rootId, true)) {
-      trackScroll();
-      return;
-    }
-    if (node && stickRef.current) {
-      writeThreadScrollTop(node, node.scrollHeight);
-      markVisibleTail();
-    }
-  }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current;
-    const list = listRef.current;
-    pendingProgrammaticScrollRef.current = null;
-    browsingAnchorRef.current = null;
-    lastSizeRef.current = scroller
-      ? { scrollHeight: scroller.scrollHeight, clientWidth: scroller.clientWidth }
-      : { scrollHeight: 0, clientWidth: 0 };
-    if (!scroller || !list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (anchor.current) return;
-      const prev = lastSizeRef.current;
-      if (stickRef.current) {
-        if (scroller.scrollHeight !== prev.scrollHeight) {
-          writeThreadScrollTop(scroller, scroller.scrollHeight);
-        } else {
-          recordThreadGeometry(scroller);
-        }
-        return;
-      }
-      // Horizontal width reflows are owned by `useReflowReadingAnchor`; refresh our baseline
-      // width/geometry without writing scrollTop so subsequent vertical resizes stay armed.
-      if (prev.clientWidth > 0 && Math.abs(scroller.clientWidth - prev.clientWidth) >= 1) {
-        recordThreadGeometry(scroller);
-        return;
-      }
-      if (prev.scrollHeight > 0 && scroller.scrollHeight !== prev.scrollHeight) {
-        const delta = viewportReadingAnchorDelta(scroller, browsingAnchorRef.current);
-        if (delta !== 0) {
-          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-          writeThreadScrollTop(scroller, Math.max(0, Math.min(maxTop, scroller.scrollTop + delta)));
-        } else {
-          recordThreadGeometry(scroller);
-        }
-      }
-    });
-    observer.observe(list);
-    observer.observe(scroller);
-    return () => observer.disconnect();
-  }, [conversation.id, rootId]);
-  useLayoutEffect(() => {
-    document.addEventListener("visibilitychange", markVisibleTail);
-    return () => document.removeEventListener("visibilitychange", markVisibleTail);
-  }, [lastId, onRead]);
+  }, [nextCursor, fetchingOlder, cursors, queryClient, key]);
+
+  const replyMessages = useMemo(
+    () => (data?.items ?? []).map((item) => item.message),
+    [data?.items],
+  );
+  const showHistory = allowSavedHistory && !denied && !targetId;
+  const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
+  const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
+  const savedReplies = useDesktopHistoryPage(conversation.id, rootId, showHistory);
+  const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
+  const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
+
+  const {
+    entryFirstUnreadId,
+    pillCount,
+    showScrollBottomPill,
+    handleScroll: trackScroll,
+    scrollToLatestBottom,
+    capturePrependAnchor,
+    forceFollowTail,
+    resetLocatedTarget,
+  } = useThreadScroll({
+    conversationId: conversation.id,
+    rootId,
+    visitKey,
+    selfUserId,
+    replyMessages,
+    hasOnlineData: Boolean(data),
+    hasSavedReplies: replies.length > 0,
+    firstUnreadMessageId: data ? (data.first_unread_message_id ?? null) : undefined,
+    awaitingUnreadAnchor: !data && !denied && !pendingTarget && remoteEnabled && !isOffline,
+    pendingTarget,
+    hasRouteTarget: Boolean(targetId),
+    nextCursor,
+    fetchingOlder,
+    olderError: olderError?.error,
+    pageCount,
+    tailOptimisticCount: tailOptimistic.length,
+    onLoadOlder: loadOlder,
+    onRead,
+    locateMessage: locate,
+    onLocatedTarget: () => { if (quoteTarget) setQuoteTarget(null); },
+    scrollerRef,
+    listRef,
+  });
+  handleThreadScrollRef.current = trackScroll;
+  capturePrependAnchorRef.current = capturePrependAnchor;
+  forceFollowTailRef.current = forceFollowTail;
 
   // Unified attachment state machine matching MessagePane: project ready uploads into pending and count deduplicated total.
   function projectUploads(nextUploads: ComposerUpload[], basePending: ComposerSnapshot["pending"]) {
@@ -854,7 +754,7 @@ export function ThreadColumn({
   }
 
   function appendReply(created: Message) {
-    stickRef.current = true;
+    forceFollowTail();
     updateLatest((page) => ({
       ...page,
       following: true,
@@ -920,7 +820,7 @@ export function ThreadColumn({
       }
     }
     setError("");
-    stickRef.current = true;
+    forceFollowTail();
     const submittedUrls = new Set(submittedAttachments.map((item) => item.url));
     enqueueOptimisticSend({
       userId: optimisticOwner,
@@ -961,7 +861,7 @@ export function ThreadColumn({
     if (!canWrite) return;
     const current = readDraft();
     setError("");
-    stickRef.current = true;
+    forceFollowTail();
     enqueueOptimisticSend({
       userId: optimisticOwner,
       conversationId: conversation.id,
@@ -1031,6 +931,15 @@ export function ThreadColumn({
     () => (data ? [data.root, ...data.items.map((item) => item.message)] : []),
     [data],
   );
+  useVisibleReadReceipts({
+    containerRef: scrollerRef,
+    messages: threadMessages,
+    enabled: !isOffline && !denied && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(slot3Superseded)
+      || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.thread),
+  });
   const availableMessageIds = useMemo(
     () => new Set(threadMessages.map((m) => m.id)),
     [threadMessages],
@@ -1039,18 +948,6 @@ export function ThreadColumn({
     () => buildReplacedInteractiveIds(threadMessages),
     [threadMessages],
   );
-  const showHistory = allowSavedHistory && !denied && !targetId;
-  const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
-  const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
-  const savedReplies = useDesktopHistoryPage(conversation.id, rootId, showHistory);
-  const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
-  const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
-  useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
-  useReflowReadingAnchor(scrollerRef, {
-    isPinnedToBottom: () => stickRef.current,
-    writeScrollTop: writeThreadScrollTop,
-    registerCapture: (fn) => workspaceLayout?.registerAnchorCapture("thread", fn),
-  });
 
   const replyToThreadMessage = useCallback(
     (message: Message, quotedText?: string) => {
@@ -1182,7 +1079,7 @@ export function ThreadColumn({
         onClick={() => {
           const id = message.reply_to!.message_id;
           if (!locate(id)) {
-            locatedRef.current = null;
+            resetLocatedTarget();
             setQuoteTarget({ id, route: targetId });
           }
         }}
@@ -1250,7 +1147,7 @@ export function ThreadColumn({
               onClick={() => {
                 const id = projected.reply_to!.message_id;
                 if (!locate(id)) {
-                  locatedRef.current = null;
+                  resetLocatedTarget();
                   setQuoteTarget({ id, route: targetId });
                 }
               }}
@@ -1389,6 +1286,7 @@ export function ThreadColumn({
             </button>
           )}
         </header>
+        <div className="chat-pane-messages-stage">
         <div ref={scrollerRef} className="chat-pane-messages" onScroll={trackScroll}>
           <ChatImageStreamProvider
             conversationId={conversation.id}
@@ -1441,7 +1339,11 @@ export function ThreadColumn({
                 item.type === "text"
                   ? { kind: "history", message: item.message }
                   : { kind: "live", message: item.message };
-              const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, Boolean(divider));
+              const grouped = shouldGroupWithPreviousMessage(
+                prevGroupable,
+                currGroupable,
+                Boolean(divider) || entryFirstUnreadId === item.message.id,
+              );
               return (
                 <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
                   {divider && (
@@ -1449,6 +1351,13 @@ export function ThreadColumn({
                       className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
                       {divider}
                     </time>
+                  )}
+                  {entryFirstUnreadId === item.message.id && (
+                    <UnreadBoundaryDivider
+                      id="thread-unread-divider"
+                      testId="thread-unread-divider"
+                      label={t("chat.messagePane.unreadDivider")}
+                    />
                   )}
                   {item.type === "text"
                     ? <ReadTextMessage thread grouped={grouped} conversationId={conversation.id} message={item.message} selfUserId={selfUserId} />
@@ -1468,6 +1377,15 @@ export function ThreadColumn({
             )}
           </div>
           </ChatImageStreamProvider>
+        </div>
+        {showScrollBottomPill && (
+          <ScrollToBottomPill
+            count={pillCount}
+            zh={i18n.language.startsWith("zh")}
+            testId="thread-scroll-to-bottom-pill"
+            onClick={scrollToLatestBottom}
+          />
+        )}
         </div>
         {error && (
           <p role="alert" className="tasks-notice">

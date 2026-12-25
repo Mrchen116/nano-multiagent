@@ -64,6 +64,7 @@ pub(super) async fn handle_internal_status(
         "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
         "ws_connected": state.notification_center.is_ws_connected(),
         "unread_total": state.notification_center.unread(),
+        "delivered_notifications": crate::notifications::delivered_notification_summaries(&state.paths),
         "window_visible": attn.window_visible,
         "window_focused": attn.visible_and_focused,
         "has_unsaved_form": attn.has_unsaved_form,

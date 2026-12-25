@@ -177,7 +177,7 @@ extension IMHTTPRoute {
         "GET /im/v1/nodes": .init(required: [], optional: ["include"]),
         "GET /im/v1/nodes/:node_id/approval": .init(required: ["workspace_root"], optional: []),
         "GET /im/v1/agents/:agent_id/config": .init(required: [], optional: ["source"]),
-        "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view"]),
+        "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view", "refresh"]),
         "DELETE /im/v1/agents/:agent_id/channels/:channel_id": .init(required: ["channel_revision"], optional: []),
         "GET /im/v1/agents/:agent_id/work": .init(required: [], optional: ["view", "timeline", "catalog", "before_seq", "before_turn", "message_id", "limit"]),
         "GET /im/v1/agents/:agent_id/work/activity": .init(required: [], optional: ["after_session", "limit"]),
@@ -359,6 +359,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/read-history/reconcile", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/desktop-control/ensure", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
@@ -414,8 +415,8 @@ struct IMQuery: Sendable {
     static func channelsRemove(channel_revision: String) -> Self {
         Self([("channel_revision", channel_revision)])
     }
-    static func controlSettings(view: String? = nil) -> Self {
-        Self([("view", view)])
+    static func controlSettings(view: String? = nil, refresh: String? = nil) -> Self {
+        Self([("view", view), ("refresh", refresh)])
     }
     static func chatListPeople(q: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("cursor", cursor)])
@@ -516,6 +517,7 @@ extension IMNativeOperation {
     static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
     static let controlRestart = Self("control.restart", "POST", "/im/v1/agents/:agent_id/restart")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
+    static let controlEnsureDesktopControl = Self("control.ensureDesktopControl", "POST", "/im/v1/nodes/:node_id/desktop-control/ensure")
     static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
     static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")

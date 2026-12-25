@@ -3,7 +3,14 @@ import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {agentHealthSummarySchema} from './agent-health.js';
 import {nodeUpdateView} from './im-node-update-http.js';
-import {nodeCommands,runtimeVerification} from './node-rpc.js';
+import {
+  desktopPermissions,
+  nodeCommands,
+  runtimeVerification,
+  type DesktopPermissions,
+  type DesktopPermissionState,
+} from './node-rpc.js';
+export type {DesktopPermissions, DesktopPermissionState};
 
 const text = z.string();
 const strings = z.array(text);
@@ -59,10 +66,19 @@ const model = z.object({name:text,provider:text,display_name:text.optional(),pro
 const feature = z.object({key:text,roles:z.array(z.enum(['root','personal'])).optional(),modes:z.array(workMode).optional(),
   dsh_only:flag.optional(),
   label_i18n:text,help_i18n:text,default_on:flag,available:flag,requires:z.object({features:strings,tools:strings,skills:strings})});
+const pendingOperation = z.object({
+  operation_id:text,
+  status:text,
+  changed_keys:strings.optional(),
+  reason:z.enum(['applying','waiting_idle']).optional(),
+  started_at:text.optional(),
+});
+export type PendingConfigOperation = z.output<typeof pendingOperation>;
 export const catalog = z.looseObject({
   worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   tool_approval_model:text.nullish(),
+  desktop_permissions:desktopPermissions.nullish(),
   node_id:text, agent_id:text.optional(), workspace_root:text.nullish(),models:z.array(model),skills:z.array(option),tools:z.array(option),
   commands:z.array(z.looseObject({name:text,description:text.optional()})).optional(), features:z.array(feature),
   fixed_tools:strings,inherited_approval_rules:inherited.nullable(),platform_default_model:text.nullable(),default_workspace_template:text.nullish(),
@@ -94,7 +110,7 @@ export const liveModels = z.object({
 export const settings = z.object({
   config:profile, node:z.object({node_id:text.nullable(),state:text}), display:settingsRead(display),
   live_capabilities:catalog.nullable(), live_models:liveModels.nullish(),
-  pending_operation:z.object({operation_id:text,status:text}).nullable(),ready:flag,
+  pending_operation:pendingOperation.nullable(),ready:flag,
 });
 export type WireLiveModels = z.output<typeof liveModels>;
 export type WireAgentConfig = z.output<typeof profile>;

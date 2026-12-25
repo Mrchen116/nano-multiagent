@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { authFetch } from "../../features/auth/auth-fetch";
 import { type AuthUser, useAuthStore } from "../../features/auth/auth-store";
-import { confirmMessageDelivery } from "./delivery-receipts";
+import { confirmMessageDelivery, confirmMessageDeliveryIds } from "./delivery-receipts";
 
 vi.mock("../../features/auth/auth-fetch", () => ({ authFetch: vi.fn() }));
 
@@ -44,6 +44,23 @@ it("sends the first receipt immediately and groups later frames even on a fast c
     useAuthStore.getState().clear();
     await vi.advanceTimersByTimeAsync(200);
     expect(post).toHaveBeenCalledTimes(3);
+  } finally {
+    useAuthStore.getState().clear();
+    vi.useRealTimers();
+  }
+});
+
+it("confirms pending delivery IDs from sync while filtering invalid and relay IDs", async () => {
+  vi.useFakeTimers();
+  useAuthStore.setState({ user: { id: "recipient" } as AuthUser });
+  const post = vi.mocked(authFetch).mockReset().mockImplementation(async () => Response.json({ ok: true }));
+  try {
+    confirmMessageDeliveryIds(["sync-1", "sync-2", "sync-1", "", "sync-3:relay:t1"]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(post.mock.calls[0]?.[1]?.body))).toEqual({
+      message_ids: ["sync-1", "sync-2"],
+    });
   } finally {
     useAuthStore.getState().clear();
     vi.useRealTimers();

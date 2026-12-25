@@ -28,6 +28,10 @@ export interface MessagePaneProps {
   lifecycleNotice?: React.ReactNode;
   headerActions?: React.ReactNode;
   focusMessageId?: string | null;
+  /** Authoritative first unread main message id from initial page (`undefined` = loading/absent, `null` = no unread). */
+  firstUnreadMessageId?: string | null;
+  /** True while waiting for initial online page metadata on a conversation expected to have main unread. */
+  awaitingUnreadAnchor?: boolean;
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;
@@ -109,7 +113,7 @@ export interface MessagePaneProps {
   onLoadOlder?(): void;
   /** Test seam: overrides the real upload helper so vitest can stub uploads. */
   uploadAttachment?(file: File): Promise<Attachment>;
-  onReadMessage?(messageId: string): void;
+  onReadMessage?(messageId: string): void | Promise<boolean | void>;
   configLabel?: string;
   onPreferenceChange?(patch: { is_pinned?: boolean; is_muted?: boolean }): Promise<unknown>;
   globalAgentIds?: string[];

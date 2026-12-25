@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification
 
-> 对齐: feat-1118
+> 对齐: feat-1156
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -120,6 +120,7 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **WHEN** 用户在 Crewden Desktop 主窗口操作聊天、渐进式任务、Agent Work、助手与外部通道设置、模型服务、电脑管理、账号及团队设置
 - **THEN** 各项业务能力、访问权限、乐观锁与离线只读语义同既有 IM 契约一致；外部网站链接通过系统默认浏览器打开且不携带 IM 凭据
 - **AND** 收到符合提醒资格的新消息（含外部渠道对端入站消息与已关注群话题回复，排除账号拥有者本人在外部渠道发出的镜像消息）、已静音会话中的明确 `@提及`或会话内待决工具权限审批时，应用图标/托盘按未静音且本人参与会话汇总更新未读状态（随已读与静音变更实时同步），并在窗口未聚焦目标视图时向系统提交一次原生通知，由系统按用户的通知、专注和预览设置决定呈现方式；点击通知唤醒主窗口并定位到目标聊天或对应群话题；只读观察会话的任意事件、静音会话的非提及消息、权限结案回写、Work 状态更新与重连历史回放不弹出通知
+- **AND** 当会话或群话题在本机阅读、标为已读、取消关注或跨设备同步后使对应未读归零、工具权限审批已处理或结案失效、管理员待审加入申请清零（或失去审批权限），或会话被解散、当前用户被移出并完成同步时，macOS 与 Windows Desktop 自动撤回系统通知中心中对应范围的残留原生通知横幅，同时保留其他未读会话、未读话题及未读消息的提醒；会话未读尚未归零或仅切换静音时不提前撤回，且所有投递与撤回严格限定在当前服务与当前登录账号作用域内，隔离运行的测试宿主绝不修改正式安装版应用（`work.crewden.desktop`）的系统通知中心
 
 #### Scenario: 只读观察会话不触发 Desktop 原生通知或角标递增
 - **WHEN** 用户在 macOS 或 Windows Desktop 中收到只读观察会话（「他人 ↔ 本人 PA」或「Agent ↔ Agent」）的新消息、Agent 回复完成或权限事件
@@ -562,6 +563,14 @@ Crewden Desktop 侧边栏原生网页标签 SHALL 按会话严格隔离，在同
 #### Scenario: 配置冲突或身份变更
 - **WHEN** 其他配置的进程仍在运行，或切换用户、工作区、进程或无法核验诊断
 - **THEN** 冲突时可重新检查，不停止其他进程。旧诊断不可见，已有授权与生命周期控制条件保持不变。
+
+### Requirement: macOS 桌面端随包分发桌面控制组件与安全系统设置直达
+#### Scenario: 随包种子分发与已有系统授权复用
+- **WHEN** 构建 macOS `arm64` 安装包并在目标 Mac 启动 Crewden Desktop
+- **THEN** 经 SHA-256 校验的官方签名公证 `CuaDriver.app` 以压缩包形态随 `Contents/Resources/seed-archives/` 分发，避免 `codesign --deep` 破坏其公证签名；启动时在已有 `/Applications/CuaDriver.app` 的设备上直接复用原有授权不解包副本，在全新 Mac 上以非阻塞方式加跨进程锁校验并解压至 `<desktop_home>/helpers/CuaDriver.app`（不主动清除 `com.apple.quarantine`，尊重 macOS Gatekeeper 校验边界），同时向受管 Node 传递种子与 helpers 目录环境变量。
+#### Scenario: 本机系统设置隐私面板白名单直达
+- **WHEN** 本机 macOS Desktop WebView 调用 `POST /desktop/v1/system/open-desktop-permissions`
+- **THEN** 宿主校验 capability guard 后仅允许打开 `Privacy_ScreenCapture`、`Privacy_Accessibility`、`Privacy` 三个静态白名单深链，并按需静默确保桌面组件已就绪；非 macOS 平台返回确定性 `unsupported_platform` 错误。
 
 ### Requirement: Desktop 支持主聊天与话题图片的独立原生看图窗口及会话隔离生命周期
 

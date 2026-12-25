@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: bugfix-1029
+> 对齐: feat-1144
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -128,7 +128,7 @@ IM MUST 将新托管 Agent 图片作为对应会话的受保护资源。访问�
 #### Scenario: 聚合展示私聊与群聊回执
 - **WHEN** 真人在 Nano 私聊向真人或 Global Agent 发送消息，或在群聊中发送普通消息
 - **THEN** 消息发送者可辨认待送达、已送达和已读，并按收件人查看状态
-- **AND** 群聊主时间线以发送时其他有收件资格的成员为范围；群话题回复只把当时关注该话题的人计入范围。因 Agent 协作范围排除的目标不占分母，全部计入范围内的人送达后才显示已送达，全部已读后才显示已读
+- **AND** 群聊主时间线以发送时其他有收件资格的成员为范围；群话题回复只把当时关注该话题的人计入范围。因 Agent 协作范围、已失效（`is_stale=1`）或 PA 排除策略排除的目标不占分母；成员被移出群聊时同步清理其尚未送达（`status=0`）的回执记录，保留已送达/已读历史，并广播回执变更；全部计入范围内的人送达后才显示已送达，全部已读后才显示已读
 
 #### Scenario: 外部 1:1 影子会话同步主人向 Global Agent 或 PA 的逐人回执
 - **WHEN** 已绑定外部私聊通道（飞书或个人微信）的主人在外部 1:1 私聊向 Global Agent 或 Personal Agent 发送普通消息并镜像至内部 IM 影子会话，或直接在内部 IM 该 1:1 影子会话中发送消息
@@ -137,15 +137,25 @@ IM MUST 将新托管 Agent 图片作为对应会话的受保护资源。访问�
 
 #### Scenario: 各收件人的状态独立推进
 - **WHEN** 部分收件人确认收件或已读
-- **THEN** 发送者可以查看这些人的最新状态，其他收件人维持最近一次已确认状态
-- **AND** 对 Global Agent，已送达以本条消息的 Inbox 提醒实际进入模型请求、且该请求返回有效模型内容为准；仅持久入箱、进入调度队列或开始请求不能推进已送达。已读以模型调用 Inbox read 成功取得完整消息且读取事实已持久化为准
+- **THEN** 发送者可以查看这些人的最新状态，其他收件人维持最近一次已确认状态；Web、Desktop 与 iOS 的主聊天页、话题页及打开中的回执详情浮层在收到 `message.receipts_changed` 后均实时刷新，且 Web 收到 `message.reconciled` 时保留已有回执
+- **AND** 对 Agent（含 DSH、External CLI 主引擎及话题直接委派直答 worker），已送达以本条消息的收件提醒或直答消息正文实际进入模型上下文、且该模型请求返回有效模型输出为准；仅持久入箱、进入调度队列或开始请求不能推进已送达。已读以模型实际取得完整正文且读取事实持久化为准（含外部 CLI 读取带光栅图片或脱敏消息、话题直答模型消费正文，以及 SingleThread 群聊真实模型输出后才推进已读）
 
-#### Scenario: Agent 忙碌或离线时不提前显示送达
-- **GIVEN** 新消息已持久进入 Agent Inbox，但其提醒仍排队、请求未发出，或请求未返回有效模型内容
-- **THEN** 该 Agent 的回执保持待送达；节点在线或传输确认不改变这一状态
-- **WHEN** 包含该条消息提醒的模型请求返回有效内容
-- **THEN** 仅推进该提醒实际覆盖的消息，不把稍后到达或按范围取消的消息一起标记已送达；重试与恢复重复证据不重复推进
+#### Scenario: Agent 忙碌、离线或直答未消费时不提前显示送达与已读
+- **GIVEN** 新消息已持久进入 Agent Inbox 或话题直答队列，但尚未进入模型上下文或模型尚未返回有效输出
+- **THEN** 该 Agent 的回执保持待送达；节点在线、入队或传输确认不改变这一状态；若直答 worker 在模型收到前崩溃并回退至主会话 Inbox，不得误报已送达或已读
+- **WHEN** 包含该条消息提醒或直答正文的模型请求返回有效内容
+- **THEN** 仅推进该请求实际覆盖的消息，不把稍后到达、回复途中新到达或按范围取消的消息一起标记已送达/已读；重试与恢复重复证据不重复推进
 - **AND** Inbox check、读取失败或只取得部分内容不产生已读回执
+
+#### Scenario: 真人已送达覆盖实时、分页、重连同步与桌面后台
+- **WHEN** 真人收件人通过实时事件、主时间线或话题分页、上下文定位/详情、冷启动或离线重连后的同步快照（含 `sync` 与 `syncCursor` 返回的 `pending_receipt_message_ids`），或 Desktop 缩至托盘后台通知流同步到消息
+- **THEN** 客户端在解码并应用后向服务端确认已送达，发送者看到的该真人回执推进至已送达，但绝不因此误报已读
+
+#### Scenario: 真人已读严格要求消息在前台聊天窗口可见区域出现
+- **WHEN** 真人收件人在 Web、Desktop 或 iOS 处于失焦窗口、后台标签页/非活跃应用、被话题页/弹窗/底部输入框遮挡，或仅收到系统推送时收到新消息
+- **THEN** 该消息最多推进至已送达，绝不向发送方上报已读；回到前台获焦且未遮挡后才对实际出现在可见区域的消息逐条上报已读（失败自动退避重试）
+- **WHEN** 收件人打开长未读聊天/话题落底仅浏览底部若干条，或向上浏览/跳转定位查看中间未读消息，或在会话列表手动点击「标为已读」
+- **THEN** 仅屏幕上实际露过面的消息向发送方推进为已读，未滑到的旧消息保持已送达；手动点击「标为已读」仅清除读者自己的未读红点，不向发送方上报已读；非群成员/访客不得推进历史回执
 
 ### Requirement: 真人与 PA 或 Global 私聊时显示最新消息的处理状态
 
@@ -1019,19 +1029,19 @@ IM SHALL 支持来自内置官方默认贴纸目录的结构化贴纸消息（`s
 - **WHEN** Gateway 或 Agent 身份向消息接口提交 `sticker` 字段，或任意调用方提交不在内置目录中的 `sticker`、同时携带正文/附件的贴纸请求，或以同一 `Idempotency-Key` 提交另一枚不同贴纸
 - **THEN** 非真人贴纸提交返回 403 且不入库；非法目录 ID 或混合负载返回 422 且不入库；同幂等键不同贴纸返回 409
 
-### Requirement: 聊天附件支持复用原消息话题的七类结构化锚点批注、原子批量提交与消息局部摘录引用
+### Requirement: 聊天附件支持复用原消息话题的八类结构化锚点批注、原子批量提交与消息局部摘录引用
 
-IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元，冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。顶层 `content` 为空的批量批注消息在话题摘要、`threadRelayMetadata`、引用回复 `reply_to.content`、消息链接预览 `content_excerpt`、历史回读投影及全文/字面消息检索中均自动回退或索引其结构化批注可读文本。
+IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元，冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。顶层 `content` 为空的批量批注消息在话题摘要、`threadRelayMetadata`、引用回复 `reply_to.content`、消息链接预览 `content_excerpt`、历史回读投影及全文/字面消息检索中均自动回退或索引其结构化批注可读文本（`html-dom` 无 `quote` 时回退索引 `label`）。
 
 #### Scenario: 局部引用摘录持久化、防孤立与幂等冲突校验
 - **GIVEN** 成员在可写会话（主聊天或话题内）针对一条可回复消息选中部分片段发起引用回复
 - **WHEN** 客户端携带 `reply_to_message_id` 与 `reply_quoted_text`（上限 1200 个 UTF-16 代码单元）提交消息，或误携带孤立 `reply_quoted_text`、与 `interaction_reply` 混用、或复用同一 `Idempotency-Key` 但更换摘录内容
 - **THEN** 合法请求将摘录冻结写入 `reply_to.quoted_text` 并随历史摘要与 `forkConversation` 原样保留；超过 1200 UTF-16 代码单元、孤立 `reply_quoted_text` 或与 `interaction_reply` 混用返回 `422`；同 `Idempotency-Key` 变更摘录返回 `409`
 
-#### Scenario: 七类封闭锚点校验、原子批量提交、检索摘要回退、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
-- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`、`image-region`、`pdf-page`、`media-timestamp`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..10,000`）
+#### Scenario: 八类封闭锚点校验、原子批量提交、检索摘要回退、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
+- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`（向后兼容历史批注）、`html-dom`（`target_kind: 'element' | 'text'`，至少含 `css_selector` `<= 600` 字或 `quote` `<= 400` 字之一，可选 `label <= 120` 字、语义上下文 `headings`（至多 3 条，每条 `<= 80` 字）与 `region`（`<= 80` 字）、以及 W3C `prefix`/`suffix <= 64` 字和成对非负整数 `text_start`/`text_end`）、`image-region`、`pdf-page`、`media-timestamp`；其中 `md-section` 与 `pdf-page` 支持可选 `prefix`/`suffix`（保留词边界空格）与成对 `text_start`/`text_end`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..100,000`）
 - **WHEN** 服务端校验每项 `attachment_message_id` 与 `attachment_url` 确属同会话宿主消息且 `thread_root_message_id` 等于该宿主消息的话题根，或客户端调用批注列表、消息搜索、引用回复、消息链接预览与历史回读接口
-- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要、`threadRelayMetadata`、`reply_to.content`、消息链接预览 `content_excerpt` 与 `readHistoryItems` 在空 `content` 时均自动回退至包含文件名与评论的可读批注摘要，全文检索与字面回退检索均可按批注评论或文件名命中且同一批量消息多处匹配仅返回一条消息），同时对外部影子会话、非宿主附件、越界锚点、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
+- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要、`threadRelayMetadata`、`reply_to.content`、消息链接预览 `content_excerpt` 与 `readHistoryItems` 在空 `content` 时均自动回退至包含文件名与评论的可读批注摘要，全文检索与字面回退检索均可按批注评论、文件名、`quote` 或 `html-dom.label` 命中且同一批量消息多处匹配仅返回一条消息），同时对外部影子会话、非宿主附件、越界锚点、缺 `css_selector` 与 `quote` 的 `html-dom`、未成对或倒序 `text_start`/`text_end`、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
 - **AND** 只读查询端点返回包含该 `(attachment_message_id, attachment_url)` 的单条与批量批注消息及 `thread_root_message_id`（不混入同话题普通聊天或其他附件批注）；若任一宿主消息作者为具备当前会话权限的 Agent，服务端将其纳入自动寻址与话题关注（含退订后重新唤醒，批量消息仅产生一次中继投递），严格遵守 `owner_only` / `project` 既有协作范围边界
 
 ### Requirement: 站内未命名群聊按全体成员动态命名，手动命名后永久锁定
@@ -1053,3 +1063,14 @@ IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply
 - **WHEN** 创建群聊时显式传入非空 `title`（前后空白自动修剪），或对未命名群通过 `PATCH /im/v1/conversations/{id}` 修改为非空群名，或读取升级前已存在的历史群聊
 - **THEN** 群名永久固定为该指定或既有标题，后续成员增删或成员改显示名均不再改动其标题也不为其触发标题变更广播
 - **AND** `PATCH /im/v1/conversations/{id}` 提交空白 `title` 仍被拒绝，原名与锁定状态不变；外部渠道镜像群与站内 1:1 私聊继续沿用各自原有规则
+
+### Requirement: 主时间线与话题首屏查询暴露查看者权威首次未读标识并支持已读回执解耦
+
+主时间线首屏历史读取（`GET /im/v1/conversations/:id/messages` 不带 `before_message_id`）与话题首屏读取（`GET /im/v1/conversations/:id/threads/:root_id` 不带 `before` 且不带 `from_cursor`）SHALL 为已认证的真人成员暴露个人已读水位线（`viewer_last_read_message_id`）与权威首条未读消息标识（`first_unread_message_id`），并在 `POST /im/v1/conversations/:id/read` 兼容可选 `receipt_message_ids` 参数，以支撑多端打开有未读会话或话题时精准停在第一条未读顶部，且个人未读收敛不误改未露面消息的对外已读回执（`message_receipts`）。
+
+#### Scenario: 存在未读时返回精确首条未读消息 ID 并正确处理空水位线
+- **GIVEN** 真人成员在某会话主时间线（按纯主时间线未读数 `main_unread_count > 0` 门控，不与话题未读混淆）或某已关注话题中存在 1 条及以上未读消息（含普通会话、外部影子会话对端入站消息以及新入群成员 `last_read_message_id IS NULL` 场景）
+- **WHEN** 客户端发起该会话主时间线或话题的首屏读取请求
+- **THEN** 响应返回精确的 `first_unread_message_id`（主时间线在水位线非空时取水位线后最早合格主消息，水位线为空时按合格主消息倒序取第 `main_unread_count` 条；话题按 `thread_deliveries.unread=1` 最早一条计算）及 `viewer_last_read_message_id`
+- **AND** 当查看者无主未读（即便存在未读话题）、未关注该群话题、或为只读观察者/非成员时，`first_unread_message_id` 返回 `null`
+- **AND** 客户端调用 `POST /conversations/:id/read` 显式传入 `receipt_message_ids: []` 时仅推进个人未读水位线而不更新 `message_receipts`；旧客户端省略该字段时保持既有行为

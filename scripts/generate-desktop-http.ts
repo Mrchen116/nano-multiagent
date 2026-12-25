@@ -26,7 +26,7 @@ const handlers = {
   lanRetry:'lan::retry', lanVerify:'lan::verify', lanCommit:'lan::commit',
   soloNetwork: 'handle_get_solo_network', updateSoloNetwork: 'handle_put_solo_network',
   soloDockerExport: 'handle_solo_docker_export', soloDockerExportReveal: 'handle_solo_docker_export_reveal',
-  openExternal: 'handle_open_external', localInspect: 'handle_local_inspect',
+  openExternal: 'handle_open_external', openDesktopPermissions: 'handle_open_desktop_permissions', localInspect: 'handle_local_inspect',
   openMail: 'system_actions::open_mail', attachmentSave: 'system_actions::save',
   attachmentStatus: 'system_actions::status', attachmentPreview: 'system_actions::preview',
   attachmentCancel: 'system_actions::cancel', attachmentAction: 'system_actions::act',
@@ -84,7 +84,7 @@ const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
-    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
+    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','openDesktopPermissions','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
     'imageViewerOpen','imageViewerState','imageViewerInvalidate',
     'sidebarBootstrap','sidebarUpdatePrefs','sidebarEventsPrepare','sidebarBrowserOpen','sidebarBrowserAction','sidebarBrowserSnapshot','sidebarBrowserSnapshotBytes','sidebarBrowserDownloadAction','sidebarRecentDelete','sidebarConversationClose','sidebarTerminalCreate','sidebarTerminalStatus','sidebarTerminalClose'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];

@@ -30,8 +30,12 @@ import { captureDynamicGroupTitles, conversationName } from './conversation-name
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import {
   MAX_ANNOTATION_COMMENT_LENGTH,
+  MAX_ANNOTATION_CONTEXT_LENGTH,
   MAX_ANNOTATION_JSON_BYTES,
+  MAX_ANNOTATION_LABEL_LENGTH,
   MAX_ANNOTATION_QUOTE_LENGTH,
+  MAX_ANNOTATION_SELECTOR_LENGTH,
+  MAX_ANNOTATION_TEXT_OFFSET,
   MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
   MAX_REPLY_QUOTED_TEXT_LENGTH,
   chatTaskCards,
@@ -95,7 +99,7 @@ import { conversationAccess, conversationRowAccess, qualifiedUser, readableConve
 import { searchMessages } from './message-search.js';
 import { extractAnnotationSearchText, summarizeBatchAnnotations } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
-import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
+import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, resolveMainUnreadAnchor, resolveThreadUnreadAnchor, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
 import { WorkerPermissionCards } from './worker-permission-cards.js';
@@ -849,11 +853,39 @@ export class Messaging {
   }
 
   private normalizeAnnotationAnchor(raw: AttachmentAnnotationAnchor): AttachmentAnnotationAnchor {
+    const stripInvisible = (value: string): string =>
+      value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
     const cleanQuote = (value: unknown): string | undefined => {
       if (typeof value !== 'string') return undefined;
-      const trimmed = value.trim();
+      const trimmed = stripInvisible(value).trim();
       if (!trimmed) return undefined;
       return trimmed.length > MAX_ANNOTATION_QUOTE_LENGTH ? trimmed.slice(0, MAX_ANNOTATION_QUOTE_LENGTH) : trimmed;
+    };
+    const cleanContext = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      // Preserve boundary whitespace so W3C prefix/suffix retain word-boundary disambiguation.
+      const cleaned = stripInvisible(value);
+      if (!cleaned) return undefined;
+      return cleaned.length > MAX_ANNOTATION_CONTEXT_LENGTH ? cleaned.slice(0, MAX_ANNOTATION_CONTEXT_LENGTH) : cleaned;
+    };
+    const cleanTextRange = (
+      start: unknown,
+      end: unknown,
+      kind: string,
+    ): { text_start?: number; text_end?: number } => {
+      if (start === undefined && end === undefined) return {};
+      if (
+        typeof start !== 'number' ||
+        typeof end !== 'number' ||
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end < start ||
+        end > MAX_ANNOTATION_TEXT_OFFSET
+      ) {
+        fail(422, `invalid ${kind} text range`);
+      }
+      return { text_start: start, text_end: end };
     };
     switch (raw.kind) {
       case 'lines':
@@ -878,7 +910,18 @@ export class Messaging {
           fail(422, 'invalid md-section anchor');
         }
         const quote = cleanQuote(raw.quote);
-        return { kind: 'md-section', heading_id, heading_title, ...(quote ? { quote } : {}) };
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'md-section');
+        return {
+          kind: 'md-section',
+          heading_id,
+          heading_title,
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+        };
       }
       case 'html-region': {
         const nums = [raw.x, raw.y, raw.w, raw.h, raw.viewport_width, raw.viewport_height];
@@ -896,6 +939,62 @@ export class Messaging {
           viewport_width: Math.max(1, clamp(raw.viewport_width)),
           viewport_height: Math.max(1, clamp(raw.viewport_height)),
           ...(quote ? { quote } : {}),
+        };
+      }
+      case 'html-dom': {
+        if (raw.target_kind !== 'element' && raw.target_kind !== 'text') {
+          fail(422, 'invalid html-dom target_kind');
+        }
+        const rawSelector = typeof raw.css_selector === 'string' ? stripInvisible(raw.css_selector).trim() : '';
+        if (rawSelector.length > MAX_ANNOTATION_SELECTOR_LENGTH) {
+          fail(422, 'invalid html-dom css_selector length');
+        }
+        const css_selector = rawSelector || undefined;
+        const quote = cleanQuote(raw.quote);
+        if (!css_selector && !quote) {
+          fail(422, 'invalid html-dom anchor');
+        }
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'html-dom');
+        const rawLabel = typeof raw.label === 'string' ? stripInvisible(raw.label).replace(/\s+/g, ' ').trim() : '';
+        const label = rawLabel
+          ? rawLabel.length > MAX_ANNOTATION_LABEL_LENGTH
+            ? rawLabel.slice(0, MAX_ANNOTATION_LABEL_LENGTH)
+            : rawLabel
+          : undefined;
+        let headings: string[] | undefined;
+        if (raw.headings !== undefined) {
+          if (!Array.isArray(raw.headings) || raw.headings.length > 3) {
+            fail(422, 'invalid html-dom headings');
+          }
+          const cleanedHeadings: string[] = [];
+          for (const h of raw.headings) {
+            if (typeof h !== 'string') fail(422, 'invalid html-dom headings');
+            const cleanH = stripInvisible(h).replace(/\s+/g, ' ').trim();
+            if (cleanH.length > 80) fail(422, 'invalid html-dom heading length');
+            if (cleanH) cleanedHeadings.push(cleanH);
+          }
+          if (cleanedHeadings.length > 0) headings = cleanedHeadings;
+        }
+        let region: string | undefined;
+        if (raw.region !== undefined) {
+          if (typeof raw.region !== 'string') fail(422, 'invalid html-dom region');
+          const cleanR = stripInvisible(raw.region).replace(/\s+/g, ' ').trim();
+          if (cleanR.length > 80) fail(422, 'invalid html-dom region length');
+          if (cleanR) region = cleanR;
+        }
+        return {
+          kind: 'html-dom',
+          target_kind: raw.target_kind,
+          ...(css_selector ? { css_selector } : {}),
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+          ...(label ? { label } : {}),
+          ...(headings ? { headings } : {}),
+          ...(region ? { region } : {}),
         };
       }
       case 'image-region': {
@@ -916,7 +1015,17 @@ export class Messaging {
           fail(422, 'invalid pdf-page anchor');
         }
         const quote = cleanQuote(raw.quote);
-        return { kind: 'pdf-page', page: raw.page, ...(quote ? { quote } : {}) };
+        const prefix = cleanContext(raw.prefix);
+        const suffix = cleanContext(raw.suffix);
+        const textRange = cleanTextRange(raw.text_start, raw.text_end, 'pdf-page');
+        return {
+          kind: 'pdf-page',
+          page: raw.page,
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...textRange,
+        };
       }
       case 'media-timestamp': {
         if (typeof raw.time_sec !== 'number' || !Number.isFinite(raw.time_sec) || raw.time_sec < 0 || raw.time_sec > 864_000) {
@@ -1947,7 +2056,19 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (cursorOnly && !qualifiedUser(db, p.id)) fail(403, "account access required");
     const max_event_id = one(db, "SELECT COALESCE(MAX(event_id),0) AS n FROM conversation_events")!.n;
     const cleanup = all(db,'SELECT * FROM conversation_execution_cleanup').filter(row=>conversationAccess(db,row.conversation_id,p.id));
-    const snapshot = {max_event_id, contacts_revision:contactsRevision(db),...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
+    const pendingReceipts = all(db, `
+      SELECT r.message_id FROM message_receipts r
+      JOIN messages m ON m.id=r.message_id
+      JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.user_id=r.recipient_id
+      WHERE r.recipient_id=? AND r.status=0
+      ORDER BY m.rowid DESC LIMIT 500
+    `, p.id).map(row => String(row.message_id));
+    const snapshot = {
+      max_event_id,
+      contacts_revision:contactsRevision(db),
+      ...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {}),
+      ...(pendingReceipts.length ? {pending_receipt_message_ids:pendingReceipts} : {}),
+    };
     return cursorOnly ? chatRelayHttp.syncCursor.response.parse(snapshot) : chatRelayHttp.sync.response.parse(attachHumanAvatars(db,{items:s.conversations(p.id),...snapshot}));
   } });
   app.route({ ...chatRoute('getConversation'), handler: (req) => {
@@ -2140,10 +2261,17 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
     const publishContacts = projectContactChanges(ctx, id);
     const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
+    let removedPendingReceipts = 0;
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
+      removedPendingReceipts = Number(db.prepare(`
+        DELETE FROM message_receipts
+        WHERE recipient_id=? AND status=0
+          AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)
+      `).run(uid, id).changes);
     }, notice => s.queueTaskNotice(notice));
+    if (removedPendingReceipts > 0) s.event(id, null, 'message.receipts_changed', {});
     publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -2171,12 +2299,21 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const conv = one(db, 'SELECT type, external_source FROM conversations WHERE id=?', id);
     const tracksThreads = !conv?.external_source;
     const topic = tracksThreads ? (m.thread_root_id ?? null) : null;
+    const receiptMessageIds = boundary.data.receipt_message_ids;
+    const isMember = Boolean(one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', id, p.id));
     let remainingThreadUnread: number | undefined;
     const changed = transaction(db, () => {
       if (topic) remainingThreadUnread = markThreadRead(db, id, topic, p.id, lastRead, m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
         WHERE conversation_id=? AND user_id=? AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<=?`)
         .run(lastRead, listUnread(db, id, p.id, m.rowid), id, p.id, m.rowid);
+      if (!isMember) return 0;
+      if (receiptMessageIds !== undefined) {
+        if (!receiptMessageIds.length) return 0;
+        return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
+          (SELECT id FROM messages WHERE conversation_id=? AND id IN (SELECT value FROM json_each(?))${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
+          .run(p.id, id, JSON.stringify(receiptMessageIds), ...(tracksThreads ? [topic] : [])).changes;
+      }
       return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
         (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
         .run(p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])).changes;
@@ -2205,13 +2342,24 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const input = chatRelayHttp.receipts.body.safeParse(body(req));
     if (!input.success) fail(400,'invalid message IDs');
     const ids = input.data.message_ids;
-    const changed = transaction(db, () => all(db,`
-      UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
-        AND message_id IN (SELECT value FROM json_each(?))
-        AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
-          ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
-      RETURNING message_id
-    `,p.id,JSON.stringify(ids),p.id));
+    const readIds = input.data.read_message_ids ?? [];
+    const changed = transaction(db, () => {
+      const delivered = ids.length ? all(db, `
+        UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
+          AND message_id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
+            ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
+        RETURNING message_id
+      `, p.id, JSON.stringify(ids), p.id) : [];
+      const read = readIds.length ? all(db, `
+        UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2
+          AND message_id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m JOIN conversation_participants cp
+            ON cp.conversation_id=m.conversation_id AND cp.user_id=? WHERE m.id=message_id)
+        RETURNING message_id
+      `, p.id, JSON.stringify(readIds), p.id) : [];
+      return [...delivered, ...read];
+    });
     const conversations = new Set(changed.map(row=>s.records.find(row.message_id)?.conversation_id));
     for (const id of conversations) if (id) s.event(id,null,'message.receipts_changed',{});
     return chatRelayHttp.receipts.response.parse({ok:true});
@@ -2342,8 +2490,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const replies = limit === undefined
       ? rows.map(row => s.records.senderView(s.message(row.id),reader))
       : s.records.historyPage(id,rows.map(row => row.id),false,reader);
+    const threadUnreadAnchor = !q.before && !q.from_cursor && p.kind !== 'gateway'
+      ? resolveThreadUnreadAnchor(db, id, root, reader)
+      : undefined;
     const res = {
       ...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}),
+      ...(threadUnreadAnchor ?? {}),
       root:s.records.senderView(s.message(root),reader), following:follow?.following===1,
       items:replies.map(message => ({type:'message',message})),
     };
@@ -2469,10 +2621,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const page = rows.slice(0, limit).reverse();
     const items = historyItems(id, page, p.id, q.view === "summary");
     const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    const mainUnreadAnchor = !q.before_message_id && p.kind !== "gateway" ? resolveMainUnreadAnchor(db, id, p.id) : undefined;
     const res = {
       items,
       ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
       ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
+      ...(mainUnreadAnchor ?? {}),
       next_before_message_id: more ? page[0]!.id : null,
       execution_cleanup_revision:executionCleanupRevision(ctx,id),
     };

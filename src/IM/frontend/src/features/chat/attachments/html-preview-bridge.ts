@@ -1,4 +1,7 @@
-import { htmlPreviewBridgeMarker } from "@nano/product-contracts/window-bridge";
+import {
+  htmlPreviewBridgeMarker,
+  htmlPreviewBridgeScript,
+} from "@nano/product-contracts/window-bridge";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { getDesktopImOrigin } from "../../../desktop/desktop-context";
 import { isCurrentImOrigin } from "../../navigation/in-app-im-link";
@@ -25,11 +28,90 @@ export type ExternalLinkValidationResult =
   | { ok: true; link: ValidatedExternalLink }
   | { ok: false; reason: string };
 
+export interface HtmlPreviewAnnotateMode {
+  elements: boolean;
+  text: boolean;
+}
+
+export interface HtmlPreviewAnnotateMark {
+  id: string;
+  index: number;
+  variant: "posted" | "draft" | "active-draft";
+  target_kind: "element" | "text";
+  css_selector?: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
+  text_start?: number;
+  text_end?: number;
+  label?: string;
+}
+
+export interface HtmlPreviewAnnotateSelection {
+  target_kind: "element" | "text";
+  css_selector?: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
+  text_start?: number;
+  text_end?: number;
+  label?: string;
+  headings?: string[];
+  region?: string;
+  rect: HtmlPreviewRect;
+  inView: boolean;
+}
+
+export interface HtmlPreviewAnchorResult {
+  id: string;
+  state: "attached" | "orphaned";
+  rect?: HtmlPreviewRect;
+  inView?: boolean;
+}
+
+export interface HtmlPreviewTrackedPayload {
+  id?: string;
+  selection?: boolean;
+  state: "attached" | "orphaned";
+  rect?: HtmlPreviewRect;
+  inView: boolean;
+}
+
+export interface HtmlPreviewFocusPayload {
+  id?: string;
+  target_kind?: "element" | "text";
+  css_selector?: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
+  text_start?: number;
+  text_end?: number;
+}
+
+export interface HtmlPreviewAnnotateCallbacks {
+  onSelected?(selection: HtmlPreviewAnnotateSelection): void;
+  onUnselected?(): void;
+  onCancelled?(): void;
+  onAnchored?(results: HtmlPreviewAnchorResult[]): void;
+  onActivated?(id: string, rect: HtmlPreviewRect): void;
+  onTracked?(payload: HtmlPreviewTrackedPayload): void;
+}
+
 export const HTML_PREVIEW_MAX_EXTERNAL_LINKS = 64;
 export const HTML_PREVIEW_MAX_EXTERNAL_LINK_RECTS = 8;
 export const HTML_PREVIEW_EXTERNAL_LINK_MAX_LENGTH = 4097;
 export const HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS = 250;
 export const HTML_PREVIEW_READY_FALLBACK_MS = 1200;
+
+const MAX_HTML_MARKS = 200;
+const MAX_HTML_SELECTOR = 600;
+const MAX_HTML_QUOTE = 400;
+const MAX_HTML_CTX = 64;
+const MAX_HTML_LABEL = 120;
+const MAX_HTML_HEADING = 80;
+const MAX_HTML_HEADINGS = 3;
+const MAX_HTML_REGION = 80;
+const MAX_HTML_OFFSET = 50_000_000;
 
 function createNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -38,16 +120,87 @@ function createNonce(): string {
   return `nonce-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+function stripInvisible(value: string): string {
+  return value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
+}
+
 function sanitizeLabel(value: unknown, maxLength: number): string {
   if (typeof value !== "string") return "";
-  return Array.from(value.slice(0, maxLength))
-    .map(ch => {
-      const code = ch.codePointAt(0) ?? 0;
-      return code < 32 || code === 127 ? " " : ch;
-    })
-    .join("")
+  return stripInvisible(value.slice(0, maxLength * 2))
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .slice(0, maxLength);
+}
+
+function sanitizeContext(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = stripInvisible(value);
+  if (!cleaned) return undefined;
+  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+}
+
+function sanitizeSelector(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = stripInvisible(value).trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > MAX_HTML_SELECTOR ? cleaned.slice(0, MAX_HTML_SELECTOR) : cleaned;
+}
+
+function parseClampedRect(
+  raw: unknown,
+  maxW: number,
+  maxH: number,
+  allowOutside = false,
+): HtmlPreviewRect | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.x !== "number" ||
+    typeof r.y !== "number" ||
+    typeof r.w !== "number" ||
+    typeof r.h !== "number" ||
+    !Number.isFinite(r.x) ||
+    !Number.isFinite(r.y) ||
+    !Number.isFinite(r.w) ||
+    !Number.isFinite(r.h) ||
+    r.w <= 0 ||
+    r.h <= 0
+  ) {
+    return null;
+  }
+  if (allowOutside) {
+    const x = Math.max(-maxW * 2, Math.min(maxW * 3, r.x));
+    const y = Math.max(-maxH * 2, Math.min(maxH * 3, r.y));
+    const w = Math.max(1, Math.min(maxW, r.w));
+    const h = Math.max(1, Math.min(maxH, r.h));
+    return { x, y, w, h };
+  }
+  const x1 = Math.max(0, Math.min(r.x, maxW));
+  const y1 = Math.max(0, Math.min(r.y, maxH));
+  const x2 = Math.max(0, Math.min(r.x + r.w, maxW));
+  const y2 = Math.max(0, Math.min(r.y + r.h, maxH));
+  const w = x2 - x1;
+  const h = y2 - y1;
+  if (w < 1 || h < 1) return null;
+  return { x: x1, y: y1, w, h };
+}
+
+function parseTextOffsets(
+  rawStart: unknown,
+  rawEnd: unknown,
+): { text_start?: number; text_end?: number } {
+  if (
+    typeof rawStart === "number" &&
+    typeof rawEnd === "number" &&
+    Number.isInteger(rawStart) &&
+    Number.isInteger(rawEnd) &&
+    rawStart >= 0 &&
+    rawEnd >= rawStart &&
+    rawEnd <= MAX_HTML_OFFSET
+  ) {
+    return { text_start: rawStart, text_end: rawEnd };
+  }
+  return {};
 }
 
 const ASCII_CONTROL_RE = /[\x00-\x1f\x7f]/;
@@ -115,30 +268,8 @@ export function parseHtmlPreviewExternalLinks(
     if (!Array.isArray(item.rects)) continue;
     const rects: HtmlPreviewRect[] = [];
     for (const rawRect of item.rects.slice(0, HTML_PREVIEW_MAX_EXTERNAL_LINK_RECTS)) {
-      if (!rawRect || typeof rawRect !== "object") continue;
-      const candidate = rawRect as Record<string, unknown>;
-      if (
-        typeof candidate.x !== "number" ||
-        typeof candidate.y !== "number" ||
-        typeof candidate.w !== "number" ||
-        typeof candidate.h !== "number" ||
-        !Number.isFinite(candidate.x) ||
-        !Number.isFinite(candidate.y) ||
-        !Number.isFinite(candidate.w) ||
-        !Number.isFinite(candidate.h)
-      ) {
-        continue;
-      }
-      if (candidate.w <= 0 || candidate.h <= 0) continue;
-      const x1 = Math.max(0, Math.min(candidate.x, maxW));
-      const y1 = Math.max(0, Math.min(candidate.y, maxH));
-      const x2 = Math.max(0, Math.min(candidate.x + candidate.w, maxW));
-      const y2 = Math.max(0, Math.min(candidate.y + candidate.h, maxH));
-      const w = x2 - x1;
-      const h = y2 - y1;
-      if (w >= 1 && h >= 1) {
-        rects.push({ x: x1, y: y1, w, h });
-      }
+      const clamped = parseClampedRect(rawRect, maxW, maxH, false);
+      if (clamped) rects.push(clamped);
     }
     if (rects.length > 0) {
       links.push({
@@ -151,15 +282,17 @@ export function parseHtmlPreviewExternalLinks(
   return links;
 }
 
-/** Parent-side hook for receiving untrusted external-link geometry from a sandboxed HTML iframe. */
+/** Parent-side hook for external-link hotspots & sandboxed DOM annotation messaging. */
 export function useHtmlPreviewBridge({
   active,
   viewportRef,
   sandboxHtml,
+  annotateCallbacks,
 }: {
   active: boolean;
   viewportRef: RefObject<HTMLDivElement | null>;
   sandboxHtml?: string;
+  annotateCallbacks?: HtmlPreviewAnnotateCallbacks;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [nonce] = useState(createNonce);
@@ -167,9 +300,14 @@ export function useHtmlPreviewBridge({
   const readyTimerRef = useRef<number | null>(null);
   const loadedOnceRef = useRef(false);
   const prevActiveRef = useRef(active);
-  const describeResolversRef = useRef(
-    new Map<string, { resolve: (quote: string | undefined) => void; timer: number }>(),
-  );
+  const callbacksRef = useRef<HtmlPreviewAnnotateCallbacks | undefined>(annotateCallbacks);
+  callbacksRef.current = annotateCallbacks;
+
+  // Replay buffers: re-applied immediately whenever activateDocument() mints a new epoch.
+  const lastModeRef = useRef<HtmlPreviewAnnotateMode | null>(null);
+  const lastShowRef = useRef<{ marks: readonly HtmlPreviewAnnotateMark[]; activeId?: string | null } | null>(null);
+  const lastTrackRef = useRef<{ id: string | null; selection?: boolean } | null>(null);
+
   const sandboxHtmlRef = useRef<string | undefined>(undefined);
   sandboxHtmlRef.current =
     typeof sandboxHtml === "string"
@@ -187,26 +325,147 @@ export function useHtmlPreviewBridge({
     }
   }, []);
 
-  const activateDocument = useCallback((keepReady = false) => {
-    loadedOnceRef.current = true;
-    clearReadyTimer();
-    const epoch = createNonce();
-    activeEpochRef.current = epoch;
-    setLinkState(prev => ({ links: [], ready: keepReady ? prev.ready : false }));
-    iframeRef.current?.contentWindow?.postMessage(
+  const postAnnotateMode = useCallback(
+    (mode: HtmlPreviewAnnotateMode, epochOverride?: string | null) => {
+      lastModeRef.current = mode;
+      const frameWindow = iframeRef.current?.contentWindow;
+      const epoch = epochOverride ?? activeEpochRef.current;
+      if (!frameWindow || !epoch) return;
+      frameWindow.postMessage(
+        {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch: epoch,
+          type: "annotate-mode",
+          elements: mode.elements,
+          text: mode.text,
+        },
+        "*",
+      );
+    },
+    [nonce],
+  );
+
+  const postAnnotateShow = useCallback(
+    (
+      marks: readonly HtmlPreviewAnnotateMark[],
+      activeId?: string | null,
+      epochOverride?: string | null,
+    ) => {
+      const capped = marks.slice(0, MAX_HTML_MARKS);
+      lastShowRef.current = { marks: capped, activeId: activeId ?? null };
+      const frameWindow = iframeRef.current?.contentWindow;
+      const epoch = epochOverride ?? activeEpochRef.current;
+      if (!frameWindow || !epoch) return;
+      frameWindow.postMessage(
+        {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch: epoch,
+          type: "annotate-show",
+          marks: capped,
+          activeId: activeId ?? null,
+        },
+        "*",
+      );
+    },
+    [nonce],
+  );
+
+  const postAnnotateFocus = useCallback(
+    (payload: HtmlPreviewFocusPayload) => {
+      const frameWindow = iframeRef.current?.contentWindow;
+      const epoch = activeEpochRef.current;
+      if (!frameWindow || !epoch) return;
+      frameWindow.postMessage(
+        {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch: epoch,
+          type: "annotate-focus",
+          ...(payload.id ? { id: payload.id } : {}),
+          ...(payload.target_kind ? { target_kind: payload.target_kind } : {}),
+          ...(payload.css_selector ? { css_selector: payload.css_selector } : {}),
+          ...(payload.quote ? { quote: payload.quote } : {}),
+          ...(payload.prefix ? { prefix: payload.prefix } : {}),
+          ...(payload.suffix ? { suffix: payload.suffix } : {}),
+          ...(payload.text_start !== undefined ? { text_start: payload.text_start } : {}),
+          ...(payload.text_end !== undefined ? { text_end: payload.text_end } : {}),
+        },
+        "*",
+      );
+    },
+    [nonce],
+  );
+
+  const postAnnotateTrack = useCallback(
+    (id: string | null, selection?: boolean, epochOverride?: string | null) => {
+      lastTrackRef.current = { id, selection };
+      const frameWindow = iframeRef.current?.contentWindow;
+      const epoch = epochOverride ?? activeEpochRef.current;
+      if (!frameWindow || !epoch) return;
+      frameWindow.postMessage(
+        {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch: epoch,
+          type: "annotate-track",
+          id,
+          ...(selection !== undefined ? { selection } : {}),
+        },
+        "*",
+      );
+    },
+    [nonce],
+  );
+
+  const postAnnotateClearSelection = useCallback(() => {
+    const frameWindow = iframeRef.current?.contentWindow;
+    const epoch = activeEpochRef.current;
+    if (!frameWindow || !epoch) return;
+    frameWindow.postMessage(
       {
         [htmlPreviewBridgeMarker]: 1,
         nonce,
-        type: "activate",
         documentEpoch: epoch,
+        type: "annotate-clear-selection",
       },
       "*",
     );
-    readyTimerRef.current = window.setTimeout(() => {
-      readyTimerRef.current = null;
-      setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
-    }, HTML_PREVIEW_READY_FALLBACK_MS);
-  }, [clearReadyTimer, nonce]);
+  }, [nonce]);
+
+  const activateDocument = useCallback(
+    (keepReady = false) => {
+      loadedOnceRef.current = true;
+      clearReadyTimer();
+      const epoch = createNonce();
+      activeEpochRef.current = epoch;
+      setLinkState(prev => ({ links: [], ready: keepReady ? prev.ready : false }));
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          type: "activate",
+          documentEpoch: epoch,
+        },
+        "*",
+      );
+      if (lastModeRef.current) {
+        postAnnotateMode(lastModeRef.current, epoch);
+      }
+      if (lastShowRef.current) {
+        postAnnotateShow(lastShowRef.current.marks, lastShowRef.current.activeId, epoch);
+      }
+      if (lastTrackRef.current) {
+        postAnnotateTrack(lastTrackRef.current.id, lastTrackRef.current.selection, epoch);
+      }
+      readyTimerRef.current = window.setTimeout(() => {
+        readyTimerRef.current = null;
+        setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
+      }, HTML_PREVIEW_READY_FALLBACK_MS);
+    },
+    [clearReadyTimer, nonce, postAnnotateMode, postAnnotateShow, postAnnotateTrack],
+  );
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -237,36 +496,105 @@ export function useHtmlPreviewBridge({
       ) {
         return;
       }
-      if (payload.type === "region-described" && typeof payload.requestId === "string") {
-        const pending = describeResolversRef.current.get(payload.requestId);
-        if (pending) {
-          describeResolversRef.current.delete(payload.requestId);
-          window.clearTimeout(pending.timer);
-          const text = sanitizeLabel(payload.quote, 240);
-          pending.resolve(text || undefined);
-        }
-        return;
-      }
-      if (payload.type !== "links") {
-        return;
-      }
+
       const rect = viewportRef.current?.getBoundingClientRect();
       const vw = rect && rect.width > 0 ? rect.width : window.innerWidth;
       const vh = rect && rect.height > 0 ? rect.height : window.innerHeight;
-      const parsed = parseHtmlPreviewExternalLinks(payload.links, vw, vh);
-      if (!parsed) return;
-      clearReadyTimer();
-      setLinkState({ links: parsed, ready: true });
+
+      if (payload.type === "links") {
+        const parsed = parseHtmlPreviewExternalLinks(payload.links, vw, vh);
+        if (!parsed) return;
+        clearReadyTimer();
+        setLinkState({ links: parsed, ready: true });
+        return;
+      }
+      if (payload.type === "annotate-selected") {
+        const targetKind = payload.target_kind === "element" || payload.target_kind === "text" ? payload.target_kind : null;
+        const clampedRect = parseClampedRect(payload.rect, vw, vh, true);
+        if (!targetKind || !clampedRect) return;
+        const css_selector = sanitizeSelector(payload.css_selector);
+        const quote = sanitizeLabel(payload.quote, MAX_HTML_QUOTE) || undefined;
+        if (!css_selector && !quote) return;
+        const prefix = sanitizeContext(payload.prefix, MAX_HTML_CTX);
+        const suffix = sanitizeContext(payload.suffix, MAX_HTML_CTX);
+        const label = sanitizeLabel(payload.label, MAX_HTML_LABEL) || undefined;
+        const rawHeadings = Array.isArray(payload.headings)
+          ? payload.headings
+              .slice(0, MAX_HTML_HEADINGS * 4)
+              .map(h => sanitizeLabel(h, MAX_HTML_HEADING))
+              .filter(Boolean)
+              .slice(0, MAX_HTML_HEADINGS)
+          : [];
+        const headings = rawHeadings.length > 0 ? rawHeadings : undefined;
+        const region = sanitizeLabel(payload.region, MAX_HTML_REGION) || undefined;
+        const offsets = parseTextOffsets(payload.text_start, payload.text_end);
+        callbacksRef.current?.onSelected?.({
+          target_kind: targetKind,
+          ...(css_selector ? { css_selector } : {}),
+          ...(quote ? { quote } : {}),
+          ...(prefix ? { prefix } : {}),
+          ...(suffix ? { suffix } : {}),
+          ...offsets,
+          ...(label ? { label } : {}),
+          ...(headings ? { headings } : {}),
+          ...(region ? { region } : {}),
+          rect: clampedRect,
+          inView: payload.inView !== false,
+        });
+        return;
+      }
+      if (payload.type === "annotate-unselected") {
+        callbacksRef.current?.onUnselected?.();
+        return;
+      }
+      if (payload.type === "annotate-cancelled") {
+        callbacksRef.current?.onCancelled?.();
+        return;
+      }
+      if (payload.type === "annotate-anchored") {
+        if (!Array.isArray(payload.results)) return;
+        const parsed: HtmlPreviewAnchorResult[] = [];
+        for (const raw of payload.results.slice(0, MAX_HTML_MARKS)) {
+          if (!raw || typeof raw !== "object") continue;
+          const item = raw as Record<string, unknown>;
+          if (typeof item.id !== "string" || !item.id) continue;
+          const state = item.state === "attached" || item.state === "orphaned" ? item.state : null;
+          if (!state) continue;
+          const r = parseClampedRect(item.rect, vw, vh, true) ?? undefined;
+          parsed.push({
+            id: item.id,
+            state,
+            ...(r ? { rect: r } : {}),
+            ...(typeof item.inView === "boolean" ? { inView: item.inView } : {}),
+          });
+        }
+        callbacksRef.current?.onAnchored?.(parsed);
+        return;
+      }
+      if (payload.type === "annotate-activated") {
+        if (typeof payload.id !== "string" || !payload.id) return;
+        const clampedRect = parseClampedRect(payload.rect, vw, vh, true);
+        if (!clampedRect) return;
+        callbacksRef.current?.onActivated?.(payload.id, clampedRect);
+        return;
+      }
+      if (payload.type === "annotate-tracked") {
+        const state = payload.state === "attached" || payload.state === "orphaned" ? payload.state : null;
+        if (!state) return;
+        const r = parseClampedRect(payload.rect, vw, vh, true) ?? undefined;
+        callbacksRef.current?.onTracked?.({
+          ...(typeof payload.id === "string" ? { id: payload.id } : {}),
+          ...(typeof payload.selection === "boolean" ? { selection: payload.selection } : {}),
+          state,
+          ...(r ? { rect: r } : {}),
+          inView: payload.inView === true,
+        });
+      }
     };
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
       clearReadyTimer();
-      for (const pending of describeResolversRef.current.values()) {
-        window.clearTimeout(pending.timer);
-        pending.resolve(undefined);
-      }
-      describeResolversRef.current.clear();
     };
   }, [activateDocument, clearReadyTimer, nonce, viewportRef]);
 
@@ -274,8 +602,6 @@ export function useHtmlPreviewBridge({
     const becameActive = !prevActiveRef.current && active;
     prevActiveRef.current = active;
     if (becameActive && loadedOnceRef.current) {
-      // Returning from hidden Source view restores container dimensions; resync link rects
-      // without flickering the preparing veil on already-loaded / non-bridge documents.
       const frame = window.requestAnimationFrame(() => activateDocument(true));
       return () => window.cancelAnimationFrame(frame);
     }
@@ -300,43 +626,6 @@ export function useHtmlPreviewBridge({
     [nonce],
   );
 
-  const describeRegion = useCallback(
-    (x: number, y: number, w: number, h: number): Promise<string | undefined> => {
-      const frameWindow = iframeRef.current?.contentWindow;
-      const epoch = activeEpochRef.current;
-      if (!frameWindow || !epoch) return Promise.resolve(undefined);
-      return new Promise<string | undefined>((resolve) => {
-        const requestId = createNonce();
-        const timer = window.setTimeout(() => {
-          describeResolversRef.current.delete(requestId);
-          resolve(undefined);
-        }, 220);
-        describeResolversRef.current.set(requestId, { resolve, timer });
-        try {
-          frameWindow.postMessage(
-            {
-              [htmlPreviewBridgeMarker]: 1,
-              nonce,
-              documentEpoch: epoch,
-              type: "describe-region",
-              requestId,
-              x,
-              y,
-              w,
-              h,
-            },
-            "*",
-          );
-        } catch {
-          window.clearTimeout(timer);
-          describeResolversRef.current.delete(requestId);
-          resolve(undefined);
-        }
-      });
-    },
-    [nonce],
-  );
-
   return {
     nonce,
     iframeRef,
@@ -345,152 +634,16 @@ export function useHtmlPreviewBridge({
     activateDocument,
     buildFramedSrc,
     buildFramedSrcDoc,
-    describeRegion,
+    setAnnotateMode: postAnnotateMode,
+    showAnnotations: postAnnotateShow,
+    focusAnnotation: postAnnotateFocus,
+    trackAnnotation: postAnnotateTrack,
+    clearHtmlSelection: postAnnotateClearSelection,
   };
 }
 
 const SRCDOC_META_CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">`;
-
-function escapeJsStringForScript(value: string): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
-}
-
-function buildInlineSrcDocBridgeScript(nonce: string, parentOrigin: string): string {
-  const safeNonce = escapeJsStringForScript(nonce);
-  const safeOrigin = escapeJsStringForScript(parentOrigin);
-  const safeMarker = escapeJsStringForScript(htmlPreviewBridgeMarker);
-  return `<script>(function(){
-"use strict";
-try{
-if(window.parent===window)return;
-var nonce=${safeNonce};
-var parentOrigin=${safeOrigin};
-if(!nonce||!parentOrigin)return;
-var MARKER=${safeMarker};
-var MAX_LINKS=64;
-var MAX_RECTS=8;
-var documentEpoch=null;
-var scheduled=0;
-function normText(s){return (typeof s==="string"?s:"").replace(/\\s+/g," ").trim().slice(0,200);}
-function collectLinks(){
-var vw=window.innerWidth||0;
-var vh=window.innerHeight||0;
-if(vw<=0||vh<=0)return[];
-var out=[];
-var anchors=document.querySelectorAll("a[href]");
-for(var i=0;i<anchors.length&&out.length<MAX_LINKS;i++){
-var a=anchors[i];
-var raw=a.getAttribute("href");
-if(!raw)continue;
-var href=raw.trim();
-if(!href||href.charAt(0)==="#"||href.length>4097||/[\\x00-\\x1f\\x7f]/.test(href))continue;
-if(!/^https?:\\/\\//i.test(href))continue;
-var style=window.getComputedStyle?window.getComputedStyle(a):null;
-if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
-var rawRects=a.getClientRects?a.getClientRects():[];
-var rects=[];
-for(var j=0;j<rawRects.length&&rects.length<MAX_RECTS;j++){
-var r=rawRects[j];
-var x1=Math.max(0,r.left);
-var y1=Math.max(0,r.top);
-var x2=Math.min(vw,r.right);
-var y2=Math.min(vh,r.bottom);
-var w=x2-x1;
-var h=y2-y1;
-if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
-}
-if(!rects.length)continue;
-out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
-}
-return out;
-}
-function sendLinks(){
-scheduled=0;
-if(!documentEpoch)return;
-var msg={nonce:nonce,documentEpoch:documentEpoch,type:"links",links:collectLinks()};
-msg[MARKER]=1;
-window.parent.postMessage(msg,parentOrigin);
-}
-function scheduleSend(){
-if(!documentEpoch||scheduled)return;
-scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
-}
-function describeRegion(rx,ry,rw,rh){
-if(typeof rx!=="number"||typeof ry!=="number"||typeof rw!=="number"||typeof rh!=="number"||rw<=0||rh<=0)return"";
-var rx2=rx+rw,ry2=ry+rh;
-var snippets=[];
-var total=0;
-var visited=0;
-var MAX_VISITED=2000;
-var MAX_CHARS=240;
-function intersects(r){return r&&r.width>0&&r.height>0&&r.right>rx&&r.left<rx2&&r.bottom>ry&&r.top<ry2;}
-try{
-if(document.body&&typeof document.createTreeWalker==="function"){
-var tw=document.createTreeWalker(document.body,4,null);
-var range=document.createRange();
-var node;
-while((node=tw.nextNode())&&visited<MAX_VISITED&&total<MAX_CHARS){
-visited++;
-var raw=node.nodeValue;
-if(!raw||!raw.trim())continue;
-var parent=node.parentElement;
-if(!parent)continue;
-var tag=parent.tagName;
-if(tag==="SCRIPT"||tag==="STYLE"||tag==="NOSCRIPT")continue;
-var st=window.getComputedStyle?window.getComputedStyle(parent):null;
-if(st&&(st.display==="none"||st.visibility==="hidden"||parseFloat(st.opacity||"1")===0))continue;
-range.selectNodeContents(node);
-var rects=range.getClientRects?range.getClientRects():[];
-var hit=false;
-for(var i=0;i<rects.length;i++){if(intersects(rects[i])){hit=true;break;}}
-if(!hit)continue;
-var clean=normText(raw);
-if(!clean)continue;
-if(snippets.length===0||snippets[snippets.length-1]!==clean){
-snippets.push(clean);
-total+=clean.length+1;
-}
-}
-}
-if(snippets.length===0&&document.body){
-var labeled=document.body.querySelectorAll("img[alt],[aria-label]");
-for(var k=0;k<labeled.length&&total<MAX_CHARS;k++){
-var el=labeled[k];
-var br=el.getBoundingClientRect?el.getBoundingClientRect():null;
-if(!intersects(br))continue;
-var lbl=normText(el.getAttribute("alt")||el.getAttribute("aria-label")||"");
-if(lbl&&snippets.indexOf(lbl)===-1){snippets.push(lbl);total+=lbl.length+1;}
-}
-}
-}catch(_){}
-return normText(snippets.join(" ")).slice(0,MAX_CHARS);
-}
-window.addEventListener("message",function(ev){
-if(ev.source!==window.parent)return;
-var d=ev.data;
-if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
-if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
-documentEpoch=d.documentEpoch;
-sendLinks();
-}else if(d.type==="describe-region"&&documentEpoch&&d.documentEpoch===documentEpoch&&typeof d.requestId==="string"){
-var quote=describeRegion(d.x,d.y,d.w,d.h);
-var reply={nonce:nonce,documentEpoch:documentEpoch,type:"region-described",requestId:d.requestId,quote:quote};
-reply[MARKER]=1;
-window.parent.postMessage(reply,parentOrigin);
-}
-});
-window.addEventListener("scroll",scheduleSend,true);
-window.addEventListener("resize",scheduleSend);
-window.addEventListener("load",scheduleSend);
-if(typeof MutationObserver==="function"){
-var obs=new MutationObserver(scheduleSend);
-var observeRoot=function(){if(document.documentElement)obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","style","class","hidden"]});};
-if(document.documentElement)observeRoot();else window.addEventListener("DOMContentLoaded",observeRoot);
-}
-}catch(_){}
-})();<` + `/script>`;
-}
 
 function findTagEndOutsideComments(
   rawHtml: string,
@@ -548,13 +701,13 @@ function findTagEndOutsideComments(
   return null;
 }
 
-/** Build a hardened HTML document with defense-in-depth CSP and external-link reporting.
+/** Build a hardened HTML document with defense-in-depth CSP and single-source bridge script.
  *
  * Used strictly for local-file or inline-snippet HTML rendered inside `/artifact-sandbox.html`
  * with `<iframe sandbox="allow-scripts">` (opaque origin + HTTP sandbox CSP).
  */
 export function buildSandboxedHtmlSrcDoc(rawHtml: string, nonce: string, parentOrigin: string): string {
-  const bridge = buildInlineSrcDocBridgeScript(nonce, parentOrigin);
+  const bridge = htmlPreviewBridgeScript({ nonce, parentOrigin });
   const headEnd = findTagEndOutsideComments(rawHtml, "head");
   if (headEnd !== null) {
     return `${rawHtml.slice(0, headEnd)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(headEnd)}`;

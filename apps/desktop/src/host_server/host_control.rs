@@ -322,3 +322,57 @@ pub(super) async fn handle_open_external(
         Err(msg) => json_error(StatusCode::BAD_REQUEST, msg),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OpenDesktopPermissionsBody {
+    target: String,
+    #[serde(default = "default_ensure_running")]
+    ensure_running: bool,
+}
+
+fn default_ensure_running() -> bool {
+    true
+}
+
+pub(super) async fn handle_open_desktop_permissions(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<OpenDesktopPermissionsBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let paths = state.paths.clone();
+    let seed_dir = state.seed_archives_dir.clone();
+    let target = body.target;
+    let ensure_running = body.ensure_running;
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::local_node::open_macos_desktop_permissions(
+            &paths,
+            seed_dir.as_deref(),
+            &target,
+            ensure_running,
+        )
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err((code, detail))) => {
+            let status = if code == "desktop_launch_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "code": code, "detail": detail }))).into_response()
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "code": "desktop_launch_failed",
+                "detail": "Failed to open System Settings",
+            })),
+        )
+            .into_response(),
+    }
+}

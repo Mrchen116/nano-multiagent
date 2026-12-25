@@ -143,7 +143,7 @@ export function ChatWorkspacePage() {
     displayConversation, closeThread, openThread, showList
   });
   const {
-    unreadThreads, setUnreadThreads, paging,
+    unreadThreads, setUnreadThreads, paging, initialFirstUnreadMessageId,
     streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
     appendCreated, events
   } = useChatHistory({
@@ -560,6 +560,13 @@ export function ChatWorkspacePage() {
               }
             } : undefined}
             timeline={displayedTimeline}
+            firstUnreadMessageId={hasContextWindow ? null : initialFirstUnreadMessageId}
+            awaitingUnreadAnchor={
+              !hasContextWindow
+              && !locatorMessageId
+              && initialFirstUnreadMessageId === undefined
+              && (displayConversation.main_unread_count ?? (displayConversation.unread_thread_count ? 0 : displayConversation.unread_count) ?? 0) > 0
+            }
             directReadThroughId={displayConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
             focusMessageId={locatorMessageId}
             initialThreadId={activeConversation || showSavedHistory ? threadLocator : null}
@@ -581,9 +588,15 @@ export function ChatWorkspacePage() {
                 state={isPersonalConversation ? personalAgent.data : undefined}
                 status={directCollaborationStatus}
               /> : undefined}
-            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
-              if (activeConversation.is_member === false) return;
-              void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
+            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : async (messageId) => {
+              if (activeConversation.is_member === false || activeConversation.is_observer === true) return false;
+              try {
+                await markConversationRead(activeConversation.id, messageId, []);
+                void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+                return true;
+              } catch {
+                return false;
+              }
             }}
             onPreferenceChange={activeConversation && isOnlineAuth ? patch => updateConversation(activeConversation.id, patch).then(updated => {
               queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);

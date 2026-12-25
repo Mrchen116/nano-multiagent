@@ -103,6 +103,8 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 
 安装包工作流用 skopeo 匿名读取官方 GHCR 版本索引，逐个核对 Linux amd64 和 arm64 配置中的版本、源码仓库和提交。缺失或不匹配时停止，检查镜像可见性、版本和实际构建提交。两端桌面归档与发行 Compose 固定相同索引摘要，Release 说明列出该引用。正式验证须从发行物核对摘要并完成全新安装与导出启动，PR 的本地镜像仅验证容器行为。
 
+镜像校验通过后，Node 候选与平台构建并行执行。发布作业只使用本次运行中通过测试的 Node 工件，按候选作业输出的 ID 下载，复核安装包和候选清单的 SHA-256。仅重跑发布作业时继续使用原工件。如果工件过期、缺失或校验失败，先核对原始失败，再重跑 node-candidate 及其下游。不得手动替换包或跳过验证。
+
 选择已通过 CI 的完整源码 SHA，在 [Publish Node installer](../../.github/workflows/node-release.yml) 工作流中显式填写 `commit` 与 `version`。版本采用 `X.Y.Z`（例如 `0.2.0`，不含 `v` 前缀）；版本未确定时先确认，不用 SHA 代替、不自动递增。工作流构建并测试固定源码，再发布标题 `Nano Node vX.Y.Z`、tag `vX.Y.Z` 及资产 `nano-node.tgz`。支持 Windows 的源码还会构建 `Crewden-Setup-x64.exe`、`windows-x64.json`、`windows-runtime-x64.zip` 和 `windows-app-x64.zip`。源码 SHA 保留在 Release 说明和清单的 `source_commit`，清单 `version` 为版本号。同一版本不能覆盖；现有 `node-<SHA>` Release 不改名、不删除，仍可由旧清单安装。
 
 桌面发行须显式选择 `usage_distribution`。选择 `disabled` 不携带统计配置。选择 `enabled` 前，在 GitHub Actions 仓库变量配置 `CREWDEN_USAGE_RECEIVER_URL`（规范化 HTTPS 地址、小写主机、无默认端口、路径为 `/im/v1/usage/ingest`）与 `CREWDEN_USAGE_WRITE_TOKEN`（与接收 IM 一致的 1–512 位可打印非空白 ASCII）。该写入值随包公开，严禁复用业务凭据。Mac 与 Windows 官方渠道均为 `official`。PR 构建只用测试域名与测试值，单独手动候选默认关闭。

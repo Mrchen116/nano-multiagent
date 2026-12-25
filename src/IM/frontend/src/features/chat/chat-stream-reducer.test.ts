@@ -914,3 +914,32 @@ it.each(['message.created', 'message.reconciled'] as const)('preserves user iden
   const next = applyWsEvent({...emptyConversationState,conversation_id:'c1'},event!);
   expect(next.messages[0]).toMatchObject({sender:{id:'owner',type:'user'},pa_agent_id:'pa_actual'});
 });
+
+it("preserves current.receipts on message.reconciled for human-only messages without agent_handling", () => {
+  const existing: Message = {
+    ...userMessage("m-human", "hello team"),
+    receipts: [
+      { recipient_id: "u-peer-1", display_name: "Peer 1", status: "received" },
+      { recipient_id: "u-peer-2", display_name: "Peer 2", status: "read" },
+    ],
+  };
+  const event = toChatWsEvent("message.reconciled", {
+    conversation_id: "c1",
+    message_id: "m-human",
+    sender_user_id: "user:user-1",
+    sender_type: "user",
+    sender: { id: "user-1", type: "user", display_name: "You" },
+    content: "hello team",
+    attachments: [],
+    tool_calls: [],
+    thinking: [],
+    token_usage: null,
+    delivery_status: "completed",
+    created_at: "2026-01-01T00:00:00Z",
+    elapsed_ms: null,
+    kernel_message_id: null,
+  });
+  const next = applyWsEvent({ ...emptyConversationState, conversation_id: "c1", messages: [existing] }, event!);
+  expect(next.messages[0]!.receipts).toEqual(existing.receipts);
+  expect(next.messages[0]!.agent_handling).toBeUndefined();
+});

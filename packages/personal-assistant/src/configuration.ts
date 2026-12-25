@@ -31,6 +31,12 @@ interface Options {
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
   apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<void>;
   onConflict?(diagnostic: ConfigurationConflictDiagnostic): void;
+  /** Optional grace period (ms) once `apply()` starts waiting for idle before returning `status: 'pending'` while continuing in background. */
+  pendingGraceMs?: number;
+  /** Called when a fast-returned `pending` operation later reaches a terminal `'applied' | 'rejected'` outcome in the background. */
+  onSettled?(result: ConfigurationResult): void;
+  /** Called if a fast-returned background operation rejects with an unexpected error. */
+  onError?(error: unknown): void;
 }
 
 function fingerprintComparableProjection(payload: Record<string, unknown>): Record<string, unknown> {
@@ -84,6 +90,7 @@ export function diffCanonicalConfigurationFields(
 export class ConfigurationOperations {
   private readonly db: DatabaseSync;
   private readonly executing = new Set<string>();
+  private readonly activeReasons = new Map<string, 'applying' | 'waiting_idle'>();
   private readonly chains = new Map<string, Promise<unknown>>();
   constructor(path: string, private readonly options: Options) {
     this.db = new DatabaseSync(path);
@@ -97,7 +104,11 @@ export class ConfigurationOperations {
   }
   private save(receipt: Receipt): void { this.db.prepare('INSERT INTO operations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET receipt=excluded.receipt').run(receipt.intent.operation_id, JSON.stringify(receipt)); }
   private result(receipt: Receipt): ConfigurationResult {
+    const activeReason = receipt.status === 'pending' && this.executing.has(receipt.intent.operation_id)
+      ? (this.activeReasons.get(receipt.intent.operation_id) ?? 'applying')
+      : undefined;
     return { operation_id: receipt.intent.operation_id, candidate_fingerprint: receipt.intent.candidate_fingerprint, status: receipt.status,
+      ...(activeReason ? { reason: activeReason } : {}),
       ...(receipt.status === 'applied' ? { agent: receipt.candidate } : {}),
       ...(receipt.error_code ? { error_code: receipt.error_code, message: receipt.message, ...(receipt.blocks ? {blocks: receipt.blocks} : {}) } : {}) };
   }
@@ -111,18 +122,96 @@ export class ConfigurationOperations {
     try { await task; return true; }
     finally { if (this.chains.get(agentId) === settled) this.chains.delete(agentId); }
   }
-  handle(kind: 'create' | 'apply', intent: Intent): Promise<ConfigurationResult> {
-    const key = String(intent.agent?.agent_id ?? intent.operation_id);
+  handle(kind: 'create' | 'apply', intent: Intent, opts?: { fastReturn?: boolean }): Promise<ConfigurationResult> {
+    const opId = intent.operation_id;
+    // Deduplicate concurrent retries of the exact same in-flight operation without re-queuing behind itself.
+    if (opId && this.executing.has(opId)) {
+      const existing = this.get(opId);
+      if (existing) {
+        if (
+          existing.kind !== kind ||
+          existing.intent.candidate_fingerprint !== intent.candidate_fingerprint ||
+          existing.intent.expected_previous_fingerprint !== intent.expected_previous_fingerprint ||
+          existing.intent.initial_role !== intent.initial_role
+        ) {
+          return Promise.resolve({
+            operation_id: opId,
+            candidate_fingerprint: intent.candidate_fingerprint,
+            status: 'rejected',
+            error_code: 'operation_id_reused',
+            message: 'Operation identity is already bound to a different intent',
+          });
+        }
+        return Promise.resolve(this.result(existing));
+      }
+      return Promise.resolve({
+        operation_id: opId,
+        candidate_fingerprint: intent.candidate_fingerprint,
+        status: 'pending',
+        reason: this.activeReasons.get(opId) ?? 'applying',
+      });
+    }
+    if (opId) {
+      this.executing.add(opId);
+      this.activeReasons.set(opId, 'applying');
+    }
+    const key = String(intent.agent?.agent_id ?? opId);
+    const graceMs =
+      opts?.fastReturn !== false &&
+      kind === 'apply' &&
+      typeof this.options.pendingGraceMs === 'number' &&
+      this.options.pendingGraceMs > 0
+        ? this.options.pendingGraceMs
+        : 0;
+    let fastReturned = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let resolveFast: ((result: ConfigurationResult) => void) | undefined;
+    const fastPromise = graceMs > 0
+      ? new Promise<ConfigurationResult>((resolve) => { resolveFast = resolve; })
+      : null;
+
+    const armApplyGrace = () => {
+      if (opId) this.activeReasons.set(opId, 'waiting_idle');
+      if (!graceMs || !resolveFast || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        fastReturned = true;
+        resolveFast?.({
+          operation_id: intent.operation_id,
+          candidate_fingerprint: intent.candidate_fingerprint,
+          status: 'pending',
+          reason: 'waiting_idle',
+        });
+      }, graceMs);
+      timer.unref?.();
+    };
+
     const task = (this.chains.get(key) ?? Promise.resolve()).then(async () => {
-      this.executing.add(intent.operation_id);
-      try { return await this.perform(kind, intent); }
-      finally { this.executing.delete(intent.operation_id); }
+      try {
+        const res = await this.perform(kind, intent, armApplyGrace);
+        if (fastReturned && (res.status === 'applied' || res.status === 'rejected')) {
+          try { this.options.onSettled?.(res); } catch (err) { this.options.onError?.(err); }
+        }
+        return res;
+      } catch (err) {
+        if (fastReturned) {
+          this.options.onError?.(err);
+        }
+        throw err;
+      } finally {
+        if (timer) { clearTimeout(timer); timer = undefined; }
+        if (opId) {
+          this.executing.delete(opId);
+          this.activeReasons.delete(opId);
+        }
+      }
     });
     const settled = task.catch(() => {}); this.chains.set(key, settled);
     void settled.then(() => { if (this.chains.get(key) === settled) this.chains.delete(key); });
-    return task;
+    if (!fastPromise) return task;
+    return Promise.race([task, fastPromise]);
   }
-  private async perform(kind: string, intent: Intent): Promise<ConfigurationResult> {
+  private async perform(kind: string, intent: Intent, onEnteringApply?: () => void): Promise<ConfigurationResult> {
     const reject = (code: string, message: string) => ({ operation_id: intent.operation_id, candidate_fingerprint: intent.candidate_fingerprint, status: 'rejected' as const, error_code: code, message });
     if (!intent.operation_id || !intent.candidate_fingerprint || !intent.agent) return reject('invalid_agent_config', 'Missing operation identity or candidate');
     if (intent.initial_role !== undefined && (kind !== 'create' || typeof intent.initial_role !== 'string' || intent.initial_role.length > 2000)) return reject('invalid_agent_config', 'initial_role is creation-only text of at most 2000 UTF-16 code units');
@@ -184,6 +273,7 @@ export class ConfigurationOperations {
     try { if (fingerprint !== desired) await this.options.persist(receipt.candidate); }
     catch (error) { await this.options.release?.(receipt.candidate, receipt.intent); throw error; }
     // A crash or disconnected runtime keeps a pending receipt, recoverable by the same intent.
+    onEnteringApply?.();
     await this.options.apply(receipt.candidate, receipt.intent, receipt.transition);
     delete receipt.transition;
     receipt.status = 'applied'; this.save(receipt);
@@ -200,7 +290,7 @@ export class ConfigurationOperations {
     for (const row of this.db.prepare('SELECT receipt FROM operations').all() as { receipt: string }[]) {
       const receipt = JSON.parse(row.receipt) as Receipt;
       // Lazy ordinary startup can call recover from the prepare that owns this very receipt.
-      if (receipt.status === 'pending' && !this.executing.has(receipt.intent.operation_id)) await this.handle(receipt.kind as 'apply' | 'create', receipt.intent);
+      if (receipt.status === 'pending' && !this.executing.has(receipt.intent.operation_id)) await this.handle(receipt.kind as 'apply' | 'create', receipt.intent, { fastReturn: false });
     }
   }
   /** Drop receipts with the retired Agent's configuration. */

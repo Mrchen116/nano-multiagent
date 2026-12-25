@@ -42,6 +42,12 @@ ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "node_modules/.pnpm"
 NODE_VERSION = "24.22.1"
 NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
+CUA_DRIVER_VERSION = "0.38.0"
+CUA_DRIVER_DARWIN_ARM64_SHA256 = (
+    "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72"
+)
+CUA_DRIVER_DARWIN_ARM64_ARCHIVE = "desktop-cua-driver-darwin-arm64.tar.gz"
+CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR = "desktop-cua-driver-darwin-arm64.json"
 
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
@@ -394,6 +400,34 @@ def ensure_locked_pnpm(cache_dir: Path) -> Path:
     return pnpm_root
 
 
+def ensure_official_cua_driver(
+    cache_dir: Path, explicit_archive: Path | None = None
+) -> tuple[Path, str]:
+    """Download and SHA-256 verify the official signed macOS CuaDriver.app tarball."""
+    if explicit_archive is not None:
+        resolved = explicit_archive.resolve()
+        if not resolved.is_file() or resolved.stat().st_size <= 0:
+            raise ValueError(
+                f"--cua-driver-archive '{explicit_archive}' must exist and have non-zero size"
+            )
+        return resolved, digest_file(resolved)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = cache_dir / f"cua-driver-rs-{CUA_DRIVER_VERSION}-darwin-arm64.tar.gz"
+    if (
+        not archive_path.is_file()
+        or digest_file(archive_path) != CUA_DRIVER_DARWIN_ARM64_SHA256
+    ):
+        archive_path.unlink(missing_ok=True)
+        download_url_to_file("https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz", archive_path)  # fmt: skip
+        actual_sha = digest_file(archive_path)
+        if actual_sha != CUA_DRIVER_DARWIN_ARM64_SHA256:
+            archive_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"SHA-256 mismatch for CuaDriver archive: {actual_sha} != {CUA_DRIVER_DARWIN_ARM64_SHA256}"
+            )
+    return archive_path, CUA_DRIVER_DARWIN_ARM64_SHA256
+
+
 def store_path(package: Path) -> str:
     return graph.store_path(package, STORE)
 
@@ -528,6 +562,17 @@ def main() -> None:
     parser.add_argument(
         "--usage-write-token", default=os.environ.get("CREWDEN_USAGE_WRITE_TOKEN", "")
     )
+    parser.add_argument(
+        "--cua-driver-archive",
+        type=Path,
+        default=None,
+        help="Optional local CuaDriver darwin-arm64 tarball for offline builds or tests",
+    )
+    parser.add_argument(
+        "--skip-cua-driver",
+        action="store_true",
+        help="Skip bundling CuaDriver seed archive (for offline test fixtures only)",
+    )
     args = parser.parse_args()
     usage_defaults = usage_distribution_defaults(
         args.usage_receiver_url,
@@ -651,6 +696,26 @@ def main() -> None:
         {"download_url": base + installer_name, **installer_fields},
     )
 
+    cua_driver_meta: dict[str, object] | None = None
+    if args.platform == "desktop-darwin-arm64" and not args.skip_cua_driver:
+        cua_src, cua_sha = ensure_official_cua_driver(
+            args.cache_dir, args.cua_driver_archive
+        )
+        cua_dest = out_dir / CUA_DRIVER_DARWIN_ARM64_ARCHIVE
+        if cua_src.resolve() != cua_dest.resolve():
+            shutil.copy2(cua_src, cua_dest)
+        cua_driver_meta = {
+            "version": CUA_DRIVER_VERSION,
+            "archive": CUA_DRIVER_DARWIN_ARM64_ARCHIVE,
+            "sha256": cua_sha,
+            "size": cua_dest.stat().st_size,
+            "bundle_id": "com.trycua.driver",
+            "app_name": "Cua Driver",
+        }
+        (out_dir / CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR).write_bytes(
+            encoded(cua_driver_meta)
+        )
+
     defaults_path = out_dir / "desktop-defaults.json"
     if preset_im_origin is not None or custom_base_url is not None or usage_defaults:
         desktop_defaults: dict[str, object] = dict(usage_defaults)
@@ -678,6 +743,11 @@ def main() -> None:
                 "app_sha256": app_info["sha256"],
                 "descriptor_sha256": manifest["sha256"],
                 "manifest_path": str(manifest_path),
+                **(
+                    {"cua_driver_sha256": cua_driver_meta["sha256"]}
+                    if cua_driver_meta is not None
+                    else {}
+                ),
             },
             indent=2,
         )
