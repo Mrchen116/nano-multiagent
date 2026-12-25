@@ -422,3 +422,27 @@ export class WorkerWarmPool {
     return best;
   }
 }
+
+/** Snapshot of external CLI worker runtime settings used to detect idle configuration drift. */
+export interface WorkerRuntimeFingerprint {
+  hasThread: boolean;
+  hasComputer: boolean;
+  model?: string;
+  reasoningEffort?: string;
+  acpSignature: string;
+}
+
+/** Compare two external CLI worker runtime fingerprints for warm-pool reuse eligibility. */
+export function workerRuntimeFingerprintsEqual(
+  a?: WorkerRuntimeFingerprint,
+  b?: WorkerRuntimeFingerprint,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.hasThread === b.hasThread &&
+    a.hasComputer === b.hasComputer &&
+    a.model === b.model &&
+    a.reasoningEffort === b.reasoningEffort &&
+    a.acpSignature === b.acpSignature
+  );
+}

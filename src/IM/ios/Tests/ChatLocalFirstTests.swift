@@ -819,8 +819,8 @@ actor StubTransport: HTTPTransport {
         if url.path.hasSuffix("/read"), request.httpMethod == "POST" {
             postRequests.append(request)
             if let body = request.httpBody,
-               let decoded = try? JSONDecoder().decode([String: String].self, from: body),
-               let lastRead = decoded["last_read_message_id"] {
+               let decoded = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+               let lastRead = decoded["last_read_message_id"] as? String {
                 readPayloadsData.append(lastRead)
             }
             if let detailData, detailStatus == 200 { return (detailData, response(url, 200)) }

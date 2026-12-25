@@ -185,33 +185,34 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     // 2. Reject SSRF redirect_host
     statusQueue.push({ status: 'scaned_but_redirect', redirect_host: 'evil.attacker.invalid' });
     const ssrf = await coordinator.handle({ action: 'start', agent_id: 'agent-1' });
-    await new Promise(r => setTimeout(r, 50));
-    const ssrfStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: ssrf.setup_id! });
-    expect(ssrfStatus.state).toBe('failed');
-    expect(ssrfStatus.error_code).toBe('invalid_redirect_host');
+    const status = (setup_id: string) => coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id });
+    await expect.poll(() => status(ssrf.setup_id!)).toMatchObject({ state: 'failed', error_code: 'invalid_redirect_host' });
 
     // 3. binded_redirect with valid local token reuses credentials; with revoked token restarts QR with empty local_token_list
     statusQueue.push({ status: 'binded_redirect' });
     const rebindValid = await coordinator.handle({ action: 'start', agent_id: 'agent-1', editing_channel_id: 'ch_valid' });
-    await new Promise(r => setTimeout(r, 50));
-    const rebindValidStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: rebindValid.setup_id! });
-    expect(rebindValidStatus.state).toBe('confirmed');
-    expect(rebindValidStatus.binding?.bot_token).toBe('reused_tok');
+    await expect.poll(() => status(rebindValid.setup_id!)).toMatchObject({
+      state: 'confirmed', binding: { bot_token: 'reused_tok' },
+    });
 
     statusQueue.push({ status: 'binded_redirect' }, { status: 'wait' });
+    const beforeRebind = qrCalls;
     const rebindRevoked = await coordinator.handle({ action: 'start', agent_id: 'agent-1', editing_channel_id: 'ch_revoked' });
-    await new Promise(r => setTimeout(r, 60));
-    const rebindRevokedStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: rebindRevoked.setup_id! });
+    // waiting_scan is also the initial state. Observe the second QR and its first poll before cancelling.
+    await expect.poll(() => statusQueue.length).toBe(0);
+    expect(qrCalls - beforeRebind).toBe(2);
+    const rebindRevokedStatus = await status(rebindRevoked.setup_id!);
     expect(rebindRevokedStatus.state).toBe('waiting_scan');
     expect(JSON.parse(lastQrBody).local_token_list).toEqual([]);
     await coordinator.handle({ action: 'cancel', agent_id: 'agent-1', setup_id: rebindRevoked.setup_id! });
 
     // 4. Auto-renew expired up to 3 times, then surface expired
     statusQueue.push({ status: 'expired' }, { status: 'expired' }, { status: 'expired' }, { status: 'expired' });
+    const beforeExpiry = qrCalls;
     const exp = await coordinator.handle({ action: 'start', agent_id: 'agent-1' });
-    await new Promise(r => setTimeout(r, 120));
-    const expStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: exp.setup_id! });
-    expect(expStatus.state).toBe('expired');
+    await expect.poll(async () => (await status(exp.setup_id!)).state).toBe('expired');
+    expect(qrCalls - beforeExpiry).toBe(4); // initial QR and exactly three renewals
+    expect(statusQueue).toHaveLength(0);
   } finally {
     await coordinator.stop();
     await twin.close();

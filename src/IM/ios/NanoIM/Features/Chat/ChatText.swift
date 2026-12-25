@@ -89,15 +89,9 @@ enum ChatText {
         return result
     }
 
-    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping task/web markdown links (including truncated tails).
+    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping in-app/web markdown links (including truncated tails).
     static func plainPreview(_ text: String, participants: [ActorRef]) -> String {
-        var result = display(text, participants: participants)
-        if let completeLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)"#) {
-            result = completeLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
-        }
-        if let truncatedLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$"#) {
-            result = truncatedLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
-        }
+        var result = InAppIMLinkScanner.unwrapPreviewMarkdownLinks(display(text, participants: participants))
         if let truncatedMention = try? NSRegularExpression(pattern: #"<mention\b[^>]*$"#) {
             result = truncatedMention.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
@@ -107,6 +101,27 @@ enum ChatText {
         return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
             MessageReferenceParser.formatPreviewText(result)
         )
+    }
+
+    /// Parses inline Markdown links inside system notices against the connected IM origin, dropping unsafe schemes.
+    static func systemNoticeAttributedText(_ text: String, participants: [ActorRef], baseURL: URL) -> AttributedString {
+        let rendered = display(text, participants: participants)
+        guard var attributed = try? AttributedString(
+            markdown: rendered,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
+            baseURL: baseURL
+        ) else {
+            return AttributedString(rendered)
+        }
+        let allowedSchemes: Set<String> = ["http", "https", "mailto", "tel"]
+        for run in attributed.runs {
+            guard let url = run.link else { continue }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if !allowedSchemes.contains(scheme) {
+                attributed[run.range].link = nil
+            }
+        }
+        return attributed
     }
 
     struct Completion: Equatable {

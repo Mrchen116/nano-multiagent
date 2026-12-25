@@ -70,6 +70,7 @@ interface WorkerOptions {
   cli(): CliMainRuntime | undefined;
   updating(): boolean;
   trackAdmission<T>(action: () => Promise<T>): Promise<T>;
+  isAgentDisabled?: (agentId: string) => boolean;
   reportError(error: unknown): void;
 }
 
@@ -265,6 +266,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
     inspector,
     packageManager: installedPackageManager(release),
     workerCatalogSnapshot: () => workerModelCatalog.snapshot(),
+    isAgentDisabled: options.isAgentDisabled,
     residentCatalog: async (params) => {
       const partition = runtime.partitions.get(RuntimePartitions.key(params.config));
       if (!partition || !partition.runtime.available) return undefined;

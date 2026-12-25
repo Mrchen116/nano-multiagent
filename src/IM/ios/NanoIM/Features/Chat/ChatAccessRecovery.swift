@@ -80,6 +80,8 @@ final class ChatAccessRecovery {
                     guard await session.isCurrent(request) else { continue }
                     try await updates.applySnapshot(sync, request: request)
                     guard token == session.epoch, !Task.isCancelled else { return }
+                    session.readStatus.receipts.confirmMessageDelivery(sync.pending_receipt_message_ids ?? [], client: updates.client)
+                    session.readStatus.receipts.confirmMessageRead([], client: updates.client)
                     session.fullSyncSucceeded(request)
                     if let id = session.selectedID {
                         if self.checkingAccess.contains(id) { await updates.retryAccess(id) }

@@ -183,30 +183,7 @@ export interface TokenUsage extends Pick<ChatUsage,
   "output" | "context_used" | "context_window" | "total" | "cache_read_tokens" | "cache_total_input_tokens"
 > {}
 
-export interface SystemNotice extends Pick<NonNullable<ChatResult<"createMessage">["system_notice"]>, "actor_display_name" | "title"> {
-  kind: string;
-  actor?: { type: "user" | "agent"; id: string };
-  agent_id?: string;
-  agent_display_name?: string;
-  reason?: string;
-  source_agent_id?: string;
-  source_agent_display_name?: string;
-  updated_targets?: string[];
-  graph_id?: string;
-  node_id?: string;
-  scope_id?: string;
-  source_message_id?: string;
-  failure_category?: AgentFailureCategory;
-  failed_model?: string | null;
-  turn_id?: string | null;
-  detail?: string | null;
-  failed_at?: string;
-  retry_interrupted?: boolean;
-  retry_state?: "failed" | "retrying" | "recovered";
-  retry_count?: number;
-  can_retry?: boolean;
-  notify_agent_id?: string | null;
-}
+export type SystemNotice = NonNullable<ChatResult<"createMessage">["system_notice"]>;
 
 import type { MessageInteractive, InteractionSnapshot } from "./interactive/types";
 

@@ -8,6 +8,12 @@ import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useTranslation } from "../../../i18n";
 import type { AgentConfig, AgentFeature } from "./im-agent-config-api";
 
+export interface FeatureItemStatus {
+  phase: "applying" | "waiting_idle" | "verifying" | "error";
+  enabled?: boolean;
+  message?: string;
+}
+
 interface FeatureFieldProps {
   features: AgentFeature[];
   enabled: Record<string, boolean>;
@@ -15,6 +21,11 @@ interface FeatureFieldProps {
   unknownFeatures?: string[];
   personal?: boolean;
   readOnly?: boolean;
+  liveMode?: boolean;
+  itemStates?: Record<string, FeatureItemStatus>;
+  needsPermissionKeys?: string[];
+  onRetryItem?: (key: string) => void;
+  onDismissError?: (key: string) => void;
   onToggle: (key: string, enabled: boolean) => void;
 }
 
@@ -59,9 +70,21 @@ function PlanningHelp({personal}: {personal?: boolean}) {
 }
 
 export function AgentFeatureField({
-  features, enabled, capabilitiesKnown = true, unknownFeatures = [], personal, readOnly, onToggle,
+  features,
+  enabled,
+  capabilitiesKnown = true,
+  unknownFeatures = [],
+  personal,
+  readOnly,
+  liveMode = false,
+  itemStates,
+  needsPermissionKeys = [],
+  onRetryItem,
+  onDismissError,
+  onToggle,
 }: FeatureFieldProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   if (capabilitiesKnown && features.length === 0) return null;
   return (
     <div data-testid="features-section" className="im-agent-field">
@@ -77,24 +100,64 @@ export function AgentFeatureField({
             const checked = enabled[key] ?? feature.default_on;
             const unavailable = capabilitiesKnown && feature.available === false;
             const help = key === "proactive_planning" && !personal ? "feature.proactive_planning.globalHelp" : feature.help_i18n;
+            const status = itemStates?.[key];
+            const isItemWaiting = status?.phase === "waiting_idle" || status?.phase === "verifying";
+            const isItemBusy = status?.phase === "applying" || isItemWaiting;
+            const needsPermission = checked && !isItemBusy && status?.phase !== "error" && needsPermissionKeys.includes(key);
+            const disabled = Boolean(readOnly || isItemWaiting || (unavailable && !checked));
+
+            let pillText: string | null = null;
+            let pillClass = "";
+            if (status?.phase === "applying") {
+              pillText = t("agents.settings.itemApplying");
+              pillClass = "is-applying";
+            } else if (status?.phase === "waiting_idle") {
+              pillText = t("agents.settings.itemWaitingIdle");
+              pillClass = "is-waiting";
+            } else if (status?.phase === "verifying") {
+              pillText = t("agents.settings.itemVerifying");
+              pillClass = "is-verifying";
+            } else if (status?.phase === "error") {
+              pillText = t("agents.settings.itemFailed");
+              pillClass = "is-error";
+            } else if (needsPermission) {
+              pillText = t("agents.settings.needsPermission");
+              pillClass = "is-warning";
+            }
+            const showSlot = Boolean(
+              liveMode && (status?.phase === "waiting_idle" || status?.phase === "verifying" || status?.phase === "error"),
+            );
+
             return (
-              <div key={key} className="im-settings-feature">
+              <div
+                key={key}
+                data-feature-card={key}
+                className={`im-settings-feature${liveMode ? " im-settings-feature-live" : ""}${status?.phase ? ` is-${status.phase}` : ""}`}
+              >
                 <input
                   id={id}
                   type="checkbox"
                   data-feature-key={key}
                   aria-labelledby={`${id}-label`}
                   aria-describedby={unknown ? `${id}-help ${id}-state` : `${id}-help`}
-                  disabled={readOnly || (unavailable && !checked)}
+                  disabled={disabled}
                   ref={input => { if (input) input.indeterminate = unknown; }}
                   checked={checked}
                   className="im-feature-checkbox mt-[2px] shrink-0"
                   onChange={event => onToggle(key, event.target.checked)}
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <label htmlFor={id} id={`${id}-label`} className="im-settings-feature-name">{t(feature.label_i18n, key)}</label>
                     {key === "proactive_planning" && <PlanningHelp personal={personal} />}
+                    {pillText && (
+                      <span
+                        data-testid={`feature-status-pill-${key}`}
+                        className={`im-feature-status-pill ${pillClass}`}
+                      >
+                        {pillText}
+                      </span>
+                    )}
                   </div>
                   <p id={`${id}-help`} className="im-settings-feature-help">{t(help, "")}</p>
                   {key === "dreaming" && feature.missing_tools?.length ? (
@@ -103,6 +166,34 @@ export function AgentFeatureField({
                     <p className="im-settings-feature-help" data-feature-unavailable={key}>{t("feature.unavailable")}</p>
                   ) : null}
                   {unknown && <p id={`${id}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
+                  {showSlot && (
+                    <div
+                      className="im-feature-status-slot"
+                      data-testid={`feature-status-slot-${key}`}
+                      role={status?.phase === "error" ? "alert" : "status"}
+                      aria-live="polite"
+                    >
+                      {status?.phase === "waiting_idle" ? (
+                        <span className="im-feature-slot-text is-waiting">{t("agents.settings.itemWaitingIdleHint")}</span>
+                      ) : status?.phase === "verifying" ? (
+                        <span className="im-feature-slot-text is-verifying">{t("agents.settings.itemVerifyingHint")}</span>
+                      ) : status?.phase === "error" ? (
+                        <span className="im-feature-slot-error">
+                          <span className="im-feature-slot-text is-error">{status.message || t("agents.settings.itemFailedHint")}</span>
+                          {onRetryItem && (
+                            <button type="button" className="im-feature-slot-btn" onClick={() => onRetryItem(key)}>
+                              {zh ? "重试" : "Retry"}
+                            </button>
+                          )}
+                          {onDismissError && (
+                            <button type="button" className="im-feature-slot-btn is-muted" onClick={() => onDismissError(key)}>
+                              {t("common.cancel")}
+                            </button>
+                          )}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               </div>
             );

@@ -416,6 +416,7 @@ export const desktopHttp = {
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  openDesktopPermissions: jsonRoute('POST', '/desktop/v1/system/open-desktop-permissions', 'json', ok),
   openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
   attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', savedAttachment),
   attachmentStatus: jsonRoute('POST', '/desktop/v1/attachment/status', 'json', z.object({
@@ -519,6 +520,7 @@ export const desktopUpstreamHttp = {
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method, 'fast_api'),
   attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method, 'fast_api'),
   sync: upstream('/im/v1/sync', 'GET', 'sync'),
+  receipts: upstream('/im/v1/message-receipts', 'POST', 'fast_api'),
   conversations: upstream('/im/v1/conversations', 'GET', 'sync'),
   wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST', 'fast_api'),
   userSocket: upstream('/im/ws/user', 'GET', 'socket'),
@@ -560,6 +562,7 @@ interface Bodies {
   soloDockerExport: DesktopSoloDockerExportInput;
   soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  openDesktopPermissions: {target: 'accessibility' | 'screen_recording' | 'privacy'; ensure_running?: boolean};
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
   attachmentStatus: {context_epoch: number; paths: string[]};

@@ -43,12 +43,34 @@ const verifyResult = z.object({status:z.enum(['verified','failed','timeout','uns
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
   runtime_verification:runtimeVerification.optional(),authorization_deadline:z.number().optional(),agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
+  reason:z.enum(['applying','waiting_idle']).optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
+export const desktopPermissionState = z.enum([
+  'ready',
+  'needs_permissions',
+  'starting',
+  'start_failed',
+  'not_installed',
+  'unsupported',
+]);
+export type DesktopPermissionState = z.infer<typeof desktopPermissionState>;
+export const desktopPermissions = z.object({
+  platform:z.enum(['darwin','win32','linux','other']),
+  available:z.boolean(),
+  state:desktopPermissionState.optional(),
+  accessibility:z.boolean().optional(),
+  screen_recording:z.boolean().optional(),
+  app_name:text.optional(),
+  install_source:z.enum(['system','bundled','missing']).optional(),
+  message:text.optional(),
+});
+export type DesktopPermissions = z.infer<typeof desktopPermissions>;
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
-  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish()});
+  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish(),
+  desktop_permissions:desktopPermissions.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
@@ -278,6 +300,12 @@ export const nodeCommands = {
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),
   'node.setup.request':command('node.setup',setupInput,setup,{error_code:'setup_invalid',message:'Model setup is unavailable'}),
   'node.browser.request':command('node.browser',browserInput,browserReply,{error_code:'browser_invalid',message:'Browser pairing is unavailable'}),
+  'node.desktop_control.ensure':command(
+    'node.desktop_control.ensure.result',
+    z.object({repair:z.boolean().optional()}),
+    z.object({desktop_permissions:desktopPermissions,recovered:z.boolean()}),
+    {desktop_permissions:{platform:'other',available:false,state:'start_failed',message:'Desktop control recovery is unavailable'},recovered:false},
+  ),
   'node.wechat.setup.request':command('node.wechat.setup.result',wechatSetupInput,wechatSetupResult,{state:'failed',error_code:'setup_invalid',message:'WeChat setup is unavailable'}),
   'node.distill.prompt.request':command('node.distill.prompt',z.object({sources:z.array(z.object({conversation_id:id,source_agent_id:id,
     external_source:text.optional(),external_chat_id:text.optional()})).nonempty(),execution_agent_id:id,target_scope:z.enum(['agent','global'])}),

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { ToolCallId } from '@deepseek-ai/dsh-llm';
+import { isAgentLoopRequest, ToolCallId } from '@deepseek-ai/dsh-llm';
 import { SessionId, SessionLogOffset, type Session } from '@deepseek-ai/dsh-session';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools';
@@ -25,8 +25,11 @@ import {
 import { SecretRedactionRegistry } from '../credentials/redaction.js';
 import { z } from 'zod';
 import { jsonBytes, workPageBytes } from '../work-page.js';
+import { hasModelOutput } from '../stream-output.js';
 import {
   hashAcpLaunchSignature,
+  isValidCliModelOutputDetail,
+  ThreadConsumptionTracker,
   WorkerWarmPool,
   type WorkerWarmEvictionReason,
   type WorkerWarmPoolPolicy,
@@ -274,6 +277,8 @@ export class LocalWorkers {
   private readonly suppressNextSubagentSettled = new Set<string>();
   private readonly suppressNextCliTurnEnd = new Set<string>();
   private readonly threadTargets = new Map<string, { rootId: string; target: string; bindingCreatedAt?: number; shortTarget?: string; dispatchSummary?: string }>();
+  private readonly emittedDshThreadReadIds = new Map<string, { bindingKey: string; ids: Set<string> }>();
+  private readonly cliThreadConsumption = new ThreadConsumptionTracker();
   private readonly dshUsage = new Map<string, WorkerUsageSnapshot & { rootId: string }>();
   private readonly cold: Promise<Set<string>>;
   private workerCatalog: WorkerRuntimeCatalogItem[] = [];
@@ -284,6 +289,7 @@ export class LocalWorkers {
   onPinDshModel?: (workerId: string, root: Agent, route: { provider: string; model: string; reasoningEffort?: string }) => Promise<void>;
   onModelsObserved?: (runtime: Exclude<WorkerRecord['runtime'], 'dsh'>, models: WorkerModelOption[], defaultModel: string | null) => void;
   onThreadTerminated?: (event: { rootId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string }) => void;
+  onThreadConsumed?: (event: { rootId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; messageIds: string[] }) => void;
   onThreadBindingChanged?: (rootId: string, workerId: string) => void;
   reviewThreadReply?: (
     actor: Agent,
@@ -336,6 +342,7 @@ export class LocalWorkers {
     });
     this.inspector = new WorkerInspector(ctx, this, bound);
     ctx.provide('nanoWorkers', this);
+    this.registerDshThreadConsumptionHook(ctx);
     ctx.on('subagent/start', (info) => this.nativeState(info.id, 'running'));
     ctx.on('subagent/end', (info) => {
       this.releaseDshSeat(info.id);
@@ -349,7 +356,7 @@ export class LocalWorkers {
       if (nextState !== 'completed') {
         const delegated = this.threadTargets.get(info.id);
         if (delegated && !this.mutedThreadStop.has(info.id)) {
-          this.threadTargets.delete(info.id);
+          this.clearThreadTarget(info.id);
           this.onThreadBindingChanged?.(delegated.rootId, info.id);
           void this.clearStoredThreadBinding(info.id);
           this.onThreadTerminated?.({
@@ -425,6 +432,80 @@ export class LocalWorkers {
     if (clearAuth) {
       this.ctx.nanoComputer.releaseWorkerSeat?.(workerId, { clearAuth: true });
     }
+  }
+
+  private clearThreadTarget(workerId: string): boolean {
+    this.emittedDshThreadReadIds.delete(workerId);
+    this.cliThreadConsumption.clear(workerId);
+    return this.threadTargets.delete(workerId);
+  }
+
+  private registerDshThreadConsumptionHook(ctx: Context): void {
+    const self = this;
+    const threadUserRpcIdRe = /^thread:(.+):user_message$/;
+    ctx.on('llm/stream', async function* (options, next) {
+      const sessionId = isAgentLoopRequest(options) ? options.sessionId : undefined;
+      const delegated = sessionId ? self.threadTargets.get(sessionId) : undefined;
+      if (!sessionId || !delegated) {
+        yield* next();
+        return;
+      }
+      const bindingKey = `${delegated.target}:${delegated.bindingCreatedAt ?? ''}`;
+      const existing = self.emittedDshThreadReadIds.get(sessionId);
+      const alreadyEmitted = existing && existing.bindingKey === bindingKey ? existing.ids : undefined;
+      const candidateIds = [...new Set(options.messages.flatMap(message => {
+        if (message.role !== 'user' || message.source?.kind !== 'user') return [];
+        const rpcId = 'rpcId' in message.source ? message.source.rpcId : undefined;
+        if (typeof rpcId !== 'string') return [];
+        const match = threadUserRpcIdRe.exec(rpcId);
+        if (!match || !match[1] || alreadyEmitted?.has(match[1])) return [];
+        return [match[1]];
+      }))];
+      if (!candidateIds.length) {
+        yield* next();
+        return;
+      }
+      let confirmed = false;
+      for await (const chunk of next()) {
+        if (!confirmed && !options.signal?.aborted && hasModelOutput(chunk)) {
+          confirmed = true;
+          const current = self.threadTargets.get(sessionId);
+          if (current && current.target === delegated.target && current.bindingCreatedAt === delegated.bindingCreatedAt) {
+            let bucket = self.emittedDshThreadReadIds.get(sessionId);
+            if (!bucket || bucket.bindingKey !== bindingKey) {
+              bucket = { bindingKey, ids: new Set<string>() };
+              self.emittedDshThreadReadIds.set(sessionId, bucket);
+            }
+            const fresh = candidateIds.filter(id => !bucket!.ids.has(id));
+            if (fresh.length) {
+              for (const id of fresh) bucket.ids.add(id);
+              self.onThreadConsumed?.({
+                rootId: current.rootId,
+                workerId: sessionId,
+                threadTarget: current.target,
+                bindingCreatedAt: current.bindingCreatedAt,
+                messageIds: fresh,
+              });
+            }
+          }
+        }
+        yield chunk;
+      }
+    });
+  }
+
+  private flushCliThreadConsumed(workerId: string): void {
+    const delegated = this.threadTargets.get(workerId);
+    if (!delegated) return;
+    const messageIds = this.cliThreadConsumption.takePending(workerId);
+    if (!messageIds.length) return;
+    this.onThreadConsumed?.({
+      rootId: delegated.rootId,
+      workerId,
+      threadTarget: delegated.target,
+      bindingCreatedAt: delegated.bindingCreatedAt,
+      messageIds,
+    });
   }
 
   /** Replace node-owned worker catalog, registered DSH models, and custom ACP launch definitions for this partition. */
@@ -651,7 +732,7 @@ export class LocalWorkers {
     ) as Record<string, unknown>;
     const delegated = this.threadTargets.get(workerId);
     const rootId = delegated?.rootId ?? (options.isDshWorker ? actor.session.header.parentSession : actor.id);
-    this.threadTargets.delete(workerId);
+    this.clearThreadTarget(workerId);
     if (options.isDshWorker) {
       this.suppressNextSubagentSettled.add(workerId);
       const liveSession = this.ctx.sessions.get(SessionId(workerId));
@@ -925,7 +1006,7 @@ export class LocalWorkers {
       const terminal = [...reports.entries()].find(([, report]) =>
         report.workerId === id && report.state && report.activationId === row.activationId)?.[1];
       if (row.delegatedThreadTarget) {
-        this.threadTargets.delete(id);
+        this.clearThreadTarget(id);
         await this.clearStoredThreadBinding(id);
         await this.change(row, {
           state: terminal?.state ?? 'interrupted',
@@ -994,6 +1075,8 @@ export class LocalWorkers {
       externalEvent: classified.externalEvent,
       unattended: classified.unattended,
     };
+    this.emittedDshThreadReadIds.delete(workerId);
+    this.cliThreadConsumption.clear(workerId);
     this.threadTargets.set(workerId, { rootId: root.id, target: canonical, shortTarget, bindingCreatedAt: result.binding_created_at as number | undefined, dispatchSummary: threadDispatch.assignment });
     return { delegatedThreadTarget: canonical, delegatedThreadShortTarget: shortTarget, threadDispatch };
   }
@@ -1098,7 +1181,7 @@ export class LocalWorkers {
         await this.close(workerId);
         this.ctx.nanoComputer.releaseWorkerSeat?.(workerId, { clearAuth: true });
         if (binding) {
-          this.threadTargets.delete(workerId);
+          this.clearThreadTarget(workerId);
           await this.clearStoredThreadBinding(workerId);
           await this.product().call(
             'thread_delegation.undelegate',
@@ -1427,6 +1510,7 @@ export class LocalWorkers {
     const threadBridge: WorkerThreadBridge | undefined = wantsThread ? {
       callTool: async (toolName, args, callId, callSignal) => {
         lifetime.signal.throwIfAborted();
+        this.flushCliThreadConsumed(row.workerId);
         const boundSignal = AbortSignal.any([callSignal, lifetime.signal]);
         const value = await this.invokeThreadTool(
           root,
@@ -1493,6 +1577,12 @@ export class LocalWorkers {
         onModelsObserved: (models, defaultModel) => {
           if (row.runtime !== 'dsh') this.onModelsObserved?.(row.runtime, models, defaultModel);
         },
+        onStreamDelta: (_turnId, delta) => {
+          if (delta) this.flushCliThreadConsumed(row.workerId);
+        },
+        onReasoningDelta: (_turnId, delta) => {
+          if (delta) this.flushCliThreadConsumed(row.workerId);
+        },
         onPermission: (action, signal) => {
           if (!currentPermission) {
             return Promise.resolve({ allow: false, reason: 'No live worker approval is available.' });
@@ -1504,6 +1594,7 @@ export class LocalWorkers {
         },
         onReport: (id, message) => notify(id, message, undefined, 'system-notice', message),
         onDetail: (id, rawDetail) => this.serialize(this.changes, row.workerId, async () => {
+          if (isValidCliModelOutputDetail(rawDetail)) this.flushCliThreadConsumed(row.workerId);
           const detail = redactJson(rawDetail);
           const table = (await this.domain).table('workers');
           const current = table.get(row.workerId);
@@ -1630,19 +1721,22 @@ export class LocalWorkers {
           try {
             if (isDelegated) {
               if (state === 'completed') {
+                this.flushCliThreadConsumed(row.workerId);
+                this.cliThreadConsumption.promoteQueued(row.workerId);
                 await this.change(row, {
                   state: 'completed',
                   ...(text.trim() ? { latestReport: clipPreview(text) } : {}),
                 });
                 return;
               }
+              this.cliThreadConsumption.clear(row.workerId);
               const delegated = this.threadTargets.get(row.workerId);
               await this.change(row, {
                 state,
                 ...(text.trim() ? { latestError: clipPreview(text) } : {}),
               });
               if (delegated && !this.mutedThreadStop.has(row.workerId)) {
-                this.threadTargets.delete(row.workerId);
+                this.clearThreadTarget(row.workerId);
                 await this.clearStoredThreadBinding(row.workerId);
                 this.onThreadBindingChanged?.(delegated.rootId, row.workerId);
                 this.onThreadTerminated?.({
@@ -1768,7 +1862,7 @@ export class LocalWorkers {
       }
       if (action === 'stop' && this.isThreadDelegated(id)) {
         this.mutedThreadStop.add(id);
-        this.threadTargets.delete(id);
+        this.clearThreadTarget(id);
         await this.clearStoredThreadBinding(id);
         this.onThreadBindingChanged?.(root.id, id);
         await this.product().call(
@@ -1842,7 +1936,7 @@ export class LocalWorkers {
         }
         return { ...receipt, workerId: id, accepted: true, ...(computerDeferred ? { computerDeferred: true } : {}) };
       } catch (error) {
-        if (rebound && this.threadTargets.delete(id)) {
+        if (rebound && this.clearThreadTarget(id)) {
           await this.clearStoredThreadBinding(id);
           this.onThreadBindingChanged?.(root.id, id);
           await this.product().call('thread_delegation.undelegate',
@@ -1867,7 +1961,7 @@ export class LocalWorkers {
         { worker_id: workerId, reason: 'undelegate' },
         exec,
       ) as Record<string, unknown>;
-      this.threadTargets.delete(workerId);
+      this.clearThreadTarget(workerId);
       await this.clearStoredThreadBinding(workerId);
       this.onThreadBindingChanged?.(root.id, workerId);
       const latest = (await this.domain).table('workers').get(workerId);
@@ -1941,13 +2035,22 @@ export class LocalWorkers {
                 : row.threadDispatch.assignment,
           }
         : undefined;
+      const wasRunning = row.state === 'running' || row.state === 'starting';
+      const queuedForNextTurn = wasRunning && row.runtime !== 'codex';
+      const trackMessageId = mode === 'user_message' ? messageId : undefined;
       try {
         const { cli } = await this.activate(root, row, text, `thread:${messageId}`, signal, true, frozen);
         await this.change(row, { state: 'running', updatedAt: Date.now() });
+        if (trackMessageId && !wasRunning) this.cliThreadConsumption.recordPending(workerId, trackMessageId);
         const turnId = await cli.send(text);
+        if (trackMessageId && wasRunning) {
+          this.cliThreadConsumption.recordPending(workerId, trackMessageId, { queuedForNextTurn });
+        }
         if (turnId) await this.change(row, {}, { callId: `thread:${messageId}`, turnId });
         return { delivered: true, state: 'running' };
       } catch (error) {
+        if (trackMessageId) this.cliThreadConsumption.removePending(workerId, trackMessageId);
+        this.cliThreadConsumption.clear(workerId);
         await this.close(workerId);
         const rawMessage = error instanceof Error ? error.message : String(error);
         const safeMessage = this.redactTextForWorker(workerId, rawMessage);
@@ -1970,7 +2073,7 @@ export class LocalWorkers {
       const row = (await this.domain).table('workers').get(workerId);
       if (!row || row.rootId !== root.id) return { stopped: false, state: 'missing' };
       this.mutedThreadStop.add(workerId);
-      this.threadTargets.delete(workerId);
+      this.clearThreadTarget(workerId);
       await this.clearStoredThreadBinding(workerId);
       this.onThreadBindingChanged?.(root.id, workerId);
       try {
@@ -2010,7 +2113,7 @@ export class LocalWorkers {
     _reason: string,
   ): Promise<{ released: true }> {
     return this.runRootCommand(rootId, async () => {
-      this.threadTargets.delete(workerId);
+      this.clearThreadTarget(workerId);
       await this.clearStoredThreadBinding(workerId);
       this.onThreadBindingChanged?.(rootId, workerId);
       const row = (await this.domain).table('workers').get(workerId);
@@ -2069,7 +2172,7 @@ export class LocalWorkers {
       if (roots.has(usage.rootId)) this.dshUsage.delete(id);
     }
     for (const [id, entry] of this.threadTargets) {
-      if (roots.has(entry.rootId)) this.threadTargets.delete(id);
+      if (roots.has(entry.rootId)) this.clearThreadTarget(id);
     }
     for (const table of [domain.table('reports'), domain.table('workers'), domain.table('history')])
       for (const [id, row] of table.entries()) if (roots.has(row.rootId)) await table.delete(id);

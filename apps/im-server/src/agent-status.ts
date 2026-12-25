@@ -85,3 +85,29 @@ export function settingsNodeState(
   if (node?.status === 'degraded') return 'degraded';
   return 'online';
 }
+
+/**
+ * Resolve the user-facing display name (alias if set, else node_name) for an Agent's bound computer.
+ *
+ * Args:
+ *   db: IM business database.
+ *   profile: Agent profile row carrying `node_id` and `owner_id`.
+ * Returns:
+ *   Trimmed computer display name, or `null` when unbound or not found.
+ */
+export function settingsNodeDisplayName(db: DatabaseSync, profile: Row): string | null {
+  if (!profile.node_id) return null;
+  const node = one(
+    db,
+    "SELECT COALESCE(NULLIF(TRIM(alias), ''), NULLIF(TRIM(node_name), '')) AS display_name FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL",
+    profile.node_id,
+    profile.owner_id,
+  );
+  return typeof node?.display_name === 'string' && node.display_name.trim() ? node.display_name.trim() : null;
+}
+
+/** Return `{ node_name }` when the Agent's bound computer has a non-empty display name. */
+export function settingsNodeNamePatch(db: DatabaseSync, profile: Row): { node_name?: string } {
+  const name = settingsNodeDisplayName(db, profile);
+  return name ? { node_name: name } : {};
+}

@@ -28,6 +28,9 @@ jobs:
       eval_tests: ${{ steps.scope.outputs.eval_tests }}
       frontend: ${{ steps.scope.outputs.frontend }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      mac15: ${{ steps.mac.outputs.mac15 }}
+      mac26: ${{ steps.mac.outputs.mac26 }}
+      mini_safe: ${{ steps.mac.outputs.mini_safe }}
       package_mac: ${{ steps.scope.outputs.package_mac }}
       package_win: ${{ steps.scope.outputs.package_win }}
       package_node: ${{ steps.scope.outputs.package_node }}
@@ -64,6 +67,28 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           DEVELOP_BASE: ${{ steps.green.outputs.base }}
         run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
+      - name: Verify recent full macOS 15 run from trusted base
+        id: daily
+        if: >-
+          vars.MAC_CI_B_ENABLED == 'true' && github.event_name == 'pull_request' &&
+          github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+          github.event.pull_request.head.repo.id == 1157761512
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          if ! git show "$PR_BASE:scripts/ci_mac.py" | python3 -I - --proof >> "$GITHUB_OUTPUT"; then
+            echo "::warning::Cannot verify Mac evidence, retaining per-PR 15"
+          fi
+      - name: Select Mac checks
+        id: mac
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DESKTOP: ${{ steps.scope.outputs.desktop }}
+          PACKAGE_MAC: ${{ steps.scope.outputs.package_mac }}
+          GREEN: ${{ steps.daily.outputs.green }}
+        run: python3 scripts/ci_mac.py
 
   windows-smoke:
     needs: changes
@@ -378,10 +403,43 @@ jobs:
         if: always() && env.NANO_IOS_SIMULATOR_ID != ''
         run: xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"
 
+  archive-mini:
+    name: "Mini archive #${{ github.event.number }} ${{ github.sha }} false"
+    needs: changes
+    if: >-
+      vars.MINI_ARCHIVE_ENABLED == 'true' && needs.changes.outputs.ios_archive == 'true' &&
+      needs.changes.outputs.mini_safe == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 30
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh archive
+
   ios-archive:
     name: iOS archive
-    needs: changes
-    if: needs.changes.outputs.ios_archive == 'true'
+    needs: [changes, archive-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.ios_archive == 'true' &&
+      (needs.archive-mini.result == 'skipped' ||
+       (needs.archive-mini.result == 'success' && needs.archive-mini.outputs.route == 'hosted')) }}
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
@@ -416,6 +474,99 @@ jobs:
       - name: Run iOS archive
         run: ./src/IM/ios/scripts/build.sh archive
 
+  desktop-mini:
+    name: "Mini desktop #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.package_mac != 'true' }}"
+    needs: changes
+    if: >-
+      vars.MINI_DESKTOP_ENABLED == 'true' && needs.changes.outputs.mac26 == 'true' &&
+      needs.changes.outputs.mini_safe == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 30
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh desktop
+
+  mac-15:
+    name: Desktop wire contracts (macos-15)
+    needs: changes
+    if: needs.changes.outputs.mac15 == 'true'
+    runs-on: macos-15
+    steps: &mac-wire
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
+          restore-keys: npm-frontend-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Run Mac wire contracts
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}
+
+  mac-26:
+    name: Desktop wire contracts (macos-26)
+    needs: [changes, desktop-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac26 == 'true' &&
+      (needs.desktop-mini.result == 'skipped' ||
+       (needs.desktop-mini.result == 'success' && needs.desktop-mini.outputs.route == 'hosted')) }}
+    runs-on: macos-26
+    steps: *mac-wire
+
+  mac-coverage:
+    name: Mac CI coverage
+    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require completed checks for every selected Mac lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            def covered($mini; $host):
+              (.[$mini].result == "skipped" and .[$host].result == "success") or
+              (.[$mini].result == "success" and (
+                (.[$mini].outputs.route == "mini" and .[$host].result == "skipped") or
+                (.[$mini].outputs.route == "hosted" and .[$host].result == "success")));
+            .changes.outputs as $s |
+            .changes.result == "success" and
+            ($s.desktop == "false" or $s.mac15 == "true" or $s.mac26 == "true") and
+            ($s.mac15 == "false" or .["mac-15"].result == "success") and
+            ($s.mac26 == "false" or covered("desktop-mini"; "mac-26")) and
+            ($s.ios_archive == "false" or covered("archive-mini"; "ios-archive"))
+          ' <<< "$RESULTS"
+
   desktop-contracts:
     name: Desktop wire contracts (${{ matrix.os }})
     needs: changes
@@ -424,7 +575,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: [windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -443,10 +594,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop
-      # Tauri watches this path even when empty. A missing path rebuilds the host on every cargo test.
-      - name: Prepare Tauri capabilities directory
-        if: runner.os == 'macOS'
-        run: mkdir -p apps/desktop/capabilities
       - name: Build matching IM and Node
         # Windows may resolve a pnpm hardlink to its extensionless store object during TS type lookup.
         env:
@@ -458,7 +605,7 @@ jobs:
           npm --prefix src/IM/frontend ci
       # Keep native tests when the corresponding installer is out of scope.
       - name: Verify native platform conformance
-        if: (runner.os == 'Windows' && needs.changes.outputs.package_win != 'true') || (runner.os == 'macOS' && needs.changes.outputs.package_mac != 'true')
+        if: runner.os == 'Windows' && needs.changes.outputs.package_win != 'true'
         run: pnpm exec vitest run apps/node/tests/platform-conformance.test.ts
       - name: Exercise UNC workspace URLs
         if: runner.os == 'Windows' && needs.changes.outputs.package_win != 'true'

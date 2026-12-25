@@ -51,6 +51,7 @@ export interface ConfigurationResult {
   operation_id?: string;
   candidate_fingerprint?: string;
   status?: string;
+  reason?: 'applying' | 'waiting_idle';
   agent?: AgentConfigurationFields | null;
   error_code?: string;
   message?: string;

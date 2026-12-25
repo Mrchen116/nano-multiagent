@@ -1,0 +1,303 @@
+import Foundation
+import Testing
+@testable import NanoIM
+
+@MainActor
+struct AgentCapabilityQueueStoreTests {
+    private func makeCapabilities() -> AgentCapabilities {
+        let computerUse = AgentFeature(
+            key: "computer_use",
+            label_i18n: "feature.computer_use.label",
+            help_i18n: "feature.computer_use.help",
+            default_on: false,
+            available: true,
+            requires: .init(features: [], tools: ["computer_use"], skills: ["nano-computer-use"])
+        )
+        let dreaming = AgentFeature(
+            key: "dreaming",
+            label_i18n: "feature.dreaming.label",
+            help_i18n: "feature.dreaming.help",
+            default_on: true,
+            available: true,
+            requires: .init(features: [], tools: ["read"], skills: [])
+        )
+        return AgentCapabilities(
+            fixed_tools: [],
+            node_id: "node-mac",
+            models: [],
+            skills: [.init(name: "nano-computer-use")],
+            tools: [.init(name: "read"), .init(name: "computer_use")],
+            features: [computerUse, dreaming],
+            desktop_permissions: .init(platform: "darwin", available: true, accessibility: true, screen_recording: true)
+        )
+    }
+
+    private func makeConfig(
+        version: Int = 5,
+        features: [String: Bool] = ["computer_use": false, "dreaming": true],
+        tools: [String]? = nil
+    ) throws -> AgentConfig {
+        let effectiveTools = tools ?? (features["computer_use"] == true ? ["read", "computer_use"] : ["read"])
+        let raw: [String: Any] = [
+            "agent_id": "zen-ios",
+            "owner_id": "u1",
+            "node_id": "node-mac",
+            "node_name": "Mac mini",
+            "display_name": "禅",
+            "description": "",
+            "skills": [] as [String],
+            "skills_selection_mode": "explicit_denylist",
+            "tool_allowlist": effectiveTools,
+            "collaboration_scope": "private",
+            "main_runtime": "dsh",
+            "default_model": "gpt-5.4",
+            "model_fallbacks": [] as [String],
+            "reasoning_effort": "medium",
+            "work_mode": "global",
+            "execution_mode": "super",
+            "heartbeat_interval_minutes": 0,
+            "features": features,
+            "profile_version": version,
+            "updated_at": "2026-12-24T10:00:00Z",
+        ]
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        return try JSONDecoder().decode(AgentConfig.self, from: data)
+    }
+
+    private func makeSnapshot(
+        config: AgentConfig,
+        pending: AgentPendingOperation? = nil,
+        online: Bool = true
+    ) throws -> AgentConfigSnapshot {
+        let cfgData = try JSONEncoder().encode(config)
+        let cfgObj = try JSONSerialization.jsonObject(with: cfgData)
+        var pendingObj: Any = NSNull()
+        if let pending {
+            let pData = try JSONEncoder().encode(pending)
+            pendingObj = try JSONSerialization.jsonObject(with: pData)
+        }
+        let raw: [String: Any] = [
+            "node": ["state": online ? "online" : "offline"],
+            "config": cfgObj,
+            "display": ["source": "unavailable"],
+            "pending_operation": pendingObj,
+            "ready": online && pending == nil,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        return try JSONDecoder().decode(AgentConfigSnapshot.self, from: data)
+    }
+
+    @Test func foreignPendingPausesWithoutRetryStormAndResumesWhenCleared() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        var patchCalls = 0
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                patchCalls += 1
+                if patchCalls == 1 {
+                    throw APIError(
+                        status: 503,
+                        detail: "busy",
+                        code: "config_apply_pending",
+                        operationId: "foreign-op",
+                        changedKeys: ["feature:heartbeat"],
+                        reason: "waiting_idle"
+                    )
+                }
+                return try makeConfig(version: 7, features: ["computer_use": true, "dreaming": true])
+            }
+        )
+
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: base,
+            capabilities: caps,
+            personal: false,
+            computerName: "Mac mini",
+            pendingOperation: nil,
+            client: nil
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(patchCalls == 1)
+        #expect(store.isBlockedByForeignPending(for: "zen-ios") == true)
+        #expect(store.items(for: "zen-ios").first?.phase == .queued)
+
+        _ = store.reconcileFromServer(
+            agentID: "zen-ios",
+            confirmed: try makeConfig(version: 6, features: ["computer_use": false, "dreaming": true]),
+            capabilities: caps,
+            pendingOperation: nil,
+            nodeOnline: true
+        )
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(patchCalls == 2)
+        #expect(store.items(for: "zen-ios").isEmpty)
+        #expect(store.latestServerBase(for: "zen-ios")?.profile_version == 7)
+    }
+
+    @Test func backgroundQueueSurvivesDetachAndDrainsRemainingToggleInChat() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        var patchedVersions: [Int] = []
+        let settledSnapshot = try makeSnapshot(
+            config: try makeConfig(version: 6, features: ["computer_use": true, "dreaming": true]),
+            pending: nil
+        )
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, payload in
+                let version = Int(payload["profile_version"]?.intValue ?? 0)
+                patchedVersions.append(version)
+                if patchedVersions.count == 1 {
+                    throw APIError(
+                        status: 503,
+                        detail: "waiting",
+                        code: "config_apply_pending",
+                        operationId: "op-cu",
+                        changedKeys: ["feature:computer_use"],
+                        reason: "waiting_idle"
+                    )
+                }
+                return try makeConfig(version: version + 1, features: ["computer_use": true, "dreaming": false])
+            },
+            fetchSettings: { _ in settledSnapshot }
+        )
+
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: base,
+            capabilities: caps,
+            personal: false,
+            computerName: "Mac mini",
+            pendingOperation: nil,
+            client: nil
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: false)])
+        try await Task.sleep(for: .milliseconds(60))
+
+        // Navigate away to Chat -> view detaches, queue must remain alive!
+        store.detachView(agentID: "zen-ios")
+        #expect(store.hasActiveView(for: "zen-ios") == false)
+        let detachedItems = store.items(for: "zen-ios")
+        #expect(detachedItems.count == 2)
+        #expect(detachedItems[0].phase == LocalCapabilityOperation.Phase.waitingIdle)
+        #expect(detachedItems[1].phase == LocalCapabilityOperation.Phase.queued)
+
+        // Background WS event triggers reconcileInBackground -> settles item #1 and drains item #2 with v6!
+        await store.reconcileInBackground(agentID: "zen-ios", client: nil)
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(patchedVersions == [5, 6])
+        #expect(store.items(for: "zen-ios").isEmpty)
+        #expect(store.latestServerBase(for: "zen-ios")?.profile_version == 7)
+
+        // Stale GET returning v5 after background commit to v7 must NOT downgrade monotonic baseline.
+        let monotonic = store.reconcileFromServer(
+            agentID: "zen-ios",
+            confirmed: base,
+            capabilities: caps,
+            pendingOperation: nil,
+            nodeOnline: true
+        )
+        #expect(monotonic.profile_version == 7)
+    }
+
+    @Test func verifyingTransitionsToWaitingIdleAndMatchesDefaultOnFeatures() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": false])
+        struct TransportDrop: Error {}
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in throw TransportDrop() }
+        )
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: base,
+            capabilities: caps,
+            personal: false,
+            computerName: "Mac mini",
+            pendingOperation: nil,
+            client: nil,
+            onVerifyNeeded: {}
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.items(for: "zen-ios").first?.phase == .verifying)
+
+        // Server actually accepted op as waiting_idle -> verifying MUST transition to waitingIdle.
+        let pending = AgentPendingOperation(
+            operation_id: "op-dream",
+            status: "pending",
+            changed_keys: ["feature:dreaming"],
+            reason: "waiting_idle",
+            started_at: nil
+        )
+        _ = store.reconcileFromServer(agentID: "zen-ios", confirmed: base, capabilities: caps, pendingOperation: pending, nodeOnline: true)
+        #expect(store.items(for: "zen-ios").first?.phase == .waitingIdle)
+        #expect(store.items(for: "zen-ios").first?.operationId == "op-dream")
+
+        // Unrelated version bump with dreaming still false must NOT falsely pass waitingIdle!
+        _ = store.reconcileFromServer(
+            agentID: "zen-ios",
+            confirmed: try makeConfig(version: 6, features: ["computer_use": false, "dreaming": false]),
+            capabilities: caps,
+            pendingOperation: nil,
+            nodeOnline: true
+        )
+        #expect(store.items(for: "zen-ios").first?.phase == .error)
+
+        // Retry -> drop again -> server omits default_on feature `dreaming` from map (implicitly true) -> matches!
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.items(for: "zen-ios").first?.phase == .verifying)
+        _ = store.reconcileFromServer(
+            agentID: "zen-ios",
+            confirmed: try makeConfig(version: 7, features: ["computer_use": false]),
+            capabilities: caps,
+            pendingOperation: nil,
+            nodeOnline: true
+        )
+        #expect(store.items(for: "zen-ios").isEmpty)
+    }
+
+    @Test func stackedViewTokenDetachDoesNotClobberIncomingViewAndStaleReconcileIgnoresOldVersion() async throws {
+        let caps = makeCapabilities()
+        let v5 = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        let v6 = try makeConfig(version: 6, features: ["computer_use": false, "dreaming": true])
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                throw APIError(
+                    status: 503,
+                    detail: "waiting",
+                    code: "config_apply_pending",
+                    operationId: "op-cu-6",
+                    changedKeys: ["feature:computer_use"],
+                    reason: "waiting_idle"
+                )
+            }
+        )
+        let settingsToken = UUID()
+        let abilitiesToken = UUID()
+        store.syncContext(agentID: "zen-ios", serverBase: v6, capabilities: caps, personal: false, computerName: "Mac mini", pendingOperation: nil, client: nil, viewToken: settingsToken)
+        store.syncContext(agentID: "zen-ios", serverBase: v6, capabilities: caps, personal: false, computerName: "Mac mini", pendingOperation: nil, client: nil, viewToken: abilitiesToken)
+        // Outgoing .settings onDisappear arrives after incoming .abilities onAppear -> must NOT detach .abilities!
+        store.detachView(agentID: "zen-ios", viewToken: settingsToken)
+        #expect(store.hasActiveView(for: "zen-ios") == true)
+
+        // Fresh mount with no active queue/detached commit accepts monotonicServerBase(incoming: v5).
+        #expect(store.monotonicServerBase(for: "zen-ios", incoming: v5).profile_version == 5)
+
+        // Enqueue waitingIdle at v6 -> a stale GET returning v5 with pendingOperation=nil must NOT fail waitingIdle!
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.items(for: "zen-ios").first?.phase == .waitingIdle)
+        let kept = store.reconcileFromServer(agentID: "zen-ios", confirmed: v5, capabilities: caps, pendingOperation: nil, nodeOnline: true)
+        #expect(kept.profile_version == 6)
+        #expect(store.items(for: "zen-ios").first?.phase == .waitingIdle)
+    }
+}

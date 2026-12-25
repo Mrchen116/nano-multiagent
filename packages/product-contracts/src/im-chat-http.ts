@@ -25,9 +25,10 @@ const actor = z.object({
 });
 const attachment = z.object({url:string, content_type:text, file_name:text});
 const taskActor = z.object({type:z.enum(['user','agent']),id:string,name:string.optional()});
-const notice = z.object({
+export const chatSystemNoticeSchema = z.object({
   kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
   agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
+  source_id:string.optional(),runtime_state:string.optional(),error_code:text,settings_url:string.optional(),
   source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
   title:string.optional(),actor_display_name:string.optional(),revision:number.optional(),event_time:string.optional(),
@@ -42,6 +43,8 @@ const notice = z.object({
   retry_state:agentRetryStateSchema.optional(),retry_interrupted:bool.optional(),retry_count:number.int().nonnegative().optional(),
   detail:text,can_retry:bool.optional(),notify_agent_id:text,
 });
+export type ChatSystemNotice = z.infer<typeof chatSystemNoticeSchema>;
+const notice = chatSystemNoticeSchema;
 const visibility = z.enum(['public','private']);
 const conversation = z.object({
   id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
@@ -293,7 +296,10 @@ export const chatHttp = {
   joinConversation:endpoint('/im/v1/conversations/:conversation_id/join','POST',conversation,empty,none),
   addParticipants:endpoint('/im/v1/conversations/:conversation_id/participants','POST',conversation,z.object({participants:z.array(actor),confirm_project_context_share:bool.optional()}),none),
   removeParticipant:endpoint('/im/v1/conversations/:conversation_id/participants/:user_id','DELETE',none,none,none),
-  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({last_read_message_id:string}),none),
+  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({
+    last_read_message_id:string,
+    receipt_message_ids:z.array(string.min(1)).max(100).optional(),
+  }),none),
   forkConversation:endpoint('/im/v1/conversations/:conversation_id/fork','POST',conversation,z.object({fork_message_id:string}),none),
   createDistillPrompt:endpoint('/im/v1/conversations/distill-prompt','POST',z.object({conversation,prompt:string}),z.object({
     sources:z.array(z.object({conversation_id:string,source_agent_id:string})),execution_agent_id:string,target_scope:z.enum(['agent','global']),
@@ -378,7 +384,12 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
 }
 
 const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
-const syncCursor = z.looseObject({contacts_revision:string.optional(),max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const syncCursor = z.looseObject({
+  contacts_revision:string.optional(),
+  max_event_id:z.int().nonnegative(),
+  execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional(),
+  pending_receipt_message_ids:z.array(string.min(1)).max(500).optional(),
+});
 const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
 const mirroredMessage = z.looseObject({
   content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),
@@ -387,7 +398,10 @@ const mirroredMessage = z.looseObject({
 const resultMessage = z.custom<z.output<typeof message>>(value => message.safeParse(value).success);
 const resultConversation = z.custom<z.output<typeof conversation>>(value => conversation.safeParse(value).success);
 const ack = z.object({ok:z.literal(true)});
-const receiptBody = z.object({message_ids:z.array(string).max(100)});
+const receiptBody = z.object({
+  message_ids:z.array(string).max(100),
+  read_message_ids:z.array(string.min(1)).max(100).optional(),
+});
 // PA persists only the returned identity while IM publishes the full conversation or message projection.
 const mirrorReceipt = z.object({id:string.min(1)});
 

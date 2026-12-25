@@ -6,6 +6,7 @@ import {focusManager} from "@tanstack/react-query";
 import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {afterEach, beforeEach, vi} from "vitest";
 import {useAuthStore} from "../../auth/auth-store";
+import {useAgentCapabilityQueueStore} from "./agent-capability-queue-store";
 import {appRoutes} from "../../../app/router";
 import {renderRouter, TEST_AUTH_USER, TEST_ACCESS_TOKEN} from "../../../test/render-router";
 import type {UserStreamSubscriber} from "../../../realtime/user-stream";
@@ -53,6 +54,7 @@ const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `$
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
 
 beforeEach(() => {
+  useAgentCapabilityQueueStore.getState().resetAll();
   showPeer=false; online = true; pending = false;
   role = {content: "", version: null};
   config = {
@@ -328,15 +330,17 @@ it("saves profile and capabilities separately against the latest saved version",
   await user.click(screen.getByRole("button", {name: "Capabilities"}));
   await user.click(screen.getByRole("button", {name:"Manage skills"}));
   await user.click(screen.getByRole("button", {name: /^playwright$/i}));
+  await waitFor(() => expect(patches()).toHaveLength(2));
   await user.click(screen.getByRole("button", {name: /^plan$/i}));
+  await waitFor(() => expect(patches()).toHaveLength(3));
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name: /^bash$/i}));
-  await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
-  await waitFor(() => expect(patches()).toHaveLength(2));
+  await waitFor(() => expect(patches()).toHaveLength(4));
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   await user.click(screen.getByRole("button", {name: "Config"}));
-  await waitFor(() => expect(screen.getByText("v14")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v16")).toBeInTheDocument());
   expect(JSON.parse(patches()[0][1].body)).not.toHaveProperty("approval_mode");
-  expect(JSON.parse(patches()[1][1].body)).toMatchObject({profile_version: 13, display_name: "Core Planner X", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
+  expect(JSON.parse(patches()[3][1].body)).toMatchObject({profile_version: 15, display_name: "Core Planner X", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
 
 it("keeps saved settings readable and blocks editing when live capabilities are unavailable", async () => {
@@ -470,7 +474,7 @@ it("keeps one actionable save error when the computer cannot check tool usage", 
   expect(screen.getByLabelText("Display Name")).toHaveValue("Draft");
 });
 
-it("compares conflicting tools and skills without two identical model summaries", async () => {
+it("reverts a conflicting single tool toggle inline without showing a bottom save bar", async () => {
   const user = userEvent.setup();
   save = () => {
     config = {...config, tool_allowlist:["bash"], skills:["playwright"], profile_version:13};
@@ -480,32 +484,24 @@ it("compares conflicting tools and skills without two identical model summaries"
   await user.click(await screen.findByRole("button", {name: "Capabilities"}));
   await user.click(await screen.findByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name:/^bash$/i}));
-  await user.click(screen.getByRole("button", {name:/^Save Agent$/}));
-  await user.click(await screen.findByRole("button", {name:"View latest settings"}));
-  const dialog = screen.getByRole("dialog");
-  expect(dialog).toHaveTextContent("bash");
-  expect(dialog).toHaveTextContent("read_file");
-  expect(dialog).toHaveTextContent("playwright");
-  expect(dialog).toHaveTextContent("plan");
-  expect(dialog).not.toHaveTextContent("Built-in API");
-  await user.keyboard("{Escape}");
-  expect(screen.getByRole("button", {name:/^bash$/i})).toHaveAttribute("aria-pressed","false");
-  expect(patches()).toHaveLength(1);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(screen.queryByRole("button", {name:/^Save Agent$/})).toBeNull();
+  await waitFor(() => expect(screen.getByTestId("tools-skills-status-slot")).toHaveTextContent(/Not applied|未生效/i));
+  expect(screen.getByRole("button", {name:/^bash$/i})).toHaveAttribute("aria-pressed","true");
 });
 
-it("confirms an accepted pending save without replaying it or losing its paired effort", async () => {
+it("confirms an accepted pending save via live update without replaying it or locking navigation", async () => {
   const user = userEvent.setup();
   config.default_model = "codex_oauth:gpt-5.5"; config.reasoning_effort = "high";
-  save = () => {pending = true; return json({detail: {code: "config_apply_pending", message: "Awaiting receipt"}}, 503);};
+  save = () => {pending = true; return json({detail: {code: "config_apply_pending", message: "Awaiting receipt", operation_id: "op-1", reason: "waiting_idle"}}, 503);};
   open(); await user.selectOptions(await screen.findByLabelText("Reasoning effort"), "max");
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled());
-  expect(screen.getByTestId("settings-availability")).not.toHaveTextContent(/You can edit/);
   expect(screen.getByLabelText("Reasoning effort")).toHaveValue("max");
-  await user.click(screen.getByRole("button", {name:"Automation"}));
-  expect(await screen.findByRole("dialog")).toHaveTextContent(/won’t cancel/);
-  await user.click(screen.getByRole("button",{name:"Keep waiting"}));
   config = {...config, reasoning_effort: "max", profile_version: 13}; pending = false;
+  await act(async () => {
+    for (const s of stream.subscribers) s.onEvent({eventType: "agent.config.updated", payload: {agent_id: config.agent_id, operation_id: "op-1", status: "committed", profile_version: 13}});
+  });
   await waitFor(() => expect(screen.getByText("v13")).toBeInTheDocument(), {timeout: 2500});
   expect(patches()).toHaveLength(1);
 });
@@ -920,6 +916,9 @@ it("accepts a delayed signature receipt without replaying the request", async ()
   await waitFor(() => expect(screen.getByLabelText("Signature")).toBeDisabled());
   config = {...config, description: "Proofreader", signature_source: "manual", signature: "Proofreader", profile_version: 13};
   pending = false;
+  await act(async () => {
+    for (const s of stream.subscribers) s.onEvent({eventType: "agent.config.updated", payload: {agent_id: config.agent_id, operation_id: "op-sig", status: "committed", profile_version: 13}});
+  });
   await waitFor(() => expect(screen.getByText("v13")).toBeInTheDocument(), {timeout: 2500});
   expect(button).toBeDisabled();
   expect(patches()).toHaveLength(1);
@@ -968,7 +967,7 @@ it("keeps signature help behind a hoverable, keyboard and click disclosure", asy
   expect(patches()).toHaveLength(0);
 });
 
-it("never saves discarded role or skill changes from Automation", async () => {
+it("commits skill toggle immediately and never saves discarded role changes from Automation", async () => {
   const user = userEvent.setup();
   config = {...config, owner_id:"user-1", work_mode:"global", features:{heartbeat:true}, heartbeat:{every:"1h"}};
   open();
@@ -979,19 +978,16 @@ it("never saves discarded role or skill changes from Automation", async () => {
   await leaveWithoutSaving();
   await user.click(screen.getByRole("button", {name:"Manage skills"}));
   await user.click(screen.getByRole("button", {name:"playwright"}));
-  await waitFor(() => expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled());
-  await user.click(screen.getByRole("button", {name:/View skill activity/i}));
-  expect(screen.getByRole("dialog")).toHaveTextContent("Capabilities");
-  await user.keyboard("{Escape}");
-  expect(screen.getByRole("button", {name:"playwright"})).toHaveAttribute("aria-pressed","false");
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(screen.queryByRole("button", {name:"Save Agent"})).toBeNull();
   await user.click(screen.getByRole("button", {name:"Automation"}));
-  await leaveWithoutSaving();
+  expect(screen.queryByRole("dialog")).toBeNull();
   const every = document.querySelector<HTMLInputElement>("#heartbeat-every")!;
   fireEvent.change(every, {target:{value:"2"}});
   await user.click(screen.getByRole("button", {name:"Save Agent"}));
-  await waitFor(() => expect(patches()).toHaveLength(1));
+  await waitFor(() => expect(patches()).toHaveLength(2));
   expect(roleWrites()).toHaveLength(0);
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({skills:["plan"], heartbeat:{every:"2h"}});
+  expect(JSON.parse(patches()[1][1].body)).toMatchObject({skills:["plan", "playwright"], heartbeat:{every:"2h"}});
   await user.click(screen.getByRole("button", {name:"Config"}));
   expect(await screen.findByRole("textbox", {name:"Role agreement"})).toHaveValue("");
 });
@@ -1022,19 +1018,17 @@ it("treats cleared active hours like an untouched schedule without a cadence", a
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("does not promise to discard an accepted save after a failed receipt refresh", async () => {
-  let reads = 0;
+it("allows leaving a pending save without replaying it or losing server state", async () => {
   save = () => {
     pending = true;
-    settingsRead = async () => ++reads === 1 ? json(settings()) : json({detail:"unreachable"}, 503);
-    return json({detail:{code:"config_apply_pending",message:"Awaiting receipt"}},503);
+    return json({detail:{code:"config_apply_pending",message:"Awaiting receipt",operation_id:"op-pending-leave",reason:"waiting_idle"}},503);
   };
   open();
   fireEvent.change(await screen.findByLabelText("Display Name"), {target:{value:"Pending name"}});
   await userEvent.click(screen.getByRole("button",{name:"Save Agent"}));
-  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2), {timeout:5000});
+  await waitFor(() => expect(patches()).toHaveLength(1));
   await userEvent.click(screen.getByRole("button", {name:"Automation"}));
-  const dialog = await screen.findByRole("dialog");
+  const dialog = screen.getByRole("dialog");
   expect(dialog).toHaveTextContent(/won’t cancel/);
   await userEvent.click(within(dialog).getByRole("button",{name:"Leave for now"}));
   expect(screen.queryByLabelText("Display Name")).toBeNull();

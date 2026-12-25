@@ -1,6 +1,7 @@
 mod archive;
 mod assets;
 mod bundle;
+pub mod desktop_driver;
 mod installer;
 mod platform;
 mod publication;
@@ -28,6 +29,10 @@ pub(crate) use publication::{
     clear_stale_pending_update_state, lock_versions, publication_expired, publish_seed_directory, publish_version, PublicationLock,
 };
 pub(crate) use seed::prepare_installer_seed;
+pub use desktop_driver::{
+    ensure_bundled_cua_driver_extracted, open_macos_desktop_permissions,
+    record_active_seed_archives_dir,
+};
 pub use seed::{ensure_seed_bundle_installed, reconcile_ready_seed_bundle};
 use serde_json::{json, Value};
 pub use shell::{open_external_scheme_url, open_external_url, open_or_reveal_workspace_path};
@@ -352,11 +357,15 @@ pub fn run_local_admin_sync(
         }
     }
     cmd.env("CREWDEN_DESKTOP_HOME", &paths.desktop_home)
+        .env("CREWDEN_DESKTOP_HELPERS_DIR", paths.desktop_home.join("helpers"))
         .env("NANO_INSTALL_ROOT", &paths.nano_install_root)
         .env("CREWDEN_DESKTOP_MANAGED", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(seed_dir) = desktop_driver::resolved_seed_archives_dir(None) {
+        cmd.env("CREWDEN_DESKTOP_SEED_ARCHIVES_DIR", seed_dir);
+    }
     // Strip inherited parent-shell proxy variables and attach the active Desktop broker descriptor.
     for key in [
         "HTTP_PROXY",

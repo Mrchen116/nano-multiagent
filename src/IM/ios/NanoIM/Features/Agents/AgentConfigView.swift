@@ -23,7 +23,7 @@ struct AgentLiveModels: Decodable, Sendable {
     }
 }
 
-private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
+struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     struct Node: Decodable, Sendable { let state: String }
     let node: Node?
@@ -31,8 +31,21 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?
     let live_models: AgentLiveModels?
-    let pending_operation: JSONValue?
+    let pending_operation: AgentPendingOperation?
     let ready: Bool
+}
+
+@MainActor
+enum ActiveAgentConfigScreen {
+    struct DesktopContext {
+        var computerName: String
+        var permissions: DesktopPermissions?
+        var desiredComputerUse: Bool?
+    }
+    static var activeAgentID: String?
+    static var activeViewToken: UUID?
+    static var cachedDisplayNames: [String: String] = [:]
+    static var cachedDesktopContext: [String: DesktopContext] = [:]
 }
 
 enum AgentConfigSaveOutcome: Equatable {
@@ -181,6 +194,13 @@ struct AgentConfigView: View {
     @State private var timeoutRetryTask: Task<Void, Never>?
     @State private var busy = false
     @State private var pending = false
+    @State private var pendingOperation: AgentPendingOperation? = nil
+    @ObservedObject private var capQueueStore = AgentCapabilityQueueStore.shared
+    @State private var viewToken = UUID()
+    @State private var capabilityUsageTask: Task<Void, Never>? = nil
+    @State private var refreshingPermissions = false
+    @State private var retryingDesktopControl = false
+    @State private var desktopControlError: String? = nil
     @State private var conflicted = false
     @State private var currentConfig: AgentConfig?
     @State private var confirmLeave = false
@@ -220,12 +240,57 @@ struct AgentConfigView: View {
             != config.draft.editableValues(capabilities: capabilities, personal: personal)
     }
 
+    private var heartbeatFormDirty: Bool {
+        guard let config else { return false }
+        return draft.heartbeat != config.draft.heartbeat
+    }
+
+    private var settingsFormDirty: Bool {
+        guard let config else { return false }
+        let saved = config.draft
+        return draft.display_name != saved.display_name
+            || draft.signatureIntent != nil
+            || draft.collaboration_scope != saved.collaboration_scope
+            || draft.main_runtime != saved.main_runtime
+            || draft.default_model != saved.default_model
+            || draft.model_fallbacks != saved.model_fallbacks
+            || draft.reasoning_effort != saved.reasoning_effort
+            || draft.execution_mode != saved.execution_mode
+            || draft.worker_policy != saved.worker_policy
+            || roleHasUnsavedChanges
+    }
+
+    private var formDirty: Bool {
+        switch entry {
+        case .settings: return settingsFormDirty
+        case .automation: return heartbeatFormDirty
+        case .abilities: return false
+        }
+    }
+
+    private var capQueue: [LocalCapabilityOperation] {
+        capQueueStore.items(for: agentID)
+    }
+
+    private var resolvedComputerName: String {
+        AgentCapabilityQueueStore.firstNonEmpty(
+            lifecycleContact?.node_name,
+            config?.node_name,
+            personalComputerName,
+            config?.node_id
+        )
+    }
+
+    private var hasActivePendingCap: Bool {
+        pendingOperation != nil || capQueue.contains { $0.phase != .error }
+    }
+
     private var testDisabled: Bool {
         basicDisabled || runtimeNode.isEmpty || runtimeCheck.busy ||
         config?.lifecycle_disabled == true || config?.lifecycle_stopping == true
     }
     private var basicDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting }
-    private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
+    private var configurationDisabled: Bool { (!ready && capabilities == nil) || !nodeOnline || busy || conflicted || deleting }
     private var modelCapabilities: AgentCapabilities? {
         capabilities ?? liveModels?.asModelCapabilities(nodeID: config?.node_id ?? "")
     }
@@ -326,15 +391,17 @@ struct AgentConfigView: View {
                     }
                 }
             } footer: {
-                VStack(spacing: 0) {
-                    switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
-                    CrewdenSaveBar(
-                        dirty: dirty && !pending && !conflicted,
-                        canSave: canSave,
-                        busy: busy,
-                        onDiscard: discardDraft,
-                        onSave: { Task { await save() } }
-                    )
+                if entry == .settings || (entry == .automation && heartbeatFormDirty) {
+                    VStack(spacing: 0) {
+                        switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
+                        CrewdenSaveBar(
+                            dirty: formDirty && !pending && !conflicted,
+                            canSave: canSave,
+                            busy: busy,
+                            onDiscard: discardDraft,
+                            onSave: { Task { await save() } }
+                        )
+                    }
                 }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
@@ -342,12 +409,39 @@ struct AgentConfigView: View {
             .onChange(of: currentConfig?.profile_version) { _, value in
                 if value != nil { proxy.scrollTo("configuration-status", anchor: .top) }
             }
-            .onChange(of: pending) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
         .onChange(of: draft) { runtimeCheck.cancel(client) }
         .onChange(of: config?.profile_version) { runtimeCheck.cancel(client); modelTest.cancel(client); testingModel = false }
+        .onChange(of: config?.display_name) { _, name in
+            if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
+            }
+        }
+        .onAppear {
+            if let name = config?.display_name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
+            }
+            ActiveAgentConfigScreen.activeAgentID = agentID
+            ActiveAgentConfigScreen.activeViewToken = viewToken
+            // Only advance an already-hydrated view (never seed `config` while `draft` is still blank).
+            if let current = config,
+               let latest = capQueueStore.latestServerBase(for: agentID),
+               latest.profile_version > current.profile_version {
+                config = latest
+                reprojectCapabilityDraft()
+            }
+            syncCapabilityQueueContext()
+        }
         .onDisappear {
+            if ActiveAgentConfigScreen.activeViewToken == viewToken {
+                ActiveAgentConfigScreen.activeAgentID = nil
+                ActiveAgentConfigScreen.activeViewToken = nil
+            }
+            capQueueStore.detachView(agentID: agentID, viewToken: viewToken)
+            capabilityUsageTask?.cancel()
+            capabilityUsageTask = nil
+            checkingCapability = false
             timeoutRetryTask?.cancel()
             runtimeCheck.cancel(client)
             modelTest.cancel(client)
@@ -376,11 +470,10 @@ struct AgentConfigView: View {
                 }
             }
         }
-        .confirmationDialog(pending
-            ? L("离开不会撤回已提交的请求。", "Leaving will not withdraw the submitted request.")
-            : L("「\(entry.title)」有未保存的修改", "Unsaved changes in \(entry.title)"),
+        .confirmationDialog(
+            L("「\(entry.title)」有未保存的修改", "Unsaved changes in \(entry.title)"),
             isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button(pending ? L("离开", "Leave") : L("放弃修改并离开", "Discard changes and leave"), role: .destructive) {
+            Button(L("放弃修改并离开", "Discard changes and leave"), role: .destructive) {
                 if leavingForChat { leaveForChat() } else { dismiss() }
             }
             Button(L("继续编辑", "Keep editing"), role: .cancel) {}
@@ -410,6 +503,15 @@ struct AgentConfigView: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active,
+                  entry == .abilities,
+                  nodeOnline,
+                  draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true,
+                  let perms = capabilities?.desktop_permissions,
+                  perms.needsAttention || perms.resolvedState == "starting" else { return }
+            Task { await refreshPermissionsNow() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
             guard note.object as? IMClient === client,
                   let data = note.userInfo?["data"] as? JSONValue,
@@ -422,6 +524,24 @@ struct AgentConfigView: View {
                 nodeState = status
                 nodeOnline = status == "online"
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentConfigUpdated)) { note in
+            guard note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  data["agent_id"].stringValue == agentID else { return }
+            let eventOpId = data["operation_id"].stringValue
+            let eventStatus = data["status"].stringValue
+            let eventMessage = data["message"].stringValue
+            if let eventStatus {
+                capQueueStore.recordServerOutcome(operationID: eventOpId, status: eventStatus, message: eventMessage)
+            }
+            if eventStatus == "rejected" {
+                capQueueStore.markRejected(agentID: agentID, operationID: eventOpId, message: eventMessage)
+            }
+            if eventStatus == "rejected" && !pending && pendingOperation == nil && capQueue.isEmpty {
+                return
+            }
+            Task { await loadFullSettings(preserveError: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
             guard note.object as? IMClient === client,
@@ -454,7 +574,7 @@ struct AgentConfigView: View {
         let handoff = L("新引擎会从近期对话摘要开始。工作文件、记忆、技能和定时任务都会保留。", "The new engine starts with a summary of your recent conversation. Files, memories, skills and schedules are preserved.")
         return [selection, handoff].filter { !$0.isEmpty }.joined(separator: "\n")
     }
-    private var protectDraft: Bool { dirty || pending || roleHasUnsavedChanges }
+    private var protectDraft: Bool { formDirty }
 
     private func requestChat() {
         if protectDraft {
@@ -708,7 +828,7 @@ struct AgentConfigView: View {
             if global { connectionControls(config) }
             if capabilities != nil {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
-                              computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
+                              computer: lifecycleContact?.node_name ?? config.node_name ?? personalComputerName ?? config.node_id ?? "") {
                     draft.switchMainRuntime(to: $0)
                     if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
@@ -911,13 +1031,205 @@ struct AgentConfigView: View {
 
     private var featureSection: some View {
         let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
-        return AgentFeatureRows(
-            title: entry == .automation ? L("自动运行", "Automatic actions") : L("功能", "Features"),
-            features: features.filter { entry.includesFeature($0.key) },
-            resolvedFeatures: draft.effectiveFeatures(capabilities: capabilities, personal: personal),
-            personal: personal, workMode: draft.work_mode, disabled: configurationDisabled || checkingCapability,
-            onCapabilityChange: changeCapabilities
-        )
+        let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
+        let computerName = resolvedComputerName
+        let computerUseEnabling = capQueue.contains {
+            $0.targetKey == "feature:computer_use" && $0.desiredEnabled && $0.phase != .error
+        }
+        let effectivePerms: DesktopPermissions? = {
+            guard var perms = capabilities?.desktop_permissions else { return nil }
+            if perms.platform == "darwin" && !perms.available && computerUseEnabling {
+                perms.state = "starting"
+            }
+            return perms
+        }()
+        let computerUseNeedsPerm: Bool = {
+            guard resolved["computer_use"] == true, nodeOnline,
+                  let perms = effectivePerms else { return false }
+            return perms.needsAttention
+        }()
+        return VStack(alignment: .leading, spacing: 10) {
+            AgentFeatureRows(
+                title: entry == .automation ? L("自动运行", "Automatic actions") : L("功能", "Features"),
+                features: features.filter { entry.includesFeature($0.key) },
+                resolvedFeatures: resolved,
+                personal: personal,
+                workMode: draft.work_mode,
+                disabled: configurationDisabled,
+                needsPermissionKeys: computerUseNeedsPerm ? ["computer_use"] : [],
+                itemStates: derivedFeatureStatuses,
+                onRetryItem: { key in
+                    let targetKey = "feature:" + key
+                    if let item = capQueue.first(where: { $0.targetKey == targetKey && $0.phase == .error }), !item.retryActions.isEmpty {
+                        changeCapabilities(item.retryActions)
+                    }
+                },
+                onDismissError: { key in
+                    capQueueStore.dismissItem(agentID: agentID, targetKey: "feature:" + key)
+                    reprojectCapabilityDraft()
+                },
+                onCapabilityChange: changeCapabilities
+            )
+            if entry == .abilities,
+               resolved["computer_use"] == true,
+               nodeOnline,
+               let perms = effectivePerms,
+               perms.needsAttention || perms.resolvedState == "starting" {
+                desktopPermissionsCard(
+                    perms: perms,
+                    agentName: config?.display_name ?? draft.display_name,
+                    computerName: computerName,
+                    nodeID: config?.node_id ?? capabilities?.node_id ?? ""
+                )
+            }
+        }
+    }
+
+    private var derivedFeatureStatuses: [String: LocalCapabilityOperation] {
+        let hasWaitingIdle = capQueue.contains { $0.phase == .waitingIdle } || (pendingOperation != nil && pendingOperation?.reason != "applying")
+        var map: [String: LocalCapabilityOperation] = [:]
+        for item in capQueue where item.kind == "feature" && (item.showBusy || item.phase == .error) {
+            var display = item
+            if display.phase == .queued { display.phase = hasWaitingIdle ? .waitingIdle : .applying }
+            map[item.name] = display
+        }
+        let localTrackedKeys = Set(capQueue.map(\.targetKey))
+        if let pendingOperation {
+            let phase: LocalCapabilityOperation.Phase = pendingOperation.reason == "applying" ? .applying : .waitingIdle
+            for changed in pendingOperation.changed_keys ?? [] where changed.hasPrefix("feature:") {
+                if phase == .applying && localTrackedKeys.contains(changed) { continue }
+                let key = String(changed.dropFirst("feature:".count))
+                if map[key] == nil {
+                    map[key] = LocalCapabilityOperation(targetKey: changed, kind: "feature", name: key, desiredEnabled: true, phase: phase, showBusy: true, operationId: pendingOperation.operation_id)
+                }
+            }
+        }
+        return map
+    }
+
+    private func derivedSubpageStatus(kind: String) -> LocalCapabilityOperation? {
+        let hasWaitingIdle = capQueue.contains { $0.phase == .waitingIdle } || (pendingOperation != nil && pendingOperation?.reason != "applying")
+        if var hit = capQueue.first(where: { $0.kind == kind && ($0.showBusy || $0.phase == .error) }) {
+            if hit.phase == .queued { hit.phase = hasWaitingIdle ? .waitingIdle : .applying }
+            return hit
+        }
+        guard let pendingOperation else { return nil }
+        let phase: LocalCapabilityOperation.Phase = pendingOperation.reason == "applying" ? .applying : .waitingIdle
+        let localTrackedKeys = Set(capQueue.map(\.targetKey))
+        let prefix = kind + ":"
+        if let hit = (pendingOperation.changed_keys ?? []).first(where: { $0.hasPrefix(prefix) && !(phase == .applying && localTrackedKeys.contains($0)) }) {
+            let name = String(hit.dropFirst(prefix.count))
+            return LocalCapabilityOperation(
+                targetKey: hit,
+                kind: kind,
+                name: name,
+                desiredEnabled: true,
+                phase: phase,
+                showBusy: true,
+                operationId: pendingOperation.operation_id
+            )
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func desktopPermissionsCard(
+        perms: DesktopPermissions,
+        agentName: String,
+        computerName: String,
+        nodeID: String
+    ) -> some View {
+        let state = perms.resolvedState
+        let missingScreen = perms.screen_recording == false
+        let missingAccessibility = perms.accessibility == false
+        let agent = agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L("该助手", "This assistant")
+            : agentName
+        let host = computerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L("运行电脑", "your Mac")
+            : computerName
+        let appName = perms.displayAppName
+
+        let title: String = {
+            if state == "needs_permissions" { return L("需要 Mac 系统权限", "Mac permissions needed") }
+            if state == "starting" { return L("正在准备桌面控制", "Preparing desktop control") }
+            return L("桌面控制组件暂未启动", "Desktop control not started")
+        }()
+
+        let bodyCopy: String = {
+            if state == "needs_permissions" {
+                let missingBoth = (missingScreen && missingAccessibility) || (!missingScreen && !missingAccessibility)
+                if missingBoth {
+                    return L(
+                        "\(agent)可以操作网页。要让它看见窗口并操作 Mac 应用，请前往「\(host)」开启「屏幕录制」和「辅助功能」。",
+                        "\(agent) can control web pages. To see windows and control Mac apps, enable Screen Recording and Accessibility on \(host)."
+                    )
+                }
+                if missingScreen {
+                    return L(
+                        "\(agent)可以操作网页。要让它看见 Mac 应用窗口，请前往「\(host)」开启「屏幕录制」。",
+                        "\(agent) can control web pages. To see Mac app windows, enable Screen Recording on \(host)."
+                    )
+                }
+                return L(
+                    "\(agent)可以操作网页。要让它操作 Mac 应用，请前往「\(host)」开启「辅助功能」。",
+                    "\(agent) can control web pages. To control Mac apps, enable Accessibility on \(host)."
+                )
+            }
+            if state == "starting" {
+                return L(
+                    "\(agent)可以操作网页。正在自动准备 Mac 桌面控制组件…",
+                    "\(agent) can control web pages. Preparing Mac desktop control…"
+                )
+            }
+            return L(
+                "\(agent)可以操作网页。\(host)上的桌面控制组件暂未启动，请重试恢复。",
+                "\(agent) can control web pages. Desktop control on \(host) hasn't started yet. Retry to recover."
+            )
+        }()
+
+        CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(title, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.orange)
+                    Spacer()
+                    if state == "start_failed" || state == "not_installed" {
+                        Button(retryingDesktopControl ? L("正在恢复…", "Recovering…") : L("重试", "Retry")) {
+                            Task { await retryDesktopControl(nodeID: nodeID) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .disabled(retryingDesktopControl || nodeID.isEmpty)
+                    } else {
+                        Button(refreshingPermissions ? L("检测中…", "Checking…") : L("刷新状态", "Refresh status")) {
+                            Task { await refreshPermissionsNow() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .disabled(refreshingPermissions)
+                    }
+                }
+                Text(bodyCopy)
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                if state == "needs_permissions" {
+                    Text(L(
+                        "请在「\(host)」的系统设置 → 隐私与安全性中勾选「\(appName)」。",
+                        "Open System Settings → Privacy & Security on \(host) and enable \"\(appName)\"."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if let desktopControlError {
+                    Text(desktopControlError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -978,15 +1290,18 @@ struct AgentConfigView: View {
                         disabled: configurationDisabled,
                         onCapabilityChange: changeCapabilities,
                         capabilityToast: $capabilityToast,
-                        dirty: dirty && !pending && !conflicted,
-                        canSave: canSave,
-                        busy: busy,
-                        error: error,
-                        saved: saved,
-                        scopeWidenMessage: scopeWidenMessage,
-                        switchFeedback: switchFeedback,
-                        onDiscard: discardDraft,
-                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
+                        inlineStatus: derivedSubpageStatus(kind: "tool"),
+                        onRetryInline: {
+                            if let item = capQueue.first(where: { $0.kind == "tool" && $0.phase == .error }), !item.retryActions.isEmpty {
+                                changeCapabilities(item.retryActions)
+                            }
+                        },
+                        onDismissInlineError: {
+                            if let item = capQueue.first(where: { $0.kind == "tool" && $0.phase == .error }) {
+                                capQueueStore.dismissItem(agentID: agentID, targetKey: item.targetKey)
+                                reprojectCapabilityDraft()
+                            }
+                        }
                     )
                 } label: {
                     capabilityTile(
@@ -1007,15 +1322,18 @@ struct AgentConfigView: View {
                         disabled: configurationDisabled,
                         onCapabilityChange: changeCapabilities,
                         capabilityToast: $capabilityToast,
-                        dirty: dirty && !pending && !conflicted,
-                        canSave: canSave,
-                        busy: busy,
-                        error: error,
-                        saved: saved,
-                        scopeWidenMessage: scopeWidenMessage,
-                        switchFeedback: switchFeedback,
-                        onDiscard: discardDraft,
-                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
+                        inlineStatus: derivedSubpageStatus(kind: "skill"),
+                        onRetryInline: {
+                            if let item = capQueue.first(where: { $0.kind == "skill" && $0.phase == .error }), !item.retryActions.isEmpty {
+                                changeCapabilities(item.retryActions)
+                            }
+                        },
+                        onDismissInlineError: {
+                            if let item = capQueue.first(where: { $0.kind == "skill" && $0.phase == .error }) {
+                                capQueueStore.dismissItem(agentID: agentID, targetKey: item.targetKey)
+                                reprojectCapabilityDraft()
+                            }
+                        }
                     )
                 } label: {
                     capabilityTile(
@@ -1179,12 +1497,13 @@ struct AgentConfigView: View {
                 notice: saved ? switchMessage ?? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
             )
 
-            if pending {
+            if pending && entry == .settings {
                 CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(L("已提交，等待节点确认。请勿重复保存。", "Submitted; waiting for node confirmation. Do not save again."))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting to take effect · Takes effect after the current reply — you can leave now"))
                             .font(.subheadline)
-                        Button(L("重读确认状态", "Reload confirmation status")) { Task { await reconcile() } }
+                            .foregroundStyle(Color.orange)
+                        Button(L("刷新状态", "Refresh status")) { Task { await reconcile() } }
                             .buttonStyle(.crewdenSecondaryFull)
                             .disabled(busy)
                     }
@@ -1272,7 +1591,8 @@ struct AgentConfigView: View {
     private func changeCapabilities(_ actions: [CapabilityAction]) {
         guard let action = actions.first else { return }
         capabilityToast = nil
-        guard let capabilities, !checkingCapability else { return }
+        guard let capabilities else { return }
+        let immediateCommit = entry == .abilities || entry == .automation
         var candidate = draft
         let blocks = candidate.changeCapabilities(actions, capabilities: capabilities, personal: personal)
         if let block = blocks.first {
@@ -1280,24 +1600,134 @@ struct AgentConfigView: View {
             return
         }
         candidate.tool_allowlist = candidate.sanitizeStaticTools(personal: personal, capabilities: capabilities)
+        let prevSanitizedTools = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
+        let changed = candidate.features != draft.features
+            || candidate.tool_allowlist != prevSanitizedTools
+            || candidate.skills != draft.skills
+        guard changed else { return }
         let removed = candidate.removingCapabilities(from: draft, capabilities: capabilities, personal: personal)
-        if removed.isEmpty { draft = candidate; return }
+        if removed.isEmpty {
+            draft = candidate
+            if immediateCommit {
+                syncCapabilityQueueContext()
+                capQueueStore.enqueue(agentID: agentID, actions: actions, hasServerPending: pendingOperation != nil)
+            }
+            return
+        }
+        // Serialize async capability-usage checks so rapid turn-OFF taps cannot race or clobber state.
+        let previousTask = capabilityUsageTask
         checkingCapability = true
-        Task {
-            defer { checkingCapability = false }
+        let nextTask = Task {
+            await previousTask?.value
+            guard !Task.isCancelled else { return }
             do {
                 let usage: CapabilityUsage = try await client.get(agentPath(agentID) + "/capability-usage")
+                guard !Task.isCancelled else { return }
                 if let block = usage.blocks(removing: removed).first {
                     capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
                     return
                 }
                 // Apply against the current draft so unrelated edits survive the request.
-                let blocks = draft.changeCapabilities(actions, capabilities: capabilities, personal: personal)
-                draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
+                var next = draft
+                let blocks = next.changeCapabilities(actions, capabilities: capabilities, personal: personal)
+                next.tool_allowlist = next.sanitizeStaticTools(personal: personal, capabilities: capabilities)
+                draft = next
                 if let block = blocks.first {
                     capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+                    return
                 }
-            } catch { capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name) }
+                if immediateCommit {
+                    syncCapabilityQueueContext()
+                    capQueueStore.enqueue(agentID: agentID, actions: actions, hasServerPending: pendingOperation != nil)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name)
+            }
+        }
+        capabilityUsageTask = nextTask
+        Task {
+            await nextTask.value
+            if capabilityUsageTask == nextTask {
+                checkingCapability = false
+                capabilityUsageTask = nil
+            }
+        }
+    }
+
+    private func reprojectCapabilityDraft() {
+        guard let base = config else { return }
+        capQueueStore.projectDraft(base: base, into: &draft, agentID: agentID, capabilities: capabilities, personal: personal)
+    }
+
+    private func syncCapabilityQueueContext() {
+        guard let base = config else { return }
+        capQueueStore.syncContext(
+            agentID: agentID,
+            serverBase: base,
+            capabilities: capabilities,
+            personal: personal,
+            computerName: resolvedComputerName,
+            pendingOperation: pendingOperation,
+            client: client,
+            viewToken: viewToken,
+            onConfirmed: { updated in
+                let wasComputerUse = self.config?.features["computer_use"] == true
+                self.config = updated
+                self.pending = false
+                self.pendingOperation = nil
+                self.reprojectCapabilityDraft()
+                if !wasComputerUse,
+                   updated.features["computer_use"] == true,
+                   self.capabilities?.desktop_permissions?.platform == "darwin",
+                   self.capabilities?.desktop_permissions?.available == false {
+                    Task { await self.refreshPermissionsNow() }
+                }
+            },
+            onPending: { pendingOp in
+                self.pending = true
+                self.pendingOperation = pendingOp
+            },
+            onBlocksRejected: { blocks in
+                if let block = blocks.first {
+                    self.capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + self.actionAnchor(block))
+                }
+                self.reprojectCapabilityDraft()
+            },
+            onVerifyNeeded: {
+                Task { await self.loadFullSettings(preserveError: true) }
+            },
+            onStateChanged: { latestBase in
+                if self.config == nil || latestBase.profile_version >= (self.config?.profile_version ?? 0) {
+                    self.config = latestBase
+                }
+                self.reprojectCapabilityDraft()
+            }
+        )
+    }
+
+    private func refreshPermissionsNow() async {
+        refreshingPermissions = true
+        defer { refreshingPermissions = false }
+        if let refreshed: AgentConfigSnapshot = try? await client.get(
+            agentPath(agentID) + "/settings",
+            query: IMQuery.controlSettings(refresh: "1")
+        ), let live = refreshed.live_capabilities {
+            capabilities = live
+        }
+    }
+
+    private func retryDesktopControl(nodeID: String) async {
+        guard !nodeID.isEmpty else { return }
+        retryingDesktopControl = true
+        desktopControlError = nil
+        defer { retryingDesktopControl = false }
+        do {
+            let res = try await client.ensureNodeDesktopControl(nodeID: nodeID, repair: true)
+            capabilities?.desktop_permissions = res.desktop_permissions
+            await refreshPermissionsNow()
+        } catch {
+            desktopControlError = L("暂未恢复桌面控制组件，请稍后重试。", "Could not recover desktop control yet. Try again shortly.")
         }
     }
 
@@ -1311,7 +1741,8 @@ struct AgentConfigView: View {
             settingsRead = value.display
             nodeState = value.node?.state
             nodeOnline = value.node?.state == "online" || value.ready
-            if value.pending_operation != nil { pending = true }
+            pendingOperation = value.pending_operation
+            pending = value.pending_operation != nil
             error = nil
         }
     }
@@ -1340,20 +1771,50 @@ struct AgentConfigView: View {
         }
     }
 
-    private func loadFullSettings() async {
+    private func loadFullSettings(preserveError: Bool = false) async {
         loadingCapabilities = true
         defer { loadingCapabilities = false }
         do {
             let value: AgentConfigSnapshot = try await client.get(agentPath(agentID) + "/settings")
             try Task.checkCancellation()
-            let wasDirty = dirty
-            capabilities = value.live_capabilities
+            let wasFormDirty = formDirty
+            // Never wipe an already-loaded live catalog when a pending operation is settling.
+            if let live = value.live_capabilities {
+                capabilities = live
+                let existing = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
+                let hostName = AgentCapabilityQueueStore.firstNonEmpty(
+                    lifecycleContact?.node_name,
+                    value.config.node_name,
+                    personalComputerName,
+                    value.config.node_id,
+                    existing?.computerName
+                )
+                ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
+                    computerName: hostName,
+                    permissions: live.desktop_permissions,
+                    desiredComputerUse: existing?.desiredComputerUse
+                )
+            }
             if let models = value.live_models { liveModels = models }
-            if !wasDirty {
-                config = value.config
-                draft = value.config.draft
+            let serverOnlineNow = value.node?.state == "online" || value.ready
+            if !capQueue.isEmpty {
+                let effectiveBase = capQueueStore.reconcileFromServer(
+                    agentID: agentID,
+                    confirmed: value.config,
+                    capabilities: value.live_capabilities ?? capabilities,
+                    pendingOperation: value.pending_operation,
+                    nodeOnline: serverOnlineNow
+                )
+                if config == nil || effectiveBase.profile_version >= (config?.profile_version ?? 0) {
+                    config = effectiveBase
+                }
+                reprojectCapabilityDraft()
+            } else if !wasFormDirty {
+                let monotonicBase = capQueueStore.monotonicServerBase(for: agentID, incoming: value.config)
+                config = monotonicBase
+                draft = monotonicBase.draft
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-            } else if config?.profile_version != value.config.profile_version {
+            } else if wasFormDirty && config?.profile_version != value.config.profile_version {
                 conflicted = true; saved = false
             } else {
                 if let capabilities, value.ready { draft.revalidateModel(in: capabilities, saved: value.config.draft) }
@@ -1363,7 +1824,9 @@ struct AgentConfigView: View {
             settingsRead = value.display; ready = value.ready
             nodeState = value.node?.state
             nodeOnline = value.node?.state == "online" || value.ready
-            if value.pending_operation != nil { pending = true }
+            pendingOperation = value.pending_operation
+            pending = value.pending_operation != nil
+            syncCapabilityQueueContext()
             if value.ready || value.pending_operation != nil {
                 timeoutRetryCount = 0
                 timeoutRetrying = false
@@ -1380,7 +1843,9 @@ struct AgentConfigView: View {
                 timeoutRetrying = false
                 capabilityError = L("能力目录暂时无法确认（当前展示上次确认结果），请点击刷新重试", "Capability catalog could not be confirmed (showing last confirmed snapshot). Click refresh to retry.")
             }
-            error = nil
+            if !preserveError {
+                error = nil
+            }
         } catch {
             guard !Task.isCancelled else { return }
             timeoutRetrying = false
@@ -1473,7 +1938,11 @@ struct AgentConfigView: View {
         busy = true; defer { busy = false }
         do {
             let snapshot: AgentConfigSnapshot = try await client.get(agentPath(agentID) + "/settings")
-            capabilities = snapshot.live_capabilities; settingsRead = snapshot.display; ready = snapshot.ready
+            if let live = snapshot.live_capabilities {
+                capabilities = live
+            }
+            settingsRead = snapshot.display; ready = snapshot.ready
+            pendingOperation = snapshot.pending_operation
             guard snapshot.pending_operation == nil else { return }
             pending = false
             let value = snapshot.config
@@ -1512,6 +1981,10 @@ private struct AgentFeatureRows: View {
     let personal: Bool
     let workMode: String
     let disabled: Bool
+    var needsPermissionKeys: Set<String> = []
+    var itemStates: [String: LocalCapabilityOperation] = [:]
+    var onRetryItem: ((String) -> Void)? = nil
+    var onDismissError: ((String) -> Void)? = nil
     let onCapabilityChange: ([CapabilityAction]) -> Void
 
     var body: some View {
@@ -1523,21 +1996,65 @@ private struct AgentFeatureRows: View {
                     let baseSubtitle = agentFeatureSubtitle(feature.key, personal: personal, workMode: workMode)
                     let unavailableText = feature.available ? nil : L("当前节点暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this node (missing required tools or skills).")
                     let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
-                    CrewdenToggleRow(
-                        title: agentFeatureName(feature.key),
-                        subtitle: subtitle.isEmpty ? nil : subtitle,
-                        isOn: Binding(
-                            get: { isOn },
-                            set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
+                    let itemStatus = itemStates[feature.key]
+                    let isItemWaiting = itemStatus?.phase == .waitingIdle || itemStatus?.phase == .verifying
+                    let needsPerm = isOn && itemStatus == nil && needsPermissionKeys.contains(feature.key)
+                    VStack(alignment: .leading, spacing: 4) {
+                        CrewdenToggleRow(
+                            title: agentFeatureName(feature.key),
+                            subtitle: subtitle.isEmpty ? nil : subtitle,
+                            isOn: Binding(
+                                get: { isOn },
+                                set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
+                            )
                         )
-                    )
-                    .accessibilityIdentifier("agent-feature-" + feature.key)
-                    .disabled(disabled || (!feature.available && !isOn))
-                    .capabilityAnchor("feature:" + feature.key)
+                        .accessibilityIdentifier("agent-feature-" + feature.key)
+                        .disabled(disabled || isItemWaiting || (!feature.available && !isOn))
+                        .capabilityAnchor("feature:" + feature.key)
+
+                        if let itemStatus {
+                            HStack(spacing: 8) {
+                                switch itemStatus.phase {
+                                case .queued, .waitingIdle:
+                                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Color.orange)
+                                case .applying:
+                                    Text(L("生效中", "Applying"))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(NanoTheme.accent)
+                                case .verifying:
+                                    Text(L("正在核对是否生效…", "Checking whether this took effect…"))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(NanoTheme.muted)
+                                case .error:
+                                    Text(L("未生效", "Not applied") + (itemStatus.message.map { " · \($0)" } ?? ""))
+                                        .font(.caption)
+                                        .foregroundStyle(Color.red)
+                                    if let onRetryItem {
+                                        Button(L("重试", "Retry")) { onRetryItem(feature.key) }
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    if let onDismissError {
+                                        Button(L("取消", "Cancel")) { onDismissError(feature.key) }
+                                            .font(.caption)
+                                            .foregroundStyle(NanoTheme.muted)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 8)
+                        } else if needsPerm {
+                            Text(L("需本机授权", "Permission needed"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
+                        }
+                    }
                 }
             }
         }
-
     }
 }
 
@@ -1561,6 +2078,9 @@ struct AgentToolsAndFeaturesView: View {
     var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
+    var inlineStatus: LocalCapabilityOperation? = nil
+    var onRetryInline: (() -> Void)? = nil
+    var onDismissInlineError: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -1583,6 +2103,13 @@ struct AgentToolsAndFeaturesView: View {
         let missingStored = tools.missing.filter { trimmed.isEmpty || $0.localizedCaseInsensitiveContains(trimmed) }
 
         CrewdenFormPage {
+            if let inlineStatus {
+                CapabilityInlineStatusBanner(
+                    status: inlineStatus,
+                    onRetry: onRetryInline,
+                    onDismiss: onDismissInlineError
+                )
+            }
             CrewdenFeedbackBanner(
                 error: error,
                 notice: saved ? L("配置已保存。", "Configuration saved.") : nil
@@ -1715,6 +2242,9 @@ struct AgentSkillsPickerView: View {
     var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
+    var inlineStatus: LocalCapabilityOperation? = nil
+    var onRetryInline: (() -> Void)? = nil
+    var onDismissInlineError: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -1741,6 +2271,13 @@ struct AgentSkillsPickerView: View {
         }
 
         CrewdenFormPage {
+            if let inlineStatus {
+                CapabilityInlineStatusBanner(
+                    status: inlineStatus,
+                    onRetry: onRetryInline,
+                    onDismiss: onDismissInlineError
+                )
+            }
             CrewdenFeedbackBanner(
                 error: error,
                 notice: saved ? L("配置已保存。", "Configuration saved.") : nil
@@ -2039,6 +2576,48 @@ private struct RuntimeRecovery: View {
         case "acp_handshake_failed": return L("握手失败，请检查 ACP 启动命令", "Handshake failed. Check the ACP command")
         case "auth_probe_failed": return L("无法确认登录状态，请检查登录后重试", "Could not verify sign-in. Check it and retry")
         default: return L("暂不可用，请在电脑上检查引擎设置", "Check the engine settings on your computer")
+        }
+    }
+}
+
+private struct CapabilityInlineStatusBanner: View {
+    let status: LocalCapabilityOperation
+    var onRetry: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+
+    var body: some View {
+        CrewdenSection(contentPadding: EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)) {
+            HStack(spacing: 8) {
+                switch status.phase {
+                case .queued, .waitingIdle:
+                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.orange)
+                case .applying:
+                    Text(L("生效中", "Applying"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NanoTheme.accent)
+                case .verifying:
+                    Text(L("正在核对是否生效…", "Checking whether this took effect…"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                case .error:
+                    Text(L("未生效", "Not applied") + (status.message.map { " · \($0)" } ?? ""))
+                        .font(.caption)
+                        .foregroundStyle(Color.red)
+                    Spacer(minLength: 4)
+                    if let onRetry {
+                        Button(L("重试", "Retry"), action: onRetry)
+                            .font(.caption.weight(.semibold))
+                    }
+                    if let onDismiss {
+                        Button(L("取消", "Cancel"), action: onDismiss)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
