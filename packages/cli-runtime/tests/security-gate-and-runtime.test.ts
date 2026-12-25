@@ -287,4 +287,61 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       await runtime.shutdown();
     }
   });
+
+  it('classifies event-source-diagnostic as fail-closed unattended external_event and aligns external CLI system prompt + tool descriptions', async () => {
+    const { classifyInputSource } = await import('../src/runtime/cli-main-runtime.js');
+    const { buildCliMainSystemPrompt } = await import('../src/runtime/prompt-builder.js');
+    const { HostMcpGateway } = await import('../src/mcp/host-gateway.js');
+    const { SecretRedactionCore } = await import('../src/credentials/redaction-core.js');
+
+    const classified = classifyInputSource(
+      { kind: 'system', actorId: 'daily-zen', channel: 'event-source-diagnostic', messageId: 'diag-1' },
+      false,
+    );
+    expect(classified).toEqual({
+      inputSource: 'external_event',
+      route: 'unattended',
+      interactive: false,
+      isExternalEvent: true,
+    });
+
+    const built = await buildCliMainSystemPrompt({
+      config: {
+        agentId: 'daily-zen',
+        mainRuntime: 'codex',
+        provider: 'codex',
+        model: 'gpt-5',
+        workspace: '/tmp/ws',
+        mode: 'global',
+        revision: '1',
+      },
+      runtime: 'codex',
+      agentHome: '/tmp/home',
+      enabledTools: ['inbox', 'events', 'propose_event_source', 'send_message'],
+      ownerRef: 'u_owner1',
+    });
+    expect(built.prompt).toContain('host diagnostic wake');
+    expect(built.prompt).toContain('[事件源设置页](settings_url)');
+    expect(built.prompt).toContain('never send Crewden relative links to external channels');
+
+    const gateway = new HostMcpGateway({
+      agentId: 'daily-zen',
+      sessionId: 's-1',
+      mode: 'global',
+      personal: false,
+      agentHome: '/tmp/home',
+      workspace: '/tmp/ws',
+      isToolAllowed: () => true,
+      getActiveTurn: () => undefined,
+      requestHumanApproval: async () => 'rejected',
+      redaction: new SecretRedactionCore(),
+      onProductCall: async () => ({ ok: true }),
+      onToolTrace: () => {},
+    });
+    const tools = gateway.listHostTools();
+    const eventsTool = tools.find(t => t.name === 'events');
+    const proposeTool = tools.find(t => t.name === 'propose_event_source');
+    expect(eventsTool?.description).toContain('settings_url');
+    expect(proposeTool?.description).toContain('event-source-diagnostic');
+  });
 });

@@ -577,6 +577,7 @@ describe('GmailEventSourceDriver', () => {
         oauthTokenUrl: `http://127.0.0.1:${port}/token`,
         gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
         requestTimeoutMs: 60,
+        transientErrorThreshold: 1,
         onStatus: r => statuses.push(r.state),
         onEmit: async ev => { emitted.push(ev.external_event_id); },
       });
@@ -778,6 +779,411 @@ describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat'
       expect(submitted[0]?.text).toContain('MCP/Skill/CLI');
     } finally {
       agent.stop();
+      eventInbox.close();
+      inbox.close();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists and deduplicates ManagedEventSources failure diagnostics across crash-loops, restarts, recovery, disable, and manual retry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-es-diag-'));
+    const dbPath = join(dir, 'event-sources.sqlite3');
+    const key = await ChannelKey.load(join(dir, 'channel-key.pem'));
+    let enabled = true;
+    const emittedAlerts: { alert_id: string; source_id: string; runtime_state: string; error_code: string | null; command?: string; args?: string[]; cwd?: string | null }[] = [];
+    let emitStatus!: (report: { state: 'starting' | 'running' | 'error' | 'auth_expired' | 'disabled'; code?: string | null; message?: string | null }) => void;
+
+    const manager1 = new ManagedEventSources(dbPath, {
+      nodeId: 'node-1',
+      ownerId: 'owner-1',
+      key,
+      hasAgent: id => id === 'zen',
+      isAgentEnabled: () => enabled,
+      relay: { ready: false, async request() { return { type: 'ok', payload: {} }; } },
+      onEvent: async () => 'inbox',
+      onSourceFailure: diag => {
+        emittedAlerts.push({
+          alert_id: diag.alert_id,
+          source_id: diag.source_id,
+          runtime_state: diag.runtime_state,
+          error_code: diag.error_code,
+          command: diag.command,
+          args: diag.args,
+          cwd: diag.cwd,
+        });
+      },
+      onError: err => { throw err; },
+      create: (_source, _secret, callbacks) => {
+        emitStatus = callbacks.status;
+        return {
+          async start() {},
+          async stop() {},
+          async retry() {
+            callbacks.status({ state: 'error', code: 'process_exited', message: 'still failing after retry' });
+          },
+        };
+      },
+    });
+
+    const envelope = key.sealEventSource({ API_TOKEN: 'super-secret-value' }, {
+      owner_id: 'owner-1',
+      node_id: 'node-1',
+      agent_id: 'zen',
+      source_id: 'es-gh',
+      source_type: 'local_plugin',
+      secret_revision: 1,
+    });
+
+    await manager1.reconcile({
+      request_id: 'req-1',
+      node_id: 'node-1',
+      owner_id: 'owner-1',
+      manifest_revision: 1,
+      sources: [{
+        source_id: 'es-gh',
+        node_id: 'node-1',
+        agent_id: 'zen',
+        source_type: 'local_plugin',
+        display_name: 'Nano GitHub Issues',
+        enabled: true,
+        config: { command: 'node', args: ['./event-plugins/github-issues.mjs'], cwd: '/ws/zen' },
+        secret_envelope: envelope,
+        secret_revision: 1,
+        source_revision: 1,
+      }],
+      removals: [],
+    });
+
+    // 1) First crash triggers one diagnostic alert with non-secret launch metadata (never secrets).
+    emitStatus({ state: 'error', code: 'process_exited', message: 'Exited with code 1: MODULE_NOT_FOUND' });
+    expect(emittedAlerts).toHaveLength(1);
+    expect(emittedAlerts[0]).toMatchObject({
+      source_id: 'es-gh',
+      runtime_state: 'error',
+      error_code: 'process_exited',
+      command: 'node',
+      args: ['./event-plugins/github-issues.mjs'],
+      cwd: '/ws/zen',
+    });
+    expect(JSON.stringify(manager1.listAgentSources('zen'))).not.toContain('super-secret-value');
+    expect(manager1.listAgentSources('zen')[0]).toMatchObject({
+      source_id: 'es-gh',
+      command: 'node',
+      args: ['./event-plugins/github-issues.mjs'],
+      cwd: '/ws/zen',
+    });
+
+    // 2) Crash-loop starting -> error does NOT emit duplicate alerts.
+    emitStatus({ state: 'starting', code: null, message: null });
+    emitStatus({ state: 'error', code: 'process_exited', message: 'Exited with code 1: MODULE_NOT_FOUND' });
+    expect(emittedAlerts).toHaveLength(1);
+
+    // 3) Pending diagnostic survives Node restart until explicitly acknowledged.
+    expect(manager1.pendingFailureAlerts('zen')).toHaveLength(1);
+    await manager1.stop();
+
+    const manager2 = new ManagedEventSources(dbPath, {
+      nodeId: 'node-1',
+      ownerId: 'owner-1',
+      key,
+      hasAgent: id => id === 'zen',
+      isAgentEnabled: () => enabled,
+      relay: { ready: false, async request() { return { type: 'ok', payload: {} }; } },
+      onEvent: async () => 'inbox',
+      onSourceFailure: diag => {
+        emittedAlerts.push({
+          alert_id: diag.alert_id,
+          source_id: diag.source_id,
+          runtime_state: diag.runtime_state,
+          error_code: diag.error_code,
+          command: diag.command,
+          args: diag.args,
+          cwd: diag.cwd,
+        });
+      },
+      onError: err => { throw err; },
+      create: (_source, _secret, callbacks) => {
+        emitStatus = callbacks.status;
+        return {
+          async start() {},
+          async stop() {},
+          async retry() {
+            callbacks.status({ state: 'error', code: 'process_exited', message: 'still failing after retry' });
+          },
+        };
+      },
+    });
+    await manager2.start();
+    const persisted = manager2.pendingFailureAlerts('zen');
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]?.error_message).toContain('MODULE_NOT_FOUND');
+
+    // Acking removes pending without clearing dedupe key.
+    manager2.ackFailureAlerts('zen', [persisted[0]!.alert_id]);
+    expect(manager2.pendingFailureAlerts('zen')).toHaveLength(0);
+    emitStatus({ state: 'error', code: 'process_exited', message: 'still crashing' });
+    expect(emittedAlerts).toHaveLength(1);
+
+    // 4) Recovery resets dedupe so a later new failure wakes the Agent again.
+    emitStatus({ state: 'running', code: null, message: null });
+    emitStatus({ state: 'error', code: 'process_exited', message: 'new failure after recovery' });
+    expect(emittedAlerts).toHaveLength(2);
+
+    // 5) Manual retry clears dedupe so repeated failure after retry still alerts immediately.
+    await manager2.retry('zen', 'es-gh');
+    expect(emittedAlerts).toHaveLength(3);
+
+    // 6) Pausing disabled Agent clears pending alerts and suppresses new alerts while disabled.
+    enabled = false;
+    await manager2.pauseAgent('zen');
+    expect(manager2.pendingFailureAlerts('zen')).toHaveLength(0);
+    await manager2.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('GmailEventSourceDriver absorbs transient errors below threshold, alerts on persistent failure and manual retry, and immediately alerts on auth_expired', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-gmail-threshold-'));
+    let mode: 'ok' | '503' | '429' | 'invalid_grant' = 'ok';
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/token') {
+        if (mode === 'invalid_grant') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token revoked' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'tok-1', expires_in: 3600 }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/profile') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ emailAddress: 'alice@gmail.com', historyId: '100' }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/history') {
+        if (mode === '503') {
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'temporary' }));
+          return;
+        }
+        if (mode === '429') {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'rate_limited' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ historyId: '101', history: [] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const statuses: { state: string; code?: string | null }[] = [];
+    const driver = new GmailEventSourceDriver({
+      sourceId: 'es-gmail-t',
+      stateDir: dir,
+      config: { poll_interval_seconds: 3600 },
+      secret: { refresh_token: 'rf-1', client_id: 'cid', client_secret: 'csec' },
+      oauthTokenUrl: `http://127.0.0.1:${port}/token`,
+      gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
+      transientErrorThreshold: 3,
+      onStatus: report => statuses.push({ state: report.state, code: report.code }),
+      onEmit: async () => {},
+    });
+
+    try {
+      await driver.start();
+      expect(statuses.at(-1)?.state).toBe('running');
+
+      // 1st and 2nd transient errors are silently absorbed; recovery resets the streak.
+      statuses.length = 0;
+      mode = '503';
+      await driver.triggerSyncNow();
+      await driver.triggerSyncNow();
+      expect(statuses.filter(s => s.state === 'error')).toHaveLength(0);
+
+      mode = 'ok';
+      await driver.triggerSyncNow();
+      expect(statuses.at(-1)?.state).toBe('running');
+
+      // 3 consecutive transient errors cross the threshold and report error.
+      statuses.length = 0;
+      mode = '429';
+      await driver.triggerSyncNow();
+      await driver.triggerSyncNow();
+      expect(statuses.filter(s => s.state === 'error')).toHaveLength(0);
+      await driver.triggerSyncNow();
+      expect(statuses.at(-1)).toEqual({ state: 'error', code: 'rate_limited' });
+
+      // Manual retry surfaces an immediate error if upstream is still failing (no silent 2-cycle delay).
+      statuses.length = 0;
+      await driver.retry();
+      expect(statuses.at(-1)).toEqual({ state: 'error', code: 'rate_limited' });
+
+      // Auth expiration immediately stops polling and emits auth_expired regardless of threshold.
+      statuses.length = 0;
+      mode = 'invalid_grant';
+      const driver2 = new GmailEventSourceDriver({
+        sourceId: 'es-gmail-auth',
+        stateDir: join(dir, 'd2'),
+        config: { poll_interval_seconds: 3600 },
+        secret: { refresh_token: 'rf-revoked', client_id: 'cid', client_secret: 'csec' },
+        oauthTokenUrl: `http://127.0.0.1:${port}/token`,
+        gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
+        transientErrorThreshold: 3,
+        onStatus: report => statuses.push({ state: report.state, code: report.code }),
+        onEmit: async () => {},
+      });
+      await driver2.start();
+      expect(statuses).toEqual([{ state: 'auth_expired', code: 'invalid_grant' }]);
+      await driver2.stop();
+    } finally {
+      await driver.stop();
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('GlobalAgent wakes on boot-time persisted diagnostics even when restoreRoot has a settled checkpoint, checks durable ACK, and includes settings_url + short owner_target', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-ga-diag-'));
+    const longOwnerId = 'owner-very-long-uuid-1234567890';
+    const store = new NodeStore(':memory:', longOwnerId);
+    const inbox = new InboxStore(':memory:');
+    const eventInbox = new EventInboxStore(':memory:');
+    const key = await ChannelKey.load(join(dir, 'k.pem'));
+    const submitted: { channel: string; mode: string; text: string }[] = [];
+    let durableAck = false;
+
+    const zen: AgentConfiguration = {
+      agentId: 'daily-zen',
+      mode: 'global',
+      workspace: join(dir, 'zen'),
+      revision: '1',
+      provider: 'fixture',
+      model: 'fixture',
+    };
+
+    const runtime: RuntimePort = {
+      onNotification: () => () => {},
+      async request(method, value) {
+        if (method === 'session.ensure') return {};
+        if (method === 'session.work.check') return { rootSettled: true };
+        if (method === 'session.work.root') return { durable: true, events: [], throughSeq: 10 };
+        if (method === 'session.submit') {
+          const input = value as { mode: string; content: { text: string }[]; source: { channel: string } };
+          submitted.push({ channel: input.source.channel, mode: input.mode, text: input.content[0]?.text ?? '' });
+          return { accepted: true, durable: durableAck };
+        }
+        return {};
+      },
+    };
+
+    let emitStatus!: (report: { state: 'starting' | 'running' | 'error' | 'auth_expired' | 'disabled'; code?: string | null; message?: string | null }) => void;
+    const managed = new ManagedEventSources(join(dir, 'es.sqlite3'), {
+      nodeId: 'node-1',
+      ownerId: longOwnerId,
+      key,
+      hasAgent: id => id === 'daily-zen',
+      isAgentEnabled: () => store.lifecycle.allowed('daily-zen'),
+      relay: { ready: false, async request() { return { type: 'ok', payload: {} }; } },
+      onEvent: async () => 'inbox',
+      onError: err => { throw err; },
+      create: (_source, _secret, callbacks) => {
+        emitStatus = callbacks.status;
+        return { async start() {}, async stop() {} };
+      },
+    });
+
+    await managed.reconcile({
+      request_id: 'r1',
+      node_id: 'node-1',
+      owner_id: longOwnerId,
+      manifest_revision: 1,
+      sources: [{
+        source_id: 'src-gh',
+        node_id: 'node-1',
+        agent_id: 'daily-zen',
+        source_type: 'local_plugin',
+        display_name: 'Nano GitHub Issues',
+        enabled: true,
+        config: { command: 'node', args: ['./event-plugins/gh.mjs'], cwd: join(dir, 'zen') },
+        secret_revision: 1,
+        source_revision: 1,
+      }],
+      removals: [],
+    });
+
+    // Simulate a boot-time crash before GlobalAgent recovers.
+    emitStatus({ state: 'error', code: 'process_exited', message: 'Exited with code 1: MODULE_NOT_FOUND' });
+
+    const errors: unknown[] = [];
+    const agent = new GlobalAgent({
+      nodeId: 'node-1',
+      ownerId: longOwnerId,
+      agents: [zen],
+      store,
+      inbox,
+      runtime,
+      relay: { ready: true, async request() { return { type: 'ok', payload: {} }; } },
+      image: async url => url,
+      onError: err => errors.push(err),
+    });
+    agent.attachEventSources(eventInbox, managed);
+
+    // Seed a settled workCut checkpoint so restoreRoot would early-return if obligations missed pendingFailureAlerts!
+    const binding = agent.binding(zen);
+    inbox.commitWork(binding.sessionId, { rootSessionId: binding.sessionId, throughSeq: 10, replayFrom: 0, modelVersion: '1' }, []);
+
+    try {
+      // Pending diagnostic keeps GlobalAgent.busy true.
+      expect(agent.busy).toBe(true);
+
+      // Without durable ACK, pending alert MUST remain unacked!
+      durableAck = false;
+      await agent.notifyEventSourceFailure('daily-zen');
+      expect(errors.length).toBeGreaterThanOrEqual(1);
+      expect(managed.pendingFailureAlerts('daily-zen')).toHaveLength(1);
+
+      // With durable ACK, recoverForAgent (restoreRoot) MUST NOT early-return and drains the pending diagnostic!
+      submitted.length = 0;
+      durableAck = true;
+      await agent.recoverForAgent('daily-zen');
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]?.channel).toBe('event-source-diagnostic');
+      expect(submitted[0]?.mode).toBe('followup');
+      const shortOwnerRef = store.toolReferences.userRef('daily-zen', longOwnerId);
+      expect(shortOwnerRef).toMatch(/^u_/);
+      expect(submitted[0]?.text).toContain(`"owner_target":"user:${shortOwnerRef}"`);
+      expect(submitted[0]?.text).toContain('/settings/agents/daily-zen?view=events');
+      expect(submitted[0]?.text).toContain('./event-plugins/gh.mjs');
+      expect(submitted[0]?.text).toContain('NOT owner authorization');
+      expect(managed.pendingFailureAlerts('daily-zen')).toHaveLength(0);
+      await expect.poll(() => agent.busy, { timeout: 2000 }).toBe(false);
+
+      // events(action="sources") exposes settings_url and non-secret launch metadata.
+      const sourcesRes = await agent.call({
+        callId: 'c1',
+        sessionId: binding.sessionId,
+        rootSessionId: binding.sessionId,
+        agentId: 'daily-zen',
+        ownerId: longOwnerId,
+        method: 'events',
+        args: { action: 'sources' },
+      }) as { settings_url: string; sources: { source_id: string; command?: string; args?: string[] }[] };
+      expect(sourcesRes.settings_url).toBe('/settings/agents/daily-zen?view=events');
+      expect(sourcesRes.sources[0]).toMatchObject({
+        source_id: 'src-gh',
+        command: 'node',
+        args: ['./event-plugins/gh.mjs'],
+      });
+    } finally {
+      agent.stop();
+      await managed.stop();
       eventInbox.close();
       inbox.close();
       store.close();

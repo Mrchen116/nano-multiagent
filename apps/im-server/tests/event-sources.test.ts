@@ -401,7 +401,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',
       });
-      // Duplicate status frame OR transient 'starting' retry -> 'error' must NOT send a second DM alert
+      // Subsequent starting/auth_expired frames update settings status without inserting raw chat system error messages.
       await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
         request_id: 'st-2',
         source_id: gmailId,
@@ -425,20 +425,21 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
       const afterAlerts = app.im.db
         .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
         .all() as { content: string; system_notice_json: string | null }[];
-      expect(afterAlerts.length).toBe(beforeAlertCount + 1);
-      const authAlert = afterAlerts.at(-1)!;
-      expect(authAlert.content).toContain('[事件源设置页](/settings/agents/pa-a?view=events)');
-      expect(authAlert.content.replace(/\[[^\]]+\]\(\/settings\/[^)\s]+\)/g, '')).not.toContain('/settings/');
-      expect(chatSystemNoticeSchema.parse(JSON.parse(authAlert.system_notice_json!))).toMatchObject({
-        kind: 'event_source_alert',
-        source_id: gmailId,
-        agent_id: 'pa-a',
+      expect(afterAlerts.length).toBe(beforeAlertCount);
+
+      const authStatusList = await app.inject({
+        method: 'GET',
+        url: '/im/v1/agents/pa-a/event-sources',
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+      expect(authStatusList.statusCode).toBe(200);
+      expect((authStatusList.json() as any).sources.find((s: any) => s.source_id === gmailId)?.observed).toMatchObject({
         runtime_state: 'auth_expired',
         error_code: 'invalid_grant',
-        settings_url: '/settings/agents/pa-a?view=events',
+        error_message: 'Gmail 授权已失效',
       });
 
-      // Recovery followed by runtime error emits a clickable Markdown link for runtime failure too.
+      // Recovery followed by runtime error updates settings status without spamming owner DM with raw stack traces.
       await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
         request_id: 'st-4',
         source_id: gmailId,
@@ -462,17 +463,16 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
       const afterErrorAlerts = app.im.db
         .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
         .all() as { content: string; system_notice_json: string | null }[];
-      expect(afterErrorAlerts.length).toBe(beforeAlertCount + 2);
-      const errorAlert = afterErrorAlerts.at(-1)!;
-      expect(errorAlert.content).toContain('[事件源设置页](/settings/agents/pa-a?view=events)');
-      expect(errorAlert.content.replace(/\[[^\]]+\]\(\/settings\/[^)\s]+\)/g, '')).not.toContain('/settings/');
-      expect(chatSystemNoticeSchema.parse(JSON.parse(errorAlert.system_notice_json!))).toMatchObject({
-        kind: 'event_source_alert',
-        source_id: gmailId,
-        agent_id: 'pa-a',
+      expect(afterErrorAlerts.length).toBe(beforeAlertCount);
+      const errStatusList = await app.inject({
+        method: 'GET',
+        url: '/im/v1/agents/pa-a/event-sources',
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+      expect((errStatusList.json() as any).sources.find((s: any) => s.source_id === gmailId)?.observed).toMatchObject({
         runtime_state: 'error',
         error_code: 'plugin_crashed',
-        settings_url: '/settings/agents/pa-a?view=events',
+        error_message: 'gh exited with code 1',
       });
     } finally {
       if (prevEnv.cid === undefined) delete process.env.NANO_GOOGLE_OAUTH_CLIENT_ID; else process.env.NANO_GOOGLE_OAUTH_CLIENT_ID = prevEnv.cid;

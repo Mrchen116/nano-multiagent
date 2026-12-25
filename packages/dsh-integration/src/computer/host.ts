@@ -78,7 +78,7 @@ const parameters = {
   additionalProperties: false,
 } as const;
 
-const unattendedChannels = new Set(['heartbeat', 'proactive_review', 'proactive_nightly']);
+const unattendedChannels = new Set(['heartbeat', 'proactive_review', 'proactive_nightly', 'event-source-diagnostic']);
 
 /** Recognize direct requests to use the current clipboard, without interpreting quotations or subordinate clauses. */
 export function requestsClipboard(text: string): boolean {
