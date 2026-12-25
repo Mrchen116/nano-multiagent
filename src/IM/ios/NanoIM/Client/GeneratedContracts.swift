@@ -359,6 +359,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/read-history/reconcile", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/desktop-control/ensure", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
@@ -516,6 +517,7 @@ extension IMNativeOperation {
     static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
     static let controlRestart = Self("control.restart", "POST", "/im/v1/agents/:agent_id/restart")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
+    static let controlEnsureDesktopControl = Self("control.ensureDesktopControl", "POST", "/im/v1/nodes/:node_id/desktop-control/ensure")
     static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
     static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")

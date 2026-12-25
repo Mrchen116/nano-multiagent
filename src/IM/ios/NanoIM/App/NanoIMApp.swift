@@ -1147,24 +1147,28 @@ private struct RootTabs: View {
     private static func desktopPermissionNotice(keys: [String], context: ActiveAgentConfigScreen.DesktopContext?) -> String? {
         guard keys.contains("feature:computer_use"),
               context?.desiredComputerUse == true,
-              let perms = context?.permissions,
-              perms.platform == "darwin" else { return nil }
-        let missing: [String] = [
-            perms.accessibility == false ? L("辅助功能", "Accessibility") : nil,
-            perms.screen_recording == false ? L("屏幕录制", "Screen Recording") : nil,
-        ].compactMap { $0 }
+              let perms = context?.permissions else { return nil }
+        let state = perms.resolvedState
+        guard state != "unsupported" && state != "ready" else { return nil }
+        let appName = perms.displayAppName
         let host = (context?.computerName.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? L("运行电脑", "your Mac")
-        if !missing.isEmpty {
-            return L(
-                "还需在 \(host) 上为 CuaDriver 开启系统权限（\(missing.joined(separator: "、"))）",
-                "Enable \(missing.joined(separator: ", ")) for CuaDriver on \(host)"
-            )
+        if state == "needs_permissions" {
+            let missing: [String] = [
+                perms.screen_recording == false ? L("屏幕录制", "Screen Recording") : nil,
+                perms.accessibility == false ? L("辅助功能", "Accessibility") : nil,
+            ].compactMap { $0 }
+            if !missing.isEmpty {
+                return L(
+                    "还需在 \(host) 上为「\(appName)」开启系统权限（\(missing.joined(separator: "、"))）",
+                    "Enable \(missing.joined(separator: ", ")) for \(appName) on \(host)"
+                )
+            }
         }
-        if !perms.available {
+        if state == "start_failed" || state == "not_installed" {
             return L(
-                "还需在 \(host) 上打开桌面组件 CuaDriver",
-                "Open CuaDriver on \(host) to use desktop control"
+                "\(host) 上的桌面控制组件暂未启动，可在能力页点击重试",
+                "Desktop control component on \(host) is not running yet. Open Capabilities to retry."
             )
         }
         return nil

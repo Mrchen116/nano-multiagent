@@ -52,6 +52,7 @@ import { createChannelHost } from './channel-host.js';
 import { prepareConfiguredAgents, createAgentConfiguration } from './agent-configuration-service.js';
 import { createAgentLifecycle } from './agent-lifecycle-host.js';
 import { createLocalNodeService } from './local-node-service.js';
+import { scheduleDesktopControlBootRecovery } from './desktop-control-recovery.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1])
@@ -287,6 +288,7 @@ const workers = installWorkerCatalog({
   cli: () => hosts.cliMainRuntime,
   updating,
   trackAdmission,
+  isAgentDisabled: (agentId) => store.lifecycle.snapshot(agentId)?.desired === 'disabled',
   reportError,
 });
 const { capabilityRequests, publishCatalogChange } = workers;
@@ -647,6 +649,12 @@ if (!agents.length) {
 }
 if (logicalClock) await logicalClock.start();
 workers.warmOnStartup(() => stopping);
+const cancelDesktopControlRecovery = scheduleDesktopControlBootRecovery({
+  agents,
+  store,
+  stopping: () => stopping,
+  reportError,
+});
 void relay.start().catch(reportError);
 paRuntime.startWatchers(reportError);
 heartbeat.start();
@@ -670,6 +678,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   workerProbes.abort();
+  cancelDesktopControlRecovery();
   connection.cancelRecovery();
   recovery.cancelTimers();
   clearInterval(signatureWatch);
