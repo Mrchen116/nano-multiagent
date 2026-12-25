@@ -122,6 +122,9 @@ def test_sandbox_separates_control_and_work(tmp_path):
     (tools / "run.sh").write_text("true")
     (tools / "request.json").touch()
     (state / "group").touch()
+    temp = state / "folders.502" / "TemporaryItems"
+    temp.mkdir(parents=True)
+    (state / "folders.503" / "TemporaryItems").mkdir(parents=True)
     subprocess.run(
         [
             "/usr/bin/sandbox-exec",
@@ -133,11 +136,16 @@ def test_sandbox_separates_control_and_work(tmp_path):
             f"STATE={state}",
             "-D",
             f"SLOT={slot}",
+            "-D",
+            f"TEMP_USER={temp.parent}",
             "-f",
             worker.ROOT / "worker.sb",
             "/bin/bash",
             "-ec",
             'cd "$1"; touch state/build/output; bash tools/run.sh; '
+            "touch state/folders.502/TemporaryItems/info; "
+            "mv state/folders.502/TemporaryItems/info state/build/info.plist; "
+            "if touch state/folders.503/TemporaryItems/info; then exit 1; fi; "
             "for f in state/group tools/request.json; do "
             'if cat "$f" || touch "$f"; then exit 1; fi; done',
             "check",
@@ -252,6 +260,8 @@ def test_sandbox_allows_path_metadata_without_directory_listing(tmp_path):
             f"STATE={home}/state",
             "-D",
             "SLOT=/Volumes/NanoCI/ios",
+            "-D",
+            "TEMP_USER=/Volumes/NanoCI/.TemporaryItems/folders.502",
             "-f",
             worker.ROOT / "worker.sb",
             "/bin/bash",
