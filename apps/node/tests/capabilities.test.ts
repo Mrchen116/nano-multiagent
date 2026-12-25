@@ -243,3 +243,27 @@ it('projects custom reasoning_efforts and runtime catalog model_reasoning fallba
   });
   expect(customAgent.commands.find(c => c.name === 'effort')?.description).toContain('off, low, high');
 });
+
+it('forwards optional read-only desktop_permissions snapshot when provided', () => {
+  const node = { llm: { default_model: 'test', providers: [] } } as unknown as NodeConfigurationFile;
+  const projected = projectCapabilities(
+    { tools: [], skills: [] },
+    node,
+    { agentId: 'a1', revision: '1', provider: 'test', model: 'test', toolAllowlist: [] },
+    undefined,
+    {
+      platform: 'darwin',
+      available: false,
+      accessibility: false,
+      screen_recording: true,
+      message: 'Accessibility permission is required',
+    },
+  );
+  expect(projected.desktop_permissions).toEqual({
+    platform: 'darwin',
+    available: false,
+    accessibility: false,
+    screen_recording: true,
+    message: 'Accessibility permission is required',
+  });
+});

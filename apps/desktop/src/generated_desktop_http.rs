@@ -179,6 +179,7 @@ pub(crate) struct SidebarTerminalStatusQuery {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SettingsQuery {
     pub(crate) view: Option<String>,
+    pub(crate) refresh: Option<String>,
 }
 
 #[derive(Deserialize)]

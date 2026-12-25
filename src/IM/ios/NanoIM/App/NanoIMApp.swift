@@ -310,6 +310,7 @@ final class AppModel {
         chat?.resetProjection()
         chat = nil
         chatPartition = nil
+        AgentCapabilityQueueStore.shared.resetAll()
     }
 
     /// Two phases on purpose: the local start must not wait for any network round trip, and a
@@ -768,6 +769,15 @@ private struct RootTabs: View {
     @State private var taskNavigationID = UUID()
     @State private var agentLinkTask: Task<Void, Never>?
     @State private var sheetPresentationTask: Task<Void, Never>?
+    private struct ConfigSettlementBanner: Equatable, Identifiable {
+        enum Tone: Equatable { case success, warning, error }
+        let id: String
+        let text: String
+        let detail: String?
+        let tone: Tone
+    }
+    @State private var configSettlementBanner: ConfigSettlementBanner?
+    @State private var configBannerDismissTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     init(client: IMClient, user: AuthUser, soloMode: Bool, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, joinTeam: @escaping (String) -> Void, signOut: @escaping () -> Void) {
         self.client = client; self.user = user; self.soloMode = soloMode; self.chat = chat; self.avatarImages = avatarImages
@@ -929,9 +939,19 @@ private struct RootTabs: View {
                     if value.translation.height < -16 { withAnimation(.easeOut(duration: 0.18)) { chat.banner = nil } }
                 })
                 .task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { withAnimation(.easeOut(duration: 0.2)) { chat.banner = nil } } }
+            } else if let toast = configSettlementBanner, selectedTab == 0 && !chatPath.isEmpty {
+                configSettlementToastView(toast, topAligned: true)
+                    .padding(.top, 56)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = configSettlementBanner, !(selectedTab == 0 && !chatPath.isEmpty) {
+                configSettlementToastView(toast, topAligned: false)
+                    .padding(.bottom, 76)
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: configSettlementBanner?.id)
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
         .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
@@ -957,6 +977,68 @@ private struct RootTabs: View {
                 avatarContacts.removeAll()
             }
             avatarImages.resetFailures()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentConfigUpdated)) { event in
+            guard event.object as? IMClient === client,
+                  let data = event.userInfo?["data"] as? JSONValue,
+                  let agentID = data["agent_id"].stringValue, !agentID.isEmpty,
+                  let status = data["status"].stringValue, status == "committed" || status == "rejected" else { return }
+            let keys = data["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
+            let opID = data["operation_id"].stringValue
+            let eventMessage = data["message"].stringValue
+            AgentCapabilityQueueStore.shared.recordServerOutcome(operationID: opID, status: status, message: eventMessage)
+            let desktopCtx = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
+            if keys.contains("feature:computer_use"), var updatedCtx = desktopCtx {
+                updatedCtx.desiredComputerUse = nil
+                ActiveAgentConfigScreen.cachedDesktopContext[agentID] = updatedCtx
+            }
+            if ActiveAgentConfigScreen.activeAgentID == agentID { return }
+            if AgentCapabilityQueueStore.shared.hasItems(for: agentID) {
+                if status == "rejected" {
+                    AgentCapabilityQueueStore.shared.markRejected(agentID: agentID, operationID: opID, message: eventMessage)
+                }
+                Task { await AgentCapabilityQueueStore.shared.reconcileInBackground(agentID: agentID, client: client) }
+            }
+            let agentName = inAppLinkDirectory.agentNames[agentID]
+                ?? ActiveAgentConfigScreen.cachedDisplayNames[agentID]
+                ?? data["display_name"].stringValue
+                ?? agentID
+            let summary = Self.formatConfigChangedSummary(keys)
+            let isError = status == "rejected"
+            let permDetail = isError ? nil : Self.desktopPermissionNotice(keys: keys, context: desktopCtx)
+            let tone: ConfigSettlementBanner.Tone = isError ? .error : (permDetail != nil ? .warning : .success)
+            let headline: String
+            if permDetail != nil {
+                headline = L("\(agentName) · 已允许电脑操作", "\(agentName) · Computer Use allowed")
+            } else if let summary, !summary.isEmpty {
+                headline = isError
+                    ? L("\(agentName) · \(summary)未生效", "\(agentName) · \(summary) did not apply")
+                    : L("\(agentName) · \(summary)已生效", "\(agentName) · \(summary) applied")
+            } else {
+                headline = isError
+                    ? L("\(agentName) · 设置未生效", "\(agentName) · Settings did not apply")
+                    : L("\(agentName) · 设置已生效", "\(agentName) · Settings applied")
+            }
+            let detail = isError ? eventMessage : permDetail
+            let bannerOpID = opID ?? UUID().uuidString
+            configBannerDismissTask?.cancel()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                configSettlementBanner = ConfigSettlementBanner(id: "\(bannerOpID)-\(status)", text: headline, detail: detail, tone: tone)
+            }
+            let delaySeconds: Double = tone == .success ? 4.0 : 6.0
+            configBannerDismissTask = Task {
+                try? await Task.sleep(for: .seconds(delaySeconds))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    if configSettlementBanner?.id == "\(bannerOpID)-\(status)" {
+                        withAnimation(.easeOut(duration: 0.2)) { configSettlementBanner = nil }
+                    }
+                }
+            }
+        }
+        .onChange(of: chat.connection == .online) { _, isOnline in
+            guard isOnline else { return }
+            Task { await AgentCapabilityQueueStore.shared.reconcileAllInBackground(client: client) }
         }
         .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
@@ -988,12 +1070,128 @@ private struct RootTabs: View {
             agentLinkTask = nil
             sheetPresentationTask?.cancel()
             sheetPresentationTask = nil
+            configBannerDismissTask?.cancel()
+            configBannerDismissTask = nil
             chat.stop()
         }
         .onOpenURL { url in
             if PairDeepLink.isPairURL(url) || url.path == "/register" { return }
             _ = handleInAppURL(url)
         }
+    }
+
+    @ViewBuilder
+    private func configSettlementToastView(_ toast: ConfigSettlementBanner, topAligned: Bool) -> some View {
+        let iconName: String = switch toast.tone {
+        case .success: "checkmark.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .error: "exclamationmark.triangle.fill"
+        }
+        let iconColor: Color = switch toast.tone {
+        case .success: NanoTheme.successText
+        case .warning: NanoTheme.warmText
+        case .error: NanoTheme.dangerText
+        }
+        let borderColor: Color = switch toast.tone {
+        case .success: NanoTheme.border
+        case .warning: NanoTheme.warmText
+        case .error: NanoTheme.dangerText
+        }
+        HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.callout)
+                .foregroundStyle(iconColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(toast.text)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(1)
+                if let detail = toast.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(toast.tone == .warning ? NanoTheme.warmText : NanoTheme.muted)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { configSettlementBanner = nil }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NanoTheme.muted)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("关闭提示", "Dismiss notice"))
+            .accessibilityIdentifier("config-settlement-dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(borderColor.opacity(0.6), lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("config-settlement-banner")
+        .transition(.move(edge: topAligned ? .top : .bottom).combined(with: .opacity))
+        .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+            let dismissed = topAligned ? value.translation.height < -16 : value.translation.height > 16
+            if dismissed { withAnimation(.easeOut(duration: 0.18)) { configSettlementBanner = nil } }
+        })
+    }
+
+    private static func desktopPermissionNotice(keys: [String], context: ActiveAgentConfigScreen.DesktopContext?) -> String? {
+        guard keys.contains("feature:computer_use"),
+              context?.desiredComputerUse == true,
+              let perms = context?.permissions,
+              perms.platform == "darwin" else { return nil }
+        let missing: [String] = [
+            perms.accessibility == false ? L("辅助功能", "Accessibility") : nil,
+            perms.screen_recording == false ? L("屏幕录制", "Screen Recording") : nil,
+        ].compactMap { $0 }
+        let host = (context?.computerName.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? L("运行电脑", "your Mac")
+        if !missing.isEmpty {
+            return L(
+                "还需在 \(host) 上为 CuaDriver 开启系统权限（\(missing.joined(separator: "、"))）",
+                "Enable \(missing.joined(separator: ", ")) for CuaDriver on \(host)"
+            )
+        }
+        if !perms.available {
+            return L(
+                "还需在 \(host) 上打开桌面组件 CuaDriver",
+                "Open CuaDriver on \(host) to use desktop control"
+            )
+        }
+        return nil
+    }
+
+    private static func formatConfigChangedSummary(_ keys: [String]) -> String? {
+        if let feature = keys.first(where: { $0.hasPrefix("feature:") }) {
+            switch feature {
+            case "feature:computer_use": return L("电脑操作", "Computer Use")
+            case "feature:dreaming": return L("记忆整理", "Dreaming")
+            case "feature:intelligent_ui": return L("交互卡片", "Intelligent UI")
+            case "feature:task_graph": return L("任务图", "Task Graph")
+            case "feature:heartbeat": return L("定时巡检", "Heartbeat")
+            case "feature:cron_scheduling": return L("定时任务", "Scheduled jobs")
+            case "feature:proactive_planning": return L("主动筹划", "Proactive planning")
+            default: return String(feature.dropFirst("feature:".count))
+            }
+        }
+        if let tool = keys.first(where: { $0.hasPrefix("tool:") }) {
+            let name = String(tool.dropFirst("tool:".count))
+            return L("工具「\(name)」", "Tool \(name)")
+        }
+        if let skill = keys.first(where: { $0.hasPrefix("skill:") }) {
+            let name = String(skill.dropFirst("skill:".count))
+            return L("技能「\(name)」", "Skill \(name)")
+        }
+        return nil
     }
 
     @ViewBuilder
