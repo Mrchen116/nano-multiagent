@@ -31,6 +31,8 @@ import {
   type DesktopSidebarRecentEntry,
   type DesktopSidebarSearchEngine,
 } from "../../../desktop/desktop-api";
+import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
+import { getDesktopDisplayZoomFactor } from "../../../desktop/desktop-display-zoom";
 import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
 import {
   getCachedDesktopSidebarPreferences,
@@ -222,11 +224,12 @@ export function SidebarBrowserView({
     const el = viewportRef.current;
     if (!el) return { x: 0, y: 0, width: 420, height: 600 };
     const r = el.getBoundingClientRect();
+    const zoom = getDesktopDisplayZoomFactor();
     return {
-      x: Math.max(0, Math.round(r.left)),
-      y: Math.max(0, Math.round(r.top)),
-      width: Math.max(1, Math.round(r.width || 420)),
-      height: Math.max(1, Math.round(r.height || 600)),
+      x: Math.max(0, Math.round(r.left * zoom)),
+      y: Math.max(0, Math.round(r.top * zoom)),
+      width: Math.max(1, Math.round((r.width || 420) * zoom)),
+      height: Math.max(1, Math.round((r.height || 600) * zoom)),
     };
   }, []);
 
@@ -236,11 +239,12 @@ export function SidebarBrowserView({
     if (!el) return;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
+    const zoom = getDesktopDisplayZoomFactor();
     callbacksRef.current.eventsClient.sendBounds(tabId, {
-      x: r.left,
-      y: r.top,
-      width: r.width,
-      height: r.height,
+      x: r.left * zoom,
+      y: r.top * zoom,
+      width: r.width * zoom,
+      height: r.height * zoom,
     });
   }, [isLive, tabId]);
 
@@ -443,10 +447,16 @@ export function SidebarBrowserView({
     scheduleSync();
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(scheduleSync) : null;
     observer?.observe(el);
+    const onDisplayZoomChanged = () => {
+      callbacksRef.current.eventsClient?.clearCachedBounds(tabId);
+      scheduleSync();
+    };
     window.addEventListener("resize", scheduleSync);
+    window.addEventListener(desktopWindowEvents.zoom, onDisplayZoomChanged);
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener(desktopWindowEvents.zoom, onDisplayZoomChanged);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
   }, [isLive, occluded, syncBoundsNow, tabId]);

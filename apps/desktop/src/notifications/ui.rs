@@ -24,6 +24,7 @@ pub trait DesktopUiBridge: Send + Sync {
     fn open_image_viewer_window(&self, _viewer_id: &str, _title: &str) {}
     fn close_image_viewer_window(&self) {}
     fn set_locale(&self, _locale: &str) {}
+    fn apply_display_zoom(&self, _zoom_percent: u16) {}
 }
 
 #[derive(Default)]
@@ -36,6 +37,8 @@ pub struct NoopUiBridge {
     pub closed_image_viewers: Mutex<u64>,
     pub attention: RwLock<WindowAttentionState>,
     pub pending_route: Mutex<Option<String>>,
+    pub display_zoom_percent: Mutex<Option<u16>>,
+    pub locale: Mutex<Option<String>>,
 }
 
 impl NoopUiBridge {
@@ -101,6 +104,14 @@ impl DesktopUiBridge for NoopUiBridge {
     }
 
     fn reload_webview(&self, _target_route: Option<&str>) {}
+
+    fn set_locale(&self, locale: &str) {
+        *self.locale.lock().unwrap() = Some(locale.to_string());
+    }
+
+    fn apply_display_zoom(&self, zoom_percent: u16) {
+        *self.display_zoom_percent.lock().unwrap() = Some(zoom_percent);
+    }
 
     fn open_image_viewer_window(&self, viewer_id: &str, title: &str) {
         self.opened_image_viewers

@@ -41,6 +41,10 @@ fn default_solo_im_port() -> u16 {
     DEFAULT_SOLO_IM_PORT
 }
 
+fn default_display_zoom_percent() -> u16 {
+    crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingServerSwitch {
     pub target_origin: String,
@@ -70,6 +74,10 @@ pub struct PersistedHostConfig {
     pub workspaces_initialized: bool,
     #[serde(default)]
     pub saved_workspaces: Vec<SavedWorkspaceEntry>,
+    #[serde(default = "default_display_zoom_percent")]
+    pub display_zoom_percent: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_locale: Option<String>,
 }
 
 pub(crate) fn is_lan_uuid(id: &str) -> bool {
@@ -419,6 +427,8 @@ impl Default for PersistedHostConfig {
             solo_tailscale_enabled: false,
             workspaces_initialized: false,
             saved_workspaces: Vec::new(),
+            display_zoom_percent: default_display_zoom_percent(),
+            display_locale: None,
         }
     }
 }
@@ -465,6 +475,8 @@ mod tests {
             solo_tailscale_enabled: false,
             workspaces_initialized: false,
             saved_workspaces: Vec::new(),
+            display_zoom_percent: 100,
+            display_locale: None,
         };
 
         assert!(cfg.ensure_workspaces_initialized(true, true, &sessions, 300));

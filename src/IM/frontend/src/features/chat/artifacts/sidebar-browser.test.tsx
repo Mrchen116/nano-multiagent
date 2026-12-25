@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import * as desktopApi from "../../../desktop/desktop-api";
+import { resetDesktopDisplayZoomForTest } from "../../../desktop/desktop-display-zoom";
 import {
   resetDesktopLinkRouterForTests,
   setCachedDesktopSidebarPreferences,
@@ -329,5 +331,79 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     portalModal.remove();
     expect(hasIntersectingOverlay(vp)).toBe(false);
     vp.remove();
+  });
+
+  it("scales viewport CSS pixels by Desktop display zoom factor and re-syncs bounds in rAF on zoom events", async () => {
+    resetDesktopDisplayZoomForTest();
+    window.__CREWDEN_DESKTOP__ = {
+      appVersion: "0.1.0",
+      platform: "darwin-arm64",
+      imOrigin: "https://im.example.test",
+      storageKey: "https://im.example.test",
+      contextEpoch: 1,
+      workspaceMode: "remote",
+      displayZoomPercent: 125,
+    };
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(400, 80, 320, 480));
+    const openSpy = vi
+      .spyOn(desktopApi, "openDesktopSidebarBrowser")
+      .mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+    const sendBounds = vi.fn();
+    const clearCachedBounds = vi.fn();
+    const mockEventsClient = {
+      sendBounds,
+      clearCachedBounds,
+    } as unknown as SidebarBrowserViewProps["eventsClient"];
+
+    try {
+      renderBrowserView({
+        tab: makeBrowserTab({ url: "https://example.com/zoomed", runtimeState: "live" }),
+        eventsClient: mockEventsClient,
+      });
+
+      // Frame-0 open must scale CSS rect (400, 80, 320, 480) by 1.25 -> (500, 100, 400, 600).
+      await waitFor(() =>
+        expect(openSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            tab_id: "web-1",
+            bounds: { x: 500, y: 100, width: 400, height: 600 },
+          }),
+        ),
+      );
+      await waitFor(() =>
+        expect(sendBounds).toHaveBeenCalledWith("web-1", {
+          x: 500,
+          y: 100,
+          width: 400,
+          height: 600,
+        }),
+      );
+
+      sendBounds.mockClear();
+      clearCachedBounds.mockClear();
+
+      // Host zoom change event updates global zoom to 140% and triggers clearCachedBounds + rAF sendBounds.
+      (window as Window & { __CREWDEN_DISPLAY_ZOOM__?: number }).__CREWDEN_DISPLAY_ZOOM__ = 140;
+      window.dispatchEvent(
+        new CustomEvent(desktopWindowEvents.zoom, { detail: { zoom_percent: 140 } }),
+      );
+
+      expect(clearCachedBounds).toHaveBeenCalledWith("web-1");
+      await waitFor(() =>
+        expect(sendBounds).toHaveBeenCalledWith("web-1", {
+          x: 560,
+          y: 112,
+          width: 448,
+          height: 672,
+        }),
+      );
+    } finally {
+      rectSpy.mockRestore();
+      resetDesktopDisplayZoomForTest();
+    }
   });
 });

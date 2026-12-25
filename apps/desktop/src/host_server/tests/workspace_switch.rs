@@ -145,6 +145,7 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
             solo_tailscale_enabled: false,
             workspaces_initialized: false,
             saved_workspaces: Vec::new(),
+            ..Default::default()
         },
     )
     .unwrap();

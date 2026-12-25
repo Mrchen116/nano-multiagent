@@ -64,6 +64,8 @@ pub(super) fn load_or_init_host_config(
                     solo_tailscale_enabled: false,
                     workspaces_initialized: false,
                     saved_workspaces: Vec::new(),
+                    display_zoom_percent: crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT,
+                    display_locale: None,
                 }
             } else if let Some(preset) = preset_origin {
                 PersistedHostConfig {
@@ -77,6 +79,8 @@ pub(super) fn load_or_init_host_config(
                     solo_tailscale_enabled: false,
                     workspaces_initialized: false,
                     saved_workspaces: Vec::new(),
+                    display_zoom_percent: crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT,
+                    display_locale: None,
                 }
             } else if can_run_solo {
                 PersistedHostConfig {
@@ -90,6 +94,8 @@ pub(super) fn load_or_init_host_config(
                     solo_tailscale_enabled: false,
                     workspaces_initialized: false,
                     saved_workspaces: Vec::new(),
+                    display_zoom_percent: crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT,
+                    display_locale: None,
                 }
             } else {
                 PersistedHostConfig {
@@ -103,6 +109,8 @@ pub(super) fn load_or_init_host_config(
                     solo_tailscale_enabled: false,
                     workspaces_initialized: false,
                     saved_workspaces: Vec::new(),
+                    display_zoom_percent: crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT,
+                    display_locale: None,
                 }
             }
         }

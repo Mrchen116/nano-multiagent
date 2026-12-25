@@ -360,6 +360,21 @@
         "notifications": "Enable desktop notifications",
         "notificationsHint": "Show a system banner when an agent reply arrives while this tab is in the background."
       },
+      "display": {
+        "heading": "Display & Interface",
+        "subtitleWeb": "Choose the interface language for this browser.",
+        "subtitleDesktop": "Adjust the interface language and window zoom for this computer. Saved locally and never synced across devices.",
+        "language": "Interface language",
+        "languageHint": "Applies immediately and stays saved on this device.",
+        "zoom": "Interface zoom",
+        "zoomHintMac": "Scale the main window (80%–150%). You can also use ⌘ + / ⌘ - / ⌘ 0 or the View menu.",
+        "zoomHintWin": "Scale the main window (80%–150%). You can also use Ctrl + / Ctrl - / Ctrl 0.",
+        "zoomOut": "Zoom out",
+        "zoomIn": "Zoom in",
+        "zoomSelect": "Select interface zoom level",
+        "zoomReset": "Reset",
+        "zoomSaveError": "Failed to save display zoom. Please try again."
+      },
       "actions": {
         "save": "Save",
         "saveAccount": "Save account",

@@ -360,6 +360,21 @@
         "notifications": "启用桌面通知",
         "notificationsHint": "标签未激活时,Agent 回复完成会弹出系统通知。"
       },
+      "display": {
+        "heading": "界面与显示",
+        "subtitleWeb": "管理当前浏览器的界面显示语言。",
+        "subtitleDesktop": "调整当前电脑的界面语言与窗口缩放，仅保存在本机，不会同步到其他设备。",
+        "language": "界面语言",
+        "languageHint": "切换后立即生效并保存在当前设备。",
+        "zoom": "界面缩放",
+        "zoomHintMac": "等比缩放主窗口（80%–150%），也可用 ⌘ + / ⌘ - / ⌘ 0 或顶部「显示」菜单调节。",
+        "zoomHintWin": "等比缩放主窗口（80%–150%），也可用 Ctrl + / Ctrl - / Ctrl 0 快速调节。",
+        "zoomOut": "缩小界面",
+        "zoomIn": "放大界面",
+        "zoomSelect": "选择界面缩放比例",
+        "zoomReset": "重置",
+        "zoomSaveError": "保存界面缩放失败，请稍后重试。"
+      },
       "actions": {
         "save": "保存",
         "saveAccount": "保存修改",

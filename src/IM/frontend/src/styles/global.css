@@ -37,7 +37,7 @@
   --im-user-avatar: #ffe8c9;
   --im-user-avatar-text: #795839;
 
-  --im-font-sans: "Helvetica Neue", "PingFang SC", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --im-font-sans: "Helvetica Neue", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --im-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --im-butter: #fff0b5;
   --im-mint: #ddefe5;
@@ -1729,7 +1729,7 @@ body {
 
 .chat-thread-avatar-spacer {
   flex: none;
-  width: 30px;
+  width: 32px;
   min-height: 20px;
   display: flex;
   align-items: flex-start;
@@ -1774,7 +1774,7 @@ body {
 
 .chat-thread-byline strong {
   color: var(--im-text);
-  font-size: 0.875rem;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
@@ -2263,8 +2263,11 @@ body {
   line-height: 1.5;
   color: var(--im-text);
   resize: none;
-  min-height: calc(1.5em + 1rem + 2px);
+  /* Extra 2px breathing room + overflow-x: hidden prevent phantom scrollbars
+     in WKWebView at fractional pageZoom stops (e.g. 125% / 140%). */
+  min-height: calc(1.5em + 1rem + 4px);
   max-height: calc((1.5em * 5) + 1rem);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -2361,7 +2364,7 @@ body {
 
 .chat-bubble-avatar-spacer {
   flex: none;
-  width: 30px;
+  width: 32px;
   height: 1px;
 }
 
@@ -2412,7 +2415,7 @@ body {
 .chat-bubble-sender {
   overflow-wrap: anywhere;
   min-width: 0;
-  font-size: 0.72rem;
+  font-size: 13px;
   font-weight: 600;
   color: var(--im-text);
 }

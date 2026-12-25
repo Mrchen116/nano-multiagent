@@ -257,7 +257,7 @@ async fn run_single_session_stream_with_receipts(
     let initial_token = access_token.clone();
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
-    ui.set_locale(&tracker.locale);
+    apply_stream_locale_if_unset(host_state, ui.as_ref(), &tracker.locale);
     let scope = active.notification_scope();
     let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
@@ -739,6 +739,24 @@ async fn run_single_session_stream_with_receipts(
         retry.reset_failures();
     } else {
         retry.record_failure();
+    }
+}
+
+/// Respect an explicit client-side language choice persisted on this machine so
+/// notification stream reconnects never overwrite the native menu language.
+pub(crate) fn apply_stream_locale_if_unset(
+    host_state: &crate::host_server::HostSharedState,
+    ui: &dyn DesktopUiBridge,
+    server_locale: &str,
+) {
+    let explicit_display_locale = host_state
+        .host_config
+        .read()
+        .unwrap()
+        .display_locale
+        .clone();
+    if explicit_display_locale.is_none() {
+        ui.set_locale(server_locale);
     }
 }
 

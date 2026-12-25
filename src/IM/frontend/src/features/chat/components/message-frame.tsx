@@ -71,7 +71,7 @@ export function ReadTextMessage({message, conversationId, selfUserId, showSender
       <div className="chat-bubble-meta"><span className="chat-bubble-sender">{message.author}</span></div>;
   return (
     <MessageFrame {...frame} message={message} self={self} sender={sender}
-      avatar={<span className="chat-bubble-avatar"><Avatar id={message.sender_user_id ?? ""} size={30} /></span>}>
+      avatar={<span className="chat-bubble-avatar"><Avatar id={message.sender_user_id ?? ""} size={32} /></span>}>
       <div className="chat-bubble-card">
         <div className="chat-read-text" data-history-local="" data-history-chat={conversationId} data-history-message={message.id}>
           {message.text}

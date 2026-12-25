@@ -214,7 +214,8 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("soloAvailable").is_none_or(|v| v.is_boolean())
         && obj.get("soloStartupState").is_none_or(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("soloStartupError").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null()))
+        && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("displayZoomPercent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150)))
 }
 
 fn admin_inspect_input(v: &Value) -> bool {

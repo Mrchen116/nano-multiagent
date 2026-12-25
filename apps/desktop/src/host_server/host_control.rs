@@ -222,6 +222,41 @@ pub(super) async fn handle_post_updater_check(
     Json(crate::updater::check_for_updates(state, manual).await).into_response()
 }
 
+#[derive(Deserialize)]
+pub(super) struct DisplayPrefsBody {
+    #[serde(default)]
+    zoom_percent: Option<u16>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+pub(super) async fn handle_put_display_preferences(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<DisplayPrefsBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    match crate::display_zoom::update_display_preferences(
+        &state,
+        body.zoom_percent,
+        body.action.as_deref(),
+        body.locale.as_deref(),
+    ) {
+        Ok((zoom_percent, locale)) => {
+            let mut payload = json!({ "zoom_percent": zoom_percent });
+            if let Some(loc) = locale {
+                payload["locale"] = Value::String(loc);
+            }
+            Json(payload).into_response()
+        }
+        Err((status, msg)) => json_error(status, msg),
+    }
+}
+
 pub(super) async fn handle_put_updater_preferences(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,

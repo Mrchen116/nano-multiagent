@@ -2,6 +2,7 @@ pub mod generated_desktop_local;
 use crate::generated_desktop_local::LocalAdminCommand;
 pub mod autostart;
 pub mod config;
+pub mod display_zoom;
 mod file_io;
 mod image_viewer_window;
 pub mod generated_contracts;
@@ -827,8 +828,17 @@ pub fn run_from_env() -> Result<(), String> {
         .manage(host_state.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
+            let (initial_zoom, initial_locale) = {
+                let cfg = state_setup.host_config.read().unwrap();
+                (
+                    crate::display_zoom::clamp_display_zoom(cfg.display_zoom_percent),
+                    cfg.display_locale.clone(),
+                )
+            };
+            coord_setup.set_initial_display_preferences(initial_zoom, initial_locale.as_deref());
             #[cfg(target_os = "macos")]
             {
+                let initial_zh = initial_locale.as_deref() != Some("en");
                 // The default AppKit Quit item calls terminate: directly, bypassing our drain,
                 // and default Cmd+W closes the window instead of closing a focused sidebar tab.
                 let menu = tauri::menu::Menu::default(&handle)?;
@@ -860,6 +870,13 @@ pub fn run_from_env() -> Result<(), String> {
                         }
                     }
                 }
+                let zoom_handles = crate::display_zoom::install_view_zoom_menu(
+                    &handle,
+                    &menu,
+                    initial_zh,
+                    initial_zoom,
+                )?;
+                coord_setup.set_display_zoom_menu(zoom_handles);
                 handle.set_menu(menu)?;
                 let coord = coord_setup.clone();
                 let state = state_setup.clone();
@@ -891,6 +908,30 @@ pub fn run_from_env() -> Result<(), String> {
                                     crate::updater::maybe_auto_apply_when_hidden(&state);
                                 }
                             }
+                        }
+                        crate::display_zoom::MENU_ID_ZOOM_IN => {
+                            let _ = crate::display_zoom::update_display_preferences(
+                                &state,
+                                None,
+                                Some("zoom_in"),
+                                None,
+                            );
+                        }
+                        crate::display_zoom::MENU_ID_ZOOM_OUT => {
+                            let _ = crate::display_zoom::update_display_preferences(
+                                &state,
+                                None,
+                                Some("zoom_out"),
+                                None,
+                            );
+                        }
+                        crate::display_zoom::MENU_ID_ZOOM_RESET => {
+                            let _ = crate::display_zoom::update_display_preferences(
+                                &state,
+                                None,
+                                Some("zoom_reset"),
+                                None,
+                            );
                         }
                         _ => {}
                     }
