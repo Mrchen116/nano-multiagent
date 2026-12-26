@@ -173,11 +173,12 @@ function catalogDirectoriesForRole(role: MemoryConsolidationRole): readonly { di
 }
 
 async function collectCatalogMarkdown(root: string, topDirs: readonly string[]): Promise<string[]> {
+  const realRoot = await realpath(root).catch(() => root);
   const results: string[] = [];
   const walk = async (directory: string) => {
     let entries;
     try {
-      entries = await readdir(join(root, directory), { withFileTypes: true });
+      entries = await readdir(join(realRoot, directory), { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
@@ -186,7 +187,7 @@ async function collectCatalogMarkdown(root: string, topDirs: readonly string[]):
       if (item.name.startsWith('.')) continue;
       const rel = `${directory}/${item.name}`;
       if (rel === SIGNALS_PATH) continue;
-      const abs = join(root, rel);
+      const abs = join(realRoot, rel);
       if (item.isDirectory()) {
         await walk(rel);
       } else if (item.isFile() && rel.endsWith('.md')) {

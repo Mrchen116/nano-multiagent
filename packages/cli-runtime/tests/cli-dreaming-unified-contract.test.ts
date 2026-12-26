@@ -232,6 +232,8 @@ describe('External CLI Dreaming unified contract (feat-1176)', () => {
       const prompts1 = readFileSync(capturePath, 'utf8');
       expect(prompts1).toContain('<role_content>');
       expect(prompts1).toContain('Own release coordination.');
+      expect(prompts1).toContain('<memory_index>');
+      expect(prompts1).toContain('knowledge/existing.md');
       expect(prompts1).toContain('[interactive card]');
       expect(prompts1).toContain('notes.pdf (application/pdf)');
       expect(prompts1).not.toContain(join(agentHome, 'memory', PROACTIVITY_SIGNALS_REL));
