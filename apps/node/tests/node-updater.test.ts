@@ -13,13 +13,14 @@ import { NodeUpdater, updatePath, type UpdateLease } from '../src/node-updater.j
 import { atomicPrivate, processBirth } from '../src/lifecycle.js';
 import type { NodeConfiguration } from '../src/configuration.js';
 import type { ReleaseManifest } from '@nano/product-contracts';
+import { DESKTOP_SHELL_PROTOCOL } from '@nano/product-contracts/node-update';
 const manifest = (): ReleaseManifest => ({version: '1.2.3', source_commit: 'a'.repeat(40), sha256: 'b'.repeat(64),
   download_url: 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/nano-node.tgz',
   package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1, data_epoch: 1});
 
 it.each([
-  ['desktop-win32-x64', 7, 'Crewden-Desktop-Setup-x64.exe'],
-  ['desktop-darwin-arm64', 6, 'Crewden-Desktop-arm64.dmg'],
+  ['desktop-win32-x64', DESKTOP_SHELL_PROTOCOL['desktop-win32-x64'], 'Crewden-Desktop-Setup-x64.exe'],
+  ['desktop-darwin-arm64', DESKTOP_SHELL_PROTOCOL['desktop-darwin-arm64'], 'Crewden-Desktop-arm64.dmg'],
 ] as const)('accepts same-generation managed updates for %s and refuses another shell generation', async (platform, protocol, installerName) => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-generation-'));
   try {

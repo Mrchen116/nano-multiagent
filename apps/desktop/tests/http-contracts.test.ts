@@ -1,10 +1,15 @@
-import {readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
+import {cpSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync} from 'node:fs';
+import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect, it} from 'vitest';
 import {desktopHttp, desktopRequest} from '../../../packages/product-contracts/src/desktop-http.js';
 import {discoverNative} from '../../../scripts/contract-inventory/native.js';
 import {compareDesktopHttpRoutes} from '../../../scripts/contract-inventory/desktop-http.js';
+import {
+  compareDesktopShellProtocol,
+  computeDesktopShellContractFingerprint,
+  loadDesktopShellProtocolSpec,
+} from '../../../scripts/contract-inventory/desktop-shell-protocol.js';
 
 it('encodes the loopback operations on their declared wire', () => {
   expect(desktopRequest('usageEvent', {context_epoch:1, kind:'entered'})).toMatchObject({
@@ -126,5 +131,115 @@ it('limits proxy clients and rejects unbounded production clients in desktop inv
     }
   } finally {
     rmSync(temp, {recursive:true, force:true});
+  }
+});
+
+it('enforces desktop shell_protocol SSOT, optional_capabilities invariants, and Bodies AST contract fingerprint', () => {
+  const root = resolve('.');
+  expect(compareDesktopShellProtocol(root)).toEqual([]);
+
+  const spec = loadDesktopShellProtocolSpec(root);
+  const { fingerprint: baseFingerprint } = computeDesktopShellContractFingerprint(root);
+  expect(spec.contract_fingerprint).toBe(baseFingerprint);
+
+  // Stale fingerprint fails with actionable guidance.
+  expect(
+    compareDesktopShellProtocol(root, {
+      specOverride: { ...spec, contract_fingerprint: '0'.repeat(64) },
+    }),
+  ).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+
+  // Drifted Rust constant fails.
+  expect(
+    compareDesktopShellProtocol(root, {
+      generatedLocalSource: 'pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 7 } else { 6 };',
+    }),
+  ).toEqual([expect.stringContaining('generated_desktop_local.rs is out of sync')]);
+
+  // Hardcoded Python shell_protocol fails.
+  expect(
+    compareDesktopShellProtocol(root, {
+      buildArchivesSource: 'PLATFORM_CONFIG = {"desktop-darwin-arm64": {"shell_protocol": 7}}',
+    }),
+  ).toEqual(expect.arrayContaining([
+    expect.stringContaining('must read shell_protocol from'),
+    expect.stringContaining('must not hardcode numeric shell_protocol literals'),
+  ]));
+
+  // Invalid optional_capabilities invariants fail.
+  expect(
+    compareDesktopShellProtocol(root, {
+      specOverride: {
+        ...spec,
+        optional_capabilities: {
+          broken: {
+            operations: ['nonExistentOp'],
+            min_shell_protocol: { 'desktop-darwin-arm64': 99, 'desktop-win32-x64': 8 },
+            fallback: '   ',
+          },
+        },
+      },
+    }),
+  ).toEqual(expect.arrayContaining([
+    expect.stringContaining('unknown desktopHttp operation "nonExistentOp"'),
+    expect.stringContaining('fallback must be a non-empty description'),
+    expect.stringContaining('exceeds platforms.desktop-darwin-arm64.shell_protocol'),
+  ]));
+
+  // Drifted Node DESKTOP_SHELL_PROTOCOL fails.
+  expect(
+    compareDesktopShellProtocol(root, {
+      nodeUpdateProtocolsOverride: { 'desktop-darwin-arm64': 6, 'desktop-win32-x64': 7 },
+    }),
+  ).toEqual(expect.arrayContaining([
+    expect.stringContaining('node-update.ts DESKTOP_SHELL_PROTOCOL["desktop-darwin-arm64"] (6)'),
+    expect.stringContaining('node-update.ts DESKTOP_SHELL_PROTOCOL["desktop-win32-x64"] (7)'),
+  ]));
+
+  // Mutating an interface Bodies request field (inline, re-exported, or Zod-backed) alters the fingerprint and fails the gate.
+  const temp = mkdtempSync(join(tmpdir(), 'nano-shell-proto-bodies-'));
+  try {
+    mkdirSync(join(temp, 'packages/product-contracts'), { recursive: true });
+    mkdirSync(join(temp, 'apps/desktop/src'), { recursive: true });
+    mkdirSync(join(temp, 'scripts'), { recursive: true });
+    cpSync(join(root, 'packages/product-contracts/src'), join(temp, 'packages/product-contracts/src'), { recursive: true });
+    cpSync(join(root, 'apps/desktop/src/generated_desktop_local.rs'), join(temp, 'apps/desktop/src/generated_desktop_local.rs'));
+    cpSync(join(root, 'scripts/build-desktop-archives.py'), join(temp, 'scripts/build-desktop-archives.py'));
+    expect(compareDesktopShellProtocol(temp)).toEqual([]);
+
+    const httpPath = join(temp, 'packages/product-contracts/src/desktop-http.ts');
+    const httpSrc = readFileSync(httpPath, 'utf8');
+    // Adding a comment alone must NOT change the fingerprint.
+    writeFileSync(httpPath, httpSrc.replace('interface Bodies {', '// benign comment\ninterface Bodies {'));
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).toBe(baseFingerprint);
+
+    // Modifying an inline request Body field MUST change the fingerprint and fail compareDesktopShellProtocol.
+    const mutatedHttp = httpSrc.replace(
+      'lanCommit: {storage_key: string; ticket: string; force?: boolean};',
+      'lanCommit: {storage_key: string; ticket: string; force?: boolean; extra_field?: string};',
+    );
+    expect(mutatedHttp).not.toBe(httpSrc);
+    writeFileSync(httpPath, mutatedHttp);
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).not.toBe(baseFingerprint);
+    expect(compareDesktopShellProtocol(temp)).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+    writeFileSync(httpPath, httpSrc);
+
+    // Modifying a re-exported Zod-backed request body (`config` in desktop-local-wire.ts) MUST alter fingerprint.
+    const wirePath = join(temp, 'packages/product-contracts/src/desktop-local-wire.ts');
+    const wireSrc = readFileSync(wirePath, 'utf8');
+    writeFileSync(wirePath, wireSrc.replace('confirm_restart:bool.optional(),', 'confirm_restart:bool.optional(), extra_flag:bool.optional(),'));
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).not.toBe(baseFingerprint);
+    expect(compareDesktopShellProtocol(temp)).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+    writeFileSync(wirePath, wireSrc);
+
+    // Modifying a transitively imported Zod schema (`customAcpWorkerUpsertInputSchema` in worker-runtimes.ts) MUST alter fingerprint.
+    const workerPath = join(temp, 'packages/product-contracts/src/worker-runtimes.ts');
+    const workerSrc = readFileSync(workerPath, 'utf8');
+    writeFileSync(workerPath, workerSrc.replace('export const customAcpWorkerUpsertInputSchema = z.object({', 'export const customAcpWorkerUpsertInputSchema = z.object({\n  extra_required: z.string(),'));
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).not.toBe(baseFingerprint);
+    expect(compareDesktopShellProtocol(temp)).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+    writeFileSync(workerPath, workerSrc);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
 });

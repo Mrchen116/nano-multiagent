@@ -144,10 +144,13 @@ export type DesktopPlatform = 'desktop-darwin-arm64' | 'desktop-win32-x64';
 export const macDistributions = ['unsigned-test', 'unnotarized', 'developer-id-notarized'] as const;
 export type MacDistribution = typeof macDistributions[number];
 
-/** Native shell generation required for a split-archive hot update on each platform. */
+/** Native shell generation required for a split-archive hot update on each platform.
+ * Must stay synchronized with `packages/product-contracts/src/desktop-shell-protocol.json`
+ * (enforced by `scripts/contract-inventory/desktop-shell-protocol.ts`).
+ */
 export const DESKTOP_SHELL_PROTOCOL: Readonly<Record<DesktopPlatform, number>> = {
-  'desktop-darwin-arm64': 6,
-  'desktop-win32-x64': 7,
+  'desktop-darwin-arm64': 7,
+  'desktop-win32-x64': 8,
 };
 
 export type ReleaseManifest = ReleaseMetadata & (
