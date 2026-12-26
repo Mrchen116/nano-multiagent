@@ -676,10 +676,19 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         <div className="model-actions"><button disabled={!canWrite || removing.revision !== data?.revision} onClick={() => mutation.mutate({ action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
       {heading && !!data?.services.length && !offline && <p className="model-list-hint">
         {data.guardrail?.enabled
-          ? text(
-              `AI 安全把关已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「电脑详情」中调整。`,
-              `AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust it in Computer settings.`,
-            )
+          ? <>
+              {text(
+                `AI 安全把关已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；`,
+                `AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}). `,
+              )}
+              <Link
+                to={`/settings/nodes?node=${encodeURIComponent(node.node_id)}`}
+                data-testid="models-guardrail-node-link"
+                style={{ fontWeight: 600, color: 'var(--im-accent, #2e6b4f)', textDecoration: 'underline', textUnderlineOffset: 2 }}
+              >
+                {text('去电脑详情调整 →', 'Adjust in Computer settings →')}
+              </Link>
+            </>
           : text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
       </p>}
       <div className="model-card">

@@ -114,6 +114,18 @@
   border-color: #b7791f;
 }
 
+.pa-guardrail-cta.secondary {
+  border-color: var(--im-border-strong, #cfd6d1);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--im-text, #374151);
+  font-weight: 550;
+}
+
+.pa-guardrail-cta.secondary:hover {
+  background: #f3f5f4;
+  border-color: #9ca3af;
+}
+
 .pa-guardrail-card.private .pa-guardrail-cta {
   border-color: var(--im-border-strong, #c5cfc6);
   color: var(--im-accent, #2e6b4f);

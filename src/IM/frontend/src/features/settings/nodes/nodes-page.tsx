@@ -31,6 +31,7 @@ export function NodesPage() {
   const { hash, search } = useLocation();
   const returnFocus = useRef<HTMLElement | null>(null);
   const autoOpenedPairRef = useRef<string | null>(null);
+  const autoOpenedNodeRef = useRef<string | null>(null);
   const [panel, setPanel] = useState<{ kind: 'detail' | 'connect' | 'recovery'; id?: string; pairBrowser?: boolean } | null>(null);
   const query = useQuery({ queryKey: ['settings', 'nodes'], queryFn: ({signal}) => listNodes(signal),
     refetchInterval: query => query.state.data?.some(n => nodeUpdateActive(n.update)) ? 2000 : 60000 });
@@ -61,9 +62,23 @@ export function NodesPage() {
       ]);
     }
   });
-  const pairBrowserParam = new URLSearchParams(search).get('pair_browser');
+  const searchParams = new URLSearchParams(search);
+  const pairBrowserParam = searchParams.get('pair_browser');
+  const nodeParam = searchParams.get('node');
   const [localPairTarget, setLocalPairTarget] = useState<string>();
   const localOwnership = localInspectQuery.data?.ownership;
+
+  useEffect(() => {
+    if (!nodeParam || pairBrowserParam) {
+      autoOpenedNodeRef.current = null;
+      return;
+    }
+    if (!query.data || (desktopMode && !localOwnership) || autoOpenedNodeRef.current === nodeParam) return;
+    autoOpenedNodeRef.current = nodeParam;
+    if (nodeParam !== localNodeId && query.data.some(n => n.node_id === nodeParam)) {
+      setPanel({ kind: 'detail', id: nodeParam });
+    }
+  }, [desktopMode, localNodeId, localOwnership, nodeParam, pairBrowserParam, query.data]);
 
   useEffect(() => {
     if (!pairBrowserParam) {

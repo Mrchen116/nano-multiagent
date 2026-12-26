@@ -183,10 +183,16 @@ describe("feat-1168 guardrail & harness UX", () => {
       </QueryClientProvider>,
     );
 
-    // Step 3 opens with zero-API calm amber heads-up and model API CTA
+    // Step 3 opens with zero-API calm amber heads-up, model API CTA, and 1-click Switch to Private
     const warning = await screen.findByTestId("onboarding-pa-cli-risk-notice");
     expect(warning).toHaveAttribute("data-guardrail-state", "rule_only");
-    const cta = within(warning).getByTestId("pa-guardrail-configure-api-btn");
+    const switchPrivateBtn = within(warning).getByTestId("pa-guardrail-switch-private-btn");
+    fireEvent.click(switchPrivateBtn);
+    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveAttribute("data-guardrail-state", "rule_only_private");
+    fireEvent.click(screen.getByRole("button", { name: "团队公开" }));
+    const restoredWarning = screen.getByTestId("onboarding-pa-cli-risk-notice");
+    expect(restoredWarning).toHaveAttribute("data-guardrail-state", "rule_only");
+    const cta = within(restoredWarning).getByTestId("pa-guardrail-configure-api-btn");
     expect(cta).toHaveTextContent("配置轻量模型 API 开启把关");
 
     // Click CTA -> jumps to Step 2 API tab with guardrail context banner

@@ -779,7 +779,8 @@ struct AgentConfigView: View {
                         guardrail: capabilities?.guardrail ?? liveModels?.guardrail ?? GuardrailStatus.decode(from: settingsRead?.data?["guardrail"]),
                         offline: !nodeOnline,
                         client: client,
-                        nodeID: runtimeNode
+                        nodeID: runtimeNode,
+                        onSwitchToPrivate: !basicDisabled ? { draft.collaboration_scope = "owner_only" } : nil
                     )
                 }
             }

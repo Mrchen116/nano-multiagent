@@ -50,7 +50,7 @@ struct ModelServicesNodesView: View {
                             : node.name
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
-                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
+                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name, settingsNode: node)
                         } label: {
                             CrewdenNavRow(
                                 title: displayTitle,
@@ -85,6 +85,7 @@ struct ModelServicesNodesView: View {
 struct ModelServicesView: View {
     let client: IMClient
     let nodeID: String
+    let settingsNode: SettingsNode?
     @State private var state: ModelServicesState
     @State private var removing: ModelService?
     @State private var removalRevision = ""
@@ -93,9 +94,9 @@ struct ModelServicesView: View {
 
     private let onVerified: ((String) -> Void)?
 
-    init(client: IMClient, nodeID: String, nodeName: String? = nil, onVerified: ((String) -> Void)? = nil) {
+    init(client: IMClient, nodeID: String, nodeName: String? = nil, settingsNode: SettingsNode? = nil, onVerified: ((String) -> Void)? = nil) {
         self.onVerified = onVerified
-        self.client = client; self.nodeID = nodeID
+        self.client = client; self.nodeID = nodeID; self.settingsNode = settingsNode
         _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
 
@@ -204,9 +205,32 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var serviceList: some View {
         if let status = state.status {
-            Text(L("服务只作用于所选节点；在助手配置中选择具体模型。", "Services apply to this node. Choose individual models in assistant settings."))
-                .font(.caption).foregroundStyle(NanoTheme.muted)
-                .padding(.horizontal, 4)
+            if let guardrail = status.guardrail, guardrail.enabled, !status.services.isEmpty {
+                let modelLabel = guardrail.model_display_name ?? guardrail.model ?? L("节点默认模型", "Node default model")
+                if let settingsNode {
+                    CrewdenSection {
+                        NavigationLink {
+                            NodeRuntimeSettingsView(client: client, node: settingsNode, canManage: true)
+                        } label: {
+                            CrewdenNavRow(
+                                title: L("AI 安全把关已开启", "AI safety review is on"),
+                                subtitle: L("当前审核模型：\(modelLabel) · 去电脑详情调整", "Review model: \(modelLabel) · Adjust in computer settings"),
+                                symbol: "checkmark.shield.fill",
+                                tone: .brand
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Text(L("AI 安全把关已开启（当前审核模型：\(modelLabel)）；可在电脑详情中调整。", "AI safety review is on (\(modelLabel)); adjust it in computer settings."))
+                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                        .padding(.horizontal, 4)
+                }
+            } else {
+                Text(L("服务只作用于所选节点；在助手配置中选择具体模型。", "Services apply to this node. Choose individual models in assistant settings."))
+                    .font(.caption).foregroundStyle(NanoTheme.muted)
+                    .padding(.horizontal, 4)
+            }
 
             if status.services.isEmpty && state.readError == nil {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {

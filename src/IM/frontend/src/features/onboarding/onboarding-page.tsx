@@ -975,6 +975,7 @@ export function OnboardingPage() {
                     guardrail={setup.data?.guardrail}
                     nodeId={currentNodeId}
                     onConfigureGuardrailApi={effectiveMainRuntime !== 'dsh' && !setup.data?.guardrail?.enabled ? startAddGuardrailApi : undefined}
+                    onSwitchToPrivate={!create.isPending ? () => setScope('owner_only') : undefined}
                   />
                 </div>
               )}

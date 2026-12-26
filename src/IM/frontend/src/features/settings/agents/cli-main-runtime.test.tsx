@@ -337,7 +337,7 @@ describe("cli main runtime frontend UX", () => {
     const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
     expect(note).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
     expect(note).toHaveTextContent("模型 API");
-    fireEvent.click(screen.getByRole("button", {name:/私有/}));
+    fireEvent.click(screen.getByRole("button", {name:/^私有/}));
     expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("私有模式 · 仅你可见");
     expect(screen.getByRole("button", {name:"创建个人助手"})).toBeEnabled();
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));

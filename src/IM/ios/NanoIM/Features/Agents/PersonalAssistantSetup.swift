@@ -236,7 +236,8 @@ struct PersonalAssistantSetup: View {
                                 offline: node?.status != "online",
                                 client: client,
                                 nodeID: draft.nodeID,
-                                nodeName: node?.name
+                                nodeName: node?.name,
+                                onSwitchToPrivate: (!busy && personal?.creation == nil) ? { draft.collaborationScope = "owner_only" } : nil
                             )
                         }
                         Button { Task { await create() } } label: {
@@ -595,6 +596,7 @@ struct PersonalAssistantPrivacyNote: View {
     var client: IMClient? = nil
     var nodeID: String? = nil
     var nodeName: String? = nil
+    var onSwitchToPrivate: (() -> Void)? = nil
 
     var body: some View {
         if offline && guardrail == nil {
@@ -667,6 +669,16 @@ struct PersonalAssistantPrivacyNote: View {
                     }
                     .buttonStyle(.crewdenSecondaryFull)
                     .padding(.top, 2)
+                }
+                if isWarning, let onSwitchToPrivate {
+                    Button {
+                        onSwitchToPrivate()
+                    } label: {
+                        Text(L("先设为私有", "Switch to Private"))
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
                 }
             }
             .padding(12)

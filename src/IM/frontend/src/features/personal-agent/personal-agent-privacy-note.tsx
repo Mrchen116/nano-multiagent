@@ -23,6 +23,7 @@ export interface PersonalAgentPrivacyNoteProps {
   nodeId?: string | null;
   returnTo?: string;
   onConfigureGuardrailApi?: () => void;
+  onSwitchToPrivate?: () => void;
 }
 
 function buildGuardrailModelsHref(nodeId: string, returnTo?: string): string {
@@ -47,6 +48,7 @@ export function PersonalAgentPrivacyNote({
   nodeId,
   returnTo,
   onConfigureGuardrailApi,
+  onSwitchToPrivate,
 }: PersonalAgentPrivacyNoteProps) {
   const { t } = useTranslation();
   const zh = getCurrentLanguage() === 'zh';
@@ -188,7 +190,21 @@ export function PersonalAgentPrivacyNote({
           : t('agents.form.behavior.paUnknownEngineNotice')}
       </p>
       <p className="pa-guardrail-sub">{t('agents.form.behavior.paEnginePrivacyDetails')}</p>
-      {ctaElement && <div className="pa-guardrail-actions">{ctaElement}</div>}
+      {(ctaElement || onSwitchToPrivate) && (
+        <div className="pa-guardrail-actions">
+          {ctaElement}
+          {onSwitchToPrivate && (
+            <button
+              type="button"
+              className="pa-guardrail-cta secondary"
+              data-testid="pa-guardrail-switch-private-btn"
+              onClick={onSwitchToPrivate}
+            >
+              {text('先设为私有', 'Switch to Private')}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

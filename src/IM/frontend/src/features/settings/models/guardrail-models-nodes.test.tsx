@@ -173,6 +173,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
 
     expect(await screen.findByTestId("models-guardrail-purpose-banner")).toBeVisible();
     expect(screen.getByTestId("models-return-to-origin-btn")).toBeVisible();
+    expect(await screen.findByTestId("models-guardrail-node-link")).toHaveAttribute("href", "/settings/nodes?node=n2");
     expect(await screen.findByTestId("model-service-guardrail-badge")).toHaveTextContent("✓ 安全审核");
     expect(screen.getByTestId("model-item-guardrail-badge")).toHaveTextContent("✓ 安全审核");
 

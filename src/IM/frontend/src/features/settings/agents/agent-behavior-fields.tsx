@@ -244,6 +244,7 @@ export function CollaborationScopeField({
       nodeId={nodeId}
       offline={offline}
       returnTo={returnTo}
+      onSwitchToPrivate={!readOnly ? () => onChange("owner_only") : undefined}
     />
   ) : null;
   if (isSoloPersonalOnly) return null;
