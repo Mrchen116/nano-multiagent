@@ -361,11 +361,11 @@ def download_url_to_file(url: str, dest: Path) -> None:
     raise last_err or RuntimeError(f"Failed to download {url}")
 
 
-def ensure_official_node(platform: str, cache_dir: Path) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
-    cfg = PLATFORM_CONFIG[platform]
-    archive_name = cfg["node_archive"]
-    extracted_root = cache_dir / cfg["node_subdir"]
+def ensure_official_node_archive(
+    archive_name: str, node_subdir: str, cache_dir: Path
+) -> Path:
+    """Download and SHA-256 verify official Node.js v24.22.1 for an explicit archive name."""
+    extracted_root = cache_dir / node_subdir
     marker = extracted_root / ".verified-sha256"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -406,6 +406,14 @@ def ensure_official_node(platform: str, cache_dir: Path) -> Path:
             zf.extractall(cache_dir)
     marker.write_text(expected_sha + "\n", encoding="utf-8")
     return extracted_root
+
+
+def ensure_official_node(platform: str, cache_dir: Path) -> Path:
+    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
+    cfg = PLATFORM_CONFIG[platform]
+    return ensure_official_node_archive(
+        str(cfg["node_archive"]), str(cfg["node_subdir"]), cache_dir
+    )
 
 
 def ensure_locked_pnpm(cache_dir: Path) -> Path:

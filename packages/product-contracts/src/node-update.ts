@@ -141,6 +141,18 @@ export interface PlatformInstaller {
 
 export type DesktopPlatform = 'desktop-darwin-arm64' | 'desktop-win32-x64';
 
+export const headlessUnixPlatforms = [
+  'headless-linux-x64',
+  'headless-linux-arm64',
+  'headless-darwin-arm64',
+  'headless-darwin-x64',
+] as const;
+export type HeadlessUnixPlatform = (typeof headlessUnixPlatforms)[number];
+
+export function isHeadlessUnixPlatform(platform: unknown): platform is HeadlessUnixPlatform {
+  return typeof platform === 'string' && (headlessUnixPlatforms as readonly string[]).includes(platform);
+}
+
 export const macDistributions = ['unsigned-test', 'unnotarized', 'developer-id-notarized'] as const;
 export type MacDistribution = typeof macDistributions[number];
 
@@ -158,6 +170,10 @@ export type ReleaseManifest = ReleaseMetadata & (
   | {package: 'windows-x64.json'; platform: 'win32-x64'; size: number; installer: PlatformInstaller; shell_protocol?: undefined}
   | {package: 'desktop-darwin-arm64.json'; platform: 'desktop-darwin-arm64'; macos_distribution?: MacDistribution; size: number; shell_protocol: number; installer: PlatformInstaller}
   | {package: 'desktop-win32-x64.json'; platform: 'desktop-win32-x64'; size: number; shell_protocol: number; installer: PlatformInstaller}
+  | {package: 'headless-linux-x64.json'; platform: 'headless-linux-x64'; size: number; updater_protocol: 1; data_epoch: 1; shell_protocol?: undefined}
+  | {package: 'headless-linux-arm64.json'; platform: 'headless-linux-arm64'; size: number; updater_protocol: 1; data_epoch: 1; shell_protocol?: undefined}
+  | {package: 'headless-darwin-arm64.json'; platform: 'headless-darwin-arm64'; size: number; updater_protocol: 1; data_epoch: 1; shell_protocol?: undefined}
+  | {package: 'headless-darwin-x64.json'; platform: 'headless-darwin-x64'; size: number; updater_protocol: 1; data_epoch: 1; shell_protocol?: undefined}
 );
 
 export interface ParseReleaseManifestOptions {
@@ -165,12 +181,21 @@ export interface ParseReleaseManifestOptions {
   trustedReleaseBaseUrls?: readonly string[];
   /** Allow private-network HTTP in `trustedReleaseBaseUrls` when private HTTP mode is enabled. */
   allowPrivateHttpReleaseBase?: boolean;
+  /** Require `release_base_url` to be present and match `trustedReleaseBaseUrls`, forbidding silent official GitHub fallback. */
+  requireTrustedReleaseBase?: boolean;
 }
 
 const PLATFORM_PACKAGES: Record<string, {platform: 'win32-x64' | DesktopPlatform; installer: string; desktop: boolean}> = {
   'windows-x64.json': {platform: 'win32-x64', installer: 'Crewden-Setup-x64.exe', desktop: false},
   'desktop-darwin-arm64.json': {platform: 'desktop-darwin-arm64', installer: 'Crewden-Desktop-arm64.dmg', desktop: true},
   'desktop-win32-x64.json': {platform: 'desktop-win32-x64', installer: 'Crewden-Desktop-Setup-x64.exe', desktop: true},
+};
+
+const HEADLESS_PACKAGES: Record<string, HeadlessUnixPlatform> = {
+  'headless-linux-x64.json': 'headless-linux-x64',
+  'headless-linux-arm64.json': 'headless-linux-arm64',
+  'headless-darwin-arm64.json': 'headless-darwin-arm64',
+  'headless-darwin-x64.json': 'headless-darwin-x64',
 };
 
 function validPositiveInt(value: unknown): value is number {
@@ -219,6 +244,8 @@ export function parseReleaseManifest(input: unknown, options?: ParseReleaseManif
     if (!matched) return null;
     base = candidateBase;
     normalizedReleaseBaseUrl = candidateBase;
+  } else if (options?.requireTrustedReleaseBase) {
+    return null;
   }
 
   if (typeof v.package !== 'string' || v.download_url !== base + v.package) return null;
@@ -232,6 +259,29 @@ export function parseReleaseManifest(input: unknown, options?: ParseReleaseManif
   };
   if (v.package === 'nano-node.tgz' && v.platform === undefined && v.shell_protocol === undefined) {
     return {...common, package: v.package};
+  }
+  const headlessPlatform = HEADLESS_PACKAGES[v.package];
+  if (headlessPlatform) {
+    if (
+      v.platform !== headlessPlatform ||
+      !validSize(v.size) ||
+      v.source_commit === undefined ||
+      (sha.test(v.version) && v.source_commit !== v.version) ||
+      v.updater_protocol !== 1 ||
+      v.data_epoch !== 1 ||
+      v.shell_protocol !== undefined ||
+      v.installer !== undefined
+    ) {
+      return null;
+    }
+    return {
+      ...common,
+      package: v.package as `${HeadlessUnixPlatform}.json`,
+      platform: headlessPlatform,
+      size: v.size,
+      updater_protocol: 1,
+      data_epoch: 1,
+    } as ReleaseManifest;
   }
   const spec = PLATFORM_PACKAGES[v.package];
   if (!spec || v.platform !== spec.platform || !validSize(v.size)

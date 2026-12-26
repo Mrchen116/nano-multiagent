@@ -18,7 +18,7 @@ it('discovers mounted routes and the configurations that actually publish them',
 
   expect(lookup('POST', '/im/v1/company/join')?.profiles, 'POST /im/v1/company/join').toEqual(['default', 'downloads', 'release', 'published', 'solo']);
   expect(lookup('GET', '/downloads/*')?.profiles).toEqual(['downloads', 'published']);
-  expect(lookup('GET', '/install/candidates/:id/manifest.desktop-win32-x64.json')?.profiles).toEqual(['release', 'published']);
+  expect(lookup('GET', '/install/candidates/:id/:manifest')?.profiles).toEqual(['release', 'published']);
   expect(lookup('POST', '/im/v1/auth/solo-bootstrap')?.profiles).toEqual(['solo']);
   expect(lookup('GET', '/im/ws/user')?.websocket).toBe(true);
   expect(lookup('POST', '/im/v1/device-binding/accept')).toBeDefined();

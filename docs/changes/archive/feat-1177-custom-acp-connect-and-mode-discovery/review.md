@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[prototype.html](prototype.html)（Gate 2 设计审查结论见 [design-review.md](design-review.md)）
 - 实际 `executed_base` / `validated_at`：`505dd6a5e2d5695dbc54a401fde55b99f7ed4820` / `286c57996e02ea79c0c6f0afd841afcd8cbd87ec`
-- 最终 `effective_base` / `effective_through` 与保留依据：`505dd6a5e2d5695dbc54a401fde55b99f7ed4820` / `286c57996e02ea79c0c6f0afd841afcd8cbd87ec`（最终仅合并 canonical `docs/specs/`、补齐本审查报告并归档 unit，无额外运行时或前端代码改动，已审代码/上下文/旅程结论全量有效保留）
+- 最终 `effective_base` / `effective_through` 与保留依据：`8f4592922`（同步 `origin/develop` PR #963 `feat-1173-intranet-headless-node-install` 后）/ 本次合并提交（与 `feat-1173` 仅 5 个文件存在接触：`docs/specs/im/agents-nodes.md`、`im-http-routes.ts`、`node-update.ts`、`onboarding-page.tsx` 与生成产物 `NativeHTTPValidation.js`；双方业务域完全正交——`feat-1173` 覆盖内网无头节点安装包与 Step 0 连接电脑，`feat-1177` 覆盖 Step 1 自定义 ACP 先连后配、模式发现与运行时热更新；仅重新生成 `NativeHTTPValidation.js` 并补跑全量构建、契约校验、前后端单测与仓库门禁均通过，已审代码/上下文/旅程结论全量有效保留）
 - 整体结论：**`Approved`**
 
 ## 审查结果
@@ -40,7 +40,7 @@
 - 重要目标和关键设计覆盖：完整覆盖 Issue #11（新建两阶段连接测试、能力回执、原样英文模式卡片/无描述单行降级、0 模式折叠覆盖+`--flag`防呆、探活失败置顶留窗与未登录/超时安全暂存、编辑单页表单+富下拉、列表行轻量模式标签）与 Issue #12（Desktop 在线 40s/55s 桥接不静默回退写盘、分区扇出代际追踪与 `onReady` 补发、`CliMainRuntime` / `LocalCliWorkers` / DSH `LocalWorkers` 按配置指纹温和热更新且不中断删除引擎与在途任务），以及 PA `node_management` 真实上下文同步与拒绝 `skip_probe`。
 - 开放问题 / pending / inconclusive：无；Desktop Windows 原生 WebView2 宿主在本机 macOS 无交互真机环境，已通过 Rust 共享路由/超时单测（`cargo test --lib local_node` 11/11）、跨平台契约校验（`check:client-contracts`）与共享前端组件测试验证。
 - 最终 delta 校对：已将 `design.md` §契约层增量合并回 `docs/specs/gateway/agent-capabilities.md`、`docs/specs/im/agents-nodes.md`、`docs/specs/im/desktop-client.md` 与 `docs/specs/im/personal-agent.md`，并同步更新内置 `nano-node-management/SKILL.md` 与 `web-im-and-agents.md`。
-- 版本变化后保留 / 补验的判断与依据：`286c57996e02ea79c0c6f0afd841afcd8cbd87ec` 后仅做文档归并、审查报告撰写与 unit 归档，未改任何代码或契约文件，保留全部审查结论。
+- 版本变化后保留 / 补验的判断与依据：`286c57996e02ea79c0c6f0afd841afcd8cbd87ec` 后仅做文档归并、归档并同步 `origin/develop`（`8f4592922`，`feat-1173` 内网离线无头节点安装）；仅重新生成 `src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`，双方业务面无交集，合并后已补跑全量 `pnpm run build`、`pnpm run check:client-contracts`、前端 `npm run build`、关键前后端与 Onboarding 单测及仓库门禁，全部通过，保留既有审查结论。
 - 关键旅程录屏：已交付 1 段最终受审版本 `286c57996` 的 Web 1280×800 连续关键旅程录屏至 `~/.cache/nano-evidence/journeys/feat-1177/journey-web-1280x800.webm`（覆盖新建两阶段探测选模式启用 → 无模式 `--flag` 防呆 → 未登录失败留窗暂存草稿 → 编辑态单页富下拉修复失效模式与列表标签更新），配套代表性截图见 `~/.cache/nano-evidence/journeys/feat-1177/screenshots/`，PA 实测与热更新原始证据见 `~/.cache/nano-evidence/journeys/feat-1177/pa-context-evidence.json`。
 - 测试资源回收结果：已执行 `./scripts/e2e-down.sh` 回收隔离 IM/Gateway 进程与运行期文件，清理未追踪的 `.gateway-config.yaml.deletions.sqlite3-*`，零残留进程；独立审查者临时 DerivedData 已清理；开发 worktree 按本仓规则保留至 PR 合入后清理。
 - 交付范围与剩余事项：无阻塞剩余事项，待提交归档并开启指向 `develop` 的 PR。

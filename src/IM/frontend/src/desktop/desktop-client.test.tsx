@@ -145,6 +145,52 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     );
   });
 
+  it("filters headless Unix availability by selected OS and guides private-intranet Windows users to Desktop", async () => {
+    const user = userEvent.setup();
+    const recheck = vi.fn();
+    render(
+      <DesktopDualInstallPicker
+        install={{
+          available: true,
+          origin: "http://192.168.10.20:8011",
+          command: "curl -fsSL 'http://192.168.10.20:8011/install.sh' -o /tmp/nano-install.sh && bash /tmp/nano-install.sh",
+          script_url: "http://192.168.10.20:8011/install.sh",
+          origin_status: "allowed",
+          release_source: "private",
+          headless_unix: { mode: "offline", platforms: ["headless-linux-x64"] },
+          windows_x64: null,
+          desktop_darwin_arm64: null,
+          desktop_win32_x64: {
+            download_url: "http://192.168.10.20:8011/downloads/v2.3.0/Crewden-Desktop-Setup-x64.exe",
+            connect_url: "crewden-desktop://connect?origin=http%3A%2F%2F192.168.10.20%3A8011",
+            version: "2.3.0",
+          },
+        }}
+        onRecheck={recheck}
+        renderUnixHeadless={(targetOs) => <div data-testid="unix-headless-slot">os={targetOs}</div>}
+      />,
+    );
+
+    // macOS has neither Desktop nor macOS headless -> does not show "改用轻量后台节点" shortcut from Desktop card
+    await user.click(screen.getByRole("button", { name: "macOS" }));
+    expect(screen.getByText(/当前服务暂未提供 macOS Desktop 安装包/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改用轻量后台节点" })).toBeNull();
+
+    // Selecting Linux passes targetOs="linux"
+    await user.click(screen.getByRole("button", { name: "Linux / WSL" }));
+    expect(screen.getByTestId("unix-headless-slot")).toHaveTextContent("os=linux");
+
+    // Windows lightweight tab guides user to Windows Desktop with a one-click switch button
+    await user.click(screen.getByRole("button", { name: /Windows 10 \/ 11/ }));
+    await user.click(screen.getByRole("button", { name: /仅装轻量后台节点/ }));
+    expect(screen.getByText(/Windows 请使用 Crewden Desktop 客户端/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "切换至 Windows Desktop 下载" }));
+    expect(screen.getByRole("link", { name: "下载 Crewden Desktop (Windows x64)" })).toHaveAttribute(
+      "href",
+      "http://192.168.10.20:8011/downloads/v2.3.0/Crewden-Desktop-Setup-x64.exe",
+    );
+  });
+
   it("explains local inspection and offers recovery for an already-bound stopped computer", async () => {
     setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
     let finish!: (response: Response) => void;

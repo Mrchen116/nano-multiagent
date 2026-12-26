@@ -289,7 +289,7 @@ function discoverScript(source: string, file: string, add: RecordSite) {
           if (method === 'GET') method = 'POST';
           i++;
         } else if (word === '-I' || word === '--head') method = 'HEAD';
-        else if (['-o', '--output', '-H', '--header', '--proto', '--proto-redir', '--retry', '-u', '--user', '--max-time'].includes(word)) i++;
+        else if (['-o', '--output', '-H', '--header', '--proto', '--proto-redir', '--retry', '-u', '--user', '--max-time', '--max-redirs'].includes(word)) i++;
         else if (!word.startsWith('-') && !target) target = word;
       }
     }

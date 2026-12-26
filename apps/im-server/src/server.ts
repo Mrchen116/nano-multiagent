@@ -26,7 +26,7 @@ import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileS
 import { resolve, dirname, join, extname, posix, win32 } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
-import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes } from "./install.js";
+import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes, resolveInstallOriginAndOpts } from "./install.js";
 import { OfficialReleaseRegistry, type OfficialReleaseRegistryOptions } from "./official-release.js";
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { inspectPublicMedia, registerPublicMedia } from "./public-media.js";
@@ -850,16 +850,13 @@ export async function createServer(options: ServerOptions = {}) {
           return reply.header("Cache-Control", "no-store").redirect("/setup", 302);
         }
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
-        const installOpts = {
+        const { origin: installOrigin, options: installOpts } = resolveInstallOriginAndOpts(ctx, {
           trackDownloads: !!usageOptions.acceptToken,
-          allowPrivateHttp: ctx.allowPrivateHttp,
-          releaseBaseUrl: ctx.releaseBaseUrl,
-          officialReleases: ctx.officialReleases,
-        };
+        });
         if ((path === "/" || path === "/about") && ctx.officialReleases && !hasLocalReleaseManifest(releaseDirectory, installOpts)) {
           await ctx.officialReleases.waitInitial(1_500);
         }
-        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, installOpts));
+        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(installOrigin, releaseDirectory, iosDownloadUrl, installOpts));
         const publicMediaScript = renderBootstrap(publicMedia, await inspectPublicMedia(publicMediaDir));
         const sharedScripts = `${publicInstallScript}${publicMediaScript}`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);

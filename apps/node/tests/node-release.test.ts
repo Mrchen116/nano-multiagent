@@ -324,3 +324,19 @@ it('loads self-hosted managed release manifests deterministically from desktop-d
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('resolves bundled pnpm under runtime/ for all four self-contained headless Unix platforms', async () => {
+  const { installedPackageManager } = await import('../src/release.js');
+  for (const platform of [
+    'headless-linux-x64',
+    'headless-linux-arm64',
+    'headless-darwin-arm64',
+    'headless-darwin-x64',
+  ] as const) {
+    const pm = installedPackageManager(
+      { kind: 'managed', platform, version: '2.3.0', sha256: 'a'.repeat(64), source_commit: 'b'.repeat(40), updater_protocol: 1, data_epoch: 1 },
+      '/tmp/nano/releases/abc',
+    );
+    expect(pm?.args[0]).toBe('/tmp/nano/releases/abc/runtime/tooling/node_modules/pnpm/bin/pnpm.cjs');
+  }
+});

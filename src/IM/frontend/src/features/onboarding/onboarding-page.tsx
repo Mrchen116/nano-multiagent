@@ -21,7 +21,20 @@ import {
 } from '@nano/product-contracts/worker-runtimes';
 import { connectDesktopLocalNode, importDesktopSoloModels } from '../../desktop/desktop-api';
 import { desktopScopedKey, isDesktopClient, isDesktopSoloMode } from '../../desktop/desktop-context';
-import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
+import {
+  DesktopDualInstallPicker,
+  detectSuggestedOs,
+  hasDesktopInstallAwareness,
+  type ComputerInstallEntry,
+  type ComputerOsChoice,
+} from '../../desktop/desktop-install-picker';
+import {
+  describeUnixUnavailableReason,
+  formatHeadlessPlatforms,
+  isUnixHeadlessAvailableForOs,
+  publishedHeadlessPlatformsForOs,
+  type UnixTargetOs,
+} from './install-availability';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
 import { useDesktopSoloBridgeAssets } from '../../desktop/solo-to-team-bridge-dialog';
 import { DesktopWorkspaceSwitchDialog } from '../../desktop/desktop-workspace-switch-dialog';
@@ -66,6 +79,10 @@ export function OnboardingPage() {
   const phoneHandoff = isMobile && suggestedPlatform() !== 'windows';
   const [platform, setPlatform] = useState(suggestedPlatform);
   const [windowsOpened, setWindowsOpened] = useState(false);
+  const [pickerSelection, setPickerSelection] = useState<{ os: ComputerOsChoice; entry: ComputerInstallEntry }>(() => ({
+    os: detectSuggestedOs(),
+    entry: 'desktop',
+  }));
   const targetKey = bindingTargetKey(user.id);
   const [bindingTarget, setBindingTarget] = useState(() => localStorage.getItem(targetKey));
   const [explicitBindingTarget, setExplicitBindingTarget] = useState(false);
@@ -616,17 +633,28 @@ export function OnboardingPage() {
                 install={install}
                 onRecheck={() => void state.refetch()}
                 onStartDesktopOrWindows={awaitWindowsBinding}
-                renderUnixHeadless={() => (
+                onSelectionChange={setPickerSelection}
+                renderUnixHeadless={(targetOs: UnixTargetOs = 'any') => {
+                  const unixAvailable = isUnixHeadlessAvailableForOs(install, targetOs);
+                  const supportedPlatforms = publishedHeadlessPlatformsForOs(install, targetOs);
+                  return (
                   <>
-                    {install.available && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
-                    {install.available ? <>
+                    {unixAvailable && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
+                    {unixAvailable ? <>
+                      {install.headless_unix && supportedPlatforms.length > 0 && (
+                        <p className="onboarding-platforms">
+                          {text('当前支持：', 'Supported: ')}
+                          {formatHeadlessPlatforms(supportedPlatforms, zh)}
+                        </p>
+                      )}
                       <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>
                       <div className="onboarding-instructions"><div className="onboarding-command-header"><span aria-hidden="true"><i /><i /><i /></span>{installMethod === 'manual' ? text('终端命令', 'Terminal command') : text('给本地 Agent 的说明', 'Instructions for your local agent')}</div>{installMethod === 'manual' ? <code>{install.command}</code> : <details open={copyError || undefined}><summary>{text('查看完整安装说明', 'View installation instructions')}</summary><code>{installPrompt}</code></details>}</div>
                       <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到节点上继续', 'Copied. Continue on your node.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
                       {copyError && error(text('无法自动复制，请选中上方内容手动复制。', 'Clipboard is unavailable. Select and copy the text above.'))}
-                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供节点安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a node installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
+                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{describeUnixUnavailableReason(install, targetOs, zh)}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
                   </>
-                )}
+                  );
+                }}
               />
             ) : (
               <>
@@ -663,7 +691,23 @@ export function OnboardingPage() {
               </select>
             </label>}
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
-            {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
+            {(() => {
+              const effectiveEntry = pickerSelection.os === 'linux' ? 'headless' : pickerSelection.entry;
+              const showingUnixCommand = dualDesktopAware && install
+                ? effectiveEntry === 'headless' && pickerSelection.os !== 'windows' && isUnixHeadlessAvailableForOs(install, pickerSelection.os === 'macos' ? 'macos' : 'linux')
+                : !windows && Boolean(install?.available);
+              const showingDesktopDownload = dualDesktopAware && install
+                ? effectiveEntry === 'desktop' && Boolean(pickerSelection.os === 'macos' ? install.desktop_darwin_arm64 : pickerSelection.os === 'windows' ? install.desktop_win32_x64 : null)
+                : false;
+              if (node?.status === 'online' || !node) return null;
+              if (showingUnixCommand) {
+                return <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>;
+              }
+              if (showingDesktopDownload) {
+                return <p className="onboarding-detail">{text('在该电脑打开 Crewden Desktop 即可恢复连接。已有身份、配置和文件会保留。', 'Open Crewden Desktop on that computer to reconnect. Your identity, settings, and files are preserved.')}</p>;
+              }
+              return null;
+            })()}
           </>}
           {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('配置轻量模型 API 开启安全把关', 'Add a lightweight model API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2>{!addingGuardrailApi && <p className="onboarding-sub">{text('本机工具（如 Codex / Claude Code）和模型 API 可以同时配、互不冲突：任选一种就能直接开始，之后也可以随时补充另一种。', 'Local tools (like Codex / Claude Code) and model APIs work together—pick either to start, and add the other anytime.')}</p>}
             {addingGuardrailApi && (
