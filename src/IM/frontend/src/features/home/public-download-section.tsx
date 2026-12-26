@@ -332,12 +332,6 @@ export function PublicDownloadSection({
         </Link>
       </div>
 
-      {originUnavailableReason && (
-        <div className="crew-headless-panel" role="status" data-testid="download-origin-status-notice">
-          <p>{originUnavailableReason}</p>
-        </div>
-      )}
-
       <div className="crew-download-grid">
         <article
           className={`crew-plat-card${platform === 'macos' ? ' is-detected' : ''}`}
@@ -451,7 +445,6 @@ export function PublicDownloadSection({
                 <p data-testid="headless-supported-platforms">
                   {zh ? '当前已提供平台：' : 'Available platforms: '}
                   {formatHeadlessPlatforms(publishedHeadless, zh)}
-                  {materials.headless_unix.mode === 'offline' ? (zh ? '（私有离线源）' : ' (private offline source)') : ''}
                 </p>
               )}
               <div className="crew-headless-cmd-row">

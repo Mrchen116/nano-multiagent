@@ -645,7 +645,6 @@ export function OnboardingPage() {
                         <p className="onboarding-platforms">
                           {text('当前支持：', 'Supported: ')}
                           {formatHeadlessPlatforms(supportedPlatforms, zh)}
-                          {install.headless_unix.mode === 'offline' ? text('（私有离线源）', ' (private offline source)') : ''}
                         </p>
                       )}
                       <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>

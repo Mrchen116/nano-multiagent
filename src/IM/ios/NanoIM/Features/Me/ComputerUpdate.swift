@@ -137,23 +137,12 @@ struct ComputerInstallView: View {
     @State private var manual = false
     private var unavailableReason: String {
         switch installInfo?.origin_status {
-        case "private_http_disabled":
+        case "private_http_disabled", "public_http_rejected":
             return L(
-                "当前服务使用内网明文 HTTP 且尚未开启内网接入支持，请联系管理员设置 IM_ALLOW_PRIVATE_HTTP=1 后重试。",
-                "This service uses private-network HTTP without private HTTP support enabled. Ask your administrator to set IM_ALLOW_PRIVATE_HTTP=1 and retry."
-            )
-        case "public_http_rejected":
-            return L(
-                "公网地址必须使用 HTTPS 访问，明文 HTTP 不可开放节点安装入口。",
-                "Public deployments require HTTPS. Cleartext HTTP cannot serve node installers."
+                "当前服务暂未开放安装包下载，请联系管理员。",
+                "Installer downloads are not enabled on this server. Please contact your administrator."
             )
         default:
-            if installInfo?.release_source == "private" {
-                return L(
-                    "当前私有软件源尚未托管轻量后台节点离线安装包。",
-                    "This private release source has not published offline background node packages yet."
-                )
-            }
             return L("当前服务暂无安装包。", "This service has no installer available.")
         }
     }
@@ -168,8 +157,7 @@ struct ComputerInstallView: View {
             default: return platform
             }
         }
-        let suffix = headless.mode == "offline" ? L("（私有离线源）", " (private offline source)") : ""
-        return L("当前支持：", "Supported: ") + labels.joined(separator: " · ") + suffix
+        return L("当前支持：", "Supported: ") + labels.joined(separator: " · ")
     }
     private var content: String {
         if manual { return command }

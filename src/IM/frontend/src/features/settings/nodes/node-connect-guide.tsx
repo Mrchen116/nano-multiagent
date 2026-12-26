@@ -64,7 +64,6 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
         <p className="node-instructions-platforms">
           {text('当前支持：', 'Supported: ')}
           {formatHeadlessPlatforms(supportedPlatforms, zh)}
-          {install.headless_unix.mode === 'offline' ? text('（私有离线源）', ' (private offline source)') : ''}
         </p>
       )}
       <div className="node-mode-tabs" role="group" aria-label={t('computers.installMethod')}>{(['agent', 'manual'] as const).map(value => <button key={value} aria-pressed={mode === value} onClick={() => { setMode(value); setCopied(false); setCopyError(false); }}>{t(`computers.${value}Mode`)}</button>)}</div>

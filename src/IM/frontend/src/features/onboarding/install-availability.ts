@@ -44,15 +44,10 @@ export function describeOriginUnavailableReason(
   install: PublicInstallMaterials | null | undefined,
   zh: boolean,
 ): string | null {
-  if (install?.origin_status === 'private_http_disabled') {
+  if (install?.origin_status === 'private_http_disabled' || install?.origin_status === 'public_http_rejected') {
     return zh
-      ? '当前服务使用内网明文 HTTP，且尚未开启内网接入支持。请管理员在服务端设置 IM_ALLOW_PRIVATE_HTTP=1 后重试。'
-      : 'This service uses cleartext private-network HTTP without private HTTP support enabled. Ask your administrator to set IM_ALLOW_PRIVATE_HTTP=1 and retry.';
-  }
-  if (install?.origin_status === 'public_http_rejected') {
-    return zh
-      ? '公网地址必须使用 HTTPS 访问，明文 HTTP 不可开放客户端与节点安装入口。请为该服务配置 HTTPS 反向代理。'
-      : 'Public deployments require HTTPS. Cleartext HTTP cannot serve client or node installers; configure an HTTPS reverse proxy.';
+      ? '当前服务暂未开放安装包下载，请联系管理员。'
+      : 'Installer downloads are not enabled on this server. Please contact your administrator.';
   }
   return null;
 }
@@ -86,14 +81,9 @@ export function describeUnixUnavailableReason(
       ? `当前服务未提供 ${osLabel} 后台节点安装包（当前已提供：${availableText}）。`
       : `This service does not publish a background node installer for ${osLabel} (currently available: ${availableText}).`;
   }
-  if (install?.release_source === 'private') {
-    return zh
-      ? '当前服务使用自托管私有软件源，尚未托管轻量后台节点离线安装包。'
-      : 'This service uses a self-hosted private release source and has not published offline background node packages yet.';
-  }
   return zh
-    ? '当前服务尚未发布后台节点安装包，请稍后重试。'
-    : 'This service has not published a background node installer yet. Please check again later.';
+    ? '当前服务暂未提供后台节点安装包，请稍后重试。'
+    : 'Background node installer is not available on this server yet. Please check again later.';
 }
 
 export function describeDesktopUnavailableReason(
@@ -104,14 +94,9 @@ export function describeDesktopUnavailableReason(
   const originReason = describeOriginUnavailableReason(install, zh);
   if (originReason) return originReason;
   const label = os === 'macos' ? 'macOS' : 'Windows';
-  if (install?.release_source === 'private') {
-    return zh
-      ? `当前私有软件源未提供 ${label} Desktop 安装包。`
-      : `This private release source does not publish a ${label} Desktop installer.`;
-  }
   return zh
-    ? `当前服务暂未发布 ${label} Desktop 安装包。`
-    : `This service has not published a ${label} Desktop installer yet.`;
+    ? `当前服务暂未提供 ${label} Desktop 安装包。`
+    : `${label} Desktop installer is not available on this server.`;
 }
 
 /** Whether the Windows lightweight tab should guide users to Windows Desktop (private HTTP or private source). */

@@ -51,15 +51,15 @@ export function WindowsInstallPanel({
     if (shouldGuideWindowsToDesktop(install)) {
       const hasDesktop = Boolean(install?.desktop_win32_x64);
       return <div className="computer-windows-install" role="status">
-        <strong>{zh ? '内网 / 私有源部署请使用 Windows Desktop 客户端' : 'Use Crewden Desktop on Windows for intranet / private deployments'}</strong>
+        <strong>{zh ? 'Windows 请使用 Crewden Desktop 客户端' : 'Use Crewden Desktop on Windows'}</strong>
         <p>
           {hasDesktop
             ? (zh
-                ? '当前服务运行在内网或私有软件源模式下，Windows 电脑请下载并连接自包含的 Crewden Desktop 客户端（无需命令行或外网依赖）。'
-                : 'This service uses a private network or self-hosted release source. Download and connect the self-contained Crewden Desktop client for Windows.')
+                ? 'Windows 电脑请直接下载并连接 Crewden Desktop 客户端。'
+                : 'Download and connect Crewden Desktop on Windows.')
             : (zh
-                ? '当前服务运行在内网或私有软件源模式下，Windows 电脑需使用 Crewden Desktop 客户端，但当前服务尚未发布 Windows Desktop 安装包。'
-                : 'This service uses a private network or self-hosted release source. Windows uses Crewden Desktop here, which has not been published on this service yet.')}
+                ? '当前服务暂未提供 Windows 客户端安装包。'
+                : 'Windows installer is not available on this server yet.')}
         </p>
         <div className="computer-windows-actions">
           {hasDesktop && onSwitchToDesktop && (

@@ -173,7 +173,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
 
     // macOS has neither Desktop nor macOS headless -> does not show "改用轻量后台节点" shortcut from Desktop card
     await user.click(screen.getByRole("button", { name: "macOS" }));
-    expect(screen.getByText(/当前私有软件源未提供 macOS Desktop 安装包/)).toBeInTheDocument();
+    expect(screen.getByText(/当前服务暂未提供 macOS Desktop 安装包/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "改用轻量后台节点" })).toBeNull();
 
     // Selecting Linux passes targetOs="linux"
@@ -183,7 +183,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     // Windows lightweight tab guides user to Windows Desktop with a one-click switch button
     await user.click(screen.getByRole("button", { name: /Windows 10 \/ 11/ }));
     await user.click(screen.getByRole("button", { name: /仅装轻量后台节点/ }));
-    expect(screen.getByText(/内网 \/ 私有源部署请使用 Windows Desktop 客户端/)).toBeInTheDocument();
+    expect(screen.getByText(/Windows 请使用 Crewden Desktop 客户端/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "切换至 Windows Desktop 下载" }));
     expect(screen.getByRole("link", { name: "下载 Crewden Desktop (Windows x64)" })).toHaveAttribute(
       "href",
