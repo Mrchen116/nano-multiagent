@@ -312,8 +312,8 @@ def _observe(proc, job, sample_pressure):
             if pressure:
                 return stopped(pressure)
             if job and (ROOT / ("stop-" + job["nonce"])).exists():
-                publish("guard", "production")
-                return stopped("production")
+                publish("guard", "policy")
+                return stopped("policy")
             if job and not leased(job):
                 return "fail"
             busy = cpu_busy()
@@ -431,7 +431,7 @@ def execute(job):
             if TASK == "ios":
                 env["NANO_TEMPLATE"] = (STATE / "template-26.4").read_text().strip()
             if (ROOT / ("stop-" + job["nonce"])).exists():
-                return fallback(job, "production")
+                return fallback(job, "policy")
             if not leased(job):
                 return "fail"
             # Foundation stages atomic replacements on the destination volume.

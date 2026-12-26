@@ -12,7 +12,7 @@ import pytest
 from scripts.mini_ios import admission, budget, controller, worker
 
 
-@pytest.mark.parametrize("failure", ["lost-monitor", "production"])
+@pytest.mark.parametrize("failure", ["lost-monitor", "maintenance"])
 def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
     now = int(time.time())
     roots = {task: tmp_path / task for task in ("ios", "desktop")}
@@ -22,19 +22,6 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
         (folder / "out").mkdir()
         (folder / "volume-uuid").write_text("fixture")
     (root / "dual-enabled").touch()
-    (root / "production.json").write_text(
-        json.dumps(
-            dict(
-                captured_at=now,
-                window_end=now,
-                p95_ms=10,
-                baseline_p95_ms=10,
-                gateway_online=True,
-                maintenance=False,
-                backlog_growth=False,
-            )
-        )
-    )
     (root / "peaks.json").write_text(
         json.dumps(dict(non_ci_peak_bytes=10, ios_peak_bytes=20, desktop_peak_bytes=30))
     )
@@ -43,7 +30,7 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
     )
     (root / "budget.json").write_text(json.dumps(sample))
     monkeypatch.setattr(admission, "resources", lambda: (45, 120, True))
-    guard = admission.Guard(roots, lambda: True)
+    guard = admission.Guard(roots)
     processes = []
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = []
@@ -69,8 +56,8 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
                 processes.append(proc)
                 futures.append(pool.submit(w.monitor, proc, job))
             assert all(p.poll() is None for p in processes)
-            if failure == "production":
-                guard.services_ok = lambda: False
+            if failure == "maintenance":
+                (root / "maintenance").touch()
                 guard.tick()
                 expected = "cloud"
             else:
@@ -80,10 +67,10 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
                 expected = "fail"
             assert [f.result(timeout=10) for f in futures] == [expected] * 2
             for task, nonce in guard.live.items():
-                if failure == "production":
+                if failure == "maintenance":
                     assert (
                         controller.read_signal(nonce + ".reason", roots[task])
-                        == "production"
+                        == "policy"
                     )
             assert all(worker.group_gone(p.pid) for p in processes)
         finally:

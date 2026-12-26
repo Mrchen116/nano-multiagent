@@ -28,7 +28,7 @@ def machine(tmp_path, monkeypatch):
     now = [1200]
     monkeypatch.setattr(time, "time", lambda: now[0])
     monkeypatch.setattr(a, "resources", lambda: (41, 101, True))
-    guard = a.Guard(roots, lambda: True)
+    guard = a.Guard(roots)
 
     def sample(seconds=0, **kw):
         now[0] += seconds
@@ -42,10 +42,6 @@ def machine(tmp_path, monkeypatch):
             ios_peak_bytes=2 * a.GIB,
             desktop_peak_bytes=4 * a.GIB,
             physical_bytes=16 * a.GIB,
-            gateway_online=True,
-            maintenance=False,
-            backlog_growth=False,
-            latency_ratio=1.10,
         )
         budget.update(kw)
         (tmp_path / "budget.json").write_text(json.dumps(budget))
@@ -59,15 +55,9 @@ def machine(tmp_path, monkeypatch):
         dict(captured_at=1184),
         dict(captured_at=1201),
         dict(window_end=1100),
-        dict(gateway_online=False),
-        dict(gateway_online="true"),
-        dict(maintenance=True),
         dict(swap_growth_bytes=1),
         dict(idle_60s=54),
         dict(non_ci_peak_bytes=8 * a.GIB + 1),
-        dict(latency_ratio=1.11),
-        dict(backlog_growth=True),
-        dict(latency_ratio=float("nan")),
     ],
 )
 def test_budget_required(machine, delta):
@@ -102,16 +92,13 @@ def test_shed_newest_and_recover(machine, first, second):
     assert g.dual_ok()
 
 
-def test_distinct_windows_and_persistent_lock(machine):
+def test_swap_pressure_and_persistent_lock(machine):
     g, sample = machine
     sample()
     assert g.begin("ios", "1")
     assert g.begin("desktop", "2")
-    for _ in range(12):
-        sample(5, latency_ratio=1.2)
-        g.tick()
-        if time.time() < 1260:
-            assert not (g.roots["desktop"] / "stop-2").exists()
+    sample(5, swap_growth_bytes=1)
+    g.tick()
     assert (g.roots["desktop"] / "stop-2").exists()
     g.end("desktop")
     sample(5, swap_growth_bytes=1)
@@ -123,17 +110,17 @@ def test_distinct_windows_and_persistent_lock(machine):
     sample(5, swap_growth_bytes=1)
     g.tick()
     sample(600)
-    assert not a.Guard(g.roots, lambda: True).dual_ok()
+    assert not a.Guard(g.roots).dual_ok()
 
 
-@pytest.mark.parametrize(
-    "failure", ["memory", "offline", "stale", "maintenance", "invalid"]
-)
+@pytest.mark.parametrize("failure", ["memory", "stale", "maintenance", "invalid"])
 def test_emergency_stops_all_without_renewal(machine, monkeypatch, failure):
     g, sample = machine
     sample()
     assert g.begin("ios", "1") and g.begin("desktop", "2")
-    sample(5, maintenance=failure == "maintenance", gateway_online=failure != "offline")
+    sample(5)
+    if failure == "maintenance":
+        (g.root / "maintenance").touch()
     if failure == "memory":
         monkeypatch.setattr(a, "resources", lambda: (41, 101, False))
     if failure == "stale":
@@ -175,7 +162,7 @@ import sys, threading, time
 from pathlib import Path
 from scripts.mini_ios.admission import Guard
 root=Path(sys.argv[1])
-guard=Guard({"ios":root},lambda: True)
+guard=Guard({"ios":root})
 assert guard.begin("ios","1")
 stamp=(root/"lease-1").read_text()
 threading.Thread(target=guard.watch,daemon=True).start()
@@ -207,15 +194,39 @@ def test_disk_margins_for_pair(machine, monkeypatch, internal, external):
     assert not (g.root / "stop-1").exists()
 
 
-@pytest.mark.parametrize("mode", ["file", "maintenance", "offline"])
-def test_single_stops_and_declines_during_maintenance(machine, mode):
-    g, sample = machine
+def test_single_stops_and_declines_during_maintenance(machine):
+    g, _ = machine
     assert g.begin("ios", "1")
-    if mode == "file":
-        (g.root / "maintenance").touch()
-    else:
-        sample(5, maintenance=mode == "maintenance", gateway_online=mode != "offline")
+    (g.root / "maintenance").touch()
     g.tick()
     assert (g.root / "stop-1").exists()
     g.end("ios")
     assert not g.begin("desktop", "2")
+
+
+def test_old_service_state_cannot_block_or_interrupt_ci(machine, monkeypatch):
+    g, sample = machine
+    legacy = dict(
+        captured_at=1200,
+        gateway_online=False,
+        maintenance=True,
+        latency_ratio=100,
+        backlog_growth=True,
+    )
+    (g.root / "production.json").write_text(json.dumps(legacy))
+    original = a.read_json
+
+    def read_resource(path):
+        assert path.name == "budget.json"
+        return original(path)
+
+    monkeypatch.setattr(a, "read_json", read_resource)
+    sample(**legacy)
+    assert g.begin("ios", "1")
+    g.tick()
+    assert not g.stopped("ios")
+    assert g.begin("desktop", "2")
+    for i in range(14):
+        sample(5, **dict(legacy, captured_at=1205 + 5 * i))
+        g.tick()
+    assert not g.stopped("ios") and not g.stopped("desktop")

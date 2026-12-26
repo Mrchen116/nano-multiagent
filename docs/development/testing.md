@@ -173,9 +173,9 @@ Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
-首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或运行时超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。CI 仅读取机器资源和自身的任务状态，不探测 IM、Bridge 或 Gateway，不读取业务数据库。连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
 
-### Mac CI 分流与生产保护
+### Mac CI 分流与机器资源保护
 
 开启 MINI_DESKTOP_ENABLED 后，受信维护者的同仓 develop PR 若未修改 CI 或构建控制脚本，桌面检查独立选择 26，不依赖夜间回归结论。普通路径的 15 检查留给夜间回归，原生、安装、依赖和未知风险仍保留 15。Mini 不接单时由 GitHub 26 执行，真实失败仍阻断。其余普通桌面 PR 的 [策略 B](../../scripts/ci_mac.py) 由 MAC_CI_B_ENABLED 开启。只有同仓 develop PR 且最新 develop 全量 dispatch 在 24 小时内创建、整体成功、有同 SHA 的 macOS 15 真实契约步骤通过时，才允许普通路径只测 26。原生、安装、种子、依赖、路由与未知风险保留 15。无有效证据时回到 15。候选和正式 Mac 安装包继续验收 15，发布前另对固定发行 SHA 运行桌面契约。操作系统最低支持仍为 15.0。Linux、Windows 与发布凭据均不入本地池。
 
@@ -183,25 +183,24 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 
 #### 安装顺序
 
-- 从固定受信提交在工作区外安装。控制根分别为 /Users/Shared/nano-ios-live、nano-desktop-live、nano-archive-live（后两者同在 /Users/Shared）。主账号持有控制根，禁止构建账户写入。为每个启用的根分别部署 worker.py、worker.sb、run.sh、安装脚本、对应 plist 和只读工具链。依次使用无管理权限的 nanoci、nanodesktop、nanoarchive，各有独立 HOME 和仅本账户可写的 out，主账号有读取、清理回执权限。node/bin 提供 Node 24.22.1、pnpm 11.7.0，pnpm 链接的实际目标也必须位于 node/ 内（例如 node/lib/node_modules/pnpm/bin/pnpm.mjs）。用 worker.sb 在工作槽内验证 pnpm -v、npm -v 和 Node 解析槽位路径。桌面 rust/bin 提供完整 stable 工具链。Xcode 26.4.1，macOS 26。iOS 另需 prepare.sh、sync_inputs.py、controller.py、admission.py 和 bridge-ip。
+- 从固定受信提交在工作区外安装。控制根分别为 /Users/Shared/nano-ios-live、nano-desktop-live、nano-archive-live（后两者同在 /Users/Shared）。主账号持有控制根，禁止构建账户写入。为每个启用的根分别部署 worker.py、worker.sb、run.sh、安装脚本、对应 plist 和只读工具链。依次使用无管理权限的 nanoci、nanodesktop、nanoarchive，各有独立 HOME 和仅本账户可写的 out，主账号有读取、清理回执权限。node/bin 提供 Node 24.22.1、pnpm 11.7.0，pnpm 链接的实际目标也必须位于 node/ 内（例如 node/lib/node_modules/pnpm/bin/pnpm.mjs）。用 worker.sb 在工作槽内验证 pnpm -v、npm -v 和 Node 解析槽位路径。桌面 rust/bin 提供完整 stable 工具链。Xcode 26.4.1，macOS 26。iOS 另需 prepare.sh、sync_inputs.py、controller.py 和 admission.py。
 - 外盘模式在已启用所有权的 NanoCI 宗卷预建 ios、desktop、archive 子目录，分别对应账户持有、权限 0700。各启用根写相同 volume-uuid（卷 UUID 文本），安装前核验。内置盘保留 HOME、锁、模板和控制文件。配置卷缺失不回落内盘；不配卷时才使用内盘单槽。工作目录及缓存可重建，外盘根不可共享写入。升级前禁用路由并排空，停旧 CI，成套更换，绝不能把要求租约的 worker 与原控制器混跑。
-- 从各根用主账号执行 bash install.sh ios、desktop 或 archive。已有服务须先备份、从 launchd 卸载旧 CI 定义再按新版本安装，核对账户和实际路径。主账号安装并加载 io.nano.ios-dispatch.plist，启用双槽前再在 iOS 根安装 budget.py 及加载 io.nano.ci-budget.plist。检查新鲜 out/ready、无残留任务及生产健康。controller 按 nonce 每 5 秒续租，超过 15 秒未续租由执行端独立撤出。draining 标志须等旧进程组退出且有更新的 ready 才解除。勿手动伪造 ready 或删除运行中锁。
-- 主账号在 iOS 控制根设置 maintenance 文件进入维护。新任务停止接入，运行中任务退出。撤掉前确认健康。desktop-enabled 和 archive-enabled 分别与仓库变量 MINI_DESKTOP_ENABLED 和 MINI_ARCHIVE_ENABLED 配套；先启本机后启云端，回滚反向。iOS 沿用 MINI_IOS_ENABLED。路由 job 无应答约 50 秒转云，桌面 busy:N 截止从 job started_at 计算，到期发转云回执，另留最多 20 秒接收余量。认领后失败或失联阻断。恢复云端时只重跑适用的缺项，保留原始结论。
+- 从各根用主账号执行 bash install.sh ios、desktop 或 archive。已有服务须先备份、从 launchd 卸载旧 CI 定义再按新版本安装，核对账户和实际路径。主账号安装并加载 io.nano.ios-dispatch.plist，启用双槽前再在 iOS 根安装 budget.py 及加载 io.nano.ci-budget.plist。检查新鲜 out/ready 和无残留任务。controller 按 nonce 每 5 秒续租，超过 15 秒未续租由执行端独立撤出。draining 标志须等旧进程组退出且有更新的 ready 才解除。勿手动伪造 ready 或删除运行中锁。
+- 主账号在 iOS 控制根设置 maintenance 文件进入维护。新任务停止接入，运行中任务退出。撤掉前确认机器资源充足。desktop-enabled 和 archive-enabled 分别与仓库变量 MINI_DESKTOP_ENABLED 和 MINI_ARCHIVE_ENABLED 配套；先启本机后启云端，回滚反向。iOS 沿用 MINI_IOS_ENABLED。路由 job 无应答约 50 秒转云，桌面 busy:N 截止从 job started_at 计算，到期发转云回执，另留最多 20 秒接收余量。认领后失败或失联阻断。恢复云端时只重跑适用的缺项，保留原始结论。
 
 #### 双槽观察与回退
 
-只有可信主账号可原子更新下列输入，构建代码无权写。缺数据、观测不可比或未完成容量试验时不要开启 dual-enabled。生产指标必须来自独立观测，健康探针不能代替业务延迟。
+只有可信主账号可原子更新下列输入，构建代码无权写。缺数据、观测不可比或未完成容量试验时不要开启 dual-enabled。observe.py --calibrate 只按账户采样内存足迹。升级时移出旧的 bridge-ip、production.json 和旧 budget.json，重启 CI 调度和采样进程。
 
 | iOS 控制根输入 | 数据口径 |
 |---|---|
-| production.json | 由受信监测导出，每 5 秒刷新 Unix 秒 captured_at，最近完整分钟结束 window_end、同流量下实际 p95_ms 与非 CI 基线 baseline_p95_ms，布尔 gateway_online、maintenance、backlog_growth。无有效样本停止更新 |
 | peaks.json | 隔离校准的正整数 non_ci_peak_bytes、ios_peak_bytes、desktop_peak_bytes，按不重复计算共享页的内存足迹取峰值，含子进程和模拟器 |
 | prediction.json | 使用同类作业最近实测 ios_seconds、desktop_seconds 和 GitHub 26 的 cloud_wait_seconds。定期更新，样本过期移除。无预测按 60 秒候补，有收益时按预计剩余加 15 秒，默认上限 180，验证后可用 max_seconds 提至 220 |
 | budget.json | budget.py 自动生成，采样 iostat、vm_stat 累计换出差、物理内存。拒绝陈旧数据，不手工填写 |
 
-双槽只允许 iOS 与桌面重叠。内外盘须大于 40/100 GiB、近一分钟 CPU 平均空闲至少 55%、内存峰值总和再加 2 GiB 不超物理内存，无换出增长、积压增长或超预算延迟。失败先撤新增槽，生产异常或关键监测丢失全退。dual-trip 首次触发冷却 10 分钟，再次触发锁单，查清原因并复核后由维护者解除。停双槽先撤 dual-enabled，紧急退出使用 maintenance。Archive 独占，独立评估，不要求与桌面同时开放。
+双槽只允许 iOS 与桌面重叠。内外盘须大于 40/100 GiB、近一分钟 CPU 平均空闲至少 55%、内存峰值总和再加 2 GiB 不超物理内存，无换出增长。过载先撤新增槽，内存压力异常或双槽资源采样丢失时全退。dual-trip 首次触发冷却 10 分钟，再次触发锁单，查清原因并复核后由维护者解除。停双槽先撤 dual-enabled，紧急退出使用 maintenance。Archive 独占，独立评估，不要求与桌面同时开放。
 
-用 python3 -m scripts.mini_ios.replay <包含 jobs.csv 与 mini.csv 的目录> 对照候补与转云。首轮按真实到达时间，包含候补到期及 5 秒轮询量化，未建模网络、健康与实际排队。先观察 GitHub 26，再做同 SHA 对照和至少十组隔离冷热重叠；实测非瓶颈继续留云。授权灰度后按七天对照首轮未获机、P90 排队、转云原因、补跑墙钟和生产 P95，超过同负载基线 10% 或出现持续积压时退回单槽。受信指标未接好、没有收益或无法证明覆盖一致时不扩大范围。
+用 python3 -m scripts.mini_ios.replay <包含 jobs.csv 与 mini.csv 的目录> 对照候补与转云。首轮按真实到达时间，包含候补到期及 5 秒轮询量化，未建模网络、资源压力与实际排队。先观察 GitHub 26，再做同 SHA 对照和至少十组隔离冷热重叠；实测非瓶颈继续留云。授权灰度后按七天对照首轮未获机、P90 排队、转云原因、补跑墙钟和机器资源使用情况。受信指标未接好、没有收益或无法证明覆盖一致时不扩大范围。
 
 ## 桌面候选包六轮基准
 

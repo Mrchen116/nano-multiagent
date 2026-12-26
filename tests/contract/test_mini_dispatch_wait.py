@@ -18,7 +18,7 @@ import pytest
         ("desktop", "5:claimed 15:fail", "error", 15),
         ("desktop", "5:claimed 15:offline", "error", 1295),
         ("desktop", "5:busy:60 60:offline", "error", 80),
-        ("archive", "5:claimed 10:cloud:production", "hosted", 10),
+        ("archive", "5:claimed 10:cloud:policy", "hosted", 10),
         ("archive", "5:claimed 10:pass", "mini", 10),
         ("archive", "5:claimed 10:cloud:mystery", "error", 10),
     ],
