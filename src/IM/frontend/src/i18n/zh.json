@@ -286,14 +286,14 @@
     "nodes": {
       "title": "节点",
       "subtitle": "管理已连接的节点及更新。",
-      "loading": "电脑加载中…",
+      "loading": "节点加载中…",
       "empty": "还没有绑定节点",
       "emptyBody": "绑定节点后，就可以在上面运行和管理自己的 Agent。",
       "bindStart": "在你的节点上启动 Gateway，并连接到此 IM。",
       "bindConfirm": "打开 Gateway 提供的绑定链接，用当前账号确认绑定。",
       "refresh": "刷新节点",
       "refreshing": "正在刷新…",
-      "loadFailed": "电脑加载失败，请重试。",
+      "loadFailed": "节点加载失败，请重试。",
       "aliasLabel": "节点名称",
       "liveSnapshot": "连接信息",
       "allSaved": "已保存",
@@ -422,8 +422,8 @@
         "heading": "关联管理",
         "computers": "我的节点",
         "summary": "已连接 {{count}} 个节点",
-        "summary_one": "已连接 {{count}} 台电脑",
-        "summary_other": "已连接 {{count}} 台电脑",
+        "summary_one": "已连接 {{count}} 个节点",
+        "summary_other": "已连接 {{count}} 个节点",
         "empty": "尚未连接运行助手的节点。",
         "manage": "管理节点"
       },
@@ -531,14 +531,14 @@
       "positiveInteger": "请输入大于或等于 1 的整数。"
     },
     "capacity": {
-      "subtitle": "当前实际用量，与下方预设分开管理。",
+      "subtitle": "当前服务的真实附件占用与各成员使用情况。",
       "occupied": "已占用",
       "available": "可上传",
       "remaining": "剩余",
       "members": "可见账号用量 · {{count}} 人",
       "visibility": "仅列出你有权查看的账号，用量之和可能小于全服务。",
       "empty": "可见账号暂无附件用量。",
-      "failed": "暂时无法读取存储用量。预设仍可单独查看和编辑。",
+      "failed": "暂时无法读取存储用量，请稍后重试。",
       "fullHint": "存储已满，新的附件上传将暂停，文字聊天仍可使用。",
       "refresh": "刷新用量"
     },
@@ -2762,15 +2762,15 @@
     },
     "interrupted": {
       "title": "更新已中断",
-      "body": "更新进程已停止。电脑在线时可重新尝试更新。"
+      "body": "更新进程已停止。节点在线时可重新尝试更新。"
     },
     "recovery_required": {
-      "title": "需要恢复电脑",
-      "body": "电脑尚未恢复。聊天和文件已保留，请在这台电脑上运行恢复命令。"
+      "title": "需要恢复节点",
+      "body": "节点尚未恢复。聊天和文件已保留，请在该设备上运行恢复命令。"
     },
     "offline": {
-      "title": "电脑上线后可更新",
-      "body": "在这台电脑上打开 Crewden 后，再回来更新。"
+      "title": "节点上线后可更新",
+      "body": "在该设备上打开 Crewden 后，再回来更新。"
     },
     "current": {
       "title": "已是最新版本",
@@ -2778,7 +2778,7 @@
     },
     "legacy": {
       "title": "启用按钮更新",
-      "body": "这台电脑需要完成一次升级，以后即可在这里点击更新。"
+      "body": "该节点需要完成一次升级，以后即可在这里点击更新。"
     },
     "source": {
       "title": "源码部署",
@@ -2887,8 +2887,8 @@
     "openTerminal": "打开这台电脑上的终端。",
     "giveInstructions": "复制说明，发给 Agent 完成安装。",
     "pasteCommand": "粘贴安装命令，按提示完成安装。",
-    "confirmBinding": "在浏览器确认绑定，回到电脑列表。",
-    "returnAfterRecovery": "等待电脑重新连接，然后回到列表查看状态。",
+    "confirmBinding": "在浏览器确认绑定，回到节点列表。",
+    "returnAfterRecovery": "等待节点重新连接，然后回到列表查看状态。",
     "copyInstructions": "复制安装说明",
     "copyCommand": "复制安装命令",
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",

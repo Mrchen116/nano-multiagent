@@ -120,9 +120,10 @@
     border-bottom: 1px solid var(--im-border);
     padding: 10px 16px;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
-    overflow-x: auto;
+    gap: 8px 12px;
+    overflow-x: visible;
     overflow-y: visible;
     flex-shrink: 0;
   }

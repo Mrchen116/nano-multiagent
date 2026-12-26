@@ -27,6 +27,14 @@ it('shows a clear notice and skips summary fetch when the server has not enabled
   await screen.findByTestId('usage-summary-unavailable');
   expect(fetchMock.mock.calls.some(([url])=>String(url).includes('/usage/summary'))).toBe(false);
 });
+it('shows an error alert with retry when checking statistics availability fails',async()=>{
+  fetchMock.mockResolvedValue(Response.json({detail:'service unavailable'},{status:503}));
+  render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
+  const alert=await screen.findByTestId('usage-consent-error');
+  expect(alert).toHaveTextContent('暂时无法检查统计服务状态');
+  expect(screen.queryByText('正在读取统计…')).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'重试'})).toBeInTheDocument();
+});
 it('shows an unavailable state instead of fabricating zero data',async()=>{
   mockConsentAndSummary(()=>Response.json({detail:'statistics unavailable'},{status:503}),true);
   render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
