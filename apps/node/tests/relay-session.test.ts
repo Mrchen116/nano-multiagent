@@ -37,8 +37,10 @@ function fixture(lan = false) {
   const connected = vi.fn();
   const start = vi.fn(async () => {});
   const revoke = vi.fn(),
-    revokeSources = vi.fn();
+    revokeSources = vi.fn(),
+    scheduleReceipts = vi.fn();
   const journalRead = vi.fn();
+  let healthListener: ((agentId: string, health: { state: 'healthy' | 'degraded' }) => void) | undefined;
   const offline = new Error('fixture reached the HTTP journal');
   const errors: unknown[] = [];
   const session = createRelaySession({
@@ -54,13 +56,21 @@ function fixture(lan = false) {
     runtime: { partitions: new Map(), start },
     lifecycle: { connected },
     agentLifecycle: { synchronize: async () => {} },
-    managed: { revoke },
-    managedEventSources: { revoke: revokeSources },
+    managed: { revoke, flush: vi.fn(async () => {}) },
+    managedEventSources: { revoke: revokeSources, flush: vi.fn(async () => {}) },
     cancelInspections: vi.fn(),
-    recoverAfterReady: vi.fn(),
+    recoverAfterReady: vi.fn((_k: string, _g: string, _c: () => boolean, restore: () => Promise<void>) => {
+      void restore();
+    }),
+    recoverWakeups: vi.fn(async () => {}),
+    scheduleReceipts,
     stopping: () => false,
     inbox: {
       onJournalAppended: vi.fn(),
+      onHealthChanged: vi.fn((listener) => {
+        healthListener = listener;
+        return () => {};
+      }),
       // Observe WorkSync's first durable read and stop before any external I/O.
       get throughSeq() {
         journalRead();
@@ -75,7 +85,7 @@ function fixture(lan = false) {
     transport.registration = next === 'ready' ? { agent_lifecycles: [] } : undefined;
     await transport.options!.onState!(next);
   }
-  return { session, state, start, connected, journalRead, revoke, revokeSources, errors };
+  return { session, state, start, connected, journalRead, revoke, revokeSources, scheduleReceipts, emitHealth: (id: string, health: { state: 'healthy' | 'degraded' }) => healthListener?.(id, health), errors };
 }
 
 it('tracks a continuous outage through registration and ignores late recovery on a revoked socket', async () => {
@@ -98,6 +108,16 @@ it('tracks a continuous outage through registration and ignores late recovery on
     expect(f.session.health.relay).toBe('rejected');
     await f.state('ready');
     expect(f.session.health.relay).toBeUndefined();
+    expect(f.scheduleReceipts).toHaveBeenCalled();
+
+    const hubEvents: unknown[] = [];
+    f.session.localWorkHub.subscribe('obs-health', 'pa-1', (event) => hubEvents.push(event));
+    f.emitHealth('pa-1', { state: 'degraded' });
+    f.emitHealth('pa-1', { state: 'healthy' });
+    expect(hubEvents).toEqual([
+      { kind: 'health', health: { state: 'degraded' } },
+      { kind: 'health', health: { state: 'healthy' } },
+    ]);
     await transport.options!.onState!('upgrade_required');
     expect(f.session.health.relay).toBe('upgrade_required');
   } finally {

@@ -314,3 +314,27 @@ def test_retired_kernel_and_cli_have_no_shipped_entrypoints() -> None:
     workspace = (ROOT / "pnpm-workspace.yaml").read_text()
     assert "patchedDependencies" not in workspace
     assert not (ROOT / ".pnpmfile.cjs").exists()
+
+
+def test_node_agent_health_uses_single_outbox_ssot() -> None:
+    """Node-side Agent health must flow solely through InboxStore's persisted outbox and GlobalAgent drain.
+
+    Prevents re-introducing split-brain in-memory degraded Sets (e.g. cliDegradedAgents) or
+    fire-and-forget direct `agent.health.report` RPC calls that drop updates when offline.
+    """
+    direct_health_rpc = re.compile(r"""['"]agent\.health\.report['"]""")
+    for path in (ROOT / "apps/node/src").rglob("*.ts"):
+        text = path.read_text()
+        assert "cliDegradedAgents" not in text, (
+            f"{path.relative_to(ROOT)} must read InboxStore.readAgentHealth / isCliPausedDegraded instead of a separate cliDegradedAgents Set"
+        )
+        assert not direct_health_rpc.search(text), (
+            f"{path.relative_to(ROOT)} must write health through InboxStore.saveHealthReport + GlobalAgent.scheduleReceipts instead of calling agent.health.report directly"
+        )
+    pa_root = ROOT / "packages/personal-assistant/src"
+    for path in pa_root.rglob("*.ts"):
+        if path.name == "global-agent.ts":
+            continue
+        assert not direct_health_rpc.search(path.read_text()), (
+            f"{path.relative_to(ROOT)} must not bypass GlobalAgent.drainReceiptQueue for agent.health.report"
+        )

@@ -12,6 +12,7 @@ import { providerProfiles } from './providers.js';
 import { type ModelSetup } from './model-setup.js';
 import { registeredDshModelDescriptors } from './worker-models.js';
 import {
+  type InboxStore,
   type NodeStore,
   type WorkerApprovals,
   type ConfigurationOperations,
@@ -88,6 +89,7 @@ interface HostOptions {
   schedule: HostSchedule;
   catalog: Awaited<ReturnType<typeof prepareWorkerCatalog>>;
   store: NodeStore;
+  inbox: InboxStore;
   lifecycle: typeof import('./foreground-lease.js').lifecycle;
   admitted<T>(action: () => Promise<T>): Promise<T>;
   reportError(error: unknown): void;
@@ -120,6 +122,7 @@ export function createRuntimeHosts(options: HostOptions) {
     deletionLedger,
     catalog,
     store,
+    inbox,
     lifecycle,
     admitted,
     reportError,
@@ -129,10 +132,15 @@ export function createRuntimeHosts(options: HostOptions) {
     options.tools;
   const { hostScheduler, cliDreamingRunner } = options.schedule;
   const workerModelCatalog = catalog.manager;
-  const cliDegradedAgents = new Set<string>();
   const cliMainInstanceId = randomUUID();
   let cliMainRuntime: CliMainRuntime | undefined;
-  function reportCliHealthToIm(event: {
+  /** Route external CLI health signals through the single persisted node health outbox.
+   *
+   * SingleThread CLI agents have no GlobalAgent projection and write both degraded and healthy here.
+   * Global CLI agents write terminal degraded/completed via GlobalAgent.projectRootPage; this signal
+   * only handles mid-turn first-model-output early recovery while persisted state is degraded.
+   */
+  function recordCliHealthSignal(event: {
     agentId: string;
     sessionId?: string;
     runtime: string;
@@ -140,26 +148,28 @@ export function createRuntimeHosts(options: HostOptions) {
     category?: 'cli_auth_required' | 'cli_rate_limited';
     detail?: string;
   }): void {
-    if (event.status === 'degraded') cliDegradedAgents.add(event.agentId);
-    else cliDegradedAgents.delete(event.agentId);
-    const { relay } = options.connection;
-    if (!relay.ready) return;
     const agent = agents.find((a) => a.agentId === event.agentId);
-    void relay
-      .request(
-        'agent.health.report',
-        {
-          node_id: config.node.node_id,
-          agent_id: event.agentId,
-          state: event.status,
-          failure_category: event.status === 'degraded' ? (event.category ?? null) : null,
-          failed_model: event.status === 'degraded' ? agent?.model || event.runtime : null,
-          detail: event.detail ? event.detail.slice(0, 500) : null,
-          occurred_at: new Date().toISOString(),
-        },
-        { priority: 'control' },
-      )
-      .catch(reportError);
+    const isGlobal = agent?.mode === 'global';
+    if (isGlobal) {
+      if (event.status !== 'healthy') return;
+      if (inbox.readAgentHealth(event.agentId)?.state !== 'degraded') return;
+    }
+    const occurredAt = new Date().toISOString();
+    const payload: Record<string, unknown> =
+      event.status === 'degraded'
+        ? {
+            state: 'degraded',
+            failure_category: event.category ?? 'execution_failed',
+            failed_model: agent?.model || event.runtime,
+            ...(event.detail ? { detail: event.detail.slice(0, 500) } : {}),
+            occurred_at: occurredAt,
+          }
+        : {
+            state: 'healthy',
+            occurred_at: occurredAt,
+          };
+    const write = inbox.saveHealthReport(event.agentId, payload);
+    if (write.queued) options.globalProduct?.scheduleReceipts();
   }
   let reclaimingDormantOrdinary = false;
   async function reclaimDormantOrdinary(): Promise<boolean> {
@@ -218,7 +228,7 @@ export function createRuntimeHosts(options: HostOptions) {
           redaction: nodeRedaction,
           resolveConversationId: (sid) => store.bindingForSession(sid)?.conversationId,
           confirmCliAuth: (rt) => workerModelCatalog.probeRuntimeAuth(rt),
-          onHealthSignal: (ev) => reportCliHealthToIm(ev),
+          onHealthSignal: (ev) => recordCliHealthSignal(ev),
         });
         cliMainRuntime = cliRt;
         const partitionRunning = new Set<string>();
@@ -513,11 +523,9 @@ export function createRuntimeHosts(options: HostOptions) {
     runtime,
     instanceFor,
     cliMainInstanceId,
-    cliDegradedAgents,
     supervisors,
     runningSessionsByPartition,
     reclaimDormantOrdinary,
-    reportCliHealthToIm,
     get cliMainRuntime() {
       return cliMainRuntime;
     },

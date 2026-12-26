@@ -8,6 +8,7 @@ import {
   type LocalWorkStreamEvent,
 } from "../../../desktop/desktop-work-stream";
 import { subscribeUserStream } from "../../../realtime/user-stream";
+import { parseHealthPatch } from "../agent-presence";
 import {
   AgentExecutionDeletedError,
   workAccessLost,
@@ -558,6 +559,10 @@ export function useSidebarAgentWork(params: {
               setView(prev => (prev ? { ...prev, progress: event.progress ?? undefined } : prev));
               return;
             }
+            if (event.kind === "health") {
+              setView(prev => (prev ? { ...prev, health: event.health } : prev));
+              return;
+            }
             if (event.kind === "stream") {
               setLiveStreamsBySession(prev => {
                 const sid = event.session_id;
@@ -899,6 +904,12 @@ export function useSidebarAgentWork(params: {
           (event.eventType === "agent.work.updated" || event.eventType === "agent.status_changed") &&
           event.payload.agent_id === agentId
         ) {
+          if (event.eventType === "agent.status_changed") {
+            const healthPatch = parseHealthPatch(event.payload as Record<string, unknown>);
+            if (healthPatch.present) {
+              setView(prev => (prev ? { ...prev, health: healthPatch.value ?? null } : prev));
+            }
+          }
           scheduleRefresh();
         }
       },

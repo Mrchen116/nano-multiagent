@@ -188,6 +188,11 @@ createInterface({ input: process.stdin }).on('line', line => {
       expect(runtime.getSessionState('sess-auth')).toBe('degraded_paused');
       expect(healthSignals.at(-1)).toEqual({ status: 'degraded', category: 'cli_rate_limited' });
       await vi.waitFor(() => expect(() => process.kill(secondPid, 0)).toThrow(), { timeout: 5000 });
+
+      // Manual recoverAgent resets in-memory degraded_paused to hibernated so worker callbacks are not suppressed
+      await runtime.recoverAgent('agent-auth', false);
+      runtime.releaseRecovery('agent-auth');
+      expect(runtime.getSessionState('sess-auth')).toBe('hibernated');
     } finally {
       await runtime.shutdown();
     }

@@ -1,4 +1,4 @@
-import type { WorkJournalEvent, WorkProgress } from '@nano/product-contracts';
+import type { AgentHealthSummary, WorkJournalEvent, WorkProgress } from '@nano/product-contracts';
 
 export type LocalWorkEventPayload =
   | { kind: 'journal'; events: WorkJournalEvent[] }
@@ -10,6 +10,7 @@ export type LocalWorkEventPayload =
       text?: string;
     }
   | { kind: 'progress'; progress: WorkProgress | null }
+  | { kind: 'health'; health: AgentHealthSummary }
   | { kind: 'revoked'; reason: 'deleted' | 'access_lost' };
 
 interface ObserverEntry {
@@ -93,6 +94,11 @@ export class LocalWorkHub {
     else this.latestProgressByAgent.delete(agentId);
     if (!this.hasSubscribers(agentId)) return;
     this.broadcast(agentId, { kind: 'progress', progress: progress ?? null });
+  }
+
+  publishHealth(agentId: string, health: AgentHealthSummary): void {
+    if (!this.hasSubscribers(agentId)) return;
+    this.broadcast(agentId, { kind: 'health', health });
   }
 
   publishStreamFrame(agentId: string, sessionId: string, rawFrame: unknown): void {

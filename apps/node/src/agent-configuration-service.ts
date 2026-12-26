@@ -95,9 +95,17 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
     reportError,
   } = options;
   const { tasks, globalAgent: globalProduct, proactive: proactiveCoordinator } = options.paRuntime;
-  const { runtime, reclaimDormantOrdinary, cliDegradedAgents, reportCliHealthToIm } = hosts;
+  const { runtime, reclaimDormantOrdinary } = hosts;
   const { reportPersonalAvailability } = options.recovery;
   const config = configuration.value;
+  function clearDegradedHealth(agentId: string): void {
+    if (inbox.readAgentHealth(agentId)?.state !== 'degraded') return;
+    const write = inbox.saveHealthReport(agentId, {
+      state: 'healthy',
+      occurred_at: new Date().toISOString(),
+    });
+    if (write.queued) globalProduct.scheduleReceipts();
+  }
   // Hold new admissions until old Work has been projected and the operation is applied.
   const recoveringRoots = new Map<string, string>();
   async function recoverAssistant(
@@ -124,7 +132,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
           throw Object.assign(new Error('Recovery already in progress'), { code: 'agent_busy' });
         try {
           resumed = await recoverRoot(current, false, deadlineAt, { restart: !('runtime_verification' in input) });
-          cliDegradedAgents.delete(id);
+          clearDegradedHealth(id);
         } finally {
           releaseRoot(id);
         }
@@ -557,9 +565,9 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
       if (crossingDshBoundary && prevRuntime === 'dsh') {
         await reclaimDormantOrdinary().catch(reportError);
       }
-      if (recoveringRoots.has(next.agentId)) cliDegradedAgents.delete(next.agentId);
-      else if (prevRuntime !== nextRuntime && cliDegradedAgents.has(next.agentId))
-        reportCliHealthToIm({ agentId: next.agentId, runtime: nextRuntime, status: 'healthy' });
+      if (recoveringRoots.has(next.agentId) || prevRuntime !== nextRuntime) {
+        clearDegradedHealth(next.agentId);
+      }
       if (runtime.availableFor(next.agentId)) {
         if (next.personal) await reportPersonalAvailability(runtime.forAgent(next.agentId), true);
         await tasks.recoverStops([next.agentId]);

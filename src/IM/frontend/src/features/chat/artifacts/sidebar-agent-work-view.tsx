@@ -1586,7 +1586,7 @@ export function SidebarAgentWorkView({
   const isOffline = view?.node_connection_state === "offline";
   const isDisabled = Boolean(view?.lifecycle_disabled);
   const isStopping = Boolean(view?.lifecycle_stopping);
-  const isDegraded = view?.health?.state === "degraded";
+  const isDegraded = !isDisabled && !isStopping && !isOffline && view?.health?.state === "degraded";
 
   const runningTurn = useMemo(
     () => [...turns].reverse().find(t => t.status === "running" || t.status === "waiting_permission"),
@@ -1710,6 +1710,7 @@ export function SidebarAgentWorkView({
                 ? zh ? "停止结果待确认" : "Stop result unconfirmed"
                 : "";
 
+  const isRetrying = isWorking && view?.progress?.phase === "retrying";
   const statusText = isDisabled
     ? zh ? "已停用" : "Disabled"
     : isStopping
@@ -1717,7 +1718,9 @@ export function SidebarAgentWorkView({
       : isOffline
         ? zh ? "节点离线" : "Node offline"
         : isDegraded
-          ? zh ? "运行异常" : "Degraded"
+          ? isRetrying
+            ? zh ? "正在重试" : "Retrying"
+            : zh ? "运行异常" : "Degraded"
           : isWorking
             ? phaseLabel(view?.progress?.phase, zh)
             : zh ? "空闲" : "Idle";
@@ -1729,7 +1732,7 @@ export function SidebarAgentWorkView({
           <header className="saw-header">
             <div className="saw-header-identity">
               <span
-                className={`saw-status-dot${isWorking && !isOffline ? " is-working" : isOffline || isDegraded ? " is-warn" : ""}`}
+                className={`saw-status-dot${isOffline || isDegraded ? " is-warn" : isWorking ? " is-working" : ""}`}
                 aria-hidden="true"
               />
               <span className="saw-agent-name" title={source.agentName}>

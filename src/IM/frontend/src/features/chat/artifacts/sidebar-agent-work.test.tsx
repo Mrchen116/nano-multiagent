@@ -590,4 +590,55 @@ describe("Sidebar Agent Work & Popover integration", () => {
     // Non-latest historical Dreaming turn defaults open and hydrates deferred feedback text.
     expect(await screen.findByTestId("sidebar-work-dreaming-feedback")).toHaveTextContent("Repair attempt 3 of 3: HYDRATED_GIT_ISSUE");
   });
+
+  it("uses warn dot instead of working dot when degraded+running and hides degraded banner when disabled", async () => {
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "running",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+          health: { state: "degraded", failure_category: "network_error" },
+        }));
+      }
+      return new Response(JSON.stringify(makeWorkView({
+        main_execution: "running",
+        health: { state: "degraded", failure_category: "network_error" },
+      })));
+    });
+    const first = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const pane = await screen.findByTestId("sidebar-agent-work");
+    const dot = pane.querySelector(".saw-status-dot");
+    expect(dot).toHaveClass("is-warn");
+    expect(dot).not.toHaveClass("is-working");
+    expect(screen.getByText(/该助手当前存在运行异常/)).toBeVisible();
+    first.unmount();
+
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 2, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "idle",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+          lifecycle_disabled: true, health: { state: "degraded", failure_category: "network_error" },
+        }));
+      }
+      return new Response(JSON.stringify(makeWorkView({
+        main_execution: "idle",
+        lifecycle_disabled: true,
+        health: { state: "degraded", failure_category: "network_error" },
+      })));
+    });
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    await screen.findByTestId("sidebar-agent-work");
+    expect(screen.queryByText(/该助手当前存在运行异常/)).toBeNull();
+  });
 });

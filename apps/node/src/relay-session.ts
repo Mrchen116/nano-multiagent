@@ -48,6 +48,7 @@ interface SessionOptions {
   reportPersonalAvailability(partition: RuntimePartition, available: boolean): Promise<void>;
   syncRuntimeTimeZone(): Promise<void>;
   recoverWakeups(): Promise<void>;
+  scheduleReceipts(): void;
 }
 
 /** Construct one connection. The owner starts it only after the product handlers are bound. */
@@ -199,6 +200,7 @@ export function createRelaySession(options: SessionOptions) {
             if (current()) await options.managed.flush();
             if (current()) await options.managedEventSources.flush();
             if (current()) await options.recoverWakeups();
+            if (current()) options.scheduleReceipts();
           });
           if (current()) await lifecycle.connected(true);
           if (current()) health.recovered();
@@ -262,6 +264,7 @@ export function createRelaySession(options: SessionOptions) {
   );
   const localWorkHub = new LocalWorkHub();
   inbox.onJournalAppended((event) => localWorkHub.publishJournalEvent(event));
+  inbox.onHealthChanged((agentId, health) => localWorkHub.publishHealth(agentId, health));
   const workSync = new WorkSync({
     nodeId: config.node.node_id,
     inbox,

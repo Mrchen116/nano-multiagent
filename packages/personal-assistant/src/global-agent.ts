@@ -599,6 +599,7 @@ export class GlobalAgent {
       return queue.task;
     }
     const task = (async () => {
+      let healthRetryNeeded = false;
       if (channel === 'im' && this.options.relay.ready !== false) {
         for (const report of this.options.inbox.pendingHealthReports()) {
           try {
@@ -615,6 +616,7 @@ export class GlobalAgent {
               this.options.onError(error);
               continue;
             }
+            healthRetryNeeded = true;
             this.options.onError(error);
             break;
           }
@@ -642,7 +644,7 @@ export class GlobalAgent {
           }
         }
       }
-      if (!deferred.length) queue.backoff = 1000;
+      if (!deferred.length && !healthRetryNeeded) queue.backoff = 1000;
       else if (!this.stopped) {
         queue.timer = setTimeout(() => {
           queue.timer = undefined;
@@ -2354,6 +2356,7 @@ export class GlobalAgent {
       await this.options.runtime.request('session.inbox-delivered.confirm',{sessionId:binding.sessionId,inputIds:result.inboxDelivered});
     }
     const prior=inbox.workCut(binding.sessionId);
+    const prevThroughSeq = prior?.throughSeq ?? -1;
     const throughSeq=result.throughSeq ?? store.cursor(binding.sessionId);
     const main=this.options.agents.find(agent=>agent.agentId===binding.agentId);
     const dsh=(main?.mainRuntime??'dsh')==='dsh';
@@ -2370,6 +2373,19 @@ export class GlobalAgent {
     if (prior && retries && (result.progress || retries.next?.retry) && prior.modelVersion===result.modelVersion && !result.workerChanges?.length &&
         !result.inboxDelivered?.length && !retries.finished.length && !stopped &&
         result.events.every(e=>['assistant/attempt','llm/retry','llm/retry-started'].includes(e.type))) {
+      if (inbox.readAgentHealth(binding.agentId)?.state === 'degraded') {
+        const firstOutputAttempt = result.events.find(
+          e => e.seq > prevThroughSeq && e.type === 'assistant/attempt' && typeof e.data.first_output_ms === 'number',
+        );
+        if (firstOutputAttempt) {
+          const ts = Math.max(firstOutputAttempt.data.first_output_ms as number, firstOutputAttempt.time ?? 0);
+          const healthWrite = inbox.saveHealthReport(binding.agentId, {
+            state: 'healthy',
+            occurred_at: new Date(ts).toISOString(),
+          });
+          if (healthWrite.queued) this.scheduleReceipts();
+        }
+      }
       inbox.commitWork(binding.sessionId,{...prior,throughSeq,retryState:retries.next},[]);
       publishProgress();
       return;
@@ -2400,6 +2416,11 @@ export class GlobalAgent {
     }
     const positioned: {seq: number; event: WorkDraft}[] = [];
     const wakeIds = new Set<string>();
+    // Coalesce health transitions across newly advanced events in this page so catch-up
+    // batches containing mid-turn output followed by turn/end(failed) never flash healthy.
+    let effectiveHealthState: 'healthy' | 'degraded' = inbox.readAgentHealth(binding.agentId)?.state ?? 'healthy';
+    let pendingHealthReport: Record<string, unknown> | undefined;
+    let needsReceiptSchedule = false;
     for (const event of events) {
       if (event.type === 'user/message') {
         const source = event.data.source as {channel?:string;messageId?:string;coalescedInboxIds?:string[]} | undefined;
@@ -2411,6 +2432,18 @@ export class GlobalAgent {
       const turn = typeof event.data.turn === 'number' ? event.data.turn : undefined;
       if (!stopped && event.type === 'compaction/end') inbox.clearSeenThreads(binding.sessionId);
       if (!stopped && event.type === 'tool/result') this.commitInboxRead(binding, event);
+      const isVerifiedModelProgress =
+        event.type === 'assistant/message'
+        || event.type === 'tool/call'
+        || event.type === 'tool/result'
+        || (event.type === 'assistant/attempt' && typeof event.data.first_output_ms === 'number');
+      if (!stopped && event.seq > prevThroughSeq && isVerifiedModelProgress && effectiveHealthState === 'degraded') {
+        const ts = event.type === 'assistant/attempt' && typeof event.data.first_output_ms === 'number'
+          ? Math.max(event.data.first_output_ms, event.time ?? 0)
+          : (event.time ?? this.clockNow());
+        pendingHealthReport = { state: 'healthy', occurred_at: new Date(ts).toISOString() };
+        effectiveHealthState = 'healthy';
+      }
       const run = result.modelRuns?.find(run => run.attempts.some(attempt => attempt.turn === turn));
       if (!stopped && event.type === 'turn/end') {
         const effectiveTurn = run?.turn ?? turn;
@@ -2425,7 +2458,8 @@ export class GlobalAgent {
         const occurred_at = new Date(event.time ?? this.clockNow()).toISOString();
         let failure: Record<string, unknown> | undefined;
         if (terminalKind === 'completed') {
-          inbox.saveHealthReport(binding.agentId, {state:'healthy', occurred_at});
+          pendingHealthReport = { state: 'healthy', occurred_at };
+          effectiveHealthState = 'healthy';
         } else if (isInterrupted) {
           failure = {error_code:terminalKind, occurred_at};
         } else {
@@ -2434,7 +2468,15 @@ export class GlobalAgent {
           const code = lastAttempt?.error?.code ?? terminal?.error?.code ?? terminal?.code;
           const message = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
           const model = lastAttempt?.route?.model ?? agentConfig?.model;
-          const classified = classifyAgentFailure({ code, message, model, mainRuntime:agentConfig?.mainRuntime });
+          // External CLI failures already ran CliMainRuntime's zero-token auth probe and wrote
+          // verified cli_auth_required / cli_rate_limited into error.code; omitting mainRuntime
+          // prevents regex re-escalation of downstream 401/403 text into cli_auth_required.
+          const classified = classifyAgentFailure({
+            code,
+            message,
+            model,
+            ...(dsh ? { mainRuntime: agentConfig?.mainRuntime } : {}),
+          });
           const turnId = effectiveTurn !== undefined ? String(effectiveTurn) : `seq:${event.seq}`;
           const details = {
             failure_category: classified.category,
@@ -2442,7 +2484,8 @@ export class GlobalAgent {
             turn_id: turnId,
             occurred_at,
           };
-          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details, detail: classified.detail});
+          pendingHealthReport = { state: 'degraded', ...details, detail: classified.detail };
+          effectiveHealthState = 'degraded';
           // Health is a short summary. The request owner can open the unabridged error in chat.
           failure = {...details, detail: message?.trim() ? message : code, ...(code ? {error_code:code} : {})};
         }
@@ -2457,7 +2500,7 @@ export class GlobalAgent {
         // Acknowledged reads and the as-yet unread dispatches are independent obligations.
         for (const inputId of wakeIds) inbox.settleWake(binding.sessionId,inputId,failure);
         wakeIds.clear();
-        this.scheduleReceipts();
+        needsReceiptSchedule = true;
       }
       const projected = projectWorkEvent(binding.sessionId, event, events);
       if (projected) {
@@ -2465,6 +2508,11 @@ export class GlobalAgent {
         positioned.push({seq: event.seq, event: this.workEvent(binding, `runtime:${event.seq}`, fact, turn, event.time)});
       }
     }
+    if (pendingHealthReport) {
+      const healthWrite = inbox.saveHealthReport(binding.agentId, pendingHealthReport);
+      if (healthWrite.queued) needsReceiptSchedule = true;
+    }
+    if (needsReceiptSchedule) this.scheduleReceipts();
     for (const {seq,turn,summary} of retries?.finished??[]) {
       const event=this.workEvent(binding,'retry:'+summary.segment_id,{type:'retry_summary',payload:summary},turn,summary.ended_ms);
       positioned.push({seq,event});
