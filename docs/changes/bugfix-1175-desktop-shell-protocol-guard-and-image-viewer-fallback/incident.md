@@ -67,7 +67,7 @@
    - `shell_protocol` 当前分别手写在 `apps/desktop/src/updater.rs`、`scripts/build-desktop-archives.py` 与 `tests/unit/test_desktop_packaging.py` 三处，没有单一事实源。
    - 虽然仓库已有 `scripts/contract-inventory/` 校验 Rust 挂载路由与 `desktop-http.ts` 一致，但**没有任何机械门禁在桌面宿主对外契约（路由、请求/响应 schema、启动上下文或窗口桥接）发生变化时检查 `shell_protocol` 是否同步演进**。因此每次新增或修改桌面宿主接口都依赖人工记忆，极易遗漏。
 4. **结构性根因二：宿主未向前端声明自身协议代次与可选能力**
-   - `apps/desktop/src/host_server/boot_context.rs` 注入前端的 `window.__CREWDEN_DESKTOP_BOOT__` 仅含零散布尔位（如 `readHistory: true`），既不包含宿主当前 `shellProtocol` 版本号，也没有统一的可选能力声明，使前端无法在调用原生增强能力前判断当前壳是否支持。
+   - `apps/desktop/src/host_server/boot_context.rs` 注入前端的 `window.__CREWDEN_DESKTOP__` 仅含零散布尔位（如 `readHistory: true`），既不包含宿主当前 `shellProtocol` 版本号，也没有统一的可选能力声明，使前端无法在调用原生增强能力前判断当前壳是否支持。
 
 ## 修复方向
 
