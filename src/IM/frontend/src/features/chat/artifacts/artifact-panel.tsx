@@ -166,10 +166,7 @@ export function ArtifactPanel({
     closeTab,
     closeOtherTabs,
     closeRightTabs,
-    setPanelWidth,
-    setView,
-    quoteToChat,
-    attachFileToChat,
+    setPanelWidth, setView, quoteToChat, attachFileToChat, activeConversation, onNavigateConversation,
   } = useArtifactWorkspace();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -846,6 +843,8 @@ export function ArtifactPanel({
           key={activeTab.key}
           source={activeTab.source}
           isDrawer={asDrawer}
+          activeConversation={activeConversation}
+          onNavigateConversation={onNavigateConversation}
           onNavigateFullWork={asDrawer ? closePanel : undefined}
         />
       ) : (

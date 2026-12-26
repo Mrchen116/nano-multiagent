@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>feat-1171 原型：工具三类锁定态与 Agent Work 双视图权限交互对齐</title>
+<style>
+  :root {
+    --im-bg: #f6f6f7;
+    --im-surface: #ffffff;
+    --im-surface-2: #f9fafb;
+    --im-border: #e6e8ec;
+    --im-border-soft: #eef0f3;
+    --im-text: #1c1f26;
+    --im-text-2: #5b6270;
+    --im-text-3: #8a92a1;
+    --im-accent: #6c47ff;
+    --im-accent-soft: #f2eeff;
+    --im-accent-lock-bg: #ede9fe;
+    --im-accent-lock-border: #b8a3ff;
+    --im-green: #16a34a;
+    --im-green-soft: #ecfdf3;
+    --im-amber: #b45309;
+    --im-amber-soft: #fffbeb;
+    --im-amber-border: #fcd34d;
+    --im-red: #dc2626;
+    --im-red-soft: #fef2f2;
+    --im-red-border: #fecaca;
+    --im-anno: #ff6b00;
+    --shadow-pop: 0 12px 30px rgba(17, 24, 39, 0.14);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    color: var(--im-text);
+    background: var(--im-bg);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+
+  /* Demo top control bar */
+  .demo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    background: #1c1f26;
+    color: #e5e7eb;
+    font-size: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .demo-title { font-weight: 700; color: #fff; margin-right: 2px; }
+  .demo-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #282d37;
+    padding: 3px;
+    border-radius: 8px;
+  }
+  .demo-btn {
+    border: 0;
+    background: transparent;
+    color: #cbd5e1;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .demo-btn:hover { color: #fff; background: #363d4a; }
+  .demo-btn.active { background: var(--im-accent); color: #fff; font-weight: 600; }
+  .demo-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #282d37;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .demo-toggle input { accent-color: var(--im-anno); margin: 0; }
+
+  /* Workspace container */
+  .stage {
+    padding: 18px 20px 36px;
+    max-width: 1240px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 1.02fr 1.18fr 400px;
+    gap: 16px;
+    align-items: start;
+  }
+  .stage.vp-sidebar {
+    max-width: 448px;
+    grid-template-columns: 1fr;
+    padding: 16px 14px;
+  }
+  .stage.vp-sidebar .col-cap,
+  .stage.vp-sidebar .col-full { display: none; }
+
+  .stage.vp-mobile {
+    max-width: 390px;
+    grid-template-columns: 1fr;
+    padding: 12px 12px 28px;
+    background: #eef0f5;
+    min-height: calc(100vh - 44px);
+  }
+
+  /* Panels */
+  .panel {
+    background: var(--im-surface);
+    border: 1px solid var(--im-border);
+    border-radius: 16px;
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+  .panel-head {
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--im-border-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .panel-title { margin: 0; font-size: 15px; font-weight: 700; }
+  .panel-sub { margin: 2px 0 0; font-size: 12px; color: var(--im-text-2); }
+  .panel-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* Tabs inside capability panel */
+  .sub-tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--im-border-soft);
+    padding: 0 16px;
+  }
+  .sub-tab {
+    border: 0;
+    background: transparent;
+    padding: 9px 4px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--im-text-2);
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    margin-bottom: -1px;
+  }
+  .sub-tab.active { color: var(--im-accent); border-bottom-color: var(--im-accent); font-weight: 600; }
+
+  /* Search input */
+  .search-input {
+    width: 100%;
+    padding: 7px 11px;
+    border: 1px solid var(--im-border);
+    border-radius: 9px;
+    font-size: 12.5px;
+    background: var(--im-surface-2);
+    color: var(--im-text);
+  }
+  .search-input:focus { outline: none; border-color: var(--im-accent); background: #fff; }
+
+  /* Tool rows */
+  .tool-list { display: flex; flex-direction: column; gap: 8px; position: relative; }
+  .tool-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border: 1px solid var(--im-border-soft);
+    border-radius: 11px;
+    background: #fff;
+    position: relative;
+  }
+  .tool-meta { min-width: 0; flex: 1; }
+  .tool-name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 600; color: var(--im-text); }
+  .tool-desc { font-size: 11.5px; color: var(--im-text-2); margin-top: 2px; }
+  .lock-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--im-accent-soft);
+    color: var(--im-accent);
+    border: 1px solid #ddd2ff;
+  }
+  .lock-tag.muted {
+    background: #f3f4f6;
+    color: var(--im-text-2);
+    border-color: #d8dce3;
+  }
+
+  /* Switches matching Crewden purple design system (--im-accent) */
+  .cap-switch {
+    width: 42px;
+    height: 23px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: #d1d5db;
+    position: relative;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .cap-switch .knob {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: #fff;
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+    transition: transform 0.14s;
+  }
+  .cap-switch .lock-ico {
+    display: none;
+    position: absolute;
+    font-size: 9.5px;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  /* Ordinary ON: solid --im-accent purple */
+  .cap-switch[aria-pressed="true"]:not([data-locked="true"]) {
+    background: var(--im-accent);
+  }
+  .cap-switch[aria-pressed="true"] .knob {
+    transform: translateX(19px);
+  }
+
+  /* Locked ON: soft muted purple tint + accent border + lock icon + cursor:pointer */
+  .cap-switch[data-locked="true"][aria-pressed="true"] {
+    background: var(--im-accent-lock-bg);
+    border-color: var(--im-accent-lock-border);
+    cursor: pointer;
+  }
+  .cap-switch[data-locked="true"][aria-pressed="true"] .knob {
+    background: var(--im-accent);
+  }
+  .cap-switch[data-locked="true"][aria-pressed="true"] .lock-ico {
+    display: inline-flex;
+    left: 5px;
+    color: var(--im-accent);
+  }
+
+  /* Locked OFF (plugin_requires_manager): soft gray track + subtle border + lock icon + cursor:pointer */
+  .cap-switch[data-locked="true"][aria-pressed="false"] {
+    background: #eef0f4;
+    border-color: #d0d5dd;
+    cursor: pointer;
+  }
+  .cap-switch[data-locked="true"][aria-pressed="false"] .knob {
+    background: #9ca3af;
+  }
+  .cap-switch[data-locked="true"][aria-pressed="false"] .lock-ico {
+    display: inline-flex;
+    right: 5px;
+    color: #6b7280;
+  }
+
+  /* Floating non-shifting 2s toast anchored near clicked row */
+  .cap-toast {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    background: #1f2430;
+    color: #fff;
+    font-size: 11.5px;
+    line-height: 1.35;
+    padding: 6px 10px;
+    border-radius: 8px;
+    box-shadow: 0 6px 18px rgba(17, 24, 39, 0.24);
+    white-space: normal;
+    width: max-content;
+    max-width: 280px;
+    pointer-events: none;
+    z-index: 25;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.14s, transform 0.14s;
+  }
+  .cap-toast.show { opacity: 1; transform: translateY(0); }
+
+  /* Buttons & badges */
+  .btn {
+    border: 1px solid var(--im-border);
+    background: #fff;
+    color: var(--im-text);
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--im-surface-2); }
+  .btn.stop-btn {
+    border-color: var(--im-red-border);
+    background: var(--im-red-soft);
+    color: var(--im-red);
+    font-weight: 600;
+  }
+  .btn.stop-btn:hover { background: #fee2e2; }
+  .btn.link-btn {
+    border-color: var(--im-amber-border);
+    background: #fff;
+    color: #92400e;
+    font-weight: 600;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .btn.link-btn:hover { background: #fef3c7; }
+  .btn.primary { background: var(--im-accent); border-color: var(--im-accent); color: #fff; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--im-surface-2);
+    color: var(--im-text-2);
+    border: 1px solid var(--im-border);
+    white-space: nowrap;
+  }
+  .badge.running { background: var(--im-green-soft); color: var(--im-green); border-color: #bbf7d0; }
+  .badge.amber { background: var(--im-amber-soft); color: var(--im-amber); border-color: var(--im-amber-border); }
+  .badge.stopped { background: #f3f4f6; color: #4b5563; border-color: #d1d5db; }
+
+  /* Full Work Toolbar & Turn */
+  .fw-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 16px;
+    background: var(--im-surface-2);
+    border-bottom: 1px solid var(--im-border-soft);
+    flex-wrap: wrap;
+  }
+  .segmented {
+    display: inline-flex;
+    background: #eceef2;
+    padding: 2px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .segmented span { padding: 3px 9px; border-radius: 6px; color: var(--im-text-2); }
+  .segmented span.active { background: #fff; color: var(--im-text); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+
+  .turn-card {
+    border: 1px solid var(--im-border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .turn-meta { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--im-text-2); }
+  .step-line { font-size: 12.5px; color: var(--im-text-2); display: flex; align-items: center; gap: 6px; }
+  .code-pill { font-family: ui-monospace, monospace; font-size: 11.5px; background: #f3f4f6; padding: 1px 6px; border-radius: 5px; color: var(--im-text); }
+
+  /* Read-only Permission Notice (Replaces PermissionCard disabled) */
+  .perm-notice {
+    border-radius: 11px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    position: relative;
+  }
+  .perm-notice.active-pending {
+    background: var(--im-amber-soft);
+    border: 1px solid var(--im-amber-border);
+  }
+  .perm-notice.historical {
+    background: #f5f6f8;
+    border: 1px solid var(--im-border);
+  }
+  .perm-notice.settled {
+    background: #f5fbf7;
+    border: 1px solid #ccebd7;
+  }
+  .perm-left { min-width: 0; flex: 1; }
+  .perm-title { font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .perm-detail { font-size: 12px; color: var(--im-text-2); margin-top: 2px; font-family: ui-monospace, monospace; }
+
+  .stop-feedback {
+    padding: 8px 12px;
+    border-radius: 9px;
+    font-size: 12px;
+    background: #f3f4f6;
+    color: var(--im-text);
+    border: 1px solid var(--im-border);
+    display: none;
+  }
+  .stop-feedback.show { display: block; }
+
+  /* Sidebar Work Panel */
+  .sb-launcher {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    background: var(--im-surface-2);
+    border-bottom: 1px solid var(--im-border-soft);
+    font-size: 11.5px;
+    color: var(--im-text-2);
+    flex-wrap: wrap;
+  }
+  .sb-chip {
+    border: 1px solid var(--im-border);
+    background: #fff;
+    color: var(--im-text-2);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .sb-chip.active {
+    background: var(--im-accent-soft);
+    border-color: var(--im-accent-lock-border);
+    color: var(--im-accent);
+    font-weight: 600;
+  }
+
+  .sb-perm-bar {
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--im-amber-soft);
+    border: 1px solid var(--im-amber-border);
+    font-size: 12px;
+    color: #92400e;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: relative;
+  }
+  .sb-perm-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .sb-footer {
+    margin-top: auto;
+    padding: 10px 14px;
+    border-top: 1px solid var(--im-border-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #fcfcfd;
+    border-radius: 0 0 16px 16px;
+    position: relative;
+  }
+  .sb-footer-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--im-text-2);
+    font-weight: 500;
+  }
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--im-green);
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+  }
+
+  /* Plugin Info box */
+  .plugin-help {
+    padding: 11px 13px;
+    border-radius: 10px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border-soft);
+    font-size: 12.5px;
+    color: var(--im-text-2);
+  }
+
+  /* Confirmation Modal */
+  .modal-bg {
+    position: fixed;
+    inset: 0;
+    background: rgba(17, 24, 39, 0.4);
+    display: none;
+    place-items: center;
+    z-index: 60;
+  }
+  .modal-bg.open { display: grid; }
+  .modal-box {
+    width: min(400px, 92%);
+    background: #fff;
+    border-radius: 15px;
+    border: 1px solid var(--im-border);
+    box-shadow: var(--shadow-pop);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Annotation tags */
+  .anno-tag {
+    display: none;
+    position: absolute;
+    top: -10px;
+    right: 10px;
+    background: var(--im-anno);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(255, 107, 0, 0.28);
+    z-index: 15;
+    pointer-events: none;
+  }
+  body.show-anno .anno-tag { display: inline-flex; }
+  body.show-anno .anno-outline { outline: 2px dashed rgba(255, 107, 0, 0.55); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <div class="demo-bar">
+    <span class="demo-title">feat-1171 原型</span>
+    <div class="demo-group" id="roleGroup">
+      <button class="demo-btn active" data-role="owner">助手 Owner</button>
+      <button class="demo-btn" data-role="non-owner-admin">非 Owner 团队管理员</button>
+    </div>
+    <div class="demo-group" id="chatCtxGroup">
+      <button class="demo-btn active" data-ctx="group">左侧：群聊</button>
+      <button class="demo-btn" data-ctx="other-dm">左侧：其他助手私聊</button>
+      <button class="demo-btn" data-ctx="agent-dm">左侧：本助手 1:1 私聊</button>
+    </div>
+    <div class="demo-group" id="permGroup">
+      <button class="demo-btn active" data-perm="active-pending">活跃待审批</button>
+      <button class="demo-btn" data-perm="historical-pending">历史未结算残留</button>
+      <button class="demo-btn" data-perm="settled">已允许终态</button>
+    </div>
+    <div class="demo-group" id="vpGroup">
+      <button class="demo-btn active" data-vp="desktop">桌面 1280</button>
+      <button class="demo-btn" data-vp="sidebar">侧栏 420</button>
+      <button class="demo-btn" data-vp="mobile">移动 390</button>
+    </div>
+    <label class="demo-toggle">
+      <input type="checkbox" id="annoToggle" />
+      <span>标出本次新增</span>
+    </label>
+  </div>
+
+  <main class="stage" id="stage">
+    <!-- Column 1: Capability Tools & Plugins -->
+    <section class="panel col-cap">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">助手能力</h2>
+          <p class="panel-sub">研发助手 · 全局模式 · 已启用 6 项工具</p>
+        </div>
+      </div>
+      <div class="sub-tabs">
+        <button class="sub-tab active" data-cap-tab="tools">能力管理</button>
+        <button class="sub-tab" data-cap-tab="plugins">插件</button>
+      </div>
+      <div class="panel-body" id="capBody"></div>
+    </section>
+
+    <!-- Column 2: Full Work Page -->
+    <section class="panel col-full">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">研发助手 · 工作记录</h2>
+          <p class="panel-sub" id="fwSub">运行中 · 本机节点在线</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px" id="fwHeaderRight">
+          <span class="badge running" id="fwStatusBadge">运行中</span>
+          <button class="btn" id="fwDisableBtn" title="停用整个助手">停用</button>
+        </div>
+      </div>
+
+      <div class="fw-toolbar anno-outline">
+        <span class="anno-tag">工具栏「停止本轮」区分顶栏「停用」</span>
+        <div class="segmented">
+          <span class="active">工作记录</span>
+          <span>原生轨迹</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button class="btn">刷新</button>
+          <button class="btn stop-btn" id="fwStopBtn">■ 停止本轮</button>
+        </div>
+      </div>
+
+      <div class="panel-body">
+        <div class="stop-feedback" id="fwStopFeedback"></div>
+        <div class="turn-card">
+          <div class="turn-meta">
+            <span><strong>第 12 轮</strong> · 来自群聊「产品研发协作群」</span>
+            <span id="fwTurnTime">工作了 14 秒</span>
+          </div>
+          <div class="step-line">▸ 运行 2 条命令 · 读取 3 项</div>
+          <div class="step-line">命令 <span class="code-pill">git status && pnpm test</span></div>
+
+          <div class="perm-notice active-pending anno-outline" id="fwPermBox"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Column 3: Sidebar Work -->
+    <section class="panel col-sb" style="min-height: 460px;">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">右侧工作台 · Work</h2>
+          <p class="panel-sub" id="sbSub">研发助手 · 实时同步</p>
+        </div>
+        <button class="btn" style="font-size:11.5px;padding:4px 8px">完整工作记录 ↗</button>
+      </div>
+
+      <div class="sb-launcher anno-outline">
+        <span class="anno-tag">候选零 404（仅有权查看的全局助手）</span>
+        <span>本会话可查：</span>
+        <button class="sb-chip active">研发助手</button>
+        <button class="sb-chip">小助手（PA）</button>
+      </div>
+
+      <div class="panel-body" style="flex:1">
+        <div class="stop-feedback" id="sbStopFeedback"></div>
+        <div class="step-line"><strong>工作了 14 秒</strong></div>
+        <div class="step-line">• 已思考（1.8s）</div>
+        <div class="step-line">• 执行 <span class="code-pill">bash</span> · 240ms</div>
+
+        <div class="sb-perm-bar anno-outline" id="sbPermBar"></div>
+      </div>
+
+      <div class="sb-footer anno-outline" id="sbFooter"></div>
+    </section>
+  </main>
+
+  <!-- Shared Stop Confirmation Modal -->
+  <div class="modal-bg" id="stopModal">
+    <div class="modal-box">
+      <h3 class="panel-title">停止本轮执行？</h3>
+      <p style="margin:0;color:var(--im-text-2);font-size:13px">
+        将中断「研发助手」当前正在进行的本轮工作并暂缓待办任务。助手保持在线状态，不会停用该助手。
+      </p>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+        <button class="btn" id="cancelStopBtn">取消</button>
+        <button class="btn stop-btn" id="confirmStopBtn">确认停止本轮</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const state = {
+  role: "owner",
+  chatCtx: "group",
+  permState: "active-pending",
+  vp: "desktop",
+  capTab: "tools",
+  search: "",
+  stopped: false,
+  tools: [
+    { id: "bash", desc: "在工作区执行终端命令", on: true, locked: false, tag: "", reason: "" },
+    { id: "web_search", desc: "联网检索公开信息", on: false, locked: false, tag: "", reason: "" },
+    { id: "send_message", desc: "向对话发送消息", on: true, locked: true, tag: "基础", plugin: "", reason: "「send_message」为当前模式基础固定能力，无法关闭" },
+    { id: "task_graph", desc: "维护与推进任务图节点", on: true, locked: true, tag: "特性依赖", plugin: "", reason: "已启用「任务图」特性，请先关闭该特性后再关闭此工具" },
+    { id: "github_create_pr", desc: "由工作区插件 github-tools 提供", on: true, locked: true, tag: "插件", plugin: "github-tools", reason: "由插件「github-tools」提供，请前往「插件」页停用或卸载该插件" },
+    { id: "jira_sync", desc: "由工作区插件 jira-bridge 提供（需开启插件管理）", on: false, locked: true, tag: "插件", plugin: "jira-bridge", reason: "请先启用「插件开发与管理」以激活插件「jira-bridge」的工具" }
+  ]
+};
+
+let toastTimer = null;
+
+function showRowToast(rowEl, msg) {
+  document.querySelectorAll(".cap-toast").forEach(t => t.remove());
+  const toast = document.createElement("div");
+  toast.className = "cap-toast";
+  toast.textContent = msg;
+  rowEl.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.add("show"));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.remove("show");
+    setTimeout(() => toast.remove(), 180);
+  }, 2000);
+}
+
+function renderCap() {
+  const body = document.getElementById("capBody");
+  if (state.capTab === "plugins") {
+    body.innerHTML = `
+      <div class="plugin-help anno-outline" style="position:relative">
+        <span class="anno-tag">自洽说明：在此页停用或卸载</span>
+        插件安装在当前助手的私有目录中，仅作用于本助手。如需关闭某个插件提供的工具，请在此页停用或卸载该插件。
+      </div>
+      <div class="tool-list">
+        <div class="tool-row">
+          <div class="tool-meta">
+            <div class="tool-name-line"><span class="tool-name">github-tools</span><span class="badge running">已启用</span></div>
+            <div class="tool-desc">提供 PR 创建与代码审查工具</div>
+          </div>
+          <button class="btn">停用</button>
+        </div>
+        <div class="tool-row">
+          <div class="tool-meta">
+            <div class="tool-name-line"><span class="tool-name">jira-bridge</span><span class="badge">已安装</span></div>
+            <div class="tool-desc">同步项目单据状态</div>
+          </div>
+          <button class="btn">卸载</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const q = state.search.trim().toLowerCase();
+  const filtered = state.tools.filter(t =>
+    !q ||
+    t.id.toLowerCase().includes(q) ||
+    t.tag.toLowerCase().includes(q) ||
+    (t.plugin && t.plugin.toLowerCase().includes(q)) ||
+    t.desc.toLowerCase().includes(q)
+  );
+
+  body.innerHTML = `
+    <input class="search-input" id="toolSearch" placeholder="搜索工具名、来源标签（基础 / 特性依赖 / 插件）或插件名" value="${state.search}" />
+    <div class="tool-list anno-outline" id="toolList">
+      <span class="anno-tag">紫色系三类锁定态（含插件关锁）· 点击弹 2s 不挤位提示</span>
+      ${filtered.map(t => `
+        <div class="tool-row" data-tool-id="${t.id}">
+          <div class="tool-meta">
+            <div class="tool-name-line">
+              <span class="tool-name">${t.id}</span>
+              ${t.tag ? `<span class="lock-tag ${!t.on ? "muted" : ""}">🔒 ${t.tag}</span>` : ""}
+            </div>
+            <div class="tool-desc">${t.desc}</div>
+          </div>
+          <button
+            class="cap-switch"
+            type="button"
+            aria-pressed="${t.on ? "true" : "false"}"
+            ${t.locked ? 'data-locked="true"' : ""}
+            title="${t.locked ? t.reason : "点击切换"}"
+          >
+            <span class="lock-ico">🔒</span>
+            <span class="knob"></span>
+          </button>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  const searchEl = document.getElementById("toolSearch");
+  searchEl.oninput = (e) => {
+    state.search = e.target.value;
+    renderCap();
+    const el = document.getElementById("toolSearch");
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  };
+
+  body.querySelectorAll(".tool-row").forEach(row => {
+    const id = row.dataset.toolId;
+    const tool = state.tools.find(t => t.id === id);
+    const sw = row.querySelector(".cap-switch");
+    sw.onclick = () => {
+      if (tool.locked) {
+        showRowToast(row, tool.reason);
+      } else {
+        tool.on = !tool.on;
+        renderCap();
+      }
+    };
+  });
+}
+
+function renderWork() {
+  const isOwner = state.role === "owner";
+  const isRunning = !state.stopped && state.permState === "active-pending";
+
+  // Header & Toolbar
+  document.getElementById("fwDisableBtn").style.display = isOwner ? "inline-flex" : "none";
+  const badge = document.getElementById("fwStatusBadge");
+  if (state.stopped) {
+    badge.className = "badge stopped";
+    badge.textContent = "已停止";
+    document.getElementById("fwSub").textContent = "本轮已由管理者停止 · 本机节点在线";
+  } else if (state.permState === "active-pending") {
+    badge.className = "badge amber";
+    badge.textContent = "等待审批";
+    document.getElementById("fwSub").textContent = "等待工具权限确认 · 本机节点在线";
+  } else {
+    badge.className = "badge running";
+    badge.textContent = "空闲";
+    document.getElementById("fwSub").textContent = "本机节点在线";
+  }
+
+  const fwStopBtn = document.getElementById("fwStopBtn");
+  fwStopBtn.style.display = (isOwner && isRunning) ? "inline-flex" : "none";
+
+  const fwFb = document.getElementById("fwStopFeedback");
+  const sbFb = document.getElementById("sbStopFeedback");
+  fwFb.classList.toggle("show", state.stopped);
+  sbFb.classList.toggle("show", state.stopped);
+  fwFb.textContent = "本轮已停止，相关进行中任务已暂缓。";
+  sbFb.textContent = "本轮已停止，相关进行中任务已暂缓。";
+
+  // Full Work Read-Only Permission Notice
+  const fwPerm = document.getElementById("fwPermBox");
+  if (state.permState === "active-pending" && !state.stopped) {
+    fwPerm.className = "perm-notice active-pending anno-outline";
+    fwPerm.innerHTML = `
+      <span class="anno-tag">活跃待审只读条（替代灰色僵尸卡）</span>
+      <div class="perm-left">
+        <div class="perm-title">
+          <span class="badge amber">等待审批</span>
+          <span>bash</span>
+        </div>
+        <div class="perm-detail">rm -rf ./tmp-build && pnpm build</div>
+      </div>
+      ${isOwner
+        ? `<button class="btn link-btn" onclick="alert('跳转至与「研发助手」的 1:1 私聊处理审批')">前往聊天处理 →</button>`
+        : `<span class="badge">等待管理者确认</span>`}
+    `;
+  } else if (state.permState === "historical-pending" || (state.permState === "active-pending" && state.stopped)) {
+    fwPerm.className = "perm-notice historical anno-outline";
+    fwPerm.innerHTML = `
+      <span class="anno-tag">历史未结算残留：中性只读无跳转</span>
+      <div class="perm-left">
+        <div class="perm-title">
+          <span class="badge">历史未结算审批记录</span>
+          <span>bash</span>
+        </div>
+        <div class="perm-detail">rm -rf ./tmp-build && pnpm build</div>
+      </div>
+      <span style="font-size:11.5px;color:var(--im-text-3)">该轮已结束</span>
+    `;
+  } else {
+    fwPerm.className = "perm-notice settled anno-outline";
+    fwPerm.innerHTML = `
+      <span class="anno-tag">已结案终态：紧凑只读记录</span>
+      <div class="perm-left">
+        <div class="perm-title">
+          <span class="badge running">已允许</span>
+          <span>bash</span>
+        </div>
+        <div class="perm-detail">pnpm --filter @nano/im-frontend test</div>
+      </div>
+      <span style="font-size:11.5px;color:var(--im-text-3)">由管理者确认</span>
+    `;
+  }
+
+  // Sidebar Work Pending Notice
+  const sbPerm = document.getElementById("sbPermBar");
+  if (state.permState === "active-pending" && !state.stopped) {
+    sbPerm.style.display = "flex";
+    if (state.chatCtx === "agent-dm" && isOwner) {
+      sbPerm.innerHTML = `
+        <span class="anno-tag">左侧即目标 1:1 私聊</span>
+        <div>等待审批：<strong>bash</strong>（请在左侧聊天处理）</div>
+      `;
+    } else if (isOwner) {
+      sbPerm.innerHTML = `
+        <span class="anno-tag">跨会话提示 + Owner 快捷跳转</span>
+        <div>等待审批：<strong>bash</strong>（审批卡已发送至你与「研发助手」的 1:1 私聊）</div>
+        <div class="sb-perm-actions">
+          <span style="font-size:11px;opacity:.85">当前左侧非该助手私聊</span>
+          <button class="btn link-btn" onclick="alert('切换左侧会话至「研发助手」1:1 私聊')">去私聊处理 →</button>
+        </div>
+      `;
+    } else {
+      sbPerm.innerHTML = `
+        <span class="anno-tag">非 Owner 访客准确文案</span>
+        <div>等待管理者审批：<strong>bash</strong>（将由助手管理者在其私聊处理）</div>
+      `;
+    }
+  } else {
+    sbPerm.style.display = "none";
+  }
+
+  // Sidebar Work Footer (Live dot vs Eye icon)
+  const sbFooter = document.getElementById("sbFooter");
+  if (isOwner) {
+    sbFooter.innerHTML = `
+      <span class="anno-tag">Owner：实时状态点 + 实时工作流</span>
+      <span class="sb-footer-label"><span class="live-dot"></span>实时工作流</span>
+      ${isRunning ? `<button class="btn stop-btn" id="sbStopBtn">■ 停止</button>` : `<span style="font-size:11.5px;color:var(--im-text-3)">空闲</span>`}
+    `;
+    const sbStop = document.getElementById("sbStopBtn");
+    if (sbStop) sbStop.onclick = openStopModal;
+  } else {
+    sbFooter.innerHTML = `
+      <span class="anno-tag">非 Owner：眼睛图标 + 只读工作流，无停止按钮</span>
+      <span class="sb-footer-label">👁 只读工作流 · 仅查看</span>
+    `;
+  }
+}
+
+function openStopModal() { document.getElementById("stopModal").classList.add("open"); }
+function closeStopModal() { document.getElementById("stopModal").classList.remove("open"); }
+
+function renderAll() {
+  const stage = document.getElementById("stage");
+  stage.classList.toggle("vp-sidebar", state.vp === "sidebar");
+  stage.classList.toggle("vp-mobile", state.vp === "mobile");
+  renderCap();
+  renderWork();
+}
+
+// Wire demo bar
+document.querySelectorAll("#roleGroup .demo-btn").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#roleGroup .demo-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.role = b.dataset.role;
+    state.stopped = false;
+    renderAll();
+  };
+});
+document.querySelectorAll("#chatCtxGroup .demo-btn").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#chatCtxGroup .demo-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.chatCtx = b.dataset.ctx;
+    renderAll();
+  };
+});
+document.querySelectorAll("#permGroup .demo-btn").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#permGroup .demo-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.permState = b.dataset.perm;
+    state.stopped = false;
+    renderAll();
+  };
+});
+document.querySelectorAll("#vpGroup .demo-btn").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#vpGroup .demo-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.vp = b.dataset.vp;
+    renderAll();
+  };
+});
+document.querySelectorAll(".sub-tab").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll(".sub-tab").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.capTab = b.dataset.capTab;
+    renderCap();
+  };
+});
+document.getElementById("annoToggle").onchange = (e) => { document.body.classList.toggle("show-anno", e.target.checked); };
+document.getElementById("fwStopBtn").onclick = openStopModal;
+document.getElementById("cancelStopBtn").onclick = closeStopModal;
+document.getElementById("confirmStopBtn").onclick = () => {
+  state.stopped = true;
+  closeStopModal();
+  renderWork();
+};
+
+renderAll();
+</script>
+</body>
+</html>

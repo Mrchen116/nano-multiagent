@@ -4,7 +4,7 @@ import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop
 import { registerDesktopSidebarLinkOpener } from "../../../desktop/desktop-link-router";
 import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
-import type { AttachmentAnnotationAnchor } from "../chat-types";
+import type { AttachmentAnnotationAnchor, Conversation } from "../chat-types";
 import {
   baseNameFromPath,
   canonicalArtifactKey,
@@ -137,6 +137,8 @@ export type TabCloseInterceptor = (tab: ArtifactTab) => boolean | Promise<boolea
 
 export interface ArtifactWorkspaceContextValue {
   conversationId: string | null;
+  activeConversation: Conversation | null;
+  onNavigateConversation?: (conversationId: string) => void;
   isOpen: boolean;
   isExpanded: boolean;
   view: ArtifactPanelView;
@@ -240,19 +242,23 @@ function pushClosedTabs(existing: ArtifactTab[], removed: ArtifactTab[]): Artifa
 /** Per-(account, conversation) state provider for the side-by-side Artifact Workspace. */
 export function ArtifactWorkspaceProvider({
   conversationId,
+  activeConversation = null,
   conversationSupportsAnnotations = true,
   inventory,
   workCandidates = [],
   defaultTerminalAgentId = null,
+  onNavigateConversation,
   onPanelOpen,
   onTabClosed,
   children,
 }: {
   conversationId: string | null;
+  activeConversation?: Conversation | null;
   conversationSupportsAnnotations?: boolean;
   inventory: ConversationArtifactItem[];
   workCandidates?: SidebarWorkCandidate[];
   defaultTerminalAgentId?: string | null;
+  onNavigateConversation?(conversationId: string): void;
   onPanelOpen?(): void;
   onTabClosed?(tab: ArtifactTab): void;
   children: React.ReactNode;
@@ -1224,6 +1230,8 @@ export function ArtifactWorkspaceProvider({
   const value = useMemo<ArtifactWorkspaceContextValue>(
     () => ({
       conversationId,
+      activeConversation,
+      onNavigateConversation,
       isOpen: convState.isOpen,
       isExpanded,
       view: convState.view,
@@ -1276,6 +1284,8 @@ export function ArtifactWorkspaceProvider({
     }),
     [
       conversationId,
+      activeConversation,
+      onNavigateConversation,
       convState.isOpen,
       isExpanded,
       convState.view,

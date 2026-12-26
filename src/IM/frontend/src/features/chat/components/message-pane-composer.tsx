@@ -32,6 +32,8 @@ export function MessagePaneComposerHost({
   mentionCandidates,
   slashSkills,
   slashCommands,
+  singleThreadAgentIds,
+  conversationAgentIds,
   onDraftPatch,
   onAddFiles,
   onRemoveUpload,
@@ -57,6 +59,8 @@ export function MessagePaneComposerHost({
   mentionCandidates: MentionCandidate[];
   slashSkills: SlashSkillCandidate[];
   slashCommands: SlashCommandCandidate[];
+  singleThreadAgentIds?: ReadonlySet<string>;
+  conversationAgentIds?: readonly string[];
   onDraftPatch: (patch: Partial<ComposerSnapshot>) => void;
   onAddFiles: (files: File[]) => void;
   onRemoveUpload: (item: ComposerUpload) => void;
@@ -106,6 +110,8 @@ export function MessagePaneComposerHost({
       mentionCandidates={mentionCandidates}
       slashSkills={slashSkills}
       slashCommands={slashCommands}
+      singleThreadAgentIds={singleThreadAgentIds}
+      conversationAgentIds={conversationAgentIds}
       renderReplyPreview={reply => replyPreview(reply, conversationParticipants, zh, directory)}
       onDraftPatch={onDraftPatch}
       onAddFiles={onAddFiles}
