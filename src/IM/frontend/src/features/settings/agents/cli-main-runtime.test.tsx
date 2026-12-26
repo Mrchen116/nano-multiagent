@@ -142,14 +142,14 @@ describe("cli main runtime frontend UX", () => {
     const { rerender } = render(
       <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,
     );
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("独立 AI 安全审核");
-    expect(screen.getByText(/团队公开协作时不会运行独立 AI 防注入与防泄密复查/)).toBeVisible();
-    expect(screen.getByText(/确定性硬边界/)).toBeVisible();
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(screen.getByText(/同事可以直接找它聊天/)).toBeVisible();
+    expect(screen.getByText(/日常权限控制始终生效/)).toBeVisible();
 
     rerender(<CollaborationScopeField value="owner_only" personal mainRuntime="codex" onChange={vi.fn()} />);
     const notice = screen.getByTestId("pa-external-cli-risk-notice");
-    expect(notice).toHaveTextContent("转发给团队/项目助手");
-    expect(notice).not.toHaveTextContent("团队公开协作时不会运行");
+    expect(notice).toHaveTextContent("私有模式 · 仅你可见");
+    expect(notice).not.toHaveTextContent("同事可以直接找它聊天");
 
     rerender(<CollaborationScopeField value="team" personal mainRuntime="dsh" onChange={vi.fn()} />);
     expect(screen.queryByTestId("pa-external-cli-risk-notice")).not.toBeInTheDocument();
@@ -335,10 +335,10 @@ describe("cli main runtime frontend UX", () => {
   it.each(["codex", "claude", "antigravity", "acp:studio"] as const)("shows the privacy trade-off before confirming %s and follows scope", async runtime => {
     renderSetup([{ ...READY_CODEX, runtime }, UNAUTH_CLAUDE]);
     const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    expect(note).toHaveTextContent("独立 AI 安全审核");
-    expect(note).toHaveTextContent("LLM API");
+    expect(note).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(note).toHaveTextContent("模型 API");
     fireEvent.click(screen.getByRole("button", {name:/私有/}));
-    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("转发给团队/项目助手");
+    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("私有模式 · 仅你可见");
     expect(screen.getByRole("button", {name:"创建个人助手"})).toBeEnabled();
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     expect(await screen.findByTestId("onboarding-cli-option-claude")).not.toHaveTextContent("未登录");

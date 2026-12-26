@@ -158,19 +158,19 @@ export function AgentOverviewPanel({
   const offline = resolveDeviceStatus(nodeState) === "offline";
   const guardrailSummary = guardrail?.enabled
     ? zh
-      ? `独立 AI 安全审核（${guardrail.model_display_name || guardrail.model || "默认模型"}）${offline ? " · 离线缓存" : ""}`
-      : `Independent AI safety review (${guardrail.model_display_name || guardrail.model || "default"})${offline ? " · last known" : ""}`
+      ? `AI 安全把关（${guardrail.model_display_name || guardrail.model || "默认模型"}）${offline ? " · 离线缓存" : ""}`
+      : `AI safety review (${guardrail.model_display_name || guardrail.model || "default"})${offline ? " · last known" : ""}`
     : !external
       ? zh
-        ? "独立 AI 安全审核（跟随助手模型）"
-        : "Independent AI safety review (follows assistant model)"
+        ? "AI 安全把关（跟随助手模型）"
+        : "AI safety review (follows assistant model)"
       : offline && !guardrail
         ? zh
           ? "电脑离线（暂无法确认）"
           : "Offline (unconfirmed)"
         : zh
-          ? `仅基础规则保护（未配置 LLM API）${offline ? " · 离线缓存" : ""}`
-          : `Basic rule protection only (no LLM API)${offline ? " · last known" : ""}`;
+          ? `未配模型 API（基础权限生效中）${offline ? " · 离线缓存" : ""}`
+          : `No model API (standard permissions active)${offline ? " · last known" : ""}`;
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} agentStatus={agentStatus} onView={() => onOpen("work")} />}

@@ -960,17 +960,17 @@ export function DesktopLocalComputerCard({
             <h3>{text("安全审核模型", "Safety review model")}</h3>
             <p className="hint">
               {text(
-                "覆盖个人助手防注入/防泄密、电脑操作审核与内置引擎工具审批；有可用 LLM API 即自动启用，也可在此指定专用轻量模型。",
-                "Covers PA anti-injection/disclosure review, computer-use review, and built-in tool approval. Enabled automatically once any LLM API is added; optionally pin a dedicated lightweight model here.",
+                "用于对外协作时的隐私与安全复查以及电脑操作审核；配好模型 API 后会自动开启，也可在此指定轻量专用模型。",
+                "Used for AI privacy and safety checks in team chats and computer actions. Turns on automatically once a model API is added; optionally pick a dedicated lightweight model here.",
               )}
             </p>
             {(inspect.registered_models ?? []).length === 0 ? (
               <div className="desktop-server-callout warn" data-testid="desktop-guardrail-zero-api-guide" style={{ margin: 0 }}>
-                <strong>{text("未启用独立 AI 安全审核（本机尚未配置 LLM API）", "Independent AI safety review is off (no LLM API configured)")}</strong>
+                <strong>{text("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)")}</strong>
                 <div style={{ fontSize: 12.5, color: "var(--im-text-muted)", marginTop: 4 }}>
                   {text(
-                    "即使助手使用外部引擎，只要添加任意轻量 LLM API，全本机助手即可自动获得独立 AI 安全审核。",
-                    "Add any lightweight LLM API on this computer to automatically enable independent AI safety review for external-engine assistants.",
+                    "如果主要自己使用外部助手，可以不配模型 API；需要和同事协作或在操作电脑前多一层 AI 把关时，添一个轻量模型 API 就会自动开启。",
+                    "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
                   )}
                 </div>
                 {inspect.node_id && (
@@ -980,7 +980,7 @@ export function DesktopLocalComputerCard({
                       data-testid="desktop-guardrail-add-api-link"
                       to={`/settings/models?node=${encodeURIComponent(inspect.node_id)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
                     >
-                      {text("前往「模型」添加轻量 LLM API", "Add lightweight LLM API under Models")}
+                      {text("前往「模型」添加轻量模型 API", "Add a lightweight model API under Models")}
                     </Link>
                   </div>
                 )}

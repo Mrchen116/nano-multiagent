@@ -93,14 +93,14 @@ export function ModelsPage() {
             <div className="pa-guardrail-head">
               <strong>
                 {guardrailCompleted
-                  ? text('独立 AI 安全审核已自动开启！', 'Independent AI safety review is now enabled!')
-                  : text('为外部引擎补配轻量 LLM API（开启独立 AI 安全审核）', 'Add a lightweight LLM API for independent AI safety review')}
+                  ? text('AI 安全把关已自动开启', 'AI safety review is now on')
+                  : text('配置轻量模型 API，开启 AI 安全把关', 'Add a lightweight model API for AI safety review')}
               </strong>
             </div>
             <p>
               {guardrailCompleted
-                ? text('这台电脑上所有外部引擎助手已自动启用独立 AI 安全审核，原有外部引擎保持不变。', 'Independent AI safety review is now active for all external-engine assistants on this computer without changing their engine.')
-                : text('添加任意轻量模型服务后，这台电脑上的外部引擎助手将自动获得入站防注入、外发防泄密与电脑操作审核，不会改变助手原有的外部引擎。', 'Adding any lightweight LLM API automatically enables inbound anti-injection, outbound disclosure, and computer-use review without changing your assistants’ external engine.')}
+                ? text('这台电脑的 AI 隐私与安全把关已生效，可以返回原页面继续。', 'AI privacy and safety review is now active on this computer. You can return to the previous page.')
+                : text('连好任意轻量模型服务后，助手在和同事协作或操作电脑时会自动多一层隐私与安全把关。', 'Once connected, assistants on this computer automatically get an extra AI privacy and safety check for team chats and computer actions.')}
             </p>
             {safeReturnTo && (
               <div className="pa-guardrail-actions">

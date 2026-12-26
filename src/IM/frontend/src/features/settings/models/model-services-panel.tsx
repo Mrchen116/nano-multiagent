@@ -667,8 +667,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         {data && data.services.length === 1 && (
           <p data-testid="model-remove-last-guardrail-warning" style={{ fontWeight: 600 }}>
             {text(
-              '注意：这是该电脑上最后一个 LLM API 服务商。移除后，此电脑上所有外部引擎助手将退回基础规则保护，独立 AI 安全审核（防注入、防泄密与电脑操作审核）将关闭。',
-              'Warning: this is the last LLM API provider on this computer. Removing it disables independent AI safety review and returns external-engine assistants to basic rule protection only.',
+              '注意：这是这台电脑上最后一个模型 API。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。',
+              'Note: this is the last model API on this computer. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply).',
             )}
           </p>
         )}
@@ -677,8 +677,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       {heading && !!data?.services.length && !offline && <p className="model-list-hint">
         {data.guardrail?.enabled
           ? text(
-              `独立 AI 安全审核已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「电脑详情」中调整。`,
-              `Independent AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust it in Computer settings.`,
+              `AI 安全把关已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；可在「电脑详情」中调整。`,
+              `AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}); adjust it in Computer settings.`,
             )
           : text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
       </p>}
@@ -720,12 +720,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           </details>
         </div>;
         }) : !offline && <div className="model-empty" data-testid="models-empty-dual-purpose">
-          <h3>{text('还没有配置 LLM API 模型服务', 'No LLM API model services yet')}</h3>
-          <p>{text('在这台电脑添加 LLM API 服务有两个用途：', 'Adding an LLM API service on this computer serves two purposes:')}</p>
+          <h3>{text('还没有配置模型 API 服务', 'No model API services yet')}</h3>
+          <p>{text('在这台电脑添加模型 API 服务有两个用途：', 'Adding a model API service on this computer serves two purposes:')}</p>
           <p style={{ marginTop: 6 }}>
             {text(
-              '1. 作为内置引擎助手的主模型；2. 即使助手使用 Codex / Claude Code / Antigravity / 自定义 ACP 等外部引擎，添加任意轻量 LLM API 即可自动为全电脑开启独立 AI 安全审核（个人助手防注入、防泄密与电脑操作审核）。',
-              '1. Power built-in engine assistants; 2. Even if your assistants run on external engines (Codex, Claude Code, Antigravity, or custom ACP), adding any lightweight LLM API automatically enables independent AI safety review (PA anti-injection, disclosure review, and computer-use review) node-wide.',
+              '1. 供内置引擎助手直接对话；2. 为这台电脑开启 AI 隐私与安全把关，在助手和同事协作或操作电脑前多一层复查。',
+              '1. Power built-in engine assistants; 2. Turn on AI privacy and safety checks on this computer for team chats and computer actions.',
             )}
           </p>
         </div>}

@@ -183,15 +183,15 @@ describe("feat-1168 guardrail & harness UX", () => {
       </QueryClientProvider>,
     );
 
-    // Step 3 opens with zero-API amber risk warning and keep-engine CTA
+    // Step 3 opens with zero-API calm amber heads-up and model API CTA
     const warning = await screen.findByTestId("onboarding-pa-cli-risk-notice");
     expect(warning).toHaveAttribute("data-guardrail-state", "rule_only");
     const cta = within(warning).getByTestId("pa-guardrail-configure-api-btn");
-    expect(cta).toHaveTextContent("保留当前外部引擎");
+    expect(cta).toHaveTextContent("配置轻量模型 API 开启把关");
 
     // Click CTA -> jumps to Step 2 API tab with guardrail context banner
     fireEvent.click(cta);
-    expect(await screen.findByTestId("onboarding-guardrail-api-banner")).toHaveTextContent("为主引擎");
+    expect(await screen.findByTestId("onboarding-guardrail-api-banner")).toHaveTextContent("继续使用");
 
     // Add DeepSeek API key and save
     const keyInput = await screen.findByLabelText(/API 密钥|API Key/i);
@@ -200,7 +200,7 @@ describe("feat-1168 guardrail & harness UX", () => {
 
     // Automatically returns to Step 3 with green guardrail enabled and external CLI preserved
     const enabledCard = await screen.findByTestId("pa-guardrail-enabled");
-    expect(enabledCard).toHaveTextContent("独立 AI 安全审核已开启");
+    expect(enabledCard).toHaveTextContent("AI 安全把关已开启");
     expect(enabledCard).toHaveTextContent("DeepSeek Chat");
 
     fireEvent.click(screen.getByRole("button", { name: "创建个人助手" }));

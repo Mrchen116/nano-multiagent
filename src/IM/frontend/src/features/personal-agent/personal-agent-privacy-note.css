@@ -13,13 +13,13 @@
 }
 
 .pa-guardrail-card.warning {
-  background: #fffbeb;
-  border-color: #f59e0b;
-  box-shadow: 0 2px 10px rgba(217, 119, 6, 0.08);
+  background: #fdfaf3;
+  border-color: #e6c68b;
+  box-shadow: 0 1px 6px rgba(180, 120, 24, 0.06);
 }
 
 .pa-guardrail-card.warning .pa-guardrail-head svg {
-  color: #d97706;
+  color: #c27803;
 }
 
 .pa-guardrail-card.enabled {
@@ -99,9 +99,9 @@
   gap: 6px;
   padding: 6px 12px;
   border-radius: 8px;
-  border: 1px solid #d97706;
+  border: 1px solid #d4a762;
   background: #ffffff;
-  color: #92400e;
+  color: #7c4a03;
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
@@ -110,8 +110,8 @@
 }
 
 .pa-guardrail-cta:hover {
-  background: #fef3c7;
-  border-color: #b45309;
+  background: #fbf3e0;
+  border-color: #b7791f;
 }
 
 .pa-guardrail-card.private .pa-guardrail-cta {

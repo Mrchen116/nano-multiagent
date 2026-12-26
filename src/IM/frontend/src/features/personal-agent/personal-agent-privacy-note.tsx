@@ -67,7 +67,7 @@ export function PersonalAgentPrivacyNote({
       <div className="pa-guardrail-strip enabled" data-testid="pa-guardrail-enabled" data-guardrail-state="enabled">
         <ShieldCheck size={16} aria-hidden="true" />
         <div className="pa-guardrail-strip-body">
-          <strong>{text('独立 AI 安全审核已开启', 'Independent AI safety review is on')}</strong>
+          <strong>{text('AI 安全把关已开启', 'AI safety review is on')}</strong>
           <span>
             {text(`审核模型：${modelLabel}`, `Review model: ${modelLabel}`)}
             {offline ? text(' · 电脑离线（上次状态）', ' · Offline (last known)') : ''}
@@ -83,9 +83,9 @@ export function PersonalAgentPrivacyNote({
       <div className="pa-guardrail-card offline" data-testid={testId} data-guardrail-state="offline_unknown">
         <div className="pa-guardrail-head">
           <ShieldOff size={16} aria-hidden="true" />
-          <strong>{text('电脑当前离线，暂无法确认独立 AI 安全审核状态', 'Computer offline — safety review status unavailable')}</strong>
+          <strong>{text('电脑当前离线，暂无法确认 AI 安全把关状态', 'Computer offline — safety review status unavailable')}</strong>
         </div>
-        <p>{text('恢复在线后将自动同步此电脑的 LLM API 与独立安全审核状态。', 'Reconnect this computer to refresh its LLM API and independent safety review status.')}</p>
+        <p>{text('恢复在线后会自动同步这台电脑的模型与安全把关状态。', 'Reconnect this computer to refresh its model and safety review status.')}</p>
       </div>
     );
   }
@@ -101,32 +101,32 @@ export function PersonalAgentPrivacyNote({
       return (
         <div className="pa-guardrail-strip enabled" data-testid="pa-guardrail-enabled" data-guardrail-state="enabled">
           <ShieldCheck size={16} aria-hidden="true" />
-          <div className="pa-guardrail-strip-body">
-            <strong>{text('独立 AI 安全审核已开启', 'Independent AI safety review is on')}</strong>
-            <span>
-              {modelLabel} · {sourceTag}
-              {offline ? text(' · 离线只读（上次状态）', ' · Offline (last known)') : ''}
-            </span>
-          </div>
+        <div className="pa-guardrail-strip-body">
+          <strong>{text('AI 安全把关已开启', 'AI safety review is on')}</strong>
+          <span>
+            {modelLabel} · {sourceTag}
+            {offline ? text(' · 离线只读（上次状态）', ' · Offline (last known)') : ''}
+          </span>
         </div>
-      );
-    }
-    return (
-      <div className="pa-guardrail-card enabled" data-testid="pa-guardrail-enabled" data-guardrail-state="enabled">
-        <div className="pa-guardrail-head">
-          <ShieldCheck size={16} aria-hidden="true" />
-          <strong>{text('独立 AI 安全审核已开启', 'Independent AI safety review is on')}</strong>
-          <span className="pa-guardrail-pill enabled">{sourceTag}</span>
-          {offline && <span className="pa-guardrail-pill muted">{text('离线缓存', 'Last known')}</span>}
-        </div>
-        <p>
-          {text(
-            `当前审核模型：${modelLabel}。即使使用外部引擎，同事来信防注入、外发/图片防泄密审核与电脑操作审核均由独立模型自动复查。`,
-            `Active review model: ${modelLabel}. Even with an external engine, inbound anti-injection, outbound disclosure (including images), and computer-use actions are automatically reviewed.`,
-          )}
-        </p>
       </div>
     );
+  }
+  return (
+    <div className="pa-guardrail-card enabled" data-testid="pa-guardrail-enabled" data-guardrail-state="enabled">
+      <div className="pa-guardrail-head">
+        <ShieldCheck size={16} aria-hidden="true" />
+        <strong>{text('AI 安全把关已开启', 'AI safety review is on')}</strong>
+        <span className="pa-guardrail-pill enabled">{sourceTag}</span>
+        {offline && <span className="pa-guardrail-pill muted">{text('离线缓存', 'Last known')}</span>}
+      </div>
+      <p>
+        {text(
+          `当前由 ${modelLabel} 自动把关：同事发来消息、助手对外发送内容/图片，以及需要操作电脑时，都会先做一次隐私与安全复查。`,
+          `Reviewed automatically by ${modelLabel}: teammate messages, outbound replies or images, and computer actions get an extra privacy and safety check.`,
+        )}
+      </p>
+    </div>
+  );
   }
 
   // Zero LLM API on external engine:
@@ -138,7 +138,7 @@ export function PersonalAgentPrivacyNote({
         data-testid="pa-guardrail-configure-api-btn"
         onClick={onConfigureGuardrailApi}
       >
-        {text('配置轻量 LLM API 开启审核（保留当前外部引擎）', 'Add lightweight LLM API (keep current engine)')}
+        {text('配置轻量模型 API 开启把关', 'Add a lightweight model API')}
       </button>
     ) : nodeId ? (
       <Link
@@ -146,7 +146,7 @@ export function PersonalAgentPrivacyNote({
         data-testid="pa-guardrail-configure-api-link"
         to={buildGuardrailModelsHref(nodeId, returnTo)}
       >
-        {text('配置轻量 LLM API 开启审核（保留当前外部引擎）', 'Add lightweight LLM API (keep current engine)')}
+        {text('配置轻量模型 API 开启把关', 'Add a lightweight model API')}
       </Link>
     ) : null
   ) : null;
@@ -157,7 +157,7 @@ export function PersonalAgentPrivacyNote({
       <div className="pa-guardrail-card private" data-testid={testId} data-guardrail-state="rule_only_private">
         <div className="pa-guardrail-head">
           <ShieldOff size={16} aria-hidden="true" />
-          <strong>{text('当前仅基础规则保护（私有模式）', 'Basic rule protection only (Private scope)')}</strong>
+          <strong>{text('私有模式 · 仅你可见', 'Private · Only visible to you')}</strong>
           {offline && <span className="pa-guardrail-pill muted">{text('离线缓存', 'Last known')}</span>}
         </div>
         <p>{t('agents.form.behavior.paPrivateEngineNotice')}</p>
@@ -166,18 +166,18 @@ export function PersonalAgentPrivacyNote({
     );
   }
 
-  // Team public scope with zero LLM API: default-expanded prominent amber risk card (non-blocking)!
+  // Team public scope with zero LLM API: default-expanded calm amber heads-up (non-blocking)
   return (
     <div
       className="pa-guardrail-card warning"
       role="region"
-      aria-label={text('独立 AI 安全审核未开启风险提示', 'Independent AI safety review off risk warning')}
+      aria-label={text('对外协作隐私把关提示', 'Team collaboration privacy notice')}
       data-testid={testId}
       data-guardrail-state="rule_only"
     >
       <div className="pa-guardrail-head">
         <ShieldAlert size={17} aria-hidden="true" />
-        <strong>{text('未开启独立 AI 安全审核（仅基础规则保护）', 'Independent AI safety review is off (basic rule protection only)')}</strong>
+        <strong>{text('对外协作建议加一层 AI 隐私把关', 'Add AI privacy review for team chats')}</strong>
         {offline && <span className="pa-guardrail-pill muted">{text('离线缓存', 'Last known')}</span>}
       </div>
       <p>

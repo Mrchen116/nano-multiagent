@@ -576,12 +576,12 @@ enum PersonalAssistantPrivacyNotice {
         switch self {
         case .team:
             return isCreating
-                ? L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。你仍可直接创建，也建议随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. You can still create now, or add a lightweight LLM API anytime while keeping your external engine.")
-                : L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查，存在私人信息外泄风险。建议随时为这台电脑补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet. Inbound anti-injection and outbound privacy review won’t run during team collaboration, which carries a risk of private disclosure. Add a lightweight LLM API on this computer anytime while keeping your external engine.")
+                ? L("你当前选了「团队公开」，同事可以直接找助手聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。", "Team public is selected, so teammates can chat with this assistant directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.")
+                : L("助手当前对团队公开，同事可以直接找它聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。", "This assistant is currently open to your team, so teammates can chat with it directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.")
         case .unknownTeam:
-            return L("这台电脑尚未配置 LLM API，团队公开协作时不会运行独立 AI 防注入与防泄密复查。可随时补配轻量 LLM API 开启独立审核（无需更换外部引擎）。", "No LLM API is configured on this computer yet, so independent AI safety review won’t run during team collaboration. Add a lightweight LLM API anytime while keeping your external engine.")
+            return L("助手当前对团队公开，但尚未配置模型 API，对外回复前暂时没有额外的 AI 隐私复查。", "This assistant is open to your team, and without a model API on this computer there is no extra AI privacy check before it replies to others.")
         case .privateForwarding:
-            return L("私有模式仅对你自己和名下助手可见；如需为转发给团队/项目助手的内容或电脑操作增加独立 AI 安全复查，可随时为这台电脑补配轻量 LLM API（无需更换外部引擎）。", "Private scope is visible only to you and your own assistants. Add a lightweight LLM API on this computer anytime for independent AI safety review without changing your external engine.")
+            return L("当前只有你能找到这个助手，日常可放心使用。以后如果想开启团队协作，或希望它在操作电脑、转发内容给其他公开助手前多一层 AI 把关，随时配一个轻量模型 API 即可。", "Only you can see and chat with this assistant, so everyday solo use is ready to go. Add a lightweight model API anytime if you later enable team collaboration or want extra AI checks before computer actions or forwarding to public assistants.")
         }
     }
 }
@@ -599,10 +599,10 @@ struct PersonalAssistantPrivacyNote: View {
     var body: some View {
         if offline && guardrail == nil {
             VStack(alignment: .leading, spacing: 6) {
-                Label(L("电脑当前离线，暂无法确认独立 AI 安全审核状态", "Computer offline — safety review status unavailable"), systemImage: "shield.slash")
+                Label(L("电脑当前离线，暂无法确认 AI 安全把关状态", "Computer offline — safety review status unavailable"), systemImage: "shield.slash")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(L("恢复在线后将自动同步此电脑的 LLM API 与独立安全审核状态。", "Reconnect this computer to refresh its LLM API and independent safety review status."))
+                Text(L("恢复在线后会自动同步这台电脑的模型与安全把关状态。", "Reconnect this computer to refresh its model and safety review status."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -618,7 +618,7 @@ struct PersonalAssistantPrivacyNote: View {
             VStack(alignment: .leading, spacing: compact ? 3 : 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
-                    Text(L("独立 AI 安全审核已开启", "Independent AI safety review is on"))
+                    Text(L("AI 安全把关已开启", "AI safety review is on"))
                         .font(.subheadline.weight(.semibold))
                     if offline {
                         CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
@@ -626,7 +626,7 @@ struct PersonalAssistantPrivacyNote: View {
                 }
                 Text(compact
                      ? "\(modelLabel) · \(sourceText)"
-                     : L("当前审核模型：\(modelLabel)（\(sourceText)）。即使使用外部引擎，同事来信防注入、外发/图片防泄密审核与电脑操作审核均由独立模型自动复查。", "Active review model: \(modelLabel) (\(sourceText)). Even with an external engine, inbound anti-injection, outbound/image privacy checks, and computer-use actions are automatically reviewed."))
+                     : L("当前由 \(modelLabel) 自动把关：同事发来消息、助手对外发送内容/图片，以及需要操作电脑时，都会先做一次隐私与安全复查。", "Reviewed automatically by \(modelLabel): teammate messages, outbound replies or images, and computer actions get an extra privacy and safety check."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -642,8 +642,8 @@ struct PersonalAssistantPrivacyNote: View {
                     Image(systemName: isWarning ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
                         .foregroundStyle(isWarning ? .orange : .secondary)
                     Text(isWarning
-                         ? L("未开启独立 AI 安全审核（仅基础规则保护）", "Independent AI safety review is off (basic rules only)")
-                         : L("当前仅基础规则保护（私有模式）", "Basic rule protection only (Private scope)"))
+                         ? L("对外协作建议加一层 AI 隐私把关", "Add AI privacy review for team chats")
+                         : L("私有模式 · 仅你可见", "Private · Only visible to you"))
                         .font(.subheadline.weight(.semibold))
                     if offline {
                         CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
@@ -652,14 +652,16 @@ struct PersonalAssistantPrivacyNote: View {
                 Text(notice.message(isCreating: isCreating))
                     .font(.footnote)
                     .foregroundStyle(.primary)
-                Text(L("确定性硬边界（聊天权限矩阵、排除会话、黑名单、外部事件拦截与系统剪贴板保护）仍全程强制生效；补配任意轻量 LLM API 后，全电脑所有外部引擎助手将自动启用独立 AI 安全审核。", "Deterministic boundaries (chat access matrix, excluded chats, blocked contacts, external-event fail-closed, and clipboard protection) always stay enforced. Adding any lightweight LLM API automatically enables independent review node-wide."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if isWarning {
+                    Text(L("日常权限控制始终生效——如果主要自己用，可以把协作范围改为「私有」（仅自己可见），或随时在设置里限定它能看的聊天。需要和同事协作时，配一个轻量模型 API 即可自动开启把关。", "Your regular permission controls always apply—if it’s mainly for personal use, switch the scope to Private or limit which chats it can see in settings. When collaborating with teammates, adding a lightweight model API turns on automatic AI privacy checks."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if !offline, let client, let nodeID, !nodeID.isEmpty {
                     NavigationLink {
                         ModelServicesView(client: client, nodeID: nodeID, nodeName: nodeName)
                     } label: {
-                        Text(L("配置轻量 LLM API 开启审核（保留当前外部引擎）", "Add lightweight LLM API (keep current engine)"))
+                        Text(L("配置轻量模型 API 开启把关", "Add a lightweight model API"))
                             .font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -669,10 +671,10 @@ struct PersonalAssistantPrivacyNote: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background((isWarning ? Color.orange.opacity(0.1) : NanoTheme.canvas), in: RoundedRectangle(cornerRadius: 12))
+            .background((isWarning ? Color.orange.opacity(0.07) : NanoTheme.canvas), in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 if isWarning {
-                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

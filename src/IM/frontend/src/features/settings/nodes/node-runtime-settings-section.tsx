@@ -358,8 +358,8 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "管理这台电脑开放的执行引擎以及全节点独立 AI 安全审核模型（覆盖个人助手防注入/防泄密、电脑操作审核与内置引擎工具审批）。修改后立即生效。",
-          "Manage enabled execution engines and the node-wide independent AI safety review model (PA anti-injection/disclosure, computer use, and built-in tool approval). Changes apply live.",
+          "管理这台电脑可用的执行引擎，以及用于对外协作隐私把关与电脑操作复查的模型。修改后立即生效。",
+          "Manage enabled execution engines and the model used for AI privacy checks in team chats and computer actions. Changes apply live.",
         )}
       </p>
 
@@ -544,12 +544,12 @@ export function NodeRuntimeSettingsSection({
                 data-testid="node-guardrail-zero-api-guide"
               >
                 <div className="pa-guardrail-head">
-                  <strong>{text("未启用独立 AI 安全审核（尚未配置 LLM API）", "Independent AI safety review is off (no LLM API configured)")}</strong>
+                  <strong>{text("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)")}</strong>
                 </div>
                 <p>
                   {text(
-                    "只要为这台电脑添加任意轻量 LLM API，即可自动为所有外部引擎助手开启独立 AI 安全审核（个人助手防注入/防泄密与电脑操作审核），无需更换助手引擎。",
-                    "Add any lightweight LLM API on this computer to automatically enable independent AI safety review (PA anti-injection/disclosure and computer use) for all external-engine assistants.",
+                    "如果主要自己使用外部助手，可以不配模型 API；需要让助手和同事协作，或在操作电脑前多一层 AI 把关时，给电脑添一个轻量模型 API 就会自动开启。",
+                    "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
                   )}
                 </p>
                 <div className="pa-guardrail-actions">
@@ -558,7 +558,7 @@ export function NodeRuntimeSettingsSection({
                     data-testid="node-guardrail-add-api-link"
                     to={`/settings/models?node=${encodeURIComponent(nodeId)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
                   >
-                    {text("前往「模型」添加轻量 LLM API", "Add lightweight LLM API under Models")}
+                    {text("前往「模型」添加轻量模型 API", "Add a lightweight model API under Models")}
                   </Link>
                 </div>
               </div>

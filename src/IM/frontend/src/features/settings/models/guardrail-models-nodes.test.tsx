@@ -74,7 +74,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
     );
 
     const link = await screen.findByTestId("node-guardrail-add-api-link");
-    expect(screen.getByText(/未启用独立 AI 安全审核（尚未配置 LLM API）/)).toBeVisible();
+    expect(screen.getByText(/尚未开启 AI 安全把关（未配模型 API）/)).toBeVisible();
     expect(screen.queryByLabelText("安全审核模型")).toBeNull();
     expect(link).toHaveAttribute(
       "href",
@@ -177,7 +177,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
     expect(screen.getByTestId("model-item-guardrail-badge")).toHaveTextContent("✓ 安全审核");
 
     await userEvent.click(screen.getByRole("button", { name: "移除 DeepSeek" }));
-    expect(await screen.findByTestId("model-remove-last-guardrail-warning")).toHaveTextContent("独立 AI 安全审核");
+    expect(await screen.findByTestId("model-remove-last-guardrail-warning")).toHaveTextContent("AI 安全把关");
 
     const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -203,8 +203,8 @@ describe("feat-1168 guardrail models & nodes UX", () => {
         onSubmit={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("acp-mode-auto-hint")).toHaveTextContent(/自动审批|auto/);
-    expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/仅供该 ACP 引擎子进程私用/);
+    expect(screen.getByTestId("acp-mode-auto-hint")).toHaveTextContent(/帮我审批|auto/);
+    expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/只供这个 ACP 引擎自己使用/);
 
     rerender(
       <CustomAcpWorkerModal
@@ -221,7 +221,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
         onSubmit={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("acp-mode-auto-hint")).toHaveTextContent(/自动审批|auto/);
-    expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/不会作为平台级独立 AI 安全审核/);
+    expect(screen.getByTestId("acp-mode-auto-hint")).toHaveTextContent(/帮我审批|auto/);
+    expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/不会用于平台的安全把关/);
   });
 });

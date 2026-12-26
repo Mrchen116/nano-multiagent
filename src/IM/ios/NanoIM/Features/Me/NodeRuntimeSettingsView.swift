@@ -142,20 +142,20 @@ struct NodeRuntimeSettingsView: View {
 
                 CrewdenSection(
                     L("安全审核模型", "Safety review model"),
-                    footer: L("统一用于全电脑的工具审批、外部引擎同事来信防注入、外发/图片防泄密审核与电脑操作审核；默认自动使用节点默认模型，也可指定轻量专用模型。", "Used node-wide for tool approval, inbound anti-injection, outbound/image privacy review, and computer-use review. Defaults to the node's default model or a dedicated lightweight model.")
+                    footer: L("用于对外协作时的隐私与安全复查以及电脑操作审核；默认自动跟随电脑默认模型，也可指定轻量专用模型。", "Used for AI privacy and safety checks during team collaboration and computer actions. Defaults to this computer's default model or a dedicated lightweight model.")
                 ) {
                     if models.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             CrewdenRow(
-                                L("未配置 LLM API（仅基础规则保护）", "No LLM API configured (basic rules only)"),
-                                subtitle: L("配置任意轻量 LLM API 后，全电脑所有外部引擎助手将自动启用独立 AI 安全审核，无需更换外部引擎。", "Add any lightweight LLM API to automatically enable independent AI safety review for all external-engine assistants without switching engines."),
+                                L("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)"),
+                                subtitle: L("如果主要自己使用外部助手，可以不配模型 API；需要和同事协作，或在操作电脑前多一层 AI 把关时，添一个轻量模型 API 即可自动开启。", "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions."),
                                 symbol: "exclamationmark.shield",
                                 tone: .warm
                             )
                             NavigationLink {
                                 ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
                             } label: {
-                                Text(L("前往模型设置补配 LLM API", "Open Model Services to add LLM API"))
+                                Text(L("前往模型设置添加模型 API", "Add model API under Models"))
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.crewdenSecondaryFull)

@@ -184,7 +184,7 @@ struct ModelServicesView: View {
             Button(L("保留服务", "Keep service"), role: .cancel) { removing = nil }
         } message: {
             if (state.status?.services.count ?? 0) <= 1 {
-                Text(L("这是这台电脑最后一个模型服务。移除后，全电脑的独立 AI 安全审核将关闭并降级为仅基础规则保护（外部引擎助手仍可继续运行）。在用模型需先为对应助手更换。", "This is the last model service on this computer. Removing it turns off independent AI safety review node-wide (falling back to basic rule protection while external-engine assistants keep running). Switch any assistants using its models first."))
+                Text(L("这是这台电脑上最后一个模型服务。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。在用模型需先为对应助手更换。", "This is the last model service on this computer. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply). Switch any assistants using its models first."))
             } else {
                 Text(removing?.provider == "openai-codex"
                     ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
@@ -213,7 +213,7 @@ struct ModelServicesView: View {
                     VStack(spacing: 10) {
                         CrewdenIconBadge(symbol: "cpu", tone: .brand, size: 42)
                         Text(L("还没有模型服务", "No model services yet")).font(.headline)
-                        Text(L("模型服务同时支持两种用途：供内置引擎助手对话，以及为本机所有外部引擎自动开启独立 AI 安全审核（同事防注入、外发防泄密、电脑操作审核）。", "Model services power both built-in engine chats and automatic independent AI safety review (anti-injection, privacy checks, computer-use review) for all external-engine assistants on this computer."))
+                        Text(L("模型服务可同时用于内置助手对话，以及为这台电脑开启 AI 隐私与安全把关（对外协作复查与电脑操作审核）。", "Model services power built-in engine chats and turn on AI privacy and safety checks on this computer for team chats and computer actions."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                         Button(L("添加服务", "Add service")) { state.open() }
                             .buttonStyle(.crewdenPrimary)

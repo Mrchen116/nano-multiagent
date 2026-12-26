@@ -665,13 +665,13 @@ export function OnboardingPage() {
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
             {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('补配轻量 LLM API 开启安全审核', 'Add lightweight LLM API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2>{!addingGuardrailApi && <p className="onboarding-sub">{text('外部引擎（本机 CLI / 自定义 ACP）与 LLM API 可同时配置、互不冲突：任选其一即可开始，也可随时补配轻量 LLM API 开启独立 AI 安全审核。', 'Local external engines (CLI / custom ACP) and LLM APIs work together—pick either to start, and add a lightweight LLM API anytime for independent AI safety review.')}</p>}
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('配置轻量模型 API 开启安全把关', 'Add a lightweight model API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2>{!addingGuardrailApi && <p className="onboarding-sub">{text('本机工具（如 Codex / Claude Code）和模型 API 可以同时配、互不冲突：任选一种就能直接开始，之后也可以随时补充另一种。', 'Local tools (like Codex / Claude Code) and model APIs work together—pick either to start, and add the other anytime.')}</p>}
             {addingGuardrailApi && (
               <div className="desktop-server-callout" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }} data-testid="onboarding-guardrail-api-banner">
                 <span>
                   {text(
-                    `完成后将保留「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」为主引擎，并自动为全电脑开启独立 AI 安全审核。`,
-                    `Your "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" main engine will stay selected, and independent AI safety review will turn on automatically.`,
+                    `完成后会自动回到创建页，继续使用「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」，并开启 AI 隐私与安全把关。`,
+                    `Once saved, you’ll return to setup with "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" selected and AI safety review enabled.`,
                   )}
                 </span>
                 <button type="button" className="onboarding-link" data-testid="onboarding-guardrail-cancel-btn" onClick={cancelAddGuardrailApi}>

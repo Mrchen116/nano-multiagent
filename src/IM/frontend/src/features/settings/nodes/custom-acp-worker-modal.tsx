@@ -370,8 +370,8 @@ export function CustomAcpWorkerModal({
             />
             <div className="acp-modal-callout info" data-testid="acp-mode-auto-hint">
               {text(
-                "权限模式建议：外部引擎各自管理单机工具权限，Crewden 不在其上叠加第二层工具审批。为兼顾安全与流畅体验，建议按目标引擎文档填写类似 auto /「帮我审批」的权限模式（不同引擎名称可能不同，留空则沿用其默认模式）。",
-                "Permission mode tip: external engines manage their own single-machine tool permissions without a second host tool gate. For the best balance of safety and smoothness, consider setting an auto / approval-assist mode supported by your engine (leave empty for default).",
+                "权限模式小建议：外部引擎各自负责本机的工具确认，Crewden 不会再多弹一层重复审批。为了既安全又顺手，建议按该引擎文档填一个类似 auto /「帮我审批」的权限模式（留空则用引擎默认设置）。",
+                "Permission mode tip: external engines manage their own local tool approvals without an extra duplicate prompt from Crewden. For a good balance of safety and smoothness, consider setting an auto / approval-assist mode supported by your engine (leave empty for its default).",
               )}
             </div>
           </div>
@@ -396,8 +396,8 @@ export function CustomAcpWorkerModal({
             </span>
             <div className="acp-modal-callout neutral" data-testid="acp-env-guardrail-note">
               {text(
-                "边界说明：此处环境变量仅供该 ACP 引擎子进程私用，不会作为平台级独立 AI 安全审核（LLM Gate）的凭据；如需为该电脑开启独立安全审核，请在「模型」页添加轻量 LLM API。",
-                "Boundary: these environment variables are private to this ACP engine subprocess and are never used as platform LLM Gate credentials. To enable independent AI safety review on this computer, add a lightweight LLM API under Models.",
+                "提示：这里的环境变量只供这个 ACP 引擎自己使用，不会用于平台的安全把关；想给电脑开启 AI 安全把关，请在「模型」页添加一个轻量模型 API。",
+                "Note: these environment variables are private to this ACP engine and are not used for platform safety review. To enable AI safety review on this computer, add a lightweight model API under Models.",
               )}
             </div>
 
