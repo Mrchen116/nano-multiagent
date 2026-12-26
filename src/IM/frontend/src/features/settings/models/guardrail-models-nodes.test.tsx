@@ -192,7 +192,16 @@ describe("feat-1168 guardrail models & nodes UX", () => {
     expect(screen.getAllByTestId("models-return-to-origin-btn")).toHaveLength(1);
   });
 
-  it("shows mode auto-approval hint and private env boundary note in CustomAcpWorkerModal for create and edit", () => {
+  it("shows mode auto-approval hint and private env boundary note in CustomAcpWorkerModal for create and edit", async () => {
+    const user = userEvent.setup();
+    const onProbe = vi.fn().mockResolvedValue({
+      available: true,
+      outcome: "ready",
+      available_modes: [{ id: "auto", name: "Auto" }],
+      default_mode: "auto",
+      models: ["model-a"],
+      default_model: "model-a",
+    });
     const { rerender } = render(
       <CustomAcpWorkerModal
         open
@@ -201,11 +210,15 @@ describe("feat-1168 guardrail models & nodes UX", () => {
         submitting={false}
         errorMessage={null}
         onClose={vi.fn()}
+        onProbe={onProbe}
         onSubmit={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("acp-mode-auto-hint")).toHaveTextContent(/帮我审批|auto/);
     expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/只供这个 ACP 引擎自己使用/);
+    await user.type(screen.getByLabelText("显示名称"), "Studio ACP");
+    await user.type(screen.getByLabelText("可执行命令"), "studio-acp");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    expect(await screen.findByTestId("acp-mode-auto-hint")).toHaveTextContent(/帮我审批|auto/);
 
     rerender(
       <CustomAcpWorkerModal

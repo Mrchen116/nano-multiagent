@@ -1122,6 +1122,12 @@ export function CustomAcpWorkerModal({
         ) : (
           renderNoModesFallback(Boolean(trimmedMode))
         )}
+        <div className="acp-modal-callout info" data-testid="acp-mode-auto-hint">
+          {text(
+            "权限模式小建议：外部引擎各自负责本机的工具确认，Crewden 不会再多弹一层重复审批。为了既安全又顺手，可按需选择类似 auto / 自动审批类的权限模式，或保持跟随引擎默认。",
+            "Permission mode tip: external engines manage their own local tool approvals without an extra duplicate prompt from Crewden. Choose an auto / approval-assist mode if offered, or keep engine default.",
+          )}
+        </div>
       </div>
     );
   }
