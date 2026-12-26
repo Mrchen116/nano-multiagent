@@ -10,6 +10,7 @@ import {
   desktopQueries,
 } from '../../packages/product-contracts/src/desktop-http.js';
 import { desktopBootGlobal, desktopBootPayload } from '../../packages/product-contracts/src/desktop-local-wire.js';
+import { DESKTOP_SHELL_PROTOCOL } from '../../packages/product-contracts/src/node-update.js';
 import {
   desktopNavigation,
   desktopShellReady,
@@ -61,11 +62,12 @@ function serializeZodSchema(schema: z.ZodType, customMarker?: string): unknown {
 }
 
 /**
- * Extract normalized TypeScript type definitions for `interface Bodies` in
+ * Extract normalized TypeScript definitions for `interface Bodies` in
  * `packages/product-contracts/src/desktop-http.ts` and all transitively referenced
- * declarations within `packages/product-contracts/src/`. Comments and whitespace
- * are stripped so formatting edits never trigger false positives while any field
- * addition, removal, rename, or type change deterministically alters the fingerprint.
+ * types, named/star re-exports, and `typeof <schema>` Zod value declarations inside
+ * `packages/product-contracts/src/`. Comments and whitespace are stripped so formatting
+ * edits never trigger false positives while any request field addition, removal, rename,
+ * or schema change deterministically alters the fingerprint.
  */
 export function extractDesktopHttpBodiesContract(root: string): Record<string, unknown> {
   const contractsSrcDir = resolve(root, 'packages/product-contracts/src');
@@ -90,34 +92,103 @@ export function extractDesktopHttpBodiesContract(root: string): Record<string, u
   const normalizeText = (node: ts.Node, sf: ts.SourceFile) =>
     printer.printNode(ts.EmitHint.Unspecified, node, sf).replace(/\s+/g, ' ').trim();
 
-  // Index declarations and relative imports per file inside packages/product-contracts/src.
-  type DeclInfo = { file: string; name: string; node: ts.DeclarationStatement };
-  const fileIndex = new Map<string, { decls: Map<string, DeclInfo>; imports: Map<string, { targetFile: string; importedName: string }> }>();
+  type DeclInfo = { file: string; name: string; node: ts.Node };
+  type FileIndex = {
+    decls: Map<string, DeclInfo>;
+    imports: Map<string, { targetFile: string; importedName: string }>;
+    reExports: Map<string, { targetFile: string; exportedName: string }>;
+    starExports: string[];
+  };
+  const fileIndex = new Map<string, FileIndex>();
 
-  const indexFile = (sf: ts.SourceFile) => {
+  const resolveRelTs = (fromFile: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null;
+    const base = resolve(dirname(fromFile), spec.replace(/\.js$/, '.ts'));
+    if (existsSync(base)) return base;
+    const idx = resolve(dirname(fromFile), spec, 'index.ts');
+    return existsSync(idx) ? idx : base;
+  };
+
+  const indexFile = (sf: ts.SourceFile): FileIndex => {
     if (fileIndex.has(sf.fileName)) return fileIndex.get(sf.fileName)!;
     const decls = new Map<string, DeclInfo>();
     const imports = new Map<string, { targetFile: string; importedName: string }>();
+    const reExports = new Map<string, { targetFile: string; exportedName: string }>();
+    const starExports: string[] = [];
+
     for (const stmt of sf.statements) {
       if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isEnumDeclaration(stmt)) {
         decls.set(stmt.name.text, { file: sf.fileName, name: stmt.name.text, node: stmt });
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name)) {
+            decls.set(decl.name.text, { file: sf.fileName, name: decl.name.text, node: decl });
+          }
+        }
+      } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        decls.set(stmt.name.text, { file: sf.fileName, name: stmt.name.text, node: stmt });
       } else if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const spec = stmt.moduleSpecifier.text;
-        if (!spec.startsWith('.')) continue;
-        const candidate = resolve(dirname(sf.fileName), spec.replace(/\.js$/, '.ts'));
+        const targetFile = resolveRelTs(sf.fileName, stmt.moduleSpecifier.text);
+        if (!targetFile) continue;
         const clause = stmt.importClause;
         if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
           for (const el of clause.namedBindings.elements) {
             const localName = el.name.text;
             const importedName = el.propertyName?.text ?? localName;
-            imports.set(localName, { targetFile: candidate, importedName });
+            imports.set(localName, { targetFile, importedName });
           }
+        }
+      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const targetFile = resolveRelTs(sf.fileName, stmt.moduleSpecifier.text);
+        if (!targetFile) continue;
+        if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+          for (const el of stmt.exportClause.elements) {
+            const exportedAs = el.name.text;
+            const sourceName = el.propertyName?.text ?? exportedAs;
+            reExports.set(exportedAs, { targetFile, exportedName: sourceName });
+          }
+        } else if (!stmt.exportClause) {
+          starExports.push(targetFile);
         }
       }
     }
-    const indexed = { decls, imports };
+    const indexed: FileIndex = { decls, imports, reExports, starExports };
     fileIndex.set(sf.fileName, indexed);
     return indexed;
+  };
+
+  /** Resolve a symbol name starting in `sf`, following local decls, imports, named re-exports, and `export *`. */
+  const resolveSymbol = (
+    name: string,
+    sf: ts.SourceFile,
+    seen = new Set<string>(),
+  ): { decl: DeclInfo; sf: ts.SourceFile } | null => {
+    const visitKey = `${sf.fileName}#${name}`;
+    if (seen.has(visitKey)) return null;
+    seen.add(visitKey);
+    const indexed = indexFile(sf);
+    const localDecl = indexed.decls.get(name);
+    if (localDecl) return { decl: localDecl, sf };
+
+    const imp = indexed.imports.get(name);
+    if (imp) {
+      const targetSf = loadFile(imp.targetFile);
+      if (targetSf) return resolveSymbol(imp.importedName, targetSf, seen);
+    }
+
+    const reExp = indexed.reExports.get(name);
+    if (reExp) {
+      const targetSf = loadFile(reExp.targetFile);
+      if (targetSf) return resolveSymbol(reExp.exportedName, targetSf, seen);
+    }
+
+    for (const starFile of indexed.starExports) {
+      const targetSf = loadFile(starFile);
+      if (!targetSf) continue;
+      const hit = resolveSymbol(name, targetSf, seen);
+      if (hit) return hit;
+    }
+    return null;
   };
 
   const entryIndexed = indexFile(entrySf);
@@ -130,36 +201,46 @@ export function extractDesktopHttpBodiesContract(root: string): Record<string, u
   const referencedTypes: Record<string, string> = {};
   const visited = new Set<string>();
 
-  const collectTypeRefs = (node: ts.Node, sf: ts.SourceFile) => {
-    const indexed = indexFile(sf);
-    const visit = (n: ts.Node) => {
-      if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) {
-        const refName = n.typeName.text;
-        const localDecl = indexed.decls.get(refName);
-        if (localDecl) {
-          recordDecl(localDecl, sf);
-        } else {
-          const imp = indexed.imports.get(refName);
-          if (imp) {
-            const targetSf = loadFile(imp.targetFile);
-            if (targetSf) {
-              const targetDecl = indexFile(targetSf).decls.get(imp.importedName);
-              if (targetDecl) recordDecl(targetDecl, targetSf);
-            }
-          }
-        }
-      }
-      ts.forEachChild(n, visit);
-    };
-    visit(node);
-  };
-
   const recordDecl = (decl: DeclInfo, sf: ts.SourceFile) => {
     const key = `${decl.file.slice(contractsSrcDir.length + 1)}#${decl.name}`;
     if (visited.has(key)) return;
     visited.add(key);
     referencedTypes[key] = normalizeText(decl.node, sf);
-    collectTypeRefs(decl.node, sf);
+    collectRefs(decl.node, sf);
+  };
+
+  const tryResolveName = (name: string, sf: ts.SourceFile) => {
+    const hit = resolveSymbol(name, sf);
+    if (hit) recordDecl(hit.decl, hit.sf);
+  };
+
+  const collectRefs = (rootNode: ts.Node, sf: ts.SourceFile) => {
+    const visit = (n: ts.Node) => {
+      if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) {
+        tryResolveName(n.typeName.text, sf);
+      } else if (ts.isTypeQueryNode(n)) {
+        // `typeof someSchema` or `typeof someObj.prop` -> capture root identifier
+        let expr: ts.EntityName = n.exprName;
+        while (ts.isQualifiedName(expr)) expr = expr.left;
+        tryResolveName(expr.text, sf);
+      } else if (ts.isIdentifier(n)) {
+        // Inside variable/Zod schema declarations, follow value identifier references (skip property/declaration names).
+        const parent = n.parent;
+        const isPropertyName =
+          (ts.isPropertyAssignment(parent) && parent.name === n) ||
+          (ts.isPropertySignature(parent) && parent.name === n) ||
+          (ts.isPropertyAccessExpression(parent) && parent.name === n) ||
+          (ts.isVariableDeclaration(parent) && parent.name === n) ||
+          (ts.isParameter(parent) && parent.name === n) ||
+          (ts.isTypeAliasDeclaration(parent) && parent.name === n) ||
+          (ts.isInterfaceDeclaration(parent) && parent.name === n);
+        if (!isPropertyName) {
+          tryResolveName(n.text, sf);
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(rootNode);
   };
 
   for (const member of bodiesDecl.node.members) {
@@ -170,7 +251,7 @@ export function extractDesktopHttpBodiesContract(root: string): Record<string, u
       const optional = member.questionToken ? '?' : '';
       const typeText = member.type ? normalizeText(member.type, entrySf) : 'unknown';
       bodies[propName] = `${optional}:${typeText}`;
-      if (member.type) collectTypeRefs(member.type, entrySf);
+      if (member.type) collectRefs(member.type, entrySf);
     }
   }
 
@@ -246,6 +327,7 @@ export function compareDesktopShellProtocol(
     specOverride?: DesktopShellProtocolSpec;
     generatedLocalSource?: string;
     buildArchivesSource?: string;
+    nodeUpdateProtocolsOverride?: Record<DesktopShellPlatform, number>;
   },
 ): string[] {
   const errors: string[] = [];
@@ -265,6 +347,17 @@ export function compareDesktopShellProtocol(
 
   const macVersion = spec.platforms?.['desktop-darwin-arm64']?.shell_protocol;
   const winVersion = spec.platforms?.['desktop-win32-x64']?.shell_protocol;
+
+  const nodeUpdateProtocols = options?.nodeUpdateProtocolsOverride ?? DESKTOP_SHELL_PROTOCOL;
+  for (const platform of DESKTOP_PLATFORMS) {
+    const expected = spec.platforms?.[platform]?.shell_protocol;
+    const actual = nodeUpdateProtocols[platform];
+    if (isPositiveInt(expected) && actual !== expected) {
+      errors.push(
+        `packages/product-contracts/src/node-update.ts DESKTOP_SHELL_PROTOCOL["${platform}"] (${actual}) is out of sync with ${DESKTOP_SHELL_PROTOCOL_REL_PATH} (${expected})`,
+      );
+    }
+  }
 
   const knownOps = new Set(Object.keys(desktopHttp));
   for (const [capName, cap] of Object.entries(spec.optional_capabilities ?? {})) {

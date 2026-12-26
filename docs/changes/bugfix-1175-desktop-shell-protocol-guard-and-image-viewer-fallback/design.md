@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-26 (M1): 独立交付审查修复——同步 `packages/product-contracts/src/node-update.ts` `DESKTOP_SHELL_PROTOCOL` 并纳入 `compareDesktopShellProtocol` 强制校验（`Node` 侧升级为 `native-sync`）；扩展 `Bodies` AST 指纹追踪 re-export 与 `typeof <schema>` Zod 声明；将所有 `409` 冲突纳入非降级隔离；将旧壳不可用缓存改为按 boot context scope 隔离避免局部 mock 失败。
+
 ## 现状分析
 
 ### 涉及范围
@@ -177,7 +179,7 @@ sequenceDiagram
 | `Desktop (macOS)` | `native-sync` | `shell_protocol` 提升至 `7`（由单源生成至 Rust 与打包脚本），`boot_context` 下发 `shellProtocol: 7` 与 `capabilities.imageViewer: true`，前端具备旧壳 405/404 与运行期降级能力；通过 Rust 单测、打包单测、前端组件测试、契约盘点与隔离真实宿主+Chromium 旅程实测验证 |
 | `Desktop (Windows)` | `native-sync` | `shell_protocol` 提升至 `8`（同单源生成至 Rust 与打包脚本），`boot_context` 下发 `shellProtocol: 8` 与 `capabilities.imageViewer: true`，前端共享降级逻辑；通过条件编译常量校验、打包单测与契约测试验证（Windows 真机安装器运行边界由 CI Windows 构检覆盖） |
 | `iOS` | `platform-exempt` | iOS 为独立 SwiftUI 应用，无 Desktop HotBundle 与 `shell_protocol` 机制，也不消费 `desktop-http.ts` / `desktopBootPayload` |
-| `Node (macOS / Windows / Linux)` | `platform-exempt` | `apps/node` 独立热更新仅校验 `updater_protocol` / `data_epoch`（不改变 `shell_protocol` 消费者行为），节点运行时不受本次改动影响 |
+| `Node (macOS / Windows / Linux)` | `native-sync` | `packages/product-contracts/src/node-update.ts` 的 `DESKTOP_SHELL_PROTOCOL` 同步提升至 `7/8` 并纳入 `compareDesktopShellProtocol` 校验，保证 `apps/node/src/update-worker.ts` 托管桌面节点热更新同代校验一致，通过 `apps/node/tests/node-updater.test.ts` 验证 |
 
 ## 本次审查安排
 

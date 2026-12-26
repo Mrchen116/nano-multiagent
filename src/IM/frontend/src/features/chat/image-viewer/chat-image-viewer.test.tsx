@@ -320,8 +320,10 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
     expect(desktopApi.openDesktopImageViewer).toHaveBeenCalledTimes(1);
 
     // Close via Escape and click again: cached unsupported avoids any repeat 405 network request.
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("chat-image-lightbox")).toBeNull();
+    });
 
     fireEvent.click(thumbBtn);
     expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
@@ -421,6 +423,7 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
       new DesktopApiError(401, "Unauthorized"),
       new DesktopApiError(403, "Forbidden"),
       new DesktopApiError(409, "Desktop session changed", "desktop_session_changed"),
+      new DesktopApiError(409, "当前团队或会话上下文已切换"),
     ]) {
       vi.mocked(desktopApi.openDesktopImageViewer).mockRejectedValueOnce(err);
       fireEvent.click(thumbBtn);

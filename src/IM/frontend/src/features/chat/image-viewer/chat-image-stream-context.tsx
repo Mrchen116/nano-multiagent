@@ -6,9 +6,9 @@ import {
   openDesktopImageViewer,
 } from "../../../desktop/desktop-api";
 import {
+  getDesktopBootContext,
   getDesktopCapability,
   isDesktopClient,
-  subscribeDesktopBootContext,
 } from "../../../desktop/desktop-context";
 import { useAuthStore } from "../../auth/auth-store";
 import type { Message } from "../chat-types";
@@ -82,26 +82,26 @@ export interface ChatImageStreamProviderProps {
  * the main window has navigated away from `/chat/:id` (e.g. to `/tasks` or `/settings`).
  * Mounted once in `App` so multiple stream providers never emit duplicate invalidations.
  */
-/** Track whether the running legacy Desktop shell lacks `/desktop/v1/image-viewer/*` (405/404). */
-let desktopImageViewerUnsupported = false;
+/** Track whether the running legacy Desktop shell lacks `/desktop/v1/image-viewer/*` (405/404), scoped to the active boot context. */
+let desktopImageViewerUnsupportedScope: string | null = null;
 
-subscribeDesktopBootContext(() => {
-  desktopImageViewerUnsupported = false;
-});
+function currentDesktopBootScope(): string | null {
+  const boot = typeof getDesktopBootContext === "function" ? getDesktopBootContext() : null;
+  if (!boot) return null;
+  const cap = boot.capabilities?.imageViewer;
+  return `${boot.storageKey ?? ""}|${boot.imOrigin}|${boot.contextEpoch}|${cap === undefined ? "u" : String(cap)}`;
+}
 
 /** Reset the cached legacy-shell capability probe state inside tests. */
 export function resetDesktopImageViewerCapabilityCacheForTest(): void {
-  desktopImageViewerUnsupported = false;
+  desktopImageViewerUnsupportedScope = null;
 }
 
 function classifyDesktopImageViewerError(error: unknown): { fallback: boolean; markUnsupported: boolean } {
   if (error instanceof DesktopApiError) {
-    // Auth revocation or workspace/session epoch switch must never bypass session isolation via Lightbox.
-    if (
-      error.status === 401 ||
-      error.status === 403 ||
-      (error.status === 409 && error.code === "desktop_session_changed")
-    ) {
+    // Auth revocation (401/403) or any 409 session/context conflict (both client-side `desktop_session_changed`
+    // and host-side `handle_image_viewer_open` stale-epoch 409 without a `code` field) must never open Lightbox.
+    if (error.status === 401 || error.status === 403 || error.status === 409) {
       return { fallback: false, markUnsupported: false };
     }
     // Axum 0.7 `.fallback(get(...))` on pre-feat-1154 shells returns 405 Method Not Allowed for POST.
@@ -114,7 +114,11 @@ function classifyDesktopImageViewerError(error: unknown): { fallback: boolean; m
 }
 
 function shouldSkipNativeDesktopImageViewer(): boolean {
-  return getDesktopCapability("imageViewer") === false || desktopImageViewerUnsupported;
+  if (typeof getDesktopCapability === "function" && getDesktopCapability("imageViewer") === false) {
+    return true;
+  }
+  const scope = currentDesktopBootScope();
+  return scope !== null && desktopImageViewerUnsupportedScope === scope;
 }
 
 export function ChatImageInvalidationBridge() {
@@ -239,6 +243,7 @@ export function ChatImageStreamProvider({
         }
         const capturedUserId = activeScopeRef.current.userId;
         const capturedConversationId = conversationId;
+        const capturedBootScope = currentDesktopBootScope();
         void openDesktopImageViewer({
           conversation_id: conversationId,
           source_kind: sourceKind,
@@ -251,8 +256,12 @@ export function ChatImageStreamProvider({
           initial_index: initialIndex,
         }).catch((error) => {
           const { fallback, markUnsupported } = classifyDesktopImageViewerError(error);
-          if (markUnsupported && getDesktopCapability("imageViewer") !== true) {
-            desktopImageViewerUnsupported = true;
+          if (
+            markUnsupported &&
+            capturedBootScope !== null &&
+            (typeof getDesktopCapability !== "function" || getDesktopCapability("imageViewer") !== true)
+          ) {
+            desktopImageViewerUnsupportedScope = capturedBootScope;
           }
           if (
             fallback &&
