@@ -1008,7 +1008,7 @@ export function AgentCreatePage() {
                     <PillSelector
                       testId="pill-selector-tools"
                       label={t("agents.form.access.tools")}
-                      {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
+                      {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools, [], features, effectiveFeatures)}
                       isLoading={createStateQuery.isLoading}
                       errorMessage={null}
                       onRetry={() => void createStateQuery.refetch()}

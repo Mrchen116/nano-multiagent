@@ -1,0 +1,153 @@
+"""Execute both sides of the cloud handoff without a network or PR credentials."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+import yaml
+
+
+def steps(file, job):
+    return yaml.safe_load(Path(f".github/workflows/{file}.yml").read_text())["jobs"][
+        job
+    ]["steps"]
+
+
+@pytest.mark.parametrize(
+    "lane,flag", [("ios", "true"), ("archive", "false"), ("desktop", "false")]
+)
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "pass",
+        "fail",
+        "cloud:idle",
+        "success",
+        "failure",
+        "cancelled",
+        "skipped-test",
+        "wrong-attempt",
+    ],
+)
+def test_result_gate(tmp_path, lane, flag, verdict):
+    merge = "b" * 40
+    ticket = f"24/1/{merge}/{lane}/{flag}"
+    ctx = "Mini dispatch 24/1/" + merge + ("" if lane == "ios" else "/" + lane)
+    remote = verdict not in ("pass", "fail", "cloud:idle")
+    receipt = "host:51" if remote else verdict
+    output = tmp_path / "output"
+    env = dict(
+        os.environ,
+        HEAD_SHA="a" * 40,
+        GITHUB_JOB=lane + "-mini",
+        GITHUB_RUN_ID="24",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_SHA=merge,
+        IOS_JOURNEY="true",
+        DESKTOP_TEST="false",
+        GITHUB_REPOSITORY="owner/repo",
+        GITHUB_OUTPUT=str(output),
+        GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+    )
+    data = [dict(creator=dict(id=45305047), context=ctx, description=receipt)]
+    run = dict(
+        event="workflow_dispatch",
+        head_branch="develop",
+        path=".github/workflows/mini-standby.yml",
+        actor=dict(id=45305047),
+        display_title="Standby " + ticket,
+        run_attempt=2 if verdict == "wrong-attempt" else 1,
+        status="completed",
+        conclusion=verdict if verdict in ("failure", "cancelled") else "success",
+    )
+    names = [
+        "Require exclusive cloud grant",
+        "Execute selected Mac checks",
+        "Exercise iOS simulator",
+    ]
+    results = dict(
+        jobs=[
+            dict(
+                name="hosted",
+                conclusion="success",
+                steps=[dict(name=n, conclusion="success") for n in names],
+            )
+        ]
+    )
+    if verdict == "skipped-test":
+        results["jobs"][0]["steps"][1]["conclusion"] = "skipped"
+    shell = """timeout() {
+      case "$*" in
+        */statuses*) echo "$statuses";;
+        */attempts/1/jobs) echo "$jobs";;
+        */runs/51) echo "$run";;
+        *) exit 1;;
+      esac
+    }
+    sleep(){ exit 3; }
+    """
+    env.update(statuses=json.dumps(data), run=json.dumps(run), jobs=json.dumps(results))
+    step = steps("ci", lane + "-mini")[-1]
+    assert step["if"] == "steps.wait.outputs.route == 'standby'"
+    p = subprocess.run(["bash", "-e", "-c", shell + step["run"]], env=env, timeout=5)
+    expected = {"success": "remote", "pass": "mini", "cloud:idle": "hosted"}.get(
+        verdict
+    )
+    assert (p.returncode == 0) == bool(expected)
+    if expected:
+        assert output.read_text().strip() == "route=" + expected
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "receipt,actor,live,allowed",
+    [
+        ("host:51", 45305047, True, True),
+        ("host:50", 45305047, True, False),
+        ("claimed", 45305047, True, False),
+        ("host:51", 7, True, False),
+        ("host:51", 45305047, False, False),
+    ],
+)
+def test_no_checkout_before_exact_grant(tmp_path, receipt, actor, live, allowed):
+    workflow = steps("mini-standby", "hosted")
+    assert workflow[1]["with"]["ref"] == "${{ steps.grant.outputs.sha }}"
+    sha = "b" * 40
+    output = tmp_path / "output"
+    shell = """gh() { if [[ $* == */statuses* ]];then echo "$statuses";else echo "$parent_data";fi; }
+    sleep(){ exit 3; }
+    """
+    env = dict(
+        os.environ,
+        TICKET=f"24/1/{sha}/ios/true",
+        HEAD_SHA="a" * 40,
+        GITHUB_RUN_ID="51",
+        GITHUB_OUTPUT=str(output),
+        GITHUB_REPOSITORY="owner/repo",
+        statuses=json.dumps(
+            [
+                dict(
+                    creator=dict(id=actor),
+                    context="Mini dispatch 24/1/" + sha,
+                    description=receipt,
+                )
+            ]
+        ),
+        parent_data=json.dumps(
+            dict(
+                event="pull_request",
+                path=".github/workflows/ci.yml",
+                head_sha="a" * 40,
+                run_attempt=1,
+                status="in_progress" if live else "completed",
+            )
+        ),
+    )
+    p = subprocess.run(
+        ["bash", "-e", "-c", shell + workflow[0]["run"]], env=env, timeout=5
+    )
+    assert (p.returncode == 0) == allowed
+    assert output.exists() == allowed

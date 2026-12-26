@@ -106,6 +106,8 @@ interface ThreadColumnProps {
   mentionCandidates: MentionCandidate[];
   slashSkills?: SlashSkillCandidate[];
   slashCommands?: SlashCommandCandidate[];
+  singleThreadAgentIds?: ReadonlySet<string>;
+  conversationAgentIds?: readonly string[];
   uploadAttachment?(file: File): Promise<Attachment>;
   isMobile: boolean;
   /** True when transient GroupSettings occupies Slot 3 while ThreadColumn stays mounted hidden. */
@@ -322,6 +324,8 @@ export function ThreadColumn({
   mentionCandidates,
   slashSkills = [],
   slashCommands = [],
+  singleThreadAgentIds,
+  conversationAgentIds,
   uploadAttachment,
   isMobile,
   slot3Superseded = false,
@@ -1433,6 +1437,8 @@ export function ThreadColumn({
             mentionCandidates={mentionCandidates}
             slashSkills={slashSkills}
             slashCommands={slashCommands}
+            singleThreadAgentIds={singleThreadAgentIds}
+            conversationAgentIds={conversationAgentIds}
             renderReplyPreview={renderQuote}
             onDraftPatch={save}
             onAddFiles={addFiles}

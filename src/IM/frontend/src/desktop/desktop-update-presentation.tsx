@@ -126,10 +126,14 @@ export function localizeUpdaterError({ error_code: errorCode, platform }: Deskto
       return zh
         ? "新版本启动未就绪，已自动恢复到原可用版本，你的会话与工作区完好无损。"
         : "The new build could not finish starting, so Crewden restored your working version automatically.";
+    case "release_source_untrusted":
+      return zh
+        ? "当前更新来源未被本机信任。若内网团队刚变更私有发布地址，请核对安装来源或重新覆盖安装对应私有安装包。"
+        : "This update source is not trusted by Desktop. If your private LAN team moved its release host, verify the install source or reinstall using that private installer.";
     case "manifest_verification_failed":
       return zh
-        ? "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"
-        : "The release manifest could not be verified. Ask your IM administrator to check the manifest and the release source trusted by Desktop.";
+        ? "服务端发布的更新清单无效或损坏，请让 IM 管理员核对发布清单。"
+        : "The release manifest published by the server is invalid or corrupted. Ask your IM administrator to check the release manifest.";
     case "verification_failed":
       return zh
         ? "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"

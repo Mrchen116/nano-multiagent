@@ -493,3 +493,100 @@ def test_live_pair_can_start_during_download(dispatch, monkeypatch, first, secon
     assert not d.available("archive", [first, second])
     monkeypatch.setattr(d.guard, "dual_ok", lambda: False)
     assert not d.available(second, [first])
+
+
+@pytest.mark.parametrize(
+    "winner",
+    [
+        "mini",
+        "host",
+        "stale",
+        "superseded",
+        "lost-grant",
+        "unarmed",
+        "no-capacity",
+        "wrong-run",
+    ],
+)
+def test_standby_exclusive_decision(dispatch, monkeypatch, winner):
+    x = dispatch
+    d = x.router
+    x.job["steps"] = [
+        dict(name="Wait for authenticated Mini result v3", status="completed")
+    ]
+    monkeypatch.setattr(c, "current", lambda *args: True)
+    d.route(x.run, x.job)
+    assert x.receipts == ["standby"]
+    key = c.ticket(x.run, x.job)
+    entry = d.waiting[key]
+    parent = dict(x.job, steps=[dict(name="Resolve Mac standby", status="in_progress")])
+    child = dict(
+        id=75,
+        path=".github/workflows/mini-standby.yml",
+        head_branch="develop",
+        actor=dict(id=c.OWNER),
+        run_attempt=1,
+        event="workflow_dispatch",
+        display_title="Standby " + c.child_ticket(x.run, x.job),
+        status="in_progress",
+    )
+    hosted = dict(name="hosted", status="queued")
+    calls = {
+        "actions/jobs/34": parent,
+        "actions/runs/75": child,
+        "actions/runs/75/attempts/1/jobs": dict(jobs=[hosted]),
+    }
+    monkeypatch.setattr(c, "api", calls.__getitem__)
+    spawn = Mock(return_value=75)
+    cancel = Mock()
+    notify = Mock()
+    monkeypatch.setattr(c, "dispatch_host", spawn)
+    monkeypatch.setattr(c, "withdraw", cancel)
+    monkeypatch.setattr(c, "notify", notify)
+    if winner == "unarmed":
+        parent["steps"] = []
+        d.compete(key, entry)
+        d.slots["ios"].active = None
+        monkeypatch.setattr(c, "ready", lambda _: True)
+        d.compete(key, entry)
+        notify.assert_called_once_with(x.run, x.job, "offer")
+        d.compete(key, entry)
+        d.pool.submit.assert_not_called()
+        parent["steps"] = [dict(name="Resolve Mac standby", status="in_progress")]
+        d.compete(key, entry)
+        d.pool.submit.assert_called_once()
+        return
+    d.compete(key, entry)
+    spawn.assert_called_once()
+    d.compete(key, entry)
+    assert key in d.waiting
+    d.pool.submit.assert_not_called()
+    d.slots["ios"].active = None
+    monkeypatch.setattr(c, "ready", lambda _: True)
+    if winner in ("host", "lost-grant"):
+        hosted["status"] = "in_progress"
+    if winner == "wrong-run":
+        child["display_title"] = "unrelated"
+    if winner == "no-capacity":
+        child["status"] = "completed"
+    if winner == "superseded":
+        parent["status"] = "completed"
+    if winner == "stale":
+        monkeypatch.setattr(c, "current", lambda *args: False)
+    if winner == "lost-grant":
+        notify.side_effect = OSError()
+        with pytest.raises(OSError):
+            d.compete(key, entry)
+    else:
+        d.compete(key, entry)
+    assert key not in d.waiting
+    assert d.pool.submit.call_count == int(winner == "mini")
+    assert cancel.call_count == int(winner in ("mini", "stale", "superseded"))
+    if winner in ("host", "lost-grant"):
+        notify.assert_called_once_with(x.run, x.job, "host:75")
+    elif winner == "wrong-run":
+        notify.assert_called_once_with(x.run, x.job, "fail")
+    elif winner == "no-capacity":
+        notify.assert_called_once_with(x.run, x.job, "cloud:unavailable")
+    else:
+        notify.assert_not_called()

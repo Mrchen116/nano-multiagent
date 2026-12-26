@@ -1,5 +1,3 @@
-import { createPortal } from "react-dom";
-import { workHttp, type WorkStopTarget } from "@nano/product-contracts/im-work-http";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -35,13 +33,18 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink, WorkspacePathLink } from "../../../desktop/workspace-path-actions";
 import { i18n, useTranslation } from "../../../i18n";
-import { randomUuid } from "../../../random-uuid";
 import { useAuthStore } from "../../auth/auth-store";
 import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
+import { isOwnedAgentContact } from "../../settings/agents/agent-ownership";
+import {
+  findOwnerDirectAgentConversationId,
+  isActiveWorkPermissionTurn,
+  isStrictDirectAgentConversation,
+  useWorkStopAction,
+  WorkStopConfirmDialog,
+} from "../../settings/agents/agent-work-controls";
 import {
   formatWorkerRuntimeName,
-  workRequest,
-  WorkRequestError,
   type WorkItem,
   type WorkTurn,
 } from "../../settings/agents/agent-work-api";
@@ -452,6 +455,7 @@ function summarizeActivityUnits(units: Exclude<RenderUnit, { kind: "prose" }>[],
 function useConversationNameMaps(agentId: string, explicitCanManage?: boolean): {
   names: Record<string, string>;
   people: Record<string, string>;
+  conversations: Conversation[];
   canManage: boolean;
 } {
   const queryClient = useQueryClient();
@@ -481,10 +485,10 @@ function useConversationNameMaps(agentId: string, explicitCanManage?: boolean): 
   const conversations = queryClient.getQueryData<Conversation[]>(["chat", "conversations"]);
   const fallbackNames = queryClient.getQueryData<{ items?: Conversation[] }>(["work-conversation-names"]);
   const agentContacts = user?.id
-    ? queryClient.getQueryData<Array<{ agent_id?: string; owner_user_id?: string; display_name?: string }>>(["contacts", user.id, "agents"])
+    ? queryClient.getQueryData<Array<{ agent_id?: string; owner_id?: string; owner_user_id?: string; display_name?: string }>>(["contacts", user.id, "agents"])
     : undefined;
   const allContacts = user?.id
-    ? queryClient.getQueryData<Array<{ agent_id?: string; user_id?: string; owner_user_id?: string; display_name?: string }>>(["contacts", user.id])
+    ? queryClient.getQueryData<Array<{ agent_id?: string; user_id?: string; owner_id?: string; owner_user_id?: string; display_name?: string }>>(["contacts", user.id])
     : undefined;
 
   return useMemo(() => {
@@ -519,15 +523,15 @@ function useConversationNameMaps(agentId: string, explicitCanManage?: boolean): 
     }
 
     let canManage = explicitCanManage ?? false;
-    if (explicitCanManage === undefined && user?.id) {
+    if (explicitCanManage === undefined && user) {
       const matched = [...(agentContacts ?? []), ...(allContacts ?? [])].find(c => c.agent_id === agentId);
-      if (matched && matched.owner_user_id === user.id) {
+      if (matched && isOwnedAgentContact(matched, user)) {
         canManage = true;
       }
     }
 
-    return { names, people, canManage };
-  }, [cacheVersion, conversations, fallbackNames, agentContacts, allContacts, user?.id, agentId, explicitCanManage]);
+    return { names, people, conversations: convList, canManage };
+  }, [cacheVersion, conversations, fallbackNames, agentContacts, allContacts, user, agentId, explicitCanManage]);
 }
 
 function SidebarToolRow({
@@ -989,8 +993,16 @@ function SidebarActivityGroup({
   people,
   isDrawer,
   zh,
+  online,
+  turnStatus,
+  canManage,
+  isLeftOwnerDirectChat,
+  ownerDirectChatId,
+  inRouter,
   recoveryNonce,
   onOpenSubExecution,
+  onNavigateConversation,
+  onNavigateFullWork,
   loadItemDetail,
 }: {
   agentId: string;
@@ -1001,8 +1013,16 @@ function SidebarActivityGroup({
   people: Record<string, string>;
   isDrawer: boolean;
   zh: boolean;
+  online: boolean;
+  turnStatus: string;
+  canManage: boolean;
+  isLeftOwnerDirectChat: boolean;
+  ownerDirectChatId: string | null;
+  inRouter: boolean;
   recoveryNonce: number;
   onOpenSubExecution(sessionId: string): void;
+  onNavigateConversation?(conversationId: string): void;
+  onNavigateFullWork?(): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
     itemId: string,
@@ -1064,14 +1084,60 @@ function SidebarActivityGroup({
     if (unit.item.kind === "permission") {
       const toolName = str(p.tool_name) || str(p.name) || (zh ? "工具授权" : "Tool approval");
       const status = str(p.status);
+      const activePending = status === "pending" && isActiveWorkPermissionTurn(online, turnStatus);
+      const targetDmId = str(p.conversation_id) || ownerDirectChatId;
+      if (activePending) {
+        return (
+          <div key={unit.key} className="saw-readonly-notice saw-readonly-notice--pending" data-testid="sidebar-work-permission-readonly">
+            <AlertCircle size={13} aria-hidden="true" />
+            <span>
+              {isLeftOwnerDirectChat
+                ? zh
+                  ? `等待审批：${toolName}（${isDrawer ? "请返回聊天处理" : "请在左侧聊天处理"}）`
+                  : `Awaiting approval: ${toolName} (${isDrawer ? "respond in chat" : "respond in the chat on the left"})`
+                : canManage
+                  ? zh
+                    ? `等待审批：${toolName}（请前往与该助手的 1:1 私聊处理）`
+                    : `Awaiting approval: ${toolName} (respond in your 1:1 direct chat with this assistant)`
+                  : zh
+                    ? `等待管理者审批：${toolName}（将由助手管理者在其私聊处理）`
+                    : `Waiting for manager approval: ${toolName} (handled by the assistant's manager in their direct chat)`}
+            </span>
+            {canManage && !isLeftOwnerDirectChat && targetDmId && (
+              onNavigateConversation ? (
+                <button
+                  type="button"
+                  className="saw-perm-dm-btn"
+                  data-testid="sidebar-work-permission-go-dm"
+                  onClick={() => {
+                    onNavigateConversation(targetDmId);
+                    if (isDrawer) onNavigateFullWork?.();
+                  }}
+                >
+                  {zh ? "去私聊处理 →" : "Go to DM →"}
+                </button>
+              ) : inRouter ? (
+                <Link
+                  to={`/chat/${encodeURIComponent(targetDmId)}`}
+                  className="saw-perm-dm-btn"
+                  data-testid="sidebar-work-permission-go-dm"
+                  onClick={() => { if (isDrawer) onNavigateFullWork?.(); }}
+                >
+                  {zh ? "去私聊处理 →" : "Go to DM →"}
+                </Link>
+              ) : null
+            )}
+          </div>
+        );
+      }
       return (
         <div key={unit.key} className="saw-readonly-notice" data-testid="sidebar-work-permission-readonly">
           <AlertCircle size={13} aria-hidden="true" />
           <span>
             {status === "pending"
               ? zh
-                ? `等待聊天内审批：${toolName}（${isDrawer ? "请返回聊天处理" : "请在左侧聊天处理"}）`
-                : `Awaiting approval in chat: ${toolName}`
+                ? `历史未结算审批记录：${toolName}`
+                : `Unsettled historical approval: ${toolName}`
               : zh
                 ? `审批记录：${toolName}（已处理）`
                 : `Approval recorded: ${toolName}`}
@@ -1134,10 +1200,15 @@ function SidebarTurnSection({
   people,
   isDrawer,
   zh,
+  online,
+  canManage,
+  isLeftOwnerDirectChat,
+  ownerDirectChatId,
   recoveryNonce,
   scrollRootRef,
   onHydrateTurn,
   onOpenSubExecution,
+  onNavigateConversation,
   onNavigateFullWork,
   loadItemDetail,
 }: {
@@ -1150,10 +1221,15 @@ function SidebarTurnSection({
   people: Record<string, string>;
   isDrawer: boolean;
   zh: boolean;
+  online: boolean;
+  canManage: boolean;
+  isLeftOwnerDirectChat: boolean;
+  ownerDirectChatId: string | null;
   recoveryNonce: number;
   scrollRootRef: React.RefObject<HTMLDivElement | null>;
   onHydrateTurn(turn: WorkTurn): void;
   onOpenSubExecution(sessionId: string): void;
+  onNavigateConversation?(conversationId: string): void;
   onNavigateFullWork?(): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
@@ -1351,8 +1427,16 @@ function SidebarTurnSection({
                     people={people}
                     isDrawer={isDrawer}
                     zh={zh}
+                    online={online}
+                    turnStatus={turn.status}
+                    canManage={canManage}
+                    isLeftOwnerDirectChat={isLeftOwnerDirectChat}
+                    ownerDirectChatId={ownerDirectChatId}
+                    inRouter={inRouter}
                     recoveryNonce={recoveryNonce}
                     onOpenSubExecution={onOpenSubExecution}
+                    onNavigateConversation={onNavigateConversation}
+                    onNavigateFullWork={onNavigateFullWork}
                     loadItemDetail={loadItemDetail}
                   />
                 ) : (
@@ -1392,24 +1476,6 @@ function SidebarTurnSection({
   );
 }
 
-interface FrozenStopTargetSnapshot {
-  operationId: string;
-  stopTarget?: WorkStopTarget;
-  sessionId?: string;
-  turnId?: string;
-}
-
-function sameStopTarget(a?: WorkStopTarget, b?: WorkStopTarget): boolean {
-  if (!a || !b) return a === b;
-  return (
-    a.session_id === b.session_id &&
-    a.turn_id === b.turn_id &&
-    a.native_turn === b.native_turn &&
-    a.segment_id === b.segment_id &&
-    a.node_epoch === b.node_epoch
-  );
-}
-
 function stripWorkSessionParam(href: string): string {
   try {
     const parsed = new URL(href, "http://placeholder.local");
@@ -1428,42 +1494,38 @@ function stripWorkSessionParam(href: string): string {
 export interface SidebarAgentWorkViewProps {
   source: AgentWorkSource;
   isDrawer?: boolean;
+  activeConversation?: Conversation | null;
+  onNavigateConversation?(conversationId: string): void;
   onNavigateFullWork?(): void;
 }
 
-/** T3 Code–style strictly read-only multi-harness live Work stream inside the right chat sidebar. */
+/** T3 Code–style multi-harness live Work stream inside the right chat sidebar. */
 export function SidebarAgentWorkView({
   source,
   isDrawer = false,
+  activeConversation = null,
+  onNavigateConversation,
   onNavigateFullWork,
 }: SidebarAgentWorkViewProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
+  const viewerId = useAuthStore(state => state.user?.id ?? null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
-  const [stopDialogOpen, setStopDialogOpen] = useState(false);
-  useEffect(() => {
-    if (!stopDialogOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setStopDialogOpen(false);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [stopDialogOpen]);
-  const [stopState, setStopState] = useState<"idle" | "stopping" | "stopped" | "ended" | "stale" | "pending" | "forbidden">("idle");
-  const frozenStopTargetRef = useRef<FrozenStopTargetSnapshot | null>(null);
-  const pendingStopOpRef = useRef<FrozenStopTargetSnapshot | null>(null);
-
-  const { names, people, canManage } = useConversationNameMaps(source.agentId, source.canManage);
+  const { names, people, conversations, canManage } = useConversationNameMaps(source.agentId, source.canManage);
+  const isLeftOwnerDirectChat = useMemo(
+    () => canManage && isStrictDirectAgentConversation(activeConversation, viewerId, source.agentId),
+    [canManage, activeConversation, viewerId, source.agentId],
+  );
+  const ownerDirectChatId = useMemo(
+    () => findOwnerDirectAgentConversationId(conversations, viewerId, source.agentId),
+    [conversations, viewerId, source.agentId],
+  );
 
   const {
     transport,
@@ -1545,23 +1607,6 @@ export function SidebarAgentWorkView({
     }
   }, [latestItemSignature, activeSessionId, scrollToBottom]);
 
-  // Reset transient stop notice when switching agents or after terminal feedback settles.
-  useEffect(() => {
-    setStopDialogOpen(false);
-    frozenStopTargetRef.current = null;
-    pendingStopOpRef.current = null;
-    setStopState("idle");
-  }, [source.agentId]);
-
-  useEffect(() => {
-    if (stopState !== "stopped" && stopState !== "ended" && stopState !== "stale" && stopState !== "forbidden") return;
-    const timer = window.setTimeout(() => {
-      setStopState("idle");
-      pendingStopOpRef.current = null;
-    }, 6000);
-    return () => window.clearTimeout(timer);
-  }, [stopState]);
-
   const fullWorkHref = useMemo(() => {
     if (isSubExecution && activeSessionId) {
       return `/settings/agents/${encodeURIComponent(source.agentId)}?view=work&work_session=${encodeURIComponent(activeSessionId)}`;
@@ -1594,121 +1639,15 @@ export function SidebarAgentWorkView({
   );
   const showStopButton = Boolean(canManage && !isSubExecution && isWorking && !isOffline && !isDisabled && !isStopping);
 
-  const openStopConfirm = () => {
-    frozenStopTargetRef.current = {
-      operationId: randomUuid(),
-      stopTarget: view?.progress?.stop_target,
-      sessionId: runningTurn?.session_id ?? activeSessionId ?? undefined,
-      turnId: runningTurn?.turn_id,
-    };
-    setStopDialogOpen(true);
-  };
-
-  const dispatchFrozenStopRequest = async (frozen: FrozenStopTargetSnapshot) => {
-    setStopState("stopping");
-    try {
-      if (frozen.stopTarget) {
-        const res = await workRequest(
-          workHttp.stop.request({
-            params: { agent_id: source.agentId },
-            body: { operation_id: frozen.operationId, target: frozen.stopTarget },
-          }),
-        );
-        if (res.status === "pending") {
-          pendingStopOpRef.current = frozen;
-        } else {
-          pendingStopOpRef.current = null;
-        }
-        setStopState(res.status);
-      } else {
-        const res = await workRequest(
-          workHttp.cancel.request({
-            params: { agent_id: source.agentId },
-            body: {
-              operation_id: frozen.operationId,
-              ...(frozen.sessionId ? { session_id: frozen.sessionId } : {}),
-              ...(frozen.turnId ? { turn_id: frozen.turnId } : {}),
-            },
-          }),
-        );
-        const nextStatus = res.status === "idle" ? "ended" : res.status;
-        if (nextStatus === "pending") {
-          pendingStopOpRef.current = frozen;
-        } else {
-          pendingStopOpRef.current = null;
-        }
-        setStopState(nextStatus);
-      }
-    } catch (err) {
-      if (err instanceof WorkRequestError && (err.status === 403 || err.status === 404)) {
-        pendingStopOpRef.current = null;
-        setStopState("forbidden");
-      } else if (err instanceof WorkRequestError && err.status === 409) {
-        pendingStopOpRef.current = null;
-        setStopState("stale");
-      } else {
-        pendingStopOpRef.current = frozen;
-        setStopState("pending");
-      }
-    }
-    refresh();
-  };
-
-  const confirmStopFromDialog = async () => {
-    const frozen = frozenStopTargetRef.current;
-    frozenStopTargetRef.current = null;
-    setStopDialogOpen(false);
-    if (!frozen) return;
-
-    const currentStopTarget = view?.progress?.stop_target;
-    const stillMatches = (() => {
-      if (!isWorking) return false;
-      if (frozen.stopTarget) {
-        if (currentStopTarget) return sameStopTarget(frozen.stopTarget, currentStopTarget);
-        return Boolean(
-          runningTurn &&
-            runningTurn.session_id === frozen.stopTarget.session_id &&
-            runningTurn.turn_id === frozen.stopTarget.turn_id,
-        );
-      }
-      if (frozen.turnId) {
-        if (!runningTurn || runningTurn.turn_id !== frozen.turnId) return false;
-        if (frozen.sessionId && runningTurn.session_id !== frozen.sessionId) return false;
-        return true;
-      }
-      if (frozen.sessionId && activeSessionId && activeSessionId !== frozen.sessionId) return false;
-      return true;
-    })();
-
-    if (!stillMatches) {
-      setStopState("ended");
-      return;
-    }
-
-    pendingStopOpRef.current = frozen;
-    await dispatchFrozenStopRequest(frozen);
-  };
-
-  const checkPendingStopResult = async () => {
-    const pending = pendingStopOpRef.current;
-    if (!pending) return;
-    await dispatchFrozenStopRequest(pending);
-  };
-
-  const stopBannerText =
-    stopState === "stopping"
-      ? zh ? "正在停止本轮执行…" : "Stopping current turn…"
-      : stopState === "stopped"
-        ? zh ? "本轮已停止" : "Turn stopped"
-        : stopState === "ended"
-          ? zh ? "本轮已结束" : "This turn has ended"
-          : stopState === "stale"
-            ? zh ? "执行状态已变化，未停止" : "Execution state changed. Turn was not stopped."
-            : stopState === "forbidden"
-              ? zh ? "当前无权停止该助手的执行" : "No permission to stop this agent"
-              : stopState === "pending"
-                ? zh ? "停止结果待确认" : "Stop result unconfirmed"
-                : "";
+  const stopAction = useWorkStopAction({
+    agentId: source.agentId,
+    isWorking,
+    stopTarget: view?.progress?.stop_target,
+    sessionId: runningTurn?.session_id ?? activeSessionId ?? undefined,
+    turnId: runningTurn?.turn_id,
+    onRefresh: refresh,
+  });
+  const { stopState, stopBannerText, openStopConfirm, closeStopConfirm, confirmStopFromDialog, checkPendingStopResult } = stopAction;
 
   const isRetrying = isWorking && view?.progress?.phase === "retrying";
   const statusText = isDisabled
@@ -1822,7 +1761,11 @@ export function SidebarAgentWorkView({
             className="saw-stream"
             role="log"
             aria-live="polite"
-            aria-label={zh ? `${source.agentName} 只读工作流` : `${source.agentName} read-only work stream`}
+            aria-label={
+              showStopButton
+                ? zh ? `${source.agentName} 实时工作流` : `${source.agentName} live work stream`
+                : zh ? `${source.agentName} 只读工作流` : `${source.agentName} read-only work stream`
+            }
             onScroll={handleScroll}
           >
             <div ref={contentRef} className="saw-stream-content">
@@ -1904,10 +1847,15 @@ export function SidebarAgentWorkView({
                     people={people}
                     isDrawer={isDrawer}
                     zh={zh}
+                    online={view?.node_connection_state === "online"}
+                    canManage={canManage}
+                    isLeftOwnerDirectChat={isLeftOwnerDirectChat}
+                    ownerDirectChatId={ownerDirectChatId}
                     recoveryNonce={recoveryNonce}
                     scrollRootRef={scrollRef}
                     onHydrateTurn={hydrateTurn}
                     onOpenSubExecution={openSubExecution}
+                    onNavigateConversation={onNavigateConversation}
                     onNavigateFullWork={onNavigateFullWork}
                     loadItemDetail={loadItemDetail}
                   />
@@ -1957,75 +1905,38 @@ export function SidebarAgentWorkView({
                 </button>
               )}
               <span className="saw-footer-hint">
-                <Eye size={12} aria-hidden="true" />
-                <span>
-                  {showStopButton
-                    ? zh ? "只读工作流" : "Read-only"
-                    : isDrawer
-                      ? zh ? "只读工作流 · 返回聊天发言" : "Read-only · Reply in chat"
-                      : zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only · Reply in chat on the left"}
-                </span>
+                {showStopButton ? (
+                  <>
+                    <span className="saw-live-dot" data-testid="sidebar-work-live-dot" aria-hidden="true" />
+                    <span>{zh ? "实时工作流" : "Live stream"}</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye size={12} aria-hidden="true" />
+                    <span>
+                      {canManage && stopState === "stopped"
+                        ? isDrawer
+                          ? zh ? "已停止本轮 · 返回聊天发言" : "Turn stopped · Reply in chat"
+                          : zh ? "已停止本轮 · 请在左侧聊天发言" : "Turn stopped · Reply in chat on the left"
+                        : isDrawer
+                          ? zh ? "只读工作流 · 返回聊天发言" : "Read-only stream · Reply in chat"
+                          : zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only stream · Reply in chat on the left"}
+                    </span>
+                  </>
+                )}
               </span>
             </div>
           </footer>
 
-          {stopDialogOpen && typeof document !== "undefined"
-            ? createPortal(
-                <div
-                  className="chat-modal-backdrop"
-                  onClick={(e) => {
-                    if (e.target === e.currentTarget) setStopDialogOpen(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setStopDialogOpen(false);
-                    }
-                  }}
-                >
-                  <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
-                    className="chat-modal"
-                    data-testid="sidebar-work-stop-dialog"
-                    tabIndex={-1}
-                  >
-                    <header className="chat-modal-header">
-                      <h2>
-                        {zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
-                      </h2>
-                    </header>
-                    <div className="chat-modal-body">
-                      <p>
-                        {zh
-                          ? `将立即中断 ${source.agentName} 正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。`
-                          : `This will interrupt what ${source.agentName} is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone.`}
-                      </p>
-                    </div>
-                    <footer className="chat-modal-footer">
-                      <button
-                        type="button"
-                        className="chat-modal-btn-ghost"
-                        onClick={() => setStopDialogOpen(false)}
-                      >
-                        {zh ? "继续运行" : "Keep running"}
-                      </button>
-                      <button
-                        type="button"
-                        className="chat-modal-btn-primary im-work-confirm-stop"
-                        data-testid="sidebar-work-confirm-stop"
-                        onClick={() => void confirmStopFromDialog()}
-                      >
-                        {zh ? "确认停止" : "Confirm stop"}
-                      </button>
-                    </footer>
-                  </div>
-                </div>,
-                document.body,
-              )
-            : null}
+          <WorkStopConfirmDialog
+            open={stopAction.stopDialogOpen}
+            agentName={source.agentName}
+            variant="sidebar"
+            dialogTestId="sidebar-work-stop-dialog"
+            confirmTestId="sidebar-work-confirm-stop"
+            onCancel={closeStopConfirm}
+            onConfirm={() => void confirmStopFromDialog()}
+          />
         </div>
       </WorkNavigationContext.Provider>
     </WorkspaceAgentContext.Provider>

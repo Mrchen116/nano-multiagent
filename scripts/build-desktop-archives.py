@@ -49,9 +49,34 @@ CUA_DRIVER_DARWIN_ARM64_SHA256 = (
 CUA_DRIVER_DARWIN_ARM64_ARCHIVE = "desktop-cua-driver-darwin-arm64.tar.gz"
 CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR = "desktop-cua-driver-darwin-arm64.json"
 
+DESKTOP_SHELL_PROTOCOL_PATH = (
+    ROOT / "packages/product-contracts/src/desktop-shell-protocol.json"
+)
+
+
+def _load_desktop_shell_protocols() -> dict[str, int]:
+    """Load canonical Desktop shell_protocol versions from the shared contract SSOT."""
+    raw = json.loads(DESKTOP_SHELL_PROTOCOL_PATH.read_text(encoding="utf-8"))
+    platforms = raw.get("platforms")
+    if not isinstance(platforms, dict):
+        raise ValueError(f"Missing platforms table in {DESKTOP_SHELL_PROTOCOL_PATH}")
+    resolved: dict[str, int] = {}
+    for platform in ("desktop-darwin-arm64", "desktop-win32-x64"):
+        entry = platforms.get(platform)
+        version = entry.get("shell_protocol") if isinstance(entry, dict) else None
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ValueError(
+                f"Invalid shell_protocol for {platform} in {DESKTOP_SHELL_PROTOCOL_PATH}"
+            )
+        resolved[platform] = version
+    return resolved
+
+
+_SHELL_PROTOCOLS = _load_desktop_shell_protocols()
+
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
-        "shell_protocol": 6,
+        "shell_protocol": _SHELL_PROTOCOLS["desktop-darwin-arm64"],
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -70,7 +95,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
-        "shell_protocol": 7,
+        "shell_protocol": _SHELL_PROTOCOLS["desktop-win32-x64"],
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",

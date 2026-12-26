@@ -314,12 +314,13 @@ jobs:
       github.triggering_actor == 'Mrchen116'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       statuses: read
-    timeout-minutes: 26
+    timeout-minutes: 110
     outputs:
-      route: ${{ steps.wait.outputs.route }}
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
-      - name: Wait for authenticated Mini result v2
+      - name: Wait for authenticated Mini result v3
         id: wait
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -332,8 +333,14 @@ jobs:
           reason=no-claim
           while true; do
             if result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty'); then
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | if .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
               case "$result" in
+                standby:*)
+                  stamp=${result#standby:}
+                  [[ $stamp =~ ^[0-9]+$ ]] || exit 1
+                  if (( $(date +%s) - stamp > 210 )); then reason=standby-expired; break; fi
+                  deadline=$((SECONDS+230)) ;;
+                offer) echo route=standby >> "$GITHUB_OUTPUT"; exit 0 ;;
                 busy)
                   if [[ $claimed == false ]]; then deadline=240; reason=busy-timeout; fi ;;
                 claimed)
@@ -353,6 +360,64 @@ jobs:
           echo "Mini → hosted ($reason, ${SECONDS}s)"
           echo "Hosted iOS ($reason). After diagnosing infrastructure failure, rerun the Mini iOS job and its dependents to re-evaluate routing. See docs/development/testing.md." >> "$GITHUB_STEP_SUMMARY"
           echo "route=hosted" >> "$GITHUB_OUTPUT"
+      - &resolve-standby
+        name: Resolve Mac standby
+        id: resolve
+        if: steps.wait.outputs.route == 'standby'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
+          DESKTOP_TEST: ${{ needs.changes.outputs.package_mac != 'true' }}
+        run: |
+          set -euo pipefail
+          lane=${GITHUB_JOB%-mini}
+          context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+          case "$lane" in
+            ios) flag=$IOS_JOURNEY ;;
+            archive) flag=false; context+=/archive ;;
+            desktop) flag=$DESKTOP_TEST; context+=/desktop ;;
+            *) exit 1 ;;
+          esac
+          base="repos/$GITHUB_REPOSITORY"
+          ticket="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane/$flag"
+          while (( SECONDS < 3300 )); do
+            if ! result=$(timeout 12 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id==45305047 and .context==$key) | .description) // empty'); then
+              sleep 10; continue
+            fi
+            case "$result" in
+              standby|offer|claimed|'') sleep 10 ;;
+              fail) exit 1 ;;
+              pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+              cloud:*) echo route=hosted >> "$GITHUB_OUTPUT"; exit 0 ;;
+              host:*)
+                child=${result#host:}
+                [[ $child =~ ^[0-9]+$ ]]
+                echo "Hosted candidate https://github.com/$GITHUB_REPOSITORY/actions/runs/$child" >> "$GITHUB_STEP_SUMMARY"
+                while (( SECONDS < 4800 )); do
+                  if ! run=$(timeout 12 gh api "$base/actions/runs/$child"); then sleep 15; continue; fi
+                  jq -e --arg title "Standby $ticket" '
+                    .event=="workflow_dispatch" and .head_branch=="develop" and
+                    .path==".github/workflows/mini-standby.yml" and .actor.id==45305047 and
+                    .display_title==$title and .run_attempt==1' <<<"$run" >/dev/null
+                  if [[ $(jq -r .status <<<"$run") == completed ]]; then
+                    jq -e '.conclusion=="success"' <<<"$run" >/dev/null
+                    timeout 15 gh api "$base/actions/runs/$child/attempts/1/jobs" |
+                      jq -e --arg lane "$lane" '
+                        [.jobs[]|select(.name=="hosted" and .conclusion=="success")] |
+                        length==1 and (.[0].steps | map(select(.conclusion=="success").name) |
+                        contains(["Require exclusive cloud grant","Execute selected Mac checks"]) and
+                        ($lane!="ios" or contains(["Exercise iOS simulator"])))' >/dev/null
+                    echo route=remote >> "$GITHUB_OUTPUT"; exit 0
+                  fi
+                  sleep 15
+                done
+                exit 1 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
 
   ios-test:
     name: iOS test
@@ -424,20 +489,22 @@ jobs:
       actions: read
       contents: read
       statuses: read
-    timeout-minutes: 30
+    timeout-minutes: 110
     outputs:
-      route: ${{ steps.wait.outputs.route }}
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - id: wait
+      - name: Wait for authenticated Mini result v3
+        id: wait
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/mini-wait.sh archive
+      - *resolve-standby
 
   ios-archive:
     name: iOS archive
@@ -495,20 +562,22 @@ jobs:
       actions: read
       contents: read
       statuses: read
-    timeout-minutes: 30
+    timeout-minutes: 110
     outputs:
-      route: ${{ steps.wait.outputs.route }}
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - id: wait
+      - name: Wait for authenticated Mini result v3
+        id: wait
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/mini-wait.sh desktop
+      - *resolve-standby
 
   mac-15:
     name: Desktop wire contracts (macos-15)
@@ -563,7 +632,7 @@ jobs:
             def covered($mini; $host):
               (.[$mini].result == "skipped" and .[$host].result == "success") or
               (.[$mini].result == "success" and (
-                (.[$mini].outputs.route == "mini" and .[$host].result == "skipped") or
+                ((.[$mini].outputs.route == "mini" or .[$mini].outputs.route == "remote") and .[$host].result == "skipped") or
                 (.[$mini].outputs.route == "hosted" and .[$host].result == "success")));
             .changes.outputs as $s |
             .changes.result == "success" and

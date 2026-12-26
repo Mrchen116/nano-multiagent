@@ -12,6 +12,9 @@ import yaml
     "events,expected,seconds",
     [
         ("", "hosted", 50),
+        ("10:standby 100:offer", "standby", 100),
+        ("10:standby", "hosted", 220),
+        ("10:offer", "standby", 10),
         ("10:busy 170:claimed 260:pass", "mini", 260),
         ("10:busy 170:claimed 260:fail", "error", 260),
         ("10:busy", "hosted", 240),
@@ -28,6 +31,7 @@ def test_router(tmp_path, events, expected, seconds):
     output = tmp_path / "output"
     output.touch()
     script = r"""
+date() { echo $((1704067200+SECONDS)); }
 unset SECONDS
 SECONDS=0
 trap 'echo "end=$SECONDS"' EXIT
@@ -39,7 +43,7 @@ timeout() {
     msg=${event#*:}
     (( SECONDS >= at )) || continue
     [[ $msg != offline ]] || return 1
-    history="{\"creator\":{\"id\":45305047},\"context\":\"Mini dispatch 24/2/merge\",\"description\":\"$msg\"},$history"
+    history="{\"created_at\":\"2024-01-01T00:00:00Z\",\"creator\":{\"id\":45305047},\"context\":\"Mini dispatch 24/2/merge\",\"description\":\"$msg\"},$history"
   done
   echo '[{"creator":{"id":2},"context":"Mini dispatch 24/2/merge","description":"pass"},
          {"creator":{"id":45305047},"context":"Mini dispatch 24/1/merge","description":"pass"},

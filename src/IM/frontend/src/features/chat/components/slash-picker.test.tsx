@@ -158,6 +158,37 @@ describe("SlashPicker", () => {
     expect(screen.getByText(/Coder/)).toBeInTheDocument();
   });
 
+  it("hides /new and renders empty state for query='new' when allowNewCommand is false", () => {
+    const { rerender } = render(
+      <SlashPicker
+        skills={SKILLS}
+        query=""
+        skillMode={false}
+        isGroup={false}
+        allowNewCommand={false}
+        onSelect={noop}
+        onClose={noop}
+      />,
+    );
+    expect(screen.queryByText("/new")).not.toBeInTheDocument();
+    expect(screen.getByText("/stop")).toBeInTheDocument();
+    expect(screen.getByText("/compact")).toBeInTheDocument();
+
+    rerender(
+      <SlashPicker
+        skills={SKILLS}
+        query="new"
+        skillMode={false}
+        isGroup={false}
+        allowNewCommand={false}
+        onSelect={noop}
+        onClose={noop}
+      />,
+    );
+    expect(screen.queryByText("/new")).not.toBeInTheDocument();
+    expect(screen.getByText(/No matching|没有匹配/)).toBeInTheDocument();
+  });
+
   // fix-r2 (verifier S2): Tab confirms the highlighted candidate like Enter.
   it("selects the highlighted candidate on Tab", async () => {
     const user = userEvent.setup();

@@ -24,16 +24,7 @@ final class AgentStatusParityTests: XCTestCase {
     }
 
     private func withLocale<T>(_ locale: String, _ body: () throws -> T) rethrows -> T {
-        let previous = UserDefaults.standard.string(forKey: "nano.locale")
-        UserDefaults.standard.set(locale, forKey: "nano.locale")
-        defer {
-            if let previous {
-                UserDefaults.standard.set(previous, forKey: "nano.locale")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "nano.locale")
-            }
-        }
-        return try body()
+        try AppLocaleOverride.$current.withValue(locale, operation: body)
     }
 
     func testSharedGoldenAgentStatusVectorsMatchCanonicalSwiftResolver() throws {

@@ -481,6 +481,10 @@ export interface AgentRow {
   lifecycle_disabled?: boolean;
   lifecycle_stopping?: boolean;
   runtime_unavailable?: boolean;
+  work_mode?: "single_thread" | "global";
+  owner_id?: string;
+  owner_user_id?: string;
+  role?: string;
 }
 
 /** Advance this person's read boundary only through a message actually displayed. */
