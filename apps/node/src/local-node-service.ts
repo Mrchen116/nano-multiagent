@@ -56,6 +56,7 @@ export function createLocalNodeService(options: LocalOptions) {
   const { relay, localWorkHub, lan } = options.connection;
   const {
     applyNodeRuntimeSettings,
+    probeNodeAcpWorker,
     applyNodeAcpWorkerUpsert,
     applyNodeAcpWorkerDelete,
     refreshWorkerCatalogAndBroadcast,
@@ -105,6 +106,7 @@ export function createLocalNodeService(options: LocalOptions) {
       if (live) Object.assign(live, next);
       return { synced: true };
     },
+    probeAcpWorker: probeNodeAcpWorker,
     upsertAcpWorker: applyNodeAcpWorkerUpsert,
     deleteAcpWorker: applyNodeAcpWorkerDelete,
     work: {

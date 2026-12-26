@@ -360,6 +360,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/read-history/reconcile", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/desktop-control/ensure", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/acp-workers/probe", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),

@@ -264,6 +264,7 @@ export function createRuntimeHosts(options: HostOptions) {
           start: async () => {
             await cliRt.start();
             options.recovery.installPartitionConsumers(partition);
+            await options.workers.syncPartitionWorkerCatalog(partition.key, 0).catch(reportError);
             for (const agent of partition.agents) {
               if (options.agentLifecycle.allowed(agent.agentId)) {
                 await options.agentLifecycle.launching(agent.agentId, cliMainInstanceId);
@@ -289,6 +290,7 @@ export function createRuntimeHosts(options: HostOptions) {
       }
       const partitionHome =
         partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
+      let initializedCatalogRevision = 0;
       const supervisor = new RuntimeSupervisor({
         home: partitionHome,
         cwd: partitionHome,
@@ -346,6 +348,7 @@ export function createRuntimeHosts(options: HostOptions) {
           const workStops = store
             .workStops()
             .filter((stop) => partition.agents.some((agent) => agent.agentId === stop.agent_id));
+          initializedCatalogRevision = options.workers.currentCatalogRevision();
           const [workerCatalog, acpWorkers] = await Promise.all([
             workerModelCatalog.snapshot(),
             configuration.resolveAcpWorkerLaunchConfigs(),
@@ -421,6 +424,9 @@ export function createRuntimeHosts(options: HostOptions) {
         },
         onReady: async () => {
           options.recovery.installPartitionConsumers(partition);
+          await options.workers
+            .syncPartitionWorkerCatalog(partition.key, initializedCatalogRevision)
+            .catch(reportError);
           if (!options.updating())
             await admitted(async () => {
               if (partition.key === 'ordinary') await options.modelSetup.recover();
@@ -461,6 +467,7 @@ export function createRuntimeHosts(options: HostOptions) {
         },
         onError: (error) => reportError(error),
         onUnavailable: async () => {
+          options.workers.markPartitionWorkerCatalogStale(partition.key);
           runningSessionsByPartition.get(partition.key)?.clear();
           for (const agent of partition.agents) options.workerApprovals.cancelAgent(agent.agentId, 'unavailable');
           options.globalProduct?.runtimeUnavailable(

@@ -295,6 +295,10 @@ fn local_admin_runtime_timeout_for_os(subcommand: LocalAdminCommand, is_windows:
                 std::time::Duration::from_secs(120)
             }
         }
+        // Custom ACP dry-run probe and save-with-probe use a 40s local bridge budget to cover 30s ACP handshakes.
+        LocalAdminCommand::AcpWorkerProbe | LocalAdminCommand::AcpWorkerUpsert => {
+            std::time::Duration::from_secs(55)
+        }
         _ => std::time::Duration::from_secs(45),
     }
 }

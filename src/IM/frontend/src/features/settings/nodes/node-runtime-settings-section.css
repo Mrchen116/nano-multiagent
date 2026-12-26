@@ -80,6 +80,17 @@
   border: 1px solid #e1e7e1;
 }
 
+.node-runtime-mode-pill {
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f4f1fb;
+  color: #5732bf;
+  border: 1px solid #dfd5f6;
+  white-space: nowrap;
+}
+
 .node-runtime-cmd-meta {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
@@ -153,6 +164,10 @@
   line-height: 1.45;
   color: var(--im-text-muted, #68736b);
   word-break: break-word;
+}
+
+.node-runtime-meta.err {
+  color: #b42318;
 }
 
 .node-runtime-field {

@@ -1,13 +1,25 @@
 import {
   isCustomAcpWorkerRuntime,
+  type AcpDraftProbeOutcome,
   type CustomAcpEnvUpdate,
+  type CustomAcpModeOption,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type CustomAcpWorkerUpsertInput,
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "../../../i18n";
 import { isImeComposing } from "../../chat/ime-guard";
+import {
+  AcpEnvSection,
+  AcpLaunchFields,
+  AcpTopBanners,
+  type ExistingEnvRow,
+  type NewEnvRow,
+} from "./custom-acp-env-fields";
+import { AcpCreateModeStep, AcpEditModeField } from "./custom-acp-mode-controls";
 import "./custom-acp-worker-modal.css";
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -22,29 +34,39 @@ function slugifyDisplayName(raw: string): string {
   return ascii.slice(0, 64);
 }
 
-interface ExistingEnvRow {
-  key: string;
-  overwriteValue: string;
-  markedDelete: boolean;
+function parseLiteralArgs(argsText: string): string[] {
+  return argsText.split(/\r?\n/).filter((line) => line.length > 0);
 }
 
-interface NewEnvRow {
-  id: string;
-  key: string;
-  value: string;
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  return (error as { name?: string }).name === "AbortError";
 }
+
+export type EditableCustomAcpItem = Pick<
+  WorkerRuntimeCatalogItem,
+  "runtime" | "display_name" | "acp"
+> &
+  Partial<Pick<WorkerRuntimeCatalogItem, "available" | "detail" | "models" | "default_model" | "resolved_path">>;
 
 export interface CustomAcpWorkerModalProps {
   open: boolean;
-  editingItem?: Pick<WorkerRuntimeCatalogItem, "runtime" | "display_name" | "acp"> | null;
+  editingItem?: EditableCustomAcpItem | null;
   existingIds: readonly string[];
   submitting: boolean;
   errorMessage: string | null;
   onClose: () => void;
-  onSubmit: (runtimeId: CustomAcpWorkerRuntime, payload: CustomAcpWorkerUpsertInput) => Promise<void>;
+  onProbe?: (
+    payload: CustomAcpWorkerProbeInput,
+    signal?: AbortSignal,
+  ) => Promise<CustomAcpWorkerProbeResult>;
+  onSubmit: (
+    runtimeId: CustomAcpWorkerRuntime,
+    payload: CustomAcpWorkerUpsertInput,
+  ) => Promise<WorkerRuntimeCatalogItem | void>;
 }
 
-/** Shared create/edit modal for local custom ACP v1 worker runtimes (Web node drawer & Desktop local card). */
+/** Shared create (2-stage connect -> mode discovery) and edit (single-page + rich mode dropdown) modal for custom ACP v1 engines. */
 export function CustomAcpWorkerModal({
   open,
   editingItem,
@@ -52,6 +74,7 @@ export function CustomAcpWorkerModal({
   submitting,
   errorMessage,
   onClose,
+  onProbe,
   onSubmit,
 }: CustomAcpWorkerModalProps) {
   const { i18n } = useTranslation();
@@ -59,25 +82,78 @@ export function CustomAcpWorkerModal({
   const text = (cn: string, en: string) => (zh ? cn : en);
   const titleId = useId();
   const isEdit = Boolean(editingItem);
+  const targetRuntimeKey = editingItem?.runtime ?? "__create__";
 
+  const [createStep, setCreateStep] = useState<1 | 2>(1);
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
+  const [slugEditorOpen, setSlugEditorOpen] = useState(false);
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [mode, setMode] = useState("");
   const [existingEnvRows, setExistingEnvRows] = useState<ExistingEnvRow[]>([]);
   const [newEnvRows, setNewEnvRows] = useState<NewEnvRow[]>([]);
+
+  const [initialLaunchSnapshot, setInitialLaunchSnapshot] = useState<{
+    command: string;
+    argsText: string;
+  }>({ command: "", argsText: "" });
+
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<CustomAcpWorkerProbeResult | null>(null);
+  const [availableModes, setAvailableModes] = useState<CustomAcpModeOption[]>([]);
+  const [defaultMode, setDefaultMode] = useState<string | null>(null);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [saveFailureDetail, setSaveFailureDetail] = useState<string | null>(null);
+
+  const wasOpenRef = useRef(false);
+  const prevTargetRuntimeRef = useRef<string | null>(null);
+  const probeGenRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  function cancelInFlightProbe() {
+    probeGenRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbing(false);
+  }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (wasOpenRef.current) {
+        cancelInFlightProbe();
+      }
+      wasOpenRef.current = false;
+      prevTargetRuntimeRef.current = null;
+      return;
+    }
+
+    const risingEdge = !wasOpenRef.current;
+    const targetChanged = prevTargetRuntimeRef.current !== targetRuntimeKey;
+    wasOpenRef.current = true;
+    prevTargetRuntimeRef.current = targetRuntimeKey;
+
+    if (!risingEdge && !targetChanged) return;
+
+    cancelInFlightProbe();
+    setCreateStep(1);
+    setModeMenuOpen(false);
+    setProbeResult(null);
+    setLocalError(null);
+    setSaveFailureDetail(null);
+
     if (editingItem) {
+      const nextCommand = editingItem.acp?.command ?? "";
+      const nextArgs = (editingItem.acp?.args ?? []).join("\n");
       setDisplayName(editingItem.display_name ?? editingItem.runtime.slice(4));
       setSlug(editingItem.runtime.startsWith("acp:") ? editingItem.runtime.slice(4) : editingItem.runtime);
       setSlugTouched(true);
-      setCommand(editingItem.acp?.command ?? "");
-      setArgsText((editingItem.acp?.args ?? []).join("\n"));
+      setSlugEditorOpen(false);
+      setCommand(nextCommand);
+      setArgsText(nextArgs);
       setMode(editingItem.acp?.mode ?? "");
       setExistingEnvRows(
         (editingItem.acp?.env_keys ?? []).map((key) => ({
@@ -87,35 +163,84 @@ export function CustomAcpWorkerModal({
         })),
       );
       setNewEnvRows([]);
+      setInitialLaunchSnapshot({ command: nextCommand, argsText: nextArgs });
+      setAvailableModes(editingItem.acp?.available_modes ?? []);
+      setDefaultMode(editingItem.acp?.default_mode ?? null);
     } else {
       setDisplayName("");
       setSlug("");
       setSlugTouched(false);
+      setSlugEditorOpen(false);
       setCommand("");
       setArgsText("");
       setMode("");
       setExistingEnvRows([]);
       setNewEnvRows([]);
+      setInitialLaunchSnapshot({ command: "", argsText: "" });
+      setAvailableModes([]);
+      setDefaultMode(null);
     }
-    setLocalError(null);
-  }, [open, editingItem]);
+  }, [open, targetRuntimeKey, editingItem]);
+
+  useEffect(() => {
+    return () => {
+      probeAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeComposing(event)) return;
-      if (event.key === "Escape" && !submitting) {
-        onClose();
+      if (event.key === "Escape") {
+        if (modeMenuOpen) {
+          event.stopPropagation();
+          setModeMenuOpen(false);
+          return;
+        }
+        if (!submitting) {
+          cancelInFlightProbe();
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, submitting, onClose]);
+  }, [open, submitting, modeMenuOpen, onClose]);
+
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [modeMenuOpen]);
+
+  const envHasChanges = useMemo(() => {
+    if (existingEnvRows.some((row) => row.markedDelete || row.overwriteValue.length > 0)) return true;
+    return newEnvRows.some((row) => row.key.trim().length > 0 || row.value.length > 0);
+  }, [existingEnvRows, newEnvRows]);
+
+  const launchDirty =
+    isEdit &&
+    (command.trim() !== initialLaunchSnapshot.command.trim() ||
+      argsText !== initialLaunchSnapshot.argsText ||
+      envHasChanges);
 
   if (!open) return null;
 
+  const busy = submitting || probing;
   const trimmedSlug = slug.trim().toLowerCase();
   const runtimeIdCandidate = `acp:${trimmedSlug}`;
+  const trimmedMode = mode.trim();
+  const hasDiscoveredModes = availableModes.length > 0;
+  const isInvalidSavedMode = Boolean(
+    trimmedMode && hasDiscoveredModes && !availableModes.some((item) => item.id === trimmedMode),
+  );
+  const looksLikeCliFlag = trimmedMode.startsWith("-");
 
   function handleDisplayNameChange(next: string) {
     setDisplayName(next);
@@ -133,14 +258,17 @@ export function CustomAcpWorkerModal({
     setLocalError(null);
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    setLocalError(null);
-
+  function collectValidatedConnectionFields(): {
+    displayName: string;
+    runtimeId: CustomAcpWorkerRuntime;
+    command: string;
+    args: string[];
+    envUpdates: CustomAcpEnvUpdate[];
+  } | null {
     const trimmedName = displayName.trim();
     if (!trimmedName) {
       setLocalError(text("请填写引擎显示名称。", "Please enter a display name."));
-      return;
+      return null;
     }
     if (!isCustomAcpWorkerRuntime(runtimeIdCandidate)) {
       setLocalError(
@@ -149,7 +277,7 @@ export function CustomAcpWorkerModal({
           "Engine ID slug must start with a-z or 0-9 and contain only a-z, 0-9, ., _, - (max 64 chars).",
         ),
       );
-      return;
+      return null;
     }
     if (!isEdit && existingIds.includes(runtimeIdCandidate)) {
       setLocalError(
@@ -158,19 +286,15 @@ export function CustomAcpWorkerModal({
           `An engine with ID ${runtimeIdCandidate} already exists on this node.`,
         ),
       );
-      return;
+      return null;
     }
     const trimmedCommand = command.trim();
     if (!trimmedCommand) {
       setLocalError(text("请填写本地可执行命令或绝对路径。", "Please enter the local command or executable path."));
-      return;
+      return null;
     }
 
-    // Preserve literal line-per-argument semantics: never split on spaces!
-    const args = argsText
-      .split(/\r?\n/)
-      .filter((line) => line.length > 0);
-
+    const args = parseLiteralArgs(argsText);
     const envUpdates: CustomAcpEnvUpdate[] = [];
     const seenKeys = new Set<string>();
     for (const row of existingEnvRows) {
@@ -191,7 +315,7 @@ export function CustomAcpWorkerModal({
             `Invalid environment variable name "${k || "(empty)"}".`,
           ),
         );
-        return;
+        return null;
       }
       if (seenKeys.has(k)) {
         setLocalError(
@@ -200,37 +324,298 @@ export function CustomAcpWorkerModal({
             `Duplicate environment variable "${k}".`,
           ),
         );
-        return;
+        return null;
       }
       seenKeys.add(k);
       envUpdates.push({ key: k, value: row.value });
     }
 
-    const trimmedMode = mode.trim();
-    const payload: CustomAcpWorkerUpsertInput = {
-      display_name: trimmedName,
+    return {
+      displayName: trimmedName,
+      runtimeId: runtimeIdCandidate as CustomAcpWorkerRuntime,
       command: trimmedCommand,
       args,
-      mode: trimmedMode ? trimmedMode : null,
-      ...(envUpdates.length > 0 ? { env_updates: envUpdates } : {}),
-      ...(!isEdit ? { enable: true } : {}),
+      envUpdates,
+    };
+  }
+
+  async function runProbe(options: { advanceToStep2: boolean }) {
+    setLocalError(null);
+    setSaveFailureDetail(null);
+    const validated = collectValidatedConnectionFields();
+    if (!validated) return;
+    if (!onProbe) {
+      if (options.advanceToStep2) setCreateStep(2);
+      return;
+    }
+
+    cancelInFlightProbe();
+    const generation = probeGenRef.current;
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+    setProbing(true);
+
+    try {
+      const result = await onProbe(
+        {
+          ...(isEdit && editingItem ? { runtime_id: editingItem.runtime as CustomAcpWorkerRuntime } : {}),
+          command: validated.command,
+          args: validated.args,
+          mode: null,
+          ...(validated.envUpdates.length > 0 ? { env_updates: validated.envUpdates } : {}),
+        },
+        controller.signal,
+      );
+      if (probeGenRef.current !== generation) return;
+      setProbeResult(result);
+      setAvailableModes(result.available_modes ?? []);
+      setDefaultMode(result.default_mode ?? null);
+      if (result.available && options.advanceToStep2) {
+        setCreateStep(2);
+      }
+      if (isEdit && result.available) {
+        setInitialLaunchSnapshot({ command: validated.command, argsText });
+      }
+    } catch (error) {
+      if (probeGenRef.current !== generation || isAbortError(error)) return;
+      setProbeResult(null);
+      setLocalError(
+        error instanceof Error && error.message
+          ? error.message
+          : text("连接探测失败，请检查节点状态或配置后重试。", "Connection probe failed. Check your settings and retry."),
+      );
+    } finally {
+      if (probeGenRef.current === generation) {
+        probeAbortRef.current = null;
+        setProbing(false);
+      }
+    }
+  }
+
+  async function submitPayload(opts?: { skipProbe?: boolean; draftOutcome?: AcpDraftProbeOutcome; draftDetail?: string }) {
+    setLocalError(null);
+    setSaveFailureDetail(null);
+    const validated = collectValidatedConnectionFields();
+    if (!validated) return;
+
+    const isSkipProbe = Boolean(opts?.skipProbe);
+    const payload: CustomAcpWorkerUpsertInput = {
+      display_name: validated.displayName,
+      command: validated.command,
+      args: validated.args,
+      mode: isSkipProbe ? null : trimmedMode ? trimmedMode : null,
+      ...(validated.envUpdates.length > 0 ? { env_updates: validated.envUpdates } : {}),
+      ...(isSkipProbe
+        ? {
+            enable: false,
+            skip_probe: true,
+            ...(opts?.draftOutcome ? { draft_probe_outcome: opts.draftOutcome } : {}),
+            ...(opts?.draftDetail ? { draft_probe_detail: opts.draftDetail.slice(0, 300) } : {}),
+          }
+        : !isEdit
+          ? { enable: true }
+          : {}),
     };
 
     try {
-      await onSubmit(runtimeIdCandidate as CustomAcpWorkerRuntime, payload);
+      const catalogItem = await onSubmit(validated.runtimeId, payload);
+      if (!catalogItem || catalogItem.available === true || isSkipProbe) {
+        cancelInFlightProbe();
+        onClose();
+        return;
+      }
+      // Stay open when save-time probe reports unavailable so the user can fix in place.
+      if (catalogItem.acp?.available_modes && catalogItem.acp.available_modes.length > 0) {
+        setAvailableModes(catalogItem.acp.available_modes);
+      }
+      if (catalogItem.acp?.default_mode !== undefined) {
+        setDefaultMode(catalogItem.acp.default_mode ?? null);
+      }
+      setSaveFailureDetail(
+        catalogItem.detail ||
+          text("引擎配置已保存，但实时探测未通过，请修正后重试。", "Saved, but live verification did not pass. Please adjust and retry."),
+      );
     } catch {
       // Parent passes errorMessage prop so draft stays intact.
     }
   }
 
-  const displayedError = localError || errorMessage;
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!isEdit && createStep === 1) {
+      void runProbe({ advanceToStep2: true });
+      return;
+    }
+    void submitPayload();
+  }
+
+  function handleCloseClick() {
+    if (submitting) return;
+    cancelInFlightProbe();
+    onClose();
+  }
+
+  const probeFailed = Boolean(probeResult && !probeResult.available);
+  const canSaveDraftWithoutProbe = Boolean(
+    !isEdit &&
+      createStep === 1 &&
+      probeResult &&
+      (probeResult.outcome === "auth_required" || probeResult.outcome === "timeout"),
+  );
+  const topErrorText = localError || saveFailureDetail || errorMessage;
+
+  function renderEnvSection() {
+    return (
+      <AcpEnvSection
+        existingEnvRows={existingEnvRows}
+        newEnvRows={newEnvRows}
+        busy={busy}
+        text={text}
+        onAddNewEnvRow={handleAddNewEnvRow}
+        onExistingValueChange={(idx, value) =>
+          setExistingEnvRows((prev) =>
+            prev.map((item, i) => (i === idx ? { ...item, overwriteValue: value } : item)),
+          )
+        }
+        onToggleExistingDelete={(idx) =>
+          setExistingEnvRows((prev) =>
+            prev.map((item, i) =>
+              i === idx ? { ...item, markedDelete: !item.markedDelete, overwriteValue: "" } : item,
+            ),
+          )
+        }
+        onNewKeyChange={(idx, key) => {
+          setNewEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, key } : item)));
+          setLocalError(null);
+        }}
+        onNewValueChange={(idx, value) => {
+          setNewEnvRows((prev) => prev.map((item, i) => (i === idx ? { ...item, value } : item)));
+          setLocalError(null);
+        }}
+        onRemoveNewRow={(idx) => setNewEnvRows((prev) => prev.filter((_, i) => i !== idx))}
+      />
+    );
+  }
+
+  function renderCreateStep1() {
+    return (
+      <>
+        <AcpLaunchFields
+          displayName={displayName}
+          command={command}
+          argsText={argsText}
+          busy={busy}
+          text={text}
+          showSlugEditor
+          trimmedSlug={trimmedSlug}
+          slug={slug}
+          slugEditorOpen={slugEditorOpen}
+          onDisplayNameChange={handleDisplayNameChange}
+          onToggleSlugEditor={() => setSlugEditorOpen((prev) => !prev)}
+          onSlugChange={(value) => {
+            setSlugTouched(true);
+            setSlug(value);
+            setLocalError(null);
+          }}
+          onCommandChange={(value) => {
+            setCommand(value);
+            setLocalError(null);
+          }}
+          onArgsChange={(value) => {
+            setArgsText(value);
+            setLocalError(null);
+          }}
+        />
+        {renderEnvSection()}
+      </>
+    );
+  }
+
+  function renderCreateStep2() {
+    return (
+      <AcpCreateModeStep
+        displayName={displayName}
+        runtimeIdCandidate={runtimeIdCandidate}
+        probeResult={probeResult}
+        availableModes={availableModes}
+        defaultMode={defaultMode}
+        mode={mode}
+        trimmedMode={trimmedMode}
+        hasDiscoveredModes={hasDiscoveredModes}
+        looksLikeCliFlag={looksLikeCliFlag}
+        busy={busy}
+        text={text}
+        onSelectMode={(value) => setMode(value)}
+        onManualModeChange={(value) => {
+          setMode(value);
+          setLocalError(null);
+        }}
+      />
+    );
+  }
+
+  function renderEditModeField() {
+    return (
+      <AcpEditModeField
+        availableModes={availableModes}
+        defaultMode={defaultMode}
+        mode={mode}
+        trimmedMode={trimmedMode}
+        hasDiscoveredModes={hasDiscoveredModes}
+        isInvalidSavedMode={isInvalidSavedMode}
+        looksLikeCliFlag={looksLikeCliFlag}
+        modeMenuOpen={modeMenuOpen}
+        dropdownRef={dropdownRef}
+        busy={busy}
+        text={text}
+        onToggleMenu={() => setModeMenuOpen((prev) => !prev)}
+        onPickMode={(value) => {
+          setMode(value);
+          setModeMenuOpen(false);
+          setSaveFailureDetail(null);
+        }}
+        onManualModeChange={(value) => {
+          setMode(value);
+          setLocalError(null);
+        }}
+      />
+    );
+  }
+
+  function renderEditSinglePage() {
+    return (
+      <>
+        <AcpLaunchFields
+          displayName={displayName}
+          command={command}
+          argsText={argsText}
+          busy={busy}
+          text={text}
+          onDisplayNameChange={handleDisplayNameChange}
+          onCommandChange={(value) => {
+            setCommand(value);
+            setLocalError(null);
+          }}
+          onArgsChange={(value) => {
+            setArgsText(value);
+            setLocalError(null);
+          }}
+        />
+        {renderEditModeField()}
+        {renderEnvSection()}
+      </>
+    );
+  }
 
   return (
     <div
       className="acp-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
+        if (event.target === event.currentTarget && !submitting) {
+          cancelInFlightProbe();
+          onClose();
+        }
       }}
     >
       <div
@@ -242,16 +627,28 @@ export function CustomAcpWorkerModal({
       >
         <div className="acp-modal-header">
           <div>
-            <h3 id={titleId} className="acp-modal-title">
-              {isEdit
-                ? text("编辑本地 ACP 引擎", "Edit local ACP engine")
-                : text("添加本地 ACP 引擎", "Add local ACP engine")}
-            </h3>
-            <p className="acp-modal-subtitle">
-              {text(
-                "接入本机已安装的 ACP v1（stdio）引擎；保存后即时探测可用性并免重启生效。",
-                "Connect a locally installed ACP v1 (stdio) engine. Probed immediately and applied without restarting.",
+            <div className="acp-modal-title-row">
+              <h3 id={titleId} className="acp-modal-title">
+                {isEdit
+                  ? text("编辑本地 ACP 引擎", "Edit local ACP engine")
+                  : text("添加本地 ACP 引擎", "Add local ACP engine")}
+              </h3>
+              {isEdit && editingItem && (
+                <code className="acp-modal-readonly-id" data-testid="acp-worker-readonly-id">
+                  {editingItem.runtime}
+                </code>
               )}
+            </div>
+            <p className="acp-modal-subtitle">
+              {isEdit
+                ? text(
+                    "修改名称或切换运行模式可直接保存；变更启动配置后可点击左下角「重新探测」刷新模型与模式能力。",
+                    "Rename or switch running mode and save directly; click Re-probe after changing launch settings.",
+                  )
+                : text(
+                    "先测试本机 ACP v1（stdio）引擎连接并读取可用模式，再确认启用；免重启生效。",
+                    "Test the local ACP v1 (stdio) connection and discover modes first, then enable without restarting.",
+                  )}
             </p>
           </div>
           <button
@@ -259,276 +656,111 @@ export function CustomAcpWorkerModal({
             className="acp-modal-close"
             aria-label={text("关闭弹窗", "Close dialog")}
             disabled={submitting}
-            onClick={onClose}
+            onClick={handleCloseClick}
           >
             ✕
           </button>
         </div>
 
-        <form className="acp-modal-form" onSubmit={(e) => void handleSubmit(e)}>
+        {!isEdit && (
+          <div className="acp-stepper" data-testid="acp-create-stepper">
+            <span className={`acp-step-item${createStep === 1 ? " active" : " done"}`}>
+              <span className="acp-step-num">{createStep === 2 ? "✓" : "1"}</span>
+              {text("连接引擎", "Connect engine")}
+            </span>
+            <span className="acp-step-sep" aria-hidden="true" />
+            <span className={`acp-step-item${createStep === 2 ? " active" : ""}`}>
+              <span className="acp-step-num">2</span>
+              {text("能力回执与模式", "Capabilities & mode")}
+            </span>
+          </div>
+        )}
+
+        <form className="acp-modal-form" onSubmit={handleFormSubmit}>
           <div className="acp-modal-body">
-          <div className="acp-modal-field">
-            <label htmlFor="acp-worker-display-name">{text("显示名称", "Display name")}</label>
-            <input
-              id="acp-worker-display-name"
-              className="acp-modal-input"
-              type="text"
-              value={displayName}
-              placeholder={text("例如：OpenCode、Kimi CLI", "e.g. OpenCode, Kimi CLI")}
-              disabled={submitting}
-              onChange={(e) => handleDisplayNameChange(e.target.value)}
+            <AcpTopBanners
+              probing={probing}
+              probeFailed={probeFailed}
+              probeResult={probeResult}
+              canSaveDraftWithoutProbe={canSaveDraftWithoutProbe}
+              topErrorText={topErrorText}
+              isEdit={isEdit}
+              launchDirty={launchDirty}
+              busy={busy}
+              text={text}
+              onSaveDraft={(draftOutcome, draftDetail) =>
+                void submitPayload({ skipProbe: true, draftOutcome, draftDetail })
+              }
             />
-          </div>
-
-          <div className="acp-modal-field">
-            <label htmlFor="acp-worker-slug">{text("引擎标识", "Engine ID")}</label>
-            {isEdit ? (
-              <div className="acp-modal-readonly-id" data-testid="acp-worker-readonly-id">
-                {editingItem!.runtime}
-              </div>
-            ) : (
-              <div className="acp-modal-slug-row">
-                <span className="acp-modal-slug-prefix" aria-hidden="true">
-                  acp:
-                </span>
-                <input
-                  id="acp-worker-slug"
-                  className="acp-modal-input acp-modal-slug-input"
-                  type="text"
-                  value={slug}
-                  placeholder="opencode"
-                  disabled={submitting}
-                  onChange={(e) => {
-                    setSlugTouched(true);
-                    setSlug(e.target.value);
-                    setLocalError(null);
-                  }}
-                />
-              </div>
-            )}
-            <span className="acp-modal-hint">
-              {text(
-                "仅支持小写字母、数字、点、下划线和连字符，创建后不可修改。",
-                "Lowercase letters, digits, ., _, - only. Immutable after creation.",
-              )}
-            </span>
-          </div>
-
-          <div className="acp-modal-field">
-            <label htmlFor="acp-worker-command">{text("可执行命令", "Executable command")}</label>
-            <input
-              id="acp-worker-command"
-              className="acp-modal-input acp-modal-mono"
-              type="text"
-              value={command}
-              placeholder={text("例如：opencode 或 /usr/local/bin/my-acp", "e.g. opencode or /usr/local/bin/my-acp")}
-              disabled={submitting}
-              onChange={(e) => {
-                setCommand(e.target.value);
-                setLocalError(null);
-              }}
-            />
-          </div>
-
-          <div className="acp-modal-field">
-            <label htmlFor="acp-worker-args">{text("启动参数（每行一个参数）", "Launch arguments (one per line)")}</label>
-            <textarea
-              id="acp-worker-args"
-              className="acp-modal-textarea acp-modal-mono"
-              rows={3}
-              value={argsText}
-              placeholder={"acp\n--workspace-dir"}
-              disabled={submitting}
-              onChange={(e) => {
-                setArgsText(e.target.value);
-                setLocalError(null);
-              }}
-            />
-            <span className="acp-modal-hint">
-              {text(
-                "每行按字面量作为独立参数传递，包含空格的参数无需加引号；空行会自动忽略。",
-                "Each non-empty line is passed verbatim as one argument (spaces are preserved without shell splitting).",
-              )}
-            </span>
-          </div>
-
-          <div className="acp-modal-field">
-            <label htmlFor="acp-worker-mode">
-              {text("可选模式（Mode，留空使用引擎默认）", "Optional mode (leave empty for engine default)")}
-            </label>
-            <input
-              id="acp-worker-mode"
-              className="acp-modal-input acp-modal-mono"
-              type="text"
-              value={mode}
-              placeholder={text("例如：auto（留空表示保持该引擎默认模式）", "e.g. auto (leave empty for target default mode)")}
-              disabled={submitting}
-              onChange={(e) => {
-                setMode(e.target.value);
-                setLocalError(null);
-              }}
-            />
-            <div className="acp-modal-callout info" data-testid="acp-mode-auto-hint">
-              {text(
-                "权限模式小建议：外部引擎各自负责本机的工具确认，Crewden 不会再多弹一层重复审批。为了既安全又顺手，建议按该引擎文档填一个类似 auto /「帮我审批」的权限模式（留空则用引擎默认设置）。",
-                "Permission mode tip: external engines manage their own local tool approvals without an extra duplicate prompt from Crewden. For a good balance of safety and smoothness, consider setting an auto / approval-assist mode supported by your engine (leave empty for its default).",
-              )}
-            </div>
-          </div>
-
-          <div className="acp-modal-field">
-            <div className="acp-modal-env-head">
-              <label>{text("专属环境变量（仅注入该引擎进程）", "Engine-scoped environment variables")}</label>
-              <button
-                type="button"
-                className="acp-modal-link-btn"
-                disabled={submitting}
-                onClick={handleAddNewEnvRow}
-              >
-                {text("+ 添加环境变量", "+ Add env var")}
-              </button>
-            </div>
-            <span className="acp-modal-hint">
-              {text(
-                "仅保存在本机受保护的密文文件中，不回显明文且不会注入其他引擎。",
-                "Stored in a protected local secrets file on this node. Values are never echoed back or shared with other engines.",
-              )}
-            </span>
-            <div className="acp-modal-callout neutral" data-testid="acp-env-guardrail-note">
-              {text(
-                "提示：这里的环境变量只供这个 ACP 引擎自己使用，不会用于平台的安全把关；想给电脑开启 AI 安全把关，请在「模型」页添加一个轻量模型 API。",
-                "Note: these environment variables are private to this ACP engine and are not used for platform safety review. To enable AI safety review on this computer, add a lightweight model API under Models.",
-              )}
-            </div>
-
-            {existingEnvRows.length > 0 && (
-              <div className="acp-modal-env-list" data-testid="acp-existing-env-list">
-                {existingEnvRows.map((row, idx) => (
-                  <div
-                    key={row.key}
-                    className={`acp-modal-env-row${row.markedDelete ? " marked-delete" : ""}`}
-                    data-testid={`acp-existing-env-${row.key}`}
-                  >
-                    <div className="acp-modal-env-key-cell">
-                      <code className="acp-modal-env-key">{row.key}</code>
-                      <span className="acp-modal-env-badge">
-                        {row.markedDelete
-                          ? text("保存后删除", "Will delete")
-                          : text("已配置（已隐藏）", "Configured (hidden)")}
-                      </span>
-                    </div>
-                    <input
-                      type="password"
-                      className="acp-modal-input acp-modal-env-value"
-                      aria-label={text(`覆盖 ${row.key} 的值`, `Overwrite value for ${row.key}`)}
-                      placeholder={text("留空保持不变，输入新值以覆盖", "Leave blank to keep, or enter new value")}
-                      value={row.overwriteValue}
-                      disabled={submitting || row.markedDelete}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setExistingEnvRows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, overwriteValue: value } : item)),
-                        );
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="acp-modal-env-action"
-                      disabled={submitting}
-                      onClick={() => {
-                        setExistingEnvRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? { ...item, markedDelete: !item.markedDelete, overwriteValue: "" }
-                              : item,
-                          ),
-                        );
-                      }}
-                    >
-                      {row.markedDelete ? text("撤销", "Undo") : text("删除", "Remove")}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {newEnvRows.length > 0 && (
-              <div className="acp-modal-env-list" data-testid="acp-new-env-list">
-                {newEnvRows.map((row, idx) => (
-                  <div key={row.id} className="acp-modal-env-row new-row">
-                    <input
-                      type="text"
-                      className="acp-modal-input acp-modal-mono acp-modal-env-key-input"
-                      aria-label={text("环境变量名", "Env var name")}
-                      placeholder="API_KEY"
-                      value={row.key}
-                      disabled={submitting}
-                      onChange={(e) => {
-                        const key = e.target.value;
-                        setNewEnvRows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, key } : item)),
-                        );
-                        setLocalError(null);
-                      }}
-                    />
-                    <input
-                      type="password"
-                      className="acp-modal-input acp-modal-env-value"
-                      aria-label={text("环境变量值", "Env var value")}
-                      placeholder={text("变量值（密文存储）", "Secret value")}
-                      value={row.value}
-                      disabled={submitting}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setNewEnvRows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, value } : item)),
-                        );
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="acp-modal-env-action"
-                      disabled={submitting}
-                      onClick={() => {
-                        setNewEnvRows((prev) => prev.filter((_, i) => i !== idx));
-                      }}
-                    >
-                      {text("移除", "Remove")}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {displayedError && (
-            <p className="acp-modal-error" role="alert" data-testid="acp-modal-error">
-              {displayedError}
-            </p>
-          )}
+            {isEdit
+              ? renderEditSinglePage()
+              : createStep === 1
+                ? renderCreateStep1()
+                : renderCreateStep2()}
           </div>
 
           <div className="acp-modal-footer">
-            <button
-              type="button"
-              className="acp-modal-btn secondary"
-              disabled={submitting}
-              onClick={onClose}
-            >
-              {text("取消", "Cancel")}
-            </button>
-            <button
-              type="submit"
-              className="acp-modal-btn primary"
-              disabled={submitting}
-              data-testid="acp-modal-submit"
-            >
-              {submitting
-                ? text("保存并探测中…", "Saving & probing…")
-                : isEdit
-                  ? text("保存更改", "Save changes")
-                  : text("保存并探测", "Save & probe")}
-            </button>
+            <div className="acp-footer-left">
+              {!isEdit && createStep === 2 && (
+                <button
+                  type="button"
+                  className="acp-modal-btn ghost"
+                  data-testid="acp-step-back-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setCreateStep(1);
+                    setSaveFailureDetail(null);
+                  }}
+                >
+                  {text("← 上一步修改连接", "← Back to connection")}
+                </button>
+              )}
+              {isEdit && onProbe && (
+                <button
+                  type="button"
+                  className="acp-modal-btn secondary"
+                  data-testid="acp-reprobe-btn"
+                  disabled={busy}
+                  onClick={() => void runProbe({ advanceToStep2: false })}
+                >
+                  {probing ? text("探测中…", "Probing…") : text("重新探测", "Re-probe")}
+                </button>
+              )}
+            </div>
+
+            <div className="acp-footer-right">
+              <button
+                type="button"
+                className="acp-modal-btn secondary"
+                disabled={submitting}
+                onClick={handleCloseClick}
+              >
+                {text("取消", "Cancel")}
+              </button>
+              {!isEdit && createStep === 1 ? (
+                <button
+                  type="submit"
+                  className="acp-modal-btn primary"
+                  data-testid="acp-probe-connect-btn"
+                  disabled={busy}
+                >
+                  {probing ? text("探测中…", "Probing…") : text("测试并连接", "Test & connect")}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="acp-modal-btn primary"
+                  data-testid="acp-modal-submit"
+                  disabled={busy}
+                >
+                  {submitting
+                    ? text("保存并探测中…", "Saving & probing…")
+                    : isEdit
+                      ? text("保存修改", "Save changes")
+                      : text("保存并启用", "Save & enable")}
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>

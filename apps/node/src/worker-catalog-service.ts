@@ -5,11 +5,16 @@ import { installedPackageManager } from './release.js';
 import { CapabilityRequests } from './capability-requests.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { configuredWorkerPath } from './service-path.js';
-import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
+import {
+  probeAcpWorkerDraft,
+  registeredDshModelDescriptors,
+  WorkerModelCatalogManager,
+} from './worker-models.js';
 import { type WebRelayConnection } from '@nano/channels';
 import {
   defaultWorkerRuntimeFor,
   type AgentConfiguration,
+  type CustomAcpWorkerProbeInput,
   type CustomAcpWorkerRuntime,
   type CustomAcpWorkerUpsertInput,
   type ResolvedAcpWorkerLaunchConfig,
@@ -90,9 +95,92 @@ export function installWorkerCatalog(options: WorkerOptions) {
   } = options;
   const config = configuration.value;
   const workerModelCatalog = catalogState.manager;
+  let catalogRevision = 0;
+  const partitionSyncedRevision = new Map<string, number>();
+  const partitionRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // A pending runtime transition can still reference a different projection of the same agent.
   function projectedAgents() {
     return new Set([...agents, ...[...runtime.partitions.values()].flatMap((partition) => partition.agents)]);
+  }
+
+  function clearPartitionRetry(partitionKey: string) {
+    const existing = partitionRetryTimers.get(partitionKey);
+    if (existing) {
+      clearTimeout(existing);
+      partitionRetryTimers.delete(partitionKey);
+    }
+  }
+
+  function markPartitionWorkerCatalogStale(partitionKey: string) {
+    clearPartitionRetry(partitionKey);
+    partitionSyncedRevision.delete(partitionKey);
+  }
+
+  function currentCatalogRevision(): number {
+    return catalogRevision;
+  }
+
+  async function pushCatalogToPartition(
+    partitionKey: string,
+    revision: number,
+    payload: {
+      workerCatalog: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>;
+      registeredDshModels: ReturnType<typeof registeredDshModelDescriptors>;
+      acpWorkers: ResolvedAcpWorkerLaunchConfig[];
+      workerRuntimes?: WorkerRuntime[];
+    },
+    attempt = 0,
+  ): Promise<void> {
+    const partition = runtime.partitions.get(partitionKey);
+    if (!partition || !partition.runtime.available) return;
+    try {
+      await partition.runtime.request('runtime.workers.catalog.updated', payload);
+      const prev = partitionSyncedRevision.get(partitionKey) ?? 0;
+      if (revision > prev) partitionSyncedRevision.set(partitionKey, revision);
+      clearPartitionRetry(partitionKey);
+    } catch (error) {
+      reportError(error);
+      if (attempt < 1 && !partitionRetryTimers.has(partitionKey)) {
+        const timer = setTimeout(() => {
+          partitionRetryTimers.delete(partitionKey);
+          void syncPartitionWorkerCatalog(partitionKey, undefined, attempt + 1).catch(reportError);
+        }, 1_500);
+        timer.unref();
+        partitionRetryTimers.set(partitionKey, timer);
+      }
+    }
+  }
+
+  async function syncPartitionWorkerCatalog(
+    partitionKey: string,
+    knownSyncedRevision?: number,
+    attempt = 0,
+  ): Promise<void> {
+    if (knownSyncedRevision !== undefined) {
+      const prev = partitionSyncedRevision.get(partitionKey) ?? 0;
+      if (knownSyncedRevision > prev) partitionSyncedRevision.set(partitionKey, knownSyncedRevision);
+    }
+    const targetRevision = catalogRevision;
+    const synced = partitionSyncedRevision.get(partitionKey) ?? 0;
+    if (targetRevision === 0 || synced >= targetRevision) return;
+    const partition = runtime.partitions.get(partitionKey);
+    if (!partition || !partition.runtime.available) return;
+    const [resolvedCatalog, acpWorkers] = await Promise.all([
+      workerModelCatalog.snapshot(),
+      configuration.resolveAcpWorkerLaunchConfigs(),
+    ]);
+    const workerRuntimes = configuration.enabledWorkerRuntimes();
+    await pushCatalogToPartition(
+      partitionKey,
+      targetRevision,
+      {
+        workerCatalog: resolvedCatalog,
+        registeredDshModels: registeredDshModelDescriptors(config),
+        acpWorkers,
+        ...(workerRuntimes.length > 0 ? { workerRuntimes } : {}),
+      },
+      attempt,
+    );
   }
 
   async function mutate<T>(write: () => Promise<T>) {
@@ -104,23 +192,23 @@ export function installWorkerCatalog(options: WorkerOptions) {
     catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
     workerRuntimes?: WorkerRuntime[],
   ) {
+    const revision = ++catalogRevision;
     const [resolvedCatalog, acpWorkers] = await Promise.all([
       catalog ? Promise.resolve(catalog) : workerModelCatalog.snapshot(),
       configuration.resolveAcpWorkerLaunchConfigs(),
     ]);
     catalogState.syncAcpLaunches(acpWorkers, nodeRedaction, options.cli());
     const registeredDshModels = registeredDshModelDescriptors(config);
+    const payload = {
+      workerCatalog: resolvedCatalog,
+      registeredDshModels,
+      acpWorkers,
+      ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
+    };
     await Promise.all(
       [...runtime.partitions.values()].map((partition) =>
         partition.runtime.available
-          ? partition.runtime
-              .request('runtime.workers.catalog.updated', {
-                workerCatalog: resolvedCatalog,
-                registeredDshModels,
-                acpWorkers,
-                ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
-              })
-              .catch(reportError)
+          ? pushCatalogToPartition(partition.key, revision, payload)
           : Promise.resolve(),
       ),
     );
@@ -239,6 +327,15 @@ export function installWorkerCatalog(options: WorkerOptions) {
       };
     });
   }
+  async function probeNodeAcpWorker(input: CustomAcpWorkerProbeInput) {
+    const existingLaunches = await configuration.resolveAcpWorkerLaunchConfigs();
+    return probeAcpWorkerDraft({
+      input,
+      existingLaunches,
+      workerPath: configuredWorkerPath(config.gateway?.environment),
+      baseEnv: nativeCliEnvironment(),
+    });
+  }
   async function applyNodeAcpWorkerUpsert(runtimeId: CustomAcpWorkerRuntime, input: CustomAcpWorkerUpsertInput) {
     return mutate(async () => {
       const applied = await configuration.upsertAcpWorker(runtimeId, input);
@@ -252,7 +349,12 @@ export function installWorkerCatalog(options: WorkerOptions) {
             agentCfg.workerPolicy?.default_runtime ?? defaultWorkerRuntimeFor(applied.workerRuntimes);
         }
       }
-      const catalog = await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
+      const catalog = input.skip_probe
+        ? await workerModelCatalog.recordDraftProbe(applied.runtimeId, applied.launchConfig, {
+            outcome: input.draft_probe_outcome,
+            detail: input.draft_probe_detail,
+          })
+        : await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
       await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
       notifyImCapabilitiesChanged();
       const catalogItem = catalog.find((item) => item.runtime === applied.runtimeId);
@@ -351,11 +453,15 @@ export function installWorkerCatalog(options: WorkerOptions) {
   return {
     warmOnStartup,
     capabilityRequests,
+    currentCatalogRevision,
+    syncPartitionWorkerCatalog,
+    markPartitionWorkerCatalogStale,
     fanOutWorkerCatalog,
     notifyImCapabilitiesChanged,
     publishCatalogChange,
     refreshWorkerCatalogAndBroadcast,
     applyNodeRuntimeSettings,
+    probeNodeAcpWorker,
     applyNodeAcpWorkerUpsert,
     applyNodeAcpWorkerDelete,
   };

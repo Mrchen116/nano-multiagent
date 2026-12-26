@@ -6,12 +6,20 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
+  MAX_CUSTOM_ACP_MODES,
+  MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
   cliWorkerRuntimes,
   compareWorkerRuntimes,
   isCustomAcpWorkerRuntime,
+  normalizeCustomAcpWorkerProbe,
   normalizeNodeWorkerRuntimes,
+  type AcpDraftProbeOutcome,
+  type AcpProbeOutcomeKind,
   type CliAuthStatus,
   type CliUnreadyReason,
+  type CustomAcpModeOption,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type DesktopWorkerProbeItem,
   type RegisteredDshModelDescriptor,
@@ -22,6 +30,7 @@ import {
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
 import {
+  cliSearchPath,
   mergeCliEnvironment, resolveWorkerExecutable,
   DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
   probeCliAuthStatus,
@@ -29,7 +38,7 @@ import {
   type CliAuthProbeOutcome,
 } from '@nano/cli-runtime';
 import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
-import { configuredWorkerPath } from './service-path.js';
+import { buildServicePath, configuredWorkerPath } from './service-path.js';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -38,13 +47,7 @@ export const DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS = 8_000;
 // ACP session creation includes cold engine startup, not just a model-list RPC.
 export const DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS = 30_000;
 
-export type AcpProbeOutcomeKind =
-  | 'ready'
-  | 'no_models'
-  | 'not_found'
-  | 'auth_required'
-  | 'handshake_failed'
-  | 'timeout';
+export type { AcpProbeOutcomeKind };
 
 export interface CachedWorkerModelEntry {
   resolved_path: string | null;
@@ -54,6 +57,8 @@ export interface CachedWorkerModelEntry {
   config_fingerprint?: string;
   probe_outcome?: AcpProbeOutcomeKind;
   probe_detail?: string;
+  available_modes?: CustomAcpModeOption[];
+  default_mode?: string | null;
 }
 
 export interface WorkerModelsCacheFile {
@@ -71,6 +76,8 @@ export interface AcpModelProbeOutcome {
   default_model: string | null;
   models: WorkerModelOption[];
   detail?: string;
+  available_modes?: CustomAcpModeOption[];
+  default_mode?: string | null;
 }
 
 export type ExternalCliRuntime = Exclude<WorkerRuntime, 'dsh'>;
@@ -139,6 +146,33 @@ function cleanReasoningEfforts(raw: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function cleanModeOptions(raw: readonly unknown[], secretValues?: readonly string[]): CustomAcpModeOption[] {
+  const seen = new Set<string>();
+  const out: CustomAcpModeOption[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_CUSTOM_ACP_MODES) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!rawId || rawId.length > 80 || seen.has(rawId)) continue;
+    seen.add(rawId);
+    const rawName = typeof rec.name === 'string' ? rec.name.replace(/\s+/g, ' ').trim() : '';
+    const safeName = rawName && secretValues?.length ? scrubProbeText(rawName, secretValues) : rawName;
+    const clippedName = safeName.length > 120 ? `${safeName.slice(0, 119)}…` : safeName;
+    const rawDesc = typeof rec.description === 'string' ? rec.description.replace(/\s+/g, ' ').trim() : '';
+    const safeDesc = rawDesc && secretValues?.length ? scrubProbeText(rawDesc, secretValues) : rawDesc;
+    const clippedDesc = safeDesc.length > MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS
+      ? `${safeDesc.slice(0, MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS - 1)}…`
+      : safeDesc;
+    out.push({
+      id: rawId,
+      ...(clippedName && clippedName !== rawId ? { name: clippedName } : {}),
+      ...(clippedDesc ? { description: clippedDesc } : {}),
+    });
+  }
+  return out;
+}
+
 function cleanModelOptions(raw: readonly WorkerModelOption[]): WorkerModelOption[] {
   const seen = new Set<string>();
   const out: WorkerModelOption[] = [];
@@ -189,6 +223,15 @@ export async function readWorkerModelsCache(ownerRoot: string): Promise<WorkerMo
           typeof entry.probe_outcome === 'string' && VALID_ACP_PROBE_OUTCOMES.has(entry.probe_outcome as AcpProbeOutcomeKind)
             ? (entry.probe_outcome as AcpProbeOutcomeKind)
             : undefined;
+        const availableModes = Array.isArray(entry.available_modes)
+          ? cleanModeOptions(entry.available_modes)
+          : undefined;
+        const defaultMode =
+          typeof entry.default_mode === 'string' && entry.default_mode.trim()
+            ? entry.default_mode.trim()
+            : entry.default_mode === null
+              ? null
+              : undefined;
         runtimes[rt] = {
           resolved_path: typeof entry.resolved_path === 'string' ? entry.resolved_path : null,
           default_model: typeof entry.default_model === 'string' && entry.default_model.trim() ? entry.default_model.trim() : null,
@@ -197,6 +240,8 @@ export async function readWorkerModelsCache(ownerRoot: string): Promise<WorkerMo
           ...(typeof entry.config_fingerprint === 'string' && entry.config_fingerprint ? { config_fingerprint: entry.config_fingerprint } : {}),
           ...(probeOutcome ? { probe_outcome: probeOutcome } : {}),
           ...(typeof entry.probe_detail === 'string' && entry.probe_detail.trim() ? { probe_detail: entry.probe_detail.trim() } : {}),
+          ...(availableModes && availableModes.length > 0 ? { available_modes: availableModes } : {}),
+          ...(defaultMode !== undefined ? { default_mode: defaultMode } : {}),
         };
       }
       return { version: 1, runtimes };
@@ -600,10 +645,14 @@ function scrubProbeText(raw: string, secretValues?: readonly string[]): string {
   return text.length > 260 ? `${text.slice(0, 259)}…` : text;
 }
 
-function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
+function extractAcpV1ModelsAndModes(
+  setup: Record<string, unknown>,
+  secretValues?: readonly string[],
+): {
   defaultModel: string | null;
   models: WorkerModelOption[];
-  availableModes: string[];
+  availableModes: CustomAcpModeOption[];
+  defaultMode: string | null;
 } {
   const configOptions = Array.isArray(setup.configOptions) ? setup.configOptions : [];
   const modelConfig = configOptions.find(item => {
@@ -622,7 +671,7 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
     return rec.id === 'mode' || rec.category === 'mode';
   }) as Record<string, unknown> | undefined;
 
-  const availableModes = new Set<string>();
+  const modeById = new Map<string, { id: string; name?: string; description?: string }>();
   const collectModeOptions = (items: unknown[]) => {
     for (const entry of items) {
       if (!entry || typeof entry !== 'object') continue;
@@ -632,14 +681,33 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
         continue;
       }
       const value = typeof rec.value === 'string' ? rec.value.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
-      if (value) availableModes.add(value);
+      if (!value) continue;
+      const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+      const description = typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined;
+      const existing = modeById.get(value);
+      if (!existing) {
+        modeById.set(value, { id: value, ...(name ? { name } : {}), ...(description ? { description } : {}) });
+      } else {
+        if (!existing.name && name) existing.name = name;
+        if (!existing.description && description) existing.description = description;
+      }
     }
   };
-  if (modeConfig && Array.isArray(modeConfig.options)) collectModeOptions(modeConfig.options);
+  let defaultMode: string | null = null;
   if (setup.modes && typeof setup.modes === 'object') {
     const modesBlock = setup.modes as Record<string, unknown>;
+    if (typeof modesBlock.currentModeId === 'string' && modesBlock.currentModeId.trim()) {
+      defaultMode = modesBlock.currentModeId.trim();
+    }
     if (Array.isArray(modesBlock.availableModes)) collectModeOptions(modesBlock.availableModes);
   }
+  if (modeConfig) {
+    if (!defaultMode && typeof modeConfig.currentValue === 'string' && modeConfig.currentValue.trim()) {
+      defaultMode = modeConfig.currentValue.trim();
+    }
+    if (Array.isArray(modeConfig.options)) collectModeOptions(modeConfig.options);
+  }
+  const availableModes = cleanModeOptions([...modeById.values()], secretValues);
 
   const effortValues: string[] = [];
   if (effortConfig && Array.isArray(effortConfig.options)) {
@@ -713,7 +781,8 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
   return {
     defaultModel: defaultModel ?? models[0]?.id ?? null,
     models,
-    availableModes: [...availableModes],
+    availableModes,
+    defaultMode,
   };
 }
 
@@ -833,17 +902,20 @@ export async function probeAcpV1Models(
           }
           phase = 'session/new';
           const setup = await request('session/new', { cwd: probeDir, mcpServers: [] });
-          const extracted = extractAcpV1ModelsAndModes(setup);
+          const extracted = extractAcpV1ModelsAndModes(setup, options?.secretValues);
+          const modeIds = extracted.availableModes.map(mode => mode.id);
           if (
             options?.mode &&
-            extracted.availableModes.length > 0 &&
-            !extracted.availableModes.includes(options.mode)
+            modeIds.length > 0 &&
+            !modeIds.includes(options.mode)
           ) {
             finish({
               outcome: 'handshake_failed',
               default_model: null,
               models: [],
-              detail: `配置的模式 "${options.mode}" 不受支持（可选：${extracted.availableModes.join(', ')}）`,
+              detail: `配置的模式 "${options.mode}" 不受支持（可选：${modeIds.join(', ')}）`,
+              available_modes: extracted.availableModes,
+              default_mode: extracted.defaultMode,
             });
             return;
           }
@@ -852,6 +924,8 @@ export async function probeAcpV1Models(
               outcome: 'ready',
               default_model: extracted.defaultModel,
               models: extracted.models,
+              available_modes: extracted.availableModes,
+              default_mode: extracted.defaultMode,
             });
             return;
           }
@@ -860,6 +934,8 @@ export async function probeAcpV1Models(
             default_model: null,
             models: [],
             detail: 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型',
+            available_modes: extracted.availableModes,
+            default_mode: extracted.defaultMode,
           });
         } catch (error) {
           if (timedOut) return;
@@ -1103,6 +1179,14 @@ export function buildWorkerRuntimeCatalog(
     let readyForMain = false;
     let unreadyReason: CliUnreadyReason | null = null;
     let authCheckedAt: string | null = null;
+    const cachedAvailableModes =
+      cacheValid && cached?.available_modes && cached.available_modes.length > 0
+        ? cached.available_modes
+        : undefined;
+    const cachedDefaultMode =
+      cacheValid && cached && (cachedAvailableModes || cached.default_mode)
+        ? (cached.default_mode ?? null)
+        : undefined;
 
     if (!executableFound) {
       available = false;
@@ -1181,6 +1265,8 @@ export function buildWorkerRuntimeCatalog(
         args: [...stored.args],
         ...(stored.mode ? { mode: stored.mode } : {}),
         env_keys: envKeys,
+        ...(cachedAvailableModes ? { available_modes: cachedAvailableModes } : {}),
+        ...(cachedDefaultMode !== undefined ? { default_mode: cachedDefaultMode } : {}),
       },
     });
   }
@@ -1563,6 +1649,7 @@ export class WorkerModelCatalogManager {
                 mode: launch.mode ?? undefined,
               });
           if (this.deps.signal?.aborted) return;
+          const cleanedModes = outcome.available_modes ? cleanModeOptions(outcome.available_modes, secretValues) : [];
           this.cache.runtimes[runtime] = {
             resolved_path: probe.resolved_path,
             default_model: outcome.default_model,
@@ -1571,6 +1658,8 @@ export class WorkerModelCatalogManager {
             config_fingerprint: fingerprint,
             probe_outcome: outcome.outcome,
             ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, secretValues) } : {}),
+            ...(cleanedModes.length > 0 ? { available_modes: cleanedModes } : {}),
+            ...(cleanedModes.length > 0 || outcome.default_mode ? { default_mode: outcome.default_mode ?? null } : {}),
           };
           if (outcome.outcome === 'ready') {
             this.fresh.add(runtime);
@@ -1612,6 +1701,12 @@ export class WorkerModelCatalogManager {
       const matched = launches.find(item => item.id === runtime);
       if (matched) configFingerprint = acpWorkerConfigFingerprint(matched);
     }
+    const preserveModes = Boolean(
+      isCustomAcpWorkerRuntime(runtime) &&
+      previous &&
+      configFingerprint &&
+      previous.config_fingerprint === configFingerprint,
+    );
     const nextEntry: CachedWorkerModelEntry = {
       resolved_path: resolvedPath ?? previous?.resolved_path ?? this.lastProbes.find(item => item.runtime === runtime)?.resolved_path ?? null,
       default_model: defaultModel ?? previous?.default_model ?? cleaned[0]!.id,
@@ -1619,6 +1714,8 @@ export class WorkerModelCatalogManager {
       checked_at: (this.deps.now ?? (() => new Date()))().toISOString(),
       ...(configFingerprint ? { config_fingerprint: configFingerprint } : {}),
       ...(isCustomAcpWorkerRuntime(runtime) ? { probe_outcome: 'ready' as const } : {}),
+      ...(preserveModes && previous?.available_modes?.length ? { available_modes: previous.available_modes } : {}),
+      ...(preserveModes && previous?.default_mode !== undefined ? { default_mode: previous.default_mode } : {}),
     };
     const changed =
       !previous ||
@@ -1631,4 +1728,152 @@ export class WorkerModelCatalogManager {
     if (changed) await this.persist();
     return changed;
   }
+
+  /** Record a scrubbed non-ready probe cache entry for a draft custom ACP engine saved with `skip_probe: true`. */
+  async recordDraftProbe(
+    runtime: CustomAcpWorkerRuntime,
+    launch: ResolvedAcpWorkerLaunchConfig,
+    options?: {
+      outcome?: AcpDraftProbeOutcome;
+      detail?: string;
+    },
+  ): Promise<WorkerRuntimeCatalogItem[]> {
+    await this.ensureLoaded();
+    const probes = await this.probeExecutables();
+    this.lastProbes = probes;
+    const probe = probes.find(item => item.runtime === runtime);
+    const fingerprint = acpWorkerConfigFingerprint(launch);
+    const privatePath = configuredWorkerPath(launch.env);
+    const executable = privatePath === undefined ? probe?.resolved_path : await resolveWorkerExecutable(launch.command, privatePath);
+    const secretValues = Object.values(launch.env);
+    if (privatePath !== undefined) {
+      if (executable) secretValues.push(executable);
+      secretValues.push(...privatePath.split(delimiter));
+    }
+    const outcome: AcpDraftProbeOutcome = options?.outcome ?? 'handshake_failed';
+    const defaultDetail =
+      outcome === 'auth_required'
+        ? '尚未完成登录认证（已暂存配置，完成登录后请刷新模型或重新探测）'
+        : outcome === 'timeout'
+          ? '此前连接探测超时（已暂存配置，请检查引擎状态后重新探测）'
+          : outcome === 'not_found'
+            ? `未找到命令 ${launch.command}（已暂存配置）`
+            : '尚未完成连接探测（已暂存配置，请重新探测后再启用）';
+    const detail = scrubProbeText(options?.detail?.trim() || defaultDetail, secretValues);
+    const now = this.deps.now ?? (() => new Date());
+    this.cache.runtimes[runtime] = {
+      resolved_path: probe?.resolved_path ?? null,
+      default_model: null,
+      models: [],
+      checked_at: now().toISOString(),
+      config_fingerprint: fingerprint,
+      probe_outcome: outcome,
+      probe_detail: detail,
+    };
+    this.fresh.delete(runtime);
+    this.failed.add(runtime);
+    await this.persist();
+    return this.snapshot(probes);
+  }
+}
+
+/** Run a read-only zero-token ACP v1 probe without modifying node config, secrets, or disk cache. */
+export async function probeAcpWorkerDraft(options: {
+  input: CustomAcpWorkerProbeInput;
+  existingLaunches?: readonly ResolvedAcpWorkerLaunchConfig[];
+  workerPath?: string;
+  baseEnv: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  now?: () => Date;
+  probeCustomAcp?: WorkerModelProberDeps['probeCustomAcp'];
+}): Promise<CustomAcpWorkerProbeResult> {
+  let normalized: CustomAcpWorkerProbeInput;
+  try {
+    normalized = normalizeCustomAcpWorkerProbe(options.input);
+  } catch (error) {
+    throw Object.assign(
+      new Error(error instanceof Error ? error.message : 'Invalid custom ACP worker probe configuration'),
+      { error_code: 'invalid_acp_worker' },
+    );
+  }
+  const matched = normalized.runtime_id
+    ? options.existingLaunches?.find(item => item.id === normalized.runtime_id)
+    : undefined;
+  const mergedWorkerEnv: Record<string, string> = { ...(matched?.env ?? {}) };
+  for (const update of normalized.env_updates ?? []) {
+    if (update.value === null) {
+      delete mergedWorkerEnv[update.key];
+    } else {
+      mergedWorkerEnv[update.key] = update.value;
+    }
+  }
+  const now = options.now ?? (() => new Date());
+  const privatePath = configuredWorkerPath(mergedWorkerEnv);
+  const explicitEmptyPath = options.workerPath !== undefined && options.workerPath.trim() === '';
+  const defaultSearchPath = explicitEmptyPath
+    ? ''
+    : buildServicePath({
+        configuredPath: options.workerPath,
+        basePath: cliSearchPath(options.baseEnv),
+      });
+  const executable = await resolveWorkerExecutable(normalized.command, privatePath ?? defaultSearchPath);
+  const publicResolvedPath = executable && privatePath !== undefined ? normalized.command : executable;
+  if (!executable) {
+    return {
+      outcome: 'not_found',
+      available: false,
+      resolved_path: null,
+      detail: `未找到命令 ${normalized.command}`,
+      default_model: null,
+      models: [],
+      available_modes: [],
+      default_mode: null,
+      checked_at: now().toISOString(),
+    };
+  }
+  const mergedEnv = mergeCliEnvironment(options.baseEnv, mergedWorkerEnv);
+  const secretValues = Object.values(mergedWorkerEnv);
+  if (privatePath !== undefined) secretValues.push(executable, ...privatePath.split(delimiter));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS;
+  const ephemeralLaunch: ResolvedAcpWorkerLaunchConfig = {
+    id: normalized.runtime_id ?? 'acp:probe',
+    display_name: matched?.display_name ?? normalized.command,
+    command: normalized.command,
+    args: [...normalized.args],
+    ...(normalized.mode ? { mode: normalized.mode } : {}),
+    env: mergedWorkerEnv,
+  };
+  const outcome = options.probeCustomAcp
+    ? await options.probeCustomAcp(ephemeralLaunch, executable, mergedEnv, timeoutMs).catch(
+        (error): AcpModelProbeOutcome => ({
+          outcome: 'handshake_failed',
+          default_model: null,
+          models: [],
+          detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
+        }),
+      )
+    : await probeAcpV1Models(executable, normalized.args, mergedEnv, timeoutMs, {
+        signal: options.signal,
+        secretValues,
+        mode: normalized.mode ?? undefined,
+      });
+  const available = outcome.outcome === 'ready' || outcome.outcome === 'no_models';
+  const defaultDetail =
+    outcome.outcome === 'ready'
+      ? `已检测到 · ${publicResolvedPath ?? normalized.command}`
+      : outcome.outcome === 'no_models'
+        ? 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型'
+        : 'ACP v1 探测失败';
+  return {
+    outcome: outcome.outcome,
+    available,
+    resolved_path: publicResolvedPath,
+    detail: outcome.detail ? scrubProbeText(outcome.detail, secretValues) : defaultDetail,
+    default_model: outcome.default_model ?? null,
+    models: cleanModelOptions(outcome.models),
+    available_modes: cleanModeOptions(outcome.available_modes ?? [], secretValues),
+    default_mode: outcome.default_mode ?? null,
+    checked_at: now().toISOString(),
+  };
 }

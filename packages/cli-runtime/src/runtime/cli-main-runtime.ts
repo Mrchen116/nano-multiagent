@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  acpLaunchSignature,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
   type AgentConfiguration,
@@ -144,6 +145,7 @@ interface LiveSessionSlot {
   lastActivityAt?: number;
   closing?: Promise<void>;
   driver?: Awaited<ReturnType<typeof openCliWorker>>;
+  acpLaunchSignature?: string;
   gateway?: HostMcpGateway;
   workers?: LocalCliWorkers;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -302,7 +304,7 @@ export class CliMainRuntime {
     }
   }
 
-  /** Replace the node's resolved custom ACP v1 launch map and register secret env values for redaction. */
+  /** Replace the node's resolved custom ACP v1 launch map, register secret env values, and gently invalidate stale custom ACP runtimes. */
   setAcpWorkers(workers: readonly ResolvedAcpWorkerLaunchConfig[]): void {
     this.acpWorkers.clear();
     const secretValues: string[] = [];
@@ -314,6 +316,27 @@ export class CliMainRuntime {
     }
     if (secretValues.length > 0) {
       this.redaction.registerValues(secretValues);
+    }
+    for (const slot of this.sessions.values()) {
+      const cfg = this.agents.get(slot.agentId);
+      const mainRt = cfg?.mainRuntime;
+      if (mainRt && isCustomAcpWorkerRuntime(mainRt)) {
+        const nextLaunch = this.acpWorkers.get(mainRt);
+        // Only invalidate when the engine still exists with a changed launch signature; never interrupt deleted engines.
+        if (nextLaunch && slot.acpLaunchSignature !== undefined) {
+          const nextSig = acpLaunchSignature(nextLaunch);
+          if (slot.acpLaunchSignature !== nextSig) {
+            if (slot.state === 'running' || slot.activeTurn || (slot.controller && !slot.driver)) {
+              this.ledgerFor(slot.agentId).setConfigDirty(slot.sessionId, true);
+            } else if (slot.driver || slot.process || slot.state === 'idle_warm') {
+              this.clearIdleTimer(slot);
+              if (slot.state !== 'degraded_paused') slot.state = 'hibernated';
+              void this.detachDriver(slot).catch(() => {});
+            }
+          }
+        }
+      }
+      slot.workers?.syncAcpLaunches();
     }
   }
 
@@ -2232,6 +2255,7 @@ export class CliMainRuntime {
     if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
       throw new Error(`Custom ACP main runtime "${runtime}" is not configured on this node.`);
     }
+    slot.acpLaunchSignature = acpLaunch ? acpLaunchSignature(acpLaunch) : undefined;
     const runtimeDisplayName = this.displayNameForRuntime(runtime);
     const gateway = slot.gateway;
     const mcpEndpoints = await gateway.start();
@@ -2684,6 +2708,7 @@ export class CliMainRuntime {
     const { driver, gateway, controller, process } = slot;
     slot.process = undefined;
     slot.driver = undefined;
+    slot.acpLaunchSignature = undefined;
     slot.gateway = undefined;
     slot.controller = undefined;
     slot.skippedHostToolCallIds?.clear();

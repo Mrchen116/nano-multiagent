@@ -32,6 +32,7 @@ function budget(command: NodeCommand, windows: boolean, action?: SetupAction) {
     case 'agent.runtime.restart':
     case 'agent.runtime.reconnect': return timed(windows ? 60_000 : 45_000);
     case 'node.workers.refresh':
+    case 'node.acp_workers.probe':
     case 'node.acp_workers.upsert':
     case 'node.agent.signature.request': return timed(60_000);
     case 'node.acp_workers.delete':

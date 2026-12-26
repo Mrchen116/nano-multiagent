@@ -663,6 +663,18 @@ export function updateNodeRuntimeSettings(
   return requestJson(controlHttp.updateRuntimeSettings.request({params:{node_id:nodeId},body:payload}));
 }
 
+/** Run a read-only dry-run probe for a local custom ACP worker on a connected Node. */
+export function probeNodeAcpWorker(
+  nodeId: string,
+  payload: Parameters<typeof controlHttp.probeAcpWorker.request>[0]['body'],
+  signal?: AbortSignal,
+) {
+  return requestJson(
+    controlHttp.probeAcpWorker.request({ params: { node_id: nodeId }, body: payload }),
+    signal,
+  );
+}
+
 /** Create or update one local custom ACP worker runtime on a connected Node. */
 export function upsertNodeAcpWorker(
   nodeId: string,

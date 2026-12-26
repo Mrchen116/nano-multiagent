@@ -64,6 +64,7 @@ const NODE_RPC_POLICIES = {
   'node.models.catalog': ordinary,
   'node.workers.refresh': {...temporary, budget: cliProbe},
   'node.runtime_settings.update': control,
+  'node.acp_workers.probe': {...temporary, budget: cliProbe},
   'node.acp_workers.upsert': {...temporary, budget: cliProbe},
   'node.acp_workers.delete': control,
   'node.approval.resolve': ordinary,

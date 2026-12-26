@@ -20,6 +20,8 @@ import {
 } from '@nano/product-contracts/desktop-local';
 import {
   normalizeNodeWorkerRuntimes,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type ResolvedAcpWorkerLaunchConfig,
   type CustomAcpWorkerUpsertInput,
@@ -54,6 +56,7 @@ import { buildServicePath, buildWorkerProbeEnv, configuredWorkerPath, splitServi
 import { windowsHost } from './windows-platform.js';
 import {
   buildWorkerRuntimeCatalog,
+  probeAcpWorkerDraft,
   readWorkerModelsCache,
   WorkerModelCatalogManager,
   type WorkerModelProberDeps,
@@ -524,23 +527,102 @@ function mapAcpBridgeErrorStatus(code: string): number {
   return 500;
 }
 
+const DEFAULT_ACP_BRIDGE_TIMEOUT_MS = 40_000;
+
+type BridgeProbeAcpOutcome =
+  | { kind: 'ok'; result: CustomAcpWorkerProbeResult }
+  | { kind: 'error'; status: number; code: string; message: string }
+  | { kind: 'timeout' }
+  | { kind: 'unreachable' };
+
+async function requestBridgeProbeAcpWorker(
+  configPath: string,
+  ownerId: string,
+  input: CustomAcpWorkerProbeInput,
+  timeoutMs = DEFAULT_ACP_BRIDGE_TIMEOUT_MS,
+): Promise<BridgeProbeAcpOutcome> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeProbeAcpOutcome>(resolvePromise => {
+    let settled = false;
+    const finish = (value: BridgeProbeAcpOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      finish({ kind: 'timeout' });
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'probe-acp-worker',
+          method: localBridgeRequests.probeAcpWorker.shape.method.value,
+          ownerId,
+          ...input,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        try {
+          const frame: unknown = JSON.parse(buf.slice(0, nl));
+          const success = localBridgeReplies.probeAcpWorker.safeParse(frame);
+          const failure = localBridgeReplies.failure.safeParse(frame);
+          if (success.success && success.data.id === 'probe-acp-worker') {
+            finish({ kind: 'ok', result: success.data.result.probe });
+          } else if (failure.success && failure.data.id === 'probe-acp-worker') {
+            finish({
+              kind: 'error',
+              status: mapAcpBridgeErrorStatus(failure.data.code),
+              code: failure.data.code,
+              message: failure.data.message,
+            });
+          } else {
+            finish({ kind: 'unreachable' });
+          }
+        } catch {
+          finish({ kind: 'unreachable' });
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => finish({ kind: 'unreachable' }));
+    socket.once('close', () => finish({ kind: 'unreachable' }));
+  });
+}
+
 type BridgeUpsertAcpOutcome =
-  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; catalog_item: WorkerRuntimeCatalogItem }
-  | { ok: false; status: number; code: string; message: string };
+  | { kind: 'ok'; worker_runtimes: WorkerRuntimeCatalogItem[]; catalog_item: WorkerRuntimeCatalogItem }
+  | { kind: 'error'; status: number; code: string; message: string }
+  | { kind: 'timeout' }
+  | { kind: 'unreachable' };
 
 async function requestBridgeUpsertAcpWorker(
   configPath: string,
   ownerId: string,
   runtimeId: CustomAcpWorkerRuntime,
   input: CustomAcpWorkerUpsertInput,
-  timeoutMs = 18_000,
-): Promise<BridgeUpsertAcpOutcome | null> {
+  timeoutMs = DEFAULT_ACP_BRIDGE_TIMEOUT_MS,
+): Promise<BridgeUpsertAcpOutcome> {
   const endpoint = localNodeBridgeEndpoint(configPath);
-  return new Promise<BridgeUpsertAcpOutcome | null>(resolvePromise => {
+  return new Promise<BridgeUpsertAcpOutcome>(resolvePromise => {
+    let settled = false;
+    const finish = (value: BridgeUpsertAcpOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
     const socket = net.connect(endpoint);
     const timer = setTimeout(() => {
       socket.destroy();
-      resolvePromise(null);
+      finish({ kind: 'timeout' });
     }, timeoutMs);
     let buf = '';
     socket.once('connect', () => {
@@ -558,33 +640,30 @@ async function requestBridgeUpsertAcpWorker(
       buf += chunk.toString('utf8');
       const nl = buf.indexOf('\n');
       if (nl !== -1) {
-        clearTimeout(timer);
         try {
           const frame: unknown = JSON.parse(buf.slice(0, nl));
           const success = localBridgeReplies.upsertAcpWorker.safeParse(frame);
           const failure = localBridgeReplies.failure.safeParse(frame);
           if (success.success && success.data.id === 'upsert-acp-worker') {
-            resolvePromise({ ok: true, ...success.data.result });
+            finish({ kind: 'ok', ...success.data.result });
           } else if (failure.success && failure.data.id === 'upsert-acp-worker') {
-            resolvePromise({
-              ok: false,
+            finish({
+              kind: 'error',
               status: mapAcpBridgeErrorStatus(failure.data.code),
               code: failure.data.code,
               message: failure.data.message,
             });
           } else {
-            resolvePromise(null);
+            finish({ kind: 'unreachable' });
           }
         } catch {
-          resolvePromise(null);
+          finish({ kind: 'unreachable' });
         }
         socket.end();
       }
     });
-    socket.on('error', () => {
-      clearTimeout(timer);
-      resolvePromise(null);
-    });
+    socket.on('error', () => finish({ kind: 'unreachable' }));
+    socket.once('close', () => finish({ kind: 'unreachable' }));
   });
 }
 
@@ -736,6 +815,74 @@ export async function refreshLocalNodeWorkers(input: {
   };
 }
 
+/** Read-only dry-run probe for a local custom ACP worker via the running daemon bridge or directly when stopped. */
+export async function probeLocalNodeAcpWorker(input: {
+  origin: string;
+  ownerId: string;
+  input: CustomAcpWorkerProbeInput;
+  configPath?: string;
+  bridgeTimeoutMs?: number;
+  proberDeps?: WorkerModelProberDeps;
+}): Promise<{ probe: CustomAcpWorkerProbeResult; delegated_to_daemon: boolean }> {
+  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
+  if (!existsSync(configPath)) {
+    throw new LocalAdminHttpError(404, 'not_bound', 'This computer is not connected yet');
+  }
+  const config = await NodeConfiguration.read(configPath);
+  if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
+    throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
+  }
+  const environment = config.value.gateway?.environment;
+  const workerPath = configuredWorkerPath(environment);
+  const beforeState = await gatewayState(config.path);
+  const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  if (live) {
+    const bridged = await requestBridgeProbeAcpWorker(
+      config.path,
+      input.ownerId,
+      input.input,
+      input.bridgeTimeoutMs ?? DEFAULT_ACP_BRIDGE_TIMEOUT_MS,
+    );
+    if (bridged.kind === 'ok') {
+      return { probe: bridged.result, delegated_to_daemon: true };
+    }
+    if (bridged.kind === 'error') {
+      throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+    }
+    if (bridged.kind === 'timeout') {
+      throw new LocalAdminHttpError(
+        504,
+        'acp_worker_bridge_timeout',
+        '本机节点探测自定义 ACP 引擎超时，请检查引擎启动状态后重试',
+      );
+    }
+    throw new LocalAdminHttpError(
+      503,
+      'local_node_bridge_unavailable',
+      '本机节点守护进程桥接暂不可达，请确认本机节点运行正常后重试',
+    );
+  }
+  try {
+    const probe = await probeAcpWorkerDraft({
+      input: input.input,
+      existingLaunches: await config.resolveAcpWorkerLaunchConfigs(),
+      workerPath,
+      baseEnv: buildWorkerProbeEnv(environment),
+      timeoutMs: input.proberDeps?.timeoutMs,
+      signal: input.proberDeps?.signal,
+      now: input.proberDeps?.now,
+      probeCustomAcp: input.proberDeps?.probeCustomAcp,
+    });
+    return { probe, delegated_to_daemon: false };
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+        ? (error as { error_code: string }).error_code
+        : 'acp_worker_probe_failed';
+    throw new LocalAdminHttpError(mapAcpBridgeErrorStatus(code), code, error instanceof Error ? error.message : String(error));
+  }
+}
+
 /** Create or update a local custom ACP worker via the running daemon bridge or directly on disk when stopped. */
 export async function upsertLocalNodeAcpWorker(input: {
   origin: string;
@@ -743,6 +890,7 @@ export async function upsertLocalNodeAcpWorker(input: {
   runtimeId: CustomAcpWorkerRuntime;
   input: CustomAcpWorkerUpsertInput;
   configPath?: string;
+  bridgeTimeoutMs?: number;
   proberDeps?: WorkerModelProberDeps;
 }): Promise<{
   worker_runtimes: WorkerRuntimeCatalogItem[];
@@ -763,11 +911,14 @@ export async function upsertLocalNodeAcpWorker(input: {
   const beforeState = await gatewayState(config.path);
   const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
   if (live) {
-    const bridged = await requestBridgeUpsertAcpWorker(config.path, input.ownerId, input.runtimeId, input.input);
-    if (bridged) {
-      if (!bridged.ok) {
-        throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
-      }
+    const bridged = await requestBridgeUpsertAcpWorker(
+      config.path,
+      input.ownerId,
+      input.runtimeId,
+      input.input,
+      input.bridgeTimeoutMs ?? DEFAULT_ACP_BRIDGE_TIMEOUT_MS,
+    );
+    if (bridged.kind === 'ok') {
       const reloaded = await NodeConfiguration.read(config.path);
       const localProbes = await probeDesktopWorkers(workerPath, await reloaded.resolveAcpWorkerLaunchConfigs());
       return {
@@ -777,6 +928,21 @@ export async function upsertLocalNodeAcpWorker(input: {
         delegated_to_daemon: true,
       };
     }
+    if (bridged.kind === 'error') {
+      throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+    }
+    if (bridged.kind === 'timeout') {
+      throw new LocalAdminHttpError(
+        504,
+        'acp_worker_bridge_timeout',
+        '本机节点保存并探测自定义 ACP 引擎超时，请稍后重试',
+      );
+    }
+    throw new LocalAdminHttpError(
+      503,
+      'local_node_bridge_unavailable',
+      '本机节点守护进程桥接暂不可达，为避免配置与运行态不一致未写入磁盘，请检查节点状态后重试',
+    );
   }
   let applied: Awaited<ReturnType<NodeConfiguration['upsertAcpWorker']>>;
   try {
@@ -795,7 +961,12 @@ export async function upsertLocalNodeAcpWorker(input: {
     () => buildWorkerProbeEnv(environment),
     { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
   );
-  const catalog = await manager.refresh(undefined, [applied.runtimeId]);
+  const catalog = input.input.skip_probe
+    ? await manager.recordDraftProbe(applied.runtimeId, applied.launchConfig, {
+        outcome: input.input.draft_probe_outcome,
+        detail: input.input.draft_probe_detail,
+      })
+    : await manager.refresh(undefined, [applied.runtimeId]);
   const catalogItem = catalog.find(item => item.runtime === applied.runtimeId);
   if (!catalogItem) {
     throw new LocalAdminHttpError(500, 'acp_worker_upsert_failed', 'Saved custom ACP worker missing from catalog');

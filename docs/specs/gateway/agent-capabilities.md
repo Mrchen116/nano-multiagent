@@ -1560,7 +1560,16 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **WHEN** 通过节点管理接口或本地配置新增/编辑一个 `acp:<slug>` 自定义执行引擎（含显示名称、命令、字面参数、可选启动模式与三态环境变量更新补丁）
 - **THEN** 节点原子保存非敏感定义与专属环境变量密文、按最新配置指纹失效旧缓存、免重启更新活跃分区的运行目录，并执行零 Token ACP v1 握手探测
 - **AND** 返回的能力目录项仅暴露 `env_keys` 键名而不返回明文值；未修改的既有环境变量密文保持不变，置空键被清除
+- **AND** 零 Token ACP v1 探测在 `ready`、`no_models` 与配置模式非法（`handshake_failed`）三分支均提取并持久化引擎上报的 `available_modes`（含 `id`、`name`、`description`，上限 32 条、描述 ≤240 字符，`name === id` 省略 `name`，脱敏敏感值）与 `default_mode`，并在实时派工回写模型缓存（`observe()`）配置指纹未变时保留既有模式目录不抹除
+- **AND** 节点提供无副作用只读连接探测（`node.acp_workers.probe` / `local.acp_workers.probe`），不写盘即可返回模型摘要、`available_modes`、`default_mode` 与分类故障；编辑态携带 `runtime_id` 时在节点内存合并既有密文环境变量（未知/已删除 `runtime_id` 平滑按无既有密文探测、不报 404），私有 `PATH` 沿用命令名掩码并对全部合并密文与私有 `PATH` 段精确脱敏
+- **AND** 保存接口支持 `skip_probe: true` 草稿暂存：节点在契约与写路径强制拒绝 `skip_probe: true && enable === true`（`422 invalid_acp_worker`）、缺省强制 `enable = false`，跳过 30 秒探活并写入带脱敏错误详情的非就绪缓存态（`available = false`、`ready_for_main = false`），绝不冒充可用
 - **AND** 若命令可正常完成 ACP v1 握手且上报模型列表，引擎标记为可用且探测就绪（`ready_for_main = true`）；若握手成功但未上报模型列表，引擎仍标记为可用且 `ready_for_main = true`，并说明默认跟随引擎自身模型；若找不到命令、握手失败、超时或未登录，则标记不可用（`ready_for_main = false`）并在常规快照中保留分类原因与终端登录引导
+
+#### Scenario: 修改自定义 ACP 启动配置后全链路温和热更新且未就绪分区上线自动补发
+- **GIVEN** 目标节点存在已激活的自定义 `acp:<slug>` 主 Agent 会话（空闲热会话或正在运行中）或后台 Worker，或某个运行分区在修改保存时暂不可用
+- **WHEN** 节点拥有者修改该自定义 ACP 引擎的 `command`、`args`、`mode` 或环境变量并保存
+- **THEN** 目录扇出按单调递增代际推送最新配置（发送失败时记录告警并触发有界重试），暂不可用的分区在 `initialize` 就绪时检测到代际落后即自动补发最新 `runtime.workers.catalog.updated`
+- **AND** 主引擎（`CliMainRuntime`）与后台 Worker（`LocalCliWorkers` / DSH `LocalWorkers`）按最新启动配置指纹对比：空闲热进程立即释放以便下回合按新配置重建；运行中的主轮次与后台 Worker 绝不被强杀，标记为脏状态并在本轮自然结束后释放，下一回合免重启即按新配置生效；删除引擎时不中断既有活跃会话或 Worker
 
 #### Scenario: 删除或编辑自定义 ACP 引擎不中断在途任务且防止零引擎状态与主引擎引用破坏
 - **GIVEN** 某 `acp:<slug>` 引擎已启用且存在正在运行的后台 Worker，或正被节点上某个 Agent 用作 `main_runtime`

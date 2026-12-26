@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { guardrailStatusSchema } from './guardrail.js';
 import { identityUser } from './im-identity-http.js';
 import {
+  customAcpWorkerProbeInputSchema,
+  customAcpWorkerProbeResultSchema,
   customAcpWorkerRuntimeSchema,
   customAcpWorkerUpsertInputSchema,
   workerRuntimeCatalogItemSchema,
@@ -141,6 +143,8 @@ export const localAdminCommands = {
   supervise: command(['inspect','supervision'], empty, inspect),
   'probe-workers': command(['probe-workers'], z.object({path:str.nullable().optional()}), z.object({workers:z.array(worker)})),
   'refresh-workers': command(['refresh-workers'], empty, z.object({workers:z.array(worker), worker_runtimes:catalog, delegated_to_daemon:bool})),
+  'acp-worker-probe': command(['acp-worker-probe'], customAcpWorkerProbeInputSchema,
+    z.object({probe:customAcpWorkerProbeResultSchema, delegated_to_daemon:bool})),
   'acp-worker-upsert': command(['acp-worker-upsert'], acpWorkerUpsert,
     z.object({workers:z.array(worker), worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema, delegated_to_daemon:bool})),
   'acp-worker-delete': command(['acp-worker-delete'], acpWorkerDelete,
@@ -252,6 +256,7 @@ export const nodeAdminBridgeRequests = {
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
   importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
   syncAgentKnowledge:localRequest('local.agents.sync_knowledge', {ownerId:str, target_agent_id:str, custom_knowledge:z.json()}),
+  probeAcpWorker:localRequest('local.acp_workers.probe', {ownerId:str, ...customAcpWorkerProbeInputSchema.shape}),
   upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
   deleteAcpWorker:localRequest('local.acp_workers.delete', {ownerId:str, runtime_id:customAcpWorkerRuntimeSchema}),
 };
@@ -292,6 +297,7 @@ export const localBridgeReplies = {
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),
   syncAgentKnowledge:z.object({id, ok, result:z.object({synced:bool})}),
+  probeAcpWorker:z.object({id, ok, result:z.object({probe:customAcpWorkerProbeResultSchema})}),
   upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema})}),
   deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
 };

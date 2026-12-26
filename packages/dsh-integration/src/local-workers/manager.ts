@@ -189,6 +189,7 @@ type Cli = Awaited<ReturnType<typeof openCliWorker>>;
 type PluginApprovalHandler = (toolName: string, args: unknown, signal: AbortSignal) => Promise<{ allow: boolean; reason: string }>;
 type Active = {
   rootId: string;
+  runtime: WorkerRecord['runtime'];
   cli: Cli;
   bridge: Awaited<ReturnType<typeof workerReportBridge>>;
   hasComputer: boolean;
@@ -196,6 +197,7 @@ type Active = {
   hasThread: boolean;
   acpSignature: string;
   pluginSignature: string;
+  configDirty?: boolean;
   releaseComputerSeat: () => void;
   setComputerRelease: (release: (() => void) | undefined) => void;
   setPermission: (handler: CliWorkerOptions['onPermission']) => void;
@@ -520,6 +522,26 @@ export class LocalWorkers {
     }
     if (acpWorkers !== undefined) {
       this.acpWorkers = new Map(acpWorkers.map(item => [item.id, item]));
+      for (const [workerId, live] of this.active.entries()) {
+        if (!isCustomAcpWorkerRuntime(live.runtime)) continue;
+        const nextLaunch = this.acpWorkers.get(live.runtime);
+        // Only invalidate on edit when the engine still exists with a changed signature; never interrupt deleted engines.
+        if (!nextLaunch) continue;
+        const nextSig = hashAcpLaunchSignature(nextLaunch);
+        if (live.acpSignature === nextSig) continue;
+        void this.runRootCommand(live.rootId, async () => {
+          const currentLive = this.active.get(workerId);
+          if (!currentLive || currentLive !== live) return;
+          const latestLaunch = this.acpWorkers.get(currentLive.runtime);
+          if (!latestLaunch || hashAcpLaunchSignature(latestLaunch) === currentLive.acpSignature) return;
+          const latestRow = (await this.domain).table('workers').get(workerId);
+          if (latestRow && ['running', 'starting'].includes(latestRow.state)) {
+            currentLive.configDirty = true;
+          } else {
+            await this.close(workerId);
+          }
+        }).catch(error => this.ctx.logger.error(error));
+      }
     }
   }
 
@@ -1776,10 +1798,17 @@ export class LocalWorkers {
               }
               if (latest?.state !== state) return;
               const isStillDelegated = this.isThreadDelegated(row.workerId);
+              const latestAcpLaunch = isCustomAcpWorkerRuntime(row.runtime)
+                ? this.acpWorkers.get(row.runtime)
+                : undefined;
+              const acpConfigChanged =
+                live.configDirty === true ||
+                Boolean(latestAcpLaunch && hashAcpLaunchSignature(latestAcpLaunch) !== live.acpSignature);
               const canKeepWarm =
                 state === 'completed' &&
                 !suppressedHandback &&
                 !live.cli.ended &&
+                !acpConfigChanged &&
                 Boolean(latest.sessionId) &&
                 live.hasThread === isStillDelegated;
               if (!canKeepWarm) {
@@ -1804,6 +1833,7 @@ export class LocalWorkers {
       cliRef = cli;
       this.active.set(row.workerId, {
         rootId: root.id,
+        runtime: row.runtime,
         cli,
         bridge,
         hasComputer: Boolean(bridge.computer),

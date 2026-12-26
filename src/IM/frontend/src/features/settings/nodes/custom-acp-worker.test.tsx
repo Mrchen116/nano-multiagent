@@ -3,7 +3,10 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkerRuntimeCatalogItem } from "@nano/product-contracts/worker-runtimes";
+import type {
+  CustomAcpWorkerProbeResult,
+  WorkerRuntimeCatalogItem,
+} from "@nano/product-contracts/worker-runtimes";
 import { setLanguage } from "../../../i18n";
 import { CustomAcpWorkerModal } from "./custom-acp-worker-modal";
 import { NodeRuntimeSettingsSection } from "./node-runtime-settings-section";
@@ -65,6 +68,22 @@ const builtinCatalog: WorkerRuntimeCatalogItem[] = [
   },
 ];
 
+const richProbeResult: CustomAcpWorkerProbeResult = {
+  outcome: "ready",
+  available: true,
+  resolved_path: "/usr/local/bin/opencode",
+  detail: "已检测到 · /usr/local/bin/opencode",
+  default_model: "opencode-pro",
+  models: [{ id: "opencode-pro", display_name: "OpenCode Pro", is_default: true }],
+  available_modes: [
+    { id: "default", name: "Default", description: "Ask before editing files or running commands." },
+    { id: "auto", name: "Auto", description: "Approve routine actions automatically." },
+    { id: "plan" },
+  ],
+  default_mode: "default",
+  checked_at: "2026-12-26T00:00:00Z",
+};
+
 const sampleCustomItem: WorkerRuntimeCatalogItem = {
   runtime: "acp:opencode",
   display_name: "OpenCode",
@@ -80,8 +99,10 @@ const sampleCustomItem: WorkerRuntimeCatalogItem = {
   acp: {
     command: "opencode",
     args: ["acp", "--workspace name with spaces"],
-    mode: "code",
+    mode: "auto",
     env_keys: ["OPENCODE_KEY", "KEEP_ME"],
+    available_modes: richProbeResult.available_modes,
+    default_mode: "default",
   },
 };
 
@@ -90,10 +111,12 @@ beforeEach(() => {
   setLanguage("zh");
 });
 
-describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Policy)", () => {
-  it("submits literal multi-line args without splitting spaces and tri-state masked env_updates on edit", async () => {
+describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown, Web Drawer, Desktop Card)", () => {
+  it("runs 2-stage connect -> capability receipt + verbatim mode cards with literal args and tri-state masked env_updates on edit", async () => {
     const user = userEvent.setup();
-    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onProbe = vi.fn().mockResolvedValue(richProbeResult);
+    const onSubmit = vi.fn().mockResolvedValue(sampleCustomItem);
+    const onClose = vi.fn();
 
     const { rerender } = render(
       <CustomAcpWorkerModal
@@ -102,18 +125,40 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
         existingIds={[]}
         submitting={false}
         errorMessage={null}
-        onClose={() => {}}
+        onClose={onClose}
+        onProbe={onProbe}
         onSubmit={onSubmit}
       />,
     );
 
+    // Step 1: no free-text mode input exposed; auto-slug is de-emphasized inline
+    expect(screen.queryByLabelText(/可选模式/)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText("显示名称"), "My Local ACP");
-    expect((screen.getByLabelText("引擎标识") as HTMLInputElement).value).toBe("my-local-acp");
+    expect(screen.getByTestId("acp-slug-preview")).toHaveTextContent("acp:my-local-acp");
     await user.type(screen.getByLabelText("可执行命令"), "/opt/bin/my-acp");
     await user.type(screen.getByLabelText("启动参数（每行一个参数）"), "acp\n--label=hello world\n");
     await user.click(screen.getByRole("button", { name: "+ 添加环境变量" }));
     await user.type(screen.getByLabelText("环境变量名"), "MY_TOKEN");
     await user.type(screen.getByLabelText("环境变量值"), "secret-123");
+
+    // Step 1 -> Probe -> Step 2
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    await waitFor(() => expect(onProbe).toHaveBeenCalledTimes(1));
+    expect(onProbe).toHaveBeenCalledWith(
+      {
+        command: "/opt/bin/my-acp",
+        args: ["acp", "--label=hello world"],
+        mode: null,
+        env_updates: [{ key: "MY_TOKEN", value: "secret-123" }],
+      },
+      expect.any(AbortSignal),
+    );
+
+    // Step 2: receipt + verbatim English mode radio cards + compact fallback for plan (no description)
+    expect(await screen.findByTestId("acp-probe-receipt")).toHaveTextContent("发现 1 个模型");
+    expect(screen.getByTestId("acp-mode-card-auto")).toHaveTextContent("Approve routine actions automatically.");
+    expect(screen.getByTestId("acp-mode-card-plan")).toHaveClass("compact");
+    await user.click(screen.getByTestId("acp-mode-card-auto"));
     await user.click(screen.getByTestId("acp-modal-submit"));
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -121,13 +166,15 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
       display_name: "My Local ACP",
       command: "/opt/bin/my-acp",
       args: ["acp", "--label=hello world"],
-      mode: null,
+      mode: "auto",
       env_updates: [{ key: "MY_TOKEN", value: "secret-123" }],
       enable: true,
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Re-open in Edit mode: existing env keys are masked; untouched key omitted, overwritten key sent, deleted key sent as null.
+    // Re-open in Edit mode: single-page form (no tabs!), Rich Mode Dropdown + tri-state masked env_updates
     onSubmit.mockClear();
+    onClose.mockClear();
     rerender(
       <CustomAcpWorkerModal
         open={true}
@@ -135,35 +182,175 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
         existingIds={["acp:opencode"]}
         submitting={false}
         errorMessage={null}
-        onClose={() => {}}
+        onClose={onClose}
+        onProbe={onProbe}
         onSubmit={onSubmit}
       />,
     );
 
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.getByTestId("acp-worker-readonly-id")).toHaveTextContent("acp:opencode");
+    expect(screen.getByTestId("acp-mode-dropdown-trigger")).toHaveTextContent("Auto");
+    await user.click(screen.getByTestId("acp-mode-dropdown-trigger"));
+    await user.click(screen.getByTestId("acp-mode-option-plan"));
+    expect(screen.getByTestId("acp-mode-dropdown-trigger")).toHaveTextContent("plan");
+
     const opencodeRow = screen.getByTestId("acp-existing-env-OPENCODE_KEY");
     expect(opencodeRow).toHaveTextContent("已配置（已隐藏）");
     await user.click(within(opencodeRow).getByRole("button", { name: "删除" }));
 
     const keepRow = screen.getByTestId("acp-existing-env-KEEP_ME");
     await user.type(within(keepRow).getByLabelText("覆盖 KEEP_ME 的值"), "rotated-value");
-    await user.click(screen.getByTestId("acp-modal-submit"));
+    expect(screen.getByTestId("acp-edit-dirty-banner")).toBeInTheDocument();
 
+    await user.click(screen.getByTestId("acp-modal-submit"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit).toHaveBeenCalledWith("acp:opencode", {
       display_name: "OpenCode",
       command: "opencode",
       args: ["acp", "--workspace name with spaces"],
-      mode: "code",
+      mode: "plan",
       env_updates: [
         { key: "OPENCODE_KEY", value: null },
         { key: "KEEP_ME", value: "rotated-value" },
       ],
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("creates and deletes custom ACP runtimes inside Web NodeRuntimeSettingsSection without restart", async () => {
+  it("handles minimal 0-mode engine with CLI flag guard, auth_required/timeout draft save, and invalid-mode edit repair + stay-open", async () => {
     const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    // 1. Minimal engine (0 modes) + CLI --flag warning
+    const noModesProbe = vi.fn().mockResolvedValue({
+      outcome: "no_models",
+      available: true,
+      resolved_path: "/usr/local/bin/min-acp",
+      detail: "ACP v1 握手成功",
+      default_model: null,
+      models: [],
+      available_modes: [],
+      default_mode: null,
+      checked_at: "2026-12-26T00:00:00Z",
+    } satisfies CustomAcpWorkerProbeResult);
+
+    const { unmount } = render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={null}
+        existingIds={[]}
+        submitting={false}
+        errorMessage={null}
+        onClose={onClose}
+        onProbe={noModesProbe}
+        onSubmit={vi.fn()}
+      />,
+    );
+    await user.type(screen.getByLabelText("显示名称"), "Minimal ACP");
+    await user.type(screen.getByLabelText("可执行命令"), "min-acp");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    expect(await screen.findByTestId("acp-no-modes-box")).toBeInTheDocument();
+    await user.click(screen.getByText(/高级：手动指定模式 ID/));
+    await user.type(screen.getByPlaceholderText("留空使用引擎默认"), "--allow-dangerously-skip-permissions");
+    expect(screen.getByTestId("acp-mode-flag-warning")).toBeInTheDocument();
+    unmount();
+
+    // 2. auth_required failure stays open at Step 1 and exposes secondary draft save (skip_probe: true, enable: false)
+    const authFailProbe = vi.fn().mockResolvedValue({
+      outcome: "auth_required",
+      available: false,
+      resolved_path: "/usr/local/bin/auth-acp",
+      detail: "引擎尚未完成登录认证",
+      default_model: null,
+      models: [],
+      available_modes: [],
+      default_mode: null,
+      checked_at: "2026-12-26T00:00:00Z",
+    } satisfies CustomAcpWorkerProbeResult);
+    const onDraftSubmit = vi.fn().mockResolvedValue({
+      ...sampleCustomItem,
+      runtime: "acp:auth-acp",
+      enabled: false,
+      available: false,
+    });
+    const draftClose = vi.fn();
+    const r2 = render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={null}
+        existingIds={[]}
+        submitting={false}
+        errorMessage={null}
+        onClose={draftClose}
+        onProbe={authFailProbe}
+        onSubmit={onDraftSubmit}
+      />,
+    );
+    await user.type(screen.getByLabelText("显示名称"), "Auth ACP");
+    await user.type(screen.getByLabelText("可执行命令"), "auth-acp");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    expect(await screen.findByTestId("acp-probe-failure-banner")).toHaveTextContent("引擎尚未完成登录认证");
+    await user.click(screen.getByTestId("acp-save-draft-btn"));
+    await waitFor(() => expect(onDraftSubmit).toHaveBeenCalledTimes(1));
+    expect(onDraftSubmit).toHaveBeenCalledWith("acp:auth-acp", {
+      display_name: "Auth ACP",
+      command: "auth-acp",
+      args: [],
+      mode: null,
+      enable: false,
+      skip_probe: true,
+      draft_probe_outcome: "auth_required",
+      draft_probe_detail: "引擎尚未完成登录认证",
+    });
+    expect(draftClose).toHaveBeenCalledTimes(1);
+    r2.unmount();
+
+    // 3. Edit invalid saved mode + save-failure stay-open contract (does NOT close or reset inputs)
+    const invalidItem: WorkerRuntimeCatalogItem = {
+      ...sampleCustomItem,
+      available: false,
+      detail: '配置的模式 "--allow-dangerously-skip-permissions" 不受支持',
+      acp: {
+        ...sampleCustomItem.acp!,
+        mode: "--allow-dangerously-skip-permissions",
+      },
+    };
+    const failingSave = vi.fn().mockResolvedValue(invalidItem);
+    const stayClose = vi.fn();
+    render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={invalidItem}
+        existingIds={["acp:opencode"]}
+        submitting={false}
+        errorMessage={null}
+        onClose={stayClose}
+        onProbe={vi.fn().mockResolvedValue(richProbeResult)}
+        onSubmit={failingSave}
+      />,
+    );
+    expect(screen.getByTestId("acp-mode-dropdown-trigger")).toHaveClass("invalid");
+    expect(screen.getByTestId("acp-mode-dropdown-trigger")).toHaveTextContent("不受支持");
+    await user.click(screen.getByTestId("acp-modal-submit"));
+    await waitFor(() => expect(failingSave).toHaveBeenCalledTimes(1));
+    expect(stayClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("acp-modal-error-banner")).toHaveTextContent("不受支持");
+  });
+
+  it("creates, shows valid mode pill (omitting duplicate red pill on invalid), and deletes custom ACP runtimes inside Web NodeRuntimeSettingsSection", async () => {
+    const user = userEvent.setup();
+    const invalidCustomItem: WorkerRuntimeCatalogItem = {
+      ...sampleCustomItem,
+      runtime: "acp:broken",
+      display_name: "Broken ACP",
+      available: false,
+      detail: '配置的模式 "--bad-flag" 不受支持',
+      acp: {
+        ...sampleCustomItem.acp!,
+        mode: "--bad-flag",
+      },
+    };
     vi.spyOn(agentApi, "getNodeCapabilities").mockResolvedValue({
       node_id: "node-1",
       node_name: "Studio Mac",
@@ -176,16 +363,20 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
       skills: [],
       tools: [],
       features: [],
-      worker_runtimes: builtinCatalog,
+      worker_runtimes: [...builtinCatalog, invalidCustomItem],
+    });
+    const probeSpy = vi.spyOn(agentApi, "probeNodeAcpWorker").mockResolvedValue({
+      node_id: "node-1",
+      probe: richProbeResult,
     });
     const upsertSpy = vi.spyOn(agentApi, "upsertNodeAcpWorker").mockResolvedValue({
       node_id: "node-1",
-      worker_runtimes: [...builtinCatalog, sampleCustomItem],
+      worker_runtimes: [...builtinCatalog, invalidCustomItem, sampleCustomItem],
       catalog_item: sampleCustomItem,
     });
     const deleteSpy = vi.spyOn(agentApi, "deleteNodeAcpWorker").mockResolvedValue({
       node_id: "node-1",
-      worker_runtimes: builtinCatalog,
+      worker_runtimes: [...builtinCatalog, invalidCustomItem],
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -195,15 +386,28 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("add-custom-acp-btn");
+    // Invalid custom ACP row shows red error detail, NOT a duplicate mode pill
+    expect(await screen.findByTestId("node-runtime-row-acp:broken")).toHaveTextContent("--bad-flag");
+    expect(screen.queryByTestId("acp-mode-pill-acp:broken")).not.toBeInTheDocument();
+
     await user.click(screen.getByTestId("add-custom-acp-btn"));
     await user.type(screen.getByLabelText("显示名称"), "OpenCode");
     await user.type(screen.getByLabelText("可执行命令"), "opencode");
     await user.type(screen.getByLabelText("启动参数（每行一个参数）"), "acp");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByTestId("acp-mode-card-auto"));
     await user.click(screen.getByTestId("acp-modal-submit"));
 
-    await waitFor(() => expect(upsertSpy).toHaveBeenCalledWith("node-1", "acp:opencode", expect.objectContaining({ command: "opencode" })));
+    await waitFor(() =>
+      expect(upsertSpy).toHaveBeenCalledWith(
+        "node-1",
+        "acp:opencode",
+        expect.objectContaining({ command: "opencode", mode: "auto" }),
+      ),
+    );
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
+    expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
 
     await user.click(screen.getByTestId("delete-acp-acp:opencode"));
     await user.click(screen.getByTestId("confirm-delete-acp-acp:opencode"));
@@ -211,7 +415,7 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     await waitFor(() => expect(screen.queryByTestId("node-runtime-row-acp:opencode")).not.toBeInTheDocument());
   });
 
-  it("preserves unsaved Desktop proxy/env drafts when adding a custom ACP worker via partial local sync", async () => {
+  it("preserves unsaved Desktop proxy/env drafts when adding a custom ACP worker via 2-stage probe + partial local sync", async () => {
     const user = userEvent.setup();
     vi.spyOn(desktopContext, "isDesktopClient").mockReturnValue(true);
     vi.spyOn(desktopContext, "getDesktopBootContext").mockReturnValue({
@@ -242,6 +446,10 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
       environment: [],
       agents: [],
       logs: [],
+    });
+    vi.spyOn(desktopApi, "probeDesktopAcpWorker").mockResolvedValue({
+      probe: richProbeResult,
+      delegated_to_daemon: true,
     });
     const upsertDesktopSpy = vi.spyOn(desktopApi, "upsertDesktopAcpWorker").mockResolvedValue({
       worker_runtimes: [...builtinCatalog, sampleCustomItem],
@@ -286,8 +494,6 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     const summary = await screen.findByText(/高级运行设置/);
     await user.click(summary);
 
-    // Dirty an unsaved node environment variable draft before opening the custom ACP modal
-    // (network proxy now opens via a single unified modal from local-node-proxy-summary without dual-save conflicts)
     expect(await screen.findByTestId("local-node-proxy-summary")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /\+ 添加变量/ }));
     const envNameInputs = screen.getAllByLabelText("环境变量名") as HTMLInputElement[];
@@ -295,14 +501,16 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     await user.type(envNameInputs[envNameInputs.length - 1]!, "CUSTOM_FLAG");
     await user.type(envValInputs[envValInputs.length - 1]!, "keep_me");
 
-    // Add custom ACP worker via modal
     await user.click(screen.getByTestId("desktop-add-custom-acp-btn"));
     await user.type(screen.getByLabelText("显示名称"), "OpenCode");
     await user.type(screen.getByLabelText("可执行命令"), "opencode");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    await user.click(await screen.findByTestId("acp-mode-card-auto"));
     await user.click(screen.getByTestId("acp-modal-submit"));
 
     await waitFor(() => expect(upsertDesktopSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("desktop-worker-row-acp:opencode")).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
     // Unsaved env draft MUST NOT be reset!
     expect((screen.getAllByLabelText("环境变量名").at(-1) as HTMLInputElement).value).toBe("CUSTOM_FLAG");
     expect((screen.getAllByLabelText("环境变量值").at(-1) as HTMLInputElement).value).toBe("keep_me");

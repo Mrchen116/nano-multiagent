@@ -30,7 +30,8 @@ import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {deleteNodeAcpWorker, ensureNodeDesktopControl, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
+import {ensureNodeDesktopControl, refreshNodeWorkers} from './node-control-helpers.js';
+import {registerNodeRuntimeControlRoutes} from './control-acp-worker-routes.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
@@ -223,26 +224,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       agent_id:id, lifecycle_revision:state.revision,
     }));
   }});
-  app.route({ ...jsonRouteOptions(controlHttp.updateRuntimeSettings), handler: async (req, reply) => {
-    reply.header("Cache-Control", "private, no-store");
-    const u = await user(req);
-    const nodeId = controlRouteId(req, "node_id");
-    return updateNodeRuntimeSettings(ctx, u.owner_id, nodeId, body(req));
-  }});
-  app.route({ ...jsonRouteOptions(controlHttp.upsertAcpWorker), handler: async (req, reply) => {
-    reply.header("Cache-Control", "private, no-store");
-    const u = await user(req);
-    const nodeId = controlRouteId(req, "node_id");
-    const runtimeId = controlRouteId(req, "runtime_id");
-    return upsertNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId, body(req));
-  }});
-  app.route({ ...jsonRouteOptions(controlHttp.deleteAcpWorker), handler: async (req, reply) => {
-    reply.header("Cache-Control", "private, no-store");
-    const u = await user(req);
-    const nodeId = controlRouteId(req, "node_id");
-    const runtimeId = controlRouteId(req, "runtime_id");
-    return deleteNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId);
-  }});
+  registerNodeRuntimeControlRoutes(app, ctx, user);
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);

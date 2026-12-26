@@ -21,7 +21,7 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
 - **`action="list"`**：列出主人名下所有未吊销电脑的 `node_id`、`node_name`、`alias`、`display_name`、`status`、`connected`、`updating`、`version`、`last_heartbeat_at`、`last_error`、宿主上运行的助手摘要（`agent_count` / `agents`）与只读可用更新摘要（`update`）。
   - 主人只说模糊称呼（如“帮我改下电脑别名”）且名下有多台电脑无法唯一确定目标时，先向主人澄清目标电脑，绝不猜错电脑。
   - 电脑上 `degraded` 助手只用 `failure_category` 说明原因（`model_unavailable` / `auth_failed` / `rate_limited` / `context_overflow` / `network_error` / `execution_failed`），不猜测或补充内部模型名或原始报错。
-- **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`guardrail`（含 `enabled`、`source`、`model`、`model_display_name`，表示全电脑独立 AI 安全审核当前是否生效及审核模型）、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys`）。
+- **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`guardrail`（含 `enabled`、`source`、`model`、`model_display_name`，表示全电脑独立 AI 安全审核当前是否生效及审核模型）、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys` 以及探活发现的 `acp.available_modes`（含 `id`/`name`/`description`）与 `acp.default_mode`）。
   - 电脑离线或升级中时返回 `runtime_error`（`node_offline` / `node_updating`），节点基础信息仍可读，如实说明当前无法读取实时运行配置。
 
 ## 常规写操作与注意事项
@@ -40,7 +40,8 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
    - `runtime_id` 须符合 `acp:<slug>`（小写字母/数字开头，可含 `._-`）。
    - **`acp_worker` 为完整对象替换**，完整结构为：
      - `display_name`（必填 `string`）、`command`（必填 `string`）、`args`（必填 `string[]`）；
-     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`；由于 Crewden 信任外部引擎自身管控单机常规工具权限、不再叠加第二层通用工具审批，为兼顾安全与流畅体验，**推荐**引导主人按目标 ACP 引擎文档填写类似 `auto` /「帮我审批」的自动审批权限模式，留空则沿用该引擎默认模式）；
+     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并查看 `acp.available_modes` / `acp.default_mode`，从引擎实际上报的 `id` 中挑选合法模式或原样带回，省略或传 `null` 会清空既有 `mode`、改回跟随引擎默认；不要把 `--flag` 之类的 CLI 启动参数填到 `mode`；由于 Crewden 信任外部引擎自身管控单机常规工具权限、不再叠加第二层通用工具审批，为兼顾安全与流畅体验，**推荐**优先选用 `acp.available_modes` 中类似 `auto` / 自动审批类的权限模式，留空则沿用该引擎默认模式）；
+     - 注意：通过 `node_management` 调用 `upsert_acp_worker` 始终会执行实时探活并在返回 `catalog_item.acp` 中附带最新发现的 `available_modes` / `default_mode`（不支持 `skip_probe` 草稿旁路）。修改自定义 ACP 配置保存后，节点会自动温和热更新运行态（空闲会话立即切换，运行中的任务待本轮结束后下回合生效）。
      - `env_updates`（可选数组 `Array<{ key: string, value: string | null }>`，仅更新非敏感环境变量，传 `value: null` 删除对应键；不修改环境变量时**省略 `env_updates`** 即可保留既有环境变量；注意这些变量**仅作为该 ACP 进程私有环境变量**，不会自动供全电脑独立 AI 安全审核复用）；
      - `enable`（可选 `boolean`，是否在保存后同时启用该 Worker）。
    - **严禁索要、写入或复述密钥**：如果自定义 ACP 需要配置 API Key、Token 等敏感环境变量，请明确提醒主人前往 `/settings/nodes` 页面自行填写，不要在聊天里输入密钥。返回结果仅包含 `env_keys`（不含值）。
