@@ -139,6 +139,18 @@ export function nextDreamingRetryAt(nowMs: number, failures: number): number {
   return nowMs + DREAMING_RETRY_DELAYS_MS[index]!;
 }
 
+/** Compute effective consecutive failures within the current nightly slot (resets automatically on a new slot). */
+export function effectiveNightlyFailures(
+  state: DreamingScheduleState,
+  currentSlot: string,
+  timeZone: string,
+  anchorHour: number,
+): number {
+  if (state.failures <= 0) return 0;
+  if (state.lastAttempt === undefined) return state.failures;
+  return cycleSlotKey(state.lastAttempt, timeZone, anchorHour) < currentSlot ? 0 : state.failures;
+}
+
 /** Evaluate next automatic admission instant (`dueAt`) and quiet gate (`quietAt`). */
 export function evaluateDreamingTiming(input: {
   settings?: AgentDreamingSettings;
@@ -160,16 +172,21 @@ export function evaluateDreamingTiming(input: {
     };
   }
   const completedSlot = input.state.lastCompletedCycle ?? cycleSlotKey(input.state.lastSuccessAutomatic ?? input.state.activationAt, tz, anchorHour);
+  const slotFailures = effectiveNightlyFailures(input.state, currentSlot, tz, anchorHour);
   let targetSlot: string;
   if (completedSlot >= currentSlot) {
     targetSlot = shiftDateKey(completedSlot, 1);
+  } else if (slotFailures >= DREAMING_MAX_NIGHTLY_RETRIES) {
+    // Enforce single-night retry cap (3 attempts: initial + 5m + 30m -> stop until next day's 03:00 slot).
+    targetSlot = shiftDateKey(currentSlot, 1);
   } else {
     const nextUnfinished = shiftDateKey(completedSlot, 1);
     // In step-wise evaluation now sits inside completedSlot; on real wake-from-sleep now is already in currentSlot.
     targetSlot = input.nowMs >= zonedLocalToUtcMs(currentSlot, anchorHour, tz) ? currentSlot : nextUnfinished;
   }
+  const activeRetryAt = slotFailures > 0 && slotFailures < DREAMING_MAX_NIGHTLY_RETRIES ? (input.state.retryAt ?? 0) : 0;
   return {
-    dueAt: Math.max(input.state.retryAt ?? 0, zonedLocalToUtcMs(targetSlot, anchorHour, tz)),
+    dueAt: Math.max(activeRetryAt, zonedLocalToUtcMs(targetSlot, anchorHour, tz)),
     quietAt,
     explicitInterval: false,
     currentSlot,
@@ -238,10 +255,11 @@ export function computeDreamingNightlyStatus(input: {
   if (!input.enabled || !input.state) {
     return { completed: true, failures: 0, nightWindowEndAt };
   }
+  const slotFailures = effectiveNightlyFailures(input.state, currentSlot, tz, anchorHour);
   return {
     completed: !input.active && input.state.lastCompletedCycle === currentSlot,
-    failures: input.state.failures,
-    retryAt: input.state.retryAt,
+    failures: slotFailures,
+    retryAt: slotFailures > 0 ? input.state.retryAt : undefined,
     nightWindowEndAt,
   };
 }

@@ -115,4 +115,67 @@ describe('Two-phase DSH <-> CLI Dreaming handoff continuity (feat-1176)', () => 
     expect(existsSync(diskSignalPath)).toBe(true);
     expect(readFileSync(diskSignalPath, 'utf8')).toBe(signalBody);
   });
+
+  it('preserves dreaming_state, proactivity_signals_md, and consumed cursor across CLI <-> CLI (codex -> claude) switch', async () => {
+    const root = makeTempDir('nano-cli-to-cli-');
+    const agentHome = join(root, 'agent-home');
+    const workspace = join(root, 'workspace');
+    mkdirSync(agentHome, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+
+    const baseCfg: AgentConfiguration = {
+      agentId: 'expert-cli-switch',
+      agentHome,
+      workspace,
+      mode: 'global',
+      mainRuntime: 'codex',
+      provider: 'codex',
+      model: 'gpt-5',
+      revision: 'rev-1',
+    };
+    const rt1 = new CliMainRuntime({ agents: [baseCfg] });
+    await rt1.start();
+    try {
+      const ctx1 = (await rt1.dreamingContext(baseCfg.agentId))!;
+      ctx1.ledger.ensureSession({
+        sessionId: 'sess-1',
+        agentId: baseCfg.agentId,
+        conversationId: 'global:expert-cli-switch',
+        mainRuntime: 'codex',
+        revision: 'rev-1',
+        cwd: workspace,
+        ownerId: 'u_owner',
+      });
+      ctx1.ledger.confirmDreamingBatch(['sess-1:1:m-1']);
+      ctx1.ledger.setProactivitySignals(baseCfg.agentId, '- Seen once (seen: 1)\n', 1000);
+      const st = ctx1.ledger.getDreamingState(baseCfg.agentId)!;
+      st.lastCompletedCycle = '2026-12-27';
+      st.lastConsolidatedCycle = '2026-12-27';
+      st.integratedTaskContextIds = ['tc-cli-1'];
+      ctx1.ledger.saveDreamingState(st);
+    } finally {
+      await rt1.shutdown();
+    }
+
+    // Reopen on claude mainRuntime sharing the same agentHome/cli-ledger.sqlite3 (CLI <-> CLI hot switch)
+    const claudeCfg: AgentConfiguration = {
+      ...baseCfg,
+      mainRuntime: 'claude',
+      provider: 'claude',
+      model: 'claude-sonnet-4-5',
+      revision: 'rev-2',
+    };
+    const rt2 = new CliMainRuntime({ agents: [claudeCfg] });
+    await rt2.start();
+    try {
+      const ctx2 = (await rt2.dreamingContext(claudeCfg.agentId))!;
+      const st2 = ctx2.ledger.getDreamingState(claudeCfg.agentId)!;
+      expect(st2.lastCompletedCycle).toBe('2026-12-27');
+      expect(st2.integratedTaskContextIds).toEqual(['tc-cli-1']);
+      expect(ctx2.ledger.getProactivitySignals(claudeCfg.agentId)).toContain('seen: 1');
+      expect(existsSync(join(agentHome, 'memory', PROACTIVITY_SIGNALS_REL))).toBe(false);
+    } finally {
+      await rt2.shutdown();
+    }
+  });
 });

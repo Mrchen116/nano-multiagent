@@ -1141,11 +1141,20 @@ export class CliDreamingRunner {
     const recordFailureBackoff = (reason: string) => {
       if (failureRecorded) return;
       failureRecorded = true;
-      const latest = this.ensureState(ledger, agentId, cfg, this.nowFn());
-      latest.failures += 1;
-      latest.retryAt = nextDreamingRetryAt(this.nowFn(), latest.failures);
+      const nowMs = this.nowFn();
+      const latest = this.ensureState(ledger, agentId, cfg, nowMs);
+      const tz = this.effectiveTimeZone();
+      const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      const currentSlot = cycleSlotKey(nowMs, tz, anchorHour);
+      const prevFailures =
+        cfg.knowledge?.dreaming?.intervalMs !== undefined
+          ? latest.failures
+          : (latest.lastAttempt !== undefined && cycleSlotKey(latest.lastAttempt, tz, anchorHour) < currentSlot ? 0 : latest.failures);
+      latest.failures = prevFailures + 1;
+      latest.lastAttempt = nowMs;
+      latest.retryAt = nextDreamingRetryAt(nowMs, latest.failures);
       latest.lastError = redact(reason);
-      latest.updatedAt = this.nowFn();
+      latest.updatedAt = nowMs;
       ledger.saveDreamingState(latest);
     };
 
@@ -1667,7 +1676,7 @@ export class CliDreamingRunner {
         '- Do NOT run git commands; the host validates and commits atomically after you finish.',
       ];
       const consolidateSystem = [
-        consolidationPrompt(role),
+        consolidationPrompt(role, { sandbox: true }),
         '',
         ...sandboxRules,
       ].join('\n');

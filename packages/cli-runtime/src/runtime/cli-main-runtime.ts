@@ -470,9 +470,11 @@ export class CliMainRuntime {
   private buildProactiveWakeMemoryTags(
     slot: LiveSessionSlot,
     ledger: HostEventLedger,
-  ): { tags: string[]; commit?: () => void } {
+  ): { tags: string[]; includesMemory: boolean; commit?: () => void } {
     const cfg = this.agents.get(slot.agentId);
-    if (!cfg || cfg.knowledge?.enabled === false || cfg.knowledge?.memoryMode === 'legacy') return { tags: [] };
+    if (!cfg || cfg.knowledge?.enabled === false || cfg.knowledge?.memoryMode === 'legacy') {
+      return { tags: [], includesMemory: false };
+    }
     const agentHome = this.agentHomeFor(slot.agentId);
     const sessionHeader = ledger.getSession(slot.sessionId);
     const currentCliSessionId = sessionHeader?.cliSessionId ?? null;
@@ -524,6 +526,7 @@ export class CliMainRuntime {
       || currentCliSessionId !== prev.cliSessionId;
     return {
       tags,
+      includesMemory: clearMemoryNotice,
       ...(changed || clearMemoryNotice
         ? {
             commit: () => {
@@ -1955,7 +1958,7 @@ export class CliMainRuntime {
 
       const wakeMemory = turnInput.isProactiveWake && turnInput.text
         ? this.buildProactiveWakeMemoryTags(slot, ledger)
-        : { tags: [] as string[] };
+        : { tags: [] as string[], includesMemory: false };
       let effectiveTurnText = turnInput.text;
       if (wakeMemory.tags.length > 0) {
         const newlineIdx = effectiveTurnText.indexOf('\n');
@@ -1980,7 +1983,7 @@ export class CliMainRuntime {
               content: handoff.content,
             }
           : null,
-        memoryNotice: wakeMemory.tags.length > 0 ? null : (slot.memoryNotice ?? null),
+        memoryNotice: wakeMemory.includesMemory ? null : (slot.memoryNotice ?? null),
         extraNotes,
       });
       slot.memoryNotice = undefined;

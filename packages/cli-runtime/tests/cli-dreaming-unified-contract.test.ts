@@ -6,6 +6,7 @@ import type { AgentConfiguration } from '@nano/product-contracts';
 import {
   CliDreamingRunner,
   CliMainRuntime,
+  consolidationPrompt,
   createNodeDocumentFileSystem,
   MemoryDocuments,
   PROACTIVITY_SIGNALS_REL,
@@ -479,8 +480,137 @@ describe('External CLI Dreaming unified contract (feat-1176)', () => {
       const exported = runtime.exportDreamingHandoff(cfg.agentId);
       expect(exported?.lastCompletedCycle).toBe('2026-12-27');
       expect(exported?.proactivitySignalsMd).toContain('Sample signal');
+
+      // G1-F2 regression: when ONLY proactivity-policy.md changes (not MEMORY.md) and memoryNotice is pending,
+      // proactive wake MUST keep <memory_update> alongside <proactive-policy>!
+      const policyDocs = await MemoryDocuments.open(agentHome, 'global_expert', createNodeDocumentFileSystem());
+      const v2 = await policyDocs.versions();
+      await policyDocs.apply({
+        operationId: 'update-policy-only',
+        path: 'knowledge/proactivity-policy.md',
+        beforeHash: v2['knowledge/proactivity-policy.md'] ?? null,
+        content: '# Proactive Policy\n\n- Check open release blockers at 03:00 and summarize weekly.\n',
+      });
+      await policyDocs.close();
+      runtime.notifyMemoryUpdated(cfg.agentId, [{ path: 'knowledge/existing.md' }]);
+      const admitted3 = (await runtime.request('session.submit', {
+        sessionId: 'root-wake',
+        inputId: 'review-policy-only',
+        mode: 'followup',
+        onlyIfIdle: true,
+        content: [{ type: 'text', text: '<proactive-review-wake>\nguidance: review-policy-only\n</proactive-review-wake>' }],
+        source: { kind: 'system', actorId: cfg.agentId, channel: 'proactive_review', messageId: 'review-policy-only' },
+      })) as { accepted: boolean };
+      expect(admitted3.accepted).toBe(true);
+      await runtime.drainAgent(cfg.agentId);
+      const allPrompts = readFileSync(captureWake, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { prompt: string });
+      const thirdPrompt = allPrompts[2]!.prompt;
+      expect(thirdPrompt).toContain('<proactive-policy>');
+      expect(thirdPrompt).not.toContain('<updated-formal-memory');
+      expect(thirdPrompt).toContain('<memory_update>');
     } finally {
       await runtime.shutdown();
+    }
+  });
+
+  it('enforces single-night 3-retry cap without 2-hourly spam, recovers lastActivityAt across restart, and omits DSH contradictions in sandbox prompt', async () => {
+    // G1-F3: sandbox consolidationPrompt must not instruct git commit or DSH-only tools
+    const sandboxSys = consolidationPrompt('global_expert', { sandbox: true });
+    expect(sandboxSys).not.toContain('source_history');
+    expect(sandboxSys).not.toContain('make one descriptive git commit');
+    expect(sandboxSys).toContain('Do NOT run git commands');
+    expect(sandboxSys).toContain('two repair attempts');
+
+    const root = makeTempDir('nano-cli-cap-restart-');
+    const agentHome = join(root, 'agent-home');
+    const workspace = join(root, 'workspace');
+    mkdirSync(agentHome, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    const capturePath = join(root, 'cap-prompts.jsonl');
+    const codexFail = writeFakeCodex(root, 'fail_extract', capturePath);
+    const codexOk = writeFakeCodex(root, 'write_signal', capturePath);
+
+    let clockMs = Date.parse('2026-12-26T18:50:00Z'); // 2026-12-27 02:50 Asia/Shanghai
+    const cfg: AgentConfiguration = {
+      agentId: 'expert-cap',
+      agentHome,
+      mainRuntime: 'codex',
+      provider: 'codex',
+      model: 'gpt-5',
+      workspace,
+      mode: 'global',
+      revision: 'rev-1',
+      features: { dreaming: true, proactive_planning: true },
+    };
+
+    // Phase A: seed business event at 02:50 Asia/Shanghai, then shut down runtime to simulate node restart!
+    const rt1 = new CliMainRuntime({ agents: [cfg], now: () => clockMs });
+    await rt1.start();
+    const { ledger: l1 } = (await rt1.dreamingContext(cfg.agentId))!;
+    l1.ensureSession({
+      sessionId: 'root-cap',
+      agentId: cfg.agentId,
+      conversationId: 'global:expert-cap',
+      mainRuntime: 'codex',
+      revision: 'rev-1',
+      cwd: workspace,
+      ownerId: 'u_owner',
+    });
+    l1.appendEvent('root-cap', 1, 'tool/call', { name: 'inbox', callId: 'c1', arguments: JSON.stringify({ action: 'read', target: 'dm' }) }, clockMs);
+    l1.appendEvent('root-cap', 1, 'tool/result', {
+      message: {
+        toolCallId: 'c1',
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ target: 'dm', messages: [{ id: 'm-cap-1', sender: { type: 'user', is_owner: true }, content: 'Remember this across restart.' }] }) }],
+      },
+    }, clockMs);
+    await rt1.shutdown();
+
+    // Phase B: fresh runtime after restart (empty in-memory slots) MUST recover lastActivityAt from SQLite!
+    const overrides: { codex: string } = { codex: codexFail };
+    const workReviews: Array<Record<string, unknown>> = [];
+    const rt2 = new CliMainRuntime({ agents: [cfg], now: () => clockMs });
+    await rt2.start();
+    const runner = new CliDreamingRunner({
+      getConfig: () => cfg,
+      getMemoryContext: id => rt2.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+      timeZone: () => 'Asia/Shanghai',
+      now: () => clockMs,
+      getLastActivityAt: id => rt2.getLastActivityAtForAgent(id),
+      executableOverrides: overrides,
+      onMemoryUpdated: (_id, _facts, review) => workReviews.push(review),
+    });
+    try {
+      // At 03:05 Asia/Shanghai (only 15m after 02:50 business event) -> MUST enforce 30m quiet gate across restart!
+      clockMs = Date.parse('2026-12-26T19:05:00Z');
+      expect((await runner.tick(cfg.agentId, clockMs)).reason).toBe('not_quiet');
+
+      // At 03:25 Asia/Shanghai (35m quiet) -> Attempt 1 fails (5m backoff)
+      clockMs = Date.parse('2026-12-26T19:25:00Z');
+      expect((await runner.tick(cfg.agentId, clockMs)).status).toBe('failed');
+      // Attempt 2 at +5m (03:30) fails (30m backoff)
+      clockMs += 5 * 60_000;
+      expect((await runner.tick(cfg.agentId, clockMs)).status).toBe('failed');
+      // Attempt 3 at +30m (04:00) fails -> reaches DREAMING_MAX_NIGHTLY_RETRIES (3)!
+      clockMs += 30 * 60_000;
+      expect((await runner.tick(cfg.agentId, clockMs)).status).toBe('failed');
+      expect(workReviews.filter(r => r.status === 'failed')).toHaveLength(3);
+
+      // G1-F1: 2.5h later (06:30) and 8h later (12:00) in the SAME nightly slot MUST NOT fire a 4th automatic run!
+      clockMs += 150 * 60_000;
+      expect((await runner.tick(cfg.agentId, clockMs)).reason).toBe('not_due');
+      clockMs += 330 * 60_000;
+      expect((await runner.tick(cfg.agentId, clockMs)).reason).toBe('not_due');
+      expect(workReviews.filter(r => r.status === 'failed')).toHaveLength(3);
+
+      // Next day 03:05 Asia/Shanghai (2026-12-28 03:05 = 2026-12-27T19:05:00Z): fresh slot resets retry budget & succeeds!
+      clockMs = Date.parse('2026-12-27T19:05:00Z');
+      overrides.codex = codexOk;
+      const nextDayRes = await runner.tick(cfg.agentId, clockMs);
+      expect(nextDayRes.status).toBe('completed');
+    } finally {
+      await rt2.shutdown();
     }
   });
 });

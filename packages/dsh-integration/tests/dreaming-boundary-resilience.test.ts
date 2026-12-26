@@ -1,7 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import {
   createBoundaryTracker,
@@ -9,7 +11,7 @@ import {
   safeBoundary,
 } from '../src/knowledge/memory-source-view.js';
 import { mergeDreamingScheduleHandoff } from '@nano/cli-runtime';
-import { makeDreamingWatchdogFixture } from './dreaming-timeout-watchdog-fixture.js';
+import { makeDreamingWatchdogFixture, makeFakeAgentHandle } from './dreaming-timeout-watchdog-fixture.js';
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -312,5 +314,109 @@ describe('DSH source boundary resilience (feat-1176 P0)', () => {
     expect(afterCold?.lastCompletedCycle).toBe('2026-12-25');
     expect(afterCold?.integratedTaskContextIds).toEqual(expect.arrayContaining(['tc-1', 'tc-2', 'tc-3']));
     expect(cold.owners.get(key).streams).toEqual({ 'root-a': { baseline: 5, cursor: 42 } });
+  });
+
+  it('executes end-to-end Dreaming.start() across TOOL_NOT_STARTED parallel interrupts and closed-turn unclosed calls to update MEMORY.md', async () => {
+    let consolidationSawLaterPreference = false;
+    const f = await makeDreamingWatchdogFixture(cleanups, {
+      agentCreate: async sessionId => {
+        const fake = makeFakeAgentHandle({ sessionId, cwd: f.workspace, completeImmediately: false });
+        const origFollowup = fake.handle.agent.followup;
+        fake.handle.agent.followup = (msg: any) => {
+          const text = JSON.stringify(msg ?? '');
+          if (text.includes('Friday afternoon architecture review')) {
+            consolidationSawLaterPreference = true;
+          }
+          const memPath = join(f.library.root, 'MEMORY.md');
+          writeFileSync(
+            memPath,
+            '# Expert memory\n\n## 领域背景与稳定规范\n\n- Friday afternoon architecture review reserved.\n',
+            'utf8',
+          );
+          execFileSync('git', ['-C', f.library.root, 'add', '--', 'MEMORY.md']);
+          execFileSync('git', [
+            '-C',
+            f.library.root,
+            '-c',
+            'user.name=Nano',
+            '-c',
+            'user.email=memory@localhost',
+            'commit',
+            '-m',
+            'Consolidate after interrupted parallel calls',
+          ]);
+          fake.session.append('turn/start', { turn: 1 } as never);
+          fake.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } } as never);
+          fake.handle.agent.cancel({ kind: 'stop', reason: 'done' });
+          return origFollowup();
+        };
+        return fake.handle;
+      },
+    });
+    const key = Buffer.from('a').toString('base64url');
+    f.owners.set(key, {
+      protocol: 2,
+      activationAt: 0,
+      streams: { 'root-a': { baseline: -1, cursor: -1 } },
+      integrated: {},
+      rotation: 0,
+      failures: 0,
+    });
+
+    // Turn 1: interrupted parallel calls with TOOL_NOT_STARTED (reproducing production PA turn 2424)
+    f.rootSession.append('turn/start', { turn: 1 } as never);
+    f.rootSession.append('user/message', createUserMessage({
+      source: { kind: 'user', actorId: 'owner', channel: 'web', conversationId: 'c1', messageId: 'm-int-1' } as never,
+      content: [{ type: 'text', text: 'Check two tools' }],
+    }), { surfaceOp: 'append' });
+    f.rootSession.append('assistant/message', {
+      message: {
+        id: 'a-int-1',
+        role: 'assistant',
+        source: { kind: 'assistant' },
+        content: [
+          { type: 'tool-call', id: 'p-1', name: 'inbox', arguments: '{}' },
+          { type: 'tool-call', id: 'p-2', name: 'read_messages', arguments: '{}' },
+        ],
+      },
+    } as never, { surfaceOp: 'append' });
+    f.rootSession.append('tool/call', { callId: 'p-1', name: 'inbox', arguments: '{}' } as never);
+    f.rootSession.append('tool/result', {
+      message: { id: 'r-1', role: 'tool', source: { kind: 'tool' }, toolCallId: 'p-1', isError: true, content: [{ type: 'text', text: 'Interrupted' }] },
+    } as never, { surfaceOp: 'append' });
+    f.rootSession.append('tool/result', {
+      message: { id: 'r-2', role: 'tool', source: { kind: 'tool' }, toolCallId: 'p-2', isError: true, content: [{ type: 'text', text: 'TOOL_NOT_STARTED' }] },
+    } as never, { surfaceOp: 'append' });
+    f.rootSession.append('step/end', {} as never);
+    f.rootSession.append('turn/end', { reason: { kind: 'interrupted' } } as never);
+
+    // Turn 2: closed turn with unclosed tool/call
+    f.rootSession.append('turn/start', { turn: 2 } as never);
+    f.rootSession.append('tool/call', { callId: 'leaked-2', name: 'bash', arguments: '{}' } as never);
+    f.rootSession.append('turn/end', { reason: { kind: 'error' } } as never);
+
+    // Turn 3: normal completed turn after both anomalies
+    f.rootSession.append('turn/start', { turn: 3 } as never);
+    f.rootSession.append('user/message', createUserMessage({
+      source: { kind: 'user', actorId: 'owner', channel: 'web', conversationId: 'c1', messageId: 'm-ok-3' } as never,
+      content: [{ type: 'text', text: 'Remember: Friday afternoon architecture review is reserved.' }],
+    }), { surfaceOp: 'append' });
+    f.rootSession.append('assistant/message', {
+      message: { id: 'a-ok-3', role: 'assistant', source: { kind: 'assistant' }, content: [{ type: 'text', text: 'Noted.' }] },
+    } as never, { surfaceOp: 'append' });
+    f.rootSession.append('step/end', {} as never);
+    f.rootSession.append('turn/end', { reason: { kind: 'completed' } } as never);
+
+    const statusBefore = (await f.dreaming.status('a')) as { backlog: { state: string; blocked: unknown[] } };
+    expect(statusBefore.backlog.blocked).toEqual([]);
+    expect(statusBefore.backlog.state).toBe('pending');
+
+    const res = (await f.dreaming.start(f.parent, false)) as { accepted: boolean; state: string };
+    expect(res).toMatchObject({ accepted: true, state: 'completed' });
+    expect(consolidationSawLaterPreference).toBe(true);
+    expect(readFileSync(join(f.library.root, 'MEMORY.md'), 'utf8')).toContain('Friday afternoon architecture review');
+    expect(f.owners.get(key).streams['root-a'].cursor).toBeGreaterThan(10);
+    const reviews = await f.dreaming.reviews();
+    expect(reviews.some(r => r.status === 'completed')).toBe(true);
   });
 });

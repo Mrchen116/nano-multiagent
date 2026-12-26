@@ -334,8 +334,16 @@ export class Dreaming {
 
   get busy() { return this.active.size > 0; }
   private configuration(agentId: string) { return [...this.options.configs.values()].find(config => config.agentId === agentId); }
-  private async consumeColdHandoff(library: MemoryDocuments, owner: DreamingOwner): Promise<boolean> {
-    const handoffPath = join(library.agentHome, 'maintenance/dreaming-handoff.json');
+  private async resolveAgentHome(config: AgentConfiguration): Promise<string | undefined> {
+    if (config.agentHome) return config.agentHome;
+    if (typeof this.documents?.forConfig === 'function') {
+      return (await this.documents.forConfig(config)).agentHome;
+    }
+    return undefined;
+  }
+  private async consumeColdHandoff(agentHome: string | undefined, owner: DreamingOwner): Promise<boolean> {
+    if (!agentHome) return false;
+    const handoffPath = join(agentHome, 'maintenance/dreaming-handoff.json');
     let parsed: DreamingHandoffSnapshot | undefined;
     try {
       parsed = JSON.parse(await readFile(handoffPath, 'utf8')) as DreamingHandoffSnapshot;
@@ -356,7 +364,6 @@ export class Dreaming {
     const promise = (async () => {
       const tz = this.effectiveTimeZone();
       const anchorHour = config.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-      const library = await this.documents.forConfig(config);
       const table = (await this.domain).table('owners'); const saved = table.get(key(config.agentId)); if (saved) {
         if (saved.protocol !== 2) throw new Error('Dreaming state needs the offline protocol-2 migration before maintenance can run.');
         let dirtyOwner = false;
@@ -368,13 +375,17 @@ export class Dreaming {
           saved.lastConsolidatedCycle = saved.lastCompletedCycle;
           dirtyOwner = true;
         }
-        if (await this.consumeColdHandoff(library, saved)) dirtyOwner = true;
+        const agentHome = await this.resolveAgentHome(config);
+        if (await this.consumeColdHandoff(agentHome, saved)) dirtyOwner = true;
         if (dirtyOwner) await table.put(key(config.agentId), saved);
         return saved;
       }
+      const agentHome = await this.resolveAgentHome(config);
       let imported: Partial<DreamingOwner> | undefined;
-      try { imported = JSON.parse(await readFile(join(library.agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (agentHome) {
+        try { imported = JSON.parse(await readFile(join(agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
       const activationAt = imported?.activationAt ?? this.now();
       const lastCompletedCycle = imported?.lastCompletedCycle ?? cycleSlotKey(imported?.lastSuccessAutomatic ?? activationAt, tz, anchorHour);
       const lastConsolidatedCycle = imported?.lastConsolidatedCycle ?? lastCompletedCycle;
@@ -390,7 +401,7 @@ export class Dreaming {
         rotation: 0,
         failures: 0,
       };
-      await this.consumeColdHandoff(library, owner);
+      await this.consumeColdHandoff(agentHome, owner);
       await table.put(key(config.agentId), owner); return owner;
     })();
     this.owners.set(config.agentId, promise);
@@ -636,7 +647,16 @@ export class Dreaming {
   private async execute(parent: Agent, config: AgentConfiguration, work: Active, importLegacy: boolean, abortGraceMs = DEFAULT_DREAMING_ABORT_GRACE_MS): Promise<unknown> {
     const owner=await this.owner(config);const library=await this.documents.forConfig(config);const signal=work.controller.signal;
     if(work.finalized)return;
-    owner.lastAttempt=this.now();await this.saveOwner(config.agentId,owner);
+    const attemptNow=this.now();
+    if(config.knowledge?.dreaming?.intervalMs===undefined&&owner.lastAttempt!==undefined){
+      const tz=this.effectiveTimeZone();
+      const anchorHour=config.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      if(cycleSlotKey(owner.lastAttempt,tz,anchorHour)<cycleSlotKey(attemptNow,tz,anchorHour)){
+        owner.failures=0;
+        delete owner.retryAt;
+      }
+    }
+    owner.lastAttempt=attemptNow;await this.saveOwner(config.agentId,owner);
     const completed=work.completedRunIds??[];let run:DreamingRun|undefined;
     try{
       let pendingTaskPool=await this.refreshSources(parent,config,signal,true);
