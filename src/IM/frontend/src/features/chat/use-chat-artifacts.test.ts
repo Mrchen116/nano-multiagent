@@ -121,4 +121,56 @@ describe("useChatArtifacts Work candidates & strict Owner permissions", () => {
     expect(result.current.globalAgentIds).not.toContain("a-colleague-pa");
     expect(result.current.globalAgentIds).not.toContain("a-single");
   });
+
+  it("includes owner_only own global agent when returned via publicAgents (/contacts) even if ownedAgents lacks work_mode", () => {
+    const viewer = {
+      id: "u-owner",
+      owner_id: "u-owner",
+      username: "owner",
+      display_name: "Owner",
+      team_role: "member",
+    } as Parameters<typeof useChatArtifacts>[0]["viewer"];
+
+    type AgentContact = Extract<Contact, { kind: "agent" }>;
+    const publicAgents: AgentContact[] = [
+      {
+        kind: "agent",
+        user_id: "au-private",
+        agent_id: "a-private",
+        display_name: "Private Global",
+        status: "online",
+        work_mode: "global",
+        owner_user_id: "u-owner",
+        owner_id: "u-owner",
+      },
+    ];
+
+    const displayConversation = {
+      id: "conv-dm",
+      type: "direct",
+      title: "Private Global",
+      participants: [
+        { type: "user", id: "u-owner", user_id: "u-owner", display_name: "Owner" },
+        { type: "agent", id: "a-private", display_name: "Private Global" },
+      ],
+    } as unknown as Conversation;
+
+    const { result } = renderHook(() =>
+      useChatArtifacts({
+        conversationId: "conv-dm",
+        viewer,
+        selfUserId: "u-owner",
+        displayConversation,
+        contactsQuery: makeContactsQuery(publicAgents),
+        publicAgents,
+        ownedAgents: [{ agent_id: "a-private", display_name: "Private Global", owner_id: "u-owner" }],
+        personalAgentId: null,
+        displayedTimeline: [],
+      }),
+    );
+
+    expect(result.current.conversationWorkCandidates).toEqual([
+      { agentId: "a-private", agentName: "Private Global", canManage: true },
+    ]);
+  });
 });

@@ -1519,8 +1519,8 @@ export function SidebarAgentWorkView({
 
   const { names, people, conversations, canManage } = useConversationNameMaps(source.agentId, source.canManage);
   const isLeftOwnerDirectChat = useMemo(
-    () => isStrictDirectAgentConversation(activeConversation, viewerId, source.agentId),
-    [activeConversation, viewerId, source.agentId],
+    () => canManage && isStrictDirectAgentConversation(activeConversation, viewerId, source.agentId),
+    [canManage, activeConversation, viewerId, source.agentId],
   );
   const ownerDirectChatId = useMemo(
     () => findOwnerDirectAgentConversationId(conversations, viewerId, source.agentId),

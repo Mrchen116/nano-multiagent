@@ -777,6 +777,29 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(screen.queryByTestId("sidebar-work-permission-go-dm")).not.toBeInTheDocument();
     third.unmount();
 
+    // 3b. Non-owner in a 1:1 DM with a public global agent must NOT be told to respond in left chat (F1)
+    const thirdB = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: (
+          <ArtifactWorkspaceProvider
+            conversationId="dm-owner-agent"
+            activeConversation={ownerDmConv as never}
+            inventory={[]}
+          >
+            <Harness manageable={false} seedConversations={[ownerDmConv, groupConv]} />
+          </ArtifactWorkspaceProvider>
+        ),
+      }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const notice3b = await screen.findByTestId("sidebar-work-permission-readonly");
+    expect(notice3b).toHaveTextContent(/等待管理者审批：bash（将由助手管理者在其私聊处理）/);
+    expect(notice3b).not.toHaveTextContent(/请在左侧聊天处理/);
+    expect(screen.queryByTestId("sidebar-work-permission-go-dm")).not.toBeInTheDocument();
+    thirdB.unmount();
+
     // 4. Historical completed turn with residual `pending` (R2-R1) -> neutral, no amber, no DM jump
     vi.mocked(authFetch).mockImplementation(async (input) => {
       const url = String(input);

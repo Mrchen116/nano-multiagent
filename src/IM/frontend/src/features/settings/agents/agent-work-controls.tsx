@@ -483,13 +483,35 @@ export function WorkPermissionNotice({
       }`
     : null;
 
+  const decision = typeof request.decision === "string" ? request.decision.trim().toLowerCase() : "";
+  const isExplicitAllow =
+    status === "resolved" &&
+    (decision === "allow" ||
+      decision === "allow_once" ||
+      decision === "allow_session" ||
+      decision === "allow_always" ||
+      decision === "allowed" ||
+      decision === "allowed-once");
+  const isExplicitDeny =
+    status === "resolved" && (decision === "deny" || decision === "denied" || decision === "rejected");
+
   const settledStatusLabel = (() => {
     if (status === "resolved") {
-      return request.decision === "deny"
-        ? (zh ? "已拒绝" : "Denied")
-        : (zh ? "已允许" : "Approved");
+      if (isExplicitAllow) return zh ? "已允许" : "Approved";
+      if (isExplicitDeny) return zh ? "已拒绝" : "Denied";
+      if (decision === "timed_out" || decision === "timeout" || decision === "expired") {
+        return zh ? "已过期" : "Expired";
+      }
+      if (decision === "cancelled" || decision === "canceled") {
+        return zh ? "已取消" : "Cancelled";
+      }
+      if (decision === "unavailable" || decision === "invalidated") {
+        return zh ? "审批不可用" : "Unavailable";
+      }
+      return zh ? "已处理" : "Handled";
     }
     if (status === "expired" || status === "timeout") return zh ? "已过期" : "Expired";
+    if (status === "cancelled" || status === "canceled") return zh ? "已取消" : "Cancelled";
     if (status === "invalidated") return zh ? "已失效" : "Invalidated";
     return zh ? "已处理" : "Handled";
   })();
@@ -498,9 +520,11 @@ export function WorkPermissionNotice({
     ? "is-active-pending"
     : historicalPending
       ? "is-historical"
-      : request.decision === "deny"
+      : isExplicitDeny
         ? "is-denied"
-        : "is-settled";
+        : isExplicitAllow
+          ? "is-settled"
+          : "is-historical";
 
   return (
     <div
@@ -515,10 +539,12 @@ export function WorkPermissionNotice({
               <ShieldAlert size={12} aria-hidden="true" />
             ) : historicalPending ? (
               <Clock size={12} aria-hidden="true" />
-            ) : status === "resolved" && request.decision !== "deny" ? (
+            ) : isExplicitAllow ? (
               <CheckCircle2 size={12} aria-hidden="true" />
-            ) : (
+            ) : isExplicitDeny ? (
               <AlertCircle size={12} aria-hidden="true" />
+            ) : (
+              <Clock size={12} aria-hidden="true" />
             )}
             <span>
               {activePending

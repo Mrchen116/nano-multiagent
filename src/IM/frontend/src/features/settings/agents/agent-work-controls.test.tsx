@@ -202,5 +202,31 @@ describe("agent-work-controls helpers and WorkPermissionNotice", () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId("work-permission-notice")).toHaveTextContent("已拒绝");
+    expect(screen.getByTestId("work-permission-notice")).toHaveClass("is-denied");
+
+    for (const [decision, expectedLabel] of [
+      ["timed_out", "已过期"],
+      ["cancelled", "已取消"],
+      ["unavailable", "审批不可用"],
+      ["rejected", "已拒绝"],
+    ] as const) {
+      rerender(
+        <MemoryRouter>
+          <WorkPermissionNotice
+            request={makePermission({ status: "resolved", decision: decision as PermissionRequest["decision"] })}
+            agentId="agent-1"
+            online
+            turnStatus="completed"
+            canManage
+            conversations={[ownerDm]}
+            selfUserId="u-owner"
+          />
+        </MemoryRouter>,
+      );
+      const el = screen.getByTestId("work-permission-notice");
+      expect(el).toHaveTextContent(expectedLabel);
+      expect(el).not.toHaveTextContent("已允许");
+      expect(el).not.toHaveClass("is-settled");
+    }
   });
 });
