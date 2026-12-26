@@ -16,8 +16,14 @@ reason=no-claim
 while true; do
   now=$(date +%s)
   if result=$(timeout 10 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
-      jq -r --arg key "$context" 'first(.[]|select(.creator.id==45305047 and .context==$key)|.description) // empty'); then
+      jq -r --arg key "$context" 'first(.[]|select(.creator.id==45305047 and .context==$key)| if .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
     case "$result" in
+      standby:*)
+        stamp=${result#standby:}
+        [[ $stamp =~ ^[0-9]+$ ]] || exit 1
+        if (( now - stamp > 210 )); then reason=standby-expired; break; fi
+        deadline=$((now+230)) ;;
+      offer) echo route=standby >> "$GITHUB_OUTPUT"; exit 0 ;;
       pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
       fail) echo "::error::Mini $lane failed"; exit 1 ;;
       claimed)

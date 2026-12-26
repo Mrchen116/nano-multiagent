@@ -68,7 +68,7 @@ jobs:
               echo "flag=$flag" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            [[ $receipt == standby || -z $receipt ]] || exit 1
+            [[ $receipt == standby || $receipt == offer || -z $receipt ]] || exit 1
             sleep 5
           done
           exit 1

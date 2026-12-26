@@ -157,8 +157,10 @@ TDD 过程里产生两种东西，去向不同：
 
 仓库变量 `MINI_IOS_ENABLED=true` 仅为本人同仓 develop PR 开启接单。只改变测试地点，原有 regular 与按需 journey 要求不变。Mini dispatch 是调度通信，测试结论看 Actions 的 Mini iOS 或 iOS test。关闭变量后重新发起 CI 可恢复托管路径。
 
-- 无人应答约 50 秒后走托管。仅当上单已完成下载、worker 近期资源采样正常时，在可见候选中按启动时间保留最早一单。新控制器在 35 秒内发送 `busy`，该单最多等到约 240 秒（轮询有尾差），第 220 秒起停止领取。候补丢失健康信号后有 30 秒交接宽限，控制器重启不恢复候补。领取前重新核对身份、attempt、合并 SHA 和机器空闲情况。
-- 在 Actions 摘要或日志查看 `no-claim`（没有收到领取）、`busy-timeout`（候补到期）、`cloud:unavailable`（交接失败）、`cloud:idle/disk/memory/cpu/sample/policy`（保护原因之一）、`cloud:download/install/resolve/boot` 等（环境失败所在阶段）。阶段不能定位到具体网络故障。旧版本的 `cloud` 无细分原因。领取后真实失败、失联或截止查询失败阻断，最长 26 分钟。不得用托管结果覆盖测试失败。
+- 启用 v3 的可信 PR 由原来的 Ubuntu 检查汇总结果。Mini 空闲时直接执行。忙碌时，Mini 为 iOS 测试、Archive 或 Desktop 26 单独派发 [云端候补](../../.github/workflows/mini-standby.yml)，本地也保留候补。macOS 15、发行包构建和其他平台照常运行。首次执行因明确的资源或环境原因退出，可重新选路一次。不能接管旧工作流里已经排队的普通托管作业。
+- 控制器按父运行、attempt、合并 SHA、任务和测试选项绑定候补。收到 standby 后等 offer，只有父检查进入 Resolve Mac standby 步骤后才能分配执行权。若云端已经拿到机器，控制器只授权匹配的云端运行，父检查核实该运行和具体测试步骤成功后交付 remote。否则 Mini 有可用槽位就领取，同时撤回尚未获授权的候补。撤回失败也不允许候补开始测试。只有实际执行通过才能过门禁，真实失败和授权后失联都阻断。
+- 无人响应约 50 秒转普通托管。候补期间每 90 秒刷新一次，超过 210 秒无更新、派发失败、候补 30 分钟仍未获机时，授权前转普通托管。只有收到有效授权的云端作业能检出 PR。排障时查看 Mini dispatch 回执和 PR 检查摘要中的云端运行链接。旧版 busy 仍按原候补时限执行。
+- 升级顺序为先在 develop 注册独立候补工作流，再更新 PR 工作流和 Mini 的 controller.py 及 capacity_retry.py。切换时先排空已有任务。控制器依赖可返回运行 URL 的 gh 和当前维护者已有的 Actions 调度权限，构建账户不持有凭据。
 
 托管作业因环境问题失败时，`gh run rerun --failed` 可能复用成功的 Mini 作业。先保存原 attempt 和失败证据，确认运行已结束、PR head 和合并 SHA 仍适用，且确需重新选路。用下列命令查看当前 run 的 Mini 作业，核实编号、SHA 和 `databaseId` 后选择它，[重跑该作业及其下游](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)。
 
@@ -186,7 +188,7 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 - 从固定受信提交在工作区外安装。控制根分别为 /Users/Shared/nano-ios-live、nano-desktop-live、nano-archive-live（后两者同在 /Users/Shared）。主账号持有控制根，禁止构建账户写入。为每个启用的根分别部署 worker.py、worker.sb、run.sh、安装脚本、对应 plist 和只读工具链。依次使用无管理权限的 nanoci、nanodesktop、nanoarchive，各有独立 HOME 和仅本账户可写的 out，主账号有读取、清理回执权限。node/bin 提供 Node 24.22.1、pnpm 11.7.0，pnpm 链接的实际目标也必须位于 node/ 内（例如 node/lib/node_modules/pnpm/bin/pnpm.mjs）。用 worker.sb 在工作槽内验证 pnpm -v、npm -v 和 Node 解析槽位路径。桌面 rust/bin 提供完整 stable 工具链。Xcode 26.4.1，macOS 26。iOS 另需 prepare.sh、sync_inputs.py、controller.py 和 admission.py。
 - 外盘模式在已启用所有权的 NanoCI 宗卷预建 ios、desktop、archive 子目录，分别对应账户持有、权限 0700。各启用根写相同 volume-uuid（卷 UUID 文本），安装前核验。内置盘保留 HOME、锁、模板和控制文件。配置卷缺失不回落内盘；不配卷时才使用内盘单槽。工作目录及缓存可重建，外盘根不可共享写入。升级前禁用路由并排空，停旧 CI，成套更换，绝不能把要求租约的 worker 与原控制器混跑。
 - 从各根用主账号执行 bash install.sh ios、desktop 或 archive。已有服务须先备份、从 launchd 卸载旧 CI 定义再按新版本安装，核对账户和实际路径。主账号安装并加载 io.nano.ios-dispatch.plist，启用双槽前再在 iOS 根安装 budget.py 及加载 io.nano.ci-budget.plist。检查新鲜 out/ready 和无残留任务。controller 按 nonce 每 5 秒续租，超过 15 秒未续租由执行端独立撤出。draining 标志须等旧进程组退出且有更新的 ready 才解除。勿手动伪造 ready 或删除运行中锁。
-- 主账号在 iOS 控制根设置 maintenance 文件进入维护。新任务停止接入，运行中任务退出。撤掉前确认机器资源充足。desktop-enabled 和 archive-enabled 分别与仓库变量 MINI_DESKTOP_ENABLED 和 MINI_ARCHIVE_ENABLED 配套；先启本机后启云端，回滚反向。iOS 沿用 MINI_IOS_ENABLED。路由 job 无应答约 50 秒转云，桌面 busy:N 截止从 job started_at 计算，到期发转云回执，另留最多 20 秒接收余量。认领后失败或失联阻断。恢复云端时只重跑适用的缺项，保留原始结论。
+- 主账号在 iOS 控制根设置 maintenance 文件进入维护。新任务停止接入，运行中任务退出。撤掉前确认机器资源充足。desktop-enabled 和 archive-enabled 分别与仓库变量 MINI_DESKTOP_ENABLED 和 MINI_ARCHIVE_ENABLED 配套；先启本机后启云端，回滚反向。iOS 沿用 MINI_IOS_ENABLED。路由 job 无应答约 50 秒转云，旧版桌面 busy:N 截止从 job started_at 计算，到期发转云回执，另留最多 20 秒接收余量。认领后失败或失联阻断。恢复云端时只重跑适用的缺项，保留原始结论。
 
 #### 双槽观察与回退
 
