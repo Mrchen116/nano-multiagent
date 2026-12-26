@@ -253,3 +253,50 @@ it('keeps permission answers and read-only Work available while holding ordinary
   expect(answer).toHaveBeenCalledWith(payload);
   expect(trackAdmission).toHaveBeenCalledOnce();
 });
+
+it('defers initial runtime.start while updating() is held and resumes once recovery runs after release', async () => {
+  let held = true;
+  const deferred: Array<() => Promise<void>> = [];
+  const connected = vi.fn();
+  const start = vi.fn(async () => {});
+  const session = createRelaySession({
+    configuration: {
+      value: { node: { node_id: 'n' }, im_service: { url: 'http://192.168.1.9:8020', lan_im_id: 'team' } },
+    },
+    runtime: { partitions: new Map(), start },
+    lifecycle: { connected },
+    agentLifecycle: { synchronize: async () => {} },
+    managed: { revoke: vi.fn(), flush: vi.fn(async () => {}) },
+    managedEventSources: { revoke: vi.fn(), flush: vi.fn(async () => {}) },
+    cancelInspections: vi.fn(),
+    recoverAfterReady: vi.fn((_k: string, _g: string, _c: () => boolean, restore: () => Promise<void>) => {
+      deferred.push(restore);
+    }),
+    recoverWakeups: vi.fn(async () => {}),
+    scheduleReceipts: vi.fn(),
+    updating: () => held,
+    stopping: () => false,
+    inbox: {
+      onJournalAppended: vi.fn(),
+      onHealthChanged: vi.fn(() => () => {}),
+      get throughSeq() { return 0; },
+    },
+    reportError: () => {},
+  } as unknown as Parameters<typeof createRelaySession>[0]);
+  try {
+    transport.registration = { agent_lifecycles: [] };
+    await transport.options!.onState!('ready');
+    expect(start).not.toHaveBeenCalled();
+    expect(connected).not.toHaveBeenCalledWith(true);
+    expect(deferred).toHaveLength(1);
+
+    // Cancel hold and invoke queued recovery (mirrors resumeChange() -> recovery.resume()).
+    held = false;
+    await deferred.shift()!();
+    expect(start).toHaveBeenCalledOnce();
+    expect(connected).toHaveBeenCalledWith(true);
+  } finally {
+    await session.workSync.stop();
+    session.progressPublisher.stop();
+  }
+});

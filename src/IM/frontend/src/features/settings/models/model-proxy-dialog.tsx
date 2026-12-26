@@ -42,8 +42,8 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
   const local = inspect.data;
   const canEdit = Boolean(desktop && local && isLocalManagedNode(local, node.node_id, owner));
   const guide = text(
-    `请在「${name}」上打开 Crewden 桌面端，点击左下角头像 →「网络代理」（或系统托盘「网络代理…」）配置。若由他人维护，请联系节点管理员。`,
-    `On “${name}”, open Crewden Desktop → profile menu → Network proxy (or system tray → Network Proxy…), or contact the node administrator.`,
+    `请在「${name}」上打开 Crewden 桌面端，前往「设置 → 通用与桌面 → 网络代理」配置。若由他人维护，请联系节点管理员。`,
+    `On “${name}”, open Crewden Desktop → Settings → General & Desktop → Network proxy, or contact the node administrator.`,
   );
 
   let description = guide;

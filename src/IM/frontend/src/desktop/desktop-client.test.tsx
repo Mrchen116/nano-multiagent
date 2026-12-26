@@ -217,7 +217,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         : {ownership: "unbound", node_name: "Windows"});
     }) as typeof fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接本机节点"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("启动");
     expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
@@ -241,10 +241,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     });
     globalThis.fetch = fetch as typeof globalThis.fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接本机节点"}));
     await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).includes("/inspect"))).toHaveLength(2));
     expect(await screen.findByRole("alert")).toHaveTextContent("本机节点已绑定");
-    expect(screen.queryByRole("button", {name: "连接这台电脑"})).toBeNull();
+    expect(screen.queryByRole("button", {name: "连接本机节点"})).toBeNull();
     await user.click(screen.getByRole("button", {name: "重新检查"}));
     expect(await screen.findByText("正在连接 IM…")).toBeInTheDocument();
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/connect"))).toHaveLength(1);
@@ -260,7 +260,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 500");
     expect(screen.queryByText(/SYNTHETIC_INSPECT_SECRET/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByRole("button", { name: "连接这台电脑" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "连接本机节点" })).toBeInTheDocument();
   });
 
   it.each([false, true])("offers chat without binding and only starts this computer on request (connect=%s)", async (connect) => {

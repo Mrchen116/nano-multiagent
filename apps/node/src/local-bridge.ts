@@ -200,10 +200,23 @@ export class LocalNodeBridge {
     }
     const msg = parsed.data;
     if (msg.method === localBridgeRequests.holdLanMove.shape.method.value) {
-      const release = msg.ownerId === this.options.ownerId() && !this.options.activeTasks?.()
-        ? await this.options.holdLanMove?.() : undefined;
+      if (msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'foreign_owner', message:'Local node belongs to another owner'}));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_updating', message:'Node update is currently in progress'}));
+        return;
+      }
+      const activeTasks = this.options.activeTasks?.() ?? 0;
+      if (activeTasks > 0) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_busy', message:`Node has ${activeTasks} active task(s)`}));
+        return;
+      }
+      const release = await this.options.holdLanMove?.();
       if (!release) {
-        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_busy', message:'Node is not idle'}));
+        const code = this.options.updateHolding?.() ? 'node_updating' : 'node_busy';
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code, message:code === 'node_updating' ? 'Node update is currently in progress' : 'Node is not idle'}));
         return;
       }
       // The host keeps this connection open through stop. Disconnect releases a cancelled move.

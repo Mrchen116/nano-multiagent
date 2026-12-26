@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
-  AutoUpdateSwitch, UpdateProgress, downloadSize, installerActionLabel, installerDescription, localizeUpdaterError,
+  UpdateProgress, installerActionLabel, installerDescription, localizeUpdaterError,
   switchActionLabel, updateCommands, updateFacts, useUpdateLanguage,
 } from "./desktop-update-presentation";
 import { isDesktopClient } from "./desktop-context";
@@ -9,7 +9,6 @@ import "./desktop.css";
 import {
   useDesktopUpdater,
   useDesktopUserMenuOpen,
-  type MergedDesktopUpdaterView,
 } from "./use-desktop-updater";
 
 function splitReleaseNotes(raw?: string | null): string[] {
@@ -38,7 +37,7 @@ export function DesktopRailUpdatePill() {
   const snap = updater.snapshot;
   const { manualInstall, installing, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
-  const onNodesPage = location.pathname.startsWith("/settings/nodes");
+  const onGeneralPage = location.pathname.startsWith("/settings/general");
   const hasFailedInstaller = snap.phase === "failed" && snap.mode === "installer";
   const hasRolledBack = snap.phase === "failed" && snap.error_code === "switch_rolled_back";
 
@@ -46,7 +45,7 @@ export function DesktopRailUpdatePill() {
   if (!showTrigger) return null;
 
   const isDismissed = snap.capsule_dismissed && (hotReady || installerNotice);
-  const suppressCard = menuOpen || onNodesPage || isDismissed;
+  const suppressCard = menuOpen || onGeneralPage || isDismissed;
 
   const notes = splitReleaseNotes(snap.target?.release_notes);
   return (
@@ -55,13 +54,13 @@ export function DesktopRailUpdatePill() {
         type="button"
         className={`desktop-rail-update-pill${justUpdated ? " mint" : ""}`}
         data-testid="desktop-rail-update-trigger"
-        disabled={snap.phase === "installer_ready" && !isDismissed && !onNodesPage}
+        disabled={snap.phase === "installer_ready" && !isDismissed && !onGeneralPage}
         onClick={() => {
           if (justUpdated) {
             actions.dismissUpdated.onClick();
             return;
           }
-          if (onNodesPage) {
+          if (onGeneralPage) {
             document
               .querySelector('[data-testid="desktop-client-update-card"]')
               ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
@@ -308,7 +307,7 @@ export function DesktopNarrowUpdateBanner() {
   const { text, zh } = useUpdateLanguage();
 
   if (!desktop || !updater.snapshot) return null;
-  if (location.pathname.startsWith("/settings/nodes") || location.pathname === "/me") return null;
+  if (location.pathname.startsWith("/settings/general")) return null;
 
   const snap = updater.snapshot;
   const { manualInstall, installing, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
@@ -420,160 +419,4 @@ export function DesktopNarrowUpdateBanner() {
   }
 
   return null;
-}
-
-/** Shared compact update box embedded inside `UserMenu` (`>= 768px`) and `MePage` (`< 768px` `/me`). */
-export function DesktopCompactUpdateBox({
-  updater: externalUpdater,
-  testId = "desktop-compact-update-box",
-}: {
-  updater?: MergedDesktopUpdaterView;
-  testId?: string;
-}) {
-  const internalUpdater = useDesktopUpdater();
-  const updater = externalUpdater ?? internalUpdater;
-  const { text, zh } = useUpdateLanguage();
-
-  if (!isDesktopClient() || !updater.snapshot) return null;
-  const snap = updater.snapshot;
-  const { manualInstall, installing, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
-  const actions = updateCommands(snap, updater);
-  const isHighlight = snap.phase === "ready_to_switch" || (snap.mode === "installer" && snap.phase !== "failed");
-
-  let statusLabel = text(
-    `当前 v${snap.current_version}${updater.manualCheckFeedback ? " · 已是最新版本 ✓" : ""}`,
-    `Version v${snap.current_version}${updater.manualCheckFeedback ? " · Up to date ✓" : ""}`,
-  );
-  let subLabel = text("聊天草稿与本机数据保留", "Drafts & local workspaces preserved");
-  let actionNode = (
-    <button {...actions.check} className="desktop-um-mini-btn" data-testid={`${testId}-check`}>
-      {actions.check.disabled
-      ? text("检查中…", "Checking…")
-      : text("检查更新", "Check")}
-    </button>
-  );
-
-  if (updater.remoteRecoveryRequired) {
-    statusLabel = text("上次换新被中断", "Previous update interrupted");
-    subLabel = text("点一下重启本机运行环境即可恢复", "Restart local runtime to recover");
-    actionNode = (
-      <button {...actions.recover} className="desktop-um-mini-btn primary">
-        {text("一键恢复", "Recover")}
-      </button>
-    );
-  } else if (snap.phase === "unpublished") {
-    statusLabel = text(`当前 v${snap.current_version}`, `Version v${snap.current_version}`);
-    subLabel = text("当前服务暂未提供桌面更新包", "No desktop package published on this server");
-  } else if (snap.phase === "source_mode") {
-    statusLabel = text("开发源码运行中", "Running from source");
-    subLabel = text("开发工作区不会被自动覆盖", "Source checkout is never overwritten");
-  } else if (snap.phase === "preparing") {
-    statusLabel = text(`正在后台准备 v${targetVer}…`, `Preparing v${targetVer}…`);
-    subLabel = text("不会打断当前输入与任务", "Runs quietly in the background");
-    actionNode = (
-      <button {...actions.cancel} className="desktop-um-mini-btn">
-        {text("取消", "Cancel")}
-      </button>
-    );
-  } else if (hotAvailable) {
-    statusLabel = text(`发现新版本 v${targetVer}`, `New version v${targetVer}`);
-    actionNode = (
-      <button {...actions.apply} className="desktop-um-mini-btn primary">
-        {text("立即更新", "Update")}
-      </button>
-    );
-  } else if (snap.phase === "ready_to_switch") {
-    statusLabel = text(`新版 v${targetVer} 已备好`, `v${targetVer} ready to switch`);
-    actionNode = (
-      <button {...actions.apply} className="desktop-um-mini-btn primary" data-testid={`${testId}-switch`}>
-        {text("秒换新", "Switch now")}
-      </button>
-    );
-  } else if (waiting) {
-    statusLabel =
-      snap.phase === "switching"
-        ? text(`正在切换至 v${targetVer}…`, `Switching to v${targetVer}…`)
-        : text("等待任务收尾后换新", "Waiting for active tasks");
-    subLabel = installing ? text("正在安装客户端…", "Installing the desktop app…") : text(`跑完当前任务自动升至 v${targetVer}`, `Switches to v${targetVer} when idle`);
-    actionNode =
-      snap.phase === "waiting_for_tasks" ? (
-        <button {...actions.cancel} className="desktop-um-mini-btn">
-          {text("取消", "Cancel")}
-        </button>
-      ) : (
-        <span style={{ fontSize: 11.5, color: "var(--im-accent)" }}>…</span>
-      );
-  } else if (snap.mode === "installer" && snap.phase !== "failed") {
-    if (snap.phase === "downloading_installer") {
-      statusLabel = text(`正在下载客户端 v${targetVer}…`, `Downloading v${targetVer}…`);
-      subLabel = snap.progress
-        ? downloadSize(snap.progress)
-        : text("正在核验安装包…", "Verifying installer…");
-      actionNode = (
-        <button
-          type="button"
-          className="desktop-um-mini-btn"
-          onClick={actions.cancel.onClick}
-        >
-          {text("取消", "Cancel")}
-        </button>
-      );
-    } else if (snap.phase === "installer_ready") {
-      statusLabel = text(`客户端 v${targetVer} 安装包已就绪`, `Installer v${targetVer} ready`);
-      subLabel = installerDescription(manualInstall, text);
-      actionNode = (
-        <button {...actions.install} className="desktop-um-mini-btn primary">
-          {installerActionLabel(snap, text, updater.applyPending)}
-        </button>
-      );
-    } else {
-      statusLabel = text(`新版客户端 v${targetVer} 可升级`, `Client v${targetVer} available`);
-      subLabel = text("安全下载安装包，工作区保留", "Keeps your session & workspaces");
-      actionNode = (
-        <button {...actions.install} className="desktop-um-mini-btn primary">
-          {text("升级客户端", "Upgrade")}
-        </button>
-      );
-    }
-  } else if (snap.phase === "failed") {
-    statusLabel = text("更新暂未完成", "Update incomplete");
-    subLabel = localizeUpdaterError(snap, zh);
-    actionNode = (
-      <button {...actions.retry} className="desktop-um-mini-btn" data-testid={`${testId}-retry`}>
-        {text("重试", "Retry")}
-      </button>
-    );
-  }
-
-  return (
-    <div className={`desktop-um-update-box${isHighlight ? " ready" : ""}`} data-testid={testId}>
-      <div className="desktop-um-update-top">
-        <div style={{ minWidth: 0 }}>
-          <strong className="desktop-um-status-title">{statusLabel}</strong>
-          <span className="desktop-um-status-sub">{subLabel}</span>
-        </div>
-        {actionNode}
-      </div>
-      {manualInstall && (
-        <div className="desktop-mac-dmg-steps">
-          {text("拖入「应用程序」替换即可", "Drag into Applications to replace")}
-          {needsGatekeeperHint
-            ? text(
-                "；首次打开若受阻可在「隐私与安全性」点「仍要打开」。",
-                "; if prompted on first launch, click Open Anyway in Privacy & Security.",
-              )
-            : text("。", ".")}
-        </div>
-      )}
-      <div className="desktop-um-auto-row">
-        <span>{text("自动保持最新", "Keep Crewden up to date")}</span>
-        <AutoUpdateSwitch
-          enabled={snap.auto_update}
-          updater={updater}
-          label={text("自动保持最新", "Keep Crewden up to date")}
-          testId={`${testId}-auto-switch`}
-        />
-      </div>
-    </div>
-  );
 }

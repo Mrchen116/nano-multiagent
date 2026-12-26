@@ -22,7 +22,7 @@ describe("nodes page", () => {
       return jsonResponse({items:[]});
     });
     renderRouter({routes:appRoutes,initialEntries:["/settings/nodes"]});
-    await userEvent.click(await screen.findByRole("button",{name:"Reconnect this computer"}));
+    await userEvent.click(await screen.findByRole("button",{name:"Reconnect this node"}));
     const drawer = within(screen.getByRole("dialog"));
     expect(await drawer.findByRole("link",{name:"Open Crewden to connect"})).toHaveAttribute("href",windows.connect_url);
     expect(drawer.getByRole("link",{name:"Download again"})).toHaveAttribute("href",windows.download_url);
@@ -73,7 +73,7 @@ describe("nodes page", () => {
     expect(screen.queryByTestId("nodes-card-new-agent-node-app-02")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Rename" }));
-    const alias = await screen.findByLabelText("Computer name");
+    const alias = await screen.findByLabelText("Node name");
     await user.clear(alias);
     await user.type(alias, "node-app-01-prod");
     await user.click(screen.getByRole("button", { name: "Save name" }));
@@ -115,18 +115,18 @@ it('keeps an alias draft after rejected saving and changes the list only on succ
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
   await user.click(await screen.findByRole('button', { name: 'View Study computer details' }));
   await user.click(screen.getByRole('button', { name: 'Rename' }));
-  await user.clear(screen.getByLabelText('Computer name'));
+  await user.clear(screen.getByLabelText('Node name'));
   await user.click(screen.getByRole('button', { name: 'Save name' }));
-  expect(screen.getByRole('alert')).toHaveTextContent(/Enter a computer name/);
-  await user.type(screen.getByLabelText('Computer name'), 'Work computer');
+  expect(screen.getByRole('alert')).toHaveTextContent(/Enter a node name/);
+  await user.type(screen.getByLabelText('Node name'), 'Work computer');
   await user.click(screen.getByRole('button', { name: 'Save name' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(/Your name is kept/);
-  expect(screen.getByLabelText('Computer name')).toHaveValue('Work computer');
+  expect(screen.getByLabelText('Node name')).toHaveValue('Work computer');
   expect(screen.getByRole('heading', { name: 'Study computer' })).toBeInTheDocument();
   reject = false;
   await user.click(screen.getByRole('button', { name: 'Save name' }));
   expect(await screen.findByRole('heading', { name: 'Work computer' })).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Back to computers' }));
+  await user.click(screen.getByRole('button', { name: 'Back to nodes' }));
   expect(screen.getByRole('heading', { name: 'Work computer' })).toBeVisible();
 });
 
@@ -139,7 +139,7 @@ it('copies this service installation command and exposes manual copy when clipbo
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
-  await user.click((await screen.findAllByRole('button', { name: 'Connect computer' }))[0]);
+  await user.click((await screen.findAllByRole('button', { name: 'Connect node' }))[0]);
   await user.click(await screen.findByRole('button', { name: 'Install manually' }));
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   await user.click(screen.getByRole('button', { name: 'Copy command' }));

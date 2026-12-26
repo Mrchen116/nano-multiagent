@@ -7,7 +7,7 @@ import {copyText} from "../clipboard";
 import {useAuthStore} from "../features/auth/auth-store";
 import {retryOfflineSessionNow} from "../features/auth/auth-session";
 import {retryUserStreamNow} from "../realtime/user-stream";
-import {desktopLan} from "./desktop-api";
+import {DesktopApiError, desktopLan} from "./desktop-api";
 import {getDesktopBootContext, getDesktopStorageKey, updateDesktopBootContext} from "./desktop-context";
 import {isLanStorageKey, isPrivateLanOrigin, parseLanAddress} from "./lan-address";
 import "../features/chat/components/join-requests-entry.css";
@@ -98,6 +98,7 @@ function Panel({trigger, status, draft, setDraft, team, storageKey, close, refre
   const active = useRef(true);
   const [busy, setBusy] = useState<"working" | "committing" | null>(null);
   const [error, setError] = useState("");
+  const [forceReason, setForceReason] = useState<"busy" | "unresponsive" | null>(null);
   const [copied, setCopied] = useState(false);
   const owner = status.role === "owner";
   const name = team || text("当前团队","Current crew");
@@ -141,9 +142,10 @@ function Panel({trigger, status, draft, setDraft, team, storageKey, close, refre
     };
   }, [trigger]);
 
-  async function run(action: "notice" | "acknowledge" | "retry" | "update") {
+  async function run(action: "notice" | "acknowledge" | "retry" | "update" | "force_update") {
     setBusy("working");
     setError("");
+    if (action !== "force_update") setForceReason(null);
     setCopied(false);
     try {
       if (action === "notice") {
@@ -158,26 +160,57 @@ function Panel({trigger, status, draft, setDraft, team, storageKey, close, refre
       } else if (action === "retry") {
         await desktopLan.retry();
       } else {
+        const force = action === "force_update";
         const origin = parseLanAddress(draft);
         if (!origin) throw new Error(text("请粘贴一个包含端口的内网地址或完整通知。","Paste one private IPv4 address with its port, or the entire notice."));
         const {ticket} = await desktopLan.verify(storageKey, origin);
         if (!active.current || getDesktopStorageKey() !== storageKey) return;
         setBusy("committing");
-        const result = await desktopLan.commit(storageKey, ticket);
+        const result = force
+          ? await desktopLan.commit(storageKey, ticket, true)
+          : await desktopLan.commit(storageKey, ticket);
         if (getDesktopStorageKey() !== storageKey) return;
         updateDesktopBootContext({imOrigin:origin, lastRemoteImOrigin:origin, contextEpoch:result.context_epoch});
         window.dispatchEvent(new Event("crewden:workspaces-updated"));
         retryOfflineSessionNow();
         retryUserStreamNow();
         setNodeError(result.node_error ?? "");
+        setForceReason(null);
         setDraft("");
         close();
       }
     } catch (e) {
+      if (e instanceof DesktopApiError) {
+        if (e.code === "lan_move_node_busy") {
+          setForceReason("busy");
+          setError(text(
+            "本机设备正在运行任务或更新。你可以等待完成后重试，或强制停止当前任务并更新连接地址。",
+            "This computer is running a task or update. Wait for it to finish, or force stop it and update the connection address.",
+          ));
+          return;
+        }
+        if (e.code === "lan_move_node_unresponsive") {
+          setForceReason("unresponsive");
+          setError(text(
+            "本机设备暂时无响应，无法确认是否有任务在运行。你可以稍后重试，或强制停止并更新连接地址。",
+            "This computer is not responding, so Crewden cannot confirm whether it is idle. Retry later, or force stop it and update the connection address.",
+          ));
+          return;
+        }
+        if (e.code === "lan_move_foreign_owner") {
+          setForceReason(null);
+          setError(text(
+            "本机设备归属于其他账号，无法更新此设备的连接地址。",
+            "This computer belongs to another account and cannot be relocated from here.",
+          ));
+          return;
+        }
+      }
+      setForceReason(null);
       setError(e instanceof Error ? e.message : text("操作失败，请重试。","Please try again."));
     } finally {
       setBusy(null);
-      if (active.current || action === "acknowledge" || action === "update") refresh();
+      if (active.current || action === "acknowledge" || action === "update" || action === "force_update") refresh();
     }
   }
 
@@ -209,16 +242,29 @@ function Panel({trigger, status, draft, setDraft, team, storageKey, close, refre
       <label htmlFor="lan-target">{text("管理员提供的新地址","New address from your admin")}</label>
       <input id="lan-target" autoComplete="off" spellCheck={false} disabled={!!busy} value={draft}
         placeholder={text("可直接粘贴整段通知","Paste the entire notice")}
-        onChange={e=>{const value=e.target.value;setDraft(/\s/.test(value) ? parseLanAddress(value) ?? value : value);setError("");}}/>
+        onChange={e=>{const value=e.target.value;setDraft(/\s/.test(value) ? parseLanAddress(value) ?? value : value);setError("");setForceReason(null);}}/>
       {error && <p role="alert">{error}</p>}
-      {status.node_running && <p>{text("更新会重启本机节点。有任务运行时，请等任务完成后重试。","Updating restarts the local node. Wait for running tasks to finish.")}</p>}
-      <p>{text("应用会先确认这是原团队，再更新连接。聊天记录和草稿都会保留。","We’ll verify this is the same crew before updating. Chats and drafts stay intact.")}</p>
-      <div className="lan-actions">
+      {forceReason && <div className="lan-force-confirm" role="group" aria-label={text("强制更新连接地址确认","Confirm force address update")}>
+        <p>{forceReason === "busy"
+          ? text("强制停止会中断本机设备正在运行的任务，然后立即切换到新地址。", "Force stopping will interrupt running tasks on this computer and switch to the new address right away.")
+          : text("强制停止会重启本机设备并立即切换到新地址；若后台有任务运行将被中断。", "Force stopping will restart this computer’s node and switch to the new address right away; any running task will be interrupted.")}</p>
+        <div className="lan-actions">
+          <button type="button" disabled={!!busy} onClick={()=>{setForceReason(null);setError("");}}>
+            {text("取消","Cancel")}
+          </button>
+          <button type="button" className="join-req-approve" disabled={!!busy || !draft.trim()} onClick={()=>run("force_update")}>
+            {busy==="committing" ? text("正在强制更新…","Force updating…") : text("强制停止并更新地址","Force stop and update address")}
+          </button>
+        </div>
+      </div>}
+      {!forceReason && status.node_running && <p>{text("更新会重启本机节点。有任务运行时，请等任务完成后重试。","Updating restarts the local node. Wait for running tasks to finish.")}</p>}
+      {!forceReason && <p>{text("应用会先确认这是原团队，再更新连接。聊天记录和草稿都会保留。","We’ll verify this is the same crew before updating. Chats and drafts stay intact.")}</p>}
+      {!forceReason && <div className="lan-actions">
         <button onClick={close} disabled={busy==="committing"}>{text("取消","Cancel")}</button>
         <button className="join-req-approve" disabled={!!busy || !draft.trim()} onClick={()=>run("update")}>
           {busy==="working" ? text("正在验证…","Verifying…") : busy ? text("正在更新…","Updating…") : text("验证并更新","Verify and update")}
         </button>
-      </div>
+      </div>}
     </>}
   </div>,document.body);
 }

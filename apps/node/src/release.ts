@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  classifyOriginSecurity,
   isHeadlessUnixPlatform,
   parseReleaseManifest,
   type NodeRelease,
@@ -10,6 +11,24 @@ import {
 } from '@nano/product-contracts/node-update';
 
 export const releaseRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+function normalizeTrustedReleaseBase(raw: string, allowPrivateHttp: boolean): { base: string; path: string; security: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  const security = classifyOriginSecurity(parsed.origin);
+  const allowed =
+    security.kind === 'https' ||
+    security.kind === 'loopback_http' ||
+    (allowPrivateHttp && security.kind === 'private_http');
+  if (!allowed || !security.normalizedOrigin) return null;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return { base: `${security.normalizedOrigin}${cleanPath}/`, path: `${cleanPath}/`, security: security.kind };
+}
 
 async function readJsonObject(path: string): Promise<Record<string, unknown> | null> {
   try {
@@ -52,6 +71,35 @@ export async function loadTrustedReleaseOptions(root = releaseRoot): Promise<Par
     }
     if (desktopDefaults?.allow_private_http_release_base === true) {
       allowPrivateHttpReleaseBase = true;
+    }
+    // Only honor LAN-relocated private release overrides when the base installation already trusts a private-HTTP source.
+    if (allowPrivateHttpReleaseBase && trusted.size > 0) {
+      const overrides = await readJsonObject(resolve(desktopHome, 'trusted-release-overrides.json'));
+      const entries = Array.isArray(overrides?.entries) ? overrides.entries : [];
+      const normalizedTrusted = new Map<string, string>();
+      for (const raw of trusted) {
+        const norm = normalizeTrustedReleaseBase(raw, true);
+        if (norm) normalizedTrusted.set(norm.base, norm.path);
+      }
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const entry of entries) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          if (typeof rec.from_base_url !== 'string' || typeof rec.to_base_url !== 'string') continue;
+          const fromNorm = normalizeTrustedReleaseBase(rec.from_base_url, true);
+          const toNorm = normalizeTrustedReleaseBase(rec.to_base_url, true);
+          if (!fromNorm || !toNorm) continue;
+          if (toNorm.security !== 'private_http' && toNorm.security !== 'loopback_http') continue;
+          if (fromNorm.path !== toNorm.path) continue;
+          if (normalizedTrusted.has(fromNorm.base) && !normalizedTrusted.has(toNorm.base)) {
+            normalizedTrusted.set(toNorm.base, toNorm.path);
+            trusted.add(toNorm.base);
+            changed = true;
+          }
+        }
+      }
     }
   }
   return trusted.size > 0

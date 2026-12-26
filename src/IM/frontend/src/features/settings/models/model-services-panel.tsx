@@ -146,7 +146,7 @@ function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => 
       );
     case 'network_unreachable':
       return text(
-        '这台电脑无法连接到模型服务地址。请检查域名、网络或代理设置后重试，未保存修改。',
+        '该节点无法连接到模型服务地址。请检查域名、网络或代理设置后重试，未保存修改。',
         'Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.',
       );
     case 'empty_response':
@@ -165,15 +165,15 @@ function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => 
         `Connection verification failed${statusTag}. Check the API URL, models and credentials and retry.`,
       );
     case 'verifier_unavailable':
-      return text('本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。', error.message);
+      return text('本机模型验证器未能启动或已退出。请重试或检查本机节点的运行环境。', error.message);
     case 'verifier_prepare_timeout':
-      return text('准备模型服务超时。请检查这台电脑的运行环境后重试。', error.message);
+      return text('准备模型服务超时。请检查该节点的运行环境后重试。', error.message);
     case 'verification_timeout':
-      return text(`模型验证超时${statusTag}。请确认这台电脑可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this computer can reach the service and retry.`);
+      return text(`模型验证超时${statusTag}。请确认该节点可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this node can reach the service and retry.`);
     case 'in_use':
       return text('此模型仍被助手或安全审核模型使用，请先更换对应模型，再移除。', error.message);
     case 'busy':
-      return text('这台电脑正在处理另一项模型修改，请等待完成。', error.message);
+      return text('该节点正在处理另一项模型修改，请等待完成。', error.message);
     case 'conflict':
       return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);
     case 'invalid':
@@ -265,7 +265,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       if (result.error) { setError(result.error); return; }
       if ((input.action === "verify_save" || input.action === "confirm_save") && result.operation?.id !== input.operation_id) {
         pendingSave.current = null;
-        setError({ code:"unavailable", message:text("电脑尚未确认本次修改。请刷新并核对设置。","The computer has not confirmed this change. Refresh and check the settings.") });
+        setError({ code:"unavailable", message:text("节点尚未确认本次修改。请刷新并核对设置。","The node has not confirmed this change. Refresh and check the settings.") });
         return;
       }
       setError(null);
@@ -274,7 +274,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     onError: (_,input) => {
       if (input.action === "verify_save" && pendingSave.current !== input.operation_id) return;
       pendingSave.current = null;
-      setError({ code: 'unavailable', message: text('电脑尚未确认结果。草稿已保留，请检查连接后重试。', 'Your computer has not confirmed the result. Your draft is preserved; check the connection and retry.') });
+      setError({ code: 'unavailable', message: text('节点尚未确认结果。草稿已保留，请检查连接后重试。', 'Your node has not confirmed the result. Your draft is preserved; check the connection and retry.') });
       setReviewReason('unconfirmed');
       void status.refetch();
     },
@@ -549,14 +549,14 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     ))}
   </>;
   const feedback = <>
-    {offline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('电脑暂时无法连接', 'Computer unavailable')}</strong><p>{text('请在这台电脑上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this computer. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {offline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在该节点设备上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
     {!authorization && operationFeedback}
     {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
   const subscriptionFields = <>
     {authorization && operationFeedback}
-    {offline && <p className="model-notice model-error" role="alert">{text('电脑暂时无法连接，请恢复连接后重试。', 'Your computer is unavailable. Reconnect and retry.')}</p>}
+    {offline && <p className="model-notice model-error" role="alert">{text('节点暂时无法连接，请恢复连接后重试。', 'Your node is unavailable. Reconnect and retry.')}</p>}
     {!running && <div className="model-subscription-card">
       <div className="model-subscription-hero">
         <span className="model-subscription-badge" aria-hidden="true"><Sparkles size={16} /></span>
@@ -639,10 +639,10 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
             ? t('settings.models.reviewUnconfirmedBody')
             : t('settings.models.reviewReconnectBody');
         return <div className="model-notice model-conflict" role="alert"><strong>{reviewTitle}</strong><p>{reviewBody}</p>
-        {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看电脑上的最新配置', 'Compare latest configuration')}</button> : <>
-          <div className="model-comparison"><div><strong>{text('电脑上的配置', 'On the computer')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
+        {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看节点上的最新配置', 'Compare latest configuration')}</button> : <>
+          <div className="model-comparison"><div><strong>{text('节点上的配置', 'On the node')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>
-          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用电脑上的配置', 'Use computer configuration')}</button>
+          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用节点上的配置', 'Use node configuration')}</button>
             <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>;
       })()}
@@ -663,12 +663,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     </form> : <>
       {!heading && <div className="model-list-heading"><h2>{text('已连接的服务', 'Connected services')}</h2>{addButton}</div>}
       {feedback}
-      {removing && <div className="model-notice model-error" data-testid="model-remove-confirm"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除这台电脑上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
+      {removing && <div className="model-notice model-error" data-testid="model-remove-confirm"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除该节点上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
         {data && data.services.length === 1 && (
           <p data-testid="model-remove-last-guardrail-warning" style={{ fontWeight: 600 }}>
             {text(
-              '注意：这是这台电脑上最后一个模型 API。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。',
-              'Note: this is the last model API on this computer. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply).',
+              '注意：这是该节点上最后一个模型 API。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。',
+              'Note: this is the last model API on this node. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply).',
             )}
           </p>
         )}
@@ -686,10 +686,10 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
                 data-testid="models-guardrail-node-link"
                 style={{ fontWeight: 600, color: 'var(--im-accent, #2e6b4f)', textDecoration: 'underline', textUnderlineOffset: 2 }}
               >
-                {text('去电脑详情调整 →', 'Adjust in Computer settings →')}
+                {text('去节点详情调整 →', 'Adjust in Node settings →')}
               </Link>
             </>
-          : text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
+          : text('在「助手设置」里选择该节点上已配置的模型。', 'Choose a model configured on this node in assistant settings.')}
       </p>}
       <div className="model-card">
         {!data ? <p>{offline ? text('连接后即可读取模型服务。', 'Reconnect to load model services.') : text('正在读取模型服务…', 'Loading model services…')}</p> : data.services.length ? data.services.map(service => {
@@ -730,11 +730,11 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         </div>;
         }) : !offline && <div className="model-empty" data-testid="models-empty-dual-purpose">
           <h3>{text('还没有配置模型 API 服务', 'No model API services yet')}</h3>
-          <p>{text('在这台电脑添加模型 API 服务有两个用途：', 'Adding a model API service on this computer serves two purposes:')}</p>
+          <p>{text('在该节点添加模型 API 服务有两个用途：', 'Adding a model API service on this node serves two purposes:')}</p>
           <p style={{ marginTop: 6 }}>
             {text(
-              '1. 供内置引擎助手直接对话；2. 为这台电脑开启 AI 隐私与安全把关，在助手和同事协作或操作电脑前多一层复查。',
-              '1. Power built-in engine assistants; 2. Turn on AI privacy and safety checks on this computer for team chats and computer actions.',
+              '1. 供内置引擎助手直接对话；2. 为该节点开启 AI 隐私与安全把关，在助手和同事协作或操作电脑前多一层复查。',
+              '1. Power built-in engine assistants; 2. Turn on AI privacy and safety checks on this node for team chats and computer actions.',
             )}
           </p>
         </div>}
