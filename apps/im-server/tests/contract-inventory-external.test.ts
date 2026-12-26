@@ -15,7 +15,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
   try {
     const read = (file: string) => readFileSync(join(root, file), 'utf8');
     const ilink = 'packages/channels/src/wechat/ilink.ts', sdk = 'packages/channels/src/feishu.ts';
-    const release = 'scripts/publish-desktop-release.py', resources = 'apps/im-server/src/open-intelligent-resources/wiki.ts';
+    const release = 'scripts/publish-private-release.py', resources = 'apps/im-server/src/open-intelligent-resources/wiki.ts';
     const bypass = 'apps/node/src/new-feishu-client.ts';
     const mutations = {
       [ilink]: read(ilink)
@@ -23,7 +23,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
         .replace("post ? 'POST' : 'GET'", "post ? 'PATCH' : 'GET'"),
       [sdk]: read(sdk).replace('this.client.im.v1.message.patch(', 'this.client.im.v1.message.newMethod('),
       [installer]: read(installer).replace('setup --im-service-url', 'setup --wrong-url').replace('fetch() { curl ', 'fetch() { curl -X POST '),
-      [release]: read(release).replace(/\r?\n/g, '\r\n').replace('/install/candidates/{token}/{MANIFEST}', '/install/candidates/typo/{token}/{MANIFEST}'),
+      [release]: read(release).replace(/\r?\n/g, '\r\n').replace('/install/candidates/{token}/{manifest_name}', '/install/candidates/typo/{token}/{manifest_name}'),
       [resources]: read(resources) + "\nfetch('https://unknown.invalid/route');\n",
       [bypass]: "import { Client } from '@larksuiteoapi/node-sdk';\n",
     };
@@ -40,7 +40,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
       expect.stringMatching(/install\.sh:\d+ node setup --wrong-url/),
       expect.stringMatching(/install\.sh:\d+ curl POST/),
       expect.stringMatching(/install\.sh:\d+ unmounted IM route fetch POST \/install\/manifest\.json/),
-      expect.stringMatching(/publish-desktop-release\.py:\d+ unmounted IM route GET .*typo/),
+      expect.stringMatching(/publish-private-release\.py:\d+ unmounted IM route GET .*typo/),
       expect.stringMatching(/wiki\.ts:\d+ fetch GET https:\/\/unknown/),
       expect.stringMatching(/new-feishu-client\.ts:1 unowned upstream transport import/),
     ]));

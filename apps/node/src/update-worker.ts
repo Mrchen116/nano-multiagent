@@ -10,10 +10,12 @@ import lockfile from 'proper-lockfile';
 import {
   DESKTOP_SHELL_PROTOCOL,
   classifyOriginSecurity,
+  isHeadlessUnixPlatform,
   normalizeReleaseBaseUrl,
   parseReleaseManifest,
   nodeUpdateTerminal,
   type DesktopPlatform,
+  type HeadlessUnixPlatform,
   type NodeRelease,
   type NodeUpdateReport,
   type ParseReleaseManifestOptions,
@@ -46,6 +48,14 @@ const matches = (actual: NodeRelease | undefined | null, expected: NodeRelease |
 
 function isDesktopPlatform(platform: string | undefined): platform is DesktopPlatform {
   return platform === 'desktop-darwin-arm64' || platform === 'desktop-win32-x64';
+}
+
+function expectedHostHeadlessPlatform(): HeadlessUnixPlatform | null {
+  if (process.platform === 'linux' && process.arch === 'x64') return 'headless-linux-x64';
+  if (process.platform === 'linux' && process.arch === 'arm64') return 'headless-linux-arm64';
+  if (process.platform === 'darwin' && process.arch === 'arm64') return 'headless-darwin-arm64';
+  if (process.platform === 'darwin' && process.arch === 'x64') return 'headless-darwin-x64';
+  return null;
 }
 
 const GITHUB_RELEASE_PREFIX = 'https://github.com/Mrchen116/nano-multiagent/releases/download/';
@@ -150,12 +160,12 @@ interface DesktopArchiveEntry {
   download_url: string;
 }
 
-interface DesktopDescriptor {
+interface SplitArchiveDescriptor {
   version: string;
   source_commit: string;
   updater_protocol: 1;
   data_epoch: 1;
-  shell_protocol: number;
+  shell_protocol?: number;
   runtime: DesktopArchiveEntry;
   app: DesktopArchiveEntry;
 }
@@ -222,23 +232,18 @@ async function publishDirectory(stage: string, target: string): Promise<boolean>
   }
 }
 
-/** Prepare a Desktop split-archive (`runtime` + `app` + `ui/`) release while reusing cached `runtime` bytes. */
-export async function prepareDesktopUpdate(
+async function prepareSplitArchiveUpdate(
   target: ReleaseManifest,
-  oldEntry: string,
+  baseDir: string,
+  versionsDirName: 'versions' | 'releases',
   onInstalling: () => Promise<void>,
-  signal?: AbortSignal,
-  trustedOptions?: ParseReleaseManifestOptions,
+  signal: AbortSignal | undefined,
+  opts: ParseReleaseManifestOptions,
+  expectedShellProtocol?: number,
 ): Promise<{ versionRoot: string; runtimeReused: boolean }> {
-  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || target.updater_protocol !== 1 || target.data_epoch !== 1) {
-    throw new Error('Incompatible desktop release');
-  }
-  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
-  const opts = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
-  const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(oldVersionRoot, '../..'));
-  const cacheDir = join(desktopHome, 'cache');
-  const runtimesDir = join(desktopHome, 'runtimes');
-  const versionsDir = join(desktopHome, 'versions');
+  const cacheDir = join(baseDir, 'cache');
+  const runtimesDir = join(baseDir, 'runtimes');
+  const versionsDir = join(baseDir, versionsDirName);
   await mkdir(cacheDir, { recursive: true });
   await mkdir(runtimesDir, { recursive: true });
   await mkdir(versionsDir, { recursive: true });
@@ -246,27 +251,28 @@ export async function prepareDesktopUpdate(
   const finalVersionRoot = join(versionsDir, target.sha256);
   if (existsSync(join(finalVersionRoot, '.ready'))) {
     const installed = await loadNodeRelease(finalVersionRoot);
-    if (!matches(installed, target)) throw new Error('Installed desktop version does not match the selected target');
+    if (!matches(installed, target)) throw new Error('Installed split-archive version does not match the selected target');
     await onInstalling();
     return { versionRoot: finalVersionRoot, runtimeReused: true };
   }
 
   const descriptorPath = join(cacheDir, `descriptor-${target.sha256}.json`);
   await downloadVerifiedAsset(target.download_url, descriptorPath, target.sha256, signal, opts);
-  const desc = JSON.parse(await readFile(descriptorPath, 'utf8')) as DesktopDescriptor;
+  const desc = JSON.parse(await readFile(descriptorPath, 'utf8')) as SplitArchiveDescriptor;
   const base = target.download_url.slice(0, target.download_url.lastIndexOf('/') + 1);
   if (
     desc.version !== target.version ||
     desc.source_commit !== (target.source_commit ?? target.version) ||
     desc.updater_protocol !== 1 ||
     desc.data_epoch !== 1 ||
-    desc.shell_protocol !== target.shell_protocol ||
+    (expectedShellProtocol !== undefined && desc.shell_protocol !== expectedShellProtocol) ||
+    (expectedShellProtocol === undefined && desc.shell_protocol !== undefined) ||
     !/^[a-f0-9]{64}$/.test(desc.runtime?.sha256 ?? '') ||
     !/^[a-f0-9]{64}$/.test(desc.app?.sha256 ?? '') ||
     desc.runtime.download_url !== base + desc.runtime.name ||
     desc.app.download_url !== base + desc.app.name
   ) {
-    throw new Error('Invalid desktop release descriptor');
+    throw new Error('Invalid split-archive release descriptor');
   }
 
   const finalRuntimeRoot = join(runtimesDir, desc.runtime.sha256);
@@ -311,7 +317,7 @@ export async function prepareDesktopUpdate(
   const ready = join(finalVersionRoot, '.ready');
   async function finishVersion(): Promise<Error | undefined> {
     if (!matches(await loadNodeRelease(finalVersionRoot), target)) {
-      throw new Error('Installed desktop version does not match the selected target');
+      throw new Error('Installed split-archive version does not match the selected target');
     }
     if (existsSync(ready)) return;
     if (hasLayout) {
@@ -323,7 +329,7 @@ export async function prepareDesktopUpdate(
         if (signal?.aborted || typeof (error as {code?: unknown}).code !== 'number') throw error;
         if (existsSync(ready)) return;
         const rejected = join(versionsDir, '.rejected-' + randomUUID());
-        const changed = new Error('Desktop version changed during layout verification');
+        const changed = new Error('Release version changed during layout verification');
         const isSameSlot = async (path: string) => {
           const entry = await lstat(path, { bigint: true });
           return entry.dev === slot.dev && entry.ino === slot.ino && entry.birthtimeNs === slot.birthtimeNs;
@@ -347,6 +353,9 @@ export async function prepareDesktopUpdate(
       }
     }
     await atomicPrivate(ready, `${target.sha256}\n`);
+    if (versionsDirName === 'releases') {
+      await atomicPrivate(join(finalVersionRoot, '.installed'), '');
+    }
   }
 
   const result = { versionRoot: finalVersionRoot, runtimeReused };
@@ -387,6 +396,47 @@ export async function prepareDesktopUpdate(
   } finally {
     await unlock();
   }
+}
+
+/** Prepare a Desktop split-archive (`runtime` + `app` + `ui/`) release while reusing cached `runtime` bytes. */
+export async function prepareDesktopUpdate(
+  target: ReleaseManifest,
+  oldEntry: string,
+  onInstalling: () => Promise<void>,
+  signal?: AbortSignal,
+  trustedOptions?: ParseReleaseManifestOptions,
+): Promise<{ versionRoot: string; runtimeReused: boolean }> {
+  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || target.updater_protocol !== 1 || target.data_epoch !== 1) {
+    throw new Error('Incompatible desktop release');
+  }
+  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
+  const opts = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
+  const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(oldVersionRoot, '../..'));
+  return prepareSplitArchiveUpdate(target, desktopHome, 'versions', onInstalling, signal, opts, target.shell_protocol);
+}
+
+/** Prepare a self-contained Unix Headless split-archive release without touching Desktop home env vars. */
+export async function prepareHeadlessUpdate(
+  target: ReleaseManifest,
+  oldEntry: string,
+  onInstalling: () => Promise<void>,
+  signal?: AbortSignal,
+  trustedOptions?: ParseReleaseManifestOptions,
+): Promise<{ versionRoot: string; runtimeReused: boolean }> {
+  if (!isHeadlessUnixPlatform(target.platform) || target.updater_protocol !== 1 || target.data_epoch !== 1) {
+    throw new Error('Incompatible headless release');
+  }
+  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
+  const baseTrusted = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
+  const opts: ParseReleaseManifestOptions =
+    baseTrusted.trustedReleaseBaseUrls && baseTrusted.trustedReleaseBaseUrls.length > 0
+      ? { ...baseTrusted, requireTrustedReleaseBase: true }
+      : baseTrusted;
+  if (!parseReleaseManifest(target, opts)) {
+    throw new Error('Untrusted or invalid headless release manifest');
+  }
+  const installRoot = resolve(oldVersionRoot, '../..');
+  return prepareSplitArchiveUpdate(target, installRoot, 'releases', onInstalling, signal, opts);
 }
 
 async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Promise<void> {
@@ -474,13 +524,20 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     old = await gatewayState(config.path);
     if (!old?.entry || !old.node_exec || old.release?.kind !== 'managed' || old.release.updater_protocol !== 1
         || await processBirth(old.pid) !== old.process_start) throw new Error('Running Node does not support safe updates');
-    const trustedOptions = await loadTrustedReleaseOptions(resolve(dirname(old.entry), '../../..'));
+    const baseTrustedOptions = await loadTrustedReleaseOptions(resolve(dirname(old.entry), '../../..'));
+    const headlessCurrent = isHeadlessUnixPlatform(old.release.platform);
+    const trustedOptions: ParseReleaseManifestOptions =
+      headlessCurrent && baseTrustedOptions.trustedReleaseBaseUrls && baseTrustedOptions.trustedReleaseBaseUrls.length > 0
+        ? { ...baseTrustedOptions, requireTrustedReleaseBase: true }
+        : baseTrustedOptions;
     const target = parseReleaseManifest(report.operation.target, trustedOptions);
     const desktop = isDesktopPlatform(target?.platform);
+    const headless = isHeadlessUnixPlatform(target?.platform);
     const windows = target?.platform === 'win32-x64';
     const expectedWinHost = windows || target?.platform === 'desktop-win32-x64';
     if (!target || target.platform !== old.release.platform || expectedWinHost !== (process.platform === 'win32')
         || (target.platform === 'desktop-darwin-arm64' && process.platform !== 'darwin')
+        || (headless && target.platform !== expectedHostHeadlessPlatform())
         || target.data_epoch !== old.release.data_epoch || target.updater_protocol !== 1
         || (isDesktopPlatform(target.platform) && (target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || old.release.shell_protocol !== target.shell_protocol))) {
       throw new Error('Incompatible target');
@@ -498,6 +555,10 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     let runtimeReused = false;
     if (desktop) {
       const prepared = await prepareDesktopUpdate(target, old.entry, () => phase('installing'), abort.signal, trustedOptions);
+      targetRoot = prepared.versionRoot;
+      runtimeReused = prepared.runtimeReused;
+    } else if (headless) {
+      const prepared = await prepareHeadlessUpdate(target, old.entry, () => phase('installing'), abort.signal, trustedOptions);
       targetRoot = prepared.versionRoot;
       runtimeReused = prepared.runtimeReused;
     } else if (windows) {
@@ -540,11 +601,11 @@ export async function runUpdate(configPath: string, operationId: string): Promis
         previous_sha256: old.release.sha256, target_sha256: target.sha256,
       });
       switched = true;
-      const desktopNodeExec = join(targetRoot, process.platform === 'win32' ? 'runtime/node.exe' : 'runtime/bin/node');
+      const bundledNodeExec = join(targetRoot, process.platform === 'win32' ? 'runtime/node.exe' : 'runtime/bin/node');
       const targetProcess = {
         entry: join(targetRoot, 'apps/node/lib/cli.js'),
-        node_exec: desktop
-          ? (existsSync(desktopNodeExec) ? desktopNodeExec : old.node_exec)
+        node_exec: desktop || headless
+          ? (existsSync(bundledNodeExec) ? bundledNodeExec : old.node_exec)
           : windows
             ? join(targetRoot, 'runtime', 'node.exe')
             : process.execPath,

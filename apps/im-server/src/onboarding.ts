@@ -3,7 +3,7 @@ import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { all, body, fail, one, params, type ImContext, type Row } from './context.js';
-import { installMaterials } from './install.js';
+import { hasLocalReleaseManifest, installMaterials, resolveInstallOriginAndOpts } from './install.js';
 import { catalogReads } from './catalog-reads.js';
 import { readNodeCreationCapabilities } from './agent-creation.js';
 import { settingsConnection } from './agent-settings.js';
@@ -56,17 +56,16 @@ function setupStatus(value: Row) {
 export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, releaseDirectory: string, iosDownloadUrl?: string) {
   const catalogs = catalogReads(ctx);
   const usageSetups = new Map<string,{owner:string;generation:string;kind:'api'|'subscription'}>();
-  app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: req => {
+  app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: async req => {
     const user = ctx.identity.authenticateRequest(req);
+    const { origin, options: activeOpts } = resolveInstallOriginAndOpts(ctx);
+    if (ctx.officialReleases && !hasLocalReleaseManifest(releaseDirectory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
     return {
       nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid', user.owner_id),
       agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode,main_runtime FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
-      install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
-        trackDownloads: !!ctx.usage?.options.acceptToken,
-        allowPrivateHttp: ctx.allowPrivateHttp,
-        releaseBaseUrl: ctx.releaseBaseUrl,
-        officialReleases: ctx.officialReleases,
-      }),
+      install: installMaterials(origin, releaseDirectory, iosDownloadUrl, activeOpts),
     };
   } });
   app.route({ ...jsonRouteOptions(onboardingHttp.setup), handler: async req => {

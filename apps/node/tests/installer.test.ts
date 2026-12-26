@@ -27,7 +27,15 @@ it('retries interrupted runtime extraction without accepting a partial node exec
   const home = await mkdtemp(join(tmpdir(), 'nano-installer-'));
   try {
     const bin = join(home, 'bin'); await mkdir(bin);
-    const script = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8')).split('export PATH=')[0]!.replace('__NANO_ORIGIN__', "'https://im.test'") + '\n"$NANO_NODE" --version\n"$NANO_NODE_DIR/bin/npm" --version\n';
+    const fullTemplate = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8'))
+      .replace('__NANO_ORIGIN__', "'https://im.test'")
+      .replace('__NANO_RELEASE_MODE__', "'official'")
+      .replace('__NANO_OFFLINE_PLATFORMS__', "''")
+      .replace('__NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD__', "'0'");
+    const onlineMarker = "echo '1/4 Preparing the computer runtime…'";
+    const markerIdx = fullTemplate.indexOf(onlineMarker);
+    const exportIdx = fullTemplate.indexOf('export PATH=', markerIdx);
+    const script = fullTemplate.slice(0, exportIdx) + '\n"$NANO_NODE" --version\n"$NANO_NODE_DIR/bin/npm" --version\nfi\n';
     const path = join(home, 'runtime.sh'); await writeFile(path, script);
     const helpers: Record<string, string> = {
       node: 'exit 1', npm: 'exit 1',
@@ -77,7 +85,7 @@ chmod +x "$driver"
     const skill = join(payload, 'packages/personal-assistant/assets/skills/nano-computer-use');
     await mkdir(skill, { recursive: true });
     await writeFile(join(skill, 'SKILL.md'), 'fixture skill');
-    await writeFile(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o700 });
+    await writeFile(join(bin, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; *) echo Darwin;; esac\n', { mode: 0o700 });
   }
   const archive = join(home, 'package.tgz');
   // GNU tar from Git Bash interprets a drive colon as a remote archive.
@@ -108,9 +116,13 @@ else if (url === ${JSON.stringify(url)}) {
 } else process.exit(99);
 `);
   const script = join(home, 'install.sh');
-  const template = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8')).replace('__NANO_ORIGIN__', "'https://im.test'");
+  const template = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8'))
+    .replace('__NANO_ORIGIN__', "'https://im.test'")
+    .replace('__NANO_RELEASE_MODE__', "'official'")
+    .replace('__NANO_OFFLINE_PLATFORMS__', "''")
+    .replace('__NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD__', "'0'");
   await writeFile(script, withCuaDriver ? template
-    .replace('/Applications/CuaDriver.app/Contents/MacOS/cua-driver', '"$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"')
+    .replaceAll('/Applications/CuaDriver.app/Contents/MacOS/cua-driver', '"$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"')
     .replace('0be0bd269056a7c0c5b15e77ff6c64c880267d091957c97efc19103380e4aeb7', createHash('sha256').update(cuaInstaller).digest('hex'))
     .replace('0d5d4b023bfe9111db810b0fde2be23188b703a94093b438edc79b0af8f4b987', createHash('sha256').update(cuaCommon).digest('hex'))
     : template);
@@ -170,4 +182,146 @@ it.each(['checksum', 'download', 'manifest'])('preserves the old installation wh
     expect(downloads).not.toContain('/latest/');
     expect(downloads).not.toContain('https://im.test/install/nano-node.tgz');
   } finally { await rm(f.home, { recursive: true, force: true }); }
+});
+
+it('installs offline self-contained headless archives without preinstalled node/python, rejects unpublished arch, and enforces --max-redirs 0 on private HTTP', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-offline-install-'));
+  try {
+    const root = join(home, 'nano');
+    const bin = join(home, 'bin');
+    const rtStage = join(home, 'rt-stage');
+    const appStage = join(home, 'app-stage');
+    await mkdir(bin, { recursive: true });
+    await mkdir(join(rtStage, 'bin'), { recursive: true });
+    await mkdir(join(appStage, 'apps/node/lib'), { recursive: true });
+
+    // Bundled Node wrapper pointing to current test Node (host PATH has NO node/python3!).
+    await writeFile(join(rtStage, 'bin/node'), `#!/bin/sh\nexec "${process.execPath.replaceAll('\\', '/')}" "$@"\n`, { mode: 0o755 });
+    await writeFile(join(rtStage, 'layout.mjs'), `
+import { cpSync, mkdirSync, symlinkSync, existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+const [action, stage, finalDir, runtimeDir, appDir] = process.argv.slice(2);
+if (action === 'runtime') {
+  // no-op for fixture
+} else if (action === 'version') {
+  cpSync(appDir, stage, { recursive: true });
+  symlinkSync(resolve(runtimeDir), join(stage, 'runtime'), 'dir');
+} else if (action === 'verify') {
+  if (!existsSync(join(stage, 'apps/node/lib/cli.js'))) process.exit(2);
+}
+`);
+    await writeFile(join(appStage, 'apps/node/lib/cli.js'), `
+const fs = require('node:fs');
+fs.appendFileSync(process.env.NANO_INSTALL_ROOT + '/offline-setup-calls', JSON.stringify(process.argv.slice(2)) + '\\n');
+`);
+    const version = '2.3.0';
+    const commit = 'a'.repeat(40);
+    const origin = 'http://192.168.10.20:8011';
+    const trustedRoot = `${origin}/downloads/`;
+    const base = `${trustedRoot}v${version}/`;
+    await writeFile(join(appStage, '.nano-release.json'), JSON.stringify({
+      version, source_commit: commit, updater_protocol: 1, data_epoch: 1,
+      trusted_release_base_url: trustedRoot, allow_private_http_release_base: true,
+    }));
+
+    const runtimeArchive = join(home, 'headless-runtime-linux-x64.tar.gz');
+    const appArchive = join(home, 'headless-app-linux-x64.tar.gz');
+    expect(spawnSync('tar', ['-czf', runtimeArchive, '-C', rtStage, '.']).status).toBe(0);
+    expect(spawnSync('tar', ['-czf', appArchive, '-C', appStage, '.']).status).toBe(0);
+
+    const runtimeBytes = await readFile(runtimeArchive);
+    const appBytes = await readFile(appArchive);
+    const runtimeSha = createHash('sha256').update(runtimeBytes).digest('hex');
+    const appSha = createHash('sha256').update(appBytes).digest('hex');
+    // Put "app" BEFORE "runtime" (sorted keys, matching build-headless-archives.py) to verify Stage 1 awk extracts runtime block, not app!
+    const descriptorObj = {
+      app: { download_url: base + 'headless-app-linux-x64.tar.gz', name: 'headless-app-linux-x64.tar.gz', sha256: appSha, size: appBytes.length },
+      data_epoch: 1,
+      runtime: { download_url: base + 'headless-runtime-linux-x64.tar.gz', name: 'headless-runtime-linux-x64.tar.gz', sha256: runtimeSha, size: runtimeBytes.length },
+      source_commit: commit,
+      updater_protocol: 1,
+      version,
+    };
+    const descriptorBytes = Buffer.from(JSON.stringify(descriptorObj, null, 2) + '\n', 'utf8');
+    const descSha = createHash('sha256').update(descriptorBytes).digest('hex');
+    const manifestObj = {
+      version, source_commit: commit, sha256: descSha, size: descriptorBytes.length,
+      node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1, data_epoch: 1,
+      platform: 'headless-linux-x64', package: 'headless-linux-x64.json',
+      release_base_url: base, download_url: base + 'headless-linux-x64.json',
+    };
+    await writeFile(join(home, 'manifest.headless-linux-x64.json'), JSON.stringify(manifestObj));
+    await writeFile(join(home, 'headless-linux-x64.json'), descriptorBytes);
+
+    // Fake uname to simulate Linux x86_64 first, then Darwin arm64 (unpublished).
+    await writeFile(join(bin, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo "${FAKE_UNAME_S:-Linux}";; -m) echo "${FAKE_UNAME_M:-x86_64}";; esac\n', { mode: 0o755 });
+    // Strict curl shim recording every URL + verifying --max-redirs 0 and absence of --location on private HTTP!
+    await writeFile(join(home, 'curl-offline.cjs'), `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const url = args.find(x => x.startsWith('http://') || x.startsWith('https://'));
+const out = args[args.indexOf('-o') + 1];
+fs.appendFileSync(${JSON.stringify(join(home, 'offline-curl-log'))}, JSON.stringify({ url, args }) + '\\n');
+if (url.startsWith('http://')) {
+  const hasMaxRedirsZero = args.includes('--max-redirs=0') || (args.includes('--max-redirs') && args[args.indexOf('--max-redirs') + 1] === '0');
+  if (!hasMaxRedirsZero || args.includes('--location')) {
+    console.error('Missing --max-redirs=0 or disallowed --location on cleartext HTTP:', args);
+    process.exit(88);
+  }
+}
+const map = {
+  ${JSON.stringify(origin + '/install/manifest.headless-linux-x64.json')}: ${JSON.stringify(join(home, 'manifest.headless-linux-x64.json'))},
+  ${JSON.stringify(base + 'headless-linux-x64.json')}: ${JSON.stringify(join(home, 'headless-linux-x64.json'))},
+  ${JSON.stringify(base + 'headless-runtime-linux-x64.tar.gz')}: ${JSON.stringify(runtimeArchive)},
+  ${JSON.stringify(base + 'headless-app-linux-x64.tar.gz')}: ${JSON.stringify(appArchive)},
+};
+if (!map[url]) { console.error('Unexpected URL:', url); process.exit(99); }
+fs.copyFileSync(map[url], out);
+`);
+    await writeFile(join(bin, 'curl'), `#!/bin/sh\nexec "${process.execPath.replaceAll('\\', '/')}" "${join(home, 'curl-offline.cjs')}" "$@"\n`, { mode: 0o755 });
+    // Ensure NO node or python3 is reachable in PATH!
+    await writeFile(join(bin, 'node'), '#!/bin/sh\necho "host node must not be called" >&2; exit 77\n', { mode: 0o755 });
+    await writeFile(join(bin, 'python3'), '#!/bin/sh\necho "host python3 must not be called" >&2; exit 78\n', { mode: 0o755 });
+
+    const rendered = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8'))
+      .replace('__NANO_ORIGIN__', `'${origin}'`)
+      .replace('__NANO_RELEASE_MODE__', "'private'")
+      .replace('__NANO_OFFLINE_PLATFORMS__', "'headless-linux-x64'")
+      .replace('__NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD__', "'1'");
+    const scriptPath = join(home, 'offline-install.sh');
+    await writeFile(scriptPath, rendered);
+
+    const runBare = (extraEnv: Record<string, string> = {}) => {
+      const bash = process.platform === 'win32' ? join(process.env.ProgramFiles!, 'Git/bin/bash.exe') : '/bin/bash';
+      return spawnSync(bash, ['--noprofile', '--norc', scriptPath], {
+        cwd: home,
+        encoding: 'utf8',
+        env: { PATH: `${bin}:/usr/bin:/bin`, NANO_INSTALL_ROOT: root, HOME: home, ...extraEnv },
+      });
+    };
+
+    // 1) Unpublished arch (Darwin arm64) fails cleanly with published platform list and ZERO network calls!
+    const macResult = runBare({ FAKE_UNAME_S: 'Darwin', FAKE_UNAME_M: 'arm64' });
+    expect(macResult.status).not.toBe(0);
+    expect(macResult.stderr).toContain('darwin-arm64');
+    expect(macResult.stderr).toContain('headless-linux-x64');
+    await expect(access(join(home, 'offline-curl-log'))).rejects.toThrow();
+
+    // 2) Published arch (Linux x86_64) installs completely offline without host node/python3!
+    const first = runBare({ FAKE_UNAME_S: 'Linux', FAKE_UNAME_M: 'x86_64' });
+    expect(first.status, first.stderr).toBe(0);
+    expect(await readFile(join(root, 'offline-setup-calls'), 'utf8')).toContain(`["setup","--im-service-url","${origin}"]`);
+    await access(join(root, 'releases', descSha, '.ready'));
+    await access(join(root, 'runtimes', runtimeSha, '.ready'));
+
+    // 3) Re-running reuses verified release without re-downloading archives!
+    const beforeCalls = (await readFile(join(home, 'offline-curl-log'), 'utf8')).trim().split('\n').length;
+    expect(beforeCalls).toBe(4);
+    const second = runBare({ FAKE_UNAME_S: 'Linux', FAKE_UNAME_M: 'x86_64' });
+    expect(second.status, second.stderr).toBe(0);
+    const afterCalls = (await readFile(join(home, 'offline-curl-log'), 'utf8')).trim().split('\n').length;
+    expect(afterCalls).toBe(5); // only manifest re-check, zero archive re-downloads!
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

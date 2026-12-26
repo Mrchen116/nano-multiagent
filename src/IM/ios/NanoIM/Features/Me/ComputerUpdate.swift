@@ -130,10 +130,35 @@ struct ComputerInstallView: View {
     let client: IMClient
     var recoveryCommand: String? = nil
     @State private var command = ""
+    @State private var installInfo: AssistantOnboarding.Install?
     @State private var loaded = false
     @State private var error: String?
     @State private var copied = false
     @State private var manual = false
+    private var unavailableReason: String {
+        switch installInfo?.origin_status {
+        case "private_http_disabled", "public_http_rejected":
+            return L(
+                "当前服务暂未开放安装包下载，请联系管理员。",
+                "Installer downloads are not enabled on this server. Please contact your administrator."
+            )
+        default:
+            return L("当前服务暂无安装包。", "This service has no installer available.")
+        }
+    }
+    private var supportedPlatformsSummary: String? {
+        guard let headless = installInfo?.headless_unix, !headless.platforms.isEmpty else { return nil }
+        let labels = headless.platforms.map { platform -> String in
+            switch platform {
+            case "headless-linux-x64": return "Linux x64"
+            case "headless-linux-arm64": return "Linux arm64"
+            case "headless-darwin-arm64": return "macOS Apple Silicon (arm64)"
+            case "headless-darwin-x64": return "macOS Intel (x64)"
+            default: return platform
+            }
+        }
+        return L("当前支持：", "Supported: ") + labels.joined(separator: " · ")
+    }
     private var content: String {
         if manual { return command }
         let instruction = recoveryCommand == nil
@@ -150,7 +175,7 @@ struct ComputerInstallView: View {
                 CrewdenLoadingCard(title: L("正在获取安装命令…", "Loading installer command…"))
             } else if loaded && command.isEmpty {
                 CrewdenSection(contentPadding: EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)) {
-                    Text(L("当前服务暂无安装包。", "This service has no installer available."))
+                    Text(unavailableReason)
                         .font(.subheadline)
                         .foregroundStyle(NanoTheme.muted)
                 }
@@ -164,6 +189,11 @@ struct ComputerInstallView: View {
                     contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
+                        if let supportedPlatformsSummary {
+                            Text(supportedPlatformsSummary)
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
                         CrewdenSegmentControl(
                             options: [
                                 CrewdenSegmentOption(value: false, title: L("交给节点上的助手", "Ask an assistant")),
@@ -201,6 +231,7 @@ struct ComputerInstallView: View {
         if let recoveryCommand { command = recoveryCommand; loaded = true; return }
         do {
             let state: AssistantOnboarding = try await client.get("/im/v1/onboarding")
+            installInfo = state.install
             command = state.install.available ? state.install.command : ""; loaded = true; error = nil
         } catch { self.error = settingsError(error) }
     }

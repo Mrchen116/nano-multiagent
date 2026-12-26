@@ -322,7 +322,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(dir, 'manifest.desktop-win32-x64.json'), JSON.stringify(selfHostedWinDesktop));
 
-  // 1) Default (allowPrivateHttp=false): private HTTP IM hides desktop_* and unix script.
+  // 1) Default (allowPrivateHttp=false): private HTTP IM hides desktop_* and unix script with explicit origin_status.
   const closedApp = await createServer({
     dbPath: seedDatabaseFile(join(dir, 'closed.sqlite3')),
     publicUrl: 'http://10.24.8.15:8011',
@@ -332,10 +332,36 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
   closers.push(async () => { await closedApp.close(); rmSync(dir, { recursive: true, force: true }); });
   const closedInstall = (await closedApp.inject('/im/v1/public/install')).json();
   expect(closedInstall.available).toBe(false);
+  expect(closedInstall.origin_status).toBe('private_http_disabled');
+  expect(closedInstall.headless_unix).toBeNull();
   expect(closedInstall.desktop_win32_x64).toBeNull();
   expect((await closedApp.inject('/install.sh')).statusCode).toBe(503);
 
-  // 2) Private HTTP enabled + trusted self-hosted release base: lights up desktop_win32_x64 while keeping available=false & windows_x64=null.
+  // 2) Private HTTP enabled + official source (no releaseBaseUrl): enables Unix /install.sh alongside Desktop!
+  const privateOfficialApp = await createServer({
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
+    publicUrl: 'http://10.24.8.15:8011',
+    nodeReleaseDir: dir,
+    allowPrivateHttp: true,
+  });
+  closers.push(async () => { await privateOfficialApp.close(); });
+  const privateOfficial = (await privateOfficialApp.inject('/im/v1/public/install')).json();
+  expect(privateOfficial.available).toBe(true);
+  expect(privateOfficial.origin_status).toBe('allowed');
+  expect(privateOfficial.release_source).toBe('official');
+  expect(privateOfficial.headless_unix).toEqual({
+    mode: 'online',
+    platforms: ['headless-linux-x64', 'headless-linux-arm64', 'headless-darwin-arm64', 'headless-darwin-x64'],
+  });
+  expect(privateOfficial.windows_x64).toBeNull();
+  const officialScript = await privateOfficialApp.inject('/install.sh');
+  expect(officialScript.statusCode).toBe(200);
+  expect(officialScript.body).toContain("NANO_ORIGIN='http://10.24.8.15:8011'");
+  expect(officialScript.body).toContain("NANO_RELEASE_MODE='official'");
+  expect(officialScript.body).toContain("NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD='1'");
+
+  // 3) Private HTTP enabled + trusted self-hosted release base WITHOUT headless manifests:
+  //    lights up desktop_win32_x64, does NOT fall back to official GitHub manifest.json!
   const privateApp = await createServer({
     dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://10.24.8.15:8011',
@@ -346,6 +372,9 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
   closers.push(async () => { await privateApp.close(); });
   const privateInstall = (await privateApp.inject('/im/v1/public/install')).json();
   expect(privateInstall.available).toBe(false);
+  expect(privateInstall.origin_status).toBe('allowed');
+  expect(privateInstall.release_source).toBe('private');
+  expect(privateInstall.headless_unix).toBeNull();
   expect(privateInstall.windows_x64).toBeNull();
   expect(privateInstall.desktop_win32_x64).toEqual({
     download_url: selfHostedWinDesktop.installer.download_url,
@@ -354,7 +383,49 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
   });
   expect((await privateApp.inject('/install.sh')).statusCode).toBe(503);
 
-  // 3) Public/official cleartext HTTP is ALWAYS blocked even if allowPrivateHttp=true!
+  // 4) Publishing ONLY headless-linux-x64 on private source enables offline Linux x64 without macOS,
+  //    while rejecting omitted release_base_url manifests on other platforms.
+  const linuxHeadless = {
+    version,
+    source_commit: 'a'.repeat(40),
+    sha256: 'c'.repeat(64),
+    size: 512,
+    node_major: 24,
+    pnpm_version: '11.7.0',
+    updater_protocol: 1,
+    data_epoch: 1,
+    platform: 'headless-linux-x64',
+    package: 'headless-linux-x64.json',
+    release_base_url: privateBase,
+    download_url: privateBase + 'headless-linux-x64.json',
+  };
+  const leakedOfficialMac = {
+    ...linuxHeadless,
+    platform: 'headless-darwin-arm64',
+    package: 'headless-darwin-arm64.json',
+    release_base_url: undefined,
+    download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/v${version}/headless-darwin-arm64.json`,
+  };
+  writeFileSync(join(dir, 'manifest.headless-linux-x64.json'), JSON.stringify(linuxHeadless));
+  writeFileSync(join(dir, 'manifest.headless-darwin-arm64.json'), JSON.stringify(leakedOfficialMac));
+
+  const partialInstall = (await privateApp.inject('/im/v1/public/install')).json();
+  expect(partialInstall.available).toBe(true);
+  expect(partialInstall.origin_status).toBe('allowed');
+  expect(partialInstall.release_source).toBe('private');
+  expect(partialInstall.headless_unix).toEqual({
+    mode: 'offline',
+    platforms: ['headless-linux-x64'],
+  });
+  expect((await privateApp.inject('/install/manifest.headless-linux-x64.json')).json()).toEqual(linuxHeadless);
+  expect((await privateApp.inject('/install/manifest.headless-darwin-arm64.json')).statusCode).toBe(503);
+  const offlineScript = await privateApp.inject('/install.sh');
+  expect(offlineScript.statusCode).toBe(200);
+  expect(offlineScript.body).toContain("NANO_RELEASE_MODE='private'");
+  expect(offlineScript.body).toContain("NANO_OFFLINE_PLATFORMS='headless-linux-x64'");
+  expect(offlineScript.body).toContain("NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD='1'");
+
+  // 5) Public/official cleartext HTTP is ALWAYS blocked even if allowPrivateHttp=true!
   const publicHttpApp = await createServer({
     dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://im.crewden.work',
@@ -363,7 +434,46 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
     releaseBaseUrl: 'http://10.24.8.15:9000/releases',
   });
   closers.push(async () => { await publicHttpApp.close(); });
-  expect((await publicHttpApp.inject('/im/v1/public/install')).json().desktop_win32_x64).toBeNull();
+  const publicHttpInstall = (await publicHttpApp.inject('/im/v1/public/install')).json();
+  expect(publicHttpInstall.origin_status).toBe('public_http_rejected');
+  expect(publicHttpInstall.available).toBe(false);
+  expect(publicHttpInstall.headless_unix).toBeNull();
+  expect(publicHttpInstall.desktop_win32_x64).toBeNull();
+  expect((await publicHttpApp.inject('/install.sh')).statusCode).toBe(503);
+
+  // Official GitHub split headless manifest (no release_base_url, no IM_RELEASE_BASE_URL)
+  // must advertise release_source='official' and NANO_RELEASE_MODE='official' so Stage 2 does not demand release_base_url.
+  const officialHeadlessDir = mkdtempSync(join(tmpdir(), 'nano-official-headless-'));
+  writeFileSync(join(officialHeadlessDir, 'manifest.headless-linux-x64.json'), JSON.stringify({
+    version: '0.2.0',
+    source_commit: 'c'.repeat(40),
+    sha256: 'd'.repeat(64),
+    size: 512,
+    node_major: 24,
+    pnpm_version: '11.7.0',
+    updater_protocol: 1,
+    data_epoch: 1,
+    platform: 'headless-linux-x64',
+    package: 'headless-linux-x64.json',
+    download_url: 'https://github.com/Mrchen116/nano-multiagent/releases/download/v0.2.0/headless-linux-x64.json',
+  }));
+  const officialHeadlessApp = await createServer({
+    dbPath: ':memory:',
+    uploadDir: join(officialHeadlessDir, 'uploads'),
+    publicUrl: 'https://crewden.example.com',
+    nodeReleaseDir: officialHeadlessDir,
+  });
+  closers.push(async () => { await officialHeadlessApp.close(); rmSync(officialHeadlessDir, { recursive: true, force: true }); });
+  const officialHeadlessInstall = (await officialHeadlessApp.inject('/im/v1/public/install')).json();
+  expect(officialHeadlessInstall.release_source).toBe('official');
+  expect(officialHeadlessInstall.headless_unix).toEqual({
+    mode: 'offline',
+    platforms: ['headless-linux-x64'],
+  });
+  const officialHeadlessSh = await officialHeadlessApp.inject('/install.sh');
+  expect(officialHeadlessSh.statusCode).toBe(200);
+  expect(officialHeadlessSh.body).toContain("NANO_RELEASE_MODE='official'");
+  expect(officialHeadlessSh.body).toContain("NANO_OFFLINE_PLATFORMS='headless-linux-x64'");
 });
 
 it('transiently bridges Web Daily Chrome pairing only to owned nodes with Cache-Control no-store and strips unexpected fields', async () => {
