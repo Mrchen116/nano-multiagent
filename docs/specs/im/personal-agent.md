@@ -182,13 +182,13 @@
 #### Scenario: 查询主人名下电脑列表与单台电脑实时配置
 - **WHEN** 可信主 PA 调用节点管理只读查询（`list` 或 `get`）
 - **THEN** IM 服务端仅返回当前主人名下未吊销（`revoked_at IS NULL`）的电脑记录，包含与电脑设置页一致的 `status`（`online` / `offline` / `degraded`）、实时连接态 `connected`、版本、最近心跳、最近连接报错、过滤后的非 stale/非删除中助手摘要（`agent_count === agents.length`，且仅在 `presence === 'degraded'` 时附带 `failure_category`）以及只读可用更新状态（不含触发或取消升级能力）
-- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时省略 `runtime_settings` 并明确返回 `runtime_error`（`{ code: "node_offline" | "node_updating" | "timeout" | "runtime_settings_unavailable", message }`），不误报为空
+- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys` 以及探活发现的有界 `available_modes` / `default_mode`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时省略 `runtime_settings` 并明确返回 `runtime_error`（`{ code: "node_offline" | "node_updating" | "timeout" | "runtime_settings_unavailable", message }`），不误报为空
 
 #### Scenario: 按主人原始指令执行节点日常运维修改
 - **WHEN** 可信主 PA 携带主人直接发给 PA 的原始消息来源与有效代际，提交节点别名修改（`rename`）、刷新后台执行引擎目录（`refresh_workers`）、更新后台执行引擎或审批模型（`update_runtime_settings`）、新增/编辑自定义 ACP 引擎（`upsert_acp_worker`）或删除自定义 ACP 引擎（`delete_acp_worker`）
 - **THEN** IM 服务端在写前与异步返回后复核主 PA 有效绑定、代际、主人直接发给 PA 的合法消息身份溯源（`ownerMessage`，证明消息来自直达 PA 的主人本人而非旁观/他人/代发，不宣称机器语义校验自然语言意图）、PA 已启用 `node_management` 工具以及目标节点归属，复用与 HTTP 设置接口一致的节点校验与 RPC 链路落盘生效，刷新节点能力缓存并回报最新状态及设置页链接
 - **AND** `rename` 拒绝空白、含控制字符或超过 80 字符的别名，并在离线节点上允许更新 IM 持久化别名（保留既有连接开关并如实回报节点当前状态）；其余 4 个节点写动作在目标电脑离线或升级中时明确拒绝（`node_offline` / `node_updating`）；清空至零个后台引擎、指定未注册审批模型、删除正被助手用作主运行引擎的自定义 ACP（`acp_worker_in_use_by_main_agent`）或删除最后一个已启用引擎（`cannot_delete_last_enabled_runtime`）时明确拒绝且原配置不变
-- **AND** 服务端返回值与错误详情绝不回显 `env_updates` 中的敏感环境变量值
+- **AND** PA `upsert_acp_worker` 始终执行实时探活并在返回 `catalog_item.acp` 中透出最新发现的有界 `available_modes` / `default_mode`，显式拒绝 `skip_probe` / `draft_probe_outcome` / `draft_probe_detail`（返回 `422 invalid_acp_worker`）防止绕过实时验证；服务端返回值与错误详情绝不回显 `env_updates` 中的敏感环境变量值
 
 ### 首次建立合作约定
 
