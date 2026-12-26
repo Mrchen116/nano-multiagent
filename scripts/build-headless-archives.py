@@ -106,7 +106,9 @@ def verify_target_native_packages(
         )
 
     pty_prefixes = [
-        prefix for prefix, label in groups.items() if label.rsplit("@", 1)[0] == "node-pty"
+        prefix
+        for prefix, label in groups.items()
+        if label.rsplit("@", 1)[0] == "node-pty"
     ]
     if not pty_prefixes:
         raise RuntimeError(f"Missing node-pty package in runtime graph for {platform}")
@@ -161,7 +163,9 @@ def build_headless_archives(
     custom_base_url: str | None = None
     allow_private_http_base = False
     if base_url.strip():
-        normalized_base, base_kind = desktop_builder.normalize_release_base_url(base_url)
+        normalized_base, base_kind = desktop_builder.normalize_release_base_url(
+            base_url
+        )
         custom_base_url = normalized_base
         allow_private_http_base = base_kind == "private_http"
 
@@ -197,7 +201,9 @@ def build_headless_archives(
     )
     verify_target_native_packages(platform, runtime, groups)
 
-    app.update(graph.tracked_release_assets(repo_root.resolve(), include_im_assets=False))
+    app.update(
+        graph.tracked_release_assets(repo_root.resolve(), include_im_assets=False)
+    )
     app["package.json"] = repo_root / "package.json"
     app[".nano-release.json"] = graph.encoded(nano_release_meta)
 
@@ -220,9 +226,7 @@ def build_headless_archives(
     runtime_info = desktop_builder.write_tar_gz(
         resolved_out, str(cfg["runtime_archive"]), runtime
     )
-    app_info = desktop_builder.write_tar_gz(
-        resolved_out, str(cfg["app_archive"]), app
-    )
+    app_info = desktop_builder.write_tar_gz(resolved_out, str(cfg["app_archive"]), app)
 
     descriptor = {
         "version": resolved_version,

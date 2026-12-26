@@ -189,7 +189,11 @@ def build_graph(
     visited = set()
     store_candidates: dict[str, list[tuple[str, str]]] = {}
     dsh_web_prefixes: list[str] = []
-    pending = list(roots) if roots is not None else [root / "apps/node", root / "apps/im-server"]
+    pending = (
+        list(roots)
+        if roots is not None
+        else [root / "apps/node", root / "apps/im-server"]
+    )
     while pending:
         package = pending.pop().resolve()
         if package in visited:

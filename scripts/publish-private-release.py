@@ -81,9 +81,13 @@ def release_coordinates(platform: str, manifest: dict, root: str) -> tuple[str, 
             raise ValueError(f"{manifest_name}: invalid {key}")
     if not is_desktop:
         if manifest.get("updater_protocol") != 1 or manifest.get("data_epoch") != 1:
-            raise ValueError(f"{manifest_name}: headless requires updater_protocol=1 and data_epoch=1")
+            raise ValueError(
+                f"{manifest_name}: headless requires updater_protocol=1 and data_epoch=1"
+            )
         if "shell_protocol" in manifest or "installer" in manifest:
-            raise ValueError(f"{manifest_name}: unexpected desktop fields on headless manifest")
+            raise ValueError(
+                f"{manifest_name}: unexpected desktop fields on headless manifest"
+            )
     notes = manifest.get("release_notes", "")
     if not isinstance(notes, str) or len(notes.encode("utf-16-le")) > 4000:
         raise ValueError(f"{manifest_name}: invalid release_notes")
@@ -151,7 +155,9 @@ def verify_headless_app_trust_root(
             f"{app_archive_path.name}: failed to validate .nano-release.json: {exc}"
         ) from exc
     if not isinstance(meta, dict):
-        raise ValueError(f"{app_archive_path.name}: .nano-release.json must be an object")
+        raise ValueError(
+            f"{app_archive_path.name}: .nano-release.json must be an object"
+        )
     if meta.get("trusted_release_base_url") != root or meta.get(
         "allow_private_http_release_base"
     ) is not (origin_kind == "private_http"):
@@ -225,7 +231,9 @@ def publish_file_atomically(src: Path, dest: Path, entry: dict) -> None:
         with dest.open("rb") as stream:
             verify_bytes(stream, entry, f"immutable version {dest}")
         return
-    with NamedTemporaryFile(prefix=f".{dest.name}.", dir=dest.parent, delete=False) as tmp:
+    with NamedTemporaryFile(
+        prefix=f".{dest.name}.", dir=dest.parent, delete=False
+    ) as tmp:
         tmp_path = Path(tmp.name)
     try:
         shutil.copyfile(src, tmp_path)
@@ -407,13 +415,17 @@ def main() -> None:
     try:
         if args.unpublish:
             if not args.manifest_dir:
-                raise ValueError("--manifest-dir (or IM_NODE_RELEASE_DIR) is required for --unpublish")
+                raise ValueError(
+                    "--manifest-dir (or IM_NODE_RELEASE_DIR) is required for --unpublish"
+                )
             for platform in args.unpublish:
                 unpublish_platform(platform, args.manifest_dir)
             if not args.source:
                 return
         if not args.source:
-            raise ValueError("Provide --source to publish or --unpublish to withdraw a platform")
+            raise ValueError(
+                "Provide --source to publish or --unpublish to withdraw a platform"
+            )
         if not args.download_dir or not args.manifest_dir or not args.base_url:
             raise ValueError(
                 "--download-dir, --manifest-dir, and --base-url (or IM_DOWNLOAD_DIR / IM_NODE_RELEASE_DIR / IM_RELEASE_BASE_URL) are required"

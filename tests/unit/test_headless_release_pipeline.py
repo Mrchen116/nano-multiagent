@@ -57,7 +57,9 @@ def make_headless_candidate(
                     "source_commit": commit,
                     "updater_protocol": 1,
                     "data_epoch": 1,
-                    "trusted_release_base_url": trusted_root if trusted_root is not None else root,
+                    "trusted_release_base_url": trusted_root
+                    if trusted_root is not None
+                    else root,
                     "allow_private_http_release_base": allow_private_http,
                 }
             ).encode("utf-8"),
@@ -96,7 +98,9 @@ def make_headless_candidate(
         pnpm_version="11.7.0",
         package=desc_name,
         release_base_url=base,
-        **save(desc_name, json.dumps(descriptor, sort_keys=True, indent=2).encode("utf-8")),
+        **save(
+            desc_name, json.dumps(descriptor, sort_keys=True, indent=2).encode("utf-8")
+        ),
     )
     (path / manifest_name).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
@@ -123,8 +127,14 @@ def make_desktop_candidate(path: Path, root: str, version: str) -> dict:
     }
     descriptor = dict(
         metadata,
-        app=dict(name="desktop-app-win32-x64.tar.gz", **save("desktop-app-win32-x64.tar.gz", b"win-app")),
-        runtime=dict(name="desktop-runtime-win32-x64.tar.gz", **save("desktop-runtime-win32-x64.tar.gz", b"win-rt")),
+        app=dict(
+            name="desktop-app-win32-x64.tar.gz",
+            **save("desktop-app-win32-x64.tar.gz", b"win-app"),
+        ),
+        runtime=dict(
+            name="desktop-runtime-win32-x64.tar.gz",
+            **save("desktop-runtime-win32-x64.tar.gz", b"win-rt"),
+        ),
     )
     manifest = dict(
         metadata,
@@ -136,9 +146,13 @@ def make_desktop_candidate(path: Path, root: str, version: str) -> dict:
         installer=save("Crewden-Desktop-Setup-x64.exe", b"win-installer"),
         **save("desktop-win32-x64.json", json.dumps(descriptor).encode("utf-8")),
     )
-    (path / "manifest.desktop-win32-x64.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (path / "manifest.desktop-win32-x64.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
     (path / "desktop-defaults.json").write_text(
-        json.dumps({"trusted_release_base_url": root, "allow_private_http_release_base": False}),
+        json.dumps(
+            {"trusted_release_base_url": root, "allow_private_http_release_base": False}
+        ),
         encoding="utf-8",
     )
     return manifest
@@ -192,14 +206,20 @@ def test_verify_target_native_packages_covers_all_four_platforms_and_rejects_for
         "p/7": "node-pty@1.2.0-beta.15",
     }
     runtime = {"p/7/prebuilds/linux-x64/pty.node": b"elf"}
-    headless_builder.verify_target_native_packages("headless-linux-x64", runtime, groups)
+    headless_builder.verify_target_native_packages(
+        "headless-linux-x64", runtime, groups
+    )
 
     with pytest.raises(RuntimeError, match="Target native packages missing"):
-        headless_builder.verify_target_native_packages("headless-darwin-arm64", runtime, groups)
+        headless_builder.verify_target_native_packages(
+            "headless-darwin-arm64", runtime, groups
+        )
 
     leaked_runtime = {**runtime, "p/7/prebuilds/darwin-arm64/pty.node": b"macho"}
     with pytest.raises(RuntimeError, match="Foreign platform artifact leaked"):
-        headless_builder.verify_target_native_packages("headless-linux-x64", leaked_runtime, groups)
+        headless_builder.verify_target_native_packages(
+            "headless-linux-x64", leaked_runtime, groups
+        )
 
 
 def test_publish_private_release_merges_same_tag_platforms_verifies_trust_root_and_unpublishes_cleanly(
@@ -233,7 +253,9 @@ def test_publish_private_release_merges_same_tag_platforms_verifies_trust_root_a
 
     # 2. Append headless-linux-x64 into the SAME v2.3.0 version directory (without macOS!).
     linux_src = tmp_path / "linux-src"
-    linux_manifest = make_headless_candidate(linux_src, root, "2.3.0", "headless-linux-x64")
+    linux_manifest = make_headless_candidate(
+        linux_src, root, "2.3.0", "headless-linux-x64"
+    )
     res2 = subprocess.run(
         [
             sys.executable,
@@ -253,8 +275,14 @@ def test_publish_private_release_merges_same_tag_platforms_verifies_trust_root_a
         capture_output=True,
     )
     assert res2.returncode == 0, res2.stderr
-    assert json.loads((manifests / "manifest.headless-linux-x64.json").read_text()) == linux_manifest
-    assert json.loads((manifests / "manifest.desktop-win32-x64.json").read_text()) == win_manifest
+    assert (
+        json.loads((manifests / "manifest.headless-linux-x64.json").read_text())
+        == linux_manifest
+    )
+    assert (
+        json.loads((manifests / "manifest.desktop-win32-x64.json").read_text())
+        == win_manifest
+    )
     assert not (manifests / "manifest.headless-darwin-arm64.json").exists()
     assert (downloads / "v2.3.0/Crewden-Desktop-Setup-x64.exe").is_file()
     assert (downloads / "v2.3.0/headless-runtime-linux-x64.tar.gz").is_file()

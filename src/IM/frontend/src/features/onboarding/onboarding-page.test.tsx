@@ -591,5 +591,6 @@ it('aligns Desktop unavailable heading with origin_status when private HTTP is d
     },
   });
   mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'macOS' }));
   expect(await screen.findByRole('heading', { name: 'Installer is unavailable for this service address' })).toBeVisible();
 });

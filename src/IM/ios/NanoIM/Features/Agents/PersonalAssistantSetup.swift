@@ -16,9 +16,9 @@ struct AssistantOnboarding: Decodable, Sendable {
     struct Install: Decodable, Sendable {
         let available: Bool
         let command: String
-        let origin_status: String?
-        let release_source: String?
-        let headless_unix: HeadlessUnix?
+        var origin_status: String? = nil
+        var release_source: String? = nil
+        var headless_unix: HeadlessUnix? = nil
     }
     let nodes: [Computer]
     let install: Install
