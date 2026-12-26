@@ -332,8 +332,11 @@ struct ComposerTaskLinkTests {
                 let locale = idx.isMultiple(of: 2) ? "en" : "zh"
                 let expectedTag = idx.isMultiple(of: 2) ? "Task" : "任务"
                 group.addTask {
-                    AppLocaleOverride.$current.withValue(locale) {
-                        for _ in 0..<50 {
+                    await AppLocaleOverride.$current.withValue(locale) {
+                        for step in 0..<50 {
+                            if step.isMultiple(of: 10) {
+                                await Task.yield()
+                            }
                             let decoded = ComposerTaskLink.decodeStoredDraft(
                                 "[note [任务A](https://im.nanoim.win/tasks/tg_lead?node=n1)",
                                 origin: baseOrigin

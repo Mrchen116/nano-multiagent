@@ -45,18 +45,18 @@
 ## 修复
 
 1. **`src/IM/ios/NanoIM/UI/CommonViews.swift`**：新增任务级隔离入口 `AppLocaleOverride`（`@TaskLocal static var current: String?`）与统一读取函数 `currentAppLocale()`，令 `L(_ zh:, _ en:)` 优先读取任务作用域覆盖值、生产运行时仍默认回退 `UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"`（零运行时行为变化）。
-2. **`src/IM/ios/NanoIM/Features/Me/SettingsCompanyView.swift`**：`formatInviteExpiry` 复用 `currentAppLocale()`，消除重复手读 `UserDefaults.standard["nano.locale"]`。
-3. **清零全部单测中的全局 `UserDefaults.standard["nano.locale"]` 写操作**：
+2. **`src/IM/ios/NanoIM/Features/Me/SettingsCompanyView.swift` & `src/IM/ios/NanoIM/App/NanoIMApp.swift`**：`formatInviteExpiry`、`authenticate` 与 `setupTeam` 统一复用 `currentAppLocale()`，消除重复手读 `UserDefaults.standard["nano.locale"]`。
+3. **清零全部单测中的直接 `UserDefaults.standard["nano.locale"]` 写操作**（保留生产路径 `AppModel.apply` 在串行 `@MainActor` `AppLocalBootstrapTests` 中的真实行为，且所有并发语言断言均受更高优先级的 `AppLocaleOverride` 保护）：
    - `src/IM/ios/Tests/AgentStatusParityTests.swift`：`withLocale` 改为 `try AppLocaleOverride.$current.withValue(locale, operation: body)`；
    - `src/IM/ios/Tests/ChatIdentityCardTests.swift`：改为 `AppLocaleOverride.$current.withValue("zh") { ... }`（不再依赖 `@MainActor` 串行化全局状态）；
    - `src/IM/ios/Tests/AgentWorkParityTests.swift`：改为 `try AppLocaleOverride.$current.withValue("en") { ... }`；
-   - `src/IM/ios/Tests/ComposerTaskLinkTests.swift`：为依赖默认 `L("任务", "Task")` 的用例绑定 `AppLocaleOverride.$current.withValue("zh")`，并新增并发压力回归用例 `concurrentLocaleOverridesStayIsolated()`（24 并发任务 × 50 轮交替中英文解码，防止跨任务语言串味回归）。
+   - `src/IM/ios/Tests/ComposerTaskLinkTests.swift`：为依赖默认 `L("任务", "Task")` 的用例绑定 `AppLocaleOverride.$current.withValue("zh")`，并新增并发压力回归用例 `concurrentLocaleOverridesStayIsolated()`（24 并发任务 × 50 轮交替中英文解码 + `Task.yield()` 跨挂起点验证，防止跨任务语言串味回归）。
 
 ## 验证
 
 - **本地静态与语法验证**：
-  - `swiftc -parse` 对全部 6 个修改的 Swift 文件通过（0 语法错误）；
-  - `swiftc -strict-concurrency=complete -typecheck` 验证 `AppLocaleOverride` `@TaskLocal` 同步/异步/`@MainActor`/并发 `TaskGroup` 模式零报错；
-  - `rg -n "nano\.locale" src/IM/ios/Tests/` 返回 0 匹配（全部单测已清零全局 `UserDefaults.standard["nano.locale"]` 写操作）；
-  - `python3 src/IM/ios/scripts/check-http-transports.py`、`./scripts/docs-check`、`python3 scripts/check_source_size.py --base origin/develop`、`python3 scripts/check_platform_parity.py --base origin/develop` 均通过。
-- **远端真机模拟器编译与并发单测验证（待 PR CI 实测）**：本机仅安装 CommandLineTools 无 Xcode，将在 PR 的 GitHub CI / Mini iOS (`Xcode 26.4.1`, `NanoIMTests` + `NanoIMJourney`) 实跑验证全部单元测试（含新增并发压力测试）全绿后方可合入。
+  - `swiftc -parse -swift-version 5` 对全部 7 个修改的 Swift 文件通过（0 语法错误）；
+  - `swiftc -swift-version 5 -strict-concurrency=complete -typecheck -warnings-as-errors` 与 `-swift-version 6` 核实 `AppLocaleOverride` `@TaskLocal` 同步/异步/`@MainActor`/并发 `TaskGroup` 模式零告警零错误；
+  - `rg -n "nano\.locale" src/IM/ios/Tests/` 返回 0 匹配（全部单测已清零直接 `UserDefaults.standard["nano.locale"]` 写操作）；
+  - `python3 src/IM/ios/scripts/check-http-transports.py`、`./scripts/docs-check`、`python3 scripts/check_source_size.py --base origin/develop`、`python3 scripts/check_platform_parity.py --base origin/develop`、`python3 scripts/check_change_unit_archived.py` 均通过。
+- **远端真机模拟器编译与并发单测验证（PR CI 门禁）**：本机仅安装 CommandLineTools 无 Xcode，由 PR 远端 CI（`Mini iOS` / `iOS test`，Xcode 26.4.1）执行完整 `NanoIMTests` 与 `NanoIMJourney` 编译和并发运行验收，全绿后合入。
