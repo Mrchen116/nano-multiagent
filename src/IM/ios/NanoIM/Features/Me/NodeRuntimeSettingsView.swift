@@ -142,7 +142,7 @@ struct NodeRuntimeSettingsView: View {
 
                 CrewdenSection(
                     L("安全审核模型", "Safety review model"),
-                    footer: L("用于对外协作时的隐私与安全复查以及电脑操作审核；默认自动跟随电脑默认模型，也可指定轻量专用模型。", "Used for AI privacy and safety checks during team collaboration and computer actions. Defaults to this computer's default model or a dedicated lightweight model.")
+                    footer: L("用于对外协作时的隐私与安全复查以及电脑操作审核；默认自动跟随节点默认模型，也可指定轻量专用模型。", "Used for AI privacy and safety checks during team collaboration and computer actions. Defaults to this node's default model or a dedicated lightweight model.")
                 ) {
                     if models.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {

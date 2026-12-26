@@ -214,7 +214,12 @@ it('enforces desktop shell_protocol SSOT, optional_capabilities invariants, and 
     expect(computeDesktopShellContractFingerprint(temp).fingerprint).toBe(baseFingerprint);
 
     // Modifying an inline request Body field MUST change the fingerprint and fail compareDesktopShellProtocol.
-    writeFileSync(httpPath, httpSrc.replace('lanCommit: {storage_key: string; ticket: string};', 'lanCommit: {storage_key: string; ticket: string; force?: boolean};'));
+    const mutatedHttp = httpSrc.replace(
+      'lanCommit: {storage_key: string; ticket: string; force?: boolean};',
+      'lanCommit: {storage_key: string; ticket: string; force?: boolean; extra_field?: string};',
+    );
+    expect(mutatedHttp).not.toBe(httpSrc);
+    writeFileSync(httpPath, mutatedHttp);
     expect(computeDesktopShellContractFingerprint(temp).fingerprint).not.toBe(baseFingerprint);
     expect(compareDesktopShellProtocol(temp)).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
     writeFileSync(httpPath, httpSrc);

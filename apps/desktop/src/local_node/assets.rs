@@ -61,6 +61,7 @@ pub fn sync_seed_desktop_defaults(paths: &DesktopPaths, seed_archives_dir: Optio
         let _ = fs::copy(&defaults_src, &dest);
     } else {
         let _ = fs::remove_file(&dest);
+        let _ = fs::remove_file(paths.trusted_release_overrides_path());
     }
 }
 

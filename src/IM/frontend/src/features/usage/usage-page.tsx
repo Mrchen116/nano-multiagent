@@ -2,17 +2,22 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { UsageMetric } from '@nano/product-contracts/im-usage-http';
+import { useIsMobile } from '../../hooks/use-is-mobile';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { isTeamAdmin, useAuthStore } from '../auth/auth-store';
 import { getUsageSummary, usageScope } from './usage-api';
+import { useUsageConsent } from './usage-consent';
 import './usage.css';
 
 /** Show observed cohorts and execution metrics without presenting samples as the whole user base. */
 export function UsagePage(){
-  useTranslation();const zh=getCurrentLanguage()==='zh';const text=(a:string,b:string)=>zh?a:b;
+  const { t } = useTranslation();const isMobile=useIsMobile();const zh=getCurrentLanguage()==='zh';const text=(a:string,b:string)=>zh?a:b;
   const user=useAuthStore(s=>s.user);const admin=isTeamAdmin(user);
+  const consent=useUsageConsent(admin);
+  const summaryAvailable=consent.query.data?.summary_available===true;
+  const summaryChecked=consent.query.isSuccess;
   const [days,setDays]=useState('30');const [channel,setChannel]=useState('');const [version,setVersion]=useState('');const [platform,setPlatform]=useState('');
-  const query=useQuery({queryKey:['usage-summary',usageScope(user?.id??''),days,channel,version,platform],enabled:admin,retry:false,
+  const query=useQuery({queryKey:['usage-summary',usageScope(user?.id??''),days,channel,version,platform],enabled:admin&&summaryAvailable,retry:false,
     queryFn:({signal})=>getUsageSummary({days,...(channel?{channel}:{}),...(version?{version}:{}),...(platform?{platform}:{})},signal)});
   const data=query.data;
   const n=(value:number|undefined)=>value===undefined?'—':new Intl.NumberFormat(zh?'zh-CN':'en-US').format(value);
@@ -26,8 +31,11 @@ export function UsagePage(){
   const tile=(title:string,value:string,note:string)=><div className="usage-metric"><span>{title}</span><strong>{value}</strong><small>{note}</small></div>;
   const table=(rows:[string,string][],heading=text('项目','Metric'),count=text('数量','Count'))=><table><thead><tr><th>{heading}</th><th>{count}</th></tr></thead><tbody>{rows.map(([label,value])=><tr key={label}><td>{label}</td><td>{value}</td></tr>)}</tbody></table>;
   const average=(total:UsageMetric,samples:UsageMetric)=>metric(samples)?`${((metric(total)??0)/metric(samples)!/1000).toFixed(1)} s`:'—';
-  return <main className="usage-page"><Link to="/settings/account">{text('← 账号设置','← Account settings')}</Link><h1>{text('产品使用统计','Product usage statistics')}</h1>
-    {!admin?<p role="alert">{text('仅管理员可以查看产品使用统计。','Only administrators can view product statistics.')}</p>:<>
+  return <main className="usage-page">{isMobile&&<Link className="settings-back" data-testid="usage-page-back" to="/me">‹ {t('me.title')}</Link>}<h1>{text('产品使用统计','Product usage statistics')}</h1>
+    {!admin?<p role="alert">{text('仅管理员可以查看产品使用统计。','Only administrators can view product statistics.')}</p>
+    :consent.query.isPending?<p role="status">{text('正在检查统计服务状态…','Checking statistics availability…')}</p>
+    :consent.query.isError?<section className="usage-section" role="alert" data-testid="usage-consent-error"><h2>{text('暂时无法检查统计服务状态','Unable to check statistics availability')}</h2><p>{text('这不影响正常使用。请稍后重试。','This does not affect normal use. Please try again later.')}</p><button className="im-btn im-btn-muted" onClick={()=>void consent.query.refetch()}>{text('重试','Retry')}</button></section>
+    :summaryChecked&&!summaryAvailable?<section className="usage-section" data-testid="usage-summary-unavailable"><h2>{text('当前服务未开启产品使用统计','Product usage statistics are not enabled on this server')}</h2><p>{text('仅配置了集中统计接收端的服务提供此看板；个人或普通自建团队默认不采集集中统计。','This dashboard is only available on servers configured as a centralized telemetry receiver.')}</p></section>:<>
       <p>{text('仅代表同意后成功上报的使用，不代表全部用户。日期按 UTC 统计；— 表示未观测。平台和版本来自活动客户端或执行节点。','Only usage reported after consent is represented, not all users. Dates use UTC; — means unobserved. Platform and version identify the active client or execution node.')}</p>
       <div className="usage-filters"><label>{text('时间范围','Period')}<select value={days} onChange={e=>setDays(e.target.value)}><option value="30">{text('最近 30 天','Last 30 days')}</option><option value="90">{text('最近 90 天','Last 90 days')}</option></select></label>
       {([[text('发行渠道','Channel'),channel,setChannel,data?.dimensions.channels??[]],[text('版本','Version'),version,setVersion,data?.dimensions.versions??[]],[text('平台','Platform'),platform,setPlatform,data?.dimensions.platforms??[]]] as const).map(([label,value,set,options])=><label key={label}>{label}<select value={value} onChange={e=>set(e.target.value)}><option value="">{text('全部','All')}</option>{[...new Set([...options,...(value?[value]:[])])].map(o=><option key={o} value={o}>{o}</option>)}</select></label>)}

@@ -13,8 +13,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
-from http.client import HTTPConnection, HTTPException
-from ipaddress import IPv4Address
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -165,23 +163,6 @@ def safe_files(run):
     )
 
 
-def services_ok():
-    # The unprivileged build must never have to contact production.
-    try:
-        bridge = str(IPv4Address((ROOT / "bridge-ip").read_text().strip()))
-        for host, port in (("127.0.0.1", 8011), (bridge, 4000)):
-            conn = HTTPConnection(host, port, timeout=0.5)
-            try:
-                conn.request("GET", "/health")
-                if conn.getresponse().status != 200:
-                    return False
-            finally:
-                conn.close()
-    except (OSError, ValueError, HTTPException):
-        return False
-    return True
-
-
 def modern(job):
     return task_of(job) != "ios" or any(
         step["name"] == "Wait for authenticated Mini result v2"
@@ -213,8 +194,8 @@ def execute(run, job, nonce, window, guard):
     _, _, _, sha, flag = job["name"].split()
     task = task_of(job)
     root = guard.roots[task]
-    if guard.paused() or not services_ok():
-        notify(run, job, "cloud:production")
+    if guard.paused():
+        notify(run, job, "cloud:policy")
         return
     if not ready(root) or not 0 <= age(job) < window:
         if task == "desktop" and window > 35:
@@ -226,7 +207,7 @@ def execute(run, job, nonce, window, guard):
         return
     notify(run, job, "claimed")
     if not guard.begin(task, nonce):
-        notify(run, job, "cloud:production")
+        notify(run, job, "cloud:policy")
         return
     request = root / "request.json"
     try:
@@ -249,7 +230,7 @@ def execute(run, job, nonce, window, guard):
                 if result == "cloud":
                     reason = read_signal(nonce + ".reason", root)
                     if reason in (
-                        "production",
+                        "policy",
                         "disk",
                         "memory",
                         "cpu",
@@ -336,7 +317,7 @@ class Dispatcher:
     def __init__(self, pool):
         self.pool = pool
         self.slots = {task: Slot() for task in TASKS}
-        self.guard = admission.Guard(roots(), services_ok)
+        self.guard = admission.Guard(roots())
         self.seen = admission.read_json(ROOT / "tickets.json")
         self.complete = set()
         self.safe = set()
@@ -375,7 +356,6 @@ class Dispatcher:
             and 0 <= time.time() - int(signal[1]) <= 15
             and not (root / ("stop-" + slot.nonce)).exists()
             and not self.guard.paused()
-            and services_ok()
         )
 
     def running(self):
@@ -399,7 +379,8 @@ class Dispatcher:
         return not active or (
             len(active) == 1
             and {task, active[0]} == {"ios", "desktop"}
-            and self.busy(active[0])
+            # The first worker only publishes busy after download. Guard.begin
+            # serializes both admissions and rechecks resources before execution.
             and self.guard.dual_ok()
         )
 

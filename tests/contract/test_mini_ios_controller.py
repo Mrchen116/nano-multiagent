@@ -74,7 +74,6 @@ def test_reject(fixture, index, key, value):
 def test_receipts(monkeypatch, tmp_path, fixture, result):
     run, pr, job = fixture
     monkeypatch.setattr(c, "ROOT", tmp_path)
-    monkeypatch.setattr(c, "services_ok", lambda: True)
     monkeypatch.setattr(c, "ready", lambda root: True)
     monkeypatch.setattr(c, "age", lambda _: 20)
     monkeypatch.setattr(c, "current", lambda *_: True)
@@ -82,7 +81,7 @@ def test_receipts(monkeypatch, tmp_path, fixture, result):
     monkeypatch.setattr(c, "read_signal", lambda *_: result)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots(), c.services_ok))
+    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots()))
     assert [call.kwargs["description"] for call in api.call_args_list] == [
         "claimed",
         result,
@@ -121,12 +120,13 @@ def test_queued_workflow_with_live_job(fixture):
     assert not c.matches(run, pr, job)
 
 
-def test_unhealthy_services_decline_before_claim(monkeypatch, fixture):
+def test_maintenance_declines_before_claim(monkeypatch, fixture, tmp_path):
     run, _, job = fixture
-    monkeypatch.setattr(c, "services_ok", lambda: False)
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    (tmp_path / "maintenance").touch()
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots(), c.services_ok))
+    c.execute(run, job, "c" * 32, 35, c.admission.Guard(c.roots()))
     assert api.call_count == 1
     assert api.call_args.kwargs["description"] == "cloud"
 
@@ -143,7 +143,6 @@ def dispatch(fixture, monkeypatch, tmp_path):
         steps=[dict(name="Wait for authenticated Mini result v2")],
     )
     monkeypatch.setattr(c, "ROOT", tmp_path)
-    monkeypatch.setattr(c, "services_ok", lambda: True)
     monkeypatch.setattr(
         c,
         "roots",
@@ -229,7 +228,7 @@ def test_overlap_879_oldest_ticket_survives_handoff(dispatch, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "kind", ["download", "stale", "nonce", "legacy", "production", "stopped", "late"]
+    "kind", ["download", "stale", "nonce", "legacy", "maintenance", "stopped", "late"]
 )
 def test_no_extension(dispatch, kind, monkeypatch):
     x = dispatch
@@ -241,8 +240,8 @@ def test_no_extension(dispatch, kind, monkeypatch):
         x.router.slots["ios"].nonce = "d" * 32
     elif kind == "legacy":
         x.job["steps"] = []
-    elif kind == "production":
-        monkeypatch.setattr(c, "services_ok", lambda: False)
+    elif kind == "maintenance":
+        (c.ROOT / "maintenance").touch()
     elif kind == "stopped":
         (c.ROOT / ("stop-" + x.router.slots["ios"].nonce)).touch()
     elif kind == "late":
@@ -337,11 +336,11 @@ def test_new_context_and_exact_name(fixture, monkeypatch, task):
     assert c.matches(run, pr, job)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.notify(run, job, "cloud:production")
+    c.notify(run, job, "cloud:policy")
     assert (
         api.call_args.kwargs["context"] == "Mini dispatch 24/2/" + "b" * 40 + "/" + task
     )
-    assert api.call_args.kwargs["description"] == "cloud:production"
+    assert api.call_args.kwargs["description"] == "cloud:policy"
     job["name"] = job["name"].replace("false", "true")
     assert bool(c.matches(run, pr, job)) == (task == "desktop")
 
@@ -479,3 +478,18 @@ def test_desktop_result_bound_to_own_worker(dispatch, monkeypatch):
     assert x.receipts == ["claimed", "fail"]
     assert not (root / ("lease-" + nonce)).exists()
     assert not (root / "request.json").exists()
+
+
+@pytest.mark.parametrize("first,second", [("ios", "desktop"), ("desktop", "ios")])
+def test_live_pair_can_start_during_download(dispatch, monkeypatch, first, second):
+    d = dispatch.router
+    monkeypatch.setattr(c, "ready", lambda _: True)
+    monkeypatch.setattr(d.guard, "dual_ok", lambda: True)
+    (dispatch.out / "busy").unlink()
+    assert d.available(second, [first])
+    assert not d.available(first, [first])
+    assert not d.available("archive", [first])
+    assert not d.available(first, ["archive"])
+    assert not d.available("archive", [first, second])
+    monkeypatch.setattr(d.guard, "dual_ok", lambda: False)
+    assert not d.available(second, [first])

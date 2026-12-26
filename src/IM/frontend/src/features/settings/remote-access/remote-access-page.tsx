@@ -51,7 +51,7 @@ export function RemoteAccessPage() {
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const { isSoloHostDesktop, isSoloOwnerSession } = useSoloWorkspaceState();
+  const { isSoloHostDesktop, isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
 
   const [activePairing, setActivePairing] = useState<SoloPairingResponse | null>(null);
   const [nodeMethodTab, setNodeMethodTab] = useState<"desktop" | "cli">("cli");
@@ -777,24 +777,20 @@ export function RemoteAccessPage() {
               </div>
             </div>
           ) : (
-            <div
-              style={{
-                padding: "13px 14px",
-                borderRadius: 13,
-                border: "1.5px dashed #d8daea",
-                background: "#fafbfe",
-                fontSize: 12.8,
-                color: "#5b5e71",
-              }}
-            >
-              {text(
-                "打开右上角开关，立即生成发给同事或朋友的专属注册链接。",
-                "Turn on the switch above to generate an invite link for teammates.",
-              )}
+            <div style={{ padding: "13px 14px", borderRadius: 13, border: "1.5px dashed #d8daea", background: "#fafbfe", fontSize: 12.8, color: "#5b5e71" }}>
+              {text("打开右上角开关，立即生成发给同事或朋友的专属注册链接。", "Turn on the switch above to generate an invite link for teammates.")}
             </div>
           )}
 
-          <TeamSettingsCard />
+          {isSoloPersonalOnly ? <TeamSettingsCard /> : (
+            <div className="im-proxy-summary-route" data-testid="remote-access-team-manage-link">
+              <div className="im-proxy-summary-route-info">
+                <span className="im-proxy-summary-route-label">{text("团队名称与成员管理", "Team settings & members")}</span>
+                <span className="im-proxy-summary-route-detail">{text("已开启小团队协作，团队名称、成员角色与邀请链接统一在「团队与成员」管理。", "Team name, member roles, and invite links are managed under Team & members.")}</span>
+              </div>
+              <Link to="/settings/company" className="im-btn im-btn-muted">{text("前往团队与成员 →", "Manage team & members →")}</Link>
+            </div>
+          )}
 
           {/* Per-Assistant Visibility Quick Switch */}
           <div style={{ paddingTop: 4 }} data-testid="team-agent-visibility-list">

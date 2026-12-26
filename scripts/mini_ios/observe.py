@@ -1,53 +1,17 @@
-"""Trusted Mini observer. Run --once for diagnostics, --calibrate to stage peaks."""
+"""Measure memory footprints of isolated CI accounts and the rest of the host."""
 
 import argparse
-from collections import deque
-from contextlib import closing
-from datetime import datetime
-from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import pwd
 import re
-import sqlite3
 import stat
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent
 TASKS = {"ios": "nanoci", "desktop": "nanodesktop", "archive": "nanoarchive"}
-
-
-def install_latency(port=8011):
-    """Time a real anonymous install-catalog read without following download URLs."""
-    with closing(HTTPConnection("127.0.0.1", port, timeout=0.5)) as conn:
-        start = time.monotonic_ns()
-        conn.request("GET", "/im/v1/public/install")
-        response = conn.getresponse()
-        body = response.read()
-        elapsed = (time.monotonic_ns() - start) / 1e6
-        if response.status != 200 or type(json.loads(body)["available"]) is not bool:
-            raise ValueError("invalid install response")
-        return elapsed
-
-
-def gateway(db, node, now):
-    """Read only liveness and pending relay count in one short SQLite snapshot."""
-    with closing(
-        sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.2)
-    ) as con:
-        row = con.execute(
-            """SELECT status,last_heartbeat_at,
-               (SELECT count(*) FROM relay_tasks WHERE target_node_id=nodes.node_id
-                AND receipt_status IS NULL AND status IN ('queued','sent','accepted'))
-               FROM nodes WHERE node_id=? AND revoked_at IS NULL""",
-            (node,),
-        ).fetchone()
-    if not row:
-        raise ValueError("missing node")
-    stamp = datetime.fromisoformat(row[1].replace("Z", "+00:00")).timestamp()
-    return row[0] == "online" and 0 <= now - stamp <= 75, row[2]
 
 
 def memory(text, users):
@@ -132,109 +96,30 @@ def calibrate(root, running, users):
         print("observed", key, amount, flush=True)
 
 
-class Window:
-    """Compare full rolling minutes against earlier CI-free minutes of like load."""
-
-    def __init__(self):
-        self.rows = deque(maxlen=13)
-        self.baselines = {}
-
-    def add(self, now, ms, backlog, idle):
-        if self.rows and not 4 <= now - self.rows[-1][0] <= 6:
-            self.rows.clear()
-        self.rows.append((now, ms, backlog, idle))
-        if len(self.rows) != 13 or not 60 <= now - self.rows[0][0] <= 61:
-            return None
-        # Nearest-rank p95 over twelve five-second observations.
-        p95 = max(row[1] for row in list(self.rows)[1:])
-        load = max(row[2] for row in self.rows)
-        # Reference and measured minutes must not share samples.
-        refs = self.baselines.setdefault(load, deque(maxlen=2))
-        baseline = next(
-            (ref for ref in reversed(refs) if self.rows[0][0] >= ref[0]), None
-        )
-        if all(row[3] and row[2] == load for row in self.rows) and (
-            not refs or self.rows[0][0] >= refs[-1][0]
-        ):
-            refs.append((now, p95))
-        if not baseline or not 0 < now - baseline[0] <= 3600:
-            return None
-        return dict(
-            captured_at=now,
-            window_end=now,
-            p95_ms=p95,
-            baseline_p95_ms=baseline[1],
-            backlog_growth=backlog > self.rows[0][2],
-            gateway_online=True,
-            maintenance=False,
-        )
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--calibrate", action="store_true")
-    parser.add_argument("--node", default="mac-mini")
-    parser.add_argument(
-        "--db",
-        type=Path,
-        default=Path.home() / ".nanoassistant/im-data/im_service.sqlite3",
-    )
     args = parser.parse_args()
-    users = (
-        {pwd.getpwnam(user).pw_uid: task for task, user in TASKS.items()}
-        if args.calibrate
-        else {}
-    )
-    window = Window()
-    target = ROOT / "production.json"
-    deadline = time.monotonic()
+    users = {pwd.getpwnam(user).pw_uid: task for task, user in TASKS.items()}
+    if args.once:
+        print(json.dumps(dict(running=list(active(ROOT)))))
+        return
+    if not args.calibrate:
+        parser.error("choose --once or --calibrate")
     while True:
         try:
-            started = int(time.time())
-            running = active(ROOT)
-            ms = install_latency()
-            online, backlog = gateway(args.db, args.node, time.time())
-            maintenance = (ROOT / "maintenance").exists()
-            if args.once:
-                print(
-                    json.dumps(
-                        dict(
-                            install_ms=ms,
-                            gateway_online=online,
-                            backlog=backlog,
-                            maintenance=maintenance,
-                            running=list(running),
-                        )
-                    )
-                )
-                return
-            if not online or maintenance:
-                raise ValueError("gateway unavailable")
-            data = window.add(started, ms, backlog, not running and not active(ROOT))
-            if data:
-                publish(target, data)
-            else:
-                target.unlink(missing_ok=True)
-            if args.calibrate:
-                calibrate(ROOT, running, users)
+            calibrate(ROOT, active(ROOT), users)
         except (
             OSError,
             ValueError,
             TypeError,
             KeyError,
             StopIteration,
-            HTTPException,
-            sqlite3.Error,
             subprocess.SubprocessError,
         ) as exc:
-            if args.once:
-                raise
-            window = Window()
-            target.unlink(missing_ok=True)
-            print("no production sample", type(exc).__name__, flush=True)
-        deadline += 5
-        time.sleep(max(0, deadline - time.monotonic()))
+            print("no memory sample", type(exc).__name__, flush=True)
+        time.sleep(5)
 
 
 if __name__ == "__main__":

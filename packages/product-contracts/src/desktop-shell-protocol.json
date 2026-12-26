@@ -21,5 +21,5 @@
       "fallback": "in-page ChatImageViewerCanvas lightbox when host lacks capability or returns 404/405/non-auth runtime error"
     }
   },
-  "contract_fingerprint": "ba14329e8f6214c90d29acf6a28484605f03f44a11d10bf0364cdb9808926cd2"
+  "contract_fingerprint": "aee14afe06f649c8df84ad8ba618157f9d786da0ccd3da6e2544fe6c89ebee60"
 }

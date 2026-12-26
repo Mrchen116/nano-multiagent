@@ -1,4 +1,4 @@
-import { Camera } from "lucide-react";
+import { Camera, Monitor } from "lucide-react";
 import { UsageConsentCard } from '../../usage/usage-consent';
 import { Avatar, AvatarIdentities } from "../../chat/components/avatar";
 import { evictUserAvatarBlobs } from "../../chat/components/avatar-blob-store";
@@ -8,7 +8,6 @@ import { Link } from "react-router-dom";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
-import { DesktopWorkspaceSwitchDialog } from "../../../desktop/desktop-workspace-switch-dialog";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { isTeamAdmin, useAuthStore } from "../../auth/auth-store";
@@ -25,11 +24,9 @@ import {
   loadAvatarImageSource,
   type PreparedAvatarSource,
 } from "./avatar-crop-dialog";
-import { DesktopHistorySettings } from "../../chat/desktop-history-view";
-import { DisplayPreferencesCard } from "./display-preferences-card";
-import { DesktopSidebarPreferencesCard } from "./desktop-sidebar-preferences";
 import { AccountSecurityCard } from "./account-security-card";
 import "../settings-surfaces.css";
+import "../settings-center.css";
 
 const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -38,8 +35,7 @@ const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function AccountPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const { isSoloHostDesktop, isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
-  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
+  const { isSoloOwnerSession } = useSoloWorkspaceState();
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
   const profileKey = ["settings", "account", "profile", authUser?.id] as const;
@@ -252,6 +248,19 @@ export function AccountPage() {
         <header className="settings-heading !mb-4">
           <h1>{t("settings.account.title")}</h1>
         </header>
+        {computerCount === 0 && (
+          <div className="im-account-onboarding-banner" data-testid="account-onboarding-banner">
+            <span className="im-account-onboarding-banner-main">
+              <span className="im-account-onboarding-banner-icon" aria-hidden="true">
+                <Monitor size={15} />
+              </span>
+              <span>{t("settings.account.linked.empty")}</span>
+            </span>
+            <Link className="settings-link settings-setup-link" to="/onboarding">
+              {t("onboarding.continue")} →
+            </Link>
+          </div>
+        )}
         {profile ? (
           <form
             aria-label="account-form"
@@ -304,9 +313,23 @@ export function AccountPage() {
                     </button>
                     <div className="account-identity-meta">
                       <strong>{displayName}</strong>
-                      <span>
-                        {authUser?.team?.name || `@${profile.username}`}
-                      </span>
+                      <div className="im-account-role-meta" data-testid="account-role-meta">
+                        {!isSoloOwnerSession && (
+                          <>
+                            <span>@{profile.username}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        {authUser?.team?.name && (
+                          <>
+                            <span>{authUser.team.name}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        <span className="im-account-role-badge">
+                          {t(`settings.account.spaces.states.${authUser?.team_role === "owner" ? "owner" : teamState}`)}
+                        </span>
+                      </div>
                     </div>
                     <input
                       ref={fileInputRef}
@@ -469,96 +492,8 @@ export function AccountPage() {
         )}
 
         {!isSoloOwnerSession && <AccountSecurityCard />}
-        <DisplayPreferencesCard />
-        <DesktopSidebarPreferencesCard />
-        <DesktopHistorySettings />
         <UsageConsentCard />
 
-        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
-          <header>
-            <h2>{t("settings.account.spaces.heading")}</h2>
-            <p>{t("settings.account.spaces.subtitle")}</p>
-          </header>
-          <div className="settings-section-content">
-            <div className="settings-row">
-              <div>
-                <h3>{authUser?.team?.name || t("settings.account.spaces.team")}</h3>
-                <p>{t(`settings.account.spaces.states.${authUser?.team_role === "owner" ? "owner" : teamState}`)}</p>
-              </div>
-              {isTeamAdmin(authUser) && !isSoloPersonalOnly && <Link className="settings-link" to="/settings/company">{t("settings.account.spaces.manageMembers")} →</Link>}
-            </div>
-            {isSoloOwnerSession && (
-              <div className="settings-row">
-                <div>
-                  <h3>
-                    {getCurrentLanguage() === "zh"
-                      ? "团队协作"
-                      : "Team collaboration"}
-                  </h3>
-                  <p>
-                    {getCurrentLanguage() === "zh"
-                      ? "邀请同事加入你的团队，或切换到其他团队。私有助手和聊天仅对有权限的成员可见。"
-                      : "Invite teammates or switch to another crew. Private assistants and conversations remain visible only to authorized members."}
-                  </p>
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  <Link
-                    to="/settings/remote-access"
-                    className="im-btn im-btn-muted"
-                    data-testid="account-remote-access-btn"
-                  >
-                    {getCurrentLanguage() === "zh"
-                      ? "多设备与团队邀请"
-                      : "Multi-device & team invite"}
-                  </Link>
-                  {isSoloHostDesktop && (
-                    <button
-                      type="button"
-                      className="im-btn im-btn-muted"
-                      data-testid="account-connect-team-btn"
-                      onClick={() => setSwitchDialogOpen(true)}
-                    >
-                      {getCurrentLanguage() === "zh"
-                        ? "加入团队"
-                        : "Join a team"}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
-          <header>
-            <h2>{t("settings.account.linked.heading")}</h2>
-          </header>
-          <div className="settings-section-content">
-            <div className="settings-row">
-              <div>
-                <h3>{t("settings.account.linked.computers")}</h3>
-                <p>
-                  {t(
-                    computerCount
-                      ? "settings.account.linked.summary"
-                      : "settings.account.linked.empty",
-                    { count: computerCount },
-                  )}
-                </p>
-              </div>
-              <Link className="settings-link" to="/settings/nodes">
-                {t("settings.account.linked.manage")} →
-              </Link>
-            </div>
-            {computerCount === 0 && (
-              <Link
-                className="settings-link settings-setup-link"
-                to="/onboarding"
-              >
-                {t("onboarding.continue")} →
-              </Link>
-            )}
-          </div>
-        </section>
         <AvatarCropDialog
           open={Boolean(cropState)}
           prepared={cropState?.prepared ?? null}
@@ -573,10 +508,6 @@ export function AccountPage() {
           onConfirm={(blob) => {
             uploadAvatarMutation.mutate(blob);
           }}
-        />
-        <DesktopWorkspaceSwitchDialog
-          open={switchDialogOpen}
-          onClose={() => setSwitchDialogOpen(false)}
         />
       </div>
     </section>

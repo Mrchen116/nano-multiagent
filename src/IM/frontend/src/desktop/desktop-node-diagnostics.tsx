@@ -9,22 +9,21 @@ export function hasLocalIssues(status?: Diagnostics) {
 }
 
 /** Show the affected operation beside the existing service controls. Refresh is read-only. */
-export function DesktopNodeDiagnostics({ status, nodeId, agents, text, onDetails, onGuide, refresh, busy, online }: {
+export function DesktopNodeDiagnostics({ status, nodeId, agents, text, onGuide, refresh, busy, online }: {
   status: Diagnostics;
   nodeId: string;
   agents: DesktopLocalInspectResponse["agents"];
   text(zh: string, en: string): string;
-  onDetails?: () => void;
   onGuide?: () => void;
   refresh(): void;
   busy: boolean;
   online: boolean;
 }) {
   const relay = {
-    retrying: text("这台电脑暂时连不上 IM，正在自动重连。请检查网络或代理设置。", "This computer can’t reach IM. It’s reconnecting automatically. Check the network or proxy settings."),
-    recovering: text("已连上 IM，电脑服务仍在恢复。", "Connected to IM. Local services are still recovering."),
-    rejected: text("服务器拒绝了这台电脑的连接，自动重连已停止。请检查电脑绑定和其他正在运行的节点。", "The server rejected this computer’s connection. Automatic retries stopped. Check the pairing and other running nodes."),
-    upgrade_required: text("当前 IM 服务版本不兼容。请联系管理员升级 IM 后再重启本机服务。", "The IM server is incompatible. Ask an administrator to update IM before restarting the local service."),
+    retrying: text("本机节点暂时连不上 IM，正在自动重连。请检查网络或代理设置。", "This local node can’t reach IM. It’s reconnecting automatically. Check the network or proxy settings."),
+    recovering: text("已连上 IM，本机节点服务仍在恢复。", "Connected to IM. Local node services are still recovering."),
+    rejected: text("服务器拒绝了本机节点的连接，自动重连已停止。请检查节点绑定和其他正在运行的节点。", "The server rejected this node’s connection. Automatic retries stopped. Check the pairing and other running nodes."),
+    upgrade_required: text("当前 IM 服务版本不兼容。请联系管理员升级 IM 后再重启本机节点。", "The IM server is incompatible. Ask an administrator to update IM before restarting the local node."),
   };
   const operations = {
     catalog: text("能力读取", "Capability check"),
@@ -59,8 +58,6 @@ export function DesktopNodeDiagnostics({ status, nodeId, agents, text, onDetails
         <button type="button" className="desktop-btn compact" disabled={busy} onClick={refresh}>{text("重新检查", "Check again")}</button>
         {status.relay === "retrying" && <button type="button" className="desktop-btn compact" onClick={() => openDesktopNetworkProxyDialog()}>{text("网络代理", "Network proxy")}</button>}
         {status.relay === "rejected" && onGuide && <button type="button" className="desktop-btn compact" onClick={onGuide}>{text("查看接入指引", "View connection guide")}</button>}
-        {online && onDetails && status.inspections.some(item => !item.agent_id && item.operation === "catalog") &&
-          <button type="button" className="desktop-btn compact" onClick={onDetails}>{text("查看电脑设置", "Open computer settings")}</button>}
       </div>
     </div>
   );

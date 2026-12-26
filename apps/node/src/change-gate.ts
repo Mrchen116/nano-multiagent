@@ -13,11 +13,15 @@ export function createChangeGate(options: {
   let holding: string | undefined;
   return {
     updating: () => Boolean(holding),
-    async prepareChange(operationId: string) {
+    async prepareChange(operationId: string, opts?: { allowUnavailablePartitions?: boolean }) {
       if (holding && holding !== operationId) return false;
       holding = operationId;
-      if (!options.runtime.available || options.busy()) return false;
-      const result = (await options.runtime.request('update.prepare', { operationId })) as { ready: boolean };
+      const allowUnavailable = opts?.allowUnavailablePartitions === true;
+      if ((!allowUnavailable && !options.runtime.available) || options.busy()) return false;
+      const result = (await options.runtime.request(
+        'update.prepare',
+        allowUnavailable ? { operationId, allowUnavailablePartitions: true } : { operationId },
+      )) as { ready: boolean };
       const ready = result.ready && !options.busy();
       if (ready) await options.events.pauseAll();
       return ready;

@@ -20,6 +20,7 @@ import { RequireAuth } from "../features/auth/require-auth";
 import { MePage } from "../features/me/me-page";
 import { PeopleDirectoryPage } from "../features/people/people-directory-page";
 import { AccountPage } from "../features/settings/account/account-page";
+import { GeneralSettingsPage } from "../features/settings/general/general-settings-page";
 import { AgentCreatePage } from "../features/settings/agents/agent-create-page";
 import { AgentProfilePage } from "../features/settings/agents/agent-profile-page";
 import { AgentsListPage } from "../features/settings/agents/agents-list-page";
@@ -157,13 +158,14 @@ export const appRoutes: RouteObject[] = [
               }
             ]
           },
-          { path: "usage", element: <UsagePage /> },
+          { path: "general", element: <GeneralSettingsPage /> },
+          { path: "usage", element: <SoloHiddenTeamRoute><UsagePage /></SoloHiddenTeamRoute> },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
           { path: "remote-access", element: <RemoteAccessPage /> },
           { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
           {
             path: "policies",
-            element: <PoliciesPage />
+            element: <SoloHiddenTeamRoute><PoliciesPage /></SoloHiddenTeamRoute>
           },
           {
             path: "account",

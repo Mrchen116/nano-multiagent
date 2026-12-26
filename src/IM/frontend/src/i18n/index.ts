@@ -7,25 +7,36 @@ import zhResources from "./zh.json";
 export const I18N_STORAGE_KEY = "im_lang";
 
 export type Locale = "en" | "zh";
+export type LanguagePreference = "system" | Locale;
 const SUPPORTED: Locale[] = ["en", "zh"];
 
 function isSupported(value: string): value is Locale {
   return (SUPPORTED as string[]).includes(value);
 }
 
-function readPersistedLocale(): Locale {
-  if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") return "en";
+/** Detect the preferred UI locale from the OS / browser language list across both Web and Desktop. */
+export function detectSystemLocale(): Locale {
+  if (typeof window === "undefined" || !window.navigator) return "en";
+  const candidates =
+    Array.isArray(window.navigator.languages) && window.navigator.languages.length > 0
+      ? window.navigator.languages
+      : typeof window.navigator.language === "string" && window.navigator.language
+        ? [window.navigator.language]
+        : [];
+  const primary = candidates[0]?.trim().toLowerCase() ?? "";
+  return primary.startsWith("zh") ? "zh" : "en";
+}
+
+/** Read whether the user explicitly chose a locale or follows the OS / browser language. */
+export function getLanguagePreference(): LanguagePreference {
+  if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") return "system";
   const raw = window.localStorage.getItem(I18N_STORAGE_KEY);
-  if (raw && isSupported(raw)) return raw;
-  const win = window as Window & { __CREWDEN_DESKTOP__?: unknown };
-  if (
-    win.__CREWDEN_DESKTOP__ &&
-    typeof window.navigator?.language === "string" &&
-    window.navigator.language.toLowerCase().startsWith("zh")
-  ) {
-    return "zh";
-  }
-  return "en";
+  return raw && isSupported(raw) ? raw : "system";
+}
+
+function readPersistedLocale(): Locale {
+  const pref = getLanguagePreference();
+  return pref === "system" ? detectSystemLocale() : pref;
 }
 
 function syncDocumentLanguage(locale: Locale) {
@@ -58,7 +69,7 @@ export function getCurrentLanguage(): Locale {
 
 const languageListeners = new Set<(locale: Locale) => void>();
 
-/** Subscribe to explicit UI language switches triggered through `setLanguage`. */
+/** Subscribe to UI language switches triggered through `setLanguage` or `setLanguagePreference`. */
 export function subscribeLanguageChange(listener: (locale: Locale) => void): () => void {
   languageListeners.add(listener);
   return () => {
@@ -66,16 +77,43 @@ export function subscribeLanguageChange(listener: (locale: Locale) => void): () 
   };
 }
 
-export function setLanguage(next: Locale) {
-  if (!isSupported(next)) return;
+function applyLocale(next: Locale) {
   i18n.changeLanguage(next);
   syncDocumentLanguage(next);
-  if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
-    window.localStorage.setItem(I18N_STORAGE_KEY, next);
-  }
   for (const listener of languageListeners) {
     listener(next);
   }
+}
+
+export function setLanguage(next: Locale) {
+  if (!isSupported(next)) return;
+  if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
+    window.localStorage.setItem(I18N_STORAGE_KEY, next);
+  }
+  applyLocale(next);
+}
+
+/** Persist an explicit locale or clear the override so the UI follows the OS / browser language. */
+export function setLanguagePreference(next: LanguagePreference) {
+  if (next === "system") {
+    if (typeof window !== "undefined" && typeof window.localStorage?.removeItem === "function") {
+      window.localStorage.removeItem(I18N_STORAGE_KEY);
+    }
+    applyLocale(detectSystemLocale());
+    return;
+  }
+  setLanguage(next);
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("languagechange", () => {
+    if (getLanguagePreference() === "system") {
+      const detected = detectSystemLocale();
+      if (detected !== getCurrentLanguage()) {
+        applyLocale(detected);
+      }
+    }
+  });
 }
 
 export { useTranslation };

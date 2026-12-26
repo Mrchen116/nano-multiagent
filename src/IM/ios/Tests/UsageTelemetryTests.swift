@@ -147,6 +147,26 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(second?.enabled, true)
         XCTAssertEqual(second?.suspended, false)
     }
+
+    func testSummaryAvailableDecodesOptionalFlagSafely() throws {
+        let withTrue = try JSONDecoder().decode(
+            UsageConsent.self,
+            from: Data(#"{"enabled":false,"available":false,"receiver":"","policy_version":"1","retention_days":90,"scope":"current_server_account","generation":"","suspended":false,"summary_available":true}"#.utf8)
+        )
+        XCTAssertTrue(withTrue.summaryAvailable)
+
+        let withFalse = try JSONDecoder().decode(
+            UsageConsent.self,
+            from: Data(#"{"enabled":false,"available":false,"receiver":"","policy_version":"1","retention_days":90,"scope":"current_server_account","generation":"","suspended":false,"summary_available":false}"#.utf8)
+        )
+        XCTAssertFalse(withFalse.summaryAvailable)
+
+        let legacyOmitted = try JSONDecoder().decode(
+            UsageConsent.self,
+            from: Data(#"{"enabled":false,"available":false,"receiver":"","policy_version":"1","retention_days":90,"scope":"current_server_account","generation":"","suspended":false}"#.utf8)
+        )
+        XCTAssertFalse(legacyOmitted.summaryAvailable)
+    }
 }
 
 private actor UsageAccountTransport: HTTPTransport {

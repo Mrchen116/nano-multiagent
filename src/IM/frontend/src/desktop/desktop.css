@@ -1317,12 +1317,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  width: 72px;
+  gap: 2px;
+  width: 78px;
   min-height: 28px;
   margin-top: -22px;
   margin-bottom: -14px;
-  padding: 4px 5px;
+  margin-inline: -5px;
+  padding: 3px 4px;
   border-radius: 999px;
   border: 1px solid rgba(107, 67, 216, 0.18);
   background: #ffffff;
@@ -1343,7 +1344,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 52px;
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.desktop-rail-workspace-pill-chevron {
+  flex-shrink: 0;
+  color: var(--im-text-muted, #767d8d);
 }
 
 .desktop-bridge-modal-card {

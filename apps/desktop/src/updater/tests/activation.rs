@@ -210,11 +210,14 @@ async fn executes_pure_chat_hot_switch_foreign_owner_isolation_installer_downloa
     untrusted["release_base_url"] = json!(mirror);
     untrusted["download_url"] = json!(format!("{mirror}{pkg}"));
     untrusted["installer"]["download_url"] = json!(format!("{mirror}{inst_name}"));
-    for rejected in [json!("{"), untrusted] {
+    for (rejected, expected_code) in [
+        (json!("{"), "manifest_verification_failed"),
+        (untrusted, "release_source_untrusted"),
+    ] {
         *manifest_state.lock().unwrap() = rejected;
         let failure = check_for_updates(server.state.clone(), true).await;
         assert_eq!(failure.phase, "failed");
-        assert_eq!(failure.error_code.as_deref(), Some("manifest_verification_failed"));
+        assert_eq!(failure.error_code.as_deref(), Some(expected_code));
         assert_eq!(failure.current_version, "1.3.2");
     }
     *manifest_state.lock().unwrap() = published;

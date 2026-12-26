@@ -477,3 +477,150 @@ fn startup_gc_retains_active_rollback_and_linked_backing_dirs_while_pruning_orph
     );
     assert!(win_keep.contains("44444444"));
 }
+
+#[test]
+fn migrates_same_origin_private_release_bases_in_chains_and_separates_untrusted_vs_invalid_manifests() {
+    use super::release::{
+        load_trusted_release_config, migrate_same_origin_trusted_release_base,
+        parse_desktop_release_manifest_detailed, ManifestVerifyError,
+    };
+
+    let tmp = tempdir().unwrap();
+    let paths = DesktopPaths::resolve(&DesktopCliOptions {
+        isolated_root: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let make_manifest = |base_url: Option<&str>, download_override: Option<&str>| {
+        let base = base_url.unwrap_or("https://github.com/Mrchen116/nano-multiagent/releases/download/v1.6.0/");
+        json!({
+            "version": "1.6.0",
+            "source_commit": "a".repeat(40),
+            "sha256": "b".repeat(64),
+            "node_major": 24,
+            "pnpm_version": "11.7.0",
+            "updater_protocol": CURRENT_UPDATER_PROTOCOL,
+            "data_epoch": CURRENT_DATA_EPOCH,
+            "shell_protocol": CURRENT_DESKTOP_SHELL_PROTOCOL,
+            "size": 1024,
+            "package": "desktop-darwin-arm64.json",
+            "platform": "desktop-darwin-arm64",
+            "release_base_url": base_url,
+            "download_url": download_override.unwrap_or(&format!("{base}desktop-darwin-arm64.json")),
+            "installer": {
+                "download_url": format!("{base}Crewden-Desktop-arm64.dmg"),
+                "sha256": "c".repeat(64),
+                "size": 2048
+            }
+        })
+    };
+
+    // 1. Official install (no private defaults): never migrates, and valid private manifest -> UntrustedReleaseSource.
+    assert!(!migrate_same_origin_trusted_release_base(
+        &paths,
+        None,
+        "http://192.168.1.10:8000",
+        "http://192.168.1.20:8000",
+        "team-1",
+    )
+    .unwrap());
+    let official_trust = load_trusted_release_config(&paths, None);
+    assert_eq!(
+        parse_desktop_release_manifest_detailed(
+            &make_manifest(Some("http://192.168.1.20:8000/downloads/"), None),
+            "desktop-darwin-arm64",
+            &official_trust,
+        )
+        .unwrap_err(),
+        ManifestVerifyError::UntrustedReleaseSource
+    );
+    // Corrupt manifest even from an untrusted source -> InvalidManifest (Step 2 precedes Step 3).
+    assert_eq!(
+        parse_desktop_release_manifest_detailed(
+            &make_manifest(
+                Some("http://192.168.1.20:8000/downloads/"),
+                Some("http://192.168.1.20:8000/wrong.json"),
+            ),
+            "desktop-darwin-arm64",
+            &official_trust,
+        )
+        .unwrap_err(),
+        ManifestVerifyError::InvalidManifest
+    );
+    // Public plain HTTP release_base_url -> InvalidManifest (Step 1 rejects insecure public HTTP).
+    assert_eq!(
+        parse_desktop_release_manifest_detailed(
+            &make_manifest(Some("http://example.com/downloads/"), None),
+            "desktop-darwin-arm64",
+            &official_trust,
+        )
+        .unwrap_err(),
+        ManifestVerifyError::InvalidManifest
+    );
+
+    // 2. Private install with same-origin release base: IP1 -> IP2 -> IP3 chain works and preserves hops.
+    fs::write(
+        paths.desktop_defaults_path(),
+        serde_json::to_vec(&json!({
+            "default_im_origin": "http://192.168.1.10:8000",
+            "trusted_release_base_url": "http://192.168.1.10:8000/downloads",
+            "allow_private_http_release_base": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Unrelated origin does NOT migrate independent release server.
+    assert!(!migrate_same_origin_trusted_release_base(
+        &paths,
+        None,
+        "http://192.168.1.99:8000",
+        "http://192.168.1.88:8000",
+        "team-other",
+    )
+    .unwrap());
+
+    assert!(migrate_same_origin_trusted_release_base(
+        &paths,
+        None,
+        "http://192.168.1.10:8000",
+        "http://192.168.1.20:8000",
+        "team-1",
+    )
+    .unwrap());
+    assert!(migrate_same_origin_trusted_release_base(
+        &paths,
+        None,
+        "http://192.168.1.20:8000",
+        "http://192.168.1.30:8000",
+        "team-1",
+    )
+    .unwrap());
+
+    let migrated_trust = load_trusted_release_config(&paths, None);
+    for expected_base in [
+        "http://192.168.1.10:8000/downloads/",
+        "http://192.168.1.20:8000/downloads/",
+        "http://192.168.1.30:8000/downloads/",
+    ] {
+        assert!(
+            parse_desktop_release_manifest_detailed(
+                &make_manifest(Some(expected_base), None),
+                "desktop-darwin-arm64",
+                &migrated_trust,
+            )
+            .is_ok(),
+            "expected {expected_base} to be trusted"
+        );
+    }
+    // Unmigrated private IP still reports UntrustedReleaseSource.
+    assert_eq!(
+        parse_desktop_release_manifest_detailed(
+            &make_manifest(Some("http://192.168.1.40:8000/downloads/"), None),
+            "desktop-darwin-arm64",
+            &migrated_trust,
+        )
+        .unwrap_err(),
+        ManifestVerifyError::UntrustedReleaseSource
+    );
+}

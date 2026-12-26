@@ -37,7 +37,7 @@ describe("DisplayPreferencesCard", () => {
     expect(screen.getByText("界面与显示")).toBeInTheDocument();
     const langSelect = screen.getByTestId("display-pref-language") as HTMLSelectElement;
     expect(langSelect.value).toBe("zh");
-    expect(Array.from(langSelect.options).map(o => o.textContent)).toEqual(["简体中文", "English"]);
+    expect(Array.from(langSelect.options).map(o => o.value)).toEqual(["system", "zh", "en"]);
     expect(screen.queryByTestId("display-pref-zoom-row")).not.toBeInTheDocument();
     expect(screen.queryByText(/聊天文字大小|Chat font size/i)).not.toBeInTheDocument();
 
@@ -45,6 +45,9 @@ describe("DisplayPreferencesCard", () => {
     expect(getCurrentLanguage()).toBe("en");
     expect(window.localStorage.getItem(I18N_STORAGE_KEY)).toBe("en");
     expect(screen.getByText("Display & Interface")).toBeInTheDocument();
+
+    fireEvent.change(langSelect, { target: { value: "system" } });
+    expect(window.localStorage.getItem(I18N_STORAGE_KEY)).toBeNull();
   });
 
   it("renders 7-stop zoom controls with platform hints, mutations, and boundary disabled states on Desktop", async () => {
@@ -64,7 +67,8 @@ describe("DisplayPreferencesCard", () => {
     render(<DisplayPreferencesCard />);
 
     expect(screen.getByTestId("display-pref-zoom-row")).toBeInTheDocument();
-    expect(screen.getByText(/⌘ \+ \/ ⌘ - \/ ⌘ 0/)).toBeInTheDocument();
+    expect(screen.getByText("调整主窗口显示比例。")).toBeInTheDocument();
+    expect(screen.queryByText(/顶部「显示」菜单|⌘ \+/)).not.toBeInTheDocument();
 
     const select = screen.getByTestId("display-zoom-select") as HTMLSelectElement;
     const zoomOutBtn = screen.getByTestId("display-zoom-out-btn") as HTMLButtonElement;
@@ -115,7 +119,7 @@ describe("DisplayPreferencesCard", () => {
     await waitFor(() => expect(resetBtn).toBeDisabled());
   });
 
-  it("shows Windows Ctrl shortcut hint on win32-x64", () => {
+  it("renders consistent concise zoom description and state on win32-x64", () => {
     setDesktopBootContextForTest({
       imOrigin: "https://im.example.com",
       contextEpoch: 1,
@@ -124,7 +128,7 @@ describe("DisplayPreferencesCard", () => {
     });
 
     render(<DisplayPreferencesCard />);
-    expect(screen.getByText(/Ctrl \+ \/ Ctrl - \/ Ctrl 0/)).toBeInTheDocument();
+    expect(screen.getByText("调整主窗口显示比例。")).toBeInTheDocument();
     expect((screen.getByTestId("display-zoom-select") as HTMLSelectElement).value).toBe("110");
   });
 });

@@ -33,7 +33,7 @@ while true; do
       cloud:*)
         reason=${result#cloud:}
         case "$reason" in
-          production|disk|memory|cpu|sample|idle|setup|download|sync|install|resolve|boot|busy-timeout|unavailable|policy|volume) break ;;
+          disk|memory|cpu|sample|idle|setup|download|sync|install|resolve|boot|busy-timeout|unavailable|policy|volume) break ;;
           *) echo "::error::Unknown Mini interruption"; exit 1 ;;
         esac ;;
       '') ;;

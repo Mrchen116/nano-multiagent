@@ -183,11 +183,13 @@ def test_desktop_shell_protocol_versions() -> None:
     win_proto = spec["platforms"]["desktop-win32-x64"]["shell_protocol"]
     assert mac_proto == 7
     assert win_proto == 8
-    assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == mac_proto
+    assert (
+        builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == mac_proto
+    )
     assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == win_proto
-    generated_local = (
-        ROOT / "apps/desktop/src/generated_desktop_local.rs"
-    ).read_text(encoding="utf-8")
+    generated_local = (ROOT / "apps/desktop/src/generated_desktop_local.rs").read_text(
+        encoding="utf-8"
+    )
     assert (
         f'pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") {{ {win_proto} }} else {{ {mac_proto} }};'
         in generated_local

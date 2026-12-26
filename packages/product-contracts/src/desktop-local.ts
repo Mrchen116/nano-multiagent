@@ -68,7 +68,7 @@ const updaterPhase = z.enum([
 ]);
 const updaterMode = z.enum(['hot_bundle', 'installer']);
 const updaterErrorCode = z.enum([
-  'network_unreachable', 'manifest_verification_failed', 'verification_failed',
+  'network_unreachable', 'manifest_verification_failed', 'release_source_untrusted', 'verification_failed',
   'disk_or_unpack_failed', 'installer_network_interrupted', 'installer_http_error',
   'installer_unexpected_content', 'installer_size_mismatch', 'installer_hash_mismatch',
   'installer_write_failed', 'installer_launch_failed', 'switch_rolled_back',
