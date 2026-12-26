@@ -405,6 +405,16 @@
   flex-wrap: wrap;
 }
 
+@media (max-width: 1023px) and (min-width: 768px) {
+  .company-content { padding: 24px 20px; }
+  .company-directory { overflow-x: auto; }
+  .company-columns {
+    grid-template-columns: minmax(150px, 1.4fr) 72px 84px minmax(112px, auto);
+    gap: 12px;
+    padding-inline: 16px;
+  }
+}
+
 @media (max-width: 767px) {
   .company-content { padding: 24px 18px; }
   .company-heading { align-items: flex-start; gap: 16px; margin-bottom: 22px; }

@@ -134,44 +134,31 @@ struct MeView: View {
 
     @ViewBuilder private var teamAccess: some View {
         if user.accountEnabled && user.team?.isSimplified(soloMode: soloMode) != true {
-            NavigationLink {
-                CrewdenFormPage {
-                    CrewdenSection(L("团队管理", "Team")) {
-                        if user.canManageTeam {
-                            NavigationLink {
-                                SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated)
-                            } label: {
-                                CrewdenNavRow(
-                                    title: L("团队成员", "Team members"),
-                                    subtitle: L("邀请成员加入、审批与权限管理", "Invite teammates, approve & manage members"),
-                                    symbol: "person.2.fill",
-                                    tone: .brand,
-                                    exactAccessibilityLabel: L("团队成员", "Team members")
-                                )
-                            }
-                            .buttonStyle(.plain)
+            let teamTitle = user.team?.name ?? L("我的团队", "My team")
+            if user.canManageTeam {
+                NavigationLink {
+                    CrewdenFormPage {
+                        CrewdenSection(L("团队管理", "Team")) {
+                            NavigationLink { SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated) } label: {
+                                CrewdenNavRow(title: L("团队成员", "Team members"), subtitle: L("邀请成员加入、审批与权限管理", "Invite teammates, approve & manage members"), symbol: "person.2.fill", tone: .brand, exactAccessibilityLabel: L("团队成员", "Team members"))
+                            }.buttonStyle(.plain)
                             CrewdenDivider()
+                            NavigationLink { SettingsPoliciesView(client: client, isAdmin: true) } label: {
+                                CrewdenNavRow(title: L("存储容量", "Storage capacity"), subtitle: L("查看服务附件占用与各成员用量", "View service attachment usage & member quotas"), symbol: "internaldrive", tone: .neutral, exactAccessibilityLabel: L("存储容量", "Storage capacity"))
+                            }.buttonStyle(.plain)
                         }
-                        NavigationLink {
-                            SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
-                        } label: {
-                            CrewdenNavRow(
-                                title: L("团队设置", "Team settings"),
-                                subtitle: L("默认模型、审计级别与存储配额", "Default model, audit & storage quotas"),
-                                symbol: "slider.horizontal.3",
-                                tone: .neutral,
-                                exactAccessibilityLabel: L("团队设置", "Team settings")
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    }.navigationTitle(L("我的团队", "My team")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
+                } label: {
+                    CrewdenDestination(title: teamTitle, symbol: "person.2", detail: settingsTeamRole(user.team_role))
                 }
-                .navigationTitle(L("我的团队", "My team"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar(.hidden, for: .tabBar)
-            } label: {
-                CrewdenDestination(title: user.team?.name ?? L("我的团队", "My team"), symbol: "person.2",
-                    detail: settingsTeamRole(user.team_role))
+            } else {
+                // Non-admins see a static team identity row instead of navigating into an empty admin page.
+                HStack(spacing: 14) {
+                    Image(systemName: "person.2").font(.title3).frame(width: 28).accessibilityHidden(true)
+                    Text(teamTitle).font(.body.weight(.medium))
+                    Spacer()
+                    Text(settingsTeamRole(user.team_role)).font(.subheadline).foregroundStyle(.secondary)
+                }.foregroundStyle(NanoTheme.ink).padding(.vertical, 16)
             }
         }
     }

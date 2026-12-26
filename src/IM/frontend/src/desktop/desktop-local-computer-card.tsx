@@ -35,7 +35,7 @@ import {
 } from "./desktop-api";
 import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient, subscribeDesktopBootContext } from "./desktop-context";
 import { DesktopNodeDiagnostics, hasLocalIssues } from "./desktop-node-diagnostics";
-import { DesktopNetworkProxyEditor } from "./desktop-network-proxy-dialog";
+import { DesktopProxySummaryRow } from "../features/settings/general/general-settings-page";
 import {
   localizeProxyErrorCode,
   sanitizeUiErrorText,
@@ -57,8 +57,8 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
   }
   if (code === "unregistered_approval_model" || raw.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选安全审核模型尚未在本机注册，请先在「AI 模型与 API」中添加或恢复默认跟随。"
-      : "The selected safety review model is not registered yet; add it in AI Models & API or reset to default.";
+      ? "所选安全审核模型尚未在本机注册，请先在「模型」中添加或恢复默认跟随。"
+      : "The selected safety review model is not registered yet; add it in Models or reset to default.";
   }
   if (code === "invalid_env_var" || raw.includes("environment variable") || raw.includes("managed automatically")) {
     return zh
@@ -139,7 +139,6 @@ export function DesktopLocalComputerCard({
   aliasError,
   onResetAliasError,
   onOpenRecovery,
-  onOpenDetails,
   defaultPairBrowserOpen,
 }: {
   nodes: NodeSettingsProfile[];
@@ -148,7 +147,6 @@ export function DesktopLocalComputerCard({
   aliasError: boolean;
   onResetAliasError(): void;
   onOpenRecovery?(nodeId: string): void;
-  onOpenDetails?(nodeId: string): void;
   defaultPairBrowserOpen?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -672,7 +670,6 @@ export function DesktopLocalComputerCard({
 
       {diagnostics && hasIssues && <DesktopNodeDiagnostics status={diagnostics} nodeId={inspect.node_id!} agents={inspect.agents} text={text}
         online={sessionMode === "online"} busy={inspectQuery.isFetching || lifecycleMutation.isPending} refresh={recheck}
-        onDetails={matchedNode && onOpenDetails ? () => onOpenDetails(matchedNode.node_id) : undefined}
         onGuide={onOpenRecovery ? () => onOpenRecovery(inspect.node_id!) : undefined} />}
 
       {formattedNodeError && (
@@ -953,7 +950,7 @@ export function DesktopLocalComputerCard({
                 "Manage outbound proxy routing for Crewden Desktop, local node, web fetching, and CLI tools. Follows OS proxy by default and hot-applies without restart.",
               )}
             </p>
-            {advancedOpen && <DesktopNetworkProxyEditor variant="card" />}
+            {advancedOpen && <DesktopProxySummaryRow testId="local-node-proxy-summary" />}
           </div>
 
           <div className="local-panel-box full" data-testid="desktop-guardrail-model-section">

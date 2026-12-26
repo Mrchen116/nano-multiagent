@@ -49,7 +49,7 @@ struct UsageConsentSection: View {
                     .accessibilityIdentifier("usage-consent-retry")
                     .disabled(busy)
                 }
-                if viewer?.canManageTeam == true {
+                if viewer?.canManageTeam == true && consent?.summaryAvailable == true {
                     Link(L("在网页中查看产品使用统计", "View product statistics on the web"), destination: client.baseURL.appendingPathComponent("settings/usage"))
                 }
                 if busy { ProgressView() }

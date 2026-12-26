@@ -21,6 +21,7 @@ export type InAppImRouteKind =
   | "settings_remote_access"
   | "settings_company"
   | "settings_policies"
+  | "settings_general"
   | "settings_account"
   | "people"
   | "people_profile"
@@ -277,6 +278,8 @@ function matchMainAppPath(
           return { kind: "settings_company" };
         case "policies":
           return { kind: "settings_policies" };
+        case "general":
+          return { kind: "settings_general" };
         case "account":
           return { kind: "settings_account" };
         default:
@@ -530,6 +533,8 @@ export function formatFriendlyInAppLink(
       return { label: t("chat.inAppLinks.company"), icon: "users", isEntityName: false };
     case "settings_policies":
       return { label: t("chat.inAppLinks.policies"), icon: "shield", isEntityName: false };
+    case "settings_general":
+      return { label: t("chat.inAppLinks.general"), icon: "sliders-horizontal", isEntityName: false };
     case "settings_account":
     case "me":
       return { label: t("chat.inAppLinks.account"), icon: "user-cog", isEntityName: false };
