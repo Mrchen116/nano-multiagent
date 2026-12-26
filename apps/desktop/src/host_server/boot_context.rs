@@ -16,6 +16,10 @@ pub(super) fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cf
         "imOrigin": cfg.im_origin,
         "contextEpoch": cfg.context_epoch,
         "platform": current_desktop_platform_id(),
+        "shellProtocol": crate::updater::CURRENT_DESKTOP_SHELL_PROTOCOL,
+        "capabilities": {
+            "imageViewer": true,
+        },
         "seedReady": state.is_seed_ready(),
         "seedError": state.seed_error(),
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
