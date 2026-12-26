@@ -44,6 +44,17 @@ export class KnowledgeUpdates {
       const binding = this.options.store.bindingForSession(review.rootSessionId);
       const agent = this.options.agents.find(agent => agent.agentId === review.agentId && agent.mode === 'global');
       if (binding?.agentId !== review.agentId || !agent) continue;
+      const startEventId = `dreaming:${review.id}:start`;
+      // Skip historical already-ended Dreaming runs whose turn was previously recorded and pruned,
+      // so upgrade detail backfill cannot revive them as incomplete `status='unknown'` rows.
+      if (
+        review.kind === 'dreaming'
+        && review.endedAt
+        && this.options.inbox.hasWorkEvent(startEventId)
+        && !this.options.inbox.workStore.hasTurn(review.childSessionId, review.id)
+      ) {
+        continue;
+      }
       // Work authorization needs only the trusted identity link. Session bodies
       // stay demand-loaded and the model's subagent catalog stays untouched.
       const stageTitle = review.kind === 'dreaming' ? review.title : undefined;
@@ -58,7 +69,7 @@ export class KnowledgeUpdates {
         } });
       if (review.kind === 'dreaming') {
         const identity = { root_agent_id: review.agentId, session_id: review.childSessionId, turn_id: review.id };
-        this.options.inbox.append({ ...identity, event_id: `dreaming:${review.id}:start`, type: 'turn_started',
+        this.options.inbox.append({ ...identity, event_id: startEventId, type: 'turn_started',
           observed_at: new Date(review.at).toISOString(), payload: { origin: 'dreaming', started_at: new Date(review.at).toISOString() } });
         let childSynced = false;
         try {

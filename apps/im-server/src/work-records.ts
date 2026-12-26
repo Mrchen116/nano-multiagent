@@ -1468,9 +1468,9 @@ export class WorkRecords {
       pruneCompletedNonIndexEvents?: boolean;
     },
   ): { evictedTurns: number; prunedEvents: number } {
-    const mainTurnsCap = options?.mainTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMainTurns;
-    const childTurnsCap = options?.childTurns ?? WORK_STORAGE_BOUNDS.imSkeletonChildTurns;
     const maxTurnsCap = options?.maxTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent;
+    const mainTurnsCap = Math.max(0, Math.min(options?.mainTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMainTurns, maxTurnsCap));
+    const childTurnsCap = options?.childTurns ?? WORK_STORAGE_BOUNDS.imSkeletonChildTurns;
     const eventWindowMs = options?.eventWindowMs ?? WORK_STORAGE_BOUNDS.imWorkEventsWindowMs;
     const nowMs = options?.nowMs ?? Date.now();
     const pruneCompletedNonIndexEvents = options?.pruneCompletedNonIndexEvents ?? true;
@@ -1547,15 +1547,15 @@ export class WorkRecords {
         if (t.scope === 'global_main' && keepKeys.has(turnKey(t.session_id, t.turn_id))) mainKept++;
       }
 
-      // First allocate budget to newest global_main turns up to mainTurnsCap.
+      // First guarantee newest global_main turns up to mainTurnsCap so non-main active/unknown bursts cannot starve main history.
       for (const t of turns) {
         if (t.scope !== 'global_main') continue;
         const key = turnKey(t.session_id, t.turn_id);
         if (keepKeys.has(key)) continue;
-        if (mainKept < mainTurnsCap && remainingBudget > 0) {
+        if (mainKept < mainTurnsCap) {
           keepKeys.add(key);
           mainKept++;
-          remainingBudget--;
+          if (remainingBudget > 0) remainingBudget--;
         }
       }
 

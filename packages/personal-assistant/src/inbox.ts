@@ -1825,12 +1825,18 @@ export class InboxStore {
     if (seq === undefined || (this.workCut(event.session_id)?.throughSeq ?? -1) >= seq) this.append(event);
     else this.db.prepare('INSERT OR IGNORE INTO work_waiting_facts VALUES(?,?,?,?)').run(event.session_id, seq, event.event_id, JSON.stringify(event));
   }
+  /** Return whether an event_id has already been persisted in journal or durable work dedup. */
+  hasWorkEvent(eventId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(eventId)
+        || this.workStore.hasDedupEvent(eventId),
+    );
+  }
   append(event: WorkDraft): void {
     let appendedEvent: WorkJournalEvent | null = null;
     writeTransaction(this.db, () => {
       if (typeof event.root_agent_id === 'string' && event.root_agent_id && this.deletedAgent(event.root_agent_id)) return;
-      if (typeof event.event_id === 'string' && event.event_id &&
-        (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id) || this.workStore.hasDedupEvent(event.event_id))) return;
+      if (typeof event.event_id === 'string' && event.event_id && this.hasWorkEvent(event.event_id)) return;
       const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
       const seq = this.journalSeq + 1;
       const body = JSON.stringify({ ...bounded, seq });

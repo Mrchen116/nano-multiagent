@@ -366,4 +366,37 @@ describe('M2 IM Tier 2 skeleton ring buffer, canonical_seq, revisions & exemptio
       `[Tier2-Benchmark] logical=${(logicalBytesPerAgent / 1024).toFixed(1)}KB/agent (${((logicalBytesPerAgent * 4000) / (1024 * 1024)).toFixed(1)}MB@4k) | marginal_sqlite=${(marginalPhysicalPerAgent / 1024).toFixed(1)}KB/agent (${((marginalPhysicalPerAgent * 4000) / (1024 * 1024)).toFixed(1)}MB@4k) | raw_db=${(finalDbBytes / 1024).toFixed(1)}KB (baseline=${(baselineDbBytes / 1024).toFixed(1)}KB)`,
     );
   }, 60_000);
+
+  test('preserves the 20-turn global_main floor even when >30 non-main active/unknown turns exist within TTL', async () => {
+    const { app, db, postBatch } = await setupServer(['agent-a']);
+    const work = app.im.gateway.work;
+    work.register('agent-a', 'main', 'node-1', { scope: 'global_main' });
+    const baseMs = Date.now() - 120_000;
+    const ts = (offsetSec: number) => new Date(baseMs + offsetSec * 1000).toISOString();
+    let seq = 1;
+
+    const reg = { seq: seq++, event_id: 'reg-floor', root_agent_id: 'agent-a', session_id: 'main', type: 'session_registered', observed_at: ts(0), payload: { scope: 'global_main' } };
+    expect((await postBatch('j-floor', 1, [reg])).statusCode).toBe(200);
+
+    for (let m = 1; m <= 25; m++) {
+      const mt = makeTurnEvents('agent-a', 'main', `main-${m}`, seq, { skeleton: true, observedAt: ts(m) });
+      expect((await postBatch('j-floor', seq, mt)).statusCode).toBe(200);
+      seq += mt.length;
+    }
+
+    // Seed 35 fresh non-main unknown turns (within TTL) so keepKeys.size > maxTurnsCap (30).
+    for (let c = 1; c <= 35; c++) {
+      const sid = `child-unk-${c}`;
+      db.prepare(`INSERT INTO agent_work_sessions VALUES(?,'agent-a','node-1','subagent','main',?)`)
+        .run(sid, JSON.stringify({ scope: 'subagent', parent_session_id: 'main', child_agent_id: sid, has_turns: true, latest_turn_id: `cu-${c}`, latest_turn_status: 'unknown', latest_turn_seq: seq }));
+      db.prepare(`INSERT INTO agent_work_turns VALUES(?,?,?,?)`)
+        .run(sid, `cu-${c}`, seq++, JSON.stringify({ session_id: sid, turn_id: `cu-${c}`, status: 'unknown', usage: null, source_refs: [], started_at: ts(50) }));
+    }
+
+    work.pruneAgentRingBuffer('agent-a', { nowMs: Date.now() });
+    const mainTurns = (db.prepare("SELECT turn_id FROM agent_work_turns WHERE session_id='main' ORDER BY seq DESC").all() as { turn_id: string }[]).map(r => r.turn_id);
+    expect(mainTurns).toHaveLength(20);
+    expect(mainTurns[0]).toBe('main-25');
+    expect(mainTurns.at(-1)).toBe('main-6');
+  });
 });
