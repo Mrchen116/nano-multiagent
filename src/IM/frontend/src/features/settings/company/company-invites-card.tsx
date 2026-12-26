@@ -67,7 +67,7 @@ export function CompanyInvitesCard() {
   const { t } = useTranslation();
   const zh = getCurrentLanguage() === "zh";
   const text = (cn: string, en: string) => (zh ? cn : en);
-  const { isSoloInstance } = useSoloWorkspaceState();
+  const { isSoloInstance, isSoloOwnerSession } = useSoloWorkspaceState();
   const client = useQueryClient();
   const { config } = useAuthConfig();
   const mode = (config ?? DEFAULT_AUTH_CONFIG).registration_mode;
@@ -214,16 +214,22 @@ export function CompanyInvitesCard() {
         </div>
 
         {mode === "closed" && (
-          <div className="company-invite-mode-callout" role="note">
+          <div className="company-invite-mode-callout" role="note" data-testid="company-invite-closed-callout">
             <span>
               {text(
-                "当前团队已关闭新成员注册，分享链接前需先开启「邀请注册」。",
-                "New registrations are currently closed. Enable invite-only registration before sharing links.",
+                "当前团队已关闭新成员注册，分享链接前需先开启新成员加入。",
+                "New registrations are currently closed. Enable member sign-up before sharing links.",
               )}
             </span>
-            <Link to="/settings/policies" className="font-semibold underline">
-              {text("前往开启 →", "Enable in policies →")}
-            </Link>
+            {isSoloOwnerSession ? (
+              <Link to="/settings/remote-access" className="font-semibold underline">
+                {text("前往「多设备与远程」开启 →", "Enable in Multi-device & remote →")}
+              </Link>
+            ) : (
+              <span className="font-medium">
+                {text("请联系服务部署管理员开启邀请注册。", "Contact your deployment administrator to enable registrations.")}
+              </span>
+            )}
           </div>
         )}
 

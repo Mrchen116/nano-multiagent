@@ -164,7 +164,7 @@ describe("account settings", () => {
     expect(screen.queryByTestId("account-save-footer")).toBeNull();
     expect(screen.queryByLabelText(/default entry node/i)).toBeNull();
     expect(
-      screen.getByRole("link", { name: /manage computers/i }),
+      screen.getByTestId("settings-nav-nodes"),
     ).toHaveAttribute("href", "/settings/nodes");
     expect(
       screen.queryByTestId("account-owned-node-node-app-01"),
@@ -281,7 +281,7 @@ describe("account settings", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/account"] });
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /manage computers/i }),
+      screen.getByTestId("settings-nav-nodes"),
     ).toBeInTheDocument();
     available = true;
     await userEvent.click(screen.getByRole("button", { name: /retry/i }));

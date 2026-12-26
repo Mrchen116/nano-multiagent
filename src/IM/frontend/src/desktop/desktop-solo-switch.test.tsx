@@ -132,7 +132,7 @@ describe("Crewden Desktop Solo UI simplification & bidirectional workspace switc
     expect(await screen.findByDisplayValue("我")).toBeInTheDocument();
     expect(screen.queryByText(/修改密码|登录与安全|Password/)).toBeNull();
     expect(screen.queryByRole("link", { name: /加入团队|申请加入/ })).toBeNull();
-    expect(screen.getByTestId("account-connect-team-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-nav-remote")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /同事|通讯录|People/ })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "我" }));
@@ -146,7 +146,7 @@ describe("Crewden Desktop Solo UI simplification & bidirectional workspace switc
       initialEntries: ["/settings/nodes"],
       auth: SOLO_USER,
     });
-    expect(await screen.findByRole("heading", { name: "我的电脑" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "节点" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /连接节点|连接电脑|添加电脑/ })).toBeNull();
     nodesRender.unmount();
 

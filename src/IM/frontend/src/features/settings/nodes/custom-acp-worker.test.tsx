@@ -286,11 +286,14 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     const summary = await screen.findByText(/高级运行设置/);
     await user.click(summary);
 
-    // Dirty the unified proxy mode & manual proxy URL before opening the custom ACP modal
-    await user.click(await screen.findByTestId("desktop-proxy-mode-manual"));
-    const proxyInput = screen.getByLabelText("代理地址") as HTMLInputElement;
-    await user.type(proxyInput, "http://127.0.0.1:7899");
-    expect(proxyInput.value).toBe("http://127.0.0.1:7899");
+    // Dirty an unsaved node environment variable draft before opening the custom ACP modal
+    // (network proxy now opens via a single unified modal from local-node-proxy-summary without dual-save conflicts)
+    expect(await screen.findByTestId("local-node-proxy-summary")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /\+ 添加变量/ }));
+    const envNameInputs = screen.getAllByLabelText("环境变量名") as HTMLInputElement[];
+    const envValInputs = screen.getAllByLabelText("环境变量值") as HTMLInputElement[];
+    await user.type(envNameInputs[envNameInputs.length - 1]!, "CUSTOM_FLAG");
+    await user.type(envValInputs[envValInputs.length - 1]!, "keep_me");
 
     // Add custom ACP worker via modal
     await user.click(screen.getByTestId("desktop-add-custom-acp-btn"));
@@ -300,9 +303,9 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
 
     await waitFor(() => expect(upsertDesktopSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("desktop-worker-row-acp:opencode")).toBeInTheDocument();
-    // Unsaved proxy draft MUST NOT be reset!
-    expect((screen.getByLabelText("代理地址") as HTMLInputElement).value).toBe("http://127.0.0.1:7899");
-    expect(screen.getByTestId("desktop-proxy-mode-manual")).toHaveAttribute("aria-checked", "true");
+    // Unsaved env draft MUST NOT be reset!
+    expect((screen.getAllByLabelText("环境变量名").at(-1) as HTMLInputElement).value).toBe("CUSTOM_FLAG");
+    expect((screen.getAllByLabelText("环境变量值").at(-1) as HTMLInputElement).value).toBe("keep_me");
   });
 
   it("displays node-enabled custom acp:<slug> engines in WorkerPolicyField and allows setting default", async () => {

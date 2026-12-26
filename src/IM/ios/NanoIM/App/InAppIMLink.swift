@@ -268,7 +268,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             return text("成员管理", "Team members")
 
         case .settingsPolicies:
-            return text("用量与规则", "Usage & policies")
+            return text("存储容量", "Storage capacity")
 
         case .settingsAccount:
             return text("账号设置", "Account settings")

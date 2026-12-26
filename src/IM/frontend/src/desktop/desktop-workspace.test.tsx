@@ -51,7 +51,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
-    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接本机节点"}));
     expect(await screen.findByTestId("desktop-local-computer-card")).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent("Error: startup database unavailable");
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
@@ -74,10 +74,10 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({routes: appRoutes, initialEntries: ["/settings/nodes"]});
-    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接本机节点"}));
     expect(await screen.findByRole("button", {name: "重新检查"})).toBeEnabled();
     expect(screen.queryByTestId("desktop-local-computer-card")).toBeNull();
-    expect(screen.queryByRole("button", {name: "连接这台电脑"})).toBeNull();
+    expect(screen.queryByRole("button", {name: "连接本机节点"})).toBeNull();
   });
 
   it.each([
@@ -388,24 +388,26 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       worker_runtime: "dsh",
     });
 
-    // Unified machine-wide Desktop proxy editor inside local card never echoes plaintext password,
-    // supports socks5://, rejects socks://, auto-splits pasted credentials, and hot-applies with ZERO node restart.
-    const proxyInput = (await within(localCard).findByLabelText("代理地址")) as HTMLInputElement;
-    const proxyUserInput = within(localCard).getByLabelText("代理账号（可选）") as HTMLInputElement;
-    const proxyPassInput = within(localCard).getByLabelText("代理密码（可选）") as HTMLInputElement;
+    // Local card shows read-only active proxy route summary (no nested dual-save form) and opens the unified proxy modal.
+    expect(await within(localCard).findByTestId("local-node-proxy-summary-route")).toHaveTextContent("http://127.0.0.1:7890");
+    await user.click(within(localCard).getByTestId("local-node-proxy-summary-configure"));
+    const proxyDialog = await screen.findByRole("dialog");
+    const proxyInput = (await within(proxyDialog).findByLabelText("代理地址")) as HTMLInputElement;
+    const proxyUserInput = within(proxyDialog).getByLabelText("代理账号（可选）") as HTMLInputElement;
+    const proxyPassInput = within(proxyDialog).getByLabelText("代理密码（可选）") as HTMLInputElement;
     expect(proxyInput).toBeEnabled();
     expect(proxyUserInput).toHaveValue("w00123");
     expect(proxyPassInput).toHaveValue("");
     expect(proxyPassInput.type).toBe("password");
-    expect(within(localCard).getByTestId("desktop-proxy-password-status")).toHaveTextContent("已保存密码（留空沿用）");
-    expect(within(localCard).getByTestId("desktop-network-proxy-status")).toHaveTextContent("http://127.0.0.1:7890");
+    expect(within(proxyDialog).getByTestId("desktop-proxy-password-status")).toHaveTextContent("已保存密码（留空沿用）");
+    expect(within(proxyDialog).getByTestId("desktop-network-proxy-status")).toHaveTextContent("http://127.0.0.1:7890");
 
     // Invalid socks:// scheme is intercepted upfront while preserving user draft.
     await user.clear(proxyInput);
     await user.type(proxyInput, "socks://127.0.0.1:1080");
     expect(probePayloads).toHaveLength(0);
-    await user.click(within(localCard).getByTestId("desktop-network-proxy-save-btn"));
-    expect(await within(localCard).findByTestId("desktop-network-proxy-save-error")).toHaveTextContent(/不支持 socks:\/\//);
+    await user.click(within(proxyDialog).getByTestId("desktop-network-proxy-save-btn"));
+    expect(await within(proxyDialog).findByTestId("desktop-network-proxy-save-error")).toHaveTextContent(/不支持 socks:\/\//);
     expect(savedNetworkProxyPayloads).toHaveLength(0);
     expect(proxyInput).toHaveValue("socks://127.0.0.1:1080");
 
@@ -418,7 +420,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(proxyInput).toHaveValue("http://proxyhk.huawei.com:8080");
     expect(proxyUserInput).toHaveValue("w00456");
     expect(proxyPassInput).toHaveValue("P@ss:99");
-    await user.click(within(localCard).getByTestId("desktop-network-proxy-save-btn"));
+    await user.click(within(proxyDialog).getByTestId("desktop-network-proxy-save-btn"));
     await waitFor(() => expect(savedNetworkProxyPayloads).toHaveLength(1));
     expect(savedNetworkProxyPayloads[0]).toMatchObject({
       expected_revision: 1,
@@ -430,7 +432,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       },
     });
     expect(savedConfigPayloads).toHaveLength(1);
-    expect(proxyPassInput).toHaveValue("");
+    await user.keyboard("{Escape}");
 
     // Editing custom environment variables still triggers active-task restart confirmation on local-node/config (omitting proxy).
     await user.click(within(localCard).getByRole("button", { name: /\+ 添加变量/ }));

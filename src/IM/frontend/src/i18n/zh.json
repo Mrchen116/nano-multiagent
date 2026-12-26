@@ -191,10 +191,12 @@
       "nodes": "节点",
       "models": "AI 模型与 API",
       "account": "账号",
-      "policies": "用量与团队规则",
+      "policies": "存储容量",
       "language": "语言",
       "downloadApps": "下载客户端",
-      "signOut": "退出登录"
+      "signOut": "退出登录",
+      "settings": "设置",
+      "teamManagement": "团队管理"
     },
     "home": "Crewden 工作空间"
   },
@@ -223,17 +225,19 @@
     "sections": {
       "account": "账号",
       "accountSubtitle": "头像、昵称与登录安全",
-      "nodes": "我的电脑",
-      "nodesSubtitle": "连接运行助手的电脑",
+      "nodes": "节点",
+      "nodesSubtitle": "连接和管理运行助手的节点",
       "models": "AI 模型与 API",
       "modelsSubtitle": "模型接入与 API 密钥配置",
-      "policies": "用量与团队规则",
-      "policiesSubtitle": "附件存储用量与团队运行预设",
+      "policies": "存储容量",
+      "policiesSubtitle": "查看服务附件占用与成员用量",
       "companySubtitle": "成员审批与团队访问权限",
       "downloadAppsSubtitle": "获取 macOS、Windows 与手机客户端",
       "language": "语言",
       "notifications": "通知",
-      "signOut": "退出登录"
+      "signOut": "退出登录",
+      "generalSubtitle": "语言、显示与本机偏好",
+      "usageSubtitle": "匿名活跃与产品使用趋势"
     },
     "language": {
       "en": "English",
@@ -416,12 +420,12 @@
       },
       "linked": {
         "heading": "关联管理",
-        "computers": "我的电脑",
-        "summary": "已连接 {{count}} 台电脑",
+        "computers": "我的节点",
+        "summary": "已连接 {{count}} 个节点",
         "summary_one": "已连接 {{count}} 台电脑",
         "summary_other": "已连接 {{count}} 台电脑",
-        "empty": "连接电脑后即可运行助手。",
-        "manage": "管理电脑"
+        "empty": "尚未连接运行助手的节点。",
+        "manage": "管理节点"
       },
       "security": {
         "heading": "登录与安全",
@@ -456,8 +460,8 @@
       }
     },
     "policies": {
-      "title": "用量与团队规则",
-      "subtitle": "查看实际附件存储用量，维护团队运行与安全策略预设。",
+      "title": "存储容量",
+      "subtitle": "查看当前服务的真实附件存储占用与各成员使用明细。",
       "loading": "加载中…",
       "fields": {
         "defaultModel": "默认模型",
@@ -513,7 +517,8 @@
         "rate_limit_per_min": "记录期望的每用户每分钟消息上限。",
         "max_attachment_size_mb": "记录期望值；不决定实际上传限制。",
         "retention_days": "记录期望留存时长；不会据此自动删除消息。"
-      }
+      },
+      "adminOnly": "仅团队管理员可查看存储容量。"
     },
     "surface": {
       "unchanged": "尚未修改",
@@ -536,6 +541,27 @@
       "failed": "暂时无法读取存储用量。预设仍可单独查看和编辑。",
       "fullHint": "存储已满，新的附件上传将暂停，文字聊天仍可使用。",
       "refresh": "刷新用量"
+    },
+    "center": {
+      "title": "设置",
+      "ariaLabel": "设置中心导航",
+      "personalGroup": "个人与本机",
+      "teamGroup": "团队管理",
+      "account": "账号与安全",
+      "generalDesktop": "通用与桌面",
+      "generalWeb": "通用与显示",
+      "nodes": "节点",
+      "models": "AI 模型与 API",
+      "remoteAccess": "多设备与远程",
+      "company": "团队与成员",
+      "storage": "存储容量",
+      "usage": "产品使用统计"
+    },
+    "general": {
+      "desktopTitle": "通用与桌面",
+      "desktopSubtitle": "界面显示、全局网络代理、客户端更新与本机偏好",
+      "webTitle": "通用与显示",
+      "webSubtitle": "管理界面语言与显示偏好"
     }
   },
   "agents": {
@@ -575,7 +601,11 @@
       "selectPrompt": "选择一个 Agent",
       "selectHint": "选择一个 Agent 以查看或编辑其配置。",
       "openChatPending": "正在打开直聊…",
-      "editPages": {"config": "助手设置", "abilities": "能力管理", "automation": "自动化"},
+      "editPages": {
+        "config": "助手设置",
+        "abilities": "能力管理",
+        "automation": "自动化"
+      },
       "leaveTitle": "「{{page}}」有未保存的修改",
       "leaveBody": "离开后，这些修改将丢失。",
       "discardAndLeave": "放弃修改并离开",
@@ -1985,12 +2015,13 @@
       "models": "模型服务",
       "remoteAccess": "多设备与团队邀请",
       "company": "成员管理",
-      "policies": "用量与规则",
+      "policies": "存储容量",
       "account": "账号设置",
       "people": "同事",
       "personProfile": "同事资料",
       "onboarding": "初始化引导",
-      "bindConfirm": "确认设备绑定"
+      "bindConfirm": "确认设备绑定",
+      "general": "通用与桌面"
     },
     "groupSettings": {
       "title": "群聊信息",
@@ -2778,8 +2809,8 @@
   },
   "computers": {
     "operatingSystem": "系统平台",
-    "reconnectAction": "重新连接这台电脑",
-    "recoveryBody": "电脑尚未恢复。请在这台电脑上重新打开 Crewden，聊天和文件会保留。",
+    "reconnectAction": "重新连接此节点",
+    "recoveryBody": "节点尚未恢复。请在该设备上重新打开 Crewden，聊天和文件会保留。",
     "windows": {
       "unavailable": "Windows 安装包暂不可用",
       "unavailableHelp": "当前服务尚未提供可用的 Windows 安装入口。你可以稍后回来继续。",
@@ -2799,16 +2830,16 @@
       "online": "现在可以为此节点连接模型。"
     },
     "account": "我的账号",
-    "summary": "共 {{total}} 台 · {{online}} 台在线",
-    "subtitle": "你的电脑与助手",
-    "connect": "连接电脑",
-    "connected": "运行助手的电脑",
+    "summary": "共 {{total}} 个节点 · {{online}} 个在线",
+    "subtitle": "管理运行助手的节点",
+    "connect": "连接节点",
+    "connected": "运行助手的节点",
     "private": "仅你可见",
-    "unnamed": "未命名电脑",
+    "unnamed": "未命名节点",
     "viewDetails": "查看{{name}}详情",
     "details": "详情",
-    "detailsTitle": "电脑详情",
-    "backToList": "返回电脑列表",
+    "detailsTitle": "节点详情",
+    "backToList": "返回节点列表",
     "recoveryTitle": "恢复与安装",
     "lastVersion": "上次版本",
     "assistantCount_zero": "暂无助手",
@@ -2816,23 +2847,23 @@
     "assistantCount_other": "{{count}} 个助手",
     "assistantCount": "{{count}} 个助手",
     "lastSeen": "上次在线于 {{time}}",
-    "reconnect": "启动电脑上的 Crewden 即可重新连接",
+    "reconnect": "在该节点设备上打开 Crewden 以重新连接",
     "noConnection": "暂无连接记录",
-    "help": "在电脑上保持 Crewden 运行，助手才能继续工作。",
-    "emptyTitle": "连接第一台电脑",
-    "emptyBody": "在电脑上安装并启动 Crewden，就能让助手开始工作。",
+    "help": "保持节点在线运行，助手就能持续为你工作。",
+    "emptyTitle": "连接你的第一个节点",
+    "emptyBody": "在设备上安装并打开 Crewden 即可运行助手。",
     "loadHelp": "请检查网络连接，然后重新试一次。",
     "stale": "刷新失败，以下是上次读取的状态。",
-    "name": "电脑名称",
+    "name": "节点名称",
     "rename": "重命名",
     "saveName": "保存名称",
-    "nameRequired": "请输入电脑名称",
+    "nameRequired": "请输入节点名称",
     "saveFailed": "暂时无法保存，请稍后重试。输入已保留。",
-    "saved": "电脑名称已更新",
-    "offlineManage": "请在这台电脑上打开 Crewden。重新连接后，就可以改名或创建助手。",
-    "updateManage": "电脑恢复后可改名或创建助手。",
+    "saved": "节点名称已更新",
+    "offlineManage": "请在该设备上打开 Crewden，恢复在线后可重命名或创建助手。",
+    "updateManage": "节点恢复在线后可重命名或创建助手。",
     "lastOnline": "最后在线",
-    "assistantsHere": "这台电脑上的助手",
+    "assistantsHere": "此节点上的助手",
     "noAssistants": "还没有助手",
     "assistantsFailed": "暂时无法读取助手列表",
     "createAssistant": "创建助手",
@@ -2840,11 +2871,11 @@
     "id": "节点 ID",
     "connectionLog": "连接记录",
     "noError": "无异常记录",
-    "notFound": "这台电脑已不在列表中，请返回刷新。",
+    "notFound": "该节点已不在列表中，请返回并刷新。",
     "releaseReady": "Crewden {{version}} 已就绪",
     "updateStages": "更新阶段",
-    "continueOnComputer": "到这台电脑上继续",
-    "getStarted": "让助手开始工作",
+    "continueOnComputer": "在此设备上继续",
+    "getStarted": "为助手连接一个节点",
     "recoveryOn": "请在「{{name}}」上完成以下步骤。电脑恢复连接后，页面会更新状态。",
     "connectBody": "在你想运行助手的设备上安装 Crewden，再用当前账号确认连接。",
     "installFailed": "暂时无法读取安装说明，请重试。",
@@ -2862,7 +2893,7 @@
     "copyCommand": "复制安装命令",
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",
     "platforms": "支持 macOS / Linux，Windows 可在 WSL 中运行。",
-    "refreshList": "已在电脑上完成，刷新列表",
+    "refreshList": "已完成配置？刷新节点列表",
     "agentInstructions": "请帮我安装或恢复 Crewden 节点，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
     "stage": {
       "prepare": "准备",
@@ -2870,7 +2901,7 @@
       "switch": "切换"
     },
     "agentRecoveryInstructions": "请帮我恢复此节点上的 Crewden。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
-    "title": "我的电脑"
+    "title": "节点"
   },
   "pa": {
     "firstChatTitle": "从一件小事开始",

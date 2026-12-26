@@ -22,6 +22,7 @@ export const usageConsent = z.object({
   enabled:z.boolean(), available:z.boolean(), receiver:z.string(), policy_version:z.literal(usagePolicyVersion),
   retention_days:z.literal(90), scope:z.literal('current_server_account'), generation:z.string(),
   suspended:z.boolean(), team_enabled:z.boolean().optional(), team_suspended:z.boolean().optional(),
+  summary_available:z.boolean().optional(),
 }).strict();
 export const usageActivity = z.object({
   kind:z.enum(['active','model_ready','assistant_ready','feedback_helpful','feedback_problem']),
