@@ -1,8 +1,17 @@
 import SwiftUI
 import UIKit
 
+/// Task-scoped locale override for parallel tests so locale assertions never mutate process-global UserDefaults.
+enum AppLocaleOverride {
+    @TaskLocal static var current: String?
+}
+
+func currentAppLocale() -> String {
+    AppLocaleOverride.current ?? UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+}
+
 func L(_ zh: String, _ en: String) -> String {
-    (UserDefaults.standard.string(forKey: "nano.locale") ?? "zh").hasPrefix("zh") ? zh : en
+    currentAppLocale().hasPrefix("zh") ? zh : en
 }
 
 struct ErrorNotice: View {

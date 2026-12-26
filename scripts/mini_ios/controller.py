@@ -379,7 +379,8 @@ class Dispatcher:
         return not active or (
             len(active) == 1
             and {task, active[0]} == {"ios", "desktop"}
-            and self.busy(active[0])
+            # The first worker only publishes busy after download. Guard.begin
+            # serializes both admissions and rechecks resources before execution.
             and self.guard.dual_ok()
         )
 

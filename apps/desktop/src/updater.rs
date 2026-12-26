@@ -31,8 +31,9 @@ pub use gc::{
 use installer::manual_install_error;
 pub use installer::open_downloaded_installer;
 pub use release::{
-    classify_target_release, load_trusted_release_config, parse_desktop_release_manifest,
-    parse_strict_semver, TrustedReleaseConfig,
+    classify_target_release, load_trusted_release_config, migrate_same_origin_trusted_release_base,
+    parse_desktop_release_manifest, parse_desktop_release_manifest_detailed, parse_strict_semver,
+    ManifestVerifyError, TrustedReleaseConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,8 +47,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
-// Older shells cannot perform the install-and-restart action advertised by this UI.
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 7 } else { 6 };
+// Generated from packages/product-contracts/src/desktop-shell-protocol.json so Rust and packaging never drift.
+pub use crate::generated_desktop_local::CURRENT_DESKTOP_SHELL_PROTOCOL;
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -162,6 +163,16 @@ pub struct DesktopUpdaterController {
     startup_backups: Mutex<HashMap<String, StartupPromotionBackup>>,
 }
 
+#[cfg(test)]
+impl DesktopUpdaterController {
+    pub(crate) fn seed_failed_error_for_test(&self, storage_key: &str, code: &str) {
+        let mut map = self.by_origin.lock().unwrap();
+        let rt = map.entry(storage_key.to_owned()).or_default();
+        rt.phase = "failed".to_owned();
+        rt.error_code = Some(code.to_owned());
+    }
+}
+
 impl Default for DesktopUpdaterController {
     fn default() -> Self {
         Self {
@@ -232,6 +243,44 @@ pub fn cancel_origin_tasks(state: &HostSharedState, im_origin: &str) {
     };
     if let Some(tx) = tx {
         let _ = tx.send(true);
+    }
+}
+
+/// Cancel stale update checks for a relocated LAN workspace and clear verification/trust errors
+/// so the next check evaluates the migrated release source cleanly.
+pub(crate) fn clear_relocated_origin_error(state: &HostSharedState, storage_key: &str) {
+    cancel_origin_tasks(state, storage_key);
+    let updated = {
+        let mut map = state.updater.by_origin.lock().unwrap();
+        if let Some(rt) = map.get_mut(storage_key) {
+            rt.check_generation = rt.check_generation.wrapping_add(1);
+            rt.checking_started_at = None;
+            let clearable = rt.phase == "checking"
+                || (rt.phase == "failed"
+                    && matches!(
+                        rt.error_code.as_deref(),
+                        Some(
+                            "manifest_verification_failed"
+                                | "release_source_untrusted"
+                                | "network_unreachable"
+                        )
+                    ));
+            if clearable {
+                rt.phase = "idle".to_owned();
+                rt.mode = None;
+                rt.target = None;
+                rt.progress = None;
+                rt.error_code = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if updated {
+        notify_ui_updater_changed(state, storage_key);
     }
 }
 
@@ -526,18 +575,24 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return network_failure(status == 503);
     }
 
-    let invalid_manifest = || {
+    let manifest_error = |code: &'static str| {
         finish_update_check(&state, &storage_key, Some(my_generation), |rt| {
             rt.phase = "failed".to_owned();
-            rt.error_code = Some("manifest_verification_failed".to_owned());
+            rt.error_code = Some(code.to_owned());
         })
     };
     let Ok(raw_json) = response.json::<Value>().await else {
-        return invalid_manifest();
+        return manifest_error("manifest_verification_failed");
     };
     let trusted = load_trusted_release_config(&state.paths, Some(&current_bundle.version_root));
-    let Some(manifest) = parse_desktop_release_manifest(&raw_json, &expected_platform, &trusted) else {
-        return invalid_manifest();
+    let manifest = match parse_desktop_release_manifest_detailed(&raw_json, &expected_platform, &trusted) {
+        Ok(m) => m,
+        Err(ManifestVerifyError::UntrustedReleaseSource) => {
+            return manifest_error("release_source_untrusted");
+        }
+        Err(ManifestVerifyError::InvalidManifest) => {
+            return manifest_error("manifest_verification_failed");
+        }
     };
 
     if !is_current_check_generation(&state, &storage_key, my_generation) {

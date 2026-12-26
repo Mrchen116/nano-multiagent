@@ -581,7 +581,8 @@ export const desktopLan = {
   acknowledge: (version: number) => hostFetchJson(desktopRequest("lanAcknowledge", {version})),
   retry: () => hostFetchJson(desktopRequest("lanRetry", {})),
   verify: (storage_key: string, origin: string) => hostFetchJson(desktopRequest("lanVerify", {storage_key, origin})),
-  commit: (storage_key: string, ticket: string) => hostFetchJson(desktopRequest("lanCommit", {storage_key, ticket})),
+  commit: (storage_key: string, ticket: string, force?: boolean) =>
+    hostFetchJson(desktopRequest("lanCommit", force ? {storage_key, ticket, force: true} : {storage_key, ticket})),
 };
 
 /** Prepare local-direct Work WebSocket access for an Agent hosted on this machine's bound node. */

@@ -232,6 +232,11 @@ async fn boot_script_injects_cached_user_on_session_and_degrades_cleanly_on_corr
     assert_eq!(authed_boot["hasStoredSession"], json!(true));
     assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
     assert_eq!(authed_boot["cachedUser"]["display_name"], json!("Alice"));
+    assert_eq!(
+        authed_boot["shellProtocol"],
+        json!(crate::updater::CURRENT_DESKTOP_SHELL_PROTOCOL)
+    );
+    assert_eq!(authed_boot["capabilities"]["imageViewer"], json!(true));
 
     let snapshot = build_workspaces_snapshot(&host.state).await;
     assert_eq!(snapshot["items"].as_array().unwrap().iter().find(|w| w["storage_key"] == origin).unwrap()["team_name"], "Original Crew");

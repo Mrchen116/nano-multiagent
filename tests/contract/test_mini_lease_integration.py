@@ -22,12 +22,7 @@ def test_overlapping_worker_shutdown(tmp_path, monkeypatch, failure):
         (folder / "out").mkdir()
         (folder / "volume-uuid").write_text("fixture")
     (root / "dual-enabled").touch()
-    (root / "peaks.json").write_text(
-        json.dumps(dict(non_ci_peak_bytes=10, ios_peak_bytes=20, desktop_peak_bytes=30))
-    )
-    sample = budget.snapshot(
-        root, [(now - i * 5, 80, 0) for i in reversed(range(13))], 24 * 2**30
-    )
+    sample = budget.snapshot([(now - i * 5, 80, 0) for i in reversed(range(13))])
     (root / "budget.json").write_text(json.dumps(sample))
     monkeypatch.setattr(admission, "resources", lambda: (45, 120, True))
     guard = admission.Guard(roots)

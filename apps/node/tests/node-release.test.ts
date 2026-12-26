@@ -255,6 +255,71 @@ it('loads self-hosted managed release manifests deterministically from desktop-d
       sha256: sha,
       shell_protocol: 1,
     });
+
+    // Chained same-path private overrides (IP1 -> IP2 -> IP3) allow both IP2 and IP3 manifests.
+    await writeFile(
+      join(desktopHome, 'trusted-release-overrides.json'),
+      JSON.stringify({
+        entries: [
+          {
+            from_base_url: 'http://10.24.8.15:9000/releases/',
+            to_base_url: 'http://10.24.8.25:9000/releases/',
+            lan_im_id: 'team-1',
+            updated_at: 100,
+          },
+          {
+            from_base_url: 'http://10.24.8.25:9000/releases/',
+            to_base_url: 'http://10.24.8.35:9000/releases/',
+            lan_im_id: 'team-1',
+            updated_at: 200,
+          },
+          // Unanchored or path-changing overrides must be ignored.
+          {
+            from_base_url: 'http://10.24.8.35:9000/releases/',
+            to_base_url: 'http://10.24.8.99:9000/other/',
+            lan_im_id: 'team-1',
+            updated_at: 300,
+          },
+        ],
+      }),
+    );
+    for (const hopBase of ['http://10.24.8.25:9000/releases/v1.5.0/', 'http://10.24.8.35:9000/releases/v1.5.0/']) {
+      await writeFile(
+        join(versionRoot, '.release-manifest.json'),
+        JSON.stringify({
+          ...manifest,
+          release_base_url: hopBase,
+          download_url: hopBase + 'desktop-win32-x64.json',
+          installer: { ...manifest.installer, download_url: hopBase + 'Crewden-Desktop-Setup-x64.exe' },
+        }),
+      );
+      expect(await loadNodeRelease(versionRoot)).toMatchObject({ version: '1.5.0' });
+    }
+    const wrongPathBase = 'http://10.24.8.99:9000/other/v1.5.0/';
+    await writeFile(
+      join(versionRoot, '.release-manifest.json'),
+      JSON.stringify({
+        ...manifest,
+        release_base_url: wrongPathBase,
+        download_url: wrongPathBase + 'desktop-win32-x64.json',
+        installer: { ...manifest.installer, download_url: wrongPathBase + 'Crewden-Desktop-Setup-x64.exe' },
+      }),
+    );
+    await expect(loadNodeRelease(versionRoot)).rejects.toThrow('Invalid installed release manifest');
+
+    // Official install without allow_private_http_release_base must never trust overrides.
+    await writeFile(join(desktopHome, 'desktop-defaults.json'), JSON.stringify({ default_im_origin: 'https://im.nanoim.win' }));
+    const hopBase = 'http://10.24.8.25:9000/releases/v1.5.0/';
+    await writeFile(
+      join(versionRoot, '.release-manifest.json'),
+      JSON.stringify({
+        ...manifest,
+        release_base_url: hopBase,
+        download_url: hopBase + 'desktop-win32-x64.json',
+        installer: { ...manifest.installer, download_url: hopBase + 'Crewden-Desktop-Setup-x64.exe' },
+      }),
+    );
+    await expect(loadNodeRelease(versionRoot)).rejects.toThrow('Invalid installed release manifest');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

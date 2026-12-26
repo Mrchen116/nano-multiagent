@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 8 } else { 7 };
+
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +174,9 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("imOrigin").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("contextEpoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("platform").is_some_and(|v| matches!(v.as_str(), Some("darwin-arm64" | "win32-x64")))
+        && obj.get("shellProtocol").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 1 && n <= 9007199254740991))
+        && obj.get("capabilities").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("imageViewer").is_none_or(|v| v.is_boolean())))
         && obj.get("seedReady").is_none_or(|v| v.is_boolean())
         && obj.get("seedError").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("hostLogPath").is_none_or(|v| v.is_string())

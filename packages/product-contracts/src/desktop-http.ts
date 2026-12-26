@@ -598,7 +598,7 @@ interface Bodies {
   lanAcknowledge: {version: number};
   lanRetry: EmptyAction;
   lanVerify: {storage_key: string; origin: string};
-  lanCommit: {storage_key: string; ticket: string};
+  lanCommit: {storage_key: string; ticket: string; force?: boolean};
   manageWorkspaces: DesktopManageWorkspaceInput;
   updateSoloNetwork: DesktopSoloNetworkUpdateInput;
   soloDockerExport: DesktopSoloDockerExportInput;
