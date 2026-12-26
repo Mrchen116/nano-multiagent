@@ -358,7 +358,7 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "管理这台电脑可用的执行引擎，以及用于对外协作隐私把关与电脑操作复查的模型。修改后立即生效。",
+          "管理该节点可用的执行引擎，以及用于对外协作隐私把关与电脑操作复查的模型。修改后立即生效。",
           "Manage enabled execution engines and the model used for AI privacy checks in team chats and computer actions. Changes apply live.",
         )}
       </p>
@@ -548,7 +548,7 @@ export function NodeRuntimeSettingsSection({
                 </div>
                 <p>
                   {text(
-                    "如果主要自己使用外部助手，可以不配模型 API；需要让助手和同事协作，或在操作电脑前多一层 AI 把关时，给电脑添一个轻量模型 API 就会自动开启。",
+                    "如果主要自己使用外部助手，可以不配模型 API；需要让助手和同事协作，或在操作电脑前多一层 AI 把关时，给节点添一个轻量模型 API 就会自动开启。",
                     "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
                   )}
                 </p>

@@ -175,6 +175,19 @@ describe("Settings Center IA and role/mode gating", () => {
     expect(screen.queryByText("本机聊天文字")).not.toBeInTheDocument();
   });
 
+  it("keeps Settings Center nav and avatar ring active on guardrail query deep-links", async () => {
+    installApiMocks({ summaryAvailable: false });
+    renderRouter({
+      routes: appRoutes,
+      initialEntries: ["/settings/models?node=n1&purpose=guardrail&returnTo=%2Fsettings%2Fnodes"],
+    });
+
+    const nav = await screen.findByTestId("settings-center-nav");
+    expect(within(nav).getByTestId("settings-nav-models")).toHaveClass("is-active");
+    const avatarTrigger = screen.getByRole("button", { name: TEST_AUTH_USER.display_name });
+    expect(avatarTrigger).toHaveAttribute("data-settings-active", "true");
+  });
+
   it("does not wrap /settings/agents with the Settings Center sidebar", async () => {
     installApiMocks();
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
