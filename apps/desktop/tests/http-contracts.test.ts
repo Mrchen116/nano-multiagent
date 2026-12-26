@@ -1,10 +1,15 @@
-import {readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
+import {cpSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync} from 'node:fs';
+import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect, it} from 'vitest';
 import {desktopHttp, desktopRequest} from '../../../packages/product-contracts/src/desktop-http.js';
 import {discoverNative} from '../../../scripts/contract-inventory/native.js';
 import {compareDesktopHttpRoutes} from '../../../scripts/contract-inventory/desktop-http.js';
+import {
+  compareDesktopShellProtocol,
+  computeDesktopShellContractFingerprint,
+  loadDesktopShellProtocolSpec,
+} from '../../../scripts/contract-inventory/desktop-shell-protocol.js';
 
 it('encodes the loopback operations on their declared wire', () => {
   expect(desktopRequest('usageEvent', {context_epoch:1, kind:'entered'})).toMatchObject({
@@ -126,5 +131,83 @@ it('limits proxy clients and rejects unbounded production clients in desktop inv
     }
   } finally {
     rmSync(temp, {recursive:true, force:true});
+  }
+});
+
+it('enforces desktop shell_protocol SSOT, optional_capabilities invariants, and Bodies AST contract fingerprint', () => {
+  const root = resolve('.');
+  expect(compareDesktopShellProtocol(root)).toEqual([]);
+
+  const spec = loadDesktopShellProtocolSpec(root);
+  const { fingerprint: baseFingerprint } = computeDesktopShellContractFingerprint(root);
+  expect(spec.contract_fingerprint).toBe(baseFingerprint);
+
+  // Stale fingerprint fails with actionable guidance.
+  expect(
+    compareDesktopShellProtocol(root, {
+      specOverride: { ...spec, contract_fingerprint: '0'.repeat(64) },
+    }),
+  ).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+
+  // Drifted Rust constant fails.
+  expect(
+    compareDesktopShellProtocol(root, {
+      generatedLocalSource: 'pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 7 } else { 6 };',
+    }),
+  ).toEqual([expect.stringContaining('generated_desktop_local.rs is out of sync')]);
+
+  // Hardcoded Python shell_protocol fails.
+  expect(
+    compareDesktopShellProtocol(root, {
+      buildArchivesSource: 'PLATFORM_CONFIG = {"desktop-darwin-arm64": {"shell_protocol": 7}}',
+    }),
+  ).toEqual(expect.arrayContaining([
+    expect.stringContaining('must read shell_protocol from'),
+    expect.stringContaining('must not hardcode numeric shell_protocol literals'),
+  ]));
+
+  // Invalid optional_capabilities invariants fail.
+  expect(
+    compareDesktopShellProtocol(root, {
+      specOverride: {
+        ...spec,
+        optional_capabilities: {
+          broken: {
+            operations: ['nonExistentOp'],
+            min_shell_protocol: { 'desktop-darwin-arm64': 99, 'desktop-win32-x64': 8 },
+            fallback: '   ',
+          },
+        },
+      },
+    }),
+  ).toEqual(expect.arrayContaining([
+    expect.stringContaining('unknown desktopHttp operation "nonExistentOp"'),
+    expect.stringContaining('fallback must be a non-empty description'),
+    expect.stringContaining('exceeds platforms.desktop-darwin-arm64.shell_protocol'),
+  ]));
+
+  // Mutating an interface Bodies request field in desktop-http.ts alters the fingerprint and fails the gate.
+  const temp = mkdtempSync(join(tmpdir(), 'nano-shell-proto-bodies-'));
+  try {
+    mkdirSync(join(temp, 'packages/product-contracts'), { recursive: true });
+    mkdirSync(join(temp, 'apps/desktop/src'), { recursive: true });
+    mkdirSync(join(temp, 'scripts'), { recursive: true });
+    cpSync(join(root, 'packages/product-contracts/src'), join(temp, 'packages/product-contracts/src'), { recursive: true });
+    cpSync(join(root, 'apps/desktop/src/generated_desktop_local.rs'), join(temp, 'apps/desktop/src/generated_desktop_local.rs'));
+    cpSync(join(root, 'scripts/build-desktop-archives.py'), join(temp, 'scripts/build-desktop-archives.py'));
+    expect(compareDesktopShellProtocol(temp)).toEqual([]);
+
+    const httpPath = join(temp, 'packages/product-contracts/src/desktop-http.ts');
+    const httpSrc = readFileSync(httpPath, 'utf8');
+    // Adding a comment alone must NOT change the fingerprint.
+    writeFileSync(httpPath, httpSrc.replace('interface Bodies {', '// benign comment\ninterface Bodies {'));
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).toBe(baseFingerprint);
+
+    // Modifying a request Body field MUST change the fingerprint and fail compareDesktopShellProtocol.
+    writeFileSync(httpPath, httpSrc.replace('lanCommit: {storage_key: string; ticket: string};', 'lanCommit: {storage_key: string; ticket: string; force?: boolean};'));
+    expect(computeDesktopShellContractFingerprint(temp).fingerprint).not.toBe(baseFingerprint);
+    expect(compareDesktopShellProtocol(temp)).toEqual([expect.stringContaining('Desktop shell contract fingerprint mismatch')]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
 });

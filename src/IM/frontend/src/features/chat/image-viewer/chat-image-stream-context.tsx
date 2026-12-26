@@ -1,10 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  DesktopApiError,
   invalidateDesktopImageViewer,
   openDesktopImageViewer,
 } from "../../../desktop/desktop-api";
-import { isDesktopClient } from "../../../desktop/desktop-context";
+import {
+  getDesktopCapability,
+  isDesktopClient,
+  subscribeDesktopBootContext,
+} from "../../../desktop/desktop-context";
 import { useAuthStore } from "../../auth/auth-store";
 import type { Message } from "../chat-types";
 import { ChatImageViewerCanvas } from "./chat-image-viewer-canvas";
@@ -77,13 +82,50 @@ export interface ChatImageStreamProviderProps {
  * the main window has navigated away from `/chat/:id` (e.g. to `/tasks` or `/settings`).
  * Mounted once in `App` so multiple stream providers never emit duplicate invalidations.
  */
+/** Track whether the running legacy Desktop shell lacks `/desktop/v1/image-viewer/*` (405/404). */
+let desktopImageViewerUnsupported = false;
+
+subscribeDesktopBootContext(() => {
+  desktopImageViewerUnsupported = false;
+});
+
+/** Reset the cached legacy-shell capability probe state inside tests. */
+export function resetDesktopImageViewerCapabilityCacheForTest(): void {
+  desktopImageViewerUnsupported = false;
+}
+
+function classifyDesktopImageViewerError(error: unknown): { fallback: boolean; markUnsupported: boolean } {
+  if (error instanceof DesktopApiError) {
+    // Auth revocation or workspace/session epoch switch must never bypass session isolation via Lightbox.
+    if (
+      error.status === 401 ||
+      error.status === 403 ||
+      (error.status === 409 && error.code === "desktop_session_changed")
+    ) {
+      return { fallback: false, markUnsupported: false };
+    }
+    // Axum 0.7 `.fallback(get(...))` on pre-feat-1154 shells returns 405 Method Not Allowed for POST.
+    if (error.status === 404 || error.status === 405) {
+      return { fallback: true, markUnsupported: true };
+    }
+    return { fallback: true, markUnsupported: false };
+  }
+  return { fallback: true, markUnsupported: false };
+}
+
+function shouldSkipNativeDesktopImageViewer(): boolean {
+  return getDesktopCapability("imageViewer") === false || desktopImageViewerUnsupported;
+}
+
 export function ChatImageInvalidationBridge() {
   useEffect(() => {
     const onInvalidated = (event: Event) => {
       const revokedId = (event as CustomEvent<string>).detail;
       if (typeof revokedId !== "string" || !revokedId) return;
       if (isDesktopClient()) {
-        void invalidateDesktopImageViewer(revokedId).catch(() => {});
+        if (!shouldSkipNativeDesktopImageViewer()) {
+          void invalidateDesktopImageViewer(revokedId).catch(() => {});
+        }
       } else {
         broadcastImageViewerConversationInvalidated(revokedId);
       }
@@ -113,6 +155,16 @@ export function ChatImageStreamProvider({
 
   const [lightbox, setLightbox] = useState<ActiveLightboxState | null>(null);
   const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef({ conversationId, userId });
+  activeScopeRef.current = { conversationId, userId };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const closeLightbox = useCallback(() => {
     setLightbox(null);
@@ -167,7 +219,26 @@ export function ChatImageStreamProvider({
         initialIndex = 0;
       }
 
+      const openInPageLightbox = () => {
+        returnFocusElRef.current = input.triggerEl ?? (document.activeElement as HTMLElement | null);
+        setLightbox({
+          conversationId,
+          sourceKind,
+          threadRootMessageId: sourceKind === "thread" ? threadRootMessageId : null,
+          items: streamItems,
+          index: initialIndex,
+          revoked: false,
+          popupBlocked: false,
+        });
+      };
+
       if (desktop) {
+        if (shouldSkipNativeDesktopImageViewer()) {
+          openInPageLightbox();
+          return true;
+        }
+        const capturedUserId = activeScopeRef.current.userId;
+        const capturedConversationId = conversationId;
         void openDesktopImageViewer({
           conversation_id: conversationId,
           source_kind: sourceKind,
@@ -178,20 +249,24 @@ export function ChatImageStreamProvider({
             message_id: item.messageId,
           })),
           initial_index: initialIndex,
-        }).catch(() => {});
+        }).catch((error) => {
+          const { fallback, markUnsupported } = classifyDesktopImageViewerError(error);
+          if (markUnsupported && getDesktopCapability("imageViewer") !== true) {
+            desktopImageViewerUnsupported = true;
+          }
+          if (
+            fallback &&
+            mountedRef.current &&
+            activeScopeRef.current.conversationId === capturedConversationId &&
+            activeScopeRef.current.userId === capturedUserId
+          ) {
+            openInPageLightbox();
+          }
+        });
         return true;
       }
 
-      returnFocusElRef.current = input.triggerEl ?? (document.activeElement as HTMLElement | null);
-      setLightbox({
-        conversationId,
-        sourceKind,
-        threadRootMessageId: sourceKind === "thread" ? threadRootMessageId : null,
-        items: streamItems,
-        index: initialIndex,
-        revoked: false,
-        popupBlocked: false,
-      });
+      openInPageLightbox();
       return true;
     },
     [conversationId, sourceKind, threadRootMessageId],
@@ -257,7 +332,7 @@ export function ChatImageStreamProvider({
               setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null))
             }
             onClose={closeLightbox}
-            onPopOut={handlePopOut}
+            onPopOut={isDesktopClient() ? undefined : handlePopOut}
             onRevoked={() =>
               setLightbox((prev) => (prev ? { ...prev, revoked: true, items: [], popupBlocked: false } : null))
             }

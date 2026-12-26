@@ -203,9 +203,15 @@ export type DesktopWorkspaceMode = z.output<typeof desktopWorkspaceModes>;
 export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 
 export const desktopDisplayZoomPercent = int.min(80).max(150);
+export const desktopShellCapabilities = z.object({
+  imageViewer: bool.optional(),
+});
+export type DesktopShellCapabilities = z.output<typeof desktopShellCapabilities>;
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
 export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), appVersion:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
+  shellProtocol:int.min(1).optional(),
+  capabilities:desktopShellCapabilities.optional(),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({
     target_origin:str,

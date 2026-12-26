@@ -174,8 +174,24 @@ def test_desktop_shell_protocol_versions() -> None:
         "build_desktop_archives", "scripts/build-desktop-archives.py"
     )
     graph = _load_module("desktop_archive_graph", "scripts/desktop_archive_graph.py")
-    assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == 6
-    assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 7
+    spec = json.loads(
+        (ROOT / "packages/product-contracts/src/desktop-shell-protocol.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    mac_proto = spec["platforms"]["desktop-darwin-arm64"]["shell_protocol"]
+    win_proto = spec["platforms"]["desktop-win32-x64"]["shell_protocol"]
+    assert mac_proto == 7
+    assert win_proto == 8
+    assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == mac_proto
+    assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == win_proto
+    generated_local = (
+        ROOT / "apps/desktop/src/generated_desktop_local.rs"
+    ).read_text(encoding="utf-8")
+    assert (
+        f'pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") {{ {win_proto} }} else {{ {mac_proto} }};'
+        in generated_local
+    )
     tracked = graph.tracked_release_assets(ROOT)
     assert "apps/im-server/assets/install.sh" in tracked
 

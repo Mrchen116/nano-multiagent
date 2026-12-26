@@ -8,7 +8,9 @@ import {
   ChatImageInvalidationBridge,
   ChatImageStreamBoundaryReset,
   ChatImageStreamProvider,
+  resetDesktopImageViewerCapabilityCacheForTest,
 } from "./chat-image-stream-context";
+import { DesktopApiError } from "../../../desktop/desktop-api";
 import { clearAllWebImageViewerSnapshots } from "./image-viewer-handoff";
 
 vi.mock("../../../desktop/desktop-api", async (importOriginal) => {
@@ -53,6 +55,7 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
       removeEventListener: vi.fn(),
     }) as unknown as typeof window.matchMedia;
     setDesktopBootContextForTest(null);
+    resetDesktopImageViewerCapabilityCacheForTest();
     clearAllWebImageViewerSnapshots();
     useAuthStore.setState({
       accessToken: "tok_1",
@@ -72,6 +75,7 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
     Object.defineProperty(window, "innerWidth", { value: originalInnerWidth, configurable: true });
     window.matchMedia = originalMatchMedia;
     setDesktopBootContextForTest(null);
+    resetDesktopImageViewerCapabilityCacheForTest();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -263,6 +267,181 @@ describe("ChatImageStreamProvider & Lightbox / Desktop integration", () => {
 
     const thumbBtn = await screen.findByRole("button", { name: /mobile\.png/i });
     fireEvent.click(thumbBtn);
+    expect(screen.queryByTestId("chat-image-lightbox")).toBeNull();
+  });
+
+  it("falls back to in-page Lightbox without Web popout on legacy 0.4.6 shell 405 and skips repeat 405 open/invalidate calls", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:19154",
+      contextEpoch: 3,
+      platform: "win32-x64",
+      seedReady: true,
+      seedError: null,
+      hostLogPath: "/tmp/host.log",
+      pendingServerSwitch: null,
+      deepLinkError: null,
+      hasStoredSession: true,
+      cachedUser: null,
+      workspaceMode: "remote",
+      storageKey: "http://127.0.0.1:19154",
+      soloAvailable: false,
+      soloStartupState: "ready",
+      soloStartupError: null,
+      lastRemoteImOrigin: null,
+    });
+    vi.mocked(desktopApi.openDesktopImageViewer).mockReset();
+    vi.mocked(desktopApi.invalidateDesktopImageViewer).mockReset();
+    vi.mocked(desktopApi.openDesktopImageViewer).mockRejectedValueOnce(
+      new DesktopApiError(405, "Method Not Allowed"),
+    );
+
+    const messages = [
+      makeMessage("m1", [
+        { url: "/im/v1/conversations/conv_1/attachments/img_a", file_name: "a.png", content_type: "image/png" },
+        { url: "/im/v1/conversations/conv_1/attachments/img_b", file_name: "b.png", content_type: "image/png" },
+      ]),
+    ];
+
+    render(
+      <>
+        <ChatImageInvalidationBridge />
+        <ChatImageStreamProvider conversationId="conv_1" sourceKind="chat" messages={messages}>
+          <MessageImage src="/im/v1/conversations/conv_1/attachments/img_a" alt="a.png" messageId="m1" />
+        </ChatImageStreamProvider>
+      </>,
+    );
+
+    const thumbBtn = await screen.findByRole("button", { name: /a\.png/i });
+    fireEvent.click(thumbBtn);
+
+    expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
+    expect(screen.getByTestId("chat-image-filename").textContent).toBe("a.png");
+    expect(screen.queryByTestId("chat-image-popout")).toBeNull();
+    expect(desktopApi.openDesktopImageViewer).toHaveBeenCalledTimes(1);
+
+    // Close via Escape and click again: cached unsupported avoids any repeat 405 network request.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
+
+    fireEvent.click(thumbBtn);
+    expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
+    expect(desktopApi.openDesktopImageViewer).toHaveBeenCalledTimes(1);
+
+    // Invalidation bridge also skips invalidating a legacy shell known to lack the route.
+    window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "conv_1" }));
+    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
+    expect(desktopApi.invalidateDesktopImageViewer).not.toHaveBeenCalled();
+  });
+
+  it("opens in-page Lightbox immediately with zero host calls when host explicitly declares imageViewer: false", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:19154",
+      contextEpoch: 3,
+      platform: "darwin-arm64",
+      shellProtocol: 7,
+      capabilities: { imageViewer: false },
+      seedReady: true,
+      seedError: null,
+      hostLogPath: "/tmp/host.log",
+      pendingServerSwitch: null,
+      deepLinkError: null,
+      hasStoredSession: true,
+      cachedUser: null,
+      workspaceMode: "remote",
+      storageKey: "http://127.0.0.1:19154",
+      soloAvailable: false,
+      soloStartupState: "ready",
+      soloStartupError: null,
+      lastRemoteImOrigin: null,
+    });
+    vi.mocked(desktopApi.openDesktopImageViewer).mockReset();
+    vi.mocked(desktopApi.invalidateDesktopImageViewer).mockReset();
+
+    const messages = [
+      makeMessage("m1", [
+        { url: "/im/v1/conversations/conv_1/attachments/img_a", file_name: "a.png", content_type: "image/png" },
+      ]),
+    ];
+
+    render(
+      <>
+        <ChatImageInvalidationBridge />
+        <ChatImageStreamProvider conversationId="conv_1" sourceKind="chat" messages={messages}>
+          <MessageImage src="/im/v1/conversations/conv_1/attachments/img_a" alt="a.png" messageId="m1" />
+        </ChatImageStreamProvider>
+      </>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /a\.png/i }));
+    expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
+    expect(screen.queryByTestId("chat-image-popout")).toBeNull();
+    expect(desktopApi.openDesktopImageViewer).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "conv_1" }));
+    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
+    expect(desktopApi.invalidateDesktopImageViewer).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to Lightbox on 401/403/409 desktop_session_changed and retries after transient 500", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:19154",
+      contextEpoch: 3,
+      platform: "darwin-arm64",
+      shellProtocol: 7,
+      capabilities: { imageViewer: true },
+      seedReady: true,
+      seedError: null,
+      hostLogPath: "/tmp/host.log",
+      pendingServerSwitch: null,
+      deepLinkError: null,
+      hasStoredSession: true,
+      cachedUser: null,
+      workspaceMode: "remote",
+      storageKey: "http://127.0.0.1:19154",
+      soloAvailable: false,
+      soloStartupState: "ready",
+      soloStartupError: null,
+      lastRemoteImOrigin: null,
+    });
+    const messages = [
+      makeMessage("m1", [
+        { url: "/im/v1/conversations/conv_1/attachments/img_a", file_name: "a.png", content_type: "image/png" },
+      ]),
+    ];
+
+    render(
+      <ChatImageStreamProvider conversationId="conv_1" sourceKind="chat" messages={messages}>
+        <MessageImage src="/im/v1/conversations/conv_1/attachments/img_a" alt="a.png" messageId="m1" />
+      </ChatImageStreamProvider>,
+    );
+
+    const thumbBtn = await screen.findByRole("button", { name: /a\.png/i });
+
+    for (const err of [
+      new DesktopApiError(401, "Unauthorized"),
+      new DesktopApiError(403, "Forbidden"),
+      new DesktopApiError(409, "Desktop session changed", "desktop_session_changed"),
+    ]) {
+      vi.mocked(desktopApi.openDesktopImageViewer).mockRejectedValueOnce(err);
+      fireEvent.click(thumbBtn);
+      await waitFor(() => expect(desktopApi.openDesktopImageViewer).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 10));
+      expect(screen.queryByTestId("chat-image-lightbox")).toBeNull();
+    }
+
+    // Transient 500 falls back once without permanently disabling native window retries.
+    vi.mocked(desktopApi.openDesktopImageViewer).mockReset();
+    vi.mocked(desktopApi.openDesktopImageViewer)
+      .mockRejectedValueOnce(new DesktopApiError(500, "Window spawn failed"))
+      .mockResolvedValueOnce({ ok: true, viewer_id: "v_ok" });
+
+    fireEvent.click(thumbBtn);
+    expect(await screen.findByTestId("chat-image-lightbox")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("chat-image-lightbox")).toBeNull());
+
+    fireEvent.click(thumbBtn);
+    await waitFor(() => expect(desktopApi.openDesktopImageViewer).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId("chat-image-lightbox")).toBeNull();
   });
 });
