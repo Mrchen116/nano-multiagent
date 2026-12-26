@@ -198,7 +198,7 @@ it('updates the dialog warning when switching computers without changing the aut
    models:id==='api'?[{model:'model'}]:[],main_runtimes:[{runtime:'acp:studio',ready_for_main:true}],
  } as any));
  mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={['local','api'].map(id=>({node_id:id,node_name:id,status:'online'}))} onClose={()=>{}} onCreated={()=>{}}/>);
- expect(await screen.findByText(/Inbound anti-injection and outbound privacy review won’t run/)).toBeVisible();
+ expect(await screen.findByText(/Without a model API on this computer, there is no extra AI privacy check/)).toBeVisible();
  await userEvent.selectOptions(screen.getByLabelText('Node'),'api');
  await waitFor(()=>expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull());
  expect(screen.getByRole('button',{name:'Create personal assistant'})).toBeEnabled();
@@ -213,7 +213,7 @@ it('explains private forwarding when retrying a pending external PA even with a 
  vi.mocked(setupNode).mockResolvedValue({models:[],main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
  mount(<PersonalAgentDialog state={{...state,binding:{...state.binding!,status:'pending',main_runtime:'dsh'},
   creation:{request_key:'same',collaboration_scope:'owner_only'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
- expect(await screen.findByText(/forwarding to your other assistants/)).toBeVisible();
+ expect(await screen.findByText(/forwarding to public assistants/)).toBeVisible();
  expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
  expect(screen.queryByRole('checkbox')).toBeNull();
 });
