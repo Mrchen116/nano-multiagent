@@ -161,6 +161,7 @@ const schedule: HostSchedule = createHostSchedule({
   configuration,
   agents,
   store,
+  inbox,
   home,
   catalog,
   nodeRedaction,
@@ -191,6 +192,7 @@ const hosts: RuntimeHosts = createRuntimeHosts({
   schedule,
   catalog,
   store,
+  inbox,
   lifecycle,
   admitted,
   reportError,
@@ -228,7 +230,7 @@ const hosts: RuntimeHosts = createRuntimeHosts({
     return paRuntime.proactive;
   },
 });
-const { runtime, cliDegradedAgents, supervisors } = hosts;
+const { runtime, supervisors } = hosts;
 const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
   cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
@@ -273,6 +275,7 @@ const connection: RelaySession = createRelaySession({
   reportPersonalAvailability: (...args) => recovery.reportPersonalAvailability(...args),
   syncRuntimeTimeZone: () => syncRuntimeTimeZone(),
   recoverWakeups: () => inbound.recoverOrdinaryCredentialWakeups(),
+  scheduleReceipts: () => globalProduct?.scheduleReceipts(),
 });
 const { relay, trajectory, authorizeLan, im, workSync, progressPublisher, localWorkHub } = connection;
 const workers = installWorkerCatalog({
@@ -364,7 +367,7 @@ paRuntime = assemblePersonalAssistantRuntime({
       !stopping &&
       !updating() &&
       !isRecovering(agentId) &&
-      !cliDegradedAgents.has(agentId) &&
+      !inbox.isCliPausedDegraded(agentId) &&
       runtime.availableFor(agentId) &&
       relay.ready,
   },
@@ -477,6 +480,7 @@ const clock = createNodeClock({
   config,
   agents,
   store,
+  inbox,
   hosts,
   product,
   external,

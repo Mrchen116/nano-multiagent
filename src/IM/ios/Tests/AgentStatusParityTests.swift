@@ -209,6 +209,12 @@ final class AgentStatusParityTests: XCTestCase {
             let degraded = try decodePage(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null,"health":{"state":"degraded"}}"#)
             XCTAssertEqual(AgentActivityPresentation.headline(for: degraded), "运行异常")
 
+            let degradedRetrying = try decodePage(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"running","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null,"health":{"state":"degraded"},"progress":{"session_id":"s1","turn_id":"t2","phase":"retrying","since_ms":1000,"server_ms":8000,"quiet":false,"retry":{"segment_id":"1","started_ms":1000,"retry_count":1,"last_retry_ms":6000,"reason":"timeout"}}}"#)
+            XCTAssertEqual(AgentActivityPresentation.headline(for: degradedRetrying), "正在重试")
+
+            let degradedQuietOnly = try decodePage(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"running","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null,"health":{"state":"degraded"},"progress":{"session_id":"s1","turn_id":"t2","phase":"waiting","since_ms":1000,"server_ms":8000,"quiet":true}}"#)
+            XCTAssertEqual(AgentActivityPresentation.headline(for: degradedQuietOnly), "运行异常")
+
             let offlineDegraded = try decodePage(#"{"revision":4,"node_connection_state":"offline","record_sync_state":"unknown","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null,"health":{"state":"degraded"}}"#)
             XCTAssertEqual(AgentActivityPresentation.headline(for: offlineDegraded), "节点离线，暂时看不到近况")
         }

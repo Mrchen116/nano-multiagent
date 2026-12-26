@@ -70,7 +70,7 @@ export function createAgentLifecycle(options: LifecycleOptions) {
     reportError,
   } = options;
   const { tasks, globalAgent: globalProduct } = options.paRuntime;
-  const { runtime, supervisors, cliDegradedAgents, cliMainInstanceId, reclaimDormantOrdinary } = hosts;
+  const { runtime, supervisors, cliMainInstanceId, reclaimDormantOrdinary } = hosts;
   const { relay, localWorkHub, workSync } = options.connection;
   const { handoffStore, hostCredentialVault, hostDynamicMcp } = options.tools;
   const config = configuration.value;
@@ -169,7 +169,6 @@ export function createAgentLifecycle(options: LifecycleOptions) {
     finalize: async (intent, plan) => {
       const agentId = intent.agent_id;
       localWorkHub.revokeAgent(agentId, 'deleted');
-      cliDegradedAgents.delete(agentId);
       const manifest = inbox.deletionWork(agentId);
       for (let i = 0; i < manifest.entries.length; i += 250) {
         await relay.request(

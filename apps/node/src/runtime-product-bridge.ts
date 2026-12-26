@@ -3,6 +3,7 @@ import { type NodeAgentLifecycle } from './agent-lifecycle.js';
 import { join, resolve } from 'node:path';
 import { type NodeConfiguration, type NodeConfigurationFile } from './configuration.js';
 import {
+  type InboxStore,
   type NodeStore,
   ScheduleDeletions,
   SingleThread,
@@ -33,6 +34,7 @@ interface ScheduleOptions {
   configuration: NodeConfiguration;
   agents: AgentConfiguration[];
   store: NodeStore;
+  inbox: InboxStore;
   home: string;
   catalog: Awaited<ReturnType<typeof prepareWorkerCatalog>>;
   nodeRedaction: SecretRedactionCore;
@@ -46,7 +48,7 @@ interface ScheduleOptions {
 
 /** Bind host schedules and CLI Dreaming to the current Agent, not a captured engine choice. */
 export function createHostSchedule(options: ScheduleOptions): HostSchedule {
-  const { configuration, agents, store, home, catalog, nodeRedaction, reportError } = options;
+  const { configuration, agents, store, inbox, home, catalog, nodeRedaction, reportError } = options;
   const hostScheduler = new HostScheduler({
     resolveAgentHome: (agentId) =>
       agents.find((a) => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
@@ -55,7 +57,7 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
       options.stopping() ||
       options.recovering(agentId) ||
       !store.lifecycle.allowed(agentId) ||
-      options.hosts.cliDegradedAgents.has(agentId),
+      inbox.isCliPausedDegraded(agentId),
     legacyDshHomes: () => [home],
     onError: (error) => reportError(error),
     deliver: async (payload) => {
@@ -105,7 +107,7 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
       store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
     resolveAcpLaunch: (rt) => catalog.launches.find((item) => item.id === rt),
     redact: (text) => nodeRedaction.redactText(text),
-    isAgentPaused: (agentId) => !store.lifecycle.allowed(agentId) || options.hosts.cliDegradedAgents.has(agentId),
+    isAgentPaused: (agentId) => !store.lifecycle.allowed(agentId) || inbox.isCliPausedDegraded(agentId),
     onDreamingProgress: (agentId, review) => {
       options.hosts.cliMainRuntime?.notifyDreamingProgress(agentId, review);
     },
@@ -329,6 +331,7 @@ interface ClockOptions {
   config: NodeConfigurationFile;
   agents: AgentConfiguration[];
   store: NodeStore;
+  inbox: InboxStore;
   hosts: RuntimeHosts;
   product: SingleThread;
   external: ExternalChannels;
@@ -353,6 +356,7 @@ export function createNodeClock(options: ClockOptions) {
     config,
     agents,
     store,
+    inbox,
     product,
     external,
     paRuntime,
@@ -361,7 +365,7 @@ export function createNodeClock(options: ClockOptions) {
     reportError,
     publishCatalogChange,
   } = options;
-  const { runtime, cliDegradedAgents } = options.hosts;
+  const { runtime } = options.hosts;
   const { relay, localWorkHub } = options.connection;
   const { hostScheduler, cliDreamingRunner } = options.schedule;
   const { globalAgent: globalProduct } = paRuntime;
@@ -382,7 +386,7 @@ export function createNodeClock(options: ClockOptions) {
       !options.stopping() &&
       !options.updating() &&
       !options.recovering(agentId) &&
-      !cliDegradedAgents.has(agentId) &&
+      !inbox.isCliPausedDegraded(agentId) &&
       runtime.availableFor(agentId) &&
       (relay.ready ||
         (external.available(agentId) &&
@@ -460,7 +464,7 @@ export function createNodeClock(options: ClockOptions) {
           agent.mainRuntime &&
           agent.mainRuntime !== 'dsh' &&
           store.lifecycle.allowed(agent.agentId) &&
-          !cliDegradedAgents.has(agent.agentId)
+          !inbox.isCliPausedDegraded(agent.agentId)
         ) {
           void cliDreamingRunner.tick(agent.agentId, nowMs).catch(reportError);
         }

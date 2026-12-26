@@ -1066,7 +1066,7 @@ export class EventSourceService {
     return { ok: true };
   }
 
-  /** Record runtime status from Node, update account_email if present, and emit deduplicated owner failure alert. */
+  /** Record runtime status from Node, update account_email if present, and broadcast settings status changes. */
   recordStatus(nodeId: string, frame: EventSourceStatusFrame): { outcome: 'accepted' | 'ignored' } {
     const source = one(
       this.ctx.db,
@@ -1076,7 +1076,6 @@ export class EventSourceService {
     );
     if (!source) return { outcome: 'ignored' };
     const at = now();
-    let shouldAlert = false;
 
     let ignored = false;
     transaction(this.ctx.db, () => {
@@ -1106,15 +1105,11 @@ export class EventSourceService {
 
       const isFailure = frame.runtime_state === 'auth_expired' || frame.runtime_state === 'error';
       const prevAlertKey = existing?.last_alert_key ?? null;
-      // Preserve last_alert_key across transient 'starting' retries so a crash-looping plugin cannot spam owner DM.
       const alertKey = isFailure
         ? `${frame.runtime_state}:${frame.error_code ?? 'error'}:${source.source_revision}`
         : frame.runtime_state === 'running'
           ? null
           : prevAlertKey;
-      if (isFailure && alertKey !== prevAlertKey) {
-        shouldAlert = true;
-      }
 
       this.ctx.db
         .prepare(
@@ -1150,42 +1145,7 @@ export class EventSourceService {
 
     if (ignored) return { outcome: 'ignored' };
     this.broadcastStatusChanged(source.owner_id, source.agent_id, source.source_id);
-    if (shouldAlert) {
-      this.notifyOwnerFailure(source, frame);
-    }
     return { outcome: 'accepted' };
-  }
-
-  private notifyOwnerFailure(source: Row, frame: EventSourceStatusFrame): void {
-    try {
-      const owner = ownerAccount(this.ctx.db, source.owner_id);
-      if (!owner) return;
-      const binding = one(this.ctx.db, 'SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=? AND status=?', source.agent_id, 'active');
-      const cid = binding?.conversation_id ?? this.ctx.messaging.resolveTarget(source.agent_id, `user:${owner.id}`);
-      if (!cid) return;
-      const sender = this.ctx.messaging.agentUser(source.agent_id).id;
-      const settingsPath = `/settings/agents/${encodeURIComponent(source.agent_id)}?view=events`;
-      const settingsLink = `[事件源设置页](${settingsPath})`;
-      const isAuth = frame.runtime_state === 'auth_expired';
-      const detail = frame.error_message ? `（${frame.error_message}）` : '';
-      const text = isAuth
-        ? `外部事件源「${source.display_name}」授权已过期，已停止监听${detail}。请前往${settingsLink}重新授权。`
-        : `外部事件源「${source.display_name}」运行异常${detail}。请前往${settingsLink}检查或重试。`;
-      const message = this.ctx.messaging.records.insert(cid, sender, 'system', text, [], null, 'completed', {
-        publish: false,
-        system_notice: {
-          kind: 'event_source_alert',
-          source_id: source.source_id,
-          agent_id: source.agent_id,
-          runtime_state: frame.runtime_state,
-          error_code: frame.error_code ?? null,
-          settings_url: settingsPath,
-        },
-      });
-      this.ctx.messaging.publishMessages([message], { deferDelivery: true });
-    } catch {
-      /* best-effort proactive notice */
-    }
   }
 
   /** Persist a recent external event summary for UI observability and trim to latest 50. */

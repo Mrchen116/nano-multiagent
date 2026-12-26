@@ -8,7 +8,7 @@ import { writeTransaction } from './sqlite.js';
 import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
-import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
+import type { AgentFailureCategory, AgentHealthSummary, WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
 import { boundWorkEventForStorage } from '@nano/product-contracts/work-payload-bounds';
 import { NodeWorkStore, type NodeWorkPruneStats } from './node-work-store.js';
 import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectAttachmentAnnotationForAgent, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
@@ -370,6 +370,7 @@ export class InboxStore {
   }
 
   private readonly journalListeners = new Set<(event: WorkJournalEvent) => void>();
+  private readonly healthListeners = new Set<(agentId: string, health: AgentHealthSummary) => void>();
 
   /** Read-only check whether an Agent has been marked permanently deleted in local Inbox state. */
   isDeletedAgent(agentId: string): boolean {
@@ -380,6 +381,12 @@ export class InboxStore {
   onJournalAppended(listener: (event: WorkJournalEvent) => void): () => void {
     this.journalListeners.add(listener);
     return () => { this.journalListeners.delete(listener); };
+  }
+
+  /** Subscribe to substantive persisted Agent runtime health transitions. */
+  onHealthChanged(listener: (agentId: string, health: AgentHealthSummary) => void): () => void {
+    this.healthListeners.add(listener);
+    return () => { this.healthListeners.delete(listener); };
   }
 
   private deletedAgent(agentId: string): boolean {
@@ -602,14 +609,104 @@ export class InboxStore {
         ...(row.meta ? { meta: JSON.parse(row.meta) as Record<string, unknown> } : {}),
       }));
   }
-  /** Persist latest Agent runtime health report for reliable delivery across reconnects. */
-  saveHealthReport(agentId: string, payload: Record<string, unknown>): void {
-    if (this.deletedAgent(agentId)) return;
-    this.db.prepare(`
+  /** Project a raw persisted health outbox payload into the canonical AgentHealthSummary shape. */
+  private projectStoredHealth(payload: Record<string, unknown>): AgentHealthSummary {
+    if (payload.state !== 'degraded') return { state: 'healthy' };
+    const category = typeof payload.failure_category === 'string'
+      ? (payload.failure_category as AgentFailureCategory)
+      : 'execution_failed';
+    return {
+      state: 'degraded',
+      failure_category: category,
+      failed_model: typeof payload.failed_model === 'string' && payload.failed_model.trim() ? payload.failed_model.trim() : null,
+      last_failure_at: typeof payload.occurred_at === 'string' && payload.occurred_at.trim() ? payload.occurred_at.trim() : null,
+      last_failure_turn_id: typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id.trim() : null,
+      detail: typeof payload.detail === 'string' && payload.detail.trim() ? payload.detail.trim() : null,
+    };
+  }
+
+  /** Read persisted runtime health for one Agent from the single node SSOT, or null if never recorded. */
+  readAgentHealth(agentId: string): AgentHealthSummary | null {
+    const row = this.db.prepare('SELECT payload FROM agent_health_outbox WHERE agent_id=?').get(agentId) as
+      | { payload: string }
+      | undefined;
+    if (!row) return null;
+    try {
+      return this.projectStoredHealth(JSON.parse(row.payload) as Record<string, unknown>);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Derived predicate: true iff this Agent is persisted as CLI auth/rate-limit degraded and should pause background wakes. */
+  isCliPausedDegraded(agentId: string): boolean {
+    const health = this.readAgentHealth(agentId);
+    return health?.state === 'degraded'
+      && (health.failure_category === 'cli_auth_required' || health.failure_category === 'cli_rate_limited');
+  }
+
+  /** Persist latest Agent runtime health report for reliable delivery across reconnects.
+   *
+   * Deduplicates unchanged already-confirmed `healthy -> healthy` writes while preserving
+   * one cold-start `null -> healthy` flush and notifying `onHealthChanged` only on substantive transitions.
+   */
+  saveHealthReport(agentId: string, payload: Record<string, unknown>): { changed: boolean; queued: boolean } {
+    if (this.deletedAgent(agentId)) return { changed: false, queued: false };
+    const rawOccurredAt = payload.occurred_at;
+    const occurredAt = typeof rawOccurredAt === 'string' && !Number.isNaN(Date.parse(rawOccurredAt))
+      ? rawOccurredAt
+      : typeof rawOccurredAt === 'number' && Number.isFinite(rawOccurredAt)
+        ? new Date(rawOccurredAt).toISOString()
+        : new Date(this.clockNow()).toISOString();
+    const normalizedPayload: Record<string, unknown> = { ...payload, occurred_at: occurredAt };
+    const nextSummary = this.projectStoredHealth(normalizedPayload);
+
+    const existingRow = this.db
+      .prepare('SELECT payload, confirmed FROM agent_health_outbox WHERE agent_id=?')
+      .get(agentId) as { payload: string; confirmed: number } | undefined;
+    const previousSummary = existingRow
+      ? (() => {
+          try {
+            return this.projectStoredHealth(JSON.parse(existingRow.payload) as Record<string, unknown>);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+
+    if (previousSummary?.state === 'healthy' && existingRow?.confirmed === 1 && nextSummary.state === 'healthy') {
+      return { changed: false, queued: false };
+    }
+
+    const write = this.db.prepare(`
       INSERT INTO agent_health_outbox(agent_id,payload,updated_at,confirmed) VALUES(?,?,?,0)
       ON CONFLICT(agent_id) DO UPDATE SET payload=excluded.payload,updated_at=max(updated_at+1,excluded.updated_at),confirmed=0
         WHERE coalesce(json_extract(excluded.payload,'$.occurred_at')>=json_extract(agent_health_outbox.payload,'$.occurred_at'),1)
-    `).run(agentId, JSON.stringify(payload), this.clockNow());
+    `).run(agentId, JSON.stringify(normalizedPayload), this.clockNow());
+
+    if (Number(write.changes ?? 0) === 0) {
+      return { changed: false, queued: false };
+    }
+
+    const substantiveChange = !previousSummary
+      ? nextSummary.state === 'degraded'
+      : previousSummary.state !== nextSummary.state
+        || previousSummary.failure_category !== nextSummary.failure_category
+        || previousSummary.failed_model !== nextSummary.failed_model
+        || previousSummary.last_failure_turn_id !== nextSummary.last_failure_turn_id
+        || previousSummary.detail !== nextSummary.detail;
+
+    if (substantiveChange) {
+      for (const listener of this.healthListeners) {
+        try {
+          listener(agentId, nextSummary);
+        } catch {
+          // Observer errors must never abort durable health persistence.
+        }
+      }
+    }
+
+    return { changed: substantiveChange, queued: true };
   }
   /** Read unconfirmed Agent health reports queued for IM delivery. */
   pendingHealthReports(): { agent_id: string; payload: Record<string, unknown>; updated_at: number }[] {

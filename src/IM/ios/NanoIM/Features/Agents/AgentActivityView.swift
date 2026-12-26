@@ -20,6 +20,9 @@ enum AgentActivityPresentation {
         case .offline:
             return L("节点离线，暂时看不到近况", "Node offline. Activity is unavailable.")
         case .degraded:
+            if page.main_execution == "running", page.progress?.retry != nil {
+                return L("正在重试", "Retrying")
+            }
             return L("运行异常", "Degraded")
         case .online:
             switch page.main_execution {
@@ -143,6 +146,12 @@ struct AgentActivityView: View {
                     ErrorNotice(message: error)
                     Button(L("重试", "Retry")) { Task { await refresh() } }
                         .buttonStyle(.crewdenSecondary)
+                }
+                if let page, effectiveDisplayStatus == .degraded,
+                   error == nil, page.main_execution == "running",
+                   let progress = page.progress, progress.retry != nil,
+                   let detail = progress.activityDetail(now: progress.server_ms) {
+                    Text(detail).font(.subheadline).foregroundStyle(NanoTheme.warmText)
                 }
                 if let page, effectiveDisplayStatus == .online {
                     if error == nil, page.main_execution == "running", let progress = page.progress,

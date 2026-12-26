@@ -209,7 +209,7 @@ export function classifyInputSource(
       ownerRequestId: messageId,
     };
   }
-  if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
+  if (channel === 'event' || channel === 'external_event' || channel === 'event-source-diagnostic' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', route: 'unattended', interactive: false, isExternalEvent: true };
   }
   if (kind === 'system' && channel === 'runtime-recovery') {
@@ -553,6 +553,10 @@ export class CliMainRuntime {
       }
       const turn = restartRoot && slot.activeTurn && !slot.interrupting ? slot.activeTurnNumber : undefined;
       await this.interruptMain(slot);
+      if (slot.state === 'degraded_paused') {
+        await this.detachDriver(slot).catch(() => {});
+        slot.state = 'hibernated';
+      }
       if (switching) {
         await slot.workers?.closeIdle().catch(() => {});
       }
@@ -1948,6 +1952,12 @@ export class CliMainRuntime {
     if (!slot.activeTurnHasModelOutput) {
       slot.activeTurnHasModelOutput = true;
       ledger.recordTurnModelOutput(slot.sessionId, turnNum);
+      this.options.onHealthSignal?.({
+        agentId: slot.agentId,
+        sessionId: slot.sessionId,
+        runtime: this.runtimeOf(slot.agentId),
+        status: 'healthy',
+      });
       changed = true;
     }
     const deliveredIds: string[] = [];
