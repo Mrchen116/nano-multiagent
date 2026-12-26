@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：`docs/changes/archive/feat-1173-intranet-headless-node-install/{spec.md,design.md,design-review.md}` 与 delta-specs（`specs/im/agents-nodes.md`、`specs/gateway/service-lifecycle.md`）
 - 实际 `executed_base` / `validated_at`：`363c904e1328dfb541adfedf9190f0e21f4f340b` / `1eb7446219e035ae8551cf2ea143fdf82ce8fcf4`（Round 1 受审于 `40ded8d14118a71a85946f6a18f448c29f04b48c`，修复后 Round 2 复验于 `1eb7446219e035ae8551cf2ea143fdf82ce8fcf4`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`363c904e1328dfb541adfedf9190f0e21f4f340b` / `1eb7446219e035ae8551cf2ea143fdf82ce8fcf4`（后续提交仅包含已校对 `aligned` 的 canonical spec 归并、本 `review.md` 与目录归档，未改动任何业务代码或随包资产，故 Round 2 全部独立结论有效保留）
+- 最终 `effective_base` / `effective_through` 与保留依据：`65e5b1b59e8bb58bfb7bf8bb06d03a630db8ab4f` / `0e4ff91024be06e16ff52e7ed4229e425a31308f`（合并最新 `origin/develop` 仅引入 `bugfix-1172` 的 `work-records`/`inbox`/`knowledge`/`node-work-store` 变更，与本 unit 文件与业务语义零交集；其余增量仅含已校对 `aligned` 的 canonical spec 归并、本 `review.md` 与目录归档，故 Round 2 全部独立结论有效保留）
 - 整体结论：`Approved`
 
 ## 审查结果
