@@ -145,6 +145,10 @@ impl DesktopPaths {
         self.desktop_home.join("desktop-defaults.json")
     }
 
+    pub fn trusted_release_overrides_path(&self) -> PathBuf {
+        self.desktop_home.join("trusted-release-overrides.json")
+    }
+
     pub fn instance_lock_path(&self) -> PathBuf {
         self.desktop_home.join("instance.lock")
     }

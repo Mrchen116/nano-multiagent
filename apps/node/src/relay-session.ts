@@ -37,6 +37,7 @@ interface SessionOptions {
   lifecycle: Pick<typeof import('./foreground-lease.js').lifecycle, 'connected'>;
   reportError(error: unknown): void;
   stopping(): boolean;
+  updating?(): boolean;
   onFrame: WebRelayOptions['onFrame'];
   cancelInspections(): void;
   readonly agentLifecycle: NodeAgentLifecycle;
@@ -154,12 +155,17 @@ export function createRelaySession(options: SessionOptions) {
         .map((partition) => ({ partition, runtimeGeneration: partition.generation }));
       const current = () => !options.stopping() && relay.ready && relay.registration === registration;
       let initialized = false;
+      let bootDefer = 0;
       const retry = new RecoveryRetry();
       registrationRetry = retry;
       const recover = async () => {
         if (!current()) return;
         try {
           if (!initialized) {
+            if (options.updating?.()) {
+              options.recoverAfterReady('relay-registration-boot', `${generation}:${++bootDefer}`, current, () => recover());
+              return;
+            }
             const snapshot = nodeRegistrationAck.runtime.parse(registration);
             const transitions = options.agentLifecycle.synchronize(snapshot.agent_lifecycles);
             lifecycleSync = transitions;

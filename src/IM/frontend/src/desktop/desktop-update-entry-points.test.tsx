@@ -40,7 +40,8 @@ describe("Desktop update entry points", () => {
 
   it.each([
     ["installer_launch_failed", "安装未完成。请重试，或从当前 IM 的下载页重新安装。"],
-    ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],
+    ["release_source_untrusted", "当前更新来源未被本机信任。若内网团队刚变更私有发布地址，请核对安装来源或重新覆盖安装对应私有安装包。"],
+    ["manifest_verification_failed", "服务端发布的更新清单无效或损坏，请让 IM 管理员核对发布清单。"],
     ["verification_failed", "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"],
   ] as const)("shows the recovery for %s in General & Desktop", async (errorCode, message) => {
     setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
@@ -235,5 +236,34 @@ describe("Desktop update entry points", () => {
     expect(within(recoveryCard).getByText("需要重启恢复")).toBeInTheDocument();
     await user.click(recoverBtn);
     await waitFor(() => expect(controlCalls).toEqual([{ action: "restart" }]));
+  });
+
+  it("distinguishes release_source_untrusted from manifest_verification_failed in zh and en copy", async () => {
+    const { localizeUpdaterError } = await import("./desktop-update-presentation");
+    const base = {
+      current_version: "0.4.9",
+      platform: "darwin-arm64" as const,
+      auto_update: true,
+      phase: "failed" as const,
+      mode: null,
+      target: null,
+      progress: null,
+      active_tasks: 0,
+      just_updated_version: null,
+      capsule_dismissed: false,
+      active_ui_sha256: null,
+      reload_generation: 1,
+      last_checked_at: null,
+    };
+    const untrustedZh = localizeUpdaterError({ ...base, error_code: "release_source_untrusted" }, true);
+    const untrustedEn = localizeUpdaterError({ ...base, error_code: "release_source_untrusted" }, false);
+    const invalidZh = localizeUpdaterError({ ...base, error_code: "manifest_verification_failed" }, true);
+    const invalidEn = localizeUpdaterError({ ...base, error_code: "manifest_verification_failed" }, false);
+
+    expect(untrustedZh).toContain("未被本机信任");
+    expect(untrustedZh).not.toContain("让 IM 管理员核对发布清单");
+    expect(untrustedEn).toContain("not trusted by Desktop");
+    expect(invalidZh).toContain("无效或损坏");
+    expect(invalidEn).toContain("invalid or corrupted");
   });
 });

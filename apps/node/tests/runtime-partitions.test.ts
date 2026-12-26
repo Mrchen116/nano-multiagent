@@ -644,3 +644,43 @@ it.each(['relay', 'agent'])('keeps targeted PA startup independent of CLI failur
   expect(runtime.availableFor('pa')).toBe(true);
   expect(launches).toBe(1);
 });
+
+it('allows LAN move prepareChange on dormant or partially offline partitions without weakening NodeUpdater or leaking options', async () => {
+  // 1. Cold/dormant partitions (e.g. old LAN IP dead at startup): default fails, LAN move succeeds.
+  const cold = fixture(true);
+  const events = { pauseAll: vi.fn(async () => {}), resumeAll: vi.fn(async () => {}) };
+  const busy = vi.fn(() => false);
+  const resumeRecovery = vi.fn();
+  const coldGate = createChangeGate({
+    runtime: cold.runtime,
+    busy,
+    stopping: () => false,
+    events,
+    recover: vi.fn(async () => {}),
+    resumeRecovery,
+    admitted: action => action(),
+  });
+  expect(await coldGate.prepareChange('regular-update')).toBe(false);
+  await coldGate.resumeChange('regular-update');
+  expect(await coldGate.prepareChange('lan-move-cold', { allowUnavailablePartitions: true })).toBe(true);
+  expect(coldGate.updating()).toBe(true);
+  expect(events.pauseAll).toHaveBeenCalledOnce();
+  await coldGate.resumeChange('lan-move-cold');
+  expect(coldGate.updating()).toBe(false);
+  expect(resumeRecovery).toHaveBeenCalledTimes(2);
+
+  // 2. Partially degraded: PA offline, ordinary live -> LAN move forwards pure `{ operationId }` to live host only.
+  const gate = await changeFixture();
+  await gate.pa.shutdown();
+  expect(await gate.prepareChange('regular-degraded')).toBe(false);
+  await gate.resumeChange('regular-degraded');
+  expect(await gate.prepareChange('lan-move-degraded', { allowUnavailablePartitions: true })).toBe(true);
+  expect(gate.ordinary.calls.at(-1)).toEqual({ method: 'update.prepare', params: { operationId: 'lan-move-degraded' } });
+  await gate.resumeChange('lan-move-degraded');
+
+  // 3. Live partition busy (`ready: false`) still blocks LAN move.
+  gate.ordinary.result['update.prepare'] = { ready: false };
+  expect(await gate.prepareChange('lan-move-busy-host', { allowUnavailablePartitions: true })).toBe(false);
+  await gate.resumeChange('lan-move-busy-host');
+  expect(gate.updating()).toBe(false);
+});
