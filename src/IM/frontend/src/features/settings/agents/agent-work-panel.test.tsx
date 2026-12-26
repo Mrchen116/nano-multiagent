@@ -22,9 +22,9 @@ const reachEarlierPage = (marker = earlierPage(), visible = true) => {
 const focusPath = (url: string) => url.includes("/work/focus?");
 const reply = (turn = view.turns[0], newer_turn_id: string | null = null): WorkFocus => ({turn, newer_turn_id});
 function ChatTarget() { const location = useLocation(); const navigate = useNavigate(); return <div><p>Real chat route</p><button onClick={() => navigate(location.state.workReturnUrl)}>Return to work</button></div>; }
-function renderWork(entry = "/settings/agents/global?view=work") {
+function renderWork(entry = "/settings/agents/global?view=work", options?: { canManage?: boolean }) {
   const client = createTestQueryClient();
-  const router = createMemoryRouter([{ path: "/settings/agents/global", element: <div className="im-agent-panel"><AgentWorkPanel agentId="global" /></div> }, { path: "/chat/:id", element: <ChatTarget /> }, { path: "/tasks/:id", element: <p>Task graph route</p> }], { initialEntries: [entry] });
+  const router = createMemoryRouter([{ path: "/settings/agents/global", element: <div className="im-agent-panel"><AgentWorkPanel agentId="global" agentName="研发助手" canManage={options?.canManage} /></div> }, { path: "/chat/:id", element: <ChatTarget /> }, { path: "/tasks/:id", element: <p>Task graph route</p> }], { initialEntries: [entry] });
   return { ...render(withDataRouter(client, router)), router };
 }
 beforeEach(() => {
@@ -404,14 +404,18 @@ describe("Agent work view", () => {
     expect(screen.queryByText("workflow:raw-title")).not.toBeInTheDocument();
   });
 
-  it("keeps unavailable statistics unknown and disables offline permissions", async () => {
+  it("keeps unavailable statistics unknown and renders offline pending permissions as neutral historical records", async () => {
     view = { ...view, node_connection_state: "offline", main_execution: "unknown", turns: [{ ...view.turns[0], status: "waiting_permission", items: [{ item_id: "permission:p", seq: 2, kind: "permission", payload: { request_id: "p", tool_name: "bash", tool_input: { command: "pwd" }, question: "Allow execution?", status: "pending", options: [{ id: "allow_once", label: "Allow", description: "" }] } }] }] };
-    renderWork();
+    renderWork("/settings/agents/global?view=work", { canManage: true });
     fireEvent.click(await screen.findByText("Inbox 唤醒"));
     expect(screen.getAllByText("Token 未报告").length).toBeGreaterThan(0);
     expect(screen.getByText("节点离线 · 已保存记录")).toBeInTheDocument();
-    const allow = await screen.findByRole("button", { name: /Allow once|允许一次|允许/ });
-    expect(allow).toBeDisabled();
+    const notice = await screen.findByTestId("work-permission-notice");
+    expect(notice).toHaveAttribute("data-permission-state", "historical-pending");
+    expect(notice).toHaveTextContent("历史未结算审批记录");
+    expect(notice).toHaveTextContent("bash");
+    expect(screen.queryByRole("button", { name: /Allow|允许|拒绝/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("work-permission-go-chat")).not.toBeInTheDocument();
   });
 });
 
@@ -475,11 +479,15 @@ it("loads a newly available process page, refreshes its tools and restores it af
   expect(await screen.findByText("Later page message")).toBeVisible();
 });
 
-it("keeps historical Work permission items read-only even when the node is online", async () => {
+it("keeps historical Work permission items as neutral read-only notices even when the node is online", async () => {
   view = {...view,main_execution:"unknown",turns:[{...view.turns[0],status:"unknown",items:[{item_id:"permission:p",seq:1,kind:"permission",payload:{request_id:"p",tool_name:"bash",tool_input:{command:"pwd"},question:"Allow execution?",status:"pending",options:[{id:"allow_once",label:"Allow",description:""}]}}]}]};
-  renderWork();
+  renderWork("/settings/agents/global?view=work", { canManage: true });
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  expect(screen.getByRole("button",{name:"允许"})).toBeDisabled();
+  const notice = await screen.findByTestId("work-permission-notice");
+  expect(notice).toHaveAttribute("data-permission-state", "historical-pending");
+  expect(notice).toHaveTextContent("历史未结算审批记录");
+  expect(screen.queryByRole("button",{name:/允许|拒绝/})).not.toBeInTheDocument();
+  expect(screen.queryByTestId("work-permission-go-chat")).not.toBeInTheDocument();
 });
 
 it("shows repeated reasoning from one model output once while retaining its body and tool", async () => {
@@ -1205,5 +1213,51 @@ describe("main turn wait", () => {
     expect(await screen.findByText("重试状态已变化，未停止")).toBeVisible();
     const [,request] = mocks.fetch.mock.calls.find(([url])=>url.endsWith("/work/stop"))!;
     expect(JSON.parse(request.body)).toEqual({target,operation_id:expect.any(String)});
+  });
+
+  it("shows toolbar Stop turn for Owner, suppresses duplicate retry TurnStop, and executes shared stop flow", async () => {
+    const cancelCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    view.record_sync_state = "current";
+    view.main_execution = "running";
+    view.turns[0].status = "running";
+    view.turns[0].items[0].payload.status = "completed";
+    view.progress = { ...progress, stop_target: target };
+    mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/im/v1/conversations") return new Response(JSON.stringify({ items: [] }));
+      if (url.endsWith("/work/stop") && init?.method === "POST") {
+        cancelCalls.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ status: "stopped", paused: 1 }));
+      }
+      return new Response(JSON.stringify(view));
+    });
+
+    renderWork("/settings/agents/global?view=work", { canManage: true });
+    const toolbarStop = await screen.findByTestId("full-work-stop-btn");
+    expect(toolbarStop).toHaveTextContent("停止本轮");
+
+    // Expand retry summary: duplicate retry-section "停止本轮" button is suppressed while toolbar button is visible!
+    fireEvent.click(screen.getByText("Inbox 唤醒"));
+    fireEvent.click(await screen.findByRole("button", { name: /查看详情/ }));
+    expect(screen.getAllByText("停止本轮")).toHaveLength(1);
+
+    fireEvent.click(toolbarStop);
+    const dialog = await screen.findByTestId("full-work-stop-dialog");
+    expect(dialog).toHaveTextContent(/不会停用该助手/);
+    fireEvent.click(screen.getByTestId("full-work-confirm-stop"));
+    await waitFor(() => expect(cancelCalls).toHaveLength(1));
+    expect(await screen.findByTestId("full-work-stop-status")).toHaveTextContent("本轮已停止");
+  });
+
+  it("hides toolbar Stop turn for non-owners and shows it for waiting_permission when owner", async () => {
+    view.main_execution = "waiting_permission";
+    view.turns[0].status = "waiting_permission";
+    const nonOwner = renderWork("/settings/agents/global?view=work", { canManage: false });
+    await screen.findByText("Inbox 唤醒");
+    expect(screen.queryByTestId("full-work-stop-btn")).not.toBeInTheDocument();
+    nonOwner.unmount();
+
+    renderWork("/settings/agents/global?view=work", { canManage: true });
+    await screen.findByText("Inbox 唤醒");
+    expect(screen.getByTestId("full-work-stop-btn")).toBeVisible();
   });
 });

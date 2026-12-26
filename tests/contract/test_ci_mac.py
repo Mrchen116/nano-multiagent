@@ -185,7 +185,7 @@ def test_release_and_route_gates():
         checkout = job["steps"][0]["with"]
         assert checkout["ref"] == "${{ github.event.pull_request.base.sha }}"
         assert checkout["persist-credentials"] is False
-        assert job["steps"][-1]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
+        assert job["steps"][-2]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
         assert key in ci[hosted]["needs"]
         assert f"needs.{key}.result == 'skipped'" in ci[hosted]["if"]
         assert f"needs.{key}.outputs.route == 'hosted'" in ci[hosted]["if"]
@@ -209,6 +209,8 @@ def test_release_and_route_gates():
         ("skipped", "", "success", True),
         ("skipped", "", "skipped", False),
         ("success", "mini", "skipped", True),
+        ("success", "remote", "skipped", True),
+        ("success", "remote", "success", False),
         ("success", "hosted", "success", True),
         ("success", "hosted", "skipped", False),
         ("success", "", "skipped", False),

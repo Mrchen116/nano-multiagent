@@ -282,6 +282,8 @@ export interface FilterSlashCandidatesOptions {
     compact: string;
   };
   leadingAgentId?: string | null;
+  /** Whether `/new` is supported by the resolved target agent(s). Defaults to `true` for compatibility. */
+  allowNewCommand?: boolean;
 }
 
 function rankByNameMatch<T extends { name: string }>(items: readonly T[], query: string): T[] {
@@ -313,6 +315,7 @@ export function filterSlashCandidates({
   isGroup,
   builtInDescriptions,
   leadingAgentId = null,
+  allowNewCommand = true,
 }: FilterSlashCandidatesOptions): SlashCandidate[] {
   const scopedSkills =
     isGroup && leadingAgentId
@@ -342,7 +345,7 @@ export function filterSlashCandidates({
 
   const allCommands: SlashCommandCandidate[] = [
     { kind: "command", name: "stop", description: builtInDescriptions.stop },
-    { kind: "command", name: "new", description: builtInDescriptions.new },
+    ...(allowNewCommand ? [{ kind: "command" as const, name: "new", description: builtInDescriptions.new }] : []),
     { kind: "command", name: "compact", description: builtInDescriptions.compact },
     ...scopedDynamic,
   ];

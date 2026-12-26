@@ -4,6 +4,8 @@ import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents"
 import type { SidebarWorkCandidate } from "./artifacts/artifact-types";
 import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
 import { useAuthStore } from "../auth/auth-store";
+import { isOwnedAgentContact } from "../settings/agents/agent-ownership";
+import type { AgentRow } from "./chat-api";
 import { classifyConversationKind, type Conversation, type TimelineItem } from "./chat-types";
 import type { Contact } from "./contacts-api";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -16,12 +18,14 @@ interface ChatArtifactsOptions {
   displayConversation: Conversation | null;
   contactsQuery: UseQueryResult<Contact[]>;
   publicAgents: ReturnType<typeof useChatDirectory>["publicAgents"];
+  ownedAgents?: readonly AgentRow[];
+  personalAgentId?: string | null;
   displayedTimeline: TimelineItem[];
 }
 
 export function useChatArtifacts({
-  conversationId, viewer, selfUserId, displayConversation, contactsQuery, publicAgents,
-  displayedTimeline
+  conversationId: _conversationId, viewer, selfUserId, displayConversation, contactsQuery, publicAgents,
+  ownedAgents, personalAgentId = null, displayedTimeline
 }: ChatArtifactsOptions) {
   const desktopLocalAgents = useDesktopLocalAgentMap();
   const localAgentIds = useMemo(
@@ -72,18 +76,63 @@ export function useChatArtifacts({
     () => Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!])),
     [publicAgents],
   );
-  const globalAgentIds = useMemo(
-    () => publicAgents
-      .filter(a => a.work_mode === "global" && (a.role !== "personal" || (a.owner_user_id ?? a.owner_id) === selfUserId))
-      .map(a => a.agent_id!),
-    [publicAgents, selfUserId],
-  );
-  const manageableWorkAgentIds = useMemo(
-    () => publicAgents
-      .filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId)
-      .map(a => a.agent_id!),
-    [publicAgents, selfUserId],
-  );
+
+  const agentAccessById = useMemo(() => {
+    const map = new Map<string, { workMode?: "single_thread" | "global"; role?: string; isOwned: boolean; displayName?: string }>();
+    for (const agent of ownedAgents ?? []) {
+      if (!agent.agent_id) continue;
+      const isOwned =
+        agent.owner_id || agent.owner_user_id
+          ? isOwnedAgentContact(agent, viewer)
+          : Boolean(viewer?.id || selfUserId);
+      map.set(agent.agent_id, {
+        workMode: agent.work_mode,
+        role: agent.role,
+        isOwned,
+        displayName: agent.display_name,
+      });
+    }
+    for (const contact of publicAgents) {
+      if (!contact.agent_id) continue;
+      const prev = map.get(contact.agent_id);
+      map.set(contact.agent_id, {
+        workMode: contact.work_mode ?? prev?.workMode,
+        role: contact.role ?? prev?.role,
+        isOwned: isOwnedAgentContact(contact, viewer) || Boolean(prev?.isOwned),
+        displayName: contact.display_name || prev?.displayName,
+      });
+    }
+    if (personalAgentId) {
+      const prev = map.get(personalAgentId);
+      map.set(personalAgentId, {
+        workMode: "global",
+        role: "personal",
+        isOwned: true,
+        displayName: prev?.displayName,
+      });
+    }
+    return map;
+  }, [ownedAgents, publicAgents, viewer, selfUserId, personalAgentId]);
+
+  const globalAgentIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const [agentId, info] of agentAccessById) {
+      if (info.workMode === "global" && (info.role !== "personal" || info.isOwned)) {
+        ids.push(agentId);
+      }
+    }
+    return ids;
+  }, [agentAccessById]);
+
+  const manageableWorkAgentIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const [agentId, info] of agentAccessById) {
+      if (info.workMode === "global" && info.isOwned) {
+        ids.push(agentId);
+      }
+    }
+    return ids;
+  }, [agentAccessById]);
 
   const conversationWorkCandidates = useMemo<SidebarWorkCandidate[]>(() => {
     if (!displayConversation) return [];
@@ -96,20 +145,21 @@ export function useChatArtifacts({
       if (!agentId || seen.has(agentId)) continue;
       seen.add(agentId);
       const contact = contactById.get(agentId);
-      const canManage = Boolean(
-        contact &&
-          ((contact.owner_user_id && contact.owner_user_id === selfUserId) ||
-            viewer?.team_role === "owner" ||
-            viewer?.team_role === "admin"),
-      );
+      const access = agentAccessById.get(agentId);
+      const workMode = access?.workMode ?? contact?.work_mode;
+      const role = access?.role ?? contact?.role ?? p.role;
+      const isOwned = access?.isOwned ?? isOwnedAgentContact(contact, viewer);
+      // Exclude single_thread agents and other members' personal assistants (would 404 on Work endpoints).
+      if (workMode !== "global") continue;
+      if (role === "personal" && !isOwned) continue;
       out.push({
         agentId,
-        agentName: p.display_name || contact?.display_name || agentId,
-        canManage,
+        agentName: p.display_name || access?.displayName || contact?.display_name || agentId,
+        canManage: isOwned,
       });
     }
     return out;
-  }, [displayConversation, contactsQuery.data, selfUserId, viewer?.team_role]);
+  }, [displayConversation, contactsQuery.data, agentAccessById, viewer]);
 
   const defaultTerminalAgentId = useMemo<string | null>(() => {
     if (!displayConversation || !isDesktopClient()) return null;

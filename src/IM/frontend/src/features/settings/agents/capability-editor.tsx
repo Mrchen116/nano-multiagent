@@ -58,18 +58,55 @@ export function capabilityCatalog(
   return { ...baseCatalog, fixed_tools: fixed, plugin_tools: pluginTools };
 }
 
-/** Project the selected and fixed tools into the editor, including names missing from the live catalog. */
-export function agentToolChoices(tools: AgentAllowlistOption[], effective: string[], fixed: string[], missing: string[] = []) {
+type FeatureRequirementEntry = NonNullable<CapabilityCatalog["features"]>[number];
+
+/** Collect every tool required by currently enabled feature definitions. */
+export function featureRequiredToolSet(
+  features: readonly FeatureRequirementEntry[] | undefined,
+  effectiveFeatures: Record<string, boolean> | undefined,
+): Set<string> {
+  const required = new Set<string>();
+  if (!features || !effectiveFeatures) return required;
+  for (const feature of features) {
+    if (!effectiveFeatures[feature.key]) continue;
+    for (const toolName of feature.requires.tools) required.add(toolName);
+  }
+  return required;
+}
+
+/** Project the selected, fixed, and locked tools into the editor, including names missing from the live catalog. */
+export function agentToolChoices(
+  tools: AgentAllowlistOption[],
+  effective: string[],
+  fixed: string[],
+  missing: string[] = [],
+  features?: readonly FeatureRequirementEntry[],
+  effectiveFeatures?: Record<string, boolean>,
+) {
   const allowsPlugins = effective.includes("plugin_manager");
+  const requiredByFeature = featureRequiredToolSet(features, effectiveFeatures);
   const unlisted = [...missing, ...fixed.filter(name => !tools.some(tool => tool.name === name))];
+  const lockFor = (name: string, isWorkspace: boolean): { locked?: boolean; lockCategory?: "fixed" | "feature" | "plugin" } => {
+    if (isWorkspace) return { locked: true, lockCategory: "plugin" };
+    if (requiredByFeature.has(name)) return { locked: true, lockCategory: "feature" };
+    if (fixed.includes(name)) return { locked: true, lockCategory: "fixed" };
+    return {};
+  };
   return {
     selected: [...new Set([...effective, ...fixed])].filter(name => name !== "memory"),
     fixed,
     options: [
-      ...tools.filter(tool => !["delegate_worker", "read_worker"].includes(tool.name) || fixed.includes(tool.name)).map(tool => tool.source_group === "workspace"
-        ? { ...tool, enabled: fixed.includes(tool.name) || (allowsPlugins && tool.enabled !== false) }
-        : tool),
-      ...unlisted.map(name => ({ name })),
+      ...tools
+        .filter(tool => !["delegate_worker", "read_worker"].includes(tool.name) || fixed.includes(tool.name))
+        .map(tool => {
+          const isWorkspace = tool.source_group === "workspace";
+          return {
+            ...tool,
+            ...(isWorkspace ? { enabled: fixed.includes(tool.name) || (allowsPlugins && tool.enabled !== false) } : {}),
+            ...lockFor(tool.name, isWorkspace),
+          };
+        }),
+      ...unlisted.map(name => ({ name, ...lockFor(name, false) })),
     ],
   };
 }

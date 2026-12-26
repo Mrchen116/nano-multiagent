@@ -15,13 +15,14 @@ import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { subscribeUserStream } from "../../../realtime/user-stream";
-import type { BackgroundReturn, PermissionRequest, TokenUsage, ToolCall } from "../../chat/chat-types";
+import type { BackgroundReturn, Conversation, PermissionRequest, ToolCall } from "../../chat/chat-types";
+import { useAuthStore } from "../../auth/auth-store";
 import { formatDuration } from "../../chat/components/tool-calls-panel";
 import { WorkTool, WorkBackground, WorkItemOmissionHint, WorkUsage, dreamingTurnTitle, isDreamingTurn, withVisibleReasoning } from "./agent-work-presenters";
 import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
 import { agentStatusLabel, resolveAgentStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 import { i18n, useTranslation } from "../../../i18n";
-import { PermissionCard } from "../../chat/components/permission-card";
+import { useWorkStopAction, WorkOwnerStopControl, WorkPermissionNotice, WorkStopBanner } from "./agent-work-controls";
 import { WorkNavigationContext, WorkThreadLink } from "../../chat/components/work-thread-link";
 import { formatWorkerRuntimeName, isExternalCliWorker, refreshReadyWork, AgentExecutionDeletedError, workAccessLost, workReads, workRequest, type WorkRead, type WorkItemTarget, type WorkItemsPage, type WorkFocus, type WorkItem, type WorkSession, type WorkTurn, type WorkTurnPage, type WorkView } from "./agent-work-api";
 import "./agent-work.css";
@@ -226,8 +227,9 @@ function SessionControls({agentId, sessionId, title, cronOnly = false}: {agentId
 }
 
 /** Durable main/child timeline. Visual state survives a real Chat navigation. */
-export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: string; agentName?: string; agentStatus?: AgentDisplayStatus }) {
+export function AgentWorkPanel({ agentId, agentName, agentStatus, canManage = false }: { agentId: string; agentName?: string; agentStatus?: AgentDisplayStatus; canManage?: boolean }) {
   const zh = useTranslation().i18n.language.startsWith("zh");
+  const selfUserId = useAuthStore(s => s.user?.id ?? null);
   const location = useLocation();
   const navigate = useNavigate();
   const search = new URLSearchParams(location.search);
@@ -524,6 +526,16 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
     setSaved(current => ({...current, selected: previous.selected}));
     showGraph();
   };
+  const mainRunningTurn = mainTurns.find(t => t.status === "running" || t.status === "waiting_permission");
+  const isMainWorking = Boolean(view && ["running", "waiting_permission"].includes(view.main_execution));
+  const toolbarStopVisible = Boolean(
+    canManage && online && isMainWorking && !view?.lifecycle_disabled && !view?.lifecycle_stopping && !nativeMode && !saved.selected,
+  );
+  const stopAction = useWorkStopAction({
+    agentId, isWorking: isMainWorking, stopTarget: view?.progress?.stop_target,
+    sessionId: mainRunningTurn?.session_id ?? view?.main_session_id ?? undefined,
+    turnId: mainRunningTurn?.turn_id, onRefresh: refresh,
+  });
   const renderTurn = (turn: WorkTurn) => {
     const main = turn.session_id === view?.main_session_id;
     const head = main ? view : childQuery.data?.pages[0];
@@ -532,6 +544,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
       && !view.lifecycle_stopping && !view.lifecycle_disabled
       && view.progress?.session_id === turn.session_id && view.progress.turn_id === turn.turn_id ? view.progress : undefined;
     return <Turn progress={progress} agentName={agentName} key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}
+      canManage={canManage} conversations={namesQuery.data?.items} selfUserId={selfUserId} suppressRetryStop={toolbarStopVisible && main}
       sessions={sessions} expanded={saved.expanded} expand={expand} onChild={selectChild} refresh={refresh} onNative={showNative}
       nativeTrajectorySupported={turn.native_trajectory_supported === true}
       activity={active} executionLinksRevision={view?.execution_links_revision} workerRecordsRevision={view?.worker_records_revision} preview={continuous ? loadPreview : undefined} visible={!nativeMode && !graphMode} headUpdate={nativeMode || graphMode ? 0 : main ? viewQuery.dataUpdatedAt : childQuery.dataUpdatedAt}
@@ -562,35 +575,16 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
           {nativeMode && nativeSession && <span className="im-native-current">{currentNativeTitle}</span>}
           <div className="im-work-toolbar-status" role="status">
             {(() => {
-              const effectiveStatus = agentStatus ?? resolveAgentStatus({
-                node_status: view.node_connection_state,
-                health: view.health ?? null,
-                lifecycle_disabled: view.lifecycle_disabled,
-                lifecycle_stopping: view.lifecycle_stopping,
-              });
-              if (effectiveStatus === "disabled" || effectiveStatus === "stopping") {
-                return <span className="im-agent-lifecycle-badge">{agentStatusLabel(effectiveStatus, zh)}</span>;
-              }
-              if (!online) {
-                return (
-                  <span className="im-work-offline">
-                    {tr(!nativeMode && !graphMode ? "节点离线 · 已保存记录" : "节点离线")}
-                  </span>
-                );
-              }
-              if (effectiveStatus === "degraded") {
-                return (
-                  <span className="im-agent-lifecycle-badge" style={{ background: "#fef3c7", color: "#92400e" }}>
-                    {zh ? "运行异常" : "Degraded"}
-                  </span>
-                );
-              }
-              return !nativeMode && (graphMode || !continuous || !saved.selected) ? (
-                <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span>
-              ) : null;
+              const effectiveStatus = agentStatus ?? resolveAgentStatus({ node_status: view.node_connection_state, health: view.health ?? null, lifecycle_disabled: view.lifecycle_disabled, lifecycle_stopping: view.lifecycle_stopping });
+              if (effectiveStatus === "disabled" || effectiveStatus === "stopping") return <span className="im-agent-lifecycle-badge">{agentStatusLabel(effectiveStatus, zh)}</span>;
+              if (!online) return <span className="im-work-offline">{tr(!nativeMode && !graphMode ? "节点离线 · 已保存记录" : "节点离线")}</span>;
+              if (effectiveStatus === "degraded") return <span className="im-agent-lifecycle-badge" style={{ background: "#fef3c7", color: "#92400e" }}>{zh ? "运行异常" : "Degraded"}</span>;
+              return !nativeMode && (graphMode || !continuous || !saved.selected) ? <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span> : null;
             })()}
+            {toolbarStopVisible && <WorkOwnerStopControl agentName={agentName || agentId} controller={stopAction} />}
           </div>
         </div>
+        <WorkStopBanner stopState={stopAction.stopState} stopBannerText={stopAction.stopBannerText} onCheckPending={() => void stopAction.checkPendingStopResult()} />
         {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} unsupportedRuntime={unsupportedMainRuntime} unsupportedRuntimeLabel={selectedRuntimeLabel} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}
         {continuous && <WorkDelegation agentId={agentId} agentName={agentName} visible={graphMode} openSession={openGraphSession} />}
         <div hidden={nativeMode || graphMode}>
@@ -653,8 +647,8 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   </WorkNavigationContext.Provider></WorkspaceAgentContext.Provider>;
 }
 
-function Turn({turn, agentId, progress, agentName, online, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative, nativeTrajectorySupported}: {
-  turn: WorkTurn; agentId: string; progress?: WorkProgress; agentName?: string; online?: boolean; sessions: WorkSession[]; expanded: Record<string, boolean>;
+function Turn({turn, agentId, progress, agentName, online, canManage, conversations, selfUserId, suppressRetryStop, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative, nativeTrajectorySupported}: {
+  turn: WorkTurn; agentId: string; progress?: WorkProgress; agentName?: string; online?: boolean; canManage?: boolean; conversations?: readonly Conversation[]; selfUserId?: string | null; suppressRetryStop?: boolean; sessions: WorkSession[]; expanded: Record<string, boolean>;
   expand(key: string, open: boolean): void; onChild(id: string, turnId?: string): void; onNative(id: string): void; refresh(): void; focusToken?: string;
   separate: boolean; activity?: boolean; headUpdate: number; executionLinksRevision?: number; workerRecordsRevision?: number; preview?: PreviewLoader; visible: boolean;
   nativeTrajectorySupported?: boolean;
@@ -791,7 +785,7 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
       {preview && start != null && <WorkEventTime value={new Date(start).toISOString()} />}
       <RetrySummary summary={summary} server={live?.server_ms} expanded={Boolean(expanded[id])}
         toggle={() => expand(id, !expanded[id])}
-        onStop={live?.stop_target && stopTarget?.segment_id !== summary.segment_id ? () => setStopTarget(live.stop_target) : undefined} />
+        onStop={!suppressRetryStop && live?.stop_target && stopTarget?.segment_id !== summary.segment_id ? () => setStopTarget(live.stop_target) : undefined} />
     </li>;
   };
   const renderItem = (item: WorkItem, deferredDetail?: ReactNode, detailRef?: Ref<HTMLLIElement>) => {
@@ -852,7 +846,7 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
             </details> : label}
           </li>;
         }
-        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} workAgentId={agentId} disabled onResolved={refresh} /></li>;
+        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<WorkPermissionNotice request={p as unknown as PermissionRequest} agentId={agentId} online={Boolean(online)} turnStatus={turn.status} canManage={Boolean(canManage)} conversations={conversations} selfUserId={selfUserId} /></li>;
         if (["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind)) {
           const originLabel = ["worker-report", "subagent-settled"].includes(str(p.source_kind)) ? "子执行返回"
             : p.source_kind === "agent-message" ? "Agent 消息"

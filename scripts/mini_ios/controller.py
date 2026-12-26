@@ -163,10 +163,75 @@ def safe_files(run):
     )
 
 
-def modern(job):
-    return task_of(job) != "ios" or any(
-        step["name"] == "Wait for authenticated Mini result v2"
+def supports_standby(job):
+    return any(
+        step["name"] == "Wait for authenticated Mini result v3"
         for step in job.get("steps", [])
+    )
+
+
+def child_ticket(run, job):
+    _, _, _, sha, flag = job["name"].split()
+    return f"{run['id']}/{run['run_attempt']}/{sha}/{task_of(job)}/{flag}"
+
+
+def dispatch_host(run, job):
+    # gh returns the exact new run URL. Never guess from a list of recent runs.
+    output = subprocess.check_output(
+        [
+            "/opt/homebrew/bin/gh",
+            "workflow",
+            "run",
+            "mini-standby.yml",
+            "-R",
+            REPO,
+            "--ref",
+            "develop",
+            "-f",
+            "ticket=" + child_ticket(run, job),
+            "-f",
+            "head=" + run["head_sha"],
+        ],
+        timeout=20,
+        text=True,
+    ).strip()
+    match = re.fullmatch(rf"https://github.com/{REPO}/actions/runs/([0-9]+)", output)
+    if not match:
+        raise ValueError("No standby run ID")
+    return int(match[1])
+
+
+def withdraw(child):
+    # Only called before a grant. Even if cancellation fails the child cannot
+    # start tests without its exact owner-issued host:<id> receipt.
+    try:
+        subprocess.run(
+            ["/opt/homebrew/bin/gh", "run", "cancel", str(child), "-R", REPO],
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        print("Unable to withdraw ungranted standby", child, flush=True)
+
+
+@dataclass
+class Standby:
+    run: dict
+    job: dict
+    started: float
+    child: int = 0
+    heartbeat: float = 0
+    offered: bool = False
+
+
+def modern(job):
+    return (
+        task_of(job) != "ios"
+        or supports_standby(job)
+        or any(
+            step["name"] == "Wait for authenticated Mini result v2"
+            for step in job.get("steps", [])
+        )
     )
 
 
@@ -198,7 +263,9 @@ def execute(run, job, nonce, window, guard):
         notify(run, job, "cloud:policy")
         return
     if not ready(root) or not 0 <= age(job) < window:
-        if task == "desktop" and window > 35:
+        if supports_standby(job):
+            notify(run, job, "cloud:unavailable")
+        elif task == "desktop" and window > 35:
             notify(
                 run,
                 job,
@@ -247,6 +314,13 @@ def execute(run, job, nonce, window, guard):
                         result += ":" + reason
                     elif task != "ios" or reason == "withdrawn":
                         result = "fail"
+                if (
+                    result.startswith("cloud:")
+                    and supports_standby(job)
+                    and window == 35
+                ):
+                    # A resource stop is eligible for one fresh arbitration.
+                    return (run, job)
                 notify(run, job, result)
                 return
         notify(run, job, "fail")
@@ -321,6 +395,7 @@ class Dispatcher:
         self.seen = admission.read_json(ROOT / "tickets.json")
         self.complete = set()
         self.safe = set()
+        self.waiting = {}
 
     def remember(self, run, job):
         # Commit before posting. A restart must never extend a reservation
@@ -363,7 +438,9 @@ class Dispatcher:
         for task, slot in self.slots.items():
             if slot.active and slot.active.done():
                 done, slot.active = slot.active, None
-                done.result()
+                retry = done.result()
+                if isinstance(retry, tuple):
+                    self.enqueue(*retry)
             if slot.active:
                 active.append(task)
         return active
@@ -401,16 +478,114 @@ class Dispatcher:
         slot.pending = run, job
         slot.last_busy = time.monotonic()
 
+    def enqueue(self, run, job):
+        notify(run, job, "standby")
+        self.waiting[ticket(run, job)] = Standby(run, job, time.monotonic())
+
+    def compete(self, key, entry):
+        run, job = entry.run, entry.job
+        task = task_of(job)
+        elapsed = time.monotonic() - entry.started
+        parent = api(f"actions/jobs/{job['id']}")
+        if (
+            parent["status"] != "in_progress"
+            or parent["run_attempt"] != run["run_attempt"]
+        ):
+            del self.waiting[key]
+            if entry.child:
+                withdraw(entry.child)
+            return
+        # The PR waiter must have acknowledged standby. A delayed receipt
+        # after its no-claim deadline must not race the ordinary hosted job.
+        armed = any(
+            s["name"] == "Resolve Mac standby" and s["status"] == "in_progress"
+            for s in parent["steps"]
+        )
+        if (
+            self.guard.paused()
+            or elapsed >= 1800
+            or (task != "ios" and not (ROOT / (task + "-enabled")).is_file())
+        ):
+            del self.waiting[key]
+            if entry.child:
+                withdraw(entry.child)
+            notify(run, job, "cloud:unavailable")
+            return
+        if entry.offered and not armed:
+            return
+        if not entry.offered and elapsed - entry.heartbeat >= 90:
+            notify(run, job, "standby")
+            entry.heartbeat = elapsed
+        if not entry.child:
+            if not current(run, job, job["name"].split()[3]):
+                del self.waiting[key]
+                return
+            try:
+                entry.child = dispatch_host(run, job)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                del self.waiting[key]
+                notify(run, job, "cloud:unavailable")
+            return
+        child = api(f"actions/runs/{entry.child}")
+        if (
+            child["id"] != entry.child
+            or child["path"] != ".github/workflows/mini-standby.yml"
+            or child["head_branch"] != "develop"
+            or child["event"] != "workflow_dispatch"
+            or child["display_title"] != "Standby " + child_ticket(run, job)
+            or child["actor"]["id"] != OWNER
+            or child["run_attempt"] != 1
+        ):
+            del self.waiting[key]
+            notify(run, job, "fail")
+            return
+        state = child["status"]
+        if state == "in_progress":
+            # A run can start before its Mac runner has actually been acquired.
+            jobs = api(f"actions/runs/{entry.child}/attempts/1/jobs")["jobs"]
+            hosted = [j for j in jobs if j["name"] == "hosted"]
+            if len(hosted) != 1:
+                return
+            state = hosted[0]["status"]
+        if state == "completed":
+            # No grant was issued. The spare was never allowed to run tests.
+            del self.waiting[key]
+            notify(run, job, "cloud:unavailable")
+            return
+        if state not in ("queued", "in_progress", "pending", "requested", "waiting"):
+            return
+        if state != "in_progress" and not self.available(task, self.running()):
+            return
+        if not current(run, job, job["name"].split()[3]):
+            del self.waiting[key]
+            withdraw(entry.child)
+            return
+        if not armed:
+            # The PR job can still time out to ordinary hosted CI before
+            # accepting the offer. Neither contender may execute yet.
+            notify(run, job, "offer")
+            entry.offered = True
+            return
+        # A single dispatcher owns the decision. Remove before any network
+        # write: on a lost grant response never let the other side run.
+        del self.waiting[key]
+        if state == "in_progress":
+            notify(run, job, f"host:{entry.child}")
+        else:
+            self.start(run, job, age(job) + 35)
+            withdraw(entry.child)
+
     def route(self, run, job):
         task = task_of(job)
         slot = self.slots[task]
-        pending = bool(slot.pending)
+        pending = bool(slot.pending) and not supports_standby(job)
         key = run["pull_requests"][0]["number"], run["head_sha"]
         if task != "ios" and (ROOT / (task + "-enabled")).is_file():
             if key not in self.safe and safe_files(run):
                 self.safe.add(key)
         if not current(run, job):
-            slot.pending = ()
+            if pending:
+                slot.pending = ()
             return
         if pending and age(job) >= slot.window:
             slot.pending = ()
@@ -419,7 +594,8 @@ class Dispatcher:
             return
         if task != "ios":
             if not (ROOT / (task + "-enabled")).is_file() or key not in self.safe:
-                slot.pending = ()
+                if pending:
+                    slot.pending = ()
                 self.remember(run, job)
                 notify(run, job, "cloud:policy")
                 return
@@ -428,8 +604,18 @@ class Dispatcher:
             if not pending and not 0 <= age(job) < 35:
                 return
             self.remember(run, job)
-            slot.pending = ()
+            if pending:
+                slot.pending = ()
             self.start(run, job, slot.window if pending else 35)
+            return
+        if (
+            supports_standby(job)
+            and not pending
+            and age(job) < 35
+            and not self.guard.paused()
+        ):
+            self.remember(run, job)
+            self.enqueue(run, job)
             return
         if task == "archive" or "archive" in active:
             return
@@ -446,6 +632,11 @@ class Dispatcher:
 
     def poll(self):
         self.running()
+        for key, entry in list(self.waiting.items()):
+            try:
+                self.compete(key, entry)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                print("standby", key, type(exc).__name__, flush=True)
         for slot in self.slots.values():
             if slot.pending:
                 self.route(*slot.pending)
@@ -453,7 +644,7 @@ class Dispatcher:
             task = task_of(job)
             if (
                 ticket(run, job) not in self.seen
-                and not self.slots[task].pending
+                and (supports_standby(job) or not self.slots[task].pending)
                 and (task == "ios" or (ROOT / (task + "-enabled")).is_file())
             ):
                 self.route(run, job)

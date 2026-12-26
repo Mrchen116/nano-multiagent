@@ -645,7 +645,7 @@ final class AppModel {
             let origin = try parseOrigin(server)
             try await switchOriginIfNeeded(origin)
             UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
-            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let locale = currentAppLocale()
             let isRegister = register ?? (displayName != nil)
             let user: AuthUser
             if isRegister {
@@ -681,7 +681,7 @@ final class AppModel {
             let origin = try parseOrigin(server)
             try await switchOriginIfNeeded(origin)
             UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
-            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let locale = currentAppLocale()
             let user = try await client.session.setupTeam(username: username, password: password,
                                                          displayName: displayName, teamName: teamName, locale: locale)
             await apply(user, from: client)

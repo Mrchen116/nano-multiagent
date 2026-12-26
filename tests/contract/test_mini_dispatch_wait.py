@@ -11,6 +11,10 @@ import pytest
     "lane,events,result,elapsed",
     [
         ("desktop", "", "hosted", 50),
+        ("desktop", "5:standby 100:offer", "standby", 100),
+        ("archive", "5:standby", "hosted", 215),
+        ("desktop", "5:offer", "standby", 5),
+        ("archive", "5:claimed 10:offer", "standby", 10),
         ("desktop", "5:busy:60 60:cloud:busy-timeout", "hosted", 60),
         ("desktop", "5:busy:60", "hosted", 80),
         ("desktop", "5:busy:180", "hosted", 200),
@@ -43,7 +47,7 @@ timeout() {
     msg=${event#*:}
     (( SECONDS >= at )) || continue
     [[ $msg != offline ]] || return 1
-    history="{\"creator\":{\"id\":45305047},\"context\":\"Mini dispatch 24/2/merge/$lane\",\"description\":\"$msg\"},$history"
+    history="{\"created_at\":\"2024-01-01T00:00:00Z\",\"creator\":{\"id\":45305047},\"context\":\"Mini dispatch 24/2/merge/$lane\",\"description\":\"$msg\"},$history"
   done
   echo '[{"creator":{"id":2},"context":"Mini dispatch 24/2/merge/'"$lane"'","description":"pass"},
          {"creator":{"id":45305047},"context":"Mini dispatch 24/1/merge/'"$lane"'","description":"pass"},
