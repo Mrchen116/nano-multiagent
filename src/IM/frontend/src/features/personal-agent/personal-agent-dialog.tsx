@@ -82,7 +82,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
           ? text('对团队同事隐藏且不对外收发消息；仍可静默查看你允许的聊天并向你汇报。','Hidden from teammates and never messages externally; still silently observes chats you allow.')
           : text('团队同事可发现并发起协作；创建后随时可在设置中改为私有。','Visible to teammates for collaboration; you can switch to Private anytime in settings.')}</p>
       </div>}
-      {target && <PersonalAgentPrivacyNote runtime={runtime} privateScope={soloMode || scope==='owner_only'} />}
+      {target && <PersonalAgentPrivacyNote runtime={runtime} privateScope={soloMode || scope==='owner_only'} soloMode={soloMode} guardrail={setup.data?.guardrail} nodeId={target} returnTo="/chat" onSwitchToPrivate={!create.isPending ? () => setScope('owner_only') : undefined} />}
       <p id="pa-create-access-notice">{text('助手可按需查询你有权查看的已参与聊天。相关资料会由你配置的模型处理。你随时可以排除某个聊天；PA 看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. You can exclude a chat anytime. Assistant activity does not mark messages read for you.')}</p>
       {!nodes.length && <p><Link to="/onboarding">{text('先连接工作节点和模型','Connect a node and model first')}</Link></p>}
       {nodeId && !online && <p role="status">{text('电脑离线，请先连接或改选其他电脑。','This computer is offline. Reconnect it or choose another computer.')}</p>}
@@ -97,7 +97,11 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     </form> : <>
       {state.binding.status!=='active'&&<p role="status">{text('助手尚未准备完成，创建信息已保留。','Your assistant is not ready; its setup is saved.')}</p>}
       {state.creation && <PersonalAgentPrivacyNote runtime={runtime}
-        privateScope={soloMode || (state.creation.collaboration_scope ?? state.binding.collaboration_scope) === 'owner_only'} />}
+        privateScope={soloMode || (state.creation.collaboration_scope ?? state.binding.collaboration_scope) === 'owner_only'}
+        soloMode={soloMode}
+        guardrail={setup.data?.guardrail}
+        nodeId={target}
+        returnTo="/chat" />}
       {engineUnavailable ? engineHelp : recover.isError&&<p className="pa-error" role="alert">{text('操作尚未保存成功，请重试。','The change was not saved. Please retry.')}</p>}
       <footer><Dialog.Close className="pa-secondary" type="button">{state.creation?text('稍后','Later'):text('完成','Done')}</Dialog.Close>{state.creation&&<button className="im-btn im-btn-primary" type="button" disabled={recover.isPending} onClick={()=>recover.mutate()}>{recover.isPending?text('正在准备…','Preparing…'):text('重新准备','Retry setup')}</button>}</footer>
     </>}

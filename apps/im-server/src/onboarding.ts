@@ -45,6 +45,7 @@ function setupStatus(value: Row) {
     catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
+    ...(value.guardrail !== undefined ? { guardrail: value.guardrail } : {}),
     ...(Array.isArray(value.main_runtimes) ? { main_runtimes: value.main_runtimes } : {}),
     ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message', 'phase', 'unverified']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
     ...(value.error ? { error: error(value.error) } : {}),

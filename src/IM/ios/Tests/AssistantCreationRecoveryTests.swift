@@ -224,7 +224,8 @@ extension AssistantCreationRecoveryTests {
         for runtime in ["codex", "claude", "antigravity", "acp:studio"] {
             draft.selectRuntime(runtime)
             XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .team)
-            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false), .privateForwarding)
+            // Solo mode hides multi-user team privacy warnings while keeping owner_only submission.
+            XCTAssertNil(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false))
             XCTAssertEqual(draft.submission(for: .init(), teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
         }
         draft.collaborationScope = "owner_only"
@@ -237,7 +238,8 @@ extension AssistantCreationRecoveryTests {
         draft.nodeID = "old"
         draft.reconcile(.init(hasAPI: false, entries: []))
         XCTAssertEqual(draft.mainRuntime, "dsh")
-        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false), .team)
+        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: true), .team)
+        XCTAssertNil(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false))
         XCTAssertNil(draft.submission(for: bound, teamDiscoveryEnabled: false)["collaboration_scope"])
     }
 
@@ -255,7 +257,7 @@ extension AssistantCreationRecoveryTests {
         state.creation = .object(["main_runtime": .string("dsh")])
         XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: true))
         state.creation = .object(["main_runtime": .string("codex")])
-        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: false), .privateForwarding)
+        XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: false))
     }
 
     func testMainRuntimeMenuKeepsUnavailableOptionsAndOnlyShowsRecoveryWhenNoneAreReady() {

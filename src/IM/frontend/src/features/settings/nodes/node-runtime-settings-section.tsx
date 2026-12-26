@@ -9,6 +9,7 @@ import {
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import {
   AgentConfigRequestError,
@@ -44,7 +45,7 @@ function formatAcpInUseByMainAgentError(detail: string, zh: boolean): string {
       : `This custom ACP engine is used as main runtime by: ${agents}. Switch those assistants to another main runtime first.`;
   }
   return zh
-    ? "该自定义 ACP 引擎正被电脑上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
+    ? "该自定义 ACP 引擎正被该节点上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
     : detail || "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.";
 }
 
@@ -62,23 +63,23 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "acp_worker_not_found") {
     return zh
-      ? "该自定义 ACP 引擎在电脑上已不存在，请刷新查看最新列表。"
+      ? "该自定义 ACP 引擎在节点上已不存在，请刷新查看最新列表。"
       : "This custom ACP engine no longer exists on the computer.";
   }
   if (code === "node_updating" || status === 409) {
     return zh
-      ? "电脑正在升级切换中，请等待恢复在线后再试。"
+      ? "节点正在升级切换中，请等待恢复在线后再试。"
       : "This node is currently updating; please try again once it is ready.";
   }
   if (code === "node_offline" || status === 503) {
     return zh
-      ? "电脑当前离线或未连接，恢复在线后可重试。"
+      ? "节点当前离线或未连接，恢复在线后可重试。"
       : "This node is currently offline; reconnect and try again.";
   }
   if (code === "unregistered_approval_model" || detail.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选工具审批模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
-      : "The selected tool approval model is not registered on this computer.";
+      ? "所选安全审核模型尚未在该节点注册，请切换为已注册模型或默认跟随。"
+      : "The selected safety review model is not registered on this node.";
   }
   if (code === "invalid_worker_runtimes") {
     return zh
@@ -87,7 +88,7 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "runtime_settings_timeout" || code === "acp_worker_timeout" || status === 504) {
     return zh
-      ? "电脑响应超时，请稍后重试。"
+      ? "节点响应超时，请稍后重试。"
       : "Request timed out while contacting this computer. Please try again.";
   }
   return detail || (zh ? fallbackZh : fallbackEn);
@@ -176,7 +177,7 @@ export function NodeRuntimeSettingsSection({
     mutationFn: () => refreshNodeWorkers(nodeId),
     onSuccess: (res) => {
       setRefreshError(null);
-      setSaveSuccess(text("已刷新电脑可用模型。", "Refreshed available models."));
+      setSaveSuccess(text("已刷新节点可用模型。", "Refreshed available models."));
       queryClient.setQueryData(
         ["settings", "node-capabilities", nodeId],
         (prev: Record<string, unknown> | undefined) =>
@@ -188,7 +189,7 @@ export function NodeRuntimeSettingsSection({
     onError: (err) => {
       setSaveSuccess(null);
       setRefreshError(
-        localizeNodeRuntimeError(err, zh, "刷新电脑可用模型失败，请稍后重试。", "Failed to refresh worker models."),
+        localizeNodeRuntimeError(err, zh, "刷新节点可用模型失败，请稍后重试。", "Failed to refresh worker models."),
       );
     },
   });
@@ -217,6 +218,7 @@ export function NodeRuntimeSettingsSection({
                 ...prev,
                 worker_runtimes: res.worker_runtimes,
                 tool_approval_model: res.tool_approval_model,
+                ...(res.guardrail !== undefined ? { guardrail: res.guardrail } : {}),
               }
             : prev,
       );
@@ -227,7 +229,7 @@ export function NodeRuntimeSettingsSection({
     onError: (err) => {
       setSaveSuccess(null);
       setSaveError(
-        localizeNodeRuntimeError(err, zh, "保存电脑运行设置失败，请稍后重试。", "Failed to save computer runtime settings."),
+        localizeNodeRuntimeError(err, zh, "保存节点运行设置失败，请稍后重试。", "Failed to save node runtime settings."),
       );
     },
   });
@@ -327,7 +329,7 @@ export function NodeRuntimeSettingsSection({
   return (
     <section className="node-runtime-section" data-testid="node-runtime-settings">
       <div className="node-runtime-head">
-        <h4 className="node-runtime-title">{text("后台执行引擎与审批模型", "Execution engines & approval model")}</h4>
+        <h4 className="node-runtime-title">{text("后台执行引擎与安全审核模型", "Execution engines & safety review model")}</h4>
         {canManage && (
           <div className="node-runtime-head-actions">
             <button
@@ -356,25 +358,25 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "选择全局助手可用的执行引擎和工具自动审批模型。修改后立即生效。",
-          "Control which execution engines this computer exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
+          "管理该节点可用的执行引擎，以及用于对外协作隐私把关与电脑操作复查的模型。修改后立即生效。",
+          "Manage enabled execution engines and the model used for AI privacy checks in team chats and computer actions. Changes apply live.",
         )}
       </p>
 
       {!canManage ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {offline
-            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Computer is offline. Reconnect to view or edit execution engines and approval model.")
-            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
+            ? text("节点当前离线，恢复在线后可查看或修改后台执行引擎与安全审核模型。", "Node is offline. Reconnect to view or edit execution engines and safety review model.")
+            : text("节点正在升级切换或恢复中，完成后可修改后台执行引擎与安全审核模型。", "Node is updating or recovering. Wait until ready to edit these settings.")}
         </p>
       ) : capabilitiesQuery.isPending ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
-          {text("正在读取电脑执行引擎与模型…", "Loading computer execution engines and models…")}
+          {text("正在读取节点执行引擎与模型…", "Loading node execution engines and models…")}
         </p>
       ) : capabilitiesQuery.isError && !capabilitiesQuery.data ? (
         <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
           <p className="node-runtime-status err" role="alert">
-            {text("暂时无法读取电脑能力目录，请稍后重试。", "Unable to load computer capabilities right now.")}
+            {text("暂时无法读取节点能力目录，请稍后重试。", "Unable to load node capabilities right now.")}
           </p>
           <button type="button" className="browser-pairing-btn" onClick={() => void capabilitiesQuery.refetch()}>
             {text("重试", "Retry")}
@@ -385,7 +387,7 @@ export function NodeRuntimeSettingsSection({
           {capabilitiesQuery.isError && (
             <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
               <p className="node-runtime-status" role="status">
-                {text("刷新电脑能力目录失败，当前显示上次读取的结果；未保存修改已保留。", "Could not refresh computer capabilities. Showing last known state; your unsaved edits are preserved.")}
+                {text("刷新节点能力目录失败，当前显示上次读取的结果；未保存修改已保留。", "Could not refresh node capabilities. Showing last known state; your unsaved edits are preserved.")}
               </p>
               <button type="button" className="browser-pairing-btn" onClick={() => void capabilitiesQuery.refetch()}>
                 {text("重试", "Retry")}
@@ -398,7 +400,7 @@ export function NodeRuntimeSettingsSection({
             </p>
           )}
 
-          <div className="node-runtime-list" role="group" aria-label={text("电脑开放的后台执行引擎", "Background execution engines on this computer")}>
+          <div className="node-runtime-list" role="group" aria-label={text("节点开放的后台执行引擎", "Background execution engines on this node")}>
             {orderedRuntimes.map((rt) => {
               const entry = catalogByRuntime.get(rt);
               const isCustom = isCustomAcpWorkerRuntime(rt);
@@ -410,7 +412,14 @@ export function NodeRuntimeSettingsSection({
                 ? (capabilitiesQuery.data?.platform_default_model ?? entry?.default_model ?? null)
                 : (entry?.default_model ?? null);
 
-              const shownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const rawShownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const shownDefault = rawShownDefault
+                ? (rt === "dsh"
+                    ? (models.find((m) => m.name === rawShownDefault)?.display_name ||
+                        capabilitiesQuery.data?.guardrail?.model_display_name ||
+                        rawShownDefault.replace(/^nano-[0-9a-f-]{8,}\//i, ""))
+                    : rawShownDefault)
+                : null;
               const labelText = runtimeDisplayName(rt, zh, catalog);
               const metaLine = !available
                 ? isCustom && entry?.detail
@@ -524,37 +533,84 @@ export function NodeRuntimeSettingsSection({
             })}
           </div>
 
-          <div className="node-runtime-field">
+          <div className="node-runtime-field" data-testid="node-guardrail-model-section">
             <label htmlFor={`node-tool-approval-model-${nodeId}`}>
-              {text("工具审批模型", "Tool approval model")}
+              {text("安全审核模型", "Safety review model")}
             </label>
-            <select
-              id={`node-tool-approval-model-${nodeId}`}
-              className="node-runtime-select"
-              disabled={saveMutation.isPending}
-              value={approvalModel}
-              onChange={(event) => {
-                setSaveSuccess(null);
-                setSaveError(null);
-                setApprovalModel(event.target.value);
-              }}
-            >
-              <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")}</option>
-              {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel}</option>}
-              {models.map((model) => (
-                <option key={model.name} value={model.name}>
-                  {model.display_name && model.display_name !== model.name
-                    ? `${model.display_name} (${model.name})`
-                    : model.name}
-                </option>
-              ))}
-            </select>
-            <span className="node-runtime-meta">
-              {text(
-                "开启自动审批策略时用于判断命令/文件操作是否放行；切回默认后可在「模型」页安全移除原占用模型。",
-                "Used to evaluate automatic tool approval requests; switch back to default to free a model for removal.",
-              )}
-            </span>
+            {models.length === 0 ? (
+              <div
+                className="pa-guardrail-card warning"
+                style={{ margin: "4px 0 0" }}
+                data-testid="node-guardrail-zero-api-guide"
+              >
+                <div className="pa-guardrail-head">
+                  <strong>{text("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)")}</strong>
+                </div>
+                <p>
+                  {text(
+                    "如果主要自己使用外部助手，可以不配模型 API；需要让助手和同事协作，或在操作电脑前多一层 AI 把关时，给节点添一个轻量模型 API 就会自动开启。",
+                    "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
+                  )}
+                </p>
+                <div className="pa-guardrail-actions">
+                  <Link
+                    className="pa-guardrail-cta"
+                    data-testid="node-guardrail-add-api-link"
+                    to={`/settings/models?node=${encodeURIComponent(nodeId)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
+                  >
+                    {text("前往「模型」添加轻量模型 API", "Add a lightweight model API under Models")}
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <>
+                <select
+                  id={`node-tool-approval-model-${nodeId}`}
+                  className="node-runtime-select"
+                  disabled={saveMutation.isPending}
+                  value={approvalModel}
+                  onChange={(event) => {
+                    setSaveSuccess(null);
+                    setSaveError(null);
+                    setApprovalModel(event.target.value);
+                  }}
+                >
+                  <option value="">
+                    {capabilitiesQuery.data?.platform_default_model
+                      ? (() => {
+                          const rawDef = capabilitiesQuery.data.platform_default_model;
+                          const defLabel =
+                            models.find((m) => m.name === rawDef)?.display_name ||
+                            capabilitiesQuery.data?.guardrail?.model_display_name ||
+                            rawDef.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                          return text(
+                            `自动使用默认模型（外部引擎用 ${defLabel}，内置引擎跟随各自模型）`,
+                            `Auto default (${defLabel} for external engines; own model for built-in)`,
+                          );
+                        })()
+                      : text("自动使用节点默认模型（默认）", "Auto use node default model (default)")}
+                  </option>
+                  {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel.replace(/^nano-[0-9a-f-]{8,}\//i, "")}</option>}
+                  {models.map((model) => {
+                    const cleanName = model.name.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                    const label = model.display_name && model.display_name !== cleanName
+                      ? `${model.display_name} (${cleanName})`
+                      : (model.display_name || cleanName);
+                    return (
+                      <option key={model.name} value={model.name}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+                <span className="node-runtime-meta">
+                  {text(
+                    "覆盖个人助手入站防注入/出站防泄密、电脑操作审核与内置引擎工具审批；可指定更轻快便宜的专用模型，或切回默认以释放原模型。",
+                    "Covers PA inbound anti-injection / outbound privacy review, computer-use review, and built-in tool approvals. Pin a lightweight model or switch back to default to free a model.",
+                  )}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="node-runtime-footer">

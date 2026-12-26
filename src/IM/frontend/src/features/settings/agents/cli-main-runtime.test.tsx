@@ -138,19 +138,18 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.queryByText(/工作记录/)).toBeNull();
   });
 
-  it("shows one compact PA external CLI risk notice for both team and owner_only scopes, and hides it for dsh", () => {
+  it("shows authoritative PA guardrail risk notice for team and owner_only scopes, and hides it for dsh", () => {
     const { rerender } = render(
       <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,
     );
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("助手回复同事前");
-    expect(screen.getByText(/助手回复同事前/)).toBeVisible();
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(screen.getByText(/同事可以直接找它聊天/)).toBeVisible();
+    expect(screen.getByText(/日常权限控制始终生效/)).toBeVisible();
 
     rerender(<CollaborationScopeField value="owner_only" personal mainRuntime="codex" onChange={vi.fn()} />);
     const notice = screen.getByTestId("pa-external-cli-risk-notice");
-    expect(notice).toHaveTextContent("转发给你其他助手");
-    expect(notice).not.toHaveTextContent("助手回复同事前");
-    fireEvent.click(notice.querySelector("summary")!);
-    expect(screen.getByText(/你名下.*项目级/)).toBeVisible();
+    expect(notice).toHaveTextContent("私有模式 · 仅你可见");
+    expect(notice).not.toHaveTextContent("同事可以直接找它聊天");
 
     rerender(<CollaborationScopeField value="team" personal mainRuntime="dsh" onChange={vi.fn()} />);
     expect(screen.queryByTestId("pa-external-cli-risk-notice")).not.toBeInTheDocument();
@@ -336,25 +335,25 @@ describe("cli main runtime frontend UX", () => {
   it.each(["codex", "claude", "antigravity", "acp:studio"] as const)("shows the privacy trade-off before confirming %s and follows scope", async runtime => {
     renderSetup([{ ...READY_CODEX, runtime }, UNAUTH_CLAUDE]);
     const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    expect(note).toHaveTextContent("助手回复同事前");
-    expect(note).toHaveTextContent("LLM API");
-    fireEvent.click(screen.getByRole("button", {name:/私有/}));
-    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("转发给你其他助手");
+    expect(note).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(note).toHaveTextContent("模型 API");
+    fireEvent.click(screen.getByRole("button", {name:/^私有/}));
+    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("私有模式 · 仅你可见");
     expect(screen.getByRole("button", {name:"创建个人助手"})).toBeEnabled();
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     expect(await screen.findByTestId("onboarding-cli-option-claude")).not.toHaveTextContent("未登录");
   });
 
-  it("keeps privacy guidance even when Solo hides the scope control", async () => {
+  it("hides multi-user privacy warnings in Solo mode while keeping creation smooth", async () => {
     setDesktopBootContextForTest({platform:"darwin-arm64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
     const {createPaSpy} = renderSetup([READY_CODEX]);
     useAuthStore.setState({user: {...useAuthStore.getState().user!,team_role:"owner",team:{
       active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0,
     }} as any});
-    const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    expect(note).toHaveTextContent("转发给你其他助手");
+    const createBtn = await screen.findByRole("button", {name:"创建个人助手"});
+    expect(screen.queryByTestId("onboarding-pa-cli-risk-notice")).toBeNull();
     expect(screen.queryByRole("group",{name:"协作范围"})).toBeNull();
-    fireEvent.click(screen.getByRole("button", {name:"创建个人助手"}));
+    fireEvent.click(createBtn);
     await waitFor(()=>expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({main_runtime:"codex",collaboration_scope:"owner_only"})));
   });
 

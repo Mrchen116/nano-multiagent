@@ -119,11 +119,14 @@ export class Usage {
   return this.desktop&&!this.state(owner).enabled&&this.soloOwner()===owner?this.desktop:owner;
  }
  factState(owner:string){return this.state(this.sourceFor(owner));}
- async preference(owner:string,teamOwner:boolean){
-  const state=this.state(owner);
-  if(!teamOwner||!state.available)return state;
+ async preference(owner:string,opts:boolean|{extended:boolean;teamOwner:boolean}):Promise<UsageConsent> {
+  const {extended,teamOwner}=typeof opts==='boolean'?{extended:opts,teamOwner:opts}:opts;
+  const base=this.state(owner);
+  if(!extended)return base;
+  const summaryAvailable=Boolean(this.options.acceptToken?.trim())&&this.accepting;
+  if(!teamOwner||!base.available)return {...base,summary_available:summaryAvailable};
   const team=await this.request<Pick<UsageConsent,'team_enabled'|'team_suspended'>>('teamState',[owner]);
-  return {...this.state(owner),...team};
+  return {...this.state(owner),...team,summary_available:summaryAvailable};
  }
  accepts(owner:string,at=Date.now()){owner=this.sourceFor(owner);const s=this.states.get(owner);return this.state(owner).enabled&&!!s?.since&&at>=Date.parse(s.since);}
  anyEnabled(){return this.accepting&&[...this.states].some(([owner,s])=>s.enabled&&!this.paused.has(owner));}
@@ -164,7 +167,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
  usage.onDesktopAccepted=snapshot;
  app.route({...jsonRouteOptions(usageHttp.consent),handler:async req=>{
   const user=ctx.identity.authenticateRequest(req);
-  try{return await usage.preference(user.owner_id,req.headers.accept===usageExtendedAccept&&ctx.identity.teamRole(user)==='owner');}
+  try{return await usage.preference(user.owner_id,{extended:req.headers.accept===usageExtendedAccept,teamOwner:ctx.identity.teamRole(user)==='owner'});}
   catch{fail(503,'usage_unavailable');}
  }});
  app.route({...jsonRouteOptions(usageHttp.setConsent),handler:async req=>{
@@ -178,7 +181,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
    const meta=nodes.length===1?usageNodeMeta(ctx,nodes[0].node_id):{};
    const state=await usage.consent(user.owner_id,p.enabled,meta,teamOwner,link);
    if(state.enabled)snapshot(user.owner_id);
-   return await usage.preference(user.owner_id,req.headers.accept===usageExtendedAccept&&teamOwner);
+   return await usage.preference(user.owner_id,{extended:req.headers.accept===usageExtendedAccept,teamOwner});
   }catch{fail(503,'usage_preference_not_saved');}
  }});
  app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,isSoloPersonalOnly(ctx)?'personal':'team');return {status:'ok' as const};}});

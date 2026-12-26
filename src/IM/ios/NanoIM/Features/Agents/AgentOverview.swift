@@ -133,3 +133,53 @@ struct AgentOverviewPlans: View {
         }
     }
 }
+
+/// Authoritative PA guardrail status card rendered on iOS PA Overview directly below Work activity.
+struct AgentOverviewGuardrail: View {
+    let client: IMClient
+    let agentID: String
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
+    @State private var snapshot: AgentConfigSnapshot?
+
+    private var effectiveGuardrail: GuardrailStatus? {
+        snapshot?.live_capabilities?.guardrail
+            ?? snapshot?.live_models?.guardrail
+            ?? GuardrailStatus.decode(from: snapshot?.display.data?["guardrail"])
+    }
+
+    var body: some View {
+        Group {
+            if teamDiscoveryEnabled, let snapshot {
+                let runtime = snapshot.config.main_runtime ?? "dsh"
+                let isDsh = runtime == "dsh"
+                let offline = snapshot.node?.state == "offline"
+                let guardrail = effectiveGuardrail
+                if isDsh {
+                    let effective = guardrail ?? GuardrailStatus(enabled: true, source: "default_model", model: nil, model_display_name: L("跟随助手模型", "Follows assistant model"))
+                    PersonalAssistantPrivacyNote(
+                        notice: .team,
+                        isCreating: false,
+                        compact: true,
+                        guardrail: effective,
+                        offline: offline,
+                        client: client,
+                        nodeID: snapshot.config.node_id
+                    )
+                } else {
+                    PersonalAssistantPrivacyNote(
+                        notice: snapshot.config.collaboration_scope == "owner_only" ? .privateForwarding : .team,
+                        isCreating: false,
+                        compact: true,
+                        guardrail: guardrail,
+                        offline: offline,
+                        client: client,
+                        nodeID: snapshot.config.node_id
+                    )
+                }
+            }
+        }
+        .task(id: agentID) {
+            snapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved"))
+        }
+    }
+}

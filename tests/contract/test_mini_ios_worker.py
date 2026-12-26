@@ -168,7 +168,7 @@ def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
     assert 40 < proc.poll.call_count < 55
 
 
-def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
+def test_policy_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     job = {"nonce": "a" * 32}
     monkeypatch.setattr(worker, "ROOT", tmp_path)
     monkeypatch.setattr(worker, "request", lambda: job)
@@ -182,7 +182,7 @@ def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     (tmp_path / ("stop-" + job["nonce"])).touch()
     assert worker.monitor(proc, job) == "cloud"
     worker.publish.assert_has_calls(
-        [call("guard", "production"), call(job["nonce"] + ".reason", "production")]
+        [call("guard", "policy"), call(job["nonce"] + ".reason", "policy")]
     )
 
 

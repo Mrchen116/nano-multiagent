@@ -67,6 +67,8 @@ function agentCapabilities(profile: Row, capabilities: NodeCapabilities | undefi
     models:modelOptions(capabilities.models),skills:allowlistOptions(capabilities.skills),tools:allowlistOptions(capabilities.tools),
     inherited_approval_rules:capabilities.inherited_approval_rules ?? null,
     commands:capabilities.commands ?? [],features:featureOptions(capabilities.features, workMode),fixed_tools:stringList(capabilities.fixed_tools),platform_default_model:capabilities.platform_default_model ?? null,
+    ...(capabilities.tool_approval_model !== undefined ? {tool_approval_model:capabilities.tool_approval_model} : {}),
+    ...(capabilities.guardrail !== undefined ? {guardrail:capabilities.guardrail} : {}),
     ...(capabilities.desktop_permissions ? {desktop_permissions:capabilities.desktop_permissions} : {}),
     ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {})};
 }
@@ -75,6 +77,7 @@ function projectLiveModels(source: Row | undefined): import('@nano/product-contr
   return {
     platform_default_model: typeof source.platform_default_model === 'string' ? source.platform_default_model : null,
     ...(source.tool_approval_model !== undefined ? { tool_approval_model: source.tool_approval_model } : {}),
+    ...(source.guardrail !== undefined ? { guardrail: source.guardrail } : {}),
     models: modelOptions(source.models) as import('@nano/product-contracts/im-control-http').WireLiveModels['models'],
     ...(Array.isArray(source.worker_runtimes) ? { worker_runtimes: source.worker_runtimes } : {}),
     ...(Array.isArray(source.main_runtimes) ? { main_runtimes: source.main_runtimes } : {}),

@@ -59,7 +59,7 @@ it('shows the configured model count and keeps full IDs available on demand', as
   ] }] });
   mount();
   const summary = await screen.findByText('2 models configured');
-  expect(screen.getByText(/Choose a model configured on this computer in assistant settings/)).toBeVisible();
+  expect(screen.getByText(/Choose a model configured on this node in assistant settings/)).toBeVisible();
   expect(screen.getByText('route:second')).not.toBeVisible();
   await userEvent.click(summary);
   expect(screen.getByText('Shared model')).toBeVisible();
@@ -162,14 +162,14 @@ it('keeps offline drafts and asks for a review after recovery instead of silentl
   await userEvent.type(screen.getByLabelText('API Key'), 'write-only-secret');
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [{...computer, status: 'offline'}], agents: [], install });
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
-  await screen.findByText('Computer unavailable');
+  await screen.findByText('Node unavailable');
   expect(screen.getByLabelText('API Key')).toHaveValue('write-only-secret');
   expect(screen.getByRole('button', {name: 'Save changes'})).toBeDisabled();
   expect(Array.from({length: localStorage.length}, (_, i) => localStorage.getItem(localStorage.key(i)!)).join(' ')).not.toContain('write-only-secret');
   vi.mocked(getOnboarding).mockResolvedValue({nodes: [computer], agents: [], install});
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
   await userEvent.click(await screen.findByRole('button', {name: 'Compare latest configuration'}));
-  await userEvent.click(await screen.findByRole('button', {name: 'Use computer configuration'}));
+  await userEvent.click(await screen.findByRole('button', {name: 'Use node configuration'}));
   expect(screen.getByLabelText('API Key')).toHaveValue('');
   expect(screen.getByLabelText('Service name')).toHaveValue('Team service');
 });
@@ -213,7 +213,7 @@ it('cancels only this operation and discards late verification before a new expl
   expect(vi.mocked(setupNode).mock.calls.some(([,body]) => body.action==='confirm_save')).toBe(false);
   vi.mocked(setupNode).mockResolvedValueOnce(snapshot);
   await act(() => cache.invalidateQueries({queryKey: ['node-setup']}));
-  await userEvent.click(screen.getByRole('button', {name: /AI Models & API/}));
+  await userEvent.click(screen.getByRole('button', {name: /Models/}));
   await userEvent.click(screen.getByRole('button', {name: '+ Add service'}));
   await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
   await userEvent.type(screen.getByLabelText('Service name'), 'Local');
@@ -232,7 +232,7 @@ it('cancels only this operation and discards late verification before a new expl
 it('offers a connection guide for missing or offline computers without reporting an empty model configuration', async () => {
   vi.mocked(getOnboarding).mockResolvedValue({nodes: [], agents: [], install});
   mount();
-  expect(await screen.findByRole('link', {name: 'Connect computer →'})).toHaveAttribute('href', '/onboarding');
+  expect(await screen.findByRole('link', {name: 'Connect node →'})).toHaveAttribute('href', '/onboarding');
   expect(screen.queryByText('No model services yet')).not.toBeInTheDocument();
 });
 
@@ -316,7 +316,7 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   vi.mocked(getOnboarding).mockRejectedValue(new Error('network offline'));
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
 
-  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh computer status/);
+  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh node status/);
   expect(screen.queryByText('Could not load your computers.')).not.toBeInTheDocument();
   expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
@@ -324,7 +324,7 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
 
-  await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText(/Could not refresh node status/)).not.toBeInTheDocument());
   expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 });
@@ -824,7 +824,7 @@ it('defaults to an online node and distinguishes duplicate node names with statu
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [offlineDup, onlineDup], agents: [], install });
   mount();
 
-  const trigger = await screen.findByRole('combobox', { name: '选择电脑' });
+  const trigger = await screen.findByRole('combobox', { name: '选择节点' });
   expect(trigger).toHaveTextContent('MacBook Pro · 在线 (bbb222)');
   expect(setupNode).toHaveBeenCalledWith('node-2026-bbb222', { action: 'status' });
 
@@ -834,8 +834,8 @@ it('defaults to an online node and distinguishes duplicate node names with statu
 
   // Explicit user selection of an offline node must stick instead of snapping back to the online node.
   await userEvent.click(screen.getByRole('option', { name: 'MacBook Pro · 离线 (aaa111)' }));
-  expect(screen.getByRole('combobox', { name: '选择电脑' })).toHaveTextContent('MacBook Pro · 离线 (aaa111)');
-  expect(await screen.findByText('电脑暂时无法连接')).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: '选择节点' })).toHaveTextContent('MacBook Pro · 离线 (aaa111)');
+  expect(await screen.findByText('节点暂时无法连接')).toBeInTheDocument();
 });
 
 it('keeps the edited node mounted when it temporarily goes offline while another node is online', async () => {
@@ -855,7 +855,7 @@ it('keeps the edited node mounted when it temporarily goes offline while another
   });
   await act(() => cache.invalidateQueries({ queryKey: ['onboarding'] }));
 
-  expect(await screen.findByText('Computer unavailable')).toBeInTheDocument();
+  expect(await screen.findByText('Node unavailable')).toBeInTheDocument();
   expect(screen.getByLabelText('Service name')).toHaveValue('Mid-edit draft');
 });
 

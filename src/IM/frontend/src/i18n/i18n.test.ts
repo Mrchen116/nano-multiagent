@@ -10,6 +10,26 @@ describe("i18n", () => {
     localStorage.clear();
   });
 
+  it("follows system language on fresh initialization across both Web and Desktop and lets users return to system", async () => {
+    const langSpy = vi.spyOn(window.navigator, "languages", "get").mockReturnValue(["zh-CN", "en-US"]);
+    const singleSpy = vi.spyOn(window.navigator, "language", "get").mockReturnValue("zh-CN");
+    try {
+      const mod = await import("./index");
+      expect(mod.getLanguagePreference()).toBe("system");
+      expect(mod.getCurrentLanguage()).toBe("zh");
+      mod.setLanguagePreference("en");
+      expect(mod.getLanguagePreference()).toBe("en");
+      expect(mod.getCurrentLanguage()).toBe("en");
+      mod.setLanguagePreference("system");
+      expect(mod.getLanguagePreference()).toBe("system");
+      expect(mod.getCurrentLanguage()).toBe("zh");
+      expect(localStorage.getItem(mod.I18N_STORAGE_KEY)).toBeNull();
+    } finally {
+      langSpy.mockRestore();
+      singleSpy.mockRestore();
+    }
+  });
+
   it("defaults to EN on a fresh initialization without a stored preference", async () => {
     const { getCurrentLanguage, i18n } = await import("./index");
     expect(getCurrentLanguage()).toBe("en");
@@ -67,13 +87,13 @@ describe("i18n", () => {
     expect(collectKeys(zh.me, "me")).toEqual(collectKeys(en.me, "me"));
     setLanguage("zh");
     expect(i18n.t("shell.userMenu.nodes")).toBe("节点");
-    expect(i18n.t("shell.userMenu.models")).toBe("AI 模型与 API");
-    expect(i18n.t("shell.userMenu.policies")).toBe("用量与团队规则");
+    expect(i18n.t("shell.userMenu.models")).toBe("模型");
+    expect(i18n.t("shell.userMenu.policies")).toBe("存储容量");
     expect(i18n.t("company.title")).toBe("成员管理");
     setLanguage("en");
     expect(i18n.t("shell.userMenu.nodes")).toBe("Nodes");
-    expect(i18n.t("shell.userMenu.models")).toBe("AI Models & API");
-    expect(i18n.t("shell.userMenu.policies")).toBe("Usage & Policies");
+    expect(i18n.t("shell.userMenu.models")).toBe("Models");
+    expect(i18n.t("shell.userMenu.policies")).toBe("Storage capacity");
     expect(i18n.t("company.title")).toBe("Team members");
   });
 });

@@ -68,6 +68,7 @@ interface WorkerOptions {
   release: NodeRelease;
   nodeRedaction: SecretRedactionCore;
   cli(): CliMainRuntime | undefined;
+  reclaimDormantOrdinary?(): Promise<boolean>;
   updating(): boolean;
   trackAdmission<T>(action: () => Promise<T>): Promise<T>;
   isAgentDisabled?: (agentId: string) => boolean;
@@ -161,6 +162,27 @@ export function installWorkerCatalog(options: WorkerOptions) {
     }
     return catalog;
   }
+  async function syncGuardrailRuntimeState(): Promise<void> {
+    const guardrail = configuration.guardrailStatus();
+    for (const agentCfg of projectedAgents()) {
+      agentCfg.guardrailEnabled = agentCfg.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? guardrail.enabled : true;
+    }
+    const cliPartition = runtime.partitions.get('cli-main');
+    if (cliPartition?.runtime.available) {
+      await cliPartition.runtime
+        .request('runtime.guardrail.updated', { enabled: guardrail.enabled })
+        .catch(reportError);
+    }
+    if (!guardrail.enabled) {
+      await options.reclaimDormantOrdinary?.().catch(reportError);
+    } else if (
+      runtime.isDormant('ordinary') &&
+      [...projectedAgents()].some((a) => a.mainRuntime && a.mainRuntime !== 'dsh' && Boolean(a.personal))
+    ) {
+      // Pre-warm ordinary DSH asynchronously so the first external-CLI PA review has low latency.
+      void runtime.startOrdinary().catch(reportError);
+    }
+  }
   async function applyNodeRuntimeSettings(patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
@@ -168,6 +190,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
     return mutate(async () => {
       const applied = await configuration.persistRuntimeSettings(patch);
       const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
+      const guardrail = configuration.guardrailStatus();
       for (const agentCfg of projectedAgents()) {
         if (applied.workerRuntimesChanged) {
           agentCfg.workerRuntimes = [...applied.workerRuntimes];
@@ -180,6 +203,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
             delete agentCfg.approval.reviewer;
           }
         }
+        agentCfg.guardrailEnabled = agentCfg.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? guardrail.enabled : true;
       }
       const catalog = await workerModelCatalog.snapshot();
       await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
@@ -195,6 +219,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
               : Promise.resolve(),
           ),
         );
+        await syncGuardrailRuntimeState();
       }
       if (applied.workerRuntimesChanged || applied.approvalModelChanged) {
         publishCatalogChange();
@@ -210,6 +235,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
       return {
         worker_runtimes: catalog,
         tool_approval_model: applied.approvalModel,
+        guardrail,
       };
     });
   }
@@ -304,6 +330,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
   configuration.onModelsChanged = (modelRevision) => {
     publishCatalogChange(modelRevision);
     void fanOutWorkerCatalog().catch(reportError);
+    void syncGuardrailRuntimeState().catch(reportError);
   };
 
   function warmOnStartup(stopping: () => boolean) {

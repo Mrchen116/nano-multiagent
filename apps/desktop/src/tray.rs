@@ -990,20 +990,20 @@ pub fn install_system_tray(
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             "manual_install" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                             }
                             "installer_ready" => {
                                 let result = crate::updater::open_downloaded_installer(st).await;
                                 if result.is_err() || result.is_ok_and(|s| s.error_code.is_some()) {
-                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 }
                             }
                             "available" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             _ => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 let _ = crate::updater::check_for_updates(st, true).await;
                             }
                         }

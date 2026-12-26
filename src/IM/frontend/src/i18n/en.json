@@ -189,12 +189,14 @@
     "userMenu": {
       "newAgent": "New agent",
       "nodes": "Nodes",
-      "models": "AI Models & API",
+      "models": "Models",
       "account": "Account",
-      "policies": "Usage & Policies",
+      "policies": "Storage capacity",
       "language": "Language",
       "downloadApps": "Download apps",
-      "signOut": "Sign out"
+      "signOut": "Sign out",
+      "settings": "Settings",
+      "teamManagement": "Team management"
     },
     "home": "Crewden workspace"
   },
@@ -223,17 +225,19 @@
     "sections": {
       "account": "Account",
       "accountSubtitle": "Profile and sign-in security",
-      "nodes": "My computers",
-      "nodesSubtitle": "Connect a computer to run assistants",
-      "models": "AI Models & API",
-      "modelsSubtitle": "AI model providers and API keys",
-      "policies": "Usage & Policies",
-      "policiesSubtitle": "Attachment storage usage and team presets",
+      "nodes": "Nodes",
+      "nodesSubtitle": "Connect and manage nodes for your assistants",
+      "models": "Models",
+      "modelsSubtitle": "Model providers and connections",
+      "policies": "Storage capacity",
+      "policiesSubtitle": "Service attachment usage & member quotas",
       "companySubtitle": "Approve members and manage team access",
       "downloadAppsSubtitle": "Get desktop and mobile apps",
       "language": "Language",
       "notifications": "Notifications",
-      "signOut": "Sign out"
+      "signOut": "Sign out",
+      "generalSubtitle": "Language, display & desktop preferences",
+      "usageSubtitle": "Anonymous activity and product trends"
     },
     "language": {
       "en": "English",
@@ -269,9 +273,9 @@
       "account": "Account"
     },
     "models": {
-      "title": "AI Models & API",
-      "subtitle": "Configure AI models and API keys for your assistants.",
-      "backToModels": "← AI Models & API",
+      "title": "Models",
+      "subtitle": "Configure model providers and API keys for your assistants.",
+      "backToModels": "← Models",
       "reviewConflictTitle": "Review the latest configuration",
       "reviewConflictBody": "Another page may have changed this configuration. Your draft above has not been replaced.",
       "reviewUnconfirmedTitle": "Request timed out or disconnected — save unconfirmed",
@@ -282,14 +286,14 @@
     "nodes": {
       "title": "Nodes",
       "subtitle": "Manage connected nodes and updates.",
-      "loading": "Loading computers…",
+      "loading": "Loading nodes…",
       "empty": "No nodes bound yet",
       "emptyBody": "Bind a node to run and manage your own Agents.",
       "bindStart": "Start Gateway on your node and connect it to this IM.",
       "bindConfirm": "Open the binding link provided by Gateway and confirm with your current account.",
       "refresh": "Refresh nodes",
       "refreshing": "Refreshing…",
-      "loadFailed": "Unable to load computers. Please try again.",
+      "loadFailed": "Unable to load nodes. Please try again.",
       "aliasLabel": "Alias {{nodeId}}",
       "liveSnapshot": "Live Snapshot",
       "heartbeat": "Heartbeat",
@@ -362,13 +366,13 @@
       },
       "display": {
         "heading": "Display & Interface",
-        "subtitleWeb": "Choose the interface language for this browser.",
-        "subtitleDesktop": "Adjust the interface language and window zoom for this computer. Saved locally and never synced across devices.",
+        "subtitleWeb": "Manage the interface language for this browser.",
+        "subtitleDesktop": "Manage interface language and display scale on this device.",
         "language": "Interface language",
-        "languageHint": "Applies immediately and stays saved on this device.",
+        "languageSystem": "Follow system ({{current}})",
+        "languageHint": "Takes effect immediately.",
         "zoom": "Interface zoom",
-        "zoomHintMac": "Scale the main window (80%–150%). You can also use ⌘ + / ⌘ - / ⌘ 0 or the View menu.",
-        "zoomHintWin": "Scale the main window (80%–150%). You can also use Ctrl + / Ctrl - / Ctrl 0.",
+        "zoomHint": "Adjust the main window scale.",
         "zoomOut": "Zoom out",
         "zoomIn": "Zoom in",
         "zoomSelect": "Select interface zoom level",
@@ -416,12 +420,12 @@
       },
       "linked": {
         "heading": "Related settings",
-        "computers": "My computers",
-        "summary": "{{count}} computers connected",
-        "summary_one": "{{count}} computer connected",
-        "summary_other": "{{count}} computers connected",
-        "empty": "Connect a computer to run assistants.",
-        "manage": "Manage computers"
+        "computers": "My nodes",
+        "summary": "{{count}} node(s) connected",
+        "summary_one": "{{count}} node connected",
+        "summary_other": "{{count}} nodes connected",
+        "empty": "No nodes connected yet.",
+        "manage": "Manage nodes"
       },
       "security": {
         "heading": "Sign-in & security",
@@ -456,8 +460,8 @@
       }
     },
     "policies": {
-      "title": "Usage & Policies",
-      "subtitle": "Check actual attachment storage usage and maintain team runtime and safety presets.",
+      "title": "Storage capacity",
+      "subtitle": "Inspect actual attachment storage usage across the service and each member.",
       "loading": "Loading…",
       "fields": {
         "defaultModel": "Default Model",
@@ -486,7 +490,7 @@
       "presetsSubtitle": "These values are stored as presets and are not enforced.",
       "notAppliedTitle": "These presets do not change current behavior",
       "notAppliedHint": "Model, turns, audit, rate, attachment size and retention values are stored only. Manage actual models in assistant settings; attachment limits are determined by the service.",
-      "manageModels": "Manage AI Models & API",
+      "manageModels": "Manage models",
       "groups": {
         "runtime": {
           "title": "Run presets",
@@ -513,7 +517,8 @@
         "rate_limit_per_min": "Records the desired per-user message limit per minute.",
         "max_attachment_size_mb": "Records the desired size; does not set actual upload limits.",
         "retention_days": "Records desired retention; does not automatically delete messages."
-      }
+      },
+      "adminOnly": "Only team administrators can view storage capacity."
     },
     "surface": {
       "unchanged": "No changes",
@@ -526,16 +531,37 @@
       "positiveInteger": "Enter a whole number of at least 1."
     },
     "capacity": {
-      "subtitle": "Actual usage, managed separately from the presets below.",
+      "subtitle": "Actual attachment storage usage across the service and each member.",
       "occupied": "occupied",
       "available": "Uploads available",
       "remaining": "Remaining",
       "members": "Visible account usage · {{count}} accounts",
       "visibility": "Only accounts you may view are listed. Their usage may total less than the service usage.",
       "empty": "No attachment usage for visible accounts.",
-      "failed": "Storage usage is unavailable. Presets can still be viewed and edited separately.",
+      "failed": "Storage usage is unavailable right now. Please try again later.",
       "fullHint": "Storage is full. New attachment uploads are paused; text chat remains available.",
       "refresh": "Refresh usage"
+    },
+    "center": {
+      "title": "Settings",
+      "ariaLabel": "Settings navigation",
+      "personalGroup": "Personal & device",
+      "teamGroup": "Team management",
+      "account": "Account & security",
+      "generalDesktop": "General & Desktop",
+      "generalWeb": "General & Display",
+      "nodes": "Nodes",
+      "models": "Models",
+      "remoteAccess": "Multi-device & remote",
+      "company": "Team & members",
+      "storage": "Storage capacity",
+      "usage": "Product usage"
+    },
+    "general": {
+      "desktopTitle": "General & Desktop",
+      "desktopSubtitle": "Display, machine-wide network proxy, client updates, and local preferences",
+      "webTitle": "General & Display",
+      "webSubtitle": "Manage interface language and display preferences"
     }
   },
   "agents": {
@@ -575,7 +601,11 @@
       "selectPrompt": "Select an agent",
       "selectHint": "Choose an agent to view or edit its configuration.",
       "openChatPending": "Opening direct chat…",
-      "editPages": {"config": "Settings", "abilities": "Capabilities", "automation": "Automation"},
+      "editPages": {
+        "config": "Settings",
+        "abilities": "Capabilities",
+        "automation": "Automation"
+      },
       "leaveTitle": "Unsaved changes in {{page}}",
       "leaveBody": "Leaving will discard your changes on this page.",
       "discardAndLeave": "Leave without saving",
@@ -981,10 +1011,11 @@
         "widenScopeGlobalToTeamBody": "Switch this Global assistant to Team public? All teammates will be able to message it and view its full Global Work and trajectories, including earlier private task history.",
         "widenScopeThreadBody": "Widen this assistant’s collaboration scope? Eligible teammates will be able to discover and start chats with it; your existing private direct chat history remains private.",
         "widenScopeConfirm": "Confirm and save",
-        "paTeamEngineNotice": "Before your assistant replies to teammates, Crewden won’t run an extra check for private information. We recommend the built-in engine (LLM API) for this protection.",
-        "paPrivateEngineNotice": "We recommend the built-in engine (LLM API) for an extra privacy check during collaboration. With an external engine, be mindful of what gets forwarded to your other assistants.",
-        "paUnknownEngineNotice": "If you use an external engine, Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.",
-        "paEnginePrivacyDetails": "You can use an external engine without setting up an API. Crewden won’t run extra checks on incoming messages from others or outgoing content. Even in Private mode, this includes content forwarded to your own team-public or project assistants. Computer and chat permissions still apply.",
+        "paTeamEngineNotice": "Team public is selected, so teammates can chat with this assistant directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.",
+        "paTeamEngineSavedNotice": "This assistant is currently open to your team, so teammates can chat with it directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.",
+        "paPrivateEngineNotice": "Only you can see and chat with this assistant, so everyday solo use is ready to go. Add a lightweight model API anytime if you later enable team collaboration or want extra AI checks before computer actions or forwarding to public assistants.",
+        "paUnknownEngineNotice": "This assistant is open to your team, and without a model API on this computer there is no extra AI privacy check before it replies to others.",
+        "paEnginePrivacyDetails": "Your regular permission controls always apply—if it’s mainly for personal use, switch the scope to Private or limit which chats it can see in settings. When collaborating with teammates, adding a lightweight model API turns on automatic AI privacy checks.",
         "runtimeSwitchTitle": "Confirm switching main runtime?",
         "runtimeSwitchBody": "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved.",
         "runtimeSwitchConfirm": "Confirm switch and save",
@@ -2007,12 +2038,13 @@
       "models": "Model services",
       "remoteAccess": "Multi-device & invites",
       "company": "Team members",
-      "policies": "Usage & policies",
+      "policies": "Storage capacity",
       "account": "Account settings",
       "people": "People",
       "personProfile": "Colleague profile",
       "onboarding": "Onboarding",
-      "bindConfirm": "Confirm binding"
+      "bindConfirm": "Confirm binding",
+      "general": "General & Desktop"
     },
     "groupSettings": {
       "title": "Group settings",
@@ -2725,7 +2757,7 @@
     },
     "switching": {
       "title": "Updating",
-      "body": "Your computer will return shortly. New messages will wait for the update."
+      "body": "Your node will return shortly. New messages will wait for the update."
     },
     "verifying": {
       "title": "Checking connection",
@@ -2737,7 +2769,7 @@
     },
     "succeeded": {
       "title": "Updated",
-      "body": "Your computer is connected and your assistant is ready."
+      "body": "Your node is connected and your assistant is ready."
     },
     "cancelled": {
       "title": "Update cancelled",
@@ -2753,23 +2785,23 @@
     },
     "interrupted": {
       "title": "Update interrupted",
-      "body": "The update process stopped. Retry when your computer is online."
+      "body": "The update process stopped. Retry when your node is online."
     },
     "recovery_required": {
-      "title": "Computer needs recovery",
-      "body": "Your computer has not recovered. Chats and files are kept. Run the recovery command on this computer."
+      "title": "Node needs recovery",
+      "body": "Your node has not recovered. Chats and files are kept. Run the recovery command on this node."
     },
     "offline": {
-      "title": "Update when computer is online",
-      "body": "Open Crewden on this computer, then return here to update."
+      "title": "Update when node is online",
+      "body": "Open Crewden on this node, then return here to update."
     },
     "current": {
       "title": "Up to date",
-      "body": "This computer has the version recommended by your service."
+      "body": "This node has the version recommended by your service."
     },
     "legacy": {
       "title": "Enable button updates",
-      "body": "Run a one-time upgrade on this computer to enable updates here."
+      "body": "Run a one-time upgrade on this node to enable updates here."
     },
     "source": {
       "title": "Source installation",
@@ -2800,8 +2832,8 @@
   },
   "computers": {
     "operatingSystem": "Operating system",
-    "reconnectAction": "Reconnect this computer",
-    "recoveryBody": "Open Crewden on this computer to reconnect. Your chats and files are kept.",
+    "reconnectAction": "Reconnect this node",
+    "recoveryBody": "This node has not recovered yet. Reopen Crewden on the device; chats and files are preserved.",
     "windows": {
       "unavailable": "Windows installer unavailable",
       "unavailableHelp": "Windows installation is currently unavailable on this service. You can return and continue later.",
@@ -2821,16 +2853,16 @@
       "online": "You can now connect a model on this node."
     },
     "account": "My account",
-    "summary": "{{total}} computers · {{online}} online",
-    "subtitle": "Your computers and assistants",
-    "connect": "Connect computer",
-    "connected": "Computers for your assistants",
+    "summary": "{{total}} nodes · {{online}} online",
+    "subtitle": "Manage nodes that run your assistants",
+    "connect": "Connect node",
+    "connected": "Nodes for your assistants",
     "private": "Only visible to you",
-    "unnamed": "Unnamed computer",
+    "unnamed": "Unnamed node",
     "viewDetails": "View {{name}} details",
     "details": "Details",
-    "detailsTitle": "Computer details",
-    "backToList": "Back to computers",
+    "detailsTitle": "Node details",
+    "backToList": "Back to nodes",
     "recoveryTitle": "Recovery and installation",
     "lastVersion": "Last version",
     "assistantCount_zero": "No assistants",
@@ -2838,23 +2870,23 @@
     "assistantCount_other": "{{count}} assistants",
     "assistantCount": "{{count}} assistants",
     "lastSeen": "Last online {{time}}",
-    "reconnect": "Open Crewden on this computer to reconnect",
+    "reconnect": "Open Crewden on this node to reconnect",
     "noConnection": "No connection recorded",
-    "help": "Keep Crewden running on your computer so assistants can keep working.",
-    "emptyTitle": "Connect your first computer",
-    "emptyBody": "Install and open Crewden on your computer to run assistants.",
+    "help": "Keep Crewden running on your node so assistants can keep working.",
+    "emptyTitle": "Connect your first node",
+    "emptyBody": "Install and open Crewden on your device to run assistants.",
     "loadHelp": "Check your connection and try again.",
     "stale": "Could not refresh. Showing the last known status.",
-    "name": "Computer name",
+    "name": "Node name",
     "rename": "Rename",
     "saveName": "Save name",
-    "nameRequired": "Enter a computer name",
+    "nameRequired": "Enter a node name",
     "saveFailed": "Could not save. Your name is kept; please try again.",
-    "saved": "Computer name updated",
-    "offlineManage": "Open Crewden on this computer. You can rename it or create an assistant after it reconnects.",
-    "updateManage": "You can rename this computer or create assistants after it recovers.",
+    "saved": "Node name updated",
+    "offlineManage": "Open Crewden on this node. You can rename it or create an assistant after it reconnects.",
+    "updateManage": "You can rename this node or create assistants after it recovers.",
     "lastOnline": "Last online",
-    "assistantsHere": "Assistants on this computer",
+    "assistantsHere": "Assistants on this node",
     "noAssistants": "No assistants yet",
     "assistantsFailed": "Could not load assistants",
     "createAssistant": "Create assistant",
@@ -2862,11 +2894,11 @@
     "id": "Node ID",
     "connectionLog": "Connection record",
     "noError": "No error recorded",
-    "notFound": "This computer is no longer listed. Return and refresh.",
+    "notFound": "This node is no longer listed. Return and refresh.",
     "releaseReady": "Crewden {{version}} is ready",
     "updateStages": "Update stages",
     "continueOnComputer": "Continue on this computer",
-    "getStarted": "Set up a computer for your assistants",
+    "getStarted": "Set up a node for your assistants",
     "recoveryOn": "Complete these steps on “{{name}}”. Its status will update when it reconnects.",
     "connectBody": "Install Crewden on the machine where your assistants will work, then confirm with your current account.",
     "installFailed": "Could not load installation instructions. Please retry.",
@@ -2878,13 +2910,13 @@
     "openTerminal": "Open a terminal on this computer.",
     "giveInstructions": "Copy the instructions and give them to your local agent.",
     "pasteCommand": "Paste the command and follow the installation steps.",
-    "confirmBinding": "Confirm the binding in your browser, then return to the computer list.",
-    "returnAfterRecovery": "Wait for the computer to reconnect, then return to the list.",
+    "confirmBinding": "Confirm the binding in your browser, then return to the nodes list.",
+    "returnAfterRecovery": "Wait for the node to reconnect, then return to the list.",
     "copyInstructions": "Copy instructions",
     "copyCommand": "Copy command",
     "copyFailed": "Could not copy automatically. Select the text above and copy it manually.",
     "platforms": "Supports macOS / Linux. On Windows, use WSL.",
-    "refreshList": "Finished on the computer? Refresh list",
+    "refreshList": "Finished setup? Refresh list",
     "agentInstructions": "Help me install or recover the Crewden node and connect to {{origin}}. Wait for current tasks to finish, then run the command provided by this service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Let me confirm any binding; do not request passwords or model keys.",
     "stage": {
       "prepare": "Prepare",
@@ -2892,9 +2924,9 @@
       "switch": "Switch"
     },
     "agentRecoveryInstructions": "Help me recover Crewden on this node. Wait for current tasks to finish, then run the recovery command provided by the service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Ask me to complete any confirmation; do not request passwords or model keys.",
-    "title": "My computers",
-    "summary_one": "{{total}} computer · {{online}} online",
-    "summary_other": "{{total}} computers · {{online}} online"
+    "title": "Nodes",
+    "summary_one": "{{total}} node · {{online}} online",
+    "summary_other": "{{total}} nodes · {{online}} online"
   },
   "pa": {
     "firstChatTitle": "Start with something small",

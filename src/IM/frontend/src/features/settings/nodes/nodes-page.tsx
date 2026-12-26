@@ -4,7 +4,6 @@ import { Link, useLocation } from 'react-router-dom';
 import { inspectDesktopLocalNode } from '../../../desktop/desktop-api';
 import { isDesktopClient } from '../../../desktop/desktop-context';
 import { useSoloWorkspaceState } from '../../../desktop/solo-mode';
-import { DesktopClientUpdateCard } from '../../../desktop/desktop-client-update-card';
 import { DesktopNodeOnboardingBanner } from '../../../desktop/desktop-node-onboarding-banner';
 import { DesktopLocalComputerCard } from '../../../desktop/desktop-local-computer-card';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
@@ -31,6 +30,7 @@ export function NodesPage() {
   const { hash, search } = useLocation();
   const returnFocus = useRef<HTMLElement | null>(null);
   const autoOpenedPairRef = useRef<string | null>(null);
+  const autoOpenedNodeRef = useRef<string | null>(null);
   const [panel, setPanel] = useState<{ kind: 'detail' | 'connect' | 'recovery'; id?: string; pairBrowser?: boolean } | null>(null);
   const query = useQuery({ queryKey: ['settings', 'nodes'], queryFn: ({signal}) => listNodes(signal),
     refetchInterval: query => query.state.data?.some(n => nodeUpdateActive(n.update)) ? 2000 : 60000 });
@@ -61,9 +61,23 @@ export function NodesPage() {
       ]);
     }
   });
-  const pairBrowserParam = new URLSearchParams(search).get('pair_browser');
+  const searchParams = new URLSearchParams(search);
+  const pairBrowserParam = searchParams.get('pair_browser');
+  const nodeParam = searchParams.get('node');
   const [localPairTarget, setLocalPairTarget] = useState<string>();
   const localOwnership = localInspectQuery.data?.ownership;
+
+  useEffect(() => {
+    if (!nodeParam || pairBrowserParam) {
+      autoOpenedNodeRef.current = null;
+      return;
+    }
+    if (!query.data || (desktopMode && !localOwnership) || autoOpenedNodeRef.current === nodeParam) return;
+    autoOpenedNodeRef.current = nodeParam;
+    if (nodeParam !== localNodeId && query.data.some(n => n.node_id === nodeParam)) {
+      setPanel({ kind: 'detail', id: nodeParam });
+    }
+  }, [desktopMode, localNodeId, localOwnership, nodeParam, pairBrowserParam, query.data]);
 
   useEffect(() => {
     if (!pairBrowserParam) {
@@ -99,13 +113,12 @@ export function NodesPage() {
     <header className="computers-heading"><div><h1>{t('computers.title')}</h1><p>{hasData ? t('computers.summary', { count: nodes.length, total: nodes.length, online }) : t('computers.subtitle')}</p></div>
       {isSoloOwnerSession ? (
         <Link className="node-button" to="/settings/remote-access" data-testid="nodes-connect-multidevice">
-          <NodeIcon name="plus"/>{zh ? '连接手机或其他电脑' : 'Connect phone or computer'}
+          <NodeIcon name="plus"/>{zh ? '连接手机或其他节点' : 'Connect phone or node'}
         </Link>
       ) : (
         <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>
       )}
     </header>
-    {desktopMode && <DesktopClientUpdateCard />}
     {desktopMode && <DesktopNodeOnboardingBanner inline />}
     {desktopMode && (
       <DesktopLocalComputerCard
@@ -115,7 +128,6 @@ export function NodesPage() {
         aliasError={mutation.isError}
         onResetAliasError={mutation.reset}
         onOpenRecovery={id => open('recovery', id)}
-        onOpenDetails={id => open('detail', id)}
         defaultPairBrowserOpen={Boolean(localNodeId && localPairTarget === localNodeId)}
       />
     )}

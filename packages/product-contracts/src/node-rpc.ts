@@ -1,5 +1,7 @@
 import {workStopTarget} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
+import {guardrailStatusSchema, type GuardrailStatus} from './guardrail.js';
+export {guardrailStatusSchema, type GuardrailStatus};
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
@@ -70,6 +72,7 @@ const capabilities = z.object({models:list.optional(),skills:list.optional(),too
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
   worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish(),
+  guardrail:guardrailStatusSchema.nullish(),
   desktop_permissions:desktopPermissions.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
@@ -143,6 +146,7 @@ const setup = z.object({revision:text.optional(),catalog_error:text.optional(),d
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+  guardrail:guardrailStatusSchema.nullish(),
   operation:z.object({id:text,phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
@@ -218,6 +222,7 @@ export const nodeCommands = {
     z.object({
       platform_default_model:text.nullable().optional(),
       tool_approval_model:text.nullish(),
+      guardrail:guardrailStatusSchema.nullish(),
       models:z.array(z.looseObject({
         name:text,
         provider:text,
@@ -252,6 +257,7 @@ export const nodeCommands = {
     z.object({
       worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
       tool_approval_model:text.nullish(),
+      guardrail:guardrailStatusSchema.nullish(),
       ...failure,
     }).refine(
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,

@@ -1,6 +1,6 @@
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import {
   DEFAULT_DISPLAY_ZOOM_PERCENT,
   DISPLAY_ZOOM_STOPS,
@@ -10,14 +10,20 @@ import {
   triggerDesktopDisplayZoomAction,
   useDesktopDisplayZoomPercent,
 } from "../../../desktop/desktop-display-zoom";
-import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../../i18n";
+import {
+  detectSystemLocale,
+  getLanguagePreference,
+  setLanguagePreference,
+  useTranslation,
+  type LanguagePreference,
+} from "../../../i18n";
 
 /** Settings card hosting interface language (Web & Desktop) and machine-local display zoom (Desktop only). */
 export function DisplayPreferencesCard() {
   const { t } = useTranslation();
   const desktop = isDesktopClient();
-  const isMac = Boolean(getDesktopBootContext()?.platform?.startsWith("darwin"));
-  const currentLanguage = getCurrentLanguage();
+  const [preference, setPreference] = useState<LanguagePreference>(() => getLanguagePreference());
+  const systemLocaleLabel = detectSystemLocale() === "zh" ? "简体中文" : "English";
   const zoomPercent = useDesktopDisplayZoomPercent();
   const [savingZoom, setSavingZoom] = useState(false);
   const [zoomError, setZoomError] = useState<string | null>(null);
@@ -65,13 +71,18 @@ export function DisplayPreferencesCard() {
             aria-label={t("settings.account.display.language")}
             data-testid="display-pref-language"
             className="im-input"
-            style={{ width: "auto", minWidth: 148, paddingRight: 28 }}
-            value={currentLanguage}
+            style={{ width: "auto", minWidth: 168, paddingRight: 28 }}
+            value={preference}
             onChange={event => {
-              const next: Locale = event.target.value === "zh" ? "zh" : "en";
-              setLanguage(next);
+              const raw = event.target.value;
+              const next: LanguagePreference = raw === "zh" || raw === "en" ? raw : "system";
+              setPreference(next);
+              setLanguagePreference(next);
             }}
           >
+            <option value="system">
+              {t("settings.account.display.languageSystem", { current: systemLocaleLabel })}
+            </option>
             <option value="zh">简体中文</option>
             <option value="en">English</option>
           </select>
@@ -81,13 +92,7 @@ export function DisplayPreferencesCard() {
           <div className="settings-row" data-testid="display-pref-zoom-row">
             <div>
               <h3>{t("settings.account.display.zoom")}</h3>
-              <p>
-                {t(
-                  isMac
-                    ? "settings.account.display.zoomHintMac"
-                    : "settings.account.display.zoomHintWin",
-                )}
-              </p>
+              <p>{t("settings.account.display.zoomHint")}</p>
             </div>
             <div
               data-testid="display-pref-zoom-controls"

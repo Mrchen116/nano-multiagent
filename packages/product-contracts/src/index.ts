@@ -8,6 +8,7 @@ export * from './agent-deletion.js';
 export * from './credential-requests.js';
 import type { AgentWorkerPolicy, MainAgentRuntime, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
+export * from './guardrail.js';
 export { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogEntry, type BuiltinModelCatalogModel } from './builtin-model-catalog.js';
 export interface SkillRoot {
   path: string;
@@ -48,6 +49,8 @@ export interface AgentConfiguration {
   extensions?: { global?: string; agent?: string; workspace?: string };
   knowledge?: import('./knowledge.js').KnowledgeConfiguration;
   approval?: import('./approval.js').ApprovalConfiguration;
+  /** Whether the node currently provides an independent AI safety review (LLM Gate) model for this agent. */
+  guardrailEnabled?: boolean;
 }
 export interface SessionBinding {
   sessionId: string;

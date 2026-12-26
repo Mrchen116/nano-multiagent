@@ -212,15 +212,42 @@ interface ScopeFieldProps {
   workMode?: AgentConfig["work_mode"];
   personal?: boolean;
   mainRuntime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime;
+  guardrail?: import("@nano/product-contracts/im-control-http").GuardrailStatus | null;
+  nodeId?: string | null;
+  offline?: boolean;
+  returnTo?: string;
   readOnly?: boolean;
   onChange: (scope: CollaborationScope) => void;
 }
 
-export function CollaborationScopeField({ value, savedScope, personal, workMode, mainRuntime = "dsh", readOnly, onChange }: ScopeFieldProps) {
+export function CollaborationScopeField({
+  value,
+  savedScope,
+  personal,
+  workMode,
+  mainRuntime = "dsh",
+  guardrail,
+  nodeId,
+  offline,
+  returnTo,
+  readOnly,
+  onChange,
+}: ScopeFieldProps) {
   const { t } = useTranslation();
   const { isSoloPersonalOnly } = useSoloWorkspaceState();
-  const privacy = personal ? <PersonalAgentPrivacyNote runtime={mainRuntime} privateScope={isSoloPersonalOnly || value === "owner_only"} /> : null;
-  if (isSoloPersonalOnly) return privacy;
+  const privacy = personal ? (
+    <PersonalAgentPrivacyNote
+      runtime={mainRuntime}
+      privateScope={isSoloPersonalOnly || value === "owner_only"}
+      soloMode={isSoloPersonalOnly}
+      guardrail={guardrail}
+      nodeId={nodeId}
+      offline={offline}
+      returnTo={returnTo}
+      onSwitchToPrivate={!readOnly ? () => onChange("owner_only") : undefined}
+    />
+  ) : null;
+  if (isSoloPersonalOnly) return null;
   const single = workMode === "single_thread";
   const help = {
     team: personal ? "agents.form.behavior.teamPaHelp"

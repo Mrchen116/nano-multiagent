@@ -13,9 +13,11 @@ struct UsageConsent: Decodable, Sendable, IMHTTPReply {
     var pendingChoice: Bool?
     let team_enabled: Bool?
     let team_suspended: Bool?
+    var summary_available: Bool? = nil
 
     var hasSuspendedChoice: Bool { suspended || team_suspended == true }
     var canSendActivity: Bool { available && pendingChoice == nil && enabled && !hasSuspendedChoice && !generation.isEmpty }
+    var summaryAvailable: Bool { summary_available == true }
 
     func confirms(_ choice: UsageConsentInput, owner: Bool) -> Bool {
         // A successful withdrawal can report the new receiver. It never authorizes it.

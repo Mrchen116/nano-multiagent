@@ -43,11 +43,8 @@ def read_json(path):
 
 
 def budget(root):
-    """Reject missing, stale, non-finite or incorrectly typed production samples."""
+    """Reject missing, stale, non-finite or incorrectly typed resource samples."""
     data = read_json(root / "budget.json")
-    for key in ("maintenance", "gateway_online", "backlog_growth"):
-        if type(data.get(key)) is not bool:
-            return None
     for key in (
         "captured_at",
         "window_end",
@@ -58,7 +55,6 @@ def budget(root):
         "ios_peak_bytes",
         "desktop_peak_bytes",
         "physical_bytes",
-        "latency_ratio",
     ):
         value = data.get(key)
         if type(value) not in (float, int) or not 0 <= value < math.inf:
@@ -89,41 +85,21 @@ def resources():
     return internal, external, pressure.strip() == b"1"
 
 
-def online(data):
-    return data and data["gateway_online"] and not data["maintenance"]
-
-
 class Guard:
     """Serialize admissions and renew leases independently from network polling."""
 
-    def __init__(self, roots, services_ok):
+    def __init__(self, roots):
         self.roots = roots
         self.root = roots["ios"]
-        self.services_ok = services_ok
         self.lock = threading.Lock()
         self.live = {}
         self.cooldown = self.root / "dual-trip"
         self.since = None
-        self.bad = {}
         self.recovering = False
 
     def paused(self):
         """Honor operator maintenance even if the budget producer is offline."""
-        if (self.root / "maintenance").exists():
-            return True
-        for src in ("production.json", "budget.json"):
-            data = read_json(self.root / src)
-            stamp = data.get("captured_at")
-            if (
-                type(stamp) in (int, float)
-                and 0 <= time.time() - stamp <= 15
-                and (
-                    data.get("maintenance") is True
-                    or data.get("gateway_online") is False
-                )
-            ):
-                return True
-        return False
+        return (self.root / "maintenance").exists()
 
     def dual_ok(self):
         if self.paused() or not (self.root / "dual-enabled").is_file():
@@ -145,7 +121,7 @@ class Guard:
         except OSError:
             return False
         data = budget(self.root)
-        if not online(data):
+        if data is None:
             return False
         internal, external, normal = resources()
         required = (
@@ -158,8 +134,6 @@ class Guard:
             and required <= data["physical_bytes"]
             and data["idle_60s"] >= 55
             and not data["swap_growth_bytes"]
-            and not data["backlog_growth"]
-            and data["latency_ratio"] <= 1.1
         )
 
     def renew(self, task):
@@ -182,7 +156,6 @@ class Guard:
                     or not self.dual_ok()
                 ):
                     return False
-                self.bad.clear()
                 self.since = None
             self.live[task] = nonce
             try:
@@ -211,15 +184,15 @@ class Guard:
                 (self.roots[task] / ("stop-" + self.live[task])).touch()
 
     def check(self):
-        if self.paused() or not self.services_ok():
-            self.stop(self.live, "production")
+        if self.paused():
+            self.stop(self.live, "maintenance")
             return
         if len(self.live) < 2 and not self.recovering:
             return
         data = budget(self.root)
         internal, external, normal = resources()
-        if not online(data) or not normal:
-            self.stop(self.live, "monitor/production")
+        if data is None or not normal:
+            self.stop(self.live, "resource monitor")
             return
         now = time.time()
         if data["idle"] < 15:
@@ -234,16 +207,6 @@ class Guard:
             reason = "swap"
         elif self.since is not None and now - self.since >= 15:
             reason = "cpu"
-        for name, bad in (
-            ("latency", data["latency_ratio"] > 1.1),
-            ("backlog", data["backlog_growth"]),
-        ):
-            if not bad:
-                self.bad.pop(name, None)
-            elif (
-                data["window_end"] - self.bad.setdefault(name, data["window_end"]) >= 60
-            ):
-                reason = name
         if not reason:
             self.recovering = False
             return
@@ -258,7 +221,7 @@ class Guard:
         with self.lock:
             if not self.live:
                 return
-            # Never revive an expired lease after resume or a blocked probe.
+            # Never revive an expired lease after resume or a blocked sampler.
             self.check()
             if any(
                 not self.stopped(t)
