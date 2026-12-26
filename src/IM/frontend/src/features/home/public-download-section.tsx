@@ -307,6 +307,11 @@ export function PublicDownloadSection({
   const unixCommand = materials?.available ? materials.command : '';
   const originUnavailableReason = describeOriginUnavailableReason(materials, zh);
   const publishedHeadless = publishedHeadlessPlatformsForOs(materials, 'any');
+  const disabledDesktopLabel = originUnavailableReason
+    ? (zh ? '未开放下载' : 'Unavailable for this address')
+    : materials?.release_source === 'private'
+      ? (zh ? '当前服务未提供' : 'Not provided')
+      : dl('desktopUnpublished');
 
   async function copyCommand() {
     if (!unixCommand) return;
@@ -360,7 +365,7 @@ export function PublicDownloadSection({
             </a>
           ) : (
             <span className="crew-plat-btn is-muted" aria-disabled="true">
-              {dl('desktopUnpublished')}
+              {disabledDesktopLabel}
             </span>
           )}
         </article>
@@ -393,7 +398,7 @@ export function PublicDownloadSection({
             </a>
           ) : (
             <span className="crew-plat-btn is-muted" aria-disabled="true">
-              {dl('desktopUnpublished')}
+              {disabledDesktopLabel}
             </span>
           )}
         </article>

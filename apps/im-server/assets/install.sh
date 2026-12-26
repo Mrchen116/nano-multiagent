@@ -8,7 +8,9 @@ NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD=__NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD__
 NANO_ROOT="${NANO_INSTALL_ROOT:-$HOME/.nanoassistant}"
 mkdir -p "$NANO_ROOT/downloads" "$NANO_ROOT/releases" "$NANO_ROOT/tooling" "$NANO_ROOT/cache" "$NANO_ROOT/runtimes"
 NANO_TEMP=$(mktemp -d "$NANO_ROOT/downloads/install.XXXXXX")
-trap 'rm -rf "$NANO_TEMP"' EXIT
+RUNTIME_STAGE=""
+VERSION_STAGE=""
+trap 'rm -rf "$NANO_TEMP" "${RUNTIME_STAGE:-}" "${VERSION_STAGE:-}"' EXIT
 trap 'echo "Installation paused. Your files are preserved. Run the same command to continue." >&2' ERR
 hash_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}';
@@ -192,6 +194,7 @@ if [ "$NANO_RELEASE_MODE" = "private" ] || [ "$NANO_PLATFORM_PUBLISHED" = "1" ];
       else
         rm -rf "$RUNTIME_STAGE"
       fi
+      RUNTIME_STAGE=""
     fi
     NANO_NODE="$RUNTIME_ROOT/bin/node"
     echo '3/4 Verifying release metadata and assembling offline package…'
@@ -208,7 +211,7 @@ if (!m || !d || m.platform !== platform || m.package !== expectedPkg
   || d.version !== m.version || d.source_commit !== (m.source_commit || m.version)
   || d.updater_protocol !== 1 || d.data_epoch !== 1
   || m.download_url !== base + expectedPkg
-  || (mode === "private" && typeof m.release_base_url !== "string")) {
+  || (mode === "private" && m.release_base_url !== base)) {
   console.error("Invalid offline release manifest or descriptor."); process.exit(1);
 }
 if (!d.runtime || !d.app || !/^[a-f0-9]{64}$/.test(d.runtime.sha256 || "") || !/^[a-f0-9]{64}$/.test(d.app.sha256 || "")
@@ -251,6 +254,7 @@ if (mode === "private") {
     cp "$MANIFEST_PATH" "$VERSION_STAGE/.release-manifest.json"
     if [ ! -e "$NANO_RELEASE" ]; then
       mv "$VERSION_STAGE" "$NANO_RELEASE"
+      VERSION_STAGE=""
       if ! "$NANO_NODE" "$RUNTIME_ROOT/layout.mjs" verify "$NANO_RELEASE"; then
         rm -rf "$NANO_RELEASE"
         echo 'Offline package verification failed. Your installation is unchanged.' >&2
@@ -260,6 +264,7 @@ if (mode === "private") {
       touch "$NANO_RELEASE/.installed"
     else
       rm -rf "$VERSION_STAGE"
+      VERSION_STAGE=""
       if [ ! -f "$NANO_RELEASE/.ready" ]; then
         "$NANO_NODE" "$RUNTIME_ROOT/layout.mjs" verify "$NANO_RELEASE"
         printf '%s\n' "$MANIFEST_SHA" > "$NANO_RELEASE/.ready"

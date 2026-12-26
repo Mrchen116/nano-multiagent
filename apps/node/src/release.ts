@@ -42,17 +42,46 @@ export async function loadTrustedReleaseOptions(root = releaseRoot): Promise<Par
   if (nanoMeta?.allow_private_http_release_base === true) {
     allowPrivateHttpReleaseBase = true;
   }
-  const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(root, '../..'));
-  const desktopDefaults = await readJsonObject(resolve(desktopHome, 'desktop-defaults.json'));
-  if (typeof desktopDefaults?.trusted_release_base_url === 'string' && desktopDefaults.trusted_release_base_url.trim()) {
-    trusted.add(desktopDefaults.trusted_release_base_url.trim());
-  }
-  if (desktopDefaults?.allow_private_http_release_base === true) {
-    allowPrivateHttpReleaseBase = true;
+  const rawManifest = await readJsonObject(resolve(root, '.release-manifest.json'));
+  const isHeadless = typeof rawManifest?.platform === 'string' && isHeadlessUnixPlatform(rawManifest.platform);
+  if (!isHeadless) {
+    const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(root, '../..'));
+    const desktopDefaults = await readJsonObject(resolve(desktopHome, 'desktop-defaults.json'));
+    if (typeof desktopDefaults?.trusted_release_base_url === 'string' && desktopDefaults.trusted_release_base_url.trim()) {
+      trusted.add(desktopDefaults.trusted_release_base_url.trim());
+    }
+    if (desktopDefaults?.allow_private_http_release_base === true) {
+      allowPrivateHttpReleaseBase = true;
+    }
   }
   return trusted.size > 0
     ? { trustedReleaseBaseUrls: [...trusted], allowPrivateHttpReleaseBase }
     : {};
+}
+
+/** Classify how `setup` should transition an already-ready managed node to a target release.
+ *
+ * Args:
+ *   currentRelease: Currently running node release metadata from gateway status.
+ *   targetRelease: Newly installed release metadata on disk.
+ * Returns:
+ *   Mutually exclusive transition action so cross-mode Unix switches never fall through into legacy stop.
+ */
+export function resolveManagedSetupAction(
+  currentRelease: { kind?: string; platform?: string; sha256?: string; updater_protocol?: number } | undefined,
+  targetRelease: { kind: string; platform?: string; sha256?: string },
+): 'already_connected' | 'source_error' | 'switch_unix_mode' | 'request_update' | 'legacy_stop' {
+  if (targetRelease.kind === 'source' || currentRelease?.sha256 === targetRelease.sha256) return 'already_connected';
+  if (currentRelease?.kind === 'source') return 'source_error';
+  const currentIsUnixBackground =
+    currentRelease?.platform === undefined || isHeadlessUnixPlatform(currentRelease.platform);
+  const targetIsUnixBackground =
+    targetRelease.platform === undefined || isHeadlessUnixPlatform(targetRelease.platform);
+  if (currentIsUnixBackground && targetIsUnixBackground && currentRelease?.platform !== targetRelease.platform) {
+    return 'switch_unix_mode';
+  }
+  if (currentRelease?.updater_protocol === 1) return 'request_update';
+  return 'legacy_stop';
 }
 
 /** Read the package's build identity and verified installation record.

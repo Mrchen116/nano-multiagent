@@ -1,4 +1,7 @@
-import type { HeadlessUnixPlatform } from '@nano/product-contracts/node-update';
+import {
+  isHeadlessUnixPlatform,
+  type HeadlessUnixPlatform,
+} from '@nano/product-contracts/node-update';
 import type { PublicInstallMaterials } from './onboarding-api';
 
 export type UnixTargetOs = 'macos' | 'linux' | 'any';
@@ -58,11 +61,24 @@ export function describeUnixUnavailableReason(
   install: PublicInstallMaterials | null | undefined,
   os: UnixTargetOs,
   zh: boolean,
+  exactPlatform?: string,
 ): string {
   const originReason = describeOriginUnavailableReason(install, zh);
   if (originReason) return originReason;
 
   const allPublished = install?.headless_unix?.platforms ?? [];
+  if (
+    exactPlatform &&
+    isHeadlessUnixPlatform(exactPlatform) &&
+    allPublished.length > 0 &&
+    !allPublished.includes(exactPlatform)
+  ) {
+    const targetLabel = zh ? PLATFORM_LABELS[exactPlatform].zh : PLATFORM_LABELS[exactPlatform].en;
+    const availableText = formatHeadlessPlatforms(allPublished, zh);
+    return zh
+      ? `当前服务未提供 ${targetLabel} 后台节点安装包（当前已提供：${availableText}）。`
+      : `This service does not publish a background node installer for ${targetLabel} (currently available: ${availableText}).`;
+  }
   if (os !== 'any' && allPublished.length > 0 && publishedHeadlessPlatformsForOs(install, os).length === 0) {
     const osLabel = os === 'macos' ? 'macOS' : 'Linux / WSL';
     const availableText = formatHeadlessPlatforms(allPublished, zh);

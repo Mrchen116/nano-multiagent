@@ -20,6 +20,7 @@ import {
   isHeadlessUnixPlatform,
   type HeadlessUnixPlatform,
   type ParseReleaseManifestOptions,
+  type ReleaseManifest,
 } from '@nano/product-contracts';
 import type { OfficialReleaseRegistry } from './official-release.js';
 
@@ -166,16 +167,6 @@ export function resolveInstallOriginAndOpts(
   return { origin: ctx.publicUrl, options: opts };
 }
 
-function publishedOfflineHeadlessPlatforms(directory: string, options?: InstallReleaseOptions): HeadlessUnixPlatform[] {
-  const published: HeadlessUnixPlatform[] = [];
-  for (const platform of headlessUnixPlatforms) {
-    if (releaseManifest(directory, platform, options) !== null) {
-      published.push(platform);
-    }
-  }
-  return published;
-}
-
 function resolveHeadlessUnix(
   originStatus: InstallOriginStatus,
   directory: string,
@@ -186,7 +177,15 @@ function resolveHeadlessUnix(
   releaseMode: 'official' | 'private';
 } {
   const privateSource = Boolean(options?.releaseBaseUrl?.trim());
-  const offlinePlatforms = publishedOfflineHeadlessPlatforms(directory, options);
+  const loadedOfflineManifests = originStatus === 'allowed'
+    ? headlessUnixPlatforms
+        .map(platform => releaseManifest(directory, platform, options))
+        .filter((manifest): manifest is Extract<ReleaseManifest, { platform: HeadlessUnixPlatform }> =>
+          manifest !== null && isHeadlessUnixPlatform(manifest.platform),
+        )
+    : [];
+  const offlinePlatforms = loadedOfflineManifests.map(manifest => manifest.platform);
+  const hasPrivateOfflineManifest = loadedOfflineManifests.some(manifest => Boolean(manifest.release_base_url));
   if (originStatus !== 'allowed') {
     return {
       headlessUnix: null,
@@ -214,7 +213,7 @@ function resolveHeadlessUnix(
     return {
       headlessUnix: { mode: 'offline', platforms: offlinePlatforms },
       offlinePlatforms,
-      releaseMode: 'private',
+      releaseMode: hasPrivateOfflineManifest ? 'private' : 'official',
     };
   }
   return { headlessUnix: null, offlinePlatforms: [], releaseMode: 'official' };
@@ -255,7 +254,7 @@ export function installMaterials(
   const base = originUrl.origin;
   const origin_status = classifyInstallOrigin(originUrl, options?.allowPrivateHttp);
   const originAllowed = origin_status === 'allowed';
-  const { headlessUnix } = resolveHeadlessUnix(origin_status, directory, options);
+  const { headlessUnix, releaseMode } = resolveHeadlessUnix(origin_status, directory, options);
   const windows = originAllowed ? releaseManifest(directory, 'win32-x64', options) : null;
   const windows_x64 = windows?.platform === 'win32-x64' && originUrl.protocol === 'https:' && !windows.release_base_url
     ? { download_url: windows.installer.download_url, connect_url: `crewden://connect?origin=${encodeURIComponent(base)}` }
@@ -271,10 +270,9 @@ export function installMaterials(
     : null;
   const ios = parseIosDownloadUrl(iosDownloadUrl);
   const hasPrivateManifest =
-    Boolean(options?.releaseBaseUrl?.trim()) ||
+    releaseMode === 'private' ||
     Boolean(macDesktop?.release_base_url) ||
-    Boolean(winDesktop?.release_base_url) ||
-    headlessUnix?.mode === 'offline';
+    Boolean(winDesktop?.release_base_url);
   const release_source: InstallReleaseSource = hasPrivateManifest ? 'private' : 'official';
   return {
     available: headlessUnix !== null,

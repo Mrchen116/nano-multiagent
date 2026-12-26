@@ -546,3 +546,50 @@ it('prefers an online node over a stale offline draft/bindingTarget and distingu
   expect(optionLabels).toContain('Studio Mac · offline (aaa111)');
   expect(optionLabels).toContain('Studio Mac · online (bbb222)');
 });
+
+it('hides contradictory unix reconnect prompt when active view shows no command', async () => {
+  const offlineMac = { ...computer, node_id: 'mac-off', node_name: 'Mac Off', status: 'offline' };
+  vi.mocked(getOnboarding).mockResolvedValue({
+    nodes: [offlineMac],
+    agents: [],
+    install: {
+      available: true,
+      origin: 'http://10.0.0.5:8011',
+      command: 'curl -fsSL http://10.0.0.5:8011/install.sh | bash',
+      script_url: 'http://10.0.0.5:8011/install.sh',
+      origin_status: 'allowed',
+      release_source: 'private',
+      headless_unix: { mode: 'offline', platforms: ['headless-linux-x64'] },
+      desktop_darwin_arm64: null,
+      desktop_win32_x64: { download_url: 'http://10.0.0.5:8011/downloads/v1/Crewden-Desktop-Setup-x64.exe', connect_url: 'crewden-desktop://connect?origin=http%3A%2F%2F10.0.0.5%3A8011', version: '1.0.0' },
+      windows_x64: null,
+    },
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'macOS' }));
+  expect(screen.queryByText(/Run the command on that node again to reconnect/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Linux / WSL' }));
+  expect(await screen.findByText(/Run the command on that node again to reconnect/)).toBeVisible();
+});
+
+it('aligns Desktop unavailable heading with origin_status when private HTTP is disabled', async () => {
+  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`, JSON.stringify({ started: true }));
+  vi.mocked(getOnboarding).mockResolvedValue({
+    nodes: [],
+    agents: [],
+    install: {
+      available: false,
+      origin: 'http://10.0.0.5:8011',
+      command: 'curl -fsSL http://10.0.0.5:8011/install.sh | bash',
+      script_url: 'http://10.0.0.5:8011/install.sh',
+      origin_status: 'private_http_disabled',
+      release_source: 'official',
+      headless_unix: null,
+      desktop_darwin_arm64: null,
+      desktop_win32_x64: null,
+      windows_x64: null,
+    },
+  });
+  mount();
+  expect(await screen.findByRole('heading', { name: 'Installer is unavailable for this service address' })).toBeVisible();
+});

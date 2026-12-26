@@ -440,6 +440,40 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
   expect(publicHttpInstall.headless_unix).toBeNull();
   expect(publicHttpInstall.desktop_win32_x64).toBeNull();
   expect((await publicHttpApp.inject('/install.sh')).statusCode).toBe(503);
+
+  // Official GitHub split headless manifest (no release_base_url, no IM_RELEASE_BASE_URL)
+  // must advertise release_source='official' and NANO_RELEASE_MODE='official' so Stage 2 does not demand release_base_url.
+  const officialHeadlessDir = mkdtempSync(join(tmpdir(), 'nano-official-headless-'));
+  writeFileSync(join(officialHeadlessDir, 'manifest.headless-linux-x64.json'), JSON.stringify({
+    version: '0.2.0',
+    source_commit: 'c'.repeat(40),
+    sha256: 'd'.repeat(64),
+    size: 512,
+    node_major: 24,
+    pnpm_version: '11.7.0',
+    updater_protocol: 1,
+    data_epoch: 1,
+    platform: 'headless-linux-x64',
+    package: 'headless-linux-x64.json',
+    download_url: 'https://github.com/Mrchen116/nano-multiagent/releases/download/v0.2.0/headless-linux-x64.json',
+  }));
+  const officialHeadlessApp = await createServer({
+    dbPath: ':memory:',
+    uploadDir: join(officialHeadlessDir, 'uploads'),
+    publicUrl: 'https://crewden.example.com',
+    nodeReleaseDir: officialHeadlessDir,
+  });
+  closers.push(async () => { await officialHeadlessApp.close(); rmSync(officialHeadlessDir, { recursive: true, force: true }); });
+  const officialHeadlessInstall = (await officialHeadlessApp.inject('/im/v1/public/install')).json();
+  expect(officialHeadlessInstall.release_source).toBe('official');
+  expect(officialHeadlessInstall.headless_unix).toEqual({
+    mode: 'offline',
+    platforms: ['headless-linux-x64'],
+  });
+  const officialHeadlessSh = await officialHeadlessApp.inject('/install.sh');
+  expect(officialHeadlessSh.statusCode).toBe(200);
+  expect(officialHeadlessSh.body).toContain("NANO_RELEASE_MODE='official'");
+  expect(officialHeadlessSh.body).toContain("NANO_OFFLINE_PLATFORMS='headless-linux-x64'");
 });
 
 it('transiently bridges Web Daily Chrome pairing only to owned nodes with Cache-Control no-store and strips unexpected fields', async () => {

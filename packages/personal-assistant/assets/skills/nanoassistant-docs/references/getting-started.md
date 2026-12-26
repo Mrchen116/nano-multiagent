@@ -76,7 +76,7 @@ pnpm im --host 0.0.0.0 --port 8011
 - `http://127.0.0.1:8011/`
 - `http://127.0.0.1:8011/chat`
 
-空白自部署实例首次访问会进入 `/setup`，填写团队名称、用户名与密码后成为所有者；默认关闭公开申请，之后在团队设置中管理名称与加入方式。命令行初始化可使用 `pnpm im init-admin --username <name> --password <password> --display-name <display-name> --team-name <team-name>`。内网私网明文 HTTP 部署（如 `http://192.168.x.x:8011`）开启 `IM_ALLOW_PRIVATE_HTTP=1` 后，同步开放 Desktop 客户端与 Linux / macOS 轻量后台节点（`/install.sh`）安装入口（公网明文 HTTP 始终禁用）。纯离线内网部署可配置 `IM_RELEASE_BASE_URL` 与 `IM_DOWNLOAD_DIR`，按需仅构建并发布团队实际使用的平台子集（支持 Desktop 与 `linux-x64` / `linux-arm64` / `darwin-arm64` / `darwin-x64` 自包含离线后台节点，例如不含 macOS），未发布平台会在页面如实提示，且私有源模式下的离线安装与热更新全程零外网依赖。
+空白自部署实例首次访问会进入 `/setup`，填写团队名称、用户名与密码后成为所有者；默认关闭公开申请，之后在团队设置中管理名称与加入方式。命令行初始化可使用 `pnpm im init-admin --username <name> --password <password> --display-name <display-name> --team-name <team-name>`。内网私网明文 HTTP 部署（如 `http://192.168.x.x:8011`）开启 `IM_ALLOW_PRIVATE_HTTP=1` 后，同步开放 Desktop 客户端与 Linux / macOS 轻量后台节点（`/install.sh`）安装入口（公网明文 HTTP 始终禁用）。纯离线内网部署可配置 `IM_RELEASE_BASE_URL`、`IM_DOWNLOAD_DIR` 与 `IM_NODE_RELEASE_DIR`，使用 `scripts/build-headless-archives.py --platform <platform>` 按需仅构建团队实际使用的平台子集（支持 `headless-linux-x64`、`headless-linux-arm64`、`headless-darwin-arm64`、`headless-darwin-x64` 自包含离线后台节点，例如不含 macOS），再通过 `scripts/publish-private-release.py` 发布（支持同版本追加合并多平台，及 `--unpublish <platform>` 单独撤回某个平台而不影响其他已发布平台）。内网私网 HTTP 或自托管私有源模式下，Windows 电脑推荐直接使用自包含的 Crewden Desktop 客户端（旧 Windows 轻量后台安装器仅适用公网 HTTPS 官方源）；未发布平台会在网页与安装脚本中如实提示，私有源模式下的离线安装与热更新全程零外网依赖。
 
 先用 `http://127.0.0.1:8011/health` 判断 HTTP 是否可达。若健康检查可达但页面不存在，检查当前安装或 checkout 是否包含已经构建的 Web IM 静态资源。
 

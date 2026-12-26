@@ -151,3 +151,77 @@ it('copies this service installation command and exposes manual copy when clipbo
   expect(await screen.findByRole('alert')).toHaveTextContent(/copy it manually/);
   expect(screen.getByText(/https:\/\/my-im.example/, { selector: 'code' })).toBeVisible();
 });
+
+it('explains exact missing architecture when recovery drawer opens for an unpublished same-OS headless arch', async () => {
+  const user = userEvent.setup();
+  const armNode = {
+    node_id: 'linux-arm-1',
+    owner_id: 'user-1',
+    node_name: 'ARM Server',
+    alias: null as string | null,
+    status: 'offline',
+    last_heartbeat_at: '',
+    version: '0.2.0',
+    agent_count: 0,
+    relay_enabled: true,
+    reporting_enabled: true,
+    last_error: null,
+    update: {
+      installation: 'managed',
+      current: { kind: 'managed', version: '0.2.0', platform: 'headless-linux-arm64' },
+      target: null,
+      available: false,
+      reason: 'recovery_required',
+      install_command: '',
+      operation: {
+        id: 'op-1',
+        request_id: 'req-1',
+        node_id: 'linux-arm-1',
+        owner_id: 'user-1',
+        node_epoch: 1,
+        target: {
+          version: '0.2.1',
+          sha256: 'a'.repeat(64),
+          size: 512,
+          node_major: 24,
+          pnpm_version: '11.7.0',
+          updater_protocol: 1,
+          data_epoch: 1,
+          platform: 'headless-linux-arm64',
+          package: 'headless-linux-arm64.json',
+          download_url: 'http://10.0.0.5:8011/downloads/v0.2.1/headless-linux-arm64.json',
+        },
+        state: 'recovery_required',
+        cancel_requested: false,
+        relay_gated: true,
+        updated_at: '2026-12-26T00:00:00Z',
+      },
+    },
+  };
+  fetchMock.mockImplementation(input => {
+    const url = String(input);
+    if (url.split('?')[0] === '/im/v1/nodes') return Promise.resolve(jsonResponse([armNode]));
+    if (url === '/im/v1/onboarding') {
+      return Promise.resolve(jsonResponse({
+        nodes: [armNode],
+        agents: [],
+        install: {
+          available: true,
+          command: 'curl -fsSL http://10.0.0.5:8011/install.sh | bash',
+          origin: 'http://10.0.0.5:8011',
+          script_url: 'http://10.0.0.5:8011/install.sh',
+          origin_status: 'allowed',
+          release_source: 'private',
+          headless_unix: { mode: 'offline', platforms: ['headless-linux-x64'] },
+          desktop_darwin_arm64: null,
+          desktop_win32_x64: null,
+        },
+      }));
+    }
+    return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
+  });
+  renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
+  const recoveryBtn = await screen.findByRole('button', { name: /Recovery instructions|查看恢复步骤|View recovery/i });
+  await user.click(recoveryBtn);
+  expect(await screen.findByText(/Linux arm64.*Linux x64/i)).toBeVisible();
+});

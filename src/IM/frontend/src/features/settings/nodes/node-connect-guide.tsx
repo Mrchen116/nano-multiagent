@@ -57,7 +57,7 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
       : t('computers.agentInstructions', { command: osCommand, origin: install?.origin ?? '' });
     const supportedPlatforms = publishedHeadlessPlatformsForOs(install, targetOs);
     if (!osCommand) {
-      return <p className="node-drawer-note">{describeUnixUnavailableReason(install, targetOs, zh)}</p>;
+      return <p className="node-drawer-note">{describeUnixUnavailableReason(install, targetOs, zh, nodePlatform)}</p>;
     }
     return <>
       {install?.headless_unix && supportedPlatforms.length > 0 && (

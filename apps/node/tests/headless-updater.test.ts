@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { HeadlessUnixPlatform, ReleaseManifest } from '@nano/product-contracts';
+import { loadTrustedReleaseOptions, resolveManagedSetupAction } from '../src/release.js';
 import { prepareHeadlessUpdate } from '../src/update-worker.js';
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -160,4 +161,45 @@ if (action === 'version') {
     if (prevDesktopHome === undefined) delete process.env.CREWDEN_DESKTOP_HOME;
     else process.env.CREWDEN_DESKTOP_HOME = prevDesktopHome;
   }
+});
+
+it('isolates headless trust roots from CREWDEN_DESKTOP_HOME/desktop-defaults.json and classifies cross-mode Unix transitions cleanly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-headless-trust-'));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const releaseDir = join(dir, 'releases', 'v1');
+  const desktopHome = join(dir, 'desktop-home');
+  await mkdir(releaseDir, { recursive: true });
+  await mkdir(desktopHome, { recursive: true });
+  await writeFile(join(releaseDir, '.release-manifest.json'), JSON.stringify({ platform: 'headless-linux-x64' }));
+  await writeFile(join(releaseDir, '.nano-release.json'), JSON.stringify({
+    trusted_release_base_url: 'http://10.0.0.10:8011/downloads/',
+    allow_private_http_release_base: true,
+  }));
+  await writeFile(join(desktopHome, 'desktop-defaults.json'), JSON.stringify({
+    trusted_release_base_url: 'http://10.0.0.99:9000/desktop-only/',
+    allow_private_http_release_base: true,
+  }));
+
+  const prevDesktopHome = process.env.CREWDEN_DESKTOP_HOME;
+  process.env.CREWDEN_DESKTOP_HOME = desktopHome;
+  try {
+    const opts = await loadTrustedReleaseOptions(releaseDir);
+    expect(opts.trustedReleaseBaseUrls).toEqual(['http://10.0.0.10:8011/downloads/']);
+  } finally {
+    if (prevDesktopHome === undefined) delete process.env.CREWDEN_DESKTOP_HOME;
+    else process.env.CREWDEN_DESKTOP_HOME = prevDesktopHome;
+  }
+
+  expect(resolveManagedSetupAction(
+    { kind: 'managed', platform: undefined, sha256: 'a'.repeat(64), updater_protocol: 1 },
+    { kind: 'managed', platform: 'headless-darwin-arm64', sha256: 'b'.repeat(64) },
+  )).toBe('switch_unix_mode');
+  expect(resolveManagedSetupAction(
+    { kind: 'managed', platform: 'headless-darwin-arm64', sha256: 'a'.repeat(64), updater_protocol: 1 },
+    { kind: 'managed', platform: 'headless-darwin-arm64', sha256: 'b'.repeat(64) },
+  )).toBe('request_update');
+  expect(resolveManagedSetupAction(
+    { kind: 'managed', platform: undefined, sha256: 'a'.repeat(64), updater_protocol: undefined },
+    { kind: 'managed', platform: undefined, sha256: 'b'.repeat(64) },
+  )).toBe('legacy_stop');
 });

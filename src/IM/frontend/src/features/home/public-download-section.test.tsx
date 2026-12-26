@@ -275,6 +275,7 @@ describe('PublicHomePage multi-platform client download entry', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('download-origin-status-notice')).toHaveTextContent('IM_ALLOW_PRIVATE_HTTP=1');
+    expect(within(screen.getByTestId('download-card-macos')).getByText('未开放下载')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /查看轻量后台节点安装方式/ }));
     expect(screen.queryByText(/curl -fsSL/)).not.toBeInTheDocument();
     unmount();
@@ -296,6 +297,7 @@ describe('PublicHomePage multi-platform client download entry', () => {
         </Routes>
       </MemoryRouter>,
     );
+    expect(within(screen.getByTestId('download-card-macos')).getByText('当前服务未提供')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /查看轻量后台节点安装方式/ }));
     expect(screen.getByTestId('headless-supported-platforms')).toHaveTextContent('Linux x64（私有离线源）');
   });
