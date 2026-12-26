@@ -14,7 +14,9 @@ import {
   WORK_STORAGE_BOUNDS,
 } from '@nano/product-contracts/work-payload-bounds';
 
-const ACTIVE_TURN_STATUSES = new Set(['running', 'waiting_permission', 'unknown']);
+import { writeTransaction } from './sqlite.js';
+
+const ACTIVE_TURN_STATUSES = new Set(['running', 'waiting_permission']);
 const MAX_RPC_RESPONSE_BYTES = 1024 * 1024; // 1 MiB safety ceiling for node.work.query replies
 const PREVIEW_BYTES = WORK_STORAGE_BOUNDS.skeletonItemMaxBytes;
 
@@ -173,6 +175,36 @@ export class NodeWorkStore {
           AND json_extract(j.event,'$.payload.parent_session_id')=p.session_id;
         INSERT OR IGNORE INTO metadata VALUES('dreaming_links_v1','1')`);
     }
+    this.purgeOrphanUnknownTurns();
+  }
+
+  /** Reclaim legacy orphan `status='unknown'` turns missing lifecycle timestamps (either session-less or revived Dreaming fragments). */
+  private purgeOrphanUnknownTurns(): void {
+    const orphans = this.db
+      .prepare(`SELECT t.session_id, t.turn_id
+        FROM node_work_turns t
+        LEFT JOIN node_work_sessions s ON s.session_id=t.session_id
+        WHERE t.status='unknown' AND t.started_at IS NULL AND t.finished_at IS NULL
+          AND (s.session_id IS NULL OR (json_extract(s.payload,'$.maintenance_kind')='dreaming' AND t.origin IS NULL))`)
+      .all() as { session_id: string; turn_id: string }[];
+    if (orphans.length === 0) return;
+    writeTransaction(this.db, () => {
+      const delItems = this.db.prepare('DELETE FROM node_work_items WHERE session_id=? AND turn_id=?');
+      const delTurn = this.db.prepare('DELETE FROM node_work_turns WHERE session_id=? AND turn_id=?');
+      for (const row of orphans) {
+        delItems.run(row.session_id, row.turn_id);
+        delTurn.run(row.session_id, row.turn_id);
+      }
+      // Reclaim orphaned reply anchors in a single pass with PK lookups into node_work_turns.
+      this.db
+        .prepare(`DELETE FROM node_work_reply_anchors
+          WHERE NOT EXISTS (
+            SELECT 1 FROM node_work_turns t
+            WHERE t.session_id = node_work_reply_anchors.session_id
+              AND t.turn_id = node_work_reply_anchors.turn_id
+          )`)
+        .run();
+    });
   }
 
   /** Monotonic local projection sequence preserved across journal rollovers. */
@@ -188,6 +220,13 @@ export class NodeWorkStore {
 
   hasDedupEvent(eventId: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM node_work_event_dedup WHERE event_id=?').get(eventId);
+  }
+
+  /** Return whether a projected turn row is currently retained in `node_work_turns`. */
+  hasTurn(sessionId: string, turnId: string): boolean {
+    return !!this.db
+      .prepare('SELECT 1 FROM node_work_turns WHERE session_id=? AND turn_id=?')
+      .get(sessionId, turnId);
   }
 
   /** One-time backfill from existing pre-upgrade journal rows when node_work_sessions/turns are empty. */
@@ -562,7 +601,18 @@ export class NodeWorkStore {
 
   /**
    * Enforce per-agent projection quotas (500 turns / 25 MiB) and 3-day acked raw journal pruning.
-   * Never evicts active turns or unacked journal entries; preserves monotonic journal_seq and journal_floor.
+   * Never evicts genuinely active turns (`running` / `waiting_permission`) or unacked journal entries;
+   * guarantees a floor of newest `global_main` turns so active or child bloat cannot empty main history,
+   * evicts orphan/incomplete `unknown` turns first, and preserves monotonic `journal_seq` and `journal_floor`.
+   *
+   * Args:
+   *   throughSeq: Highest journal sequence acknowledged by IM (upper bound for raw journal pruning).
+   *   options: Optional overrides for clock (`nowMs`), `maxTurnsPerAgent`, `maxBytesPerAgent`,
+   *     `minMainTurnsPerAgent` (default `20` clamped to `maxTurnsPerAgent`; `0` disables the floor),
+   *     and `journalRetainMs`.
+   *
+   * Returns:
+   *   Counts of pruned turns and raw journal rows along with the updated `journalFloor`.
    */
   prune(
     throughSeq: number,
@@ -570,12 +620,17 @@ export class NodeWorkStore {
       nowMs?: number;
       maxTurnsPerAgent?: number;
       maxBytesPerAgent?: number;
+      minMainTurnsPerAgent?: number;
       journalRetainMs?: number;
     } = {},
   ): NodeWorkPruneStats {
     const nowMs = options.nowMs ?? this.now();
     const maxTurns = options.maxTurnsPerAgent ?? WORK_STORAGE_BOUNDS.nodeMaxTurnsPerAgent;
     const maxBytes = options.maxBytesPerAgent ?? WORK_STORAGE_BOUNDS.nodeMaxBytesPerAgent;
+    const minMainTurns = Math.max(
+      0,
+      Math.min(options.minMainTurnsPerAgent ?? WORK_STORAGE_BOUNDS.imSkeletonMainTurns, maxTurns),
+    );
     const journalRetainMs = options.journalRetainMs ?? WORK_STORAGE_BOUNDS.nodeJournalRetainMs;
 
     let prunedTurns = 0;
@@ -583,33 +638,93 @@ export class NodeWorkStore {
       .prepare("SELECT DISTINCT root_agent_id FROM node_work_turns UNION SELECT DISTINCT root_agent_id FROM node_work_items WHERE turn_id=''")
       .all() as { root_agent_id: string }[];
     for (const { root_agent_id: agentId } of agents) {
-      // Fetch completed turns oldest-first with their combined turn + item bytes.
+      // Fetch turns newest-first with their session scope, Dreaming metadata, and combined turn + item bytes.
       const turns = this.db
-        .prepare(`SELECT t.session_id, t.turn_id, t.seq, t.status,
+        .prepare(`SELECT t.session_id, t.turn_id, t.seq, t.status, t.origin, t.started_at, t.finished_at,
+            s.scope AS session_scope, json_extract(s.payload,'$.maintenance_kind') AS maintenance_kind,
             t.bytes + coalesce((SELECT sum(i.bytes) FROM node_work_items i WHERE i.session_id=t.session_id AND i.turn_id=t.turn_id), 0) AS total_bytes
           FROM node_work_turns t
+          LEFT JOIN node_work_sessions s ON s.session_id=t.session_id
           WHERE t.root_agent_id=?
           ORDER BY t.seq DESC`)
-        .all(agentId) as { session_id: string; turn_id: string; seq: number; status: string; total_bytes: number }[];
+        .all(agentId) as {
+        session_id: string;
+        turn_id: string;
+        seq: number;
+        status: string;
+        origin: string | null;
+        started_at: string | null;
+        finished_at: string | null;
+        session_scope: string | null;
+        maintenance_kind: string | null;
+        total_bytes: number;
+      }[];
 
+      const isOrphanUnknown = (row: (typeof turns)[number]) =>
+        row.status === 'unknown'
+        && (row.session_scope === null
+          || (row.maintenance_kind === 'dreaming'
+            && row.origin === null
+            && row.started_at === null
+            && row.finished_at === null));
+
+      const keyOf = (row: { session_id: string; turn_id: string }) => `${row.session_id}\0${row.turn_id}`;
+      const keep = new Set<string>();
       let keptCount = 0;
       let keptBytes = 0;
+      let mainKept = 0;
+      let mainFloorBytes = 0;
+
+      // 1. Always keep genuinely active turns (`running` / `waiting_permission`).
       for (const row of turns) {
-        if (ACTIVE_TURN_STATUSES.has(row.status)) {
+        if (!ACTIVE_TURN_STATUSES.has(row.status)) continue;
+        keep.add(keyOf(row));
+        keptCount++;
+        keptBytes += row.total_bytes;
+        if (row.session_scope === 'global_main') mainKept++;
+      }
+
+      // 2. Guarantee a floor of newest valid completed `global_main` turns regardless of active/child bloat.
+      for (const row of turns) {
+        if (mainKept >= minMainTurns) break;
+        if (row.session_scope !== 'global_main' || row.status === 'unknown') continue;
+        const key = keyOf(row);
+        if (keep.has(key)) continue;
+        if (mainKept === 0 || mainFloorBytes + row.total_bytes <= maxBytes) {
+          keep.add(key);
           keptCount++;
           keptBytes += row.total_bytes;
+          mainKept++;
+          mainFloorBytes += row.total_bytes;
         }
       }
-      const toDelete: { session_id: string; turn_id: string }[] = [];
+
+      // 3. Fill remaining budget newest-first with valid completed turns (both main and child/dreaming).
       for (const row of turns) {
-        if (ACTIVE_TURN_STATUSES.has(row.status)) continue;
+        if (row.status === 'unknown') continue;
+        const key = keyOf(row);
+        if (keep.has(key)) continue;
         if (keptCount < maxTurns && keptBytes + row.total_bytes <= maxBytes) {
+          keep.add(key);
           keptCount++;
           keptBytes += row.total_bytes;
-        } else {
-          toDelete.push({ session_id: row.session_id, turn_id: row.turn_id });
         }
       }
+
+      // 4. Only if budget still remains, keep non-orphan `unknown` turns that still belong to a session.
+      //    Session-less orphans and revived Dreaming `unknown` fragments are always evicted.
+      for (const row of turns) {
+        if (row.status !== 'unknown' || isOrphanUnknown(row)) continue;
+        const key = keyOf(row);
+        if (keep.has(key)) continue;
+        if (keptCount < maxTurns && keptBytes + row.total_bytes <= maxBytes) {
+          keep.add(key);
+          keptCount++;
+          keptBytes += row.total_bytes;
+        }
+      }
+
+      const toDelete = turns.filter(row => !keep.has(keyOf(row)));
       if (toDelete.length > 0) {
         const delItems = this.db.prepare('DELETE FROM node_work_items WHERE session_id=? AND turn_id=?');
         const delTurn = this.db.prepare('DELETE FROM node_work_turns WHERE session_id=? AND turn_id=?');

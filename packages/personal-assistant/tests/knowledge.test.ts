@@ -681,3 +681,188 @@ it('retains earlier completed turns modelRuns failures when omitted from later p
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it('does not backfill or revive already-ended Dreaming runs whose turns were previously recorded and pruned', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dreaming-pruned-backfill-'));
+  let nowMs = Date.parse('2026-12-20T00:00:00Z');
+  const store = new NodeStore(join(home, 'node.db'), 'owner');
+  const inbox = new InboxStore(join(home, 'inbox.db'), () => nowMs);
+  store.bind({ sessionId: 'main-dsh', agentId: 'pa-dsh', conversationId: 'global:pa-dsh', ownerId: 'owner', cwd: home, revision: '1' });
+  const agent: AgentConfiguration = {
+    agentId: 'pa-dsh',
+    workspace: home,
+    revision: '1',
+    mode: 'global',
+    provider: 'openai',
+    model: 'gpt-5',
+  };
+
+  inbox.append({
+    event_id: 'main-dsh:registered',
+    root_agent_id: 'pa-dsh',
+    session_id: 'main-dsh',
+    type: 'session_registered',
+    observed_at: new Date(nowMs).toISOString(),
+    payload: { scope: 'global_main', runtime: 'dsh' },
+  });
+  const legacyReview = {
+    id: 'dream-legacy-1',
+    kind: 'dreaming' as const,
+    stage: 'consolidate' as const,
+    title: 'Dreaming · 整合长期记忆',
+    status: 'completed',
+    agentId: 'pa-dsh',
+    rootSessionId: 'main-dsh',
+    childSessionId: 'dreaming-dream-legacy-1',
+    at: nowMs + 1000,
+    endedAt: nowMs + 5000,
+    summary: 'Legacy dreaming summary',
+  };
+  inbox.append({
+    event_id: `knowledge-run:${legacyReview.id}:maintenance-v1`,
+    root_agent_id: 'pa-dsh',
+    session_id: 'main-dsh',
+    type: 'session_linked',
+    observed_at: new Date(legacyReview.at).toISOString(),
+    payload: {
+      parent_session_id: 'main-dsh',
+      child_session_id: legacyReview.childSessionId,
+      maintenance_kind: 'dreaming',
+      maintenance_stage: 'consolidate',
+      title: legacyReview.title,
+    },
+  });
+  inbox.append({
+    event_id: `dreaming:${legacyReview.id}:start`,
+    root_agent_id: 'pa-dsh',
+    session_id: legacyReview.childSessionId,
+    turn_id: legacyReview.id,
+    type: 'turn_started',
+    observed_at: new Date(legacyReview.at).toISOString(),
+    payload: { origin: 'dreaming', started_at: new Date(legacyReview.at).toISOString() },
+  });
+  inbox.append({
+    event_id: `dreaming:${legacyReview.id}:${legacyReview.endedAt}:end`,
+    root_agent_id: 'pa-dsh',
+    session_id: legacyReview.childSessionId,
+    turn_id: legacyReview.id,
+    type: 'turn_end',
+    observed_at: new Date(legacyReview.endedAt).toISOString(),
+    payload: { status: 'completed', completed: true, finished_at: new Date(legacyReview.endedAt).toISOString() },
+  });
+
+  for (let i = 1; i <= 5; i++) {
+    inbox.append({
+      event_id: `main-t${i}:s`,
+      root_agent_id: 'pa-dsh',
+      session_id: 'main-dsh',
+      turn_id: `t${i}`,
+      type: 'turn_started',
+      observed_at: new Date(nowMs + 10_000 + i * 1000).toISOString(),
+      payload: { origin: 'inbox', started_at: new Date(nowMs + 10_000 + i * 1000).toISOString() },
+    });
+    inbox.append({
+      event_id: `main-t${i}:e`,
+      root_agent_id: 'pa-dsh',
+      session_id: 'main-dsh',
+      turn_id: `t${i}`,
+      type: 'turn_end',
+      observed_at: new Date(nowMs + 10_000 + i * 1000 + 200).toISOString(),
+      payload: { status: 'completed', finished_at: new Date(nowMs + 10_000 + i * 1000 + 200).toISOString() },
+    });
+  }
+  inbox.acknowledge(inbox.journalSeq);
+  nowMs += 4 * 86_400_000;
+  inbox.pruneWorkStorage({ nowMs, maxTurnsPerAgent: 5 });
+  expect(inbox.workStore.hasTurn(legacyReview.childSessionId, legacyReview.id)).toBe(false);
+  expect(inbox.hasWorkEvent(`dreaming:${legacyReview.id}:start`)).toBe(true);
+
+  // Also simulate a pre-upgrade revived Dreaming zombie (status='unknown', origin=NULL) under the linked dreaming session,
+  // then reopen InboxStore to verify startup self-heal removes it so reconcile() skips backfill even with new workMetrics.
+  inbox.append({
+    event_id: `dreaming:${legacyReview.id}:runtime:99`,
+    root_agent_id: 'pa-dsh',
+    session_id: legacyReview.childSessionId,
+    turn_id: legacyReview.id,
+    type: 'tool_end',
+    observed_at: new Date(legacyReview.at + 500).toISOString(),
+    payload: { call_id: 'legacy-z', tool_name: 'read', presentation: { summary: 'revived zombie' } },
+  });
+  expect(inbox.workStore.hasTurn(legacyReview.childSessionId, legacyReview.id)).toBe(true);
+  inbox.close();
+  const reopenedInbox = new InboxStore(join(home, 'inbox.db'), () => nowMs);
+  expect(reopenedInbox.workStore.hasTurn(legacyReview.childSessionId, legacyReview.id)).toBe(false);
+  const legacyReviewWithMetrics = {
+    ...legacyReview,
+    workMetrics: { tool_count: 1, model_request_state: 'requested' as const, model: 'gpt-5' },
+  };
+
+  const freshReview = {
+    id: 'dream-fresh-1',
+    kind: 'dreaming' as const,
+    stage: 'consolidate' as const,
+    title: 'Dreaming · 整合长期记忆',
+    status: 'completed',
+    agentId: 'pa-dsh',
+    rootSessionId: 'main-dsh',
+    childSessionId: 'dreaming-dream-fresh-1',
+    at: nowMs,
+    endedAt: nowMs + 2000,
+    summary: 'Fresh dreaming summary',
+  };
+  const requestedChildren: string[] = [];
+  const runtime: RuntimePort = {
+    onNotification: (() => () => {}) as RuntimePort['onNotification'],
+    request: (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'knowledge.facts') return { facts: [], reviews: [legacyReviewWithMetrics, freshReview] };
+      if (method === 'session.work.child') {
+        const childId = String(params.childId);
+        requestedChildren.push(childId);
+        return {
+          durable: true,
+          events: [
+            { seq: 0, time: nowMs + 500, type: 'tool/call', data: { turn: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'MEMORY.md' }) } },
+            { seq: 1, time: nowMs + 900, type: 'tool/result', data: { turn: 1, message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+          ],
+          modelRuns: [],
+          modelVersion: '1:1',
+          throughSeq: 1,
+          more: false,
+        };
+      }
+      throw new Error(`Unexpected RPC ${method}`);
+    }) as RuntimePort['request'],
+  };
+  const updates = new KnowledgeUpdates({
+    nodeId: 'node-dsh',
+    agents: [agent],
+    store,
+    inbox: reopenedInbox,
+    runtime,
+    onError: error => { throw error; },
+    relay: { request: async () => { throw new Error('Dreaming must remain quiet'); } },
+    im: async () => ({}),
+  });
+  try {
+    await updates.recover();
+    expect(requestedChildren).toEqual([freshReview.childSessionId]);
+    expect(reopenedInbox.workStore.hasTurn(legacyReview.childSessionId, legacyReview.id)).toBe(false);
+    expect(reopenedInbox.workStore.hasTurn(freshReview.childSessionId, freshReview.id)).toBe(true);
+    const journal = reopenedInbox.journal(0);
+    expect(journal.filter(e => e.session_id === legacyReview.childSessionId).map(e => e.event_id)).toEqual([
+      `dreaming:${legacyReview.id}:runtime:99`,
+    ]);
+    expect(journal.filter(e => e.session_id === freshReview.childSessionId).map(e => e.type)).toEqual([
+      'turn_started',
+      'tool_start',
+      'tool_end',
+      'message',
+      'turn_end',
+    ]);
+  } finally {
+    await updates.stop();
+    reopenedInbox.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
