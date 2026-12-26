@@ -10,14 +10,21 @@ import {
   triggerDesktopDisplayZoomAction,
   useDesktopDisplayZoomPercent,
 } from "../../../desktop/desktop-display-zoom";
-import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../../i18n";
+import {
+  detectSystemLocale,
+  getLanguagePreference,
+  setLanguagePreference,
+  useTranslation,
+  type LanguagePreference,
+} from "../../../i18n";
 
 /** Settings card hosting interface language (Web & Desktop) and machine-local display zoom (Desktop only). */
 export function DisplayPreferencesCard() {
   const { t } = useTranslation();
   const desktop = isDesktopClient();
   const isMac = Boolean(getDesktopBootContext()?.platform?.startsWith("darwin"));
-  const currentLanguage = getCurrentLanguage();
+  const [preference, setPreference] = useState<LanguagePreference>(() => getLanguagePreference());
+  const systemLocaleLabel = detectSystemLocale() === "zh" ? "简体中文" : "English";
   const zoomPercent = useDesktopDisplayZoomPercent();
   const [savingZoom, setSavingZoom] = useState(false);
   const [zoomError, setZoomError] = useState<string | null>(null);
@@ -65,13 +72,18 @@ export function DisplayPreferencesCard() {
             aria-label={t("settings.account.display.language")}
             data-testid="display-pref-language"
             className="im-input"
-            style={{ width: "auto", minWidth: 148, paddingRight: 28 }}
-            value={currentLanguage}
+            style={{ width: "auto", minWidth: 168, paddingRight: 28 }}
+            value={preference}
             onChange={event => {
-              const next: Locale = event.target.value === "zh" ? "zh" : "en";
-              setLanguage(next);
+              const raw = event.target.value;
+              const next: LanguagePreference = raw === "zh" || raw === "en" ? raw : "system";
+              setPreference(next);
+              setLanguagePreference(next);
             }}
           >
+            <option value="system">
+              {t("settings.account.display.languageSystem", { current: systemLocaleLabel })}
+            </option>
             <option value="zh">简体中文</option>
             <option value="en">English</option>
           </select>

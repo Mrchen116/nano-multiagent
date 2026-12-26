@@ -139,17 +139,19 @@ describe("AppShell", () => {
 
     const menu = screen.getByRole("menu", { name: "Alex Chen" });
     expect(within(menu).getByText("@alex")).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /^Nodes/ })).toHaveAttribute("href", "/settings/nodes");
     expect(within(menu).getByRole("menuitem", { name: /^Settings/ })).toHaveAttribute("href", "/settings/account");
     expect(within(menu).getByRole("menuitem", { name: /^Team management/ })).toHaveAttribute("href", "/settings/company");
     expect(within(menu).getByRole("menuitem", { name: /^Download/ })).toHaveAttribute("href", "/about#download");
     expect(within(menu).getByRole("menuitem", { name: /^Sign out/ })).toBeInTheDocument();
-    expect(within(menu).queryByRole("menuitem", { name: /^Nodes/ })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: /^Models/ })).not.toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: /^Language/ })).not.toBeInTheDocument();
 
     setLanguage("zh");
     await userEvent.click(trigger);
     await userEvent.click(trigger);
     const zhMenu = screen.getByRole("menu", { name: "Alex Chen" });
+    expect(within(zhMenu).getByRole("menuitem", { name: /^节点/ })).toHaveAttribute("href", "/settings/nodes");
     expect(within(zhMenu).getByRole("menuitem", { name: /^设置/ })).toHaveAttribute("href", "/settings/account");
     expect(within(zhMenu).getByRole("menuitem", { name: /^团队管理/ })).toHaveAttribute("href", "/settings/company");
     expect(within(zhMenu).getByRole("menuitem", { name: /^退出登录/ })).toBeInTheDocument();

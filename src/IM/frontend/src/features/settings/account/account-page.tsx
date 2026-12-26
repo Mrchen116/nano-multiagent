@@ -1,4 +1,4 @@
-import { Camera } from "lucide-react";
+import { Camera, Monitor } from "lucide-react";
 import { UsageConsentCard } from '../../usage/usage-consent';
 import { Avatar, AvatarIdentities } from "../../chat/components/avatar";
 import { evictUserAvatarBlobs } from "../../chat/components/avatar-blob-store";
@@ -250,7 +250,12 @@ export function AccountPage() {
         </header>
         {computerCount === 0 && (
           <div className="im-account-onboarding-banner" data-testid="account-onboarding-banner">
-            <span>{t("settings.account.linked.empty")}</span>
+            <span className="im-account-onboarding-banner-main">
+              <span className="im-account-onboarding-banner-icon" aria-hidden="true">
+                <Monitor size={15} />
+              </span>
+              <span>{t("settings.account.linked.empty")}</span>
+            </span>
             <Link className="settings-link settings-setup-link" to="/onboarding">
               {t("onboarding.continue")} →
             </Link>

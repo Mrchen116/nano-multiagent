@@ -101,59 +101,19 @@
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  overflow-x: auto;
 }
 
 .im-settings-center-body > * {
   flex: 1 0 auto;
 }
 
-/* Medium desktop viewports (768px–1023px): collapse left sidebar into a top horizontal grouped tab bar
-   so wide tables (CompanyMembers, Usage) and 2-col grids (RemoteAccess) never crush or overflow. */
+/* Keep the Settings Center left sidebar consistent across all desktop/tablet widths (>= 768px);
+   only compact its width slightly below 1024px so wide content tables remain comfortable. */
 @media (max-width: 1023px) {
-  .im-settings-center {
-    flex-direction: column;
-  }
-
   .im-settings-center-nav {
-    width: 100%;
-    border-right: 0;
-    border-bottom: 1px solid var(--im-border);
-    padding: 10px 16px;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-    overflow-x: visible;
-    overflow-y: visible;
-    flex-shrink: 0;
-  }
-
-  .im-settings-center-title {
-    font-size: 14px;
-    padding: 0 4px 0 0;
-  }
-
-  .im-settings-nav-group {
-    flex-direction: row;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .im-settings-nav-group + .im-settings-nav-group {
-    padding-left: 12px;
-    border-left: 1px solid var(--im-border);
-  }
-
-  .im-settings-nav-group-label {
-    padding: 0 4px 0 0;
-  }
-
-  .im-settings-nav-item {
-    width: auto;
-    padding: 6px 10px;
-    font-size: 12.5px;
-    gap: 6px;
+    width: 196px;
+    padding: 18px 10px;
   }
 
   .im-settings-nav-pill {
@@ -220,9 +180,30 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--im-accent, #6b43d8) 25%, var(--im-border));
-  background: color-mix(in srgb, var(--im-accent, #6b43d8) 6%, #ffffff);
-  font-size: 13px;
+  margin-bottom: 18px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--im-accent, #6b43d8) 14%, var(--im-border));
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 4%, var(--im-surface-subtle, #f8f8fb));
+  font-size: 13.5px;
+  color: var(--im-text);
+}
+
+.im-account-onboarding-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.im-account-onboarding-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 10%, #ffffff);
+  color: var(--im-accent, #6b43d8);
+  flex-shrink: 0;
 }

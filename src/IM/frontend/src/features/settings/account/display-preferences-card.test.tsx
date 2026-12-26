@@ -37,7 +37,7 @@ describe("DisplayPreferencesCard", () => {
     expect(screen.getByText("界面与显示")).toBeInTheDocument();
     const langSelect = screen.getByTestId("display-pref-language") as HTMLSelectElement;
     expect(langSelect.value).toBe("zh");
-    expect(Array.from(langSelect.options).map(o => o.textContent)).toEqual(["简体中文", "English"]);
+    expect(Array.from(langSelect.options).map(o => o.value)).toEqual(["system", "zh", "en"]);
     expect(screen.queryByTestId("display-pref-zoom-row")).not.toBeInTheDocument();
     expect(screen.queryByText(/聊天文字大小|Chat font size/i)).not.toBeInTheDocument();
 
@@ -45,6 +45,9 @@ describe("DisplayPreferencesCard", () => {
     expect(getCurrentLanguage()).toBe("en");
     expect(window.localStorage.getItem(I18N_STORAGE_KEY)).toBe("en");
     expect(screen.getByText("Display & Interface")).toBeInTheDocument();
+
+    fireEvent.change(langSelect, { target: { value: "system" } });
+    expect(window.localStorage.getItem(I18N_STORAGE_KEY)).toBeNull();
   });
 
   it("renders 7-stop zoom controls with platform hints, mutations, and boundary disabled states on Desktop", async () => {

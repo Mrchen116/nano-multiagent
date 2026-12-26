@@ -27,7 +27,7 @@ export function isSettingsCenterPath(pathname: string): boolean {
   return SETTINGS_CENTER_EXACT_PATHS.has(normalized);
 }
 
-/** Grouped secondary navigation for the unified Settings Center (`>= 1024px` left sidebar, `768–1023px` top bar). */
+/** Grouped secondary navigation for the unified Settings Center (left sidebar on `>= 768px`). */
 export function SettingsCenterNav() {
   const { t } = useTranslation();
   const zh = getCurrentLanguage().startsWith("zh");

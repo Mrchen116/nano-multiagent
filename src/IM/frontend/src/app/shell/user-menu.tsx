@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { getCurrentLanguage, useTranslation } from "../../i18n";
@@ -8,13 +9,15 @@ import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-sw
 import { setDesktopUserMenuOpen } from "../../desktop/use-desktop-updater";
 import { isTeamAdmin, useAuthStore } from "../../features/auth/auth-store";
 import { Avatar } from "../../features/chat/components/avatar";
+import { createNodesQuery } from "../../features/settings/agents/agent-create-queries";
 import { isSettingsCenterPath } from "../../features/settings/settings-center-nav";
 import { UserMenuIcon } from "./user-menu-icons";
 
-/** Slim avatar popover beside desktop navigation: Settings, Team (admins), Switch team (Desktop), and Sign out. */
+/** Slim avatar popover beside desktop navigation: Nodes, Settings, Team (admins), Switch team (Desktop), and Sign out. */
 export function UserMenu() {
   const { t } = useTranslation();
   const user = useAuthStore((s) => s.user);
+  const hasAccessToken = useAuthStore((s) => Boolean(s.accessToken));
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
@@ -26,6 +29,15 @@ export function UserMenu() {
   const { isSoloHostDesktop, isSoloPersonalOnly } = useSoloWorkspaceState();
   const soloAvailable = isDesktopSoloAvailable();
   const inSettingsCenter = isSettingsCenterPath(pathname);
+
+  const nodesQuery = useQuery({
+    ...createNodesQuery,
+    enabled: Boolean(user && hasAccessToken && open),
+  });
+  const ownedNodes = (nodesQuery.data ?? []).filter((n) =>
+    user?.owned_node_ids?.includes(n.node_id),
+  );
+  const onlineNodeCount = ownedNodes.filter((n) => n.status === "online").length;
 
   useEffect(() => {
     setDesktopUserMenuOpen(open);
@@ -83,6 +95,22 @@ export function UserMenu() {
               <span>{user.team?.name || `@${user.username}`}</span>
             </div>
           </div>
+          <Link
+            role="menuitem"
+            to="/settings/nodes"
+            onClick={close}
+            className="im-user-menu-item"
+            data-testid="user-menu-nodes"
+          >
+            <UserMenuIcon kind="nodes" />
+            <span>{t("shell.userMenu.nodes")}</span>
+            {!nodesQuery.isPending && !nodesQuery.isError && onlineNodeCount > 0 && (
+              <small data-testid="user-menu-nodes-online">
+                {`${onlineNodeCount} ${t("common.online")}`}
+              </small>
+            )}
+            <span aria-hidden>›</span>
+          </Link>
           <Link
             role="menuitem"
             to="/settings/account"

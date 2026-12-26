@@ -213,7 +213,7 @@ it('cancels only this operation and discards late verification before a new expl
   expect(vi.mocked(setupNode).mock.calls.some(([,body]) => body.action==='confirm_save')).toBe(false);
   vi.mocked(setupNode).mockResolvedValueOnce(snapshot);
   await act(() => cache.invalidateQueries({queryKey: ['node-setup']}));
-  await userEvent.click(screen.getByRole('button', {name: /AI Models & API/}));
+  await userEvent.click(screen.getByRole('button', {name: /Models/}));
   await userEvent.click(screen.getByRole('button', {name: '+ Add service'}));
   await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
   await userEvent.type(screen.getByLabelText('Service name'), 'Local');

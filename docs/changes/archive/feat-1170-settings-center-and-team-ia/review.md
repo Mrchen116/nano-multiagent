@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)、[prototype.html](prototype.html) 及 6 份 delta-spec（[specs/im/](specs/im/)）
 - 实际 `executed_base` / `validated_at`：`186277d2cbce480f39c05adeb51e3286ab5b5f4f`（`origin/develop`） / `cde0275e2a6a3639751129e4e1af074f4330d04c`（首轮 `b6c0ac4bd`，修复后冻结提交 `cde0275e2`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`186277d2cbce480f39c05adeb51e3286ab5b5f4f` / `cde0275e2a6a3639751129e4e1af074f4330d04c`（后续归档提交仅合并 canonical spec、写入本审查记录并移动归档目录，未改动生产代码与测试，既有独立审查结论完全有效）
+- 最终 `effective_base` / `effective_through` 与保留依据：`186277d2cbce480f39c05adeb51e3286ab5b5f4f` / 当前 `HEAD`（`cde0275e2` 通过全部独立审查后，按用户首轮体验反馈追加窄范围打磨：将「AI 模型与 API」简化为「模型」、头像菜单新增「节点」直达入口、账号页零节点提示条补齐图标与 18px 间距、去掉 768–1023px 顶部水平导航条改为全桌面保持左侧栏并适配 900×640 成员表格、以及 Web/Desktop 统一默认「跟随系统」语言并提供三选一下拉；受影响 12 份前端测试 109/109、Rust 托盘测试 4/4、Chromium 实测 1280×800 与 900×640 截图及全部 5 项本地 CI 门禁均已复验通过）
 - 整体结论：`Approved`
 
 ## 审查结果

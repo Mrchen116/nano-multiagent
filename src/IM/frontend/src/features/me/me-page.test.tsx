@@ -62,8 +62,8 @@ describe("MePage", () => {
     expect(screen.getByTestId("me-row-nodes")).toHaveAttribute("href", "/settings/nodes");
     expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("Nodes");
     expect(screen.getByTestId("me-row-nodes")).toHaveTextContent(/Connect and manage nodes for your assistants/i);
-    expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveAttribute("href", "/settings/models");
-    expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveTextContent(/AI model providers and API keys/i);
+    expect(screen.getByRole("link", { name: /^Models/i })).toHaveAttribute("href", "/settings/models");
+    expect(screen.getByRole("link", { name: /^Models/i })).toHaveTextContent(/Model providers and connections/i);
     expect(screen.getByTestId("me-row-policies")).toHaveAttribute("href", "/settings/policies");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent("Storage capacity");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent(/Service attachment usage & member quotas/i);
@@ -114,7 +114,7 @@ describe("MePage", () => {
     expect(screen.getByRole("heading", { name: "我" })).toBeInTheDocument();
     expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("节点");
     expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("连接和管理运行助手的节点");
-    expect(screen.getByRole("link", { name: /AI 模型与 API/ })).toHaveTextContent("模型接入与 API 密钥配置");
+    expect(screen.getByRole("link", { name: /模型/ })).toHaveTextContent("模型服务与接入配置");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent("存储容量");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent("查看服务附件占用与成员用量");
     expect(screen.getByRole("link", { name: /成员管理/ })).toHaveTextContent("成员审批与团队访问权限");

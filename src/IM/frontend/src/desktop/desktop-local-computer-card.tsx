@@ -57,8 +57,8 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
   }
   if (code === "unregistered_approval_model" || raw.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选安全审核模型尚未在本机注册，请先在「AI 模型与 API」中添加或恢复默认跟随。"
-      : "The selected safety review model is not registered yet; add it in AI Models & API or reset to default.";
+      ? "所选安全审核模型尚未在本机注册，请先在「模型」中添加或恢复默认跟随。"
+      : "The selected safety review model is not registered yet; add it in Models or reset to default.";
   }
   if (code === "invalid_env_var" || raw.includes("environment variable") || raw.includes("managed automatically")) {
     return zh
