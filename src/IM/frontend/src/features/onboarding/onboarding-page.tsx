@@ -22,6 +22,13 @@ import {
 import { connectDesktopLocalNode, importDesktopSoloModels } from '../../desktop/desktop-api';
 import { desktopScopedKey, isDesktopClient, isDesktopSoloMode } from '../../desktop/desktop-context';
 import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
+import {
+  describeUnixUnavailableReason,
+  formatHeadlessPlatforms,
+  isUnixHeadlessAvailableForOs,
+  publishedHeadlessPlatformsForOs,
+  type UnixTargetOs,
+} from './install-availability';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
 import { useDesktopSoloBridgeAssets } from '../../desktop/solo-to-team-bridge-dialog';
 import { DesktopWorkspaceSwitchDialog } from '../../desktop/desktop-workspace-switch-dialog';
@@ -616,17 +623,28 @@ export function OnboardingPage() {
                 install={install}
                 onRecheck={() => void state.refetch()}
                 onStartDesktopOrWindows={awaitWindowsBinding}
-                renderUnixHeadless={() => (
+                renderUnixHeadless={(targetOs: UnixTargetOs = 'any') => {
+                  const unixAvailable = isUnixHeadlessAvailableForOs(install, targetOs);
+                  const supportedPlatforms = publishedHeadlessPlatformsForOs(install, targetOs);
+                  return (
                   <>
-                    {install.available && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
-                    {install.available ? <>
+                    {unixAvailable && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
+                    {unixAvailable ? <>
+                      {install.headless_unix && supportedPlatforms.length > 0 && (
+                        <p className="onboarding-platforms">
+                          {text('当前支持：', 'Supported: ')}
+                          {formatHeadlessPlatforms(supportedPlatforms, zh)}
+                          {install.headless_unix.mode === 'offline' ? text('（私有离线源）', ' (private offline source)') : ''}
+                        </p>
+                      )}
                       <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>
                       <div className="onboarding-instructions"><div className="onboarding-command-header"><span aria-hidden="true"><i /><i /><i /></span>{installMethod === 'manual' ? text('终端命令', 'Terminal command') : text('给本地 Agent 的说明', 'Instructions for your local agent')}</div>{installMethod === 'manual' ? <code>{install.command}</code> : <details open={copyError || undefined}><summary>{text('查看完整安装说明', 'View installation instructions')}</summary><code>{installPrompt}</code></details>}</div>
                       <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到节点上继续', 'Copied. Continue on your node.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
                       {copyError && error(text('无法自动复制，请选中上方内容手动复制。', 'Clipboard is unavailable. Select and copy the text above.'))}
-                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供节点安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a node installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
+                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{describeUnixUnavailableReason(install, targetOs, zh)}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
                   </>
-                )}
+                  );
+                }}
               />
             ) : (
               <>

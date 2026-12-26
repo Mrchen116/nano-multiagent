@@ -1,5 +1,5 @@
 // Recreate the locked pnpm graph across macOS and Windows using directory symlinks/junctions and hardlinks.
-import { readFileSync, readdirSync, mkdirSync, symlinkSync, linkSync, copyFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, symlinkSync, linkSync, copyFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -50,9 +50,16 @@ if (action === 'runtime') {
     dsh.resolve(name + '/package.json');
   }
   await import(pathToFileURL(at.resolve('@nano/personal-assistant')).href);
-  const imAt = createRequire(join(stage, 'apps/im-server/lib/main.js'));
-  imAt.resolve('fastify');
-  const sharpMod = await import(pathToFileURL(imAt.resolve('sharp')).href);
+  const imMain = join(stage, 'apps/im-server/lib/main.js');
+  let sharpResolver;
+  if (existsSync(imMain)) {
+    const imAt = createRequire(imMain);
+    imAt.resolve('fastify');
+    sharpResolver = imAt;
+  } else {
+    sharpResolver = createRequire(at.resolve('@nano/channels'));
+  }
+  const sharpMod = await import(pathToFileURL(sharpResolver.resolve('sharp')).href);
   const sharp = sharpMod.default ?? sharpMod;
   const png = await sharp({
     create: { width: 1, height: 1, channels: 4, background: { r: 107, g: 67, b: 216, alpha: 1 } },

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  isHeadlessUnixPlatform,
   parseReleaseManifest,
   type NodeRelease,
   type ParseReleaseManifestOptions,
@@ -93,7 +94,10 @@ export async function verifyReleaseMetadata(root: string, manifest: ReleaseManif
  */
 export function installedPackageManager(release: NodeRelease, root = releaseRoot) {
   if (release.kind !== 'managed') return;
-  const toolsRoot = ['win32-x64', 'desktop-darwin-arm64', 'desktop-win32-x64'].includes(release.platform ?? '') ? resolve(root, 'runtime') : resolve(root, '../..');
+  const bundledRuntime =
+    ['win32-x64', 'desktop-darwin-arm64', 'desktop-win32-x64'].includes(release.platform ?? '') ||
+    isHeadlessUnixPlatform(release.platform);
+  const toolsRoot = bundledRuntime ? resolve(root, 'runtime') : resolve(root, '../..');
   return { command: process.execPath, args: [resolve(toolsRoot, 'tooling/node_modules/pnpm/bin/pnpm.cjs')],
     env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}` } };
 }

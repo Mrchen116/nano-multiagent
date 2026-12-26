@@ -106,7 +106,7 @@ if (values.help) {
       if (reconnect && !current.state) current = await manageGateway(configPath, config.value, "start");
       if (current.state?.ready) {
         const {loadNodeRelease} = await import("./release.js");
-        const {nodeUpdateTerminal} = await import("@nano/product-contracts/node-update");
+        const {isHeadlessUnixPlatform, nodeUpdateTerminal} = await import("@nano/product-contracts/node-update");
         const target = await loadNodeRelease();
         if (target.kind === 'source' || current.state.release?.sha256 === target.sha256) {
           await returnToSetup();
@@ -114,7 +114,14 @@ if (values.help) {
           process.exit(0);
         }
         if (current.state.release?.kind === 'source') throw new Error('This computer runs a source checkout. Update it using its original deployment method.');
-        if (current.state.release?.updater_protocol === 1) {
+        const currentIsUnixBackground =
+          current.state.release?.platform === undefined || isHeadlessUnixPlatform(current.state.release.platform);
+        const targetIsUnixBackground =
+          target.platform === undefined || isHeadlessUnixPlatform(target.platform);
+        if (currentIsUnixBackground && targetIsUnixBackground && current.state.release?.platform !== target.platform) {
+          process.stdout.write('Switching Unix background node packaging mode while preserving your configuration and binding.\n');
+          await manageGateway(configPath, config.value, 'stop');
+        } else if (current.state.release?.updater_protocol === 1) {
           const request = nodeUpdateHttp.report.request({body:{node_id: config.value.node.node_id, action: 'request_install', request_id: randomUUID(), version: target.version, sha256: target.sha256}});
           const {verifyLanIdentity} = await import('./lan-identity.js');
           await verifyLanIdentity(config.value.im_service);

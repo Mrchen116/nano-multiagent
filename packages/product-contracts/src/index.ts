@@ -117,10 +117,10 @@ export interface MessageApprovalContext {
 export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
-export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
+export { DESKTOP_SHELL_PROTOCOL, headlessUnixPlatforms, isHeadlessUnixPlatform, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
   nodeUpdateTerminal, nodeUpdateCancellable,
   type OriginSecurityKind, type OriginSecurityClassification, type ParseReleaseManifestOptions,
-  type DesktopPlatform, type PlatformInstaller,
+  type DesktopPlatform, type HeadlessUnixPlatform, type PlatformInstaller,
   type MacDistribution, type ReleaseManifest, type NodeRelease, type NodeUpdateState, type NodeUpdateOperation,
   type NodeUpdateView, type NodeUpdateReport } from './node-update.js';
 export * from './desktop-local.js';

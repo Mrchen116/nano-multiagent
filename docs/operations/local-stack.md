@@ -17,7 +17,7 @@ docker run -d \
 ```
 
 - **首次初始化管理员**：全新空库（尚无真人账号且未初始化组织）首次访问 `/`、`/login` 或 `/register` 时自动进入一次性 `/setup` 页面创建管理员并登录，完成后永久关闭；也可提前执行 `pnpm im init-admin` 跳过该向导。
-- **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端下载与连接入口；公网暴露须使用 HTTPS 反向代理。
+- **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端与 Unix 后台节点（`/install.sh`）下载与连接入口；公网暴露须使用 HTTPS 反向代理，公网明文 HTTP 始终拒绝开放任何安装入口。
 - **官方下载清单回退**：未配置 `IM_NODE_RELEASE_DIR` 与 `IM_RELEASE_BASE_URL` 时，IM 默认非阻塞同步官方 GitHub Release 清单并经 `parseReleaseManifest` 校验，离线环境优雅降级且可设 `IM_OFFICIAL_RELEASE_FALLBACK=0` 关闭；配置本地目录时本地清单始终优先。新装优先使用同版 Release 附带的 `docker-compose.yml`。官方桌面迁移包与该文件均固定同一镜像摘要。若用[源码模板](../../docker-compose.yml)或未绑定镜像的自建包，请先导出 `CREWDEN_IM_IMAGE`，该变量也可显式覆盖默认值。
 
 ### 使用统计（可选）
@@ -92,6 +92,39 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 命令先检查六个候选文件。验证通过后，将安装包、描述符和两份归档放入固定的版本目录，逐个从实际下载地址匿名读取并核对大小和 SHA-256。运行中的 IM 会用自己的发布源与私网配置读取暂存清单，确认可以给客户端提供这一版本后，工具才切换正式清单。输出列出四个下载结果、版本和生效清单路径。缺件或校验失败时，按报错的文件补齐原始候选并重跑；线上读回失败时先检查下载地址和 IM 的目录读取权限，再重跑。同一版本可重复发布相同文件；要更换内容，构建并发布新版本。保留旧版本目录供已有下载完成。需要回到既有版本时，重新发布该版本的完整原始候选。
 
 首次使用私有源时从 IM 安装这个私有包；若电脑已有只信任官方源的通用包，先覆盖安装一次私有包。`desktop-defaults.json` 随安装器提供稳定信任根，后续 `vX.Y.Z/` 或源码候选 `node-<40 位 SHA>/` 都使用这个根。公网或官方域名使用 HTTPS；私网明文 HTTP 需要受支持的私网 IP 或 `.local` 主机和 `IM_ALLOW_PRIVATE_HTTP=1`。使用独立静态服务器的内网也可将下载目录指向其静态根，使用实际镜像基址运行同一发布命令，并以 IM_PUBLIC_URL 或 --im-url 指定运行中 IM 的地址。
+
+#### 在内网 IM 上按需发布 Unix Headless Node 离线包（可选平台子集）
+
+纯离线或私有源内网部署支持按需单独构建并发布四平台自包含 Unix Headless Node（`headless-linux-x64`、`headless-linux-arm64`、`headless-darwin-arm64`、`headless-darwin-x64`），可只构建和发布团队实际使用的子集（例如仅 Windows Desktop + `headless-linux-x64`，不构建也不发布 macOS）。
+
+在匹配目标系统与架构的构建机（或对应架构容器）完成 `pnpm install --frozen-lockfile && pnpm build` 后，按需执行单个平台的离线构建：
+
+```bash
+python3 scripts/build-headless-archives.py \
+  --platform headless-linux-x64 \
+  --version 2.3.0 \
+  --base-url http://192.168.1.10:8011/downloads/ \
+  --versioned-release-base \
+  --out-dir dist/headless-release
+```
+
+将产物目录传至运行中的 IM 主机（或静态源主机），使用统一私有发布器发布所选平台（同一版本目录可分批追加不同平台，也可用 `--unpublish` 单独撤回某一平台而不影响其他平台）：
+
+```bash
+python3 scripts/publish-private-release.py \
+  --source /srv/crewden/incoming/headless-release \
+  --download-dir /srv/crewden/downloads \
+  --manifest-dir /srv/crewden/manifests \
+  --base-url http://192.168.1.10:8011/downloads/ \
+  --im-url http://192.168.1.10:8011
+
+# 仅撤回某一平台（不影响其余已发布平台）：
+python3 scripts/publish-private-release.py \
+  --unpublish headless-darwin-arm64 \
+  --manifest-dir /srv/crewden/manifests
+```
+
+目标内网机器无需预装 Node.js / pnpm 且无需外网访问，直接执行内网 IM 页面展示的 `curl ... /install.sh` 命令即可完成自动架构识别、完整性校验、绑定上线及后续从同一受信私有源的离线热更新。
 
 ## 发布首次安装包
 

@@ -9,6 +9,12 @@ import { isDesktopClient } from '../../desktop/desktop-context';
 import { useTranslation } from '../../i18n';
 import { copyText } from '../../clipboard';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
+import {
+  describeOriginUnavailableReason,
+  describeUnixUnavailableReason,
+  formatHeadlessPlatforms,
+  publishedHeadlessPlatformsForOs,
+} from '../onboarding/install-availability';
 import type { PublicInstallMaterials } from '../onboarding/onboarding-api';
 import './public-download-section.css';
 
@@ -285,7 +291,8 @@ export function PublicDownloadSection({
   materials: PublicInstallMaterials | null;
   requirementsText?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
   const dl = (key: string, opts?: Record<string, unknown>) => t(`crewdenDownload.${key}`, opts);
   const user = useAuthStore(s => s.user);
   const [platform] = useState<VisitorPlatform>(() => detectVisitorPlatform());
@@ -298,6 +305,8 @@ export function PublicDownloadSection({
   const win = materials?.desktop_win32_x64 ?? null;
   const ios = materials?.ios ?? null;
   const unixCommand = materials?.available ? materials.command : '';
+  const originUnavailableReason = describeOriginUnavailableReason(materials, zh);
+  const publishedHeadless = publishedHeadlessPlatformsForOs(materials, 'any');
 
   async function copyCommand() {
     if (!unixCommand) return;
@@ -317,6 +326,12 @@ export function PublicDownloadSection({
           {webEntryLabel}
         </Link>
       </div>
+
+      {originUnavailableReason && (
+        <div className="crew-headless-panel" role="status" data-testid="download-origin-status-notice">
+          <p>{originUnavailableReason}</p>
+        </div>
+      )}
 
       <div className="crew-download-grid">
         <article
@@ -426,17 +441,26 @@ export function PublicDownloadSection({
         <div className="crew-headless-panel" id="crew-headless-panel">
           <p>{dl('headlessBody')}</p>
           {unixCommand ? (
-            <div className="crew-headless-cmd-row">
-              <pre>
-                <code>{unixCommand}</code>
-              </pre>
-              <button type="button" className="crew-headless-copy" onClick={() => void copyCommand()}>
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copied ? t('nodeUpdate.copied') : t('computers.copyCommand')}</span>
-              </button>
-            </div>
+            <>
+              {materials?.headless_unix && publishedHeadless.length > 0 && (
+                <p data-testid="headless-supported-platforms">
+                  {zh ? '当前已提供平台：' : 'Available platforms: '}
+                  {formatHeadlessPlatforms(publishedHeadless, zh)}
+                  {materials.headless_unix.mode === 'offline' ? (zh ? '（私有离线源）' : ' (private offline source)') : ''}
+                </p>
+              )}
+              <div className="crew-headless-cmd-row">
+                <pre>
+                  <code>{unixCommand}</code>
+                </pre>
+                <button type="button" className="crew-headless-copy" onClick={() => void copyCommand()}>
+                  {copied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copied ? t('nodeUpdate.copied') : t('computers.copyCommand')}</span>
+                </button>
+              </div>
+            </>
           ) : (
-            <p>{t('computers.noInstaller')}</p>
+            <p>{describeUnixUnavailableReason(materials, 'any', zh)}</p>
           )}
           {materials?.windows_x64?.download_url && (
             <div className="crew-headless-win-note">

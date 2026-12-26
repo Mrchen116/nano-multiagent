@@ -6,7 +6,12 @@ import { nodeUpdateCancellable, nodeUpdateTerminal, type NodeRelease, type NodeU
   type NodeUpdateReport, type NodeUpdateState, type NodeUpdateView } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { bearer } from './identity.js';
-import { releaseManifest, unixInstallCommand } from './install.js';
+import {
+  isUnixScriptInstallSupportedForPlatform,
+  releaseManifest,
+  resolveInstallOriginAndOpts,
+  unixInstallCommand,
+} from './install.js';
 
 type Identity = {node_id: string; owner_id: string; node_epoch: number};
 const active = "('requested','downloading','installing','waiting','switching','verifying','rolling_back')";
@@ -55,11 +60,8 @@ export class NodeUpdates {
     const current = id ? this.installation(id) : null;
     const latest = id ? this.latest(id) : undefined;
     const operation = latest ? projection(latest) : null;
-    const target = releaseManifest(this.directory, current?.platform, {
-      allowPrivateHttp: this.ctx.allowPrivateHttp,
-      releaseBaseUrl: this.ctx.releaseBaseUrl,
-      officialReleases: this.ctx.officialReleases,
-    });
+    const { origin: installOrigin, options: installOpts } = resolveInstallOriginAndOpts(this.ctx);
+    const target = releaseManifest(this.directory, current?.platform, installOpts);
     const installation = current?.kind === 'source' ? 'source' : current?.updater_protocol === 1 ? 'managed' : 'legacy';
     let reason: NodeUpdateView['reason'];
     if (operation && !nodeUpdateTerminal(operation.state)) reason = 'active';
@@ -71,8 +73,16 @@ export class NodeUpdates {
     else if (target.updater_protocol !== 1 || target.data_epoch !== current?.data_epoch
       || (target.shell_protocol !== undefined && target.shell_protocol !== current?.shell_protocol)) reason = 'incompatible';
     else reason = 'available';
-    return { installation, current, target, operation, reason, available: reason === 'available',
-      install_command: current?.platform === undefined ? unixInstallCommand(this.ctx.publicUrl) : '' };
+    const scriptSupported = isUnixScriptInstallSupportedForPlatform(
+      new URL(installOrigin),
+      this.directory,
+      current?.platform,
+      installOpts,
+    );
+    return {
+      installation, current, target, operation, reason, available: reason === 'available',
+      install_command: scriptSupported ? unixInstallCommand(installOrigin) : '',
+    };
   }
   begin(nodeId: string, ownerId: string, input: Row): NodeUpdateOperation {
     const id = this.identity(nodeId, ownerId);

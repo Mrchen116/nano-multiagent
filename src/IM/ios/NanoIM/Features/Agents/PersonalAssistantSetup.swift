@@ -9,7 +9,17 @@ struct AssistantOnboarding: Decodable, Sendable {
         var id: String { node_id }
         var name: String { alias ?? node_name }
     }
-    struct Install: Decodable, Sendable { let available: Bool; let command: String }
+    struct HeadlessUnix: Decodable, Sendable, Equatable {
+        let mode: String
+        let platforms: [String]
+    }
+    struct Install: Decodable, Sendable {
+        let available: Bool
+        let command: String
+        let origin_status: String?
+        let release_source: String?
+        let headless_unix: HeadlessUnix?
+    }
     let nodes: [Computer]
     let install: Install
 }

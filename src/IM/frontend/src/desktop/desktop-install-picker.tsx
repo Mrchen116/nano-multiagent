@@ -1,5 +1,10 @@
 import { MacInstallGuide } from "./mac-install-guide";
 import { useState } from "react";
+import {
+  describeDesktopUnavailableReason,
+  isUnixHeadlessAvailableForOs,
+  type UnixTargetOs,
+} from "../features/onboarding/install-availability";
 import type { DesktopInstall, OnboardingState } from "../features/onboarding/onboarding-api";
 import { WindowsInstallPanel } from "../features/onboarding/windows-install";
 import { useTranslation } from "../i18n";
@@ -31,7 +36,7 @@ export function DesktopDualInstallPicker({
   install: OnboardingState["install"];
   onRecheck(): void;
   onStartDesktopOrWindows?(opened: boolean): void;
-  renderUnixHeadless(): React.ReactNode;
+  renderUnixHeadless(targetOs?: UnixTargetOs): React.ReactNode;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -128,16 +133,13 @@ export function DesktopDualInstallPicker({
         !desktopMaterials ? (
           <div className="desktop-action-box" role="status">
             <h3>{text("当前服务暂未发布该系统的 Desktop 安装包", "Desktop installer is not published for this OS yet")}</h3>
-            <p>
-              {text(
-                "可切换到「仅装轻量后台节点」接入此节点，或稍后重新检查。",
-                "Switch to the lightweight background node to connect this node, or check again later.",
-              )}
-            </p>
+            <p>{describeDesktopUnavailableReason(install, os === "windows" ? "windows" : "macos", zh)}</p>
             <div className="desktop-action-row">
-              <button type="button" className="desktop-btn" onClick={() => setEntry("headless")}>
-                {text("改用轻量后台节点", "Use lightweight background node")}
-              </button>
+              {(os === "macos" ? isUnixHeadlessAvailableForOs(install, "macos") : Boolean(install.windows_x64)) && (
+                <button type="button" className="desktop-btn" onClick={() => setEntry("headless")}>
+                  {text("改用轻量后台节点", "Use lightweight background node")}
+                </button>
+              )}
               <button type="button" className="desktop-btn subtle" onClick={onRecheck}>
                 {text("重新检查", "Check again")}
               </button>
@@ -216,11 +218,13 @@ export function DesktopDualInstallPicker({
       ) : os === "windows" ? (
         <WindowsInstallPanel
           materials={install.windows_x64}
+          install={install}
+          onSwitchToDesktop={() => setEntry("desktop")}
           onStart={onStartDesktopOrWindows}
           onRecheck={onRecheck}
         />
       ) : (
-        renderUnixHeadless()
+        renderUnixHeadless(os === "macos" ? "macos" : "linux")
       )}
     </div>
   );
