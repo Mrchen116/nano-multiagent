@@ -16,7 +16,7 @@ hash_file() {
 }
 fetch() { curl --disable --fail --location --silent --show-error --retry 2 --proto "=https,http" --proto-redir "=https,http" "$1" -o "$2"; }
 fetch_package() { curl --disable --fail --location --silent --show-error --retry 2 --proto "=https" --proto-redir "=https" "$1" -o "$2"; }
-fetch_private_http() { curl --disable --fail --silent --show-error --retry 2 --proto "=http,https" --max-redirs=0 "$1" -o "$2"; }
+fetch_private_http() { curl --disable --fail --silent --show-error --retry 2 --proto "=http,https" --max-redirs 0 "$1" -o "$2"; }
 fetch_strict() {
   case "$1" in
     https://*)
