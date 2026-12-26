@@ -1105,6 +1105,14 @@ export class CliDreamingRunner {
     const role = roleForConfig(cfg);
     const supportsProactive = role === 'personal' || role === 'global_expert';
     const state = this.ensureState(ledger, agentId, cfg, nowMs);
+    if (cfg.knowledge?.dreaming?.intervalMs === undefined && state.lastAttempt !== undefined) {
+      const tz = this.effectiveTimeZone();
+      const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      if (cycleSlotKey(state.lastAttempt, tz, anchorHour) < cycleSlotKey(nowMs, tz, anchorHour)) {
+        state.failures = 0;
+        delete state.retryAt;
+      }
+    }
     state.lastAttempt = nowMs;
     state.updatedAt = nowMs;
     ledger.saveDreamingState(state);

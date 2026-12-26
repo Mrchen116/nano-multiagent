@@ -604,8 +604,13 @@ describe('External CLI Dreaming unified contract (feat-1176)', () => {
       expect((await runner.tick(cfg.agentId, clockMs)).reason).toBe('not_due');
       expect(workReviews.filter(r => r.status === 'failed')).toHaveLength(3);
 
-      // Next day 03:05 Asia/Shanghai (2026-12-28 03:05 = 2026-12-27T19:05:00Z): fresh slot resets retry budget & succeeds!
+      // Next day 03:05 Asia/Shanghai (2026-12-28 03:05 = 2026-12-27T19:05:00Z): fresh slot resets retry budget!
+      // Verify Night 2 Attempt 1 failure resets failures -> 1 (not 4) and retries at +5m (03:10) to succeed!
       clockMs = Date.parse('2026-12-27T19:05:00Z');
+      expect((await runner.tick(cfg.agentId, clockMs)).status).toBe('failed');
+      const night2Snap = (await runner.status(cfg.agentId, clockMs)) as { maintenance: { failures: number } };
+      expect(night2Snap.maintenance.failures).toBe(1);
+      clockMs += 5 * 60_000;
       overrides.codex = codexOk;
       const nextDayRes = await runner.tick(cfg.agentId, clockMs);
       expect(nextDayRes.status).toBe('completed');
