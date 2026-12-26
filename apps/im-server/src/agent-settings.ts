@@ -139,6 +139,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
     inherited_approval_rules:derivedCurrent ? capabilities.inherited_approval_rules ?? null : null,
+    ...(capabilities.guardrail !== undefined ? { guardrail: capabilities.guardrail } : {}),
     ...(workMode === 'global' ? {execution_mode: profile.execution_mode ?? 'super'} : {}),
     worker_policy: rawWorkerPolicy,
     revoked_runtimes: revokedRuntimes,

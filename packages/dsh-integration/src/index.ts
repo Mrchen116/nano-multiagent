@@ -4,6 +4,7 @@ import {ComputerHost} from './computer/host.js';
 import type {} from '@deepseek-ai/dsh-fs';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
 import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
+import { reviewGuardrailComputerUse, reviewGuardrailDisclosure, reviewGuardrailInput } from './guardrail-review.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
@@ -28,7 +29,7 @@ import type {} from '@deepseek-ai/dsh-jobs';
 import type {} from '@deepseek-ai/dsh-terminal';
 import { ColdLifecycleBarrier, type RuntimeLifecycle } from './runtime-lifecycle.js';
 import { UpdateBarrier } from './update-barrier.js';
-import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
+import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type ControlInput, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { RpcError, RpcPeer } from './rpc.js';
 import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
@@ -1932,6 +1933,7 @@ export default class NanoRuntime {
         (await configuration).updateApprovalReviewer(value.reviewer);
         return { ok: true };
       },
+      'runtime.guardrail.updated': async () => ({ ok: true }),
       'runtime.clock.advance': async value => {
         if (!this.cron.isLogicalClock) throw new RpcError(-32002, 'Logical clock is not enabled on this runtime');
         if (value.nowMs < (this.logicalNowMs ?? 0)) throw new RpcError(-32602, 'Logical clock cannot move backwards');
@@ -2143,6 +2145,9 @@ export default class NanoRuntime {
       const service = await redactionReady;
       return service.clearFromRemote(input);
     });
+    handle('guardrail.review.input', async value => reviewGuardrailInput(ctx, value as ControlInput<'guardrail.review.input'>));
+    handle('guardrail.review.disclosure', async value => reviewGuardrailDisclosure(ctx, value as ControlInput<'guardrail.review.disclosure'>));
+    handle('guardrail.review.computer_use', async value => reviewGuardrailComputerUse(ctx, value as ControlInput<'guardrail.review.computer_use'>));
     this.peer.handle('agent.disable', async value => {
       const {agentId, revision, historicalBindings} = value as {
         agentId: string; revision: number; historicalBindings?: SessionBinding[];

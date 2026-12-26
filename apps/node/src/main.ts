@@ -289,6 +289,7 @@ const workers = installWorkerCatalog({
   release,
   nodeRedaction,
   cli: () => hosts.cliMainRuntime,
+  reclaimDormantOrdinary: () => hosts.reclaimDormantOrdinary(),
   updating,
   trackAdmission,
   isAgentDisabled: (agentId) => store.lifecycle.snapshot(agentId)?.desired === 'disabled',

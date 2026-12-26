@@ -1,6 +1,6 @@
 ---
 name: nano-node-management
-description: "仅主 PA：当主人明确提出查询或管理自己名下电脑/节点（在线状态、版本、报错、运行中的助手、可用更新、改别名、刷新引擎目录、后台引擎列表、工具审批审核模型、自定义 ACP Worker）时使用。不用于节点在线升级/重启、节点绑定/吊销、模型 API Key、密码或团队安全设置。"
+description: "仅主 PA：当主人明确提出查询或管理自己名下电脑/节点（在线状态、版本、报错、运行中的助手、可用更新、改别名、刷新引擎目录、后台引擎列表、安全审核模型与独立 AI 安全审核状态、自定义 ACP Worker）时使用。不用于节点在线升级/重启、节点绑定/吊销、模型 API Key、密码或团队安全设置。"
 ---
 
 # 查看与管理主人名下电脑（Node）
@@ -21,7 +21,7 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
 - **`action="list"`**：列出主人名下所有未吊销电脑的 `node_id`、`node_name`、`alias`、`display_name`、`status`、`connected`、`updating`、`version`、`last_heartbeat_at`、`last_error`、宿主上运行的助手摘要（`agent_count` / `agents`）与只读可用更新摘要（`update`）。
   - 主人只说模糊称呼（如“帮我改下电脑别名”）且名下有多台电脑无法唯一确定目标时，先向主人澄清目标电脑，绝不猜错电脑。
   - 电脑上 `degraded` 助手只用 `failure_category` 说明原因（`model_unavailable` / `auth_failed` / `rate_limited` / `context_overflow` / `network_error` / `execution_failed`），不猜测或补充内部模型名或原始报错。
-- **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys`）。
+- **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`guardrail`（含 `enabled`、`source`、`model`、`model_display_name`，表示全电脑独立 AI 安全审核当前是否生效及审核模型）、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys`）。
   - 电脑离线或升级中时返回 `runtime_error`（`node_offline` / `node_updating`），节点基础信息仍可读，如实说明当前无法读取实时运行配置。
 
 ## 常规写操作与注意事项
@@ -31,16 +31,17 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
    - **离线电脑默认允许改别名**：仅更新 IM 服务端节点别名；若该电脑当前离线，保存后须如实告知“别名已更新，但该电脑目前离线”。
 2. **`refresh_workers`（刷新后台引擎与模型目录，需在线且未升级）**：
    - 触发电脑重新探测本机已安装 CLI / 自定义 ACP 引擎与可用模型目录，并返回最新 `worker_runtimes`。
-3. **`update_runtime_settings`（后台 Worker 引擎白名单 / 审批模型，需在线且未升级）**：
-   - 先用 `get` 核对当前 `enabled_worker_runtimes`、`worker_runtimes` 与 `registered_models`。
-   - `worker_runtimes` 传**完整的非空启用列表**（如 `["dsh", "codex"]`）；只改审核模型时省略 `worker_runtimes`。
-   - `tool_approval_model` 传 `registered_models` 中的已注册模型名，传 `null` 恢复默认审核模型；只改引擎列表时省略 `tool_approval_model`。
+3. **`update_runtime_settings`（后台 Worker 引擎白名单 / 安全审核模型，需在线且未升级）**：
+   - 先用 `get` 核对当前 `enabled_worker_runtimes`、`worker_runtimes`、`guardrail` 与 `registered_models`。
+   - `worker_runtimes` 传**完整的非空启用列表**（如 `["dsh", "codex"]`）；只改安全审核模型时省略 `worker_runtimes`。
+   - `tool_approval_model`（安全审核模型，统一覆盖全电脑工具审批、外部引擎同事来信防注入、外发/图片防泄密审核与电脑操作审核）传 `registered_models` 中的已注册模型名，传 `null` 恢复自动跟随节点默认模型；若 `registered_models` 为空，说明电脑尚未配置 LLM API，请引导主人前往 `/settings/models` 补配任意轻量 LLM API 即可自动开启独立 AI 安全审核（无需更换现有外部引擎）；只改引擎列表时省略 `tool_approval_model`。
+   - 返回结果包含最新 `guardrail` 状态，可据此准确告知主人当前生效的审核模型。
 4. **`upsert_acp_worker`（新增或修改自定义 ACP Worker，需在线且未升级）**：
    - `runtime_id` 须符合 `acp:<slug>`（小写字母/数字开头，可含 `._-`）。
    - **`acp_worker` 为完整对象替换**，完整结构为：
      - `display_name`（必填 `string`）、`command`（必填 `string`）、`args`（必填 `string[]`）；
-     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`）；
-     - `env_updates`（可选数组 `Array<{ key: string, value: string | null }>`，仅更新非敏感环境变量，传 `value: null` 删除对应键；不修改环境变量时**省略 `env_updates`** 即可保留既有环境变量）；
+     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`；由于 Crewden 信任外部引擎自身管控单机常规工具权限、不再叠加第二层通用工具审批，为兼顾安全与流畅体验，**推荐**引导主人按目标 ACP 引擎文档填写类似 `auto` /「帮我审批」的自动审批权限模式，留空则沿用该引擎默认模式）；
+     - `env_updates`（可选数组 `Array<{ key: string, value: string | null }>`，仅更新非敏感环境变量，传 `value: null` 删除对应键；不修改环境变量时**省略 `env_updates`** 即可保留既有环境变量；注意这些变量**仅作为该 ACP 进程私有环境变量**，不会自动供全电脑独立 AI 安全审核复用）；
      - `enable`（可选 `boolean`，是否在保存后同时启用该 Worker）。
    - **严禁索要、写入或复述密钥**：如果自定义 ACP 需要配置 API Key、Token 等敏感环境变量，请明确提醒主人前往 `/settings/nodes` 页面自行填写，不要在聊天里输入密钥。返回结果仅包含 `env_keys`（不含值）。
 5. **`delete_acp_worker`（删除自定义 ACP Worker，需在线且未升级）**：

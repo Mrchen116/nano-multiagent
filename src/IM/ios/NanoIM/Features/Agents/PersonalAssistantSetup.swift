@@ -76,6 +76,7 @@ struct AssistantCreationDraft: Equatable {
     }
 
     func privacyNotice(for state: NativePersonalAgentState?, teamDiscoveryEnabled: Bool) -> PersonalAssistantPrivacyNotice? {
+        guard teamDiscoveryEnabled else { return nil }
         let binding = state?.binding
         if let creation = state?.creation {
             // Until a profile is committed, a binding reports dsh even for an external operation.
@@ -88,8 +89,7 @@ struct AssistantCreationDraft: Equatable {
             }
         }
         guard mainRuntime != "dsh" else { return nil }
-        let scope = teamDiscoveryEnabled ? collaborationScope : "owner_only"
-        return scope == "team" ? .team : .privateForwarding
+        return collaborationScope == "team" ? .team : .privateForwarding
     }
 
     mutating func submission(for state: NativePersonalAgentState, teamDiscoveryEnabled: Bool = true) -> [String: JSONValue] {
@@ -174,6 +174,7 @@ struct PersonalAssistantSetup: View {
         let default_model: String
         let models: [Choice]
         let main_runtimes: [WorkerRuntimeCatalogItem]?
+        let guardrail: GuardrailStatus?
         var apiModels: [String] { models.map(\.model).filter { !$0.isEmpty } }
         var catalog: MainRuntimeCatalog { .init(hasAPI: !apiModels.isEmpty, entries: main_runtimes) }
         var ready: Bool { catalog.hasReadyRuntime }
@@ -228,7 +229,16 @@ struct PersonalAssistantSetup: View {
                             }
                         }
                         if let notice = draft.privacyNotice(for: personal, teamDiscoveryEnabled: teamDiscoveryEnabled) {
-                            PersonalAssistantPrivacyNote(notice: notice)
+                            PersonalAssistantPrivacyNote(
+                                notice: notice,
+                                isCreating: true,
+                                guardrail: setup?.guardrail,
+                                offline: node?.status != "online",
+                                client: client,
+                                nodeID: draft.nodeID,
+                                nodeName: node?.name,
+                                onSwitchToPrivate: (!busy && personal?.creation == nil) ? { draft.collaborationScope = "owner_only" } : nil
+                            )
                         }
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
@@ -563,40 +573,123 @@ func nodeOptionLabel(_ node: AssistantOnboarding.Computer, in allNodes: [Assista
 enum PersonalAssistantPrivacyNotice {
     case team, unknownTeam, privateForwarding
 
-    var message: String {
+    func message(isCreating: Bool) -> String {
         switch self {
         case .team:
-            return L("助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。", "Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+            return isCreating
+                ? L("你当前选了「团队公开」，同事可以直接找助手聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。", "Team public is selected, so teammates can chat with this assistant directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.")
+                : L("助手当前对团队公开，同事可以直接找它聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。", "This assistant is currently open to your team, so teammates can chat with it directly. Without a model API on this computer, there is no extra AI privacy check before it replies to others.")
         case .unknownTeam:
-            return L("如果使用外部引擎，Crewden 不会在助手回复同事前额外检查私人信息。建议使用内置引擎（LLM API）获得这项保护。", "If you use an external engine, Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+            return L("助手当前对团队公开，但尚未配置模型 API，对外回复前暂时没有额外的 AI 隐私复查。", "This assistant is open to your team, and without a model API on this computer there is no extra AI privacy check before it replies to others.")
         case .privateForwarding:
-            return L("使用外部引擎时，向你名下的团队公开或项目级助手转发内容没有额外的隐私检查。建议使用内置引擎（LLM API）。", "With an external engine, messages forwarded to your own team-public or project assistants get no extra privacy check. We recommend the built-in engine (LLM API).")
+            return L("当前只有你能找到这个助手，日常可放心使用。以后如果想开启团队协作，或希望它在操作电脑、转发内容给其他公开助手前多一层 AI 把关，随时配一个轻量模型 API 即可。", "Only you can see and chat with this assistant, so everyday solo use is ready to go. Add a lightweight model API anytime if you later enable team collaboration or want extra AI checks before computer actions or forwarding to public assistants.")
         }
     }
 }
 
 struct PersonalAssistantPrivacyNote: View {
     let notice: PersonalAssistantPrivacyNotice
-    @State private var showDetails = false
+    var isCreating: Bool = false
+    var compact: Bool = false
+    var guardrail: GuardrailStatus? = nil
+    var offline: Bool = false
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var nodeName: String? = nil
+    var onSwitchToPrivate: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(notice.message)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button { showDetails.toggle() } label: {
-                    Image(systemName: "questionmark.circle").font(.body)
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
+        if offline && guardrail == nil {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(L("电脑当前离线，暂无法确认 AI 安全把关状态", "Computer offline — safety review status unavailable"), systemImage: "shield.slash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(L("恢复在线后会自动同步这台电脑的模型与安全把关状态。", "Reconnect this computer to refresh its model and safety review status."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            .fixedSize(horizontal: false, vertical: true)
+        } else if let guardrail, guardrail.enabled {
+            let modelLabel = guardrail.model_display_name ?? guardrail.model ?? L("节点默认模型", "Node default model")
+            let sourceText = guardrail.source == "explicit"
+                ? L("指定安全审核模型", "Dedicated safety review model")
+                : L("自动使用默认模型", "Auto node default")
+            VStack(alignment: .leading, spacing: compact ? 3 : 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
+                    Text(L("AI 安全把关已开启", "AI safety review is on"))
+                        .font(.subheadline.weight(.semibold))
+                    if offline {
+                        CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
+                    }
                 }
-                .accessibilityLabel(L("了解隐私检查", "About privacy checks"))
-                .tint(NanoTheme.accent)
+                Text(compact
+                     ? "\(modelLabel) · \(sourceText)"
+                     : L("当前由 \(modelLabel) 自动把关：同事发来消息、助手对外发送内容/图片，以及需要操作电脑时，都会先做一次隐私与安全复查。", "Reviewed automatically by \(modelLabel): teammate messages, outbound replies or images, and computer actions get an extra privacy and safety check."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            if showDetails {
-                Text(L("你可以继续使用外部引擎，无需配置 API。即使设为私有，转给你名下团队公开或项目级助手的内容也没有这道检查。电脑和聊天权限仍然生效。", "You can keep using an external engine without setting up an API. Even in Private mode, forwarding to your own team-public or project assistants skips this check. Computer and chat permissions still apply."))
+            .padding(compact ? 10 : 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.green.opacity(0.28), lineWidth: 1) }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            let isWarning = notice != .privateForwarding
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: isWarning ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
+                        .foregroundStyle(isWarning ? .orange : .secondary)
+                    Text(isWarning
+                         ? L("对外协作建议加一层 AI 隐私把关", "Add AI privacy review for team chats")
+                         : L("私有模式 · 仅你可见", "Private · Only visible to you"))
+                        .font(.subheadline.weight(.semibold))
+                    if offline {
+                        CrewdenStatusPill(text: L("离线缓存", "Last known"), tone: .neutral)
+                    }
+                }
+                Text(notice.message(isCreating: isCreating))
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                if isWarning {
+                    Text(L("日常权限控制始终生效——如果主要自己用，可以把协作范围改为「私有」（仅自己可见），或随时在设置里限定它能看的聊天。需要和同事协作时，配一个轻量模型 API 即可自动开启把关。", "Your regular permission controls always apply—if it’s mainly for personal use, switch the scope to Private or limit which chats it can see in settings. When collaborating with teammates, adding a lightweight model API turns on automatic AI privacy checks."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !offline, let client, let nodeID, !nodeID.isEmpty {
+                    NavigationLink {
+                        ModelServicesView(client: client, nodeID: nodeID, nodeName: nodeName)
+                    } label: {
+                        Text(L("配置轻量模型 API 开启把关", "Add a lightweight model API"))
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                    .padding(.top, 2)
+                }
+                if isWarning, let onSwitchToPrivate {
+                    Button {
+                        onSwitchToPrivate()
+                    } label: {
+                        Text(L("先设为私有", "Switch to Private"))
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background((isWarning ? Color.orange.opacity(0.07) : NanoTheme.canvas), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if isWarning {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }

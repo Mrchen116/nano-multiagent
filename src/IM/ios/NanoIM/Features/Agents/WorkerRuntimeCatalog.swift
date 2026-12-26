@@ -33,6 +33,23 @@ struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
     var id: String { runtime }
 }
 
+struct GuardrailStatus: Codable, Sendable, Equatable {
+    var enabled: Bool
+    var source: String
+    var model: String? = nil
+    var model_display_name: String? = nil
+
+    static func decode(from value: JSONValue?) -> GuardrailStatus? {
+        guard let obj = value?.objectValue, let enabled = obj["enabled"]?.boolValue else { return nil }
+        return GuardrailStatus(
+            enabled: enabled,
+            source: obj["source"]?.stringValue ?? (enabled ? "default_model" : "none"),
+            model: obj["model"]?.stringValue,
+            model_display_name: obj["model_display_name"]?.stringValue
+        )
+    }
+}
+
 struct NodeWorkersRefreshResponse: Decodable, Sendable {
     var node_id: String
     var worker_runtimes: [WorkerRuntimeCatalogItem]
@@ -42,6 +59,7 @@ struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
     var node_id: String
     var worker_runtimes: [WorkerRuntimeCatalogItem]
     var tool_approval_model: String? = nil
+    var guardrail: GuardrailStatus? = nil
 }
 
 extension NodeWorkersRefreshResponse: IMHTTPReply {

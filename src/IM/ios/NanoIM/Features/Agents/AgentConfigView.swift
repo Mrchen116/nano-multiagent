@@ -6,6 +6,7 @@ struct AgentLiveModels: Decodable, Sendable {
     var models: [AgentModelOption]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var guardrail: GuardrailStatus? = nil
 
     func asModelCapabilities(nodeID: String) -> AgentCapabilities {
         AgentCapabilities(
@@ -18,7 +19,8 @@ struct AgentLiveModels: Decodable, Sendable {
             default_workspace_template: nil,
             features: [],
             worker_runtimes: worker_runtimes,
-            main_runtimes: main_runtimes
+            main_runtimes: main_runtimes,
+            guardrail: guardrail
         )
     }
 }
@@ -771,8 +773,15 @@ struct AgentConfigView: View {
                 if teamDiscoveryEnabled {
                     CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: basicDisabled)
                 }
-                if personal && isExternalCli {
-                    PersonalAssistantPrivacyNote(notice: draft.collaboration_scope == "team" ? .team : .privateForwarding)
+                if personal && isExternalCli && teamDiscoveryEnabled {
+                    PersonalAssistantPrivacyNote(
+                        notice: draft.collaboration_scope == "team" ? .team : .privateForwarding,
+                        guardrail: capabilities?.guardrail ?? liveModels?.guardrail ?? GuardrailStatus.decode(from: settingsRead?.data?["guardrail"]),
+                        offline: !nodeOnline,
+                        client: client,
+                        nodeID: runtimeNode,
+                        onSwitchToPrivate: !basicDisabled ? { draft.collaboration_scope = "owner_only" } : nil
+                    )
                 }
             }
         }

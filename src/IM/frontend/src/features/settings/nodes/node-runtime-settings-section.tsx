@@ -9,6 +9,7 @@ import {
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import {
   AgentConfigRequestError,
@@ -77,8 +78,8 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "unregistered_approval_model" || detail.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选工具审批模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
-      : "The selected tool approval model is not registered on this computer.";
+      ? "所选安全审核模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
+      : "The selected safety review model is not registered on this computer.";
   }
   if (code === "invalid_worker_runtimes") {
     return zh
@@ -217,6 +218,7 @@ export function NodeRuntimeSettingsSection({
                 ...prev,
                 worker_runtimes: res.worker_runtimes,
                 tool_approval_model: res.tool_approval_model,
+                ...(res.guardrail !== undefined ? { guardrail: res.guardrail } : {}),
               }
             : prev,
       );
@@ -327,7 +329,7 @@ export function NodeRuntimeSettingsSection({
   return (
     <section className="node-runtime-section" data-testid="node-runtime-settings">
       <div className="node-runtime-head">
-        <h4 className="node-runtime-title">{text("后台执行引擎与审批模型", "Execution engines & approval model")}</h4>
+        <h4 className="node-runtime-title">{text("后台执行引擎与安全审核模型", "Execution engines & safety review model")}</h4>
         {canManage && (
           <div className="node-runtime-head-actions">
             <button
@@ -356,16 +358,16 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "选择全局助手可用的执行引擎和工具自动审批模型。修改后立即生效。",
-          "Control which execution engines this computer exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
+          "管理这台电脑可用的执行引擎，以及用于对外协作隐私把关与电脑操作复查的模型。修改后立即生效。",
+          "Manage enabled execution engines and the model used for AI privacy checks in team chats and computer actions. Changes apply live.",
         )}
       </p>
 
       {!canManage ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {offline
-            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Computer is offline. Reconnect to view or edit execution engines and approval model.")
-            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
+            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与安全审核模型。", "Computer is offline. Reconnect to view or edit execution engines and safety review model.")
+            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与安全审核模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
         </p>
       ) : capabilitiesQuery.isPending ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
@@ -410,7 +412,14 @@ export function NodeRuntimeSettingsSection({
                 ? (capabilitiesQuery.data?.platform_default_model ?? entry?.default_model ?? null)
                 : (entry?.default_model ?? null);
 
-              const shownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const rawShownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const shownDefault = rawShownDefault
+                ? (rt === "dsh"
+                    ? (models.find((m) => m.name === rawShownDefault)?.display_name ||
+                        capabilitiesQuery.data?.guardrail?.model_display_name ||
+                        rawShownDefault.replace(/^nano-[0-9a-f-]{8,}\//i, ""))
+                    : rawShownDefault)
+                : null;
               const labelText = runtimeDisplayName(rt, zh, catalog);
               const metaLine = !available
                 ? isCustom && entry?.detail
@@ -524,37 +533,84 @@ export function NodeRuntimeSettingsSection({
             })}
           </div>
 
-          <div className="node-runtime-field">
+          <div className="node-runtime-field" data-testid="node-guardrail-model-section">
             <label htmlFor={`node-tool-approval-model-${nodeId}`}>
-              {text("工具审批模型", "Tool approval model")}
+              {text("安全审核模型", "Safety review model")}
             </label>
-            <select
-              id={`node-tool-approval-model-${nodeId}`}
-              className="node-runtime-select"
-              disabled={saveMutation.isPending}
-              value={approvalModel}
-              onChange={(event) => {
-                setSaveSuccess(null);
-                setSaveError(null);
-                setApprovalModel(event.target.value);
-              }}
-            >
-              <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")}</option>
-              {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel}</option>}
-              {models.map((model) => (
-                <option key={model.name} value={model.name}>
-                  {model.display_name && model.display_name !== model.name
-                    ? `${model.display_name} (${model.name})`
-                    : model.name}
-                </option>
-              ))}
-            </select>
-            <span className="node-runtime-meta">
-              {text(
-                "开启自动审批策略时用于判断命令/文件操作是否放行；切回默认后可在「模型」页安全移除原占用模型。",
-                "Used to evaluate automatic tool approval requests; switch back to default to free a model for removal.",
-              )}
-            </span>
+            {models.length === 0 ? (
+              <div
+                className="pa-guardrail-card warning"
+                style={{ margin: "4px 0 0" }}
+                data-testid="node-guardrail-zero-api-guide"
+              >
+                <div className="pa-guardrail-head">
+                  <strong>{text("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)")}</strong>
+                </div>
+                <p>
+                  {text(
+                    "如果主要自己使用外部助手，可以不配模型 API；需要让助手和同事协作，或在操作电脑前多一层 AI 把关时，给电脑添一个轻量模型 API 就会自动开启。",
+                    "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
+                  )}
+                </p>
+                <div className="pa-guardrail-actions">
+                  <Link
+                    className="pa-guardrail-cta"
+                    data-testid="node-guardrail-add-api-link"
+                    to={`/settings/models?node=${encodeURIComponent(nodeId)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
+                  >
+                    {text("前往「模型」添加轻量模型 API", "Add a lightweight model API under Models")}
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <>
+                <select
+                  id={`node-tool-approval-model-${nodeId}`}
+                  className="node-runtime-select"
+                  disabled={saveMutation.isPending}
+                  value={approvalModel}
+                  onChange={(event) => {
+                    setSaveSuccess(null);
+                    setSaveError(null);
+                    setApprovalModel(event.target.value);
+                  }}
+                >
+                  <option value="">
+                    {capabilitiesQuery.data?.platform_default_model
+                      ? (() => {
+                          const rawDef = capabilitiesQuery.data.platform_default_model;
+                          const defLabel =
+                            models.find((m) => m.name === rawDef)?.display_name ||
+                            capabilitiesQuery.data?.guardrail?.model_display_name ||
+                            rawDef.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                          return text(
+                            `自动使用默认模型（外部引擎用 ${defLabel}，内置引擎跟随各自模型）`,
+                            `Auto default (${defLabel} for external engines; own model for built-in)`,
+                          );
+                        })()
+                      : text("自动使用节点默认模型（默认）", "Auto use node default model (default)")}
+                  </option>
+                  {approvalOutOfCatalog && <option value={approvalModel}>{approvalModel.replace(/^nano-[0-9a-f-]{8,}\//i, "")}</option>}
+                  {models.map((model) => {
+                    const cleanName = model.name.replace(/^nano-[0-9a-f-]{8,}\//i, "");
+                    const label = model.display_name && model.display_name !== cleanName
+                      ? `${model.display_name} (${cleanName})`
+                      : (model.display_name || cleanName);
+                    return (
+                      <option key={model.name} value={model.name}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+                <span className="node-runtime-meta">
+                  {text(
+                    "覆盖个人助手入站防注入/出站防泄密、电脑操作审核与内置引擎工具审批；可指定更轻快便宜的专用模型，或切回默认以释放原模型。",
+                    "Covers PA inbound anti-injection / outbound privacy review, computer-use review, and built-in tool approvals. Pin a lightweight model or switch back to default to free a model.",
+                  )}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="node-runtime-footer">

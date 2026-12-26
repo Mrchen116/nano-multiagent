@@ -1,5 +1,6 @@
 import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
+import { guardrailStatusSchema } from './guardrail.js';
 import { identityUser } from './im-identity-http.js';
 import {
   customAcpWorkerRuntimeSchema,
@@ -73,6 +74,7 @@ const inspect = z.object({
   state_conflict:stateConflict.optional(), diagnostics:diagnostics.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
   proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
+  guardrail:guardrailStatusSchema.nullish(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
@@ -279,7 +281,7 @@ export const localBridgeReplies = {
   diagnostics:z.object({id, ok, result:diagnostics}),
   workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
-  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),
+  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish()})}),
   importModels:z.object({id, ok, result:z.object({
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),

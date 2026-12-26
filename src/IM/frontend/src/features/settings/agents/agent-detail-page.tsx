@@ -2156,7 +2156,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel onOpen={setActiveSection} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} agentStatus={detailDisplayStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
+          <AgentOverviewPanel
+            onOpen={setActiveSection}
+            config={detailQuery.data!.config}
+            model={platformDefaultModel}
+            runtimes={mainRuntimes}
+            nodeName={displayedNodeName}
+            nodeState={displayedNodeStatus}
+            agentStatus={detailDisplayStatus}
+            personal={personal}
+            guardrail={detailQuery.data?.capabilities?.guardrail ?? detailQuery.data?.display.data?.guardrail ?? null}
+            nodeId={displayedNodeId}
+            onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}
+          >
             {detailQuery.data!.config.features?.cron_scheduling && (
               <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
             )}
@@ -2298,6 +2310,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
             personal={personal}
             mainRuntime={draft.main_runtime ?? "dsh"}
+            guardrail={detailQuery.data?.capabilities?.guardrail ?? detailQuery.data?.display.data?.guardrail ?? null}
+            nodeId={displayedNodeId}
+            offline={settings.nodeState === "offline"}
+            returnTo={`/settings/agents/${encodeURIComponent(agentId)}`}
             readOnly={readOnly}
             onChange={collaboration_scope => editDraft({ collaboration_scope })}
           />

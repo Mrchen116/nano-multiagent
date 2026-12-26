@@ -81,6 +81,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var editorID = UUID()
     private var editingManualID = false
     var id: String
+    var name: String? = nil
     var display_name: String?
     var context_window: Int?
     var max_tokens: Int?
@@ -102,10 +103,11 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
+    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning_efforts }
 
     init(
         id: String,
+        name: String? = nil,
         display_name: String? = nil,
         context_window: Int? = nil,
         max_tokens: Int? = nil,
@@ -113,6 +115,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         reasoning_efforts: ReasoningEffortsWire? = nil
     ) {
         self.id = id
+        self.name = name
         self.display_name = display_name
         self.context_window = context_window
         self.max_tokens = max_tokens
@@ -263,6 +266,7 @@ struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let catalog_error: String?
     let operation: ModelServiceOperation?
     let error: ModelServiceSetupError?
+    var guardrail: GuardrailStatus? = nil
 }
 
 struct ModelServiceSetupInput: Encodable, Sendable {
@@ -729,7 +733,7 @@ private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer:
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
     case "in_use":
-        return L("此服务或模型仍被助手或工具审批使用，请先更换对应模型。", "This service or model is used by assistants or tool approval. Switch those models first.")
+        return L("此服务或模型仍被助手或安全审核模型指定使用，请先更换对应模型。", "This service or model is used by assistants or the safety review model. Switch those models first.")
     case "busy":
         return L("此节点正在处理另一项模型修改，请等待完成后重读状态。", "The node is processing another model change. Wait for it to finish and reload status.")
     case "conflict":

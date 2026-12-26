@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from '../../../desktop/solo-to-team-bridge-dialog';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
@@ -30,8 +30,18 @@ export function ModelsPage() {
   const isDocumentVisible = useDocumentVisible();
   const text = (zh: string, en: string) => getCurrentLanguage() === 'zh' ? zh : en;
   const userId = useAuthStore(s => s.user!.id);
-  const [nodeId, setNodeId] = useState('');
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedNodeId = searchParams.get('node')?.trim() || '';
+  const rawReturnTo = searchParams.get('returnTo')?.trim() || '';
+  const safeReturnTo = rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//') ? rawReturnTo : '';
+  const guardrailPurpose = searchParams.get('purpose') === 'guardrail';
+  const [nodeId, setNodeId] = useState(requestedNodeId);
+  const [guardrailCompleted, setGuardrailCompleted] = useState(false);
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (requestedNodeId) setNodeId(requestedNodeId);
+  }, [requestedNodeId]);
   const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);
   const soloAssets = useDesktopSoloBridgeAssets();
   const canImportFromSolo = Boolean(
@@ -65,7 +75,47 @@ export function ModelsPage() {
     {isMobile && <Link className="model-page-back" data-testid="models-page-back" to="/me">‹ {t('me.title')}</Link>}
     {(state.isPending || (!hasData && state.isError) || !node) && <header className="model-settings-heading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><h1>{title}</h1>{importSoloBtn}</header>}
     {state.isPending ? <p>{text('正在读取电脑…', 'Loading computers…')}</p> : !hasData && state.isError ? <div className="model-notice model-error" role="alert"><p>{text('暂时无法读取电脑列表。', 'Could not load your computers.')}</p><button onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : !node ? <>{staleNotice}<div className="model-card model-empty"><h2>{text('先连接运行助手的电脑', 'Connect a computer first')}</h2><p>{text('模型连接和凭据保存在你选择的电脑上。', 'Model connections and credentials stay on the computer you choose.')}</p><Link to="/onboarding">{text('连接电脑 →', 'Connect computer →')}</Link></div></> :
-      <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={active => { setEditing(active); if (active) setNodeId(node.node_id); }}>
+      <ModelServicesPanel
+        key={node.node_id}
+        node={node}
+        heading={title}
+        onEditingChange={active => { setEditing(active); if (active) setNodeId(node.node_id); }}
+        onConnected={() => {
+          if (guardrailPurpose) setGuardrailCompleted(true);
+        }}
+      >
+        {guardrailPurpose && (
+          <div
+            className={`pa-guardrail-card ${guardrailCompleted ? 'enabled' : 'private'}`}
+            style={{ marginBottom: 12 }}
+            data-testid="models-guardrail-purpose-banner"
+          >
+            <div className="pa-guardrail-head">
+              <strong>
+                {guardrailCompleted
+                  ? text('AI 安全把关已自动开启', 'AI safety review is now on')
+                  : text('配置轻量模型 API，开启 AI 安全把关', 'Add a lightweight model API for AI safety review')}
+              </strong>
+            </div>
+            <p>
+              {guardrailCompleted
+                ? text('这台电脑的 AI 隐私与安全把关已生效，可以返回原页面继续。', 'AI privacy and safety review is now active on this computer. You can return to the previous page.')
+                : text('连好任意轻量模型服务后，助手在和同事协作或操作电脑时会自动多一层隐私与安全把关。', 'Once connected, assistants on this computer automatically get an extra AI privacy and safety check for team chats and computer actions.')}
+            </p>
+            {safeReturnTo && (
+              <div className="pa-guardrail-actions">
+                <button
+                  type="button"
+                  className="pa-guardrail-cta"
+                  data-testid="models-return-to-origin-btn"
+                  onClick={() => navigate(safeReturnTo)}
+                >
+                  {guardrailCompleted ? text('完成并返回原页面 →', 'Done, return to previous page →') : text('← 返回原页面', '← Return to previous page')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="model-device">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
           <ModelSelect

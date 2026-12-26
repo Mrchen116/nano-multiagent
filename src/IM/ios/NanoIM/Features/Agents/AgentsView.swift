@@ -422,6 +422,9 @@ struct AgentProfileView: View {
                 AgentOverviewActivity(client: client, agentID: agentID, owned: owned,
                                       name: shownContact.display_name, onOpenChat: onOpenChat)
             }
+            if owned && isPersonal && teamDiscoveryEnabled {
+                AgentOverviewGuardrail(client: client, agentID: agentID)
+            }
             if owned {
                 AgentOverviewPlans(client: client, agentID: agentID)
                 management

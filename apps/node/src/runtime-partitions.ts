@@ -37,6 +37,8 @@ interface Options {
   lazyOrdinaryDsh?: () => boolean;
   /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
   beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
+  /** Optional node-level guardrail interceptor for `pa.review` targeting an agent in the `cli-main` partition. */
+  onCliMainPaReview?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
@@ -564,6 +566,9 @@ export class RuntimePartitions {
         partition = this.resolve(value);
       }
     } else partition = this.resolve(value);
+    if (method === 'pa.review' && partition.key === 'cli-main' && this.options.onCliMainPaReview) {
+      return this.execution(value, async () => decode(await this.options.onCliMainPaReview!(value)));
+    }
     if (method === 'session.ensure') {
       const id = String(value.sessionId);
       const existing = this.sessions.get(id);
