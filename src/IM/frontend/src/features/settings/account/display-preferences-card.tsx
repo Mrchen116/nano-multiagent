@@ -1,6 +1,6 @@
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import {
   DEFAULT_DISPLAY_ZOOM_PERCENT,
   DISPLAY_ZOOM_STOPS,
@@ -22,7 +22,6 @@ import {
 export function DisplayPreferencesCard() {
   const { t } = useTranslation();
   const desktop = isDesktopClient();
-  const isMac = Boolean(getDesktopBootContext()?.platform?.startsWith("darwin"));
   const [preference, setPreference] = useState<LanguagePreference>(() => getLanguagePreference());
   const systemLocaleLabel = detectSystemLocale() === "zh" ? "简体中文" : "English";
   const zoomPercent = useDesktopDisplayZoomPercent();
@@ -93,13 +92,7 @@ export function DisplayPreferencesCard() {
           <div className="settings-row" data-testid="display-pref-zoom-row">
             <div>
               <h3>{t("settings.account.display.zoom")}</h3>
-              <p>
-                {t(
-                  isMac
-                    ? "settings.account.display.zoomHintMac"
-                    : "settings.account.display.zoomHintWin",
-                )}
-              </p>
+              <p>{t("settings.account.display.zoomHint")}</p>
             </div>
             <div
               data-testid="display-pref-zoom-controls"

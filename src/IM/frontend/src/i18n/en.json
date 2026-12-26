@@ -366,14 +366,13 @@
       },
       "display": {
         "heading": "Display & Interface",
-        "subtitleWeb": "Choose the interface language for this browser.",
-        "subtitleDesktop": "Adjust the interface language and window zoom for this computer. Saved locally and never synced across devices.",
+        "subtitleWeb": "Manage the interface language for this browser.",
+        "subtitleDesktop": "Manage interface language and display scale on this device.",
         "language": "Interface language",
         "languageSystem": "Follow system ({{current}})",
-        "languageHint": "Follows your system language by default. Changes apply immediately on this device.",
+        "languageHint": "Takes effect immediately.",
         "zoom": "Interface zoom",
-        "zoomHintMac": "Scale the main window (80%–150%). You can also use ⌘ + / ⌘ - / ⌘ 0 or the View menu.",
-        "zoomHintWin": "Scale the main window (80%–150%). You can also use Ctrl + / Ctrl - / Ctrl 0.",
+        "zoomHint": "Adjust the main window scale.",
         "zoomOut": "Zoom out",
         "zoomIn": "Zoom in",
         "zoomSelect": "Select interface zoom level",
@@ -2757,7 +2756,7 @@
     },
     "switching": {
       "title": "Updating",
-      "body": "Your computer will return shortly. New messages will wait for the update."
+      "body": "Your node will return shortly. New messages will wait for the update."
     },
     "verifying": {
       "title": "Checking connection",

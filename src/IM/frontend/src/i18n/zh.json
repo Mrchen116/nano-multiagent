@@ -366,14 +366,13 @@
       },
       "display": {
         "heading": "界面与显示",
-        "subtitleWeb": "管理当前浏览器的界面显示语言。",
-        "subtitleDesktop": "调整当前电脑的界面语言与窗口缩放，仅保存在本机，不会同步到其他设备。",
+        "subtitleWeb": "管理当前浏览器的界面语言。",
+        "subtitleDesktop": "管理本机界面语言与显示比例。",
         "language": "界面语言",
         "languageSystem": "跟随系统（{{current}}）",
-        "languageHint": "默认跟随系统语言，切换后立即生效并保存在当前设备。",
+        "languageHint": "切换后立即生效。",
         "zoom": "界面缩放",
-        "zoomHintMac": "等比缩放主窗口（80%–150%），也可用 ⌘ + / ⌘ - / ⌘ 0 或顶部「显示」菜单调节。",
-        "zoomHintWin": "等比缩放主窗口（80%–150%），也可用 Ctrl + / Ctrl - / Ctrl 0 快速调节。",
+        "zoomHint": "调整主窗口显示比例。",
         "zoomOut": "缩小界面",
         "zoomIn": "放大界面",
         "zoomSelect": "选择界面缩放比例",
@@ -2735,11 +2734,11 @@
     },
     "switching": {
       "title": "正在更新",
-      "body": "电脑即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
+      "body": "节点即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
     },
     "verifying": {
       "title": "正在确认连接",
-      "body": "新版本正在连接，消息会在电脑恢复后继续处理。"
+      "body": "新版本正在连接，消息会在节点恢复后继续处理。"
     },
     "rolling_back": {
       "title": "正在恢复原版本",
@@ -2747,7 +2746,7 @@
     },
     "succeeded": {
       "title": "已更新",
-      "body": "电脑已连接，助手可以继续工作。"
+      "body": "节点已连接，助手可以继续工作。"
     },
     "cancelled": {
       "title": "已取消更新",

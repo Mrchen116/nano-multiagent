@@ -165,10 +165,14 @@ describe("Settings Center IA and role/mode gating", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/general"] });
 
     expect(await screen.findByRole("heading", { name: "通用与桌面" })).toBeInTheDocument();
+    const proxyRow = await screen.findByTestId("general-proxy-summary");
+    expect(proxyRow).toHaveClass("settings-row");
+    expect(proxyRow).not.toHaveClass("im-proxy-summary-route");
     const proxyBtn = await screen.findByTestId("general-proxy-summary-configure");
     expect(proxyBtn).toHaveClass("im-btn-muted");
     expect(proxyBtn).not.toHaveClass("im-btn-primary");
     expect(await screen.findByTestId("desktop-client-update-card")).toBeInTheDocument();
+    expect(screen.queryByText("本机聊天文字")).not.toBeInTheDocument();
   });
 
   it("does not wrap /settings/agents with the Settings Center sidebar", async () => {

@@ -7,7 +7,6 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { openDesktopNetworkProxyDialog } from "../../../desktop/desktop-network-proxy-dialog";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
-import { DesktopHistorySettings } from "../../chat/desktop-history-view";
 import { DesktopSidebarPreferencesCard } from "../account/desktop-sidebar-preferences";
 import { DisplayPreferencesCard } from "../account/display-preferences-card";
 import "../settings-surfaces.css";
@@ -41,8 +40,10 @@ function formatProxyRouteText(snapshot: DesktopNetworkProxySnapshot | undefined,
 /** Read-only summary of the machine-wide Desktop network proxy with a secondary trigger to open the unified modal. */
 export function DesktopProxySummaryRow({
   testId = "desktop-proxy-summary-row",
+  variant = "card",
 }: {
   testId?: string;
+  variant?: "row" | "card";
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -66,6 +67,25 @@ export function DesktopProxySummaryRow({
         ? "暂无法读取当前路线"
         : "Unable to read active route"
       : formatProxyRouteText(proxyQuery.data, zh);
+
+  if (variant === "row") {
+    return (
+      <div className="settings-row" data-testid={testId}>
+        <div>
+          <h3>{zh ? "当前路线" : "Active route"}</h3>
+          <p data-testid={`${testId}-route`}>{routeText}</p>
+        </div>
+        <button
+          type="button"
+          className="im-btn im-btn-muted"
+          data-testid={`${testId}-configure`}
+          onClick={() => openDesktopNetworkProxyDialog()}
+        >
+          {zh ? "配置网络代理" : "Configure network proxy"}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="im-proxy-summary-route" data-testid={testId}>
@@ -128,19 +148,18 @@ export function GeneralSettingsPage() {
               <h2>{zh ? "网络代理" : "Network proxy"}</h2>
               <p>
                 {zh
-                  ? "统一管理桌面端联网、模型请求与本机节点出站路线，修改后免重启立即生效。"
-                  : "Manage outbound proxy routing for Crewden Desktop, model requests, and local nodes. Changes apply immediately without restarting."}
+                  ? "管理桌面端与本机节点的出站代理。"
+                  : "Manage outbound proxy routing for Crewden Desktop and local nodes."}
               </p>
             </header>
             <div className="settings-section-content">
-              <DesktopProxySummaryRow testId="general-proxy-summary" />
+              <DesktopProxySummaryRow testId="general-proxy-summary" variant="row" />
             </div>
           </section>
         )}
 
         {desktopMode && <DesktopClientUpdateCard />}
         {desktopMode && <DesktopSidebarPreferencesCard />}
-        {desktopMode && <DesktopHistorySettings />}
       </div>
     </section>
   );
