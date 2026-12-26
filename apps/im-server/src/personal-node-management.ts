@@ -204,6 +204,7 @@ export class PersonalNodeManagement {
           runtime_settings: {
             enabled_worker_runtimes: enabledWorkerRuntimesFromCatalog(workerRuntimes),
             tool_approval_model: toolApprovalModel,
+            ...(raw.guardrail !== undefined ? { guardrail: raw.guardrail } : {}),
             registered_models: registeredModels,
             worker_runtimes: workerRuntimes,
           },
@@ -269,6 +270,7 @@ export class PersonalNodeManagement {
         node_id: targetNodeId,
         enabled_worker_runtimes: enabledWorkerRuntimesFromCatalog(result.worker_runtimes),
         tool_approval_model: result.tool_approval_model,
+        ...(result.guardrail !== undefined ? { guardrail: result.guardrail } : {}),
         urls: { settings: this.settingsUrl() },
       };
     }

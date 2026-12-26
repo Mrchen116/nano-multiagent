@@ -493,14 +493,16 @@ struct AgentContractsTests {
     }
 
     @Test func nodeRuntimeSettingsDecodesToolApprovalModelAndEncodesCanonicalPayload() throws {
-        let capsJSON = #"{"node_id":"n1","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","tool_approval_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}]}"#
+        let capsJSON = #"{"node_id":"n1","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","tool_approval_model":"deepseek:chat","guardrail":{"enabled":true,"source":"explicit","model":"deepseek:chat","model_display_name":"DeepSeek Chat"},"worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}]}"#
         let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
         #expect(caps.tool_approval_model == "deepseek:chat")
+        #expect(caps.guardrail == GuardrailStatus(enabled: true, source: "explicit", model: "deepseek:chat", model_display_name: "DeepSeek Chat"))
 
-        let respJSON = #"{"node_id":"n1","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}],"tool_approval_model":null}"#
+        let respJSON = #"{"node_id":"n1","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}],"tool_approval_model":null,"guardrail":{"enabled":true,"source":"default_model","model":"deepseek:chat","model_display_name":"DeepSeek Chat"}}"#
         let resp = try JSONDecoder().decode(NodeRuntimeSettingsResponse.self, from: Data(respJSON.utf8))
         #expect(resp.node_id == "n1")
         #expect(resp.tool_approval_model == nil)
+        #expect(resp.guardrail?.source == "default_model")
         #expect(resp.worker_runtimes.count == 1)
 
         var draft = NodeRuntimeSettingsDraft(worker_runtimes: [], tool_approval_model: "")

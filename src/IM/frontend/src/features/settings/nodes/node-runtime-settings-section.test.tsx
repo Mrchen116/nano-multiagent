@@ -128,7 +128,7 @@ describe("NodeRuntimeSettingsSection", () => {
     // Re-check dsh + check codex + clear approval model back to default ("跟随各助手自身模型（默认）")
     await user.click(dsh);
     await user.click(codex);
-    const select = within(section).getByLabelText("工具审批模型");
+    const select = within(section).getByLabelText("安全审核模型");
     expect(select).toHaveValue("deepseek:reasoner");
     await user.selectOptions(select, "");
     expect(select).toHaveValue("");

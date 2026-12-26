@@ -953,49 +953,74 @@ export function DesktopLocalComputerCard({
             {advancedOpen && <DesktopProxySummaryRow testId="local-node-proxy-summary" />}
           </div>
 
-          <div className="local-panel-box full">
+          <div className="local-panel-box full" data-testid="desktop-guardrail-model-section">
             <h3>{text("安全审核模型", "Safety review model")}</h3>
             <p className="hint">
               {text(
-                "指定独立模型审核敏感工具操作，或默认跟随各助手自身模型。",
-                "Pick a dedicated model to review sensitive tool actions, or follow each assistant's own model.",
+                "用于对外协作时的隐私与安全复查以及电脑操作审核；配好模型 API 后会自动开启，也可在此指定轻量专用模型。",
+                "Used for AI privacy and safety checks in team chats and computer actions. Turns on automatically once a model API is added; optionally pick a dedicated lightweight model here.",
               )}
             </p>
-            <div className="local-field" style={{ marginBottom: approvalSelect === "__custom__" ? 8 : 0 }}>
-              <label htmlFor="desktop-approval-model">{text("安全审核模型", "Safety review model")}</label>
-              <select
-                id="desktop-approval-model"
-                className="desktop-select-input"
-                value={approvalSelect}
-                onChange={(e) => {
-                  setApprovalSelect(e.target.value);
-                  setDirty(true);
-                  setSaveError(null);
-                }}
-              >
-                <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")}</option>
-                {(inspect.registered_models ?? []).map((m) => (
-                  <option key={m.name} value={m.name}>
-                    {m.name}（{m.display_name || text("已添加", "Added")}）
-                  </option>
-                ))}
-                <option value="__custom__">{text("手动输入模型标识…", "Enter custom model identifier…")}</option>
-              </select>
-            </div>
-            {approvalSelect === "__custom__" && (
-              <div className="local-field" style={{ marginBottom: 0 }}>
-                <input
-                  className="desktop-text-input"
-                  aria-label={text("自定义安全审核模型标识", "Custom safety review model identifier")}
-                  placeholder="provider:model-id"
-                  value={customApprovalModel}
-                  onChange={(e) => {
-                    setCustomApprovalModel(e.target.value);
-                    setDirty(true);
-                    setSaveError(null);
-                  }}
-                />
+            {(inspect.registered_models ?? []).length === 0 ? (
+              <div className="desktop-server-callout warn" data-testid="desktop-guardrail-zero-api-guide" style={{ margin: 0 }}>
+                <strong>{text("尚未开启 AI 安全把关（未配模型 API）", "AI safety review is off (no model API)")}</strong>
+                <div style={{ fontSize: 12.5, color: "var(--im-text-muted)", marginTop: 4 }}>
+                  {text(
+                    "如果主要自己使用外部助手，可以不配模型 API；需要和同事协作或在操作电脑前多一层 AI 把关时，添一个轻量模型 API 就会自动开启。",
+                    "Optional for solo external-assistant use. Add a lightweight model API anytime when collaborating with teammates or wanting extra AI checks before computer actions.",
+                  )}
+                </div>
+                {inspect.node_id && (
+                  <div style={{ marginTop: 8 }}>
+                    <Link
+                      className="desktop-btn compact"
+                      data-testid="desktop-guardrail-add-api-link"
+                      to={`/settings/models?node=${encodeURIComponent(inspect.node_id)}&returnTo=${encodeURIComponent("/settings/nodes")}&purpose=guardrail`}
+                    >
+                      {text("前往「模型」添加轻量模型 API", "Add a lightweight model API under Models")}
+                    </Link>
+                  </div>
+                )}
               </div>
+            ) : (
+              <>
+                <div className="local-field" style={{ marginBottom: approvalSelect === "__custom__" ? 8 : 0 }}>
+                  <label htmlFor="desktop-approval-model">{text("安全审核模型", "Safety review model")}</label>
+                  <select
+                    id="desktop-approval-model"
+                    className="desktop-select-input"
+                    value={approvalSelect}
+                    onChange={(e) => {
+                      setApprovalSelect(e.target.value);
+                      setDirty(true);
+                      setSaveError(null);
+                    }}
+                  >
+                    <option value="">{text("自动使用默认模型（外部引擎用节点默认，内置引擎跟随各自模型）", "Auto default (node default for external engines; own model for built-in)")}</option>
+                    {(inspect.registered_models ?? []).map((m) => (
+                      <option key={m.name} value={m.name}>
+                        {m.name}（{m.display_name || text("已添加", "Added")}）
+                      </option>
+                    ))}
+                    <option value="__custom__">{text("手动输入模型标识…", "Enter custom model identifier…")}</option>
+                  </select>
+                </div>
+                {approvalSelect === "__custom__" && (
+                  <div className="local-field" style={{ marginBottom: 0 }}>
+                    <input
+                      className="desktop-text-input"
+                      aria-label={text("自定义安全审核模型标识", "Custom safety review model identifier")}
+                      placeholder="provider:model-id"
+                      value={customApprovalModel}
+                      onChange={(e) => {
+                        setCustomApprovalModel(e.target.value);
+                        setDirty(true);
+                        setSaveError(null);
+                      }}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </div>
 

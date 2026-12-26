@@ -57,7 +57,7 @@ llm:
 
 关键约束：
 
-- `llm` 必填，`llm.default_model` 必须登记在某个 `llm.providers[].models[]` 中。
+- 使用内置 `dsh` 引擎时 `llm` 必填且 `llm.default_model` 必须登记在某个 `llm.providers[].models[]` 中；若仅使用外部 CLI / 自定义 ACP 引擎，`llm` 可省略（零 API 可直接启动，之后随时补配任意轻量 LLM API 即可为全电脑开启独立 AI 安全审核，无需更换外部引擎）。
 - provider 使用 `anthropic` 或 `openai_compat`，并与上游协议匹配。
 - 配置 `im_service` 时启用内置 `web_relay`。
 - 省略 `agents[].workspace_root` 时，默认使用 `~/.nanoassistant/workspaces/<agent_id>/` 并自动创建。

@@ -74,6 +74,6 @@ description: "仅主 PA：当主人明确要求查看或管理自己名下其他
 - **必须携带真实指令来源与当前版本**：`update` 必须传 `source_message_id`（来自主人直接面向你的真实消息）和 `expected_profile_version`；`update_role` 必须传 `source_message_id` 和 `expected_role_version`。发生版本冲突（`profile_version_conflict` / `role_conflict`）或返回 `status="unknown"` 时，先重新调用 `get` / `get_role` 核对最新状态再告知主人或确认重试，不静默覆盖。
 - **不支持的操作明确引导设置页**：
   - `workspace_root` 与 `work_mode` 创建后不可修改；
-  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接；管理电脑/节点（查看节点状态、改别名、刷新引擎、改审批模型或自定义 ACP）请改用 `node_management`。
+  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接；管理电脑/节点（查看节点状态、改别名、刷新引擎、改安全审核模型或自定义 ACP）请改用 `node_management`。
   - 目标电脑离线或升级中时无法写入，明确告知原因并保持原设置不变。
   - 主人可在 PA 设置页独立关闭 `agent_management`；工具不可用时说明需要在设置页开启，不通过其他方式绕过。

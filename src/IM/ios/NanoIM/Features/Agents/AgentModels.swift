@@ -521,6 +521,7 @@ struct AgentCapabilities: Codable, Sendable {
     var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var guardrail: GuardrailStatus? = nil
     var desktop_permissions: DesktopPermissions? = nil
     func featuresForMode(mode: String, personal: Bool = false, mainRuntime: String = "dsh") -> [AgentFeature] {
         let role = personal ? "personal" : "root"

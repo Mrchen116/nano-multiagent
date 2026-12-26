@@ -120,6 +120,9 @@ const methods = {
   'runtime.approval.reviewer.updated': rpc(input({
     reviewer: z.object({ provider: id, model: id }).nullable(),
   }), ok),
+  'runtime.guardrail.updated': rpc(input({
+    enabled: bool,
+  }), ok),
   'runtime.clock.advance': rpc(
     input({nowMs: z.number().int().nonnegative(), settle: bool.optional(), clockOnly: bool.optional()}),
     z.object({nowMs: z.number().int().nonnegative()}),

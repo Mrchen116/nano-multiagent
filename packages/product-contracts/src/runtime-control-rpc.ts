@@ -34,6 +34,7 @@ const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerR
   personal:z.object({bindingId:id,ownerId:id,conversationId:id,epoch:count}).optional(),systemPrompt:text.optional(),
   workflow:z.object({outputTokenTarget:count.optional(),sizeGuideline:text.optional()}).optional(),
   collaborationScope:z.enum(COLLABORATION_SCOPES).optional(),knowledge:knowledge.optional(),approval:approval.optional(),
+  guardrailEnabled:bool.optional(),
   freshDefaultWorkspace:z.literal(true).optional(),modelRouteFrozen:bool.optional(),pinnedWorkerModel:bool.optional(),
   executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),agent:text.optional(),workspace:text.optional()}).optional(),
 });
@@ -165,6 +166,60 @@ export const hostControl = {
   }),z.object({
     status:z.enum(['cleared','superseded_by_newer_credential']),
     unmounted_servers:ids.optional(),
+  })),
+  'guardrail.review.input':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    ownerId:id,
+    displayName:text.optional(),
+    evidence:dataObject,
+  }),z.object({
+    decision:z.enum(['allow','deny','needs_owner','unavailable']),
+    reason:text,
+    error_code:z.enum(['context_overflow']).optional(),
+    incident:z.object({reason:text}).optional(),
+    decisions:z.array(z.object({
+      id,
+      decision:z.enum(['allow','deny','needs_owner','unavailable']),
+      reason:text,
+      incident:z.object({reason:text}).optional(),
+    })).optional(),
+  })),
+  'guardrail.review.disclosure':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    agentHome:id,
+    workspace:id,
+    ownerId:id,
+    displayName:text.optional(),
+    roleAgreement:text.optional(),
+    historyRows:z.array(dataObject),
+    retainedInstructions:z.array(z.object({source:text,text})),
+    retainedIncomplete:bool.optional(),
+    evidence:dataObject,
+  }),z.object({
+    decision:z.enum(['allow','deny','needs_owner','unavailable']),
+    reason:text,
+    error_code:z.enum(['context_overflow']).optional(),
+    incident:z.object({reason:text}).optional(),
+  })),
+  'guardrail.review.computer_use':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    ownerId:id,
+    personal:bool,
+    roleAgreement:text.optional(),
+    retainedInstructions:z.array(z.object({source:text,text})),
+    retainedIncomplete:bool.optional(),
+    action:z.object({
+      surface:z.enum(['browser','desktop']),
+      action:id,
+      input:dataObject,
+      host_observation:text,
+    }),
+  }),z.object({
+    decision:z.enum(['allow','deny','unavailable']),
+    reason:text,
   })),
 };
 

@@ -1,6 +1,6 @@
 import { channelHttp, controlHttp, settingsSections, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WireAgentConfig, type ConfigurationDisplay,
-  type AgentPlugins, type CronJobSummary, type SkillsUsageResponse, type DesktopPermissions, type PendingConfigOperation } from "@nano/product-contracts/im-control-http";
-export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse, DesktopPermissions, PendingConfigOperation } from "@nano/product-contracts/im-control-http";
+  type AgentPlugins, type CronJobSummary, type SkillsUsageResponse, type DesktopPermissions, type PendingConfigOperation, type GuardrailStatus } from "@nano/product-contracts/im-control-http";
+export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse, DesktopPermissions, PendingConfigOperation, GuardrailStatus } from "@nano/product-contracts/im-control-http";
 import type { AgentHealthSummary } from "@nano/product-contracts";
 import type { AgentProfileSummary } from "@nano/product-contracts/configuration";
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
@@ -147,6 +147,7 @@ export interface CapabilitySnapshot {
   model_options: ModelOption[];
   platform_default_model: string | null;
   tool_approval_model?: string | null;
+  guardrail?: GuardrailStatus | null;
   default_workspace_template?: string | null;
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
@@ -473,6 +474,7 @@ function toCapabilitySnapshot(
     fixed_tools: raw.fixed_tools ?? [],
     worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
     ...("main_runtimes" in raw && Array.isArray(raw.main_runtimes) ? { main_runtimes: raw.main_runtimes } : {}),
+    ...("guardrail" in raw && raw.guardrail !== undefined ? { guardrail: raw.guardrail as GuardrailStatus | null } : {}),
     ...("desktop_permissions" in raw && raw.desktop_permissions ? { desktop_permissions: raw.desktop_permissions } : {}),
   };
 }
@@ -711,6 +713,9 @@ export async function getAgentDetailState(
         ...(liveModels?.tool_approval_model !== undefined ? { tool_approval_model: liveModels.tool_approval_model } : {}),
         ...(liveModels?.worker_runtimes ? { worker_runtimes: liveModels.worker_runtimes } : {}),
         ...(liveModels?.main_runtimes ? { main_runtimes: liveModels.main_runtimes } : {}),
+        ...((liveModels?.guardrail ?? display?.guardrail) !== undefined
+          ? { guardrail: liveModels?.guardrail ?? display?.guardrail ?? null }
+          : {}),
         tools: display?.tools ?? config.tool_allowlist.map(name => ({name, description: ""})),
         skills: display?.skills.map(skill => ({...skill,description:skill.description ?? ""})) ?? config.skills.map(name => ({name, description: ""})),
         features: display?.features.map(feature => ({...feature, label_i18n:feature.label_i18n ?? "", help_i18n:feature.help_i18n ?? "", default_on: feature.enabled ?? false, available: false, requires: {features: [], tools: [], skills: []}})) ??

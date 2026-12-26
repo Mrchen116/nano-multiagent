@@ -1,4 +1,4 @@
-import type { ComputerBackend, ComputerContent } from './backend.js';
+import type { ComputerBackend, ComputerContent, PreparedAction } from './backend.js';
 import { BrowserBackend } from './browser.js';
 import { DesktopBackend } from './desktop.js';
 import type { ComputerSurface } from './surface-lock.js';
@@ -7,9 +7,8 @@ import type { HostComputerExecutor } from '../mcp/host-gateway.js';
 /**
  * Zero-DSH host-side `computer_use` executor shared by external CLI main agents.
  *
- * Manages lazy per-surface `BrowserBackend` / `DesktopBackend` seats and runs
- * prepared actions directly (security gate & cross-partition `NodeSurfaceLockCoordinator`
- * are enforced upstream inside `HostMcpGateway`).
+ * Manages lazy per-surface `BrowserBackend` / `DesktopBackend` seats and exposes
+ * both `prepare()` (for post-prepare guardrail review) and `execute()`.
  */
 export class HostComputerService implements HostComputerExecutor {
   private readonly backends = new Map<ComputerSurface, ComputerBackend>();
@@ -26,13 +25,21 @@ export class HostComputerService implements HostComputerExecutor {
     return backend;
   }
 
+  /** Prepare one `computer_use` action and collect host-verified observation evidence before execution. */
+  async prepare(
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    signal: AbortSignal,
+  ): Promise<PreparedAction> {
+    const backend = this.backendFor(args.surface);
+    return backend.prepare(args.action, args.input ?? {}, signal);
+  }
+
   /** Execute one `computer_use` action against the selected host surface. */
   async execute(
     args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
     signal: AbortSignal,
   ): Promise<ComputerContent[]> {
-    const backend = this.backendFor(args.surface);
-    const prepared = await backend.prepare(args.action, args.input ?? {}, signal);
+    const prepared = await this.prepare(args, signal);
     return prepared.run(signal);
   }
 
