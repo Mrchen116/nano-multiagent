@@ -245,7 +245,9 @@ export function createLocalNodeService(options: LocalOptions) {
         ready = await prepareChange(operationId, { allowUnavailablePartitions: true });
         if (ready) return release;
       } finally {
-        if (!ready) release();
+        if (!ready && !options.stopping()) {
+          await resumeChange(operationId).catch(reportError);
+        }
       }
     },
     activeTasks: () => {

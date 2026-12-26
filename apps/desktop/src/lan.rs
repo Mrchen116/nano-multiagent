@@ -1455,6 +1455,13 @@ process.stdin.on('end', () => {{
 
         // 3. Seed stale release_source_untrusted error, then force = true succeeds, stops/starts node,
         // migrates trusted release base, and clears the stale updater error.
+        state
+            .updater
+            .seed_failed_error_for_test(&key, "release_source_untrusted");
+        assert_eq!(
+            crate::updater::build_updater_snapshot(&state).error_code.as_deref(),
+            Some("release_source_untrusted")
+        );
         let state_3 = state.clone();
         let t3 = make_ticket(epoch);
         let res = tokio::task::spawn_blocking(move || relocate(&state_3, t3, true))
@@ -1463,6 +1470,9 @@ process.stdin.on('end', () => {{
             .unwrap();
         assert_eq!(res["context_epoch"], epoch + 1);
         assert_eq!(state.host_config.read().unwrap().im_origin, new_origin);
+        let cleared_snap = crate::updater::build_updater_snapshot(&state);
+        assert_eq!(cleared_snap.phase, "idle");
+        assert_eq!(cleared_snap.error_code, None);
         let trust = crate::updater::load_trusted_release_config(&state.paths, None);
         assert!(
             trust

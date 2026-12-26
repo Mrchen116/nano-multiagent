@@ -163,6 +163,16 @@ pub struct DesktopUpdaterController {
     startup_backups: Mutex<HashMap<String, StartupPromotionBackup>>,
 }
 
+#[cfg(test)]
+impl DesktopUpdaterController {
+    pub(crate) fn seed_failed_error_for_test(&self, storage_key: &str, code: &str) {
+        let mut map = self.by_origin.lock().unwrap();
+        let rt = map.entry(storage_key.to_owned()).or_default();
+        rt.phase = "failed".to_owned();
+        rt.error_code = Some(code.to_owned());
+    }
+}
+
 impl Default for DesktopUpdaterController {
     fn default() -> Self {
         Self {

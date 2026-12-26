@@ -176,4 +176,74 @@ it('returns distinct error codes on local.lan.hold (node_busy, node_updating, fo
     await svc.close();
     await rm(legacyDir, { recursive: true, force: true });
   }
+
+  // Real createChangeGate + createLocalNodeService wiring: when busy() or runtime rejects update.prepare,
+  // holdLanMove awaits resumeChange before returning so LocalNodeBridge reports `node_busy` (not `node_updating`)
+  // and `gate.updating()` is already false on reply.
+  const { createChangeGate } = await import('../src/change-gate.js');
+  const gateDir = await mkdtemp(join(tmpdir(), 'lan-hold-gate-'));
+  let busyFlag = true;
+  let prepareReady = true;
+  const fakeRuntime = {
+    available: true,
+    request: async (method: string) => {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      if (method === 'update.prepare') return { ready: prepareReady };
+      return { released: true };
+    },
+  };
+  const gate = createChangeGate({
+    runtime: fakeRuntime as never,
+    busy: () => busyFlag,
+    stopping: () => false,
+    events: { pauseAll: async () => {}, resumeAll: async () => {} },
+    resumeRecovery: () => {},
+    admitted: async action => action(),
+    recover: async () => {},
+  });
+  const gateSvc = createLocalNodeService({
+    home: gateDir,
+    configPath: join(gateDir, 'config.yaml'),
+    agents: [],
+    configuration: { value: { node: { node_id: 'n', user_id: 'alice' }, im_service: { url: 'http://192.168.10.5:8011' } } },
+    connection: { relay: { ready: false }, lan: undefined },
+    workers: {},
+    hosts: { runtime: fakeRuntime, runningSessionsByPartition: new Map() },
+    store: { bindings: () => [] },
+    inbox: { isDeletedAgent: () => false },
+    deletionLedger: { read: () => false },
+    activeProductTasks: () => 0,
+    updating: gate.updating,
+    reportError: () => {},
+    prepareChange: gate.prepareChange,
+    resumeChange: gate.resumeChange,
+    stopping: () => false,
+  } as unknown as Parameters<typeof createLocalNodeService>[0]);
+  try {
+    await gateSvc.start();
+    const client = connect(gateSvc.address);
+    const send = async () => {
+      const response = once(client, 'data');
+      client.write(JSON.stringify({ id: 'move', method: 'local.lan.hold', ownerId: 'alice' }) + '\n');
+      return JSON.parse((await response)[0].toString());
+    };
+    // Case 1: changeBusy() is true (e.g. model setup / config change).
+    expect(await send()).toMatchObject({ ok: false, code: 'node_busy' });
+    expect(gate.updating()).toBe(false);
+    // Case 2: runtime partition returns { ready: false }.
+    busyFlag = false;
+    prepareReady = false;
+    expect(await send()).toMatchObject({ ok: false, code: 'node_busy' });
+    expect(gate.updating()).toBe(false);
+    // Case 3: once idle, immediate retry succeeds with no lingering stale hold.
+    prepareReady = true;
+    expect(await send()).toMatchObject({ ok: true });
+    expect(gate.updating()).toBe(true);
+    client.destroy();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(gate.updating()).toBe(false);
+  } finally {
+    await gateSvc.close();
+    await rm(gateDir, { recursive: true, force: true });
+  }
 });
