@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   isCustomAcpWorkerRuntime,
-  isExternalCliMainRuntime,
   type AgentConfiguration,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
@@ -44,6 +43,11 @@ import {
   type WorkerWarmPoolPolicy,
   type WorkerWarmTier,
 } from './worker-warm-pool.js';
+import {
+  computeWorkerRuntimeFingerprint,
+  resolveAllowedWorkerRuntime,
+  syncWorkerAcpLaunches,
+} from './cli-worker-policy.js';
 import {
   CliWorkerWorkRecorder,
   type CliWorkerWorkEvent,
@@ -156,34 +160,7 @@ export class LocalCliWorkers {
   }
 
   private resolveAllowedRuntime(requested?: string): ExternalCliMainRuntime {
-    const config = this.options.getConfig();
-    const policy = config.workerPolicy;
-    const nodeEnabled = (config.workerRuntimes ?? []).filter(
-      (rt): rt is ExternalCliMainRuntime => rt !== 'dsh',
-    );
-    const allowed = policy
-      ? policy.allowed_runtimes.filter((rt): rt is ExternalCliMainRuntime => rt !== 'dsh')
-      : nodeEnabled;
-    if (requested === 'dsh') {
-      throw new Error('External CLI main agents cannot delegate to DSH workers.');
-    }
-    if (requested) {
-      if (!isExternalCliMainRuntime(requested)) {
-        throw new Error(`Unsupported worker runtime: ${requested}`);
-      }
-      if (allowed.length > 0 && !allowed.includes(requested)) {
-        throw new Error(`Worker runtime "${requested}" is not allowed by worker_policy.`);
-      }
-      return requested;
-    }
-    if (policy?.default_runtime && policy.default_runtime !== 'dsh') {
-      return policy.default_runtime;
-    }
-    if (config.mainRuntime && config.mainRuntime !== 'dsh' && (!allowed.length || allowed.includes(config.mainRuntime))) {
-      return config.mainRuntime;
-    }
-    if (allowed.length > 0) return allowed[0]!;
-    throw new Error('No external CLI worker runtime is available on this node.');
+    return resolveAllowedWorkerRuntime(this.options.getConfig(), requested);
   }
 
   private async undelegate(worker: ManagedWorkerHandle, reason: string, callId: string, signal: AbortSignal) {
@@ -216,22 +193,18 @@ export class LocalCliWorkers {
   }
 
   private computeRuntimeFingerprint(worker: ManagedWorkerHandle): WorkerRuntimeFingerprint {
-    const config = this.options.getConfig();
-    const acpLaunch = isCustomAcpWorkerRuntime(worker.runtime)
-      ? this.options.resolveAcpLaunch?.(worker.runtime)
-      : undefined;
-    const model =
-      worker.requestedModel ?? config.workerPolicy?.runtime_models?.[worker.runtime]?.default_model ?? undefined;
-    const reasoningEffort =
-      worker.requestedReasoningEffort ?? config.workerPolicy?.runtime_models?.[worker.runtime]?.reasoning_effort ?? undefined;
-    const hasComputer = Boolean(this.options.computer && config.toolAllowlist?.includes('computer_use'));
-    return {
-      hasThread: Boolean(worker.thread),
-      hasComputer,
-      model,
-      reasoningEffort,
-      acpSignature: hashAcpLaunchSignature(acpLaunch, this.options.executableOverrides?.[worker.runtime]),
-    };
+    return computeWorkerRuntimeFingerprint({
+      config: this.options.getConfig(),
+      worker: {
+        runtime: worker.runtime,
+        requestedModel: worker.requestedModel,
+        requestedReasoningEffort: worker.requestedReasoningEffort,
+        hasThread: Boolean(worker.thread),
+      },
+      hasComputerHost: Boolean(this.options.computer),
+      executableOverrides: this.options.executableOverrides,
+      resolveAcpLaunch: this.options.resolveAcpLaunch,
+    });
   }
 
   private closeWorkerRuntime(
@@ -679,21 +652,14 @@ export class LocalCliWorkers {
 
   /** Gently invalidate warm or running custom ACP workers whose launch configuration changed. */
   syncAcpLaunches(): void {
-    for (const worker of this.workers.values()) {
-      if (!isCustomAcpWorkerRuntime(worker.runtime)) continue;
-      const nextLaunch = this.options.resolveAcpLaunch?.(worker.runtime);
-      // Only invalidate when the engine still exists with a changed launch signature; never interrupt deleted engines.
-      if (!nextLaunch) continue;
-      const currentSig = worker.runtimeFingerprint?.acpSignature;
-      if (!currentSig) continue;
-      const nextSig = hashAcpLaunchSignature(nextLaunch, this.options.executableOverrides?.[worker.runtime]);
-      if (currentSig === nextSig) continue;
-      if (worker.state === 'running' || worker.state === 'starting') {
-        worker.configDirty = true;
-      } else if (worker.driver || worker.bridge) {
+    syncWorkerAcpLaunches({
+      workers: this.workers.values(),
+      executableOverrides: this.options.executableOverrides,
+      resolveAcpLaunch: this.options.resolveAcpLaunch,
+      closeIdleWorker: (worker) => {
         void this.closeWorkerRuntime(worker).catch(() => {});
-      }
-    }
+      },
+    });
   }
 
   /** Handle `read_worker` MCP calls. */
