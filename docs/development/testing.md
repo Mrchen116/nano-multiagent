@@ -157,8 +157,8 @@ TDD 过程里产生两种东西，去向不同：
 
 仓库变量 `MINI_IOS_ENABLED=true` 仅为本人同仓 develop PR 开启接单。只改变测试地点，原有 regular 与按需 journey 要求不变。Mini dispatch 是调度通信，测试结论看 Actions 的 Mini iOS 或 iOS test。关闭变量后重新发起 CI 可恢复托管路径。
 
-- 无人应答约 50 秒后走托管。仅当上单已完成下载、worker 近期资源采样正常且生产健康时，在可见候选中按启动时间保留最早一单。新控制器在 35 秒内发送 `busy`，该单最多等到约 240 秒（轮询有尾差），第 220 秒起停止领取。候补丢失健康信号后有 30 秒交接宽限，控制器重启不恢复候补。领取前重新核对身份、attempt、合并 SHA、空闲与生产健康。
-- 在 Actions 摘要或日志查看 `no-claim`（没有收到领取）、`busy-timeout`（候补到期）、`cloud:unavailable`（交接失败）、`cloud:idle/disk/memory/cpu/sample/production`（保护原因之一）、`cloud:download/install/resolve/boot` 等（环境失败所在阶段）。阶段不能定位到具体网络故障。旧版本的 `cloud` 无细分原因。领取后真实失败、失联或截止查询失败阻断，最长 26 分钟。不得用托管结果覆盖测试失败。
+- 无人应答约 50 秒后走托管。仅当上单已完成下载、worker 近期资源采样正常时，在可见候选中按启动时间保留最早一单。新控制器在 35 秒内发送 `busy`，该单最多等到约 240 秒（轮询有尾差），第 220 秒起停止领取。候补丢失健康信号后有 30 秒交接宽限，控制器重启不恢复候补。领取前重新核对身份、attempt、合并 SHA 和机器空闲情况。
+- 在 Actions 摘要或日志查看 `no-claim`（没有收到领取）、`busy-timeout`（候补到期）、`cloud:unavailable`（交接失败）、`cloud:idle/disk/memory/cpu/sample/policy`（保护原因之一）、`cloud:download/install/resolve/boot` 等（环境失败所在阶段）。阶段不能定位到具体网络故障。旧版本的 `cloud` 无细分原因。领取后真实失败、失联或截止查询失败阻断，最长 26 分钟。不得用托管结果覆盖测试失败。
 
 托管作业因环境问题失败时，`gh run rerun --failed` 可能复用成功的 Mini 作业。先保存原 attempt 和失败证据，确认运行已结束、PR head 和合并 SHA 仍适用，且确需重新选路。用下列命令查看当前 run 的 Mini 作业，核实编号、SHA 和 `databaseId` 后选择它，[重跑该作业及其下游](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)。
 
@@ -173,7 +173,7 @@ Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
-首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。CI 仅读取机器资源和自身的任务状态，不探测 IM、Bridge 或 Gateway，不读取业务数据库。连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。CI 仅读取机器资源和自身的任务状态，不探测 IM、Bridge 或 Gateway，不读取业务数据库。整机 CPU 空闲连续 90 秒低于 10% 时停止任务。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
 
 ### Mac CI 分流与机器资源保护
 
@@ -190,15 +190,16 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 
 #### 双槽观察与回退
 
-只有可信主账号可原子更新下列输入，构建代码无权写。缺数据、观测不可比或未完成容量试验时不要开启 dual-enabled。observe.py --calibrate 只按账户采样内存足迹。升级时移出旧的 bridge-ip、production.json 和旧 budget.json，重启 CI 调度和采样进程。
+只有可信主账号可原子更新下列输入，构建代码无权写。启用双槽时加载 io.nano.ci-budget 并在 iOS 控制根创建 dual-enabled。原有 io.nano.ci-observe 内存峰值采集可停用。
 
 | iOS 控制根输入 | 数据口径 |
 |---|---|
-| peaks.json | 隔离校准的正整数 non_ci_peak_bytes、ios_peak_bytes、desktop_peak_bytes，按不重复计算共享页的内存足迹取峰值，含子进程和模拟器 |
 | prediction.json | 使用同类作业最近实测 ios_seconds、desktop_seconds 和 GitHub 26 的 cloud_wait_seconds。定期更新，样本过期移除。无预测按 60 秒候补，有收益时按预计剩余加 15 秒，默认上限 180，验证后可用 max_seconds 提至 220 |
-| budget.json | budget.py 自动生成，采样 iostat、vm_stat 累计换出差、物理内存。拒绝陈旧数据，不手工填写 |
+| budget.json | budget.py 自动生成，每 5 秒采样 iostat 和 vm_stat，统计最近一分钟 CPU 空闲率及换出增量。拒绝陈旧数据，不手工填写 |
 
-双槽只允许 iOS 与桌面重叠。内外盘须大于 40/100 GiB、近一分钟 CPU 平均空闲至少 55%、内存峰值总和再加 2 GiB 不超物理内存，无换出增长。过载先撤新增槽，内存压力异常或双槽资源采样丢失时全退。dual-trip 首次触发冷却 10 分钟，再次触发锁单，查清原因并复核后由维护者解除。停双槽先撤 dual-enabled，紧急退出使用 maintenance。Archive 独占，独立评估，不要求与桌面同时开放。
+双槽仅允许一个 iOS 测试和一个 Desktop 测试并行，Archive 始终独占。先到的任务下载期间也能接另一类任务。第二个任务启动前要求内盘剩余大于 34 GiB、外盘大于 100 GiB、系统内存压力正常、最近 5 秒 CPU 空闲至少 25%、近一分钟平均空闲至少 55% 且无新增换出。预算缺失或过期时只接单任务。
+
+双槽运行期间，新增换出、系统盘剩余不超过 32 GiB、外盘不超过 50 GiB 或 CPU 空闲连续 15 秒低于 15% 时，撤回后启动的任务，原任务继续受单任务保护。冷却 60 秒后按实时资源重新判断。内存压力异常、双槽关键采样丢失或维护时全退。移除 dual-enabled 停止新双槽，紧急退出使用 maintenance。
 
 用 python3 -m scripts.mini_ios.replay <包含 jobs.csv 与 mini.csv 的目录> 对照候补与转云。首轮按真实到达时间，包含候补到期及 5 秒轮询量化，未建模网络、资源压力与实际排队。先观察 GitHub 26，再做同 SHA 对照和至少十组隔离冷热重叠；实测非瓶颈继续留云。授权灰度后按七天对照首轮未获机、P90 排队、转云原因、补跑墙钟和机器资源使用情况。受信指标未接好、没有收益或无法证明覆盖一致时不扩大范围。
 

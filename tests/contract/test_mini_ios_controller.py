@@ -478,3 +478,18 @@ def test_desktop_result_bound_to_own_worker(dispatch, monkeypatch):
     assert x.receipts == ["claimed", "fail"]
     assert not (root / ("lease-" + nonce)).exists()
     assert not (root / "request.json").exists()
+
+
+@pytest.mark.parametrize("first,second", [("ios", "desktop"), ("desktop", "ios")])
+def test_live_pair_can_start_during_download(dispatch, monkeypatch, first, second):
+    d = dispatch.router
+    monkeypatch.setattr(c, "ready", lambda _: True)
+    monkeypatch.setattr(d.guard, "dual_ok", lambda: True)
+    (dispatch.out / "busy").unlink()
+    assert d.available(second, [first])
+    assert not d.available(first, [first])
+    assert not d.available("archive", [first])
+    assert not d.available(first, ["archive"])
+    assert not d.available("archive", [first, second])
+    monkeypatch.setattr(d.guard, "dual_ok", lambda: False)
+    assert not d.available(second, [first])

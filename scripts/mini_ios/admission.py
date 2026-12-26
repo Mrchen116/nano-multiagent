@@ -51,10 +51,6 @@ def budget(root):
         "idle",
         "idle_60s",
         "swap_growth_bytes",
-        "non_ci_peak_bytes",
-        "ios_peak_bytes",
-        "desktop_peak_bytes",
-        "physical_bytes",
     ):
         value = data.get(key)
         if type(value) not in (float, int) or not 0 <= value < math.inf:
@@ -95,7 +91,6 @@ class Guard:
         self.live = {}
         self.cooldown = self.root / "dual-trip"
         self.since = None
-        self.recovering = False
 
     def paused(self):
         """Honor operator maintenance even if the budget producer is offline."""
@@ -106,7 +101,7 @@ class Guard:
             return False
         if self.cooldown.exists():
             stamp = self.cooldown.read_text()
-            if not stamp.isdigit() or time.time() - int(stamp) < 600:
+            if not stamp.isdigit() or time.time() - int(stamp) < 60:
                 return False
         # Each worker independently verifies the mounted volume and slot before
         # advertising ready. Neither half of a pair may build on internal storage.
@@ -124,14 +119,11 @@ class Guard:
         if data is None:
             return False
         internal, external, normal = resources()
-        required = (
-            sum(data[k + "_peak_bytes"] for k in ("non_ci", "ios", "desktop")) + 2 * GIB
-        )
         return (
             normal
-            and internal > 40
+            and internal > 34
             and external > 100
-            and required <= data["physical_bytes"]
+            and data["idle"] >= 25
             and data["idle_60s"] >= 55
             and not data["swap_growth_bytes"]
         )
@@ -171,8 +163,6 @@ class Guard:
             root = self.roots[task]
             for prefix in ("lease-", "stop-"):
                 (root / (prefix + nonce)).unlink(missing_ok=True)
-            if not self.live:
-                self.recovering = False
 
     def stopped(self, task):
         return (self.roots[task] / ("stop-" + self.live[task])).exists()
@@ -187,7 +177,7 @@ class Guard:
         if self.paused():
             self.stop(self.live, "maintenance")
             return
-        if len(self.live) < 2 and not self.recovering:
+        if len(self.live) < 2 or any(self.stopped(t) for t in self.live):
             return
         data = budget(self.root)
         internal, external, normal = resources()
@@ -207,15 +197,11 @@ class Guard:
             reason = "swap"
         elif self.since is not None and now - self.since >= 15:
             reason = "cpu"
-        if not reason:
-            self.recovering = False
-            return
-        if self.recovering:
-            self.stop(self.live, reason)
-            return
-        self.stop([next(reversed(self.live))], reason)
-        self.recovering = True
-        self.cooldown.write_text("locked" if self.cooldown.exists() else str(int(now)))
+        # Single workers enforce their own limits. Do not shed the first
+        # job again for the same rolling swap or CPU sample.
+        if reason:
+            self.stop([next(reversed(self.live))], reason)
+            self.cooldown.write_text(str(int(now)))
 
     def tick(self):
         with self.lock:

@@ -1,4 +1,4 @@
-"""Combine machine memory peaks with local CPU and swap counters."""
+"""Sample host CPU idle and swapouts over the last minute."""
 
 from collections import deque
 import json
@@ -17,9 +17,8 @@ def swap_bytes(text):
     return int(page[1]) * int(count[1])
 
 
-def snapshot(root, samples, physical):
-    """Require isolated memory peaks and a full minute of CPU samples."""
-    peaks = json.loads((root / "peaks.json").read_text())
+def snapshot(samples):
+    """Publish a full minute of live host samples."""
     now, idle, swap = samples[-1]
     if len(samples) != 13 or not 60 <= now - samples[0][0] <= 70:
         raise ValueError("need a continuous minute of CPU samples")
@@ -29,11 +28,6 @@ def snapshot(root, samples, physical):
         idle=idle,
         idle_60s=sum(row[1] for row in list(samples)[1:]) / 12,
         swap_growth_bytes=swap - samples[0][2],
-        physical_bytes=physical,
-        **{
-            key: peaks[key]
-            for key in ("non_ci_peak_bytes", "ios_peak_bytes", "desktop_peak_bytes")
-        },
     )
 
 
@@ -42,9 +36,6 @@ def main():
     root = Path(__file__).resolve().parent
     target = root / "budget.json"
     target.unlink(missing_ok=True)
-    physical = int(
-        subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3)
-    )
     samples = deque(maxlen=13)
     while True:
         cpu = subprocess.check_output(
@@ -58,7 +49,7 @@ def main():
         )
         samples.append((int(time.time()), idle, swap))
         try:
-            data = snapshot(root, samples, physical)
+            data = snapshot(samples)
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             target.unlink(missing_ok=True)
             continue
