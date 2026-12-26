@@ -487,6 +487,8 @@ pub(super) struct Candidate {
 pub(super) struct Confirmation {
     storage_key: String,
     ticket: String,
+    #[serde(default)]
+    force: bool,
 }
 
 const CHANGED: &str = "团队连接已改变，请重新验证";
@@ -593,34 +595,106 @@ pub(super) async fn verify(
     Json(json!({"ticket":value})).into_response()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HoldError {
+    Busy(String),
+    Unresponsive(String),
+    ForeignOwner(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RelocateError {
+    status: StatusCode,
+    code: Option<&'static str>,
+    detail: String,
+}
+
+impl RelocateError {
+    fn conflict(detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: None,
+            detail: detail.into(),
+        }
+    }
+
+    fn with_code(status: StatusCode, code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            code: Some(code),
+            detail: detail.into(),
+        }
+    }
+}
+
+impl From<String> for RelocateError {
+    fn from(detail: String) -> Self {
+        Self::conflict(detail)
+    }
+}
+
+fn parse_hold_reply(reply: &Value) -> Result<(), HoldError> {
+    if reply["id"] != "move" {
+        return Err(HoldError::Unresponsive(
+            "本机设备暂时无响应，无法确认是否有任务在运行".into(),
+        ));
+    }
+    if LocalBridgeReply::Closed.valid(reply) {
+        return Ok(());
+    }
+    let msg = reply["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match reply["code"].as_str() {
+        Some("node_busy" | "node_updating") => Err(HoldError::Busy(
+            msg.unwrap_or("本机设备正在运行任务或更新，请等待完成后重试，或强制停止后更新地址")
+                .to_string(),
+        )),
+        Some("foreign_owner") => Err(HoldError::ForeignOwner(
+            "本机设备归属于其他账号，无法更新此设备的连接地址".into(),
+        )),
+        _ => Err(HoldError::Unresponsive(
+            "本机设备暂时无响应，无法确认是否有任务在运行".into(),
+        )),
+    }
+}
+
 // A successful reply holds the same admission barrier as an update until the socket
 // closes, including the interval between the idle check and the lifecycle stop.
-async fn hold_idle(endpoint: &str, owner: &str) -> Option<(BoxedIpcRead, BoxedIpcWrite)> {
-    let (mut reader, mut writer) = connect_local_bridge_ipc(endpoint).await.ok()?;
+async fn hold_idle(endpoint: &str, owner: &str) -> Result<(BoxedIpcRead, BoxedIpcWrite), HoldError> {
+    let unresponsive = || {
+        HoldError::Unresponsive("本机设备暂时无响应，无法确认是否有任务在运行".into())
+    };
+    let (mut reader, mut writer) = connect_local_bridge_ipc(endpoint)
+        .await
+        .map_err(|_| unresponsive())?;
     write_local_bridge(
         &mut writer,
         LocalBridgeMethod::HoldLanMove,
         json!({"id":"move","ownerId":owner}),
     )
     .await
-    .ok()?;
+    .map_err(|_| unresponsive())?;
     let line = BufReader::new(&mut reader)
         .lines()
         .next_line()
         .await
-        .ok()??;
-    let reply: Value = serde_json::from_str(&line).ok()?;
-    (reply["id"] == "move" && LocalBridgeReply::Closed.valid(&reply)).then_some((reader, writer))
+        .map_err(|_| unresponsive())?
+        .ok_or_else(unresponsive)?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| unresponsive())?;
+    parse_hold_reply(&reply)?;
+    Ok((reader, writer))
 }
 
-fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
+fn relocate(state: &HostSharedState, t: Ticket, force: bool) -> Result<Value, RelocateError> {
     let lock = state.node_lifecycle_lock(&t.key);
     let _guard = lock.lock().unwrap();
     let (old, owner, refresh_token) = {
         let cfg = state.host_config.read().unwrap();
         let sessions = state.sessions.read().unwrap();
         if !t.matches(&cfg, &sessions, true) {
-            return Err(CHANGED.into());
+            return Err(RelocateError::conflict(CHANGED));
         }
         let session = &sessions.by_origin[&t.key];
         (
@@ -630,7 +704,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         )
     };
     let managed = state.paths.desktop_active_path(&t.key)?.is_file();
-    let run = |origin: &str, action: Option<&str>| -> Result<Value, String> {
+    let run = |origin: &str, action: Option<&str>| -> Result<Value, RelocateError> {
         let bundle = resolve_active_bundle(&state.paths, &t.key, state.dev_repo_root.as_deref())?;
         let cmd = if action.is_some() {
             LocalAdminCommand::Lifecycle
@@ -655,7 +729,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
             Some(&t.key),
         )?;
         if !out.ok {
-            return Err("无法安全更新此设备，请检查设备状态".into());
+            return Err(RelocateError::conflict("无法安全更新此设备，请检查设备状态"));
         }
         Ok(out.body)
     };
@@ -665,21 +739,53 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         let status = run(&old, None)?;
         match status["ownership"].as_str() {
             Some("managed_online") => {
-                let endpoint =
-                    local_node_bridge_endpoint(&state.paths.connection_config_path(&t.key)?);
-                let hold = tokio::runtime::Handle::current()
-                    .block_on(async {
-                        tokio::time::timeout(Duration::from_secs(5), hold_idle(&endpoint, &owner))
+                if !force {
+                    let endpoint =
+                        local_node_bridge_endpoint(&state.paths.connection_config_path(&t.key)?);
+                    let hold = tokio::runtime::Handle::current()
+                        .block_on(async {
+                            tokio::time::timeout(
+                                Duration::from_secs(5),
+                                hold_idle(&endpoint, &owner),
+                            )
                             .await
-                            .ok()
-                            .flatten()
-                    })
-                    .ok_or("设备有任务正在运行或暂时不可用，请稍后重试")?;
-                _idle_hold = Some(hold);
+                            .map_err(|_| {
+                                HoldError::Unresponsive(
+                                    "本机设备暂时无响应，无法确认是否有任务在运行".into(),
+                                )
+                            })
+                            .and_then(|res| res)
+                        })
+                        .map_err(|err| match err {
+                            HoldError::Busy(detail) => RelocateError::with_code(
+                                StatusCode::CONFLICT,
+                                "lan_move_node_busy",
+                                detail,
+                            ),
+                            HoldError::Unresponsive(detail) => RelocateError::with_code(
+                                StatusCode::CONFLICT,
+                                "lan_move_node_unresponsive",
+                                detail,
+                            ),
+                            HoldError::ForeignOwner(detail) => RelocateError::with_code(
+                                StatusCode::FORBIDDEN,
+                                "lan_move_foreign_owner",
+                                detail,
+                            ),
+                        })?;
+                    _idle_hold = Some(hold);
+                }
                 restart = true;
             }
             Some("managed_stopped") => {}
-            _ => return Err("无法确认设备状态，请稍后重试".into()),
+            Some("foreign_owner") => {
+                return Err(RelocateError::with_code(
+                    StatusCode::FORBIDDEN,
+                    "lan_move_foreign_owner",
+                    "本机设备归属于其他账号，无法更新此设备的连接地址",
+                ));
+            }
+            _ => return Err(RelocateError::conflict("无法确认设备状态，请稍后重试")),
         }
     }
     // For a pre-upgrade legacy `http://<LAN-IP>:<port>` workspace that had never learned a
@@ -710,11 +816,11 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         run(&old, Some("stop"))?;
     }
     drop(_idle_hold);
-    let apply = || -> Result<(), String> {
+    let apply = || -> Result<(), RelocateError> {
         let mut cfg = state.host_config.write().unwrap();
         let sessions = state.sessions.read().unwrap();
         if !t.matches(&cfg, &sessions, false) {
-            return Err(CHANGED.into());
+            return Err(RelocateError::conflict(CHANGED));
         }
         let mut next = cfg.clone();
         next.im_origin = t.origin.clone();
@@ -749,6 +855,27 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         }
         return Err(err);
     }
+    let active_version_root = crate::local_node::resolve_active_ui_bundle(
+        &state.paths,
+        &t.key,
+        state.dev_repo_root.as_deref(),
+    )
+    .ok()
+    .map(|b| b.version_root);
+    if let Err(err) = crate::updater::migrate_same_origin_trusted_release_base(
+        &state.paths,
+        active_version_root.as_deref(),
+        &old,
+        &t.origin,
+        &t.candidate_id,
+    ) {
+        append_host_log(
+            Some(&state.paths),
+            "WARN",
+            &format!("Failed to migrate trusted release base after LAN relocation: {err}"),
+        );
+    }
+    crate::updater::clear_relocated_origin_error(state, &t.key);
     let _ = write_host_state_snapshot(state);
     state.ui_bridge.notify_host_context_updated();
     let epoch = t.epoch + 1;
@@ -776,9 +903,13 @@ pub(super) async fn commit(
     };
     let _rotation = state.refresh_lock.lock().await;
     let host = state.clone();
-    match tokio::task::spawn_blocking(move || relocate(&host, t)).await {
+    let force = input.force;
+    match tokio::task::spawn_blocking(move || relocate(&host, t, force)).await {
         Ok(Ok(body)) => Json(body).into_response(),
-        Ok(Err(e)) => json_error(StatusCode::CONFLICT, e),
+        Ok(Err(e)) => match e.code {
+            Some(code) => (e.status, Json(json!({ "code": code, "detail": e.detail }))).into_response(),
+            None => json_error(e.status, e.detail),
+        },
         Err(_) => json_error(StatusCode::SERVICE_UNAVAILABLE, "更新失败，请重试"),
     }
 }
@@ -851,7 +982,7 @@ mod tests {
                 value: "t".into(),
                 expires: Instant::now() + Duration::from_secs(2),
             };
-            let result = relocate(&state, ticket).unwrap();
+            let result = relocate(&state, ticket, false).unwrap();
             assert_eq!(result["context_epoch"], epoch + 1);
             let loaded: PersistedHostConfig =
                 serde_json::from_slice(&fs::read(state.paths.host_config_path()).unwrap()).unwrap();
@@ -991,7 +1122,7 @@ mod tests {
             value: "t1".into(),
             expires: Instant::now() + Duration::from_secs(5),
         };
-        let relocated = relocate(&state, ticket).unwrap();
+        let relocated = relocate(&state, ticket, false).unwrap();
         assert_eq!(relocated["context_epoch"], epoch + 1);
         let loaded: PersistedHostConfig =
             serde_json::from_slice(&fs::read(state.paths.host_config_path()).unwrap()).unwrap();
@@ -1089,11 +1220,11 @@ mod tests {
             expires: Instant::now() + Duration::from_secs(5),
         };
         let state_for_bad = state.clone();
-        let bad_err = tokio::task::spawn_blocking(move || relocate(&state_for_bad, bad_ticket))
+        let bad_err = tokio::task::spawn_blocking(move || relocate(&state_for_bad, bad_ticket, false))
             .await
             .unwrap()
             .unwrap_err();
-        assert!(bad_err.contains("不符"), "{bad_err}");
+        assert!(bad_err.detail.contains("不符"), "{:?}", bad_err);
         assert_eq!(state.host_config.read().unwrap().im_origin, legacy_key);
         assert_eq!(
             state.sessions.read().unwrap().by_origin[legacy_key].refresh_token,
@@ -1114,7 +1245,7 @@ mod tests {
             expires: Instant::now() + Duration::from_secs(5),
         };
         let state_for_ok = state.clone();
-        let res = tokio::task::spawn_blocking(move || relocate(&state_for_ok, ok_ticket))
+        let res = tokio::task::spawn_blocking(move || relocate(&state_for_ok, ok_ticket, false))
             .await
             .unwrap()
             .unwrap();
@@ -1172,5 +1303,177 @@ mod tests {
             .iter()
             .any(|w| w.storage_key == removed_key));
         assert!(cfg.lan_id_for_key(removed_key).is_none());
+    }
+
+    #[test]
+    fn parse_hold_reply_distinguishes_busy_unresponsive_and_foreign_owner() {
+        assert!(parse_hold_reply(&json!({"id":"move","ok":true})).is_ok());
+        assert!(matches!(
+            parse_hold_reply(&json!({"id":"move","ok":false,"code":"node_busy","message":"2 tasks"})),
+            Err(HoldError::Busy(msg)) if msg.contains("2 tasks")
+        ));
+        assert!(matches!(
+            parse_hold_reply(&json!({"id":"move","ok":false,"code":"node_updating"})),
+            Err(HoldError::Busy(_))
+        ));
+        assert!(matches!(
+            parse_hold_reply(&json!({"id":"move","ok":false,"code":"foreign_owner"})),
+            Err(HoldError::ForeignOwner(_))
+        ));
+        assert!(matches!(
+            parse_hold_reply(&json!({"id":"other","ok":true})),
+            Err(HoldError::Unresponsive(_))
+        ));
+        assert!(matches!(
+            parse_hold_reply(&json!({"id":"move","ok":false,"code":"unexpected"})),
+            Err(HoldError::Unresponsive(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn relocate_force_skips_hold_on_managed_online_blocks_foreign_owner_and_migrates_same_origin_release_trust() {
+        use crate::config::DesktopCliOptions;
+        use crate::notifications::NoopUiBridge;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Seed private same-origin release trust matching `old_origin`.
+        let old_origin = "http://192.168.20.10:8000";
+        let new_origin = "http://192.168.20.20:8000";
+        let team_id = "9fe46f56-5215-4bd1-93a8-f24cbfd985d1";
+        let key = format!("lan://{team_id}");
+        fs::write(
+            paths.desktop_defaults_path(),
+            serde_json::to_vec(&json!({
+                "default_im_origin": old_origin,
+                "trusted_release_base_url": format!("{old_origin}/downloads"),
+                "allow_private_http_release_base": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Fake node CLI returning configurable ownership & logging actions.
+        let fake_repo = dir.path().join("fake-repo");
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let mode_file = dir.path().join("ownership-mode.txt");
+        let trace_file = dir.path().join("admin-trace.jsonl");
+        fs::write(&mode_file, "foreign_owner").unwrap();
+        let cli_script = format!(
+            r#"const fs = require('node:fs');
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  const ownership = fs.readFileSync({mode:?}, 'utf8').trim();
+  const body = raw.trim() ? JSON.parse(raw) : {{}};
+  fs.appendFileSync({trace:?}, JSON.stringify({{ argv: process.argv.slice(2), body }}) + '\n');
+  const isLifecycle = process.argv.includes('lifecycle');
+  const data = isLifecycle
+    ? {{ ok: true, autostart: true, running: body.action !== 'stop', active_tasks: 0 }}
+    : {{ ownership, node_name: 'test-node', running: ownership === 'managed_online' }};
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data }}) + '\n');
+}});
+"#,
+            mode = mode_file.to_string_lossy(),
+            trace = trace_file.to_string_lossy(),
+        );
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), cli_script).unwrap();
+
+        let host = start_host_server(
+            paths,
+            None,
+            Some(fake_repo),
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        let state = host.state.clone();
+        {
+            let mut cfg = state.host_config.write().unwrap();
+            cfg.workspace_mode = WorkspaceMode::Remote;
+            cfg.im_origin = old_origin.into();
+            bind(&mut cfg, &key, 1).unwrap();
+        }
+        state.sessions.write().unwrap().by_origin.insert(
+            key.clone(),
+            StoredSessionEntry {
+                user_id: "u1".into(),
+                owner_id: "u1".into(),
+                username: "alice".into(),
+                refresh_token: "rt".into(),
+                updated_at: 1,
+                cached_user: None,
+            },
+        );
+        let conn_dir = state.paths.connection_dir(&key).unwrap();
+        fs::create_dir_all(&conn_dir).unwrap();
+        write_private_json(
+            &conn_dir.join(".desktop-active.json"),
+            &json!({"managed_by":"crewden-desktop"}),
+        )
+        .unwrap();
+
+        let make_ticket = |epoch: u64| Ticket {
+            key: key.clone(),
+            origin: new_origin.into(),
+            epoch,
+            user: "u1".into(),
+            candidate_id: team_id.into(),
+            expected_id: Some(team_id.into()),
+            value: "t".into(),
+            expires: Instant::now() + Duration::from_secs(10),
+        };
+
+        // 1. foreign_owner is rejected even with force = true.
+        let epoch = state.host_config.read().unwrap().context_epoch;
+        let state_1 = state.clone();
+        let t1 = make_ticket(epoch);
+        let err = tokio::task::spawn_blocking(move || relocate(&state_1, t1, true))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(err.code, Some("lan_move_foreign_owner"));
+        assert_eq!(state.host_config.read().unwrap().im_origin, old_origin);
+
+        // 2. managed_online with unresponsive bridge fails with lan_move_node_unresponsive when force = false.
+        fs::write(&mode_file, "managed_online").unwrap();
+        let state_2 = state.clone();
+        let t2 = make_ticket(epoch);
+        let err = tokio::task::spawn_blocking(move || relocate(&state_2, t2, false))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.code, Some("lan_move_node_unresponsive"));
+
+        // 3. Seed stale release_source_untrusted error, then force = true succeeds, stops/starts node,
+        // migrates trusted release base, and clears the stale updater error.
+        let state_3 = state.clone();
+        let t3 = make_ticket(epoch);
+        let res = tokio::task::spawn_blocking(move || relocate(&state_3, t3, true))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res["context_epoch"], epoch + 1);
+        assert_eq!(state.host_config.read().unwrap().im_origin, new_origin);
+        let trust = crate::updater::load_trusted_release_config(&state.paths, None);
+        assert!(
+            trust
+                .trusted_bases
+                .iter()
+                .any(|b| b == &format!("{new_origin}/downloads/")),
+            "expected migrated base in {:?}",
+            trust.trusted_bases
+        );
+        let trace = fs::read_to_string(&trace_file).unwrap();
+        assert!(trace.contains("\"action\":\"stop\""), "{trace}");
+        assert!(trace.contains("\"action\":\"start\""), "{trace}");
     }
 }

@@ -465,16 +465,22 @@ export class RuntimePartitions {
     if (owner && this.options.retired?.(owner)) throw new Error('agent_deletion_requested');
     if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) throw new Error('Collection operations require a scoped runtime port');
     if (method === 'update.prepare') {
+      const allowUnavailable = value.allowUnavailablePartitions === true;
+      const forwardParams = { operationId: value.operationId };
       const prepared: RuntimePartition[] = [];
       try {
         for (const partition of this.partitions.values()) {
-          if (partition.state === 'dormant' && !partition.runtime.available) continue;
+          if (allowUnavailable) {
+            if (!partition.runtime.available) continue;
+          } else if (partition.state === 'dormant' && !partition.runtime.available) {
+            continue;
+          }
           prepared.push(partition);
-          const result = await partition.runtime.request(method, params) as {ready: boolean};
+          const result = await partition.runtime.request(method, forwardParams) as {ready: boolean};
           if (!result.ready) throw new Error('A runtime is busy');
         }
         return {ready: true};
-      } catch { await Promise.allSettled(prepared.map(p => p.runtime.request('update.release', params))); return {ready: false}; }
+      } catch { await Promise.allSettled(prepared.map(p => p.runtime.request('update.release', forwardParams))); return {ready: false}; }
     }
     if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {

@@ -256,6 +256,7 @@ const connection: RelaySession = createRelaySession({
   lifecycle,
   reportError,
   stopping: () => stopping,
+  updating,
   onFrame: (frame) => inbound.onFrame(frame),
   cancelInspections: () => capabilityRequests.cancelAll(),
   get agentLifecycle() {

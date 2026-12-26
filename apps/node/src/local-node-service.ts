@@ -1,5 +1,6 @@
 import { type AgentDeletionLedger } from './agent-deletion.js';
 import { randomUUID } from 'node:crypto';
+import { isPrivateLanHttpOrigin } from './bootstrap.js';
 import { type NodeConfiguration } from './configuration.js';
 import { type ModelSetup } from './model-setup.js';
 import { LocalNodeBridge } from './local-bridge.js';
@@ -29,7 +30,7 @@ interface LocalOptions {
   updating(): boolean;
   stopping(): boolean;
   trackAdmission<T>(action: () => Promise<T>): Promise<T>;
-  prepareChange(operationId: string): Promise<boolean>;
+  prepareChange(operationId: string, opts?: { allowUnavailablePartitions?: boolean }): Promise<boolean>;
   resumeChange(operationId: string): Promise<void>;
   reportError(error: unknown): void;
   activeProductTasks(): number;
@@ -233,14 +234,15 @@ export function createLocalNodeService(options: LocalOptions) {
       subscribe: (observerId, agentId, send) => localWorkHub.subscribe(observerId, agentId, send),
     },
     holdLanMove: async () => {
-      if (!lan || options.updating() || options.stopping()) return;
+      const lanEligible = Boolean(lan || isPrivateLanHttpOrigin(config.im_service.url));
+      if (!lanEligible || options.updating() || options.stopping()) return;
       const operationId = randomUUID();
       const release = () => {
         if (!options.stopping()) void resumeChange(operationId).catch(reportError);
       };
       let ready = false;
       try {
-        ready = await prepareChange(operationId);
+        ready = await prepareChange(operationId, { allowUnavailablePartitions: true });
         if (ready) return release;
       } finally {
         if (!ready) release();

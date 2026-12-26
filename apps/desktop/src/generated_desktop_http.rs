@@ -744,7 +744,7 @@ pub(super) fn valid_updater_reply(v: &Value) -> bool {
         && obj.get("capsule_dismissed").is_some_and(|v| v.is_boolean())
         && obj.get("active_ui_sha256").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("reload_generation").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
-        && obj.get("error_code").is_some_and(|v| matches!(v.as_str(), Some("network_unreachable" | "manifest_verification_failed" | "verification_failed" | "disk_or_unpack_failed" | "installer_network_interrupted" | "installer_http_error" | "installer_unexpected_content" | "installer_size_mismatch" | "installer_hash_mismatch" | "installer_write_failed" | "installer_launch_failed" | "switch_rolled_back")) || v.is_null())
+        && obj.get("error_code").is_some_and(|v| matches!(v.as_str(), Some("network_unreachable" | "manifest_verification_failed" | "release_source_untrusted" | "verification_failed" | "disk_or_unpack_failed" | "installer_network_interrupted" | "installer_http_error" | "installer_unexpected_content" | "installer_size_mismatch" | "installer_hash_mismatch" | "installer_write_failed" | "installer_launch_failed" | "switch_rolled_back")) || v.is_null())
         && obj.get("last_checked_at").is_some_and(|v| v.is_string() || v.is_null()))
 }
 

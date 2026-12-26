@@ -95,8 +95,10 @@ fn advances_active_pointers_on_new_installer_seed_while_preserving_ota_updates_a
     assert!(!trust.trusted_bases.iter().any(|url| url == receiver));
 
     fs::remove_file(defaults).unwrap();
+    fs::write(paths.trusted_release_overrides_path(), r#"{"entries":[]}"#).unwrap();
     sync_seed_desktop_defaults(&paths, Some(&seed_official));
     assert!(!paths.desktop_defaults_path().exists());
+    assert!(!paths.trusted_release_overrides_path().exists());
 
     // 2. Prepare ready versions sha_v1, sha_ota, sha_v2
     let make_ready_version = |sha: &str| {

@@ -34,7 +34,8 @@ export async function bootstrapNode(origin: string, path?: string, lanImId?: str
   return NodeConfiguration.read(configPath);
 }
 
-function isPrivateLanHttpOrigin(origin: string): boolean {
+/** Check whether an origin is a canonical RFC1918 private IPv4 HTTP origin. */
+export function isPrivateLanHttpOrigin(origin: string): boolean {
   let url: URL;
   try {
     url = new URL(origin);
