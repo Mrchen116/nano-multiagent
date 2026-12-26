@@ -30,10 +30,63 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+.skill-row-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.skill-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+  border: 1px solid #ddd2ff;
+}
+.skill-lock-tag.is-muted {
+  background: #f3f4f6;
+  color: var(--im-text-muted);
+  border-color: #d8dce3;
+}
 .skill-row p { margin: 3px 0 0; color: var(--im-text-muted); font-size: 13px; }
-.skill-toggle { display: grid; place-items: center; min-height: 44px; min-width: 44px; flex-shrink: 0; }
-.skill-toggle:disabled { opacity: .6; }
-.skill-toggle span { background: #adb3c1; padding: 3px; width: 38px; border-radius: 16px; }
-.skill-toggle span::before { content: ""; display: block; background: white; width: 16px; height: 16px; border-radius: 50%; }
-.skill-toggle[aria-pressed=true] span { background: var(--im-accent); }
-.skill-toggle[aria-pressed=true] span::before { transform: translateX(16px); }
+.skill-toggle { display: grid; place-items: center; min-height: 44px; min-width: 44px; flex-shrink: 0; cursor: pointer; }
+.skill-toggle[data-locked="true"] { cursor: pointer; }
+.skill-toggle:disabled { opacity: .6; cursor: default; }
+.skill-toggle span {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: #adb3c1;
+  border: 1px solid transparent;
+  padding: 2px;
+  width: 40px;
+  height: 22px;
+  border-radius: 16px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.skill-toggle span::before {
+  content: "";
+  display: block;
+  background: white;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+.skill-toggle[aria-pressed=true]:not([data-locked="true"]) span { background: var(--im-accent); }
+.skill-toggle[aria-pressed=true] span::before { transform: translateX(18px); }
+.skill-toggle-lock { position: absolute; pointer-events: none; }
+.skill-toggle[data-locked="true"][aria-pressed=true] span {
+  background: #ede9fe;
+  border-color: #b8a3ff;
+}
+.skill-toggle[data-locked="true"][aria-pressed=true] span::before { background: var(--im-accent); }
+.skill-toggle[data-locked="true"][aria-pressed=true] .skill-toggle-lock { left: 5px; color: var(--im-accent); }
+.skill-toggle[data-locked="true"][aria-pressed=false] span {
+  background: #eef0f4;
+  border-color: #d0d5dd;
+}
+.skill-toggle[data-locked="true"][aria-pressed=false] span::before { background: #9ca3af; }
+.skill-toggle[data-locked="true"][aria-pressed=false] .skill-toggle-lock { right: 5px; color: #6b7280; }

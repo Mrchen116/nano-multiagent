@@ -2150,7 +2150,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       </div>}
       <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : editing ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
-          <AgentWorkPanel agentId={agentId} agentName={draft.display_name} agentStatus={detailDisplayStatus} />
+          <AgentWorkPanel agentId={agentId} agentName={draft.display_name} agentStatus={detailDisplayStatus} canManage />
         ) : activeSection === "skills" ? (
           <AgentSkillsUsagePanel agentId={agentId} />
         ) : activeSection === "plugins" && !isExternalCli ? (
@@ -2443,7 +2443,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                   </button>
                 ) : undefined
               }
-              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
+              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools, features, effectiveFeatures)}
               isLoading={detailQuery.isLoading}
               errorMessage={detailQuery.isError ? queryErrorDetail : null}
               onRetry={() => void detailQuery.refetch()}

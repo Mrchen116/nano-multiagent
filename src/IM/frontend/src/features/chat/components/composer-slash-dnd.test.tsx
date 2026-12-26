@@ -251,3 +251,147 @@ describe("ChatComposer @Agent / chaining and empty-match Enter", () => {
     expect(onSubmit).toHaveBeenCalledWith(false);
   });
 });
+
+describe("ChatComposer dynamic /new filtering and directControlCommand gating", () => {
+  const MIXED_CANDIDATES: MentionCandidate[] = [
+    { user_id: "u_global_a", agent_id: "a_global_a", display_name: "GlobalA", initials: "GA", status: "online" },
+    { user_id: "u_global_b", agent_id: "a_global_b", display_name: "GlobalB", initials: "GB", status: "online" },
+    { user_id: "u_st", agent_id: "a_st", display_name: "SingleA", initials: "SA", status: "online" },
+    { user_id: "u_human", display_name: "Alice", initials: "AL", status: "online" },
+  ];
+
+  function renderComposer(props: {
+    draft: string;
+    isGroup: boolean;
+    draftMentions?: DraftMention[];
+    singleThreadAgentIds: ReadonlySet<string>;
+    conversationAgentIds: readonly string[];
+  }) {
+    const inputRef = createRef<HTMLTextAreaElement>();
+    return render(
+      <ChatComposer
+        draftScopeKey="conv-filter"
+        isGroup={props.isGroup}
+        isMobile={false}
+        visible
+        placeholder="Type"
+        cancelReplyLabel="Cancel"
+        inputRef={inputRef}
+        draft={props.draft}
+        draftMentions={props.draftMentions ?? []}
+        pending={[]}
+        uploads={[]}
+        retryClock={0}
+        slashDismissed={false}
+        mentionCandidates={MIXED_CANDIDATES}
+        slashSkills={SKILLS}
+        slashCommands={[]}
+        singleThreadAgentIds={props.singleThreadAgentIds}
+        conversationAgentIds={props.conversationAgentIds}
+        renderReplyPreview={() => null}
+        onDraftPatch={vi.fn()}
+        onAddFiles={vi.fn()}
+        onRemovePending={vi.fn()}
+        onRemoveUpload={vi.fn()}
+        onRetryUpload={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+    );
+  }
+
+  it("hides /new and keeps empty picker open on full /new in Global/PA direct chat", () => {
+    const { rerender } = renderComposer({
+      draft: "/",
+      isGroup: false,
+      singleThreadAgentIds: new Set(["a_st"]),
+      conversationAgentIds: ["a_global_a"],
+    });
+    expect(screen.getByText("/stop")).toBeInTheDocument();
+    expect(screen.getByText("/compact")).toBeInTheDocument();
+    expect(screen.queryByText("/new")).not.toBeInTheDocument();
+
+    const inputRef = createRef<HTMLTextAreaElement>();
+    rerender(
+      <ChatComposer
+        draftScopeKey="conv-filter"
+        isGroup={false}
+        isMobile={false}
+        visible
+        placeholder="Type"
+        cancelReplyLabel="Cancel"
+        inputRef={inputRef}
+        draft="/new"
+        draftMentions={[]}
+        pending={[]}
+        uploads={[]}
+        retryClock={0}
+        slashDismissed={false}
+        mentionCandidates={MIXED_CANDIDATES}
+        slashSkills={SKILLS}
+        slashCommands={[]}
+        singleThreadAgentIds={new Set(["a_st"])}
+        conversationAgentIds={["a_global_a"]}
+        renderReplyPreview={() => null}
+        onDraftPatch={vi.fn()}
+        onAddFiles={vi.fn()}
+        onRemovePending={vi.fn()}
+        onRemoveUpload={vi.fn()}
+        onRetryUpload={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+    );
+    // Picker remains open with empty match rather than silently closing via directControlCommand.
+    expect(screen.getByText(/No matching|没有匹配/)).toBeInTheDocument();
+  });
+
+  it("shows /new and supports directControlCommand for single_thread direct chats", () => {
+    renderComposer({
+      draft: "/",
+      isGroup: false,
+      singleThreadAgentIds: new Set(["a_st"]),
+      conversationAgentIds: ["a_st"],
+    });
+    expect(screen.getByText("/new")).toBeInTheDocument();
+  });
+
+  it("gates /new accurately for multi-mention @GlobalA @GlobalB /, mixed @GlobalA @SingleA /, and human-only @Alice /", () => {
+    // 1. Multiple leading global agents in a mixed group -> hide /new
+    const { unmount } = renderComposer({
+      draft: "@GlobalA @GlobalB /",
+      isGroup: true,
+      draftMentions: [
+        { label: "@GlobalA", type: "user", target_id: "u_global_a", start: 0, end: 8 },
+        { label: "@GlobalB", type: "user", target_id: "u_global_b", start: 9, end: 17 },
+      ],
+      singleThreadAgentIds: new Set(["a_st"]),
+      conversationAgentIds: ["a_global_a", "a_global_b", "a_st"],
+    });
+    expect(screen.queryByText("/new")).not.toBeInTheDocument();
+    expect(screen.getByText("/stop")).toBeInTheDocument();
+    unmount();
+
+    // 2. Leading mentions include at least one single_thread agent -> show /new
+    const second = renderComposer({
+      draft: "@GlobalA @SingleA /",
+      isGroup: true,
+      draftMentions: [
+        { label: "@GlobalA", type: "user", target_id: "u_global_a", start: 0, end: 8 },
+        { label: "@SingleA", type: "user", target_id: "u_st", start: 9, end: 17 },
+      ],
+      singleThreadAgentIds: new Set(["a_st"]),
+      conversationAgentIds: ["a_global_a", "a_global_b", "a_st"],
+    });
+    expect(screen.getByText("/new")).toBeInTheDocument();
+    second.unmount();
+
+    // 3. Human-only leading mention -> hide /new even if group has a single_thread agent
+    renderComposer({
+      draft: "@Alice /",
+      isGroup: true,
+      draftMentions: [{ label: "@Alice", type: "user", target_id: "u_human", start: 0, end: 6 }],
+      singleThreadAgentIds: new Set(["a_st"]),
+      conversationAgentIds: ["a_global_a", "a_st"],
+    });
+    expect(screen.queryByText("/new")).not.toBeInTheDocument();
+  });
+});

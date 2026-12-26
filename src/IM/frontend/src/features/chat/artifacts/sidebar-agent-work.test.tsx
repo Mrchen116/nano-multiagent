@@ -116,14 +116,15 @@ function makeWorkView(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function Harness({ openFileOnClick = false, manageable = true }: { openFileOnClick?: boolean; manageable?: boolean }) {
+function Harness({ openFileOnClick = false, manageable = true, seedConversations }: { openFileOnClick?: boolean; manageable?: boolean; seedConversations?: unknown[] }) {
   const ws = useArtifactWorkspace();
   const qc = useQueryClient();
   useEffect(() => {
-    qc.setQueryData(["chat", "conversations"], [
-      { id: "c_jqhq3e", type: "direct", title: "Personal Agent", participants: [] },
-    ]);
-  }, [qc]);
+    qc.setQueryData(
+      ["chat", "conversations"],
+      seedConversations ?? [{ id: "c_jqhq3e", type: "direct", title: "Personal Agent", participants: [] }],
+    );
+  }, [qc, seedConversations]);
 
   const actor = { type: "agent" as const, id: "pa-1", display_name: "Personal Agent", role: manageable ? ("personal" as const) : undefined };
   const anchor = { actor, element: document.createElement("button") };
@@ -240,10 +241,12 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(screen.getByText("正在检查服务端日志，马上定位超时原因。")).toBeVisible();
     expect(screen.getByTestId("sidebar-work-open-full")).toHaveAttribute("href", "/settings/agents/pa-1?view=work");
 
-    // Strictly read-only: no textbox or send button inside sidebar work
+    // Strictly read-only stream input: no textbox or send button inside sidebar work;
+    // Owner with active Stop button sees live green dot + "实时工作流" (not contradictory "只读工作流")
     const workPane = screen.getByTestId("sidebar-agent-work");
     expect(workPane.querySelector("input, textarea")).toBeNull();
-    expect(screen.getByTestId("sidebar-work-readonly-footer")).toHaveTextContent("只读工作流");
+    expect(screen.getByTestId("sidebar-work-readonly-footer")).toHaveTextContent("实时工作流");
+    expect(screen.getByTestId("sidebar-work-live-dot")).toBeVisible();
 
     // Owner sees Stop button -> confirm dialog -> POST /work/cancel
     fireEvent.click(screen.getByTestId("sidebar-work-stop-btn"));
@@ -300,6 +303,8 @@ describe("Sidebar Agent Work & Popover integration", () => {
     fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
     expect(await screen.findByTestId("sidebar-agent-work")).toBeVisible();
     expect(screen.queryByTestId("sidebar-work-stop-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-work-live-dot")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-work-readonly-footer")).toHaveTextContent("只读工作流");
     expect(screen.getByTestId("sidebar-work-turn-status")).toHaveTextContent("已中断");
   });
 
@@ -640,5 +645,171 @@ describe("Sidebar Agent Work & Popover integration", () => {
     fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
     await screen.findByTestId("sidebar-agent-work");
     expect(screen.queryByText(/该助手当前存在运行异常/)).toBeNull();
+  });
+
+  it("distinguishes left-pane 1:1 DM vs group chat, non-owner visitor, and historical pending approvals (R2-R1)", async () => {
+    const ownerDmConv = {
+      id: "dm-pa-1",
+      type: "direct",
+      direct_kind: "user-agent",
+      title: "阿星",
+      participants: [
+        { type: "user", id: "user-1", user_id: "user-1", display_name: "You" },
+        { type: "agent", id: "pa-1", display_name: "阿星" },
+      ],
+    };
+    const groupConv = {
+      id: "grp-1",
+      type: "group",
+      direct_kind: null,
+      title: "产品研发群",
+      participants: [
+        { type: "user", id: "user-1", user_id: "user-1", display_name: "You" },
+        { type: "agent", id: "pa-1", display_name: "阿星" },
+      ],
+    };
+
+    const makePermView = (turnStatus: string, nodeState: "online" | "offline" = "online") =>
+      makeWorkView({
+        node_connection_state: nodeState,
+        main_execution: turnStatus === "waiting_permission" ? "waiting_permission" : "idle",
+        turns: [
+          {
+            session_id: "main-1",
+            turn_id: "t-perm",
+            seq: 1,
+            status: turnStatus,
+            elapsed_ms: 1200,
+            usage: null,
+            next_items_cursor: null,
+            items: [
+              {
+                item_id: "perm:1",
+                seq: 1,
+                kind: "permission",
+                payload: { tool_name: "bash", status: "pending" },
+              },
+            ],
+          },
+        ],
+      });
+
+    // 1. Active pending in Owner's group chat -> cross-chat copy + "去私聊处理 →" jump
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null,
+          main_execution: "waiting_permission", node_connection_state: "online", record_sync_state: "current",
+          running_count: 1, waiting_permission_count: 1, sessions: [],
+        }));
+      }
+      return new Response(JSON.stringify(makePermView("waiting_permission")));
+    });
+
+    const onNav = vi.fn();
+    const { unmount } = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: (
+          <ArtifactWorkspaceProvider
+            conversationId="grp-1"
+            activeConversation={groupConv as never}
+            onNavigateConversation={onNav}
+            inventory={[]}
+          >
+            <Harness manageable seedConversations={[ownerDmConv, groupConv]} />
+          </ArtifactWorkspaceProvider>
+        ),
+      }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const notice1 = await screen.findByTestId("sidebar-work-permission-readonly");
+    expect(notice1).toHaveClass("saw-readonly-notice--pending");
+    expect(notice1).toHaveTextContent(/1:1 私聊处理/);
+    fireEvent.click(screen.getByTestId("sidebar-work-permission-go-dm"));
+    expect(onNav).toHaveBeenCalledWith("dm-pa-1");
+    unmount();
+
+    // 2. Active pending when left pane IS Owner's 1:1 DM -> "请在左侧聊天处理", no DM jump button
+    const second = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: (
+          <ArtifactWorkspaceProvider
+            conversationId="dm-pa-1"
+            activeConversation={ownerDmConv as never}
+            onNavigateConversation={onNav}
+            inventory={[]}
+          >
+            <Harness manageable seedConversations={[ownerDmConv, groupConv]} />
+          </ArtifactWorkspaceProvider>
+        ),
+      }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const notice2 = await screen.findByTestId("sidebar-work-permission-readonly");
+    expect(notice2).toHaveTextContent(/请在左侧聊天处理/);
+    expect(screen.queryByTestId("sidebar-work-permission-go-dm")).not.toBeInTheDocument();
+    second.unmount();
+
+    // 3. Active pending for non-Owner visitor -> "等待管理者审批：bash（将由助手管理者在其私聊处理）"
+    const third = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: (
+          <ArtifactWorkspaceProvider
+            conversationId="grp-1"
+            activeConversation={groupConv as never}
+            inventory={[]}
+          >
+            <Harness manageable={false} seedConversations={[ownerDmConv, groupConv]} />
+          </ArtifactWorkspaceProvider>
+        ),
+      }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const notice3 = await screen.findByTestId("sidebar-work-permission-readonly");
+    expect(notice3).toHaveTextContent(/等待管理者审批：bash（将由助手管理者在其私聊处理）/);
+    expect(screen.queryByTestId("sidebar-work-permission-go-dm")).not.toBeInTheDocument();
+    third.unmount();
+
+    // 4. Historical completed turn with residual `pending` (R2-R1) -> neutral, no amber, no DM jump
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null,
+          main_execution: "idle", node_connection_state: "online", record_sync_state: "current",
+          running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      return new Response(JSON.stringify(makePermView("completed")));
+    });
+    const fourth = renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: (
+          <ArtifactWorkspaceProvider
+            conversationId="grp-1"
+            activeConversation={groupConv as never}
+            onNavigateConversation={onNav}
+            inventory={[]}
+          >
+            <Harness manageable seedConversations={[ownerDmConv, groupConv]} />
+          </ArtifactWorkspaceProvider>
+        ),
+      }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    const notice4 = await screen.findByTestId("sidebar-work-permission-readonly");
+    expect(notice4).not.toHaveClass("saw-readonly-notice--pending");
+    expect(notice4).toHaveTextContent(/历史未结算审批记录：bash/);
+    expect(screen.queryByTestId("sidebar-work-permission-go-dm")).not.toBeInTheDocument();
+    fourth.unmount();
   });
 });

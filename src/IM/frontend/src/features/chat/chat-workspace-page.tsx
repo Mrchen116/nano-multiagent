@@ -160,8 +160,30 @@ export function ChatWorkspacePage() {
     conversationWorkCandidates, defaultTerminalAgentId
   } = useChatArtifacts({
     conversationId, viewer, selfUserId, displayConversation, contactsQuery, publicAgents,
+    ownedAgents: agentsQuery.data, personalAgentId: personalBinding?.agent_id ?? null,
     displayedTimeline
   });
+  const singleThreadAgentIds = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const agent of publicAgents) {
+      if (agent.agent_id && agent.work_mode === "single_thread" && agent.role !== "personal") ids.add(agent.agent_id);
+    }
+    for (const agent of agentsQuery.data ?? []) {
+      if (agent.agent_id && agent.work_mode === "single_thread") ids.add(agent.agent_id);
+    }
+    if (personalBinding?.agent_id) ids.delete(personalBinding.agent_id);
+    return ids;
+  }, [publicAgents, agentsQuery.data, personalBinding?.agent_id]);
+  const conversationAgentIds = useMemo<string[]>(() => {
+    if (!displayConversation) return [];
+    const ids: string[] = [];
+    for (const participant of displayConversation.participants ?? []) {
+      if (participant.type === "agent" && !participant.is_deleted && participant.id && !ids.includes(participant.id)) {
+        ids.push(participant.id);
+      }
+    }
+    return ids;
+  }, [displayConversation]);
   const {
     browserOffline, retireConversationReads, closeDeniedConversation, recheckActiveMembership
   } = useChatStream({
@@ -363,10 +385,12 @@ export function ChatWorkspacePage() {
     <AvatarIdentities actors={workspaceActors} source="members">
     <ArtifactWorkspaceProvider
       conversationId={displayConversation?.id ?? null}
+      activeConversation={displayConversation}
       conversationSupportsAnnotations={Boolean(displayConversation && !displayConversation.external_source)}
       inventory={conversationArtifacts}
       workCandidates={conversationWorkCandidates}
       defaultTerminalAgentId={defaultTerminalAgentId}
+      onNavigateConversation={id => navigate(getConversationTargetUrl(id))}
       onPanelOpen={handleArtifactPanelOpen}
       onTabClosed={handleSidebarTabClosed}
     >
@@ -619,6 +643,8 @@ export function ChatWorkspacePage() {
             onComposeMessage={handleComposeMessage}
             slashSkills={slashSkills}
             slashCommands={slashCommands}
+            singleThreadAgentIds={singleThreadAgentIds}
+            conversationAgentIds={conversationAgentIds}
             configLabel={isPersonalConversation ? undefined : headerAgentContext.agentId && !publicAgents.some(a => a.agent_id === headerAgentContext.agentId && (a.owner_user_id ?? a.owner_id) === selfUserId) ? t("agents.publicProfile") : undefined}
             nodeName={headerAgentContext.nodeName}
             nodeStatus={headerAgentContext.nodeStatus}

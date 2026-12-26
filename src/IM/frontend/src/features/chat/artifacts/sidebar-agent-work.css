@@ -744,12 +744,38 @@
 .saw-readonly-notice {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--im-surface-2) 72%, transparent);
   color: var(--im-text-muted);
   font-size: 12px;
+}
+
+.saw-readonly-notice--pending {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+
+.saw-perm-dm-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #fcd34d;
+  background: #fff;
+  color: #92400e;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.saw-perm-dm-btn:hover {
+  background: #fef3c7;
 }
 
 .saw-turn-error {
@@ -853,6 +879,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.saw-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+  flex-shrink: 0;
+  animation: saw-pulse 1.6s ease-in-out infinite;
 }
 
 .saw-spin {

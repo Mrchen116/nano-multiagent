@@ -117,6 +117,8 @@ export function MessagePane({
   onCredentialConverged,
   slashSkills = [],
   slashCommands = [],
+  singleThreadAgentIds,
+  conversationAgentIds,
   nodeName,
   nodeStatus = "offline",
   headerAgentHealth,
@@ -678,6 +680,8 @@ export function MessagePane({
           mentionCandidates={mentionCandidates}
           slashSkills={slashSkills}
           slashCommands={slashCommands}
+          singleThreadAgentIds={singleThreadAgentIds}
+          conversationAgentIds={conversationAgentIds}
           onDraftPatch={editDraft}
           onAddFiles={handleAdd}
           onRemoveUpload={removeUpload}
@@ -723,6 +727,7 @@ export function MessagePane({
           visitKey={threadVisitKey} slot3Superseded={slot3Superseded}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
+          singleThreadAgentIds={singleThreadAgentIds} conversationAgentIds={conversationAgentIds}
           uploadAttachment={uploadAttachment}
           isMobile={isMobile} remoteEnabled={remoteEnabled} allowSavedHistory={allowSavedHistory} isOffline={isOffline}
           readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}

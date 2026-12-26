@@ -23,6 +23,8 @@ export interface SlashPickerProps {
   isMobile?: boolean;
   /** Leading targeted Agent ID when `/` follows a single bound `@Agent ` mention. */
   leadingAgentId?: string | null;
+  /** Whether `/new` should be included for the active target agent(s). */
+  allowNewCommand?: boolean;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
   ownerInputRef?: RefObject<HTMLElement | null>;
   /** Optional ref attached directly to the floating picker root (avoids in-flow wrapper jitter). */
@@ -53,6 +55,7 @@ export function SlashPicker({
   isGroup,
   isMobile = false,
   leadingAgentId = null,
+  allowNewCommand = true,
   ownerInputRef,
   containerRef,
   onSelect,
@@ -74,8 +77,9 @@ export function SlashPicker({
           compact: t("chat.slash.compactDesc"),
         },
         leadingAgentId,
+        allowNewCommand,
       }),
-    [skills, dynamicCommands, query, skillMode, isGroup, leadingAgentId, t],
+    [skills, dynamicCommands, query, skillMode, isGroup, leadingAgentId, allowNewCommand, t],
   );
 
   const [highlighted, setHighlighted] = useState(0);

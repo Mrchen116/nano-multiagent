@@ -56,6 +56,10 @@ export interface MessagePaneProps {
   slashSkills?: SlashSkillCandidate[];
   /** feat-517: authoritative dynamic commands supplied by the active Agent runtime. */
   slashCommands?: SlashCommandCandidate[];
+  /** Known `single_thread` agent IDs used to gate `/new` in slash completion. */
+  singleThreadAgentIds?: ReadonlySet<string>;
+  /** Active non-deleted agent IDs participating in this conversation. */
+  conversationAgentIds?: readonly string[];
   nodeName?: string | null;
   nodeStatus?: "online" | "offline" | "degraded";
   headerAgentHealth?: import("../chat-types").AgentHealthSummary | null;

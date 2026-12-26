@@ -2,6 +2,8 @@ import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "../../../i18n";
 import { AccessFilters, AccessHeader, AccessRow } from "./access-list";
 
+export type ToolLockCategory = "fixed" | "feature" | "plugin";
+
 export type PillOption = {
   name: string;
   description?: string;
@@ -9,6 +11,8 @@ export type PillOption = {
   enabled?: boolean | null;
   plugin_bundle?: string | null;
   plugin_title?: string | Record<string, string> | null;
+  locked?: boolean;
+  lockCategory?: ToolLockCategory;
 };
 
 type PillSelectorProps = {
@@ -69,9 +73,43 @@ export function PillSelector({
     onChange(isOn ? selected.filter((n) => n !== opt.name) : [...selected, opt.name]);
   }
 
+  function lockMeta(opt: PillOption): { locked: boolean; lockedTag?: string } {
+    const category: ToolLockCategory | undefined =
+      opt.lockCategory ??
+      (opt.source_group === "workspace"
+        ? "plugin"
+        : fixed.includes(opt.name)
+          ? "fixed"
+          : undefined);
+    const locked = opt.locked ?? Boolean(category);
+    const lockedTag =
+      category === "plugin"
+        ? (zh ? "插件" : "Plugin")
+        : category === "feature"
+          ? (zh ? "特性依赖" : "Feature")
+          : category === "fixed"
+            ? (zh ? "基础" : "Core")
+            : undefined;
+    return { locked, lockedTag };
+  }
+
+  function searchableValues(opt: PillOption, lockedTag?: string): Array<string | null | undefined> {
+    const pluginTitles =
+      typeof opt.plugin_title === "string"
+        ? [opt.plugin_title]
+        : opt.plugin_title && typeof opt.plugin_title === "object"
+          ? Object.values(opt.plugin_title)
+          : [];
+    return [opt.name, opt.description, lockedTag, opt.plugin_bundle, ...pluginTitles];
+  }
+
   const term = search.trim().toLocaleLowerCase();
-  const visible = options.filter(opt => (!enabledOnly || isSelected(opt)) &&
-    (!term || [opt.name, opt.description].some(value => value?.toLocaleLowerCase().includes(term))));
+  const visible = options.filter(opt => {
+    if (enabledOnly && !isSelected(opt)) return false;
+    if (!term) return true;
+    const { lockedTag } = lockMeta(opt);
+    return searchableValues(opt, lockedTag).some(value => value?.toLocaleLowerCase().includes(term));
+  });
 
   return (
     <div className="im-agent-field skill-selector">
@@ -93,10 +131,14 @@ export function PillSelector({
             <AccessFilters kind="tools" search={search} onSearch={setSearch} enabledOnly={enabledOnly} onFilter={setEnabledOnly} />
             <div data-testid={testId} className="skill-results" role="group" tabIndex={0} aria-label={label}>
               {visible.length === 0 && <p role="status">{zh ? "没有匹配的工具" : "No matching tools"}</p>}
-              {visible.map(opt => (
-                <AccessRow key={opt.name} name={opt.name} description={opt.description}
-                  enabled={isSelected(opt)} readOnly={readOnly} onToggle={() => toggle(opt)} />
-              ))}
+              {visible.map(opt => {
+                const { locked, lockedTag } = lockMeta(opt);
+                return (
+                  <AccessRow key={opt.name} name={opt.name} description={opt.description}
+                    enabled={isSelected(opt)} readOnly={readOnly} locked={locked} lockedTag={lockedTag}
+                    onToggle={() => toggle(opt)} />
+                );
+              })}
             </div>
           </>
         )}
