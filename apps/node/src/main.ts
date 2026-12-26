@@ -409,6 +409,7 @@ product = new SingleThread({
     }
   },
 });
+schedule.setTimeZoneProvider(() => paRuntime.proactive.effectiveTimeZone());
 const { scheduleDeletions, syncRuntimeTimeZone } = installProductBridge({
   agents,
   config,

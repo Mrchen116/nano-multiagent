@@ -38,6 +38,7 @@ import { nodeShutdown } from './input-evidence.js';
 import { isHumanSource, isIdleRestartNotice, isPrincipalSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
+import { shouldDeferProactiveNightly, type DreamingHandoffSnapshot } from '@nano/cli-runtime';
 import type {
   AgentConfiguration as ProductAgentConfiguration, PersonalAgentIdentity,
   RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage,
@@ -1099,6 +1100,13 @@ export default class NanoRuntime {
       return preview(config, cwd);
     });
     handle('knowledge.usage', async value => (await knowledge).usage((value as { agentId: string }).agentId));
+    handle('knowledge.dreaming.handoff.export', async value => ({
+      snapshot: await (await knowledge).dreaming.exportHandoff((value as { agentId: string }).agentId),
+    }));
+    handle('knowledge.dreaming.handoff.import', async value => {
+      const { agentId, snapshot } = value as { agentId: string; snapshot: DreamingHandoffSnapshot };
+      return (await knowledge).dreaming.importHandoff(agentId, snapshot);
+    });
     type WorkRead = {sessionId:string; launchHistoryCursor?:number; afterSeq?:number; replayFrom?:number; modelVersion?:string; stoppedRevision?:number};
     const disabling = new Map<string, Promise<{confirmed: boolean}>>();
     const workBinding = async ({sessionId, stoppedRevision}: WorkRead) => {
@@ -2357,7 +2365,7 @@ export default class NanoRuntime {
         const knowledgeSvc = await this.knowledgeRuntime;
         if (input.source.channel === 'proactive_nightly') {
           const ds = await knowledgeSvc.dreaming.nightlyStatus(config.agentId, this.clockNow());
-          if (!ds.completed && ds.failures < 3 && (ds.retryAt ?? 0) < ds.nightWindowEndAt) {
+          if (shouldDeferProactiveNightly(ds)) {
             void knowledgeSvc.dreaming.tick(config.agentId, this.clockNow()).catch(() => {});
             return { accepted: false, busy: true };
           }

@@ -152,6 +152,9 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
     `## Long-Term Memory Entry (${join(agentHome, 'memory', 'MEMORY.md')})`,
     'This is a snapshot. Apply clear standing preferences directly. For precise details, conflicts or missing clues, follow links and consult _index.md. Search matches only locate pages. Read the complete relevant section for caveats, exceptions and later corrections. For drafts, check linked audience and format preferences as well as subject facts. Prefer live evidence for mutable facts. Keep internal paths and private links out of external replies.',
     'Apply corrections and stop-use requests immediately within their scope. After a memory update, reopen affected pages. Only Dreaming writes formal memory.',
+    ...(isPersonal || mode === 'global'
+      ? ['Never read or search for knowledge/proactivity-signals.md; it is a background Dreaming observation pool. Rely on confirmed preferences in MEMORY.md.']
+      : []),
   ];
   if (enabledTools.includes('memory_maintenance')) memory.push(
     'When explicitly asked to remember or organize now, use memory_maintenance run with request_ref from the actual requesting message. Check the receipt and changed pages before claiming the fact was saved.',

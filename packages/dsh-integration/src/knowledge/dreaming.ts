@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_DREAMING_SCHEDULE, isHumanProposalDecision } from '@nano/product-contracts';
+import { DEFAULT_DREAMING_SCHEDULE } from '@nano/product-contracts';
 import { definitionsForRole, effectiveCapabilityFeatures } from '@nano/product-contracts/capabilities';
+import {
+  canonicalDreamingTimeZone,
+  computeDreamingNightlyStatus,
+  cycleSlotKey,
+  evaluateDreamingTiming,
+  isHumanTaskRecord,
+  isInitialSeedMemory,
+  mergeDreamingScheduleHandoff,
+  nextDreamingRetryAt,
+  shouldDeferLowVolumeCycle,
+  type DreamingHandoffSnapshot,
+  type DreamingNightlyStatus,
+} from '@nano/cli-runtime';
 import { lstat, mkdir, readFile, realpath, writeFile, readdir, chmod, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -16,11 +29,10 @@ import type { DocumentMemory } from './document-memory.js';
 import { MemorySources, commitSourceRange, selectChildMaterial, renderSessionMaterials, type ChildMaterial, type CycleTarget, type FrozenBatch } from './memory-sources.js';
 import { dreamingDomain, dreamingStageTitles, type DreamingOwner, type DreamingPendingTaskContext, type DreamingRun, type TaskSummary } from './dreaming-state.js';
 import {
-  legacyInitialSeedMarker,
-  memoryInitialSeedMarker,
   proactivityPolicyLimit,
   type MemoryDocuments,
 } from './memory-documents.js';
+export { isInitialSeedMemory };
 import { MEMORY_INDEX_FILENAME } from './memory-index.js';
 import { sameCanonicalPath } from './role-document.js';
 import { atomicWrite } from './files.js';
@@ -81,56 +93,7 @@ interface Active {
   finalized?: boolean;
 }
 const key = (id: string) => Buffer.from(id).toString('base64url');
-const retryDelays = [300000, 1800000, 7200000];
 const summaryKey = (agentId: string, sessionId: string) => key(`${agentId}:${sessionId}`);
-
-function canonicalTimeZone(raw?: string): string {
-  for (const candidate of [raw, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC']) {
-    if (!candidate) continue;
-    try { return new Intl.DateTimeFormat('en-US', { timeZone: candidate }).resolvedOptions().timeZone; }
-    catch { /* Ignore malformed zone strings and fall back to host timezone. */ }
-  }
-  return 'UTC';
-}
-
-function localCalendarParts(ms: number, timeZone: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
-  const hour = get('hour');
-  return { year: get('year'), month: get('month'), day: get('day'), hour: hour === 24 ? 0 : hour, minute: get('minute'), second: get('second') };
-}
-
-function zonedOffsetMs(ms: number, timeZone: string): number {
-  const p = localCalendarParts(ms, timeZone);
-  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
-}
-
-function zonedLocalToUtcMs(dateKey: string, hour: number, timeZone: string): number {
-  const [year, month, day] = dateKey.split('-').map(Number) as [number, number, number];
-  const naive = Date.UTC(year, month - 1, day, hour, 0, 0);
-  const first = naive - zonedOffsetMs(naive, timeZone);
-  return naive - zonedOffsetMs(first, timeZone);
-}
-
-function shiftDateKey(dateKey: string, days: number): string {
-  const [year, month, day] = dateKey.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
-}
-
-function cycleSlotKey(ms: number, timeZone: string, anchorHour: number): string {
-  const p = localCalendarParts(ms, timeZone);
-  const dayShift = p.hour < anchorHour ? -1 : 0;
-  return new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift)).toISOString().slice(0, 10);
-}
-
-function daysBetweenDateKeys(olderKey: string, newerKey: string): number {
-  const [y1, m1, d1] = olderKey.split('-').map(Number) as [number, number, number];
-  const [y2, m2, d2] = newerKey.split('-').map(Number) as [number, number, number];
-  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
-}
 
 function textBlocksToString(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -156,32 +119,6 @@ function parseJsonObject(value: unknown): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-function isHumanTaskRecord(text: string): boolean {
-  return text.split('\n').some(line=>{
-    const event=parseJsonObject(line.trim());
-    return !!event && isHumanProposalDecision(event);
-  });
-}
-
-/** Determine whether a memory repository still holds only its initial empty seed.
- *
- * Ignores `MEMORY.md`, `knowledge/proactivity-signals.md`, and host-managed `_index.md`,
- * and recognizes both current and legacy initial seed markers.
- */
-export async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
-  if (await library.entryIssue()) return true;
-  const versions = await library.versions();
-  if (
-    Object.keys(versions).some(
-      path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md' && path !== MEMORY_INDEX_FILENAME,
-    )
-  ) {
-    return false;
-  }
-  const entry = await readFile(join(library.root, 'MEMORY.md'), 'utf8').catch(() => '');
-  return !entry.trim() || entry.includes(memoryInitialSeedMarker) || entry.includes(legacyInitialSeedMarker);
 }
 
 /** Estimate substantive conversational/reply tokens across frozen units, excluding protocol check shells. */
@@ -342,64 +279,84 @@ export class Dreaming {
   }
 
   /** Report whether the current 03:00 nightly slot has completed, plus retry bounds for proactive_nightly gating. */
-  async nightlyStatus(agentId: string, now = this.now()): Promise<{ completed: boolean; failures: number; retryAt?: number; nightWindowEndAt: number }> {
+  async nightlyStatus(agentId: string, now = this.now()): Promise<DreamingNightlyStatus> {
     const tz = this.effectiveTimeZone();
     const config = this.configuration(agentId);
-    const anchorHour = config?.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-    const currentSlot = cycleSlotKey(now, tz, anchorHour);
-    const nightWindowEndAt = zonedLocalToUtcMs(currentSlot, 6, tz);
-    if (!config || config.knowledge?.memoryMode === 'legacy' || config.features?.dreaming === false) {
-      return { completed: true, failures: 0, nightWindowEndAt };
-    }
-    const owner = await this.owner(config);
+    const enabled = Boolean(config && config.knowledge?.memoryMode !== 'legacy' && config.features?.dreaming !== false);
+    const owner = enabled && config ? await this.owner(config) : undefined;
+    return computeDreamingNightlyStatus({
+      enabled,
+      active: this.active.has(agentId),
+      settings: config?.knowledge?.dreaming,
+      state: owner,
+      nowMs: now,
+      timeZone: tz,
+    });
+  }
+
+  /** Export persisted cycle and task-dedup metadata for a `DSH -> CLI` runtime hot-switch. */
+  async exportHandoff(agentId: string): Promise<DreamingHandoffSnapshot | null> {
+    const saved = await this.ownerState(agentId);
+    if (!saved) return null;
     return {
-      completed: !this.active.has(agentId) && owner.lastCompletedCycle === currentSlot,
-      failures: owner.failures,
-      retryAt: owner.retryAt,
-      nightWindowEndAt,
+      ...(saved.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: saved.lastSuccessAutomatic } : {}),
+      ...(saved.lastCompletedCycle !== undefined ? { lastCompletedCycle: saved.lastCompletedCycle } : {}),
+      ...(saved.lastConsolidatedCycle !== undefined ? { lastConsolidatedCycle: saved.lastConsolidatedCycle } : {}),
+      ...(saved.integratedTaskContextIds?.length ? { integratedTaskContextIds: [...saved.integratedTaskContextIds] } : {}),
     };
+  }
+
+  /** Merge incoming `CLI -> DSH` handoff metadata without resetting protocol-2 stream progress. */
+  async importHandoff(agentId: string, snapshot: DreamingHandoffSnapshot): Promise<{ merged: boolean }> {
+    const config = this.configuration(agentId);
+    if (!config) return { merged: false };
+    const current = await this.owner(config);
+    const merged = mergeDreamingScheduleHandoff(current, snapshot);
+    Object.assign(current, merged);
+    if (merged.retryAt === undefined) delete current.retryAt;
+    await this.saveOwner(agentId, current);
+    return { merged: true };
   }
 
   private effectiveTimeZone(): string {
-    return canonicalTimeZone(this.options.timeZone?.());
+    return canonicalDreamingTimeZone(this.options.timeZone?.());
   }
 
   private automaticTiming(config: AgentConfiguration, owner: DreamingOwner, now = this.now()) {
-    const settings = config.knowledge?.dreaming;
-    const quietAt = (this.lastActivity.get(config.agentId) ?? owner.activationAt) + (settings?.quietMs ?? DEFAULT_DREAMING_SCHEDULE.quietMs);
-    if (settings?.intervalMs !== undefined) {
-      return {
-        dueAt: Math.max(owner.retryAt ?? 0, (owner.lastSuccessAutomatic ?? owner.activationAt) + settings.intervalMs),
-        quietAt,
-        explicitInterval: true,
-      };
-    }
-    const tz = this.effectiveTimeZone();
-    const anchorHour = settings?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-    const currentSlot = cycleSlotKey(now, tz, anchorHour);
-    const completedSlot = owner.lastCompletedCycle ?? cycleSlotKey(owner.lastSuccessAutomatic ?? owner.activationAt, tz, anchorHour);
-    let targetSlot: string;
-    if (completedSlot >= currentSlot) {
-      targetSlot = shiftDateKey(completedSlot, 1);
-    } else {
-      const nextUnfinished = shiftDateKey(completedSlot, 1);
-      // In evaluation step-wise progression now sits inside completedSlot; on real wake-from-sleep now is already in currentSlot.
-      targetSlot = now >= zonedLocalToUtcMs(currentSlot, anchorHour, tz) ? currentSlot : nextUnfinished;
-    }
-    return {
-      dueAt: Math.max(owner.retryAt ?? 0, zonedLocalToUtcMs(targetSlot, anchorHour, tz)),
-      quietAt,
-      explicitInterval: false,
-    };
+    return evaluateDreamingTiming({
+      settings: config.knowledge?.dreaming,
+      state: owner,
+      lastActivityAt: this.lastActivity.get(config.agentId),
+      nowMs: now,
+      timeZone: this.effectiveTimeZone(),
+    });
   }
 
   get busy() { return this.active.size > 0; }
   private configuration(agentId: string) { return [...this.options.configs.values()].find(config => config.agentId === agentId); }
+  private async consumeColdHandoff(library: MemoryDocuments, owner: DreamingOwner): Promise<boolean> {
+    const handoffPath = join(library.agentHome, 'maintenance/dreaming-handoff.json');
+    let parsed: DreamingHandoffSnapshot | undefined;
+    try {
+      parsed = JSON.parse(await readFile(handoffPath, 'utf8')) as DreamingHandoffSnapshot;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const merged = mergeDreamingScheduleHandoff(owner, parsed);
+      Object.assign(owner, merged);
+      if (merged.retryAt === undefined) delete owner.retryAt;
+    }
+    await rm(handoffPath, { force: true }).catch(() => {});
+    return true;
+  }
   private async owner(config: AgentConfiguration): Promise<DreamingOwner> {
     const existing = this.owners.get(config.agentId); if (existing) return existing;
     const promise = (async () => {
       const tz = this.effectiveTimeZone();
       const anchorHour = config.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      const library = await this.documents.forConfig(config);
       const table = (await this.domain).table('owners'); const saved = table.get(key(config.agentId)); if (saved) {
         if (saved.protocol !== 2) throw new Error('Dreaming state needs the offline protocol-2 migration before maintenance can run.');
         let dirtyOwner = false;
@@ -411,10 +368,10 @@ export class Dreaming {
           saved.lastConsolidatedCycle = saved.lastCompletedCycle;
           dirtyOwner = true;
         }
+        if (await this.consumeColdHandoff(library, saved)) dirtyOwner = true;
         if (dirtyOwner) await table.put(key(config.agentId), saved);
         return saved;
       }
-      const library = await this.documents.forConfig(config);
       let imported: Partial<DreamingOwner> | undefined;
       try { imported = JSON.parse(await readFile(join(library.agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -433,6 +390,7 @@ export class Dreaming {
         rotation: 0,
         failures: 0,
       };
+      await this.consumeColdHandoff(library, owner);
       await table.put(key(config.agentId), owner); return owner;
     })();
     this.owners.set(config.agentId, promise);
@@ -613,7 +571,7 @@ export class Dreaming {
         await awaitBounded((async () => {
           const owner = await this.owner(config);
           owner.failures++;
-          owner.retryAt = this.now() + retryDelays[Math.min(owner.failures - 1, retryDelays.length - 1)]!;
+          owner.retryAt = nextDreamingRetryAt(this.now(), owner.failures);
           await this.saveOwner(config.agentId, owner);
         })(), abortGraceMs);
       }
@@ -747,50 +705,40 @@ export class Dreaming {
           await this.saveOwner(config.agentId,owner);
           return completed.length ? {accepted:true,state:'completed',runIds:completed} : {accepted:false,completed:false,reason:'no_eligible_increment'};
         }
-        const hasContinuation=Object.values(owner.streams).some(progress=>Boolean(progress.continuation))
-          ||batch.ranges.some(range=>Boolean(range.continuation));
-        if(
-          work.automatic
-          &&config.knowledge?.dreaming?.intervalMs===undefined
-          &&completed.length===0
-          &&!deferred?.summaries.length
-          &&!hasContinuation
-          &&!importPending
-          &&!check
-          &&!pendingMaterial
-        ){
-          const minSourceTokens=config.knowledge?.dreaming?.minSourceTokens??DEFAULT_DREAMING_SCHEDULE.minSourceTokens;
-          const maxDeferDays=config.knowledge?.dreaming?.maxDeferDays??DEFAULT_DREAMING_SCHEDULE.maxDeferDays;
-          if(minSourceTokens>0){
-            const nowMs=this.now();
-            const tz=this.effectiveTimeZone();
-            const anchorHour=config.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-            const currentSlot=cycleSlotKey(nowMs,tz,anchorHour);
-            const baselineSlot=owner.lastConsolidatedCycle??owner.lastCompletedCycle??cycleSlotKey(owner.lastSuccessAutomatic??owner.activationAt,tz,anchorHour);
-            const daysSinceConsolidated=daysBetweenDateKeys(baselineSlot,currentSlot);
-            if(
-              daysSinceConsolidated<maxDeferDays
-              &&!readSignals.some(item=>item.human&&!integratedTaskIds.has(item.messageId))
-              &&!selectedPending.some(item=>isHumanTaskRecord(item.text))
-              &&!await isInitialSeedMemory(library)
-            ){
-              const substantiveTokens=substantiveSourceTokens(batch.units);
-              if(substantiveTokens<minSourceTokens){
-                if(work.finalized)return;
-                owner.failures=0;
-                delete owner.retryAt;
-                owner.lastCompletedCycle=currentSlot;
-                await this.saveOwner(config.agentId,owner);
-                return {
-                  accepted:false,
-                  completed:false,
-                  reason:'deferred_below_min_volume',
-                  substantiveTokens,
-                  minSourceTokens,
-                };
-              }
-            }
-          }
+        const hasContinuation = Object.values(owner.streams).some(progress => Boolean(progress.continuation))
+          || batch.ranges.some(range => Boolean(range.continuation));
+        const hasHumanTaskDecision =
+          readSignals.some(item => item.human && !integratedTaskIds.has(item.messageId))
+          || selectedPending.some(item => isHumanTaskRecord(item.text));
+        const substantiveTokens = substantiveSourceTokens(batch.units);
+        const deferral = shouldDeferLowVolumeCycle({
+          settings: config.knowledge?.dreaming,
+          state: owner,
+          nowMs: this.now(),
+          timeZone: this.effectiveTimeZone(),
+          substantiveTokens,
+          hasHumanTaskDecision,
+          isInitialSeed: await isInitialSeedMemory(library),
+          hasContinuation,
+          hasRepoIssues: check,
+          hasPendingChildMaterial: pendingMaterial || Boolean(deferred?.summaries.length),
+          importPending,
+          isAutomatic: work.automatic,
+          completedInThisCycle: completed.length,
+        });
+        if (deferral.defer) {
+          if (work.finalized) return;
+          owner.failures = 0;
+          delete owner.retryAt;
+          owner.lastCompletedCycle = deferral.currentSlot;
+          await this.saveOwner(config.agentId, owner);
+          return {
+            accepted: false,
+            completed: false,
+            reason: 'deferred_below_min_volume',
+            substantiveTokens,
+            minSourceTokens: deferral.minSourceTokens,
+          };
         }
         run=this.newRun(parent,config,work,library,target,cycleId,batch,'consolidate');
         work.run=run;
@@ -919,10 +867,46 @@ export class Dreaming {
       const failureError=work.timedOut&&work.timeoutError?work.timeoutError:error;
       if(!work.ownerFailureRecorded){
         work.ownerFailureRecorded=true;
-        owner.failures++;owner.retryAt=this.now()+retryDelays[Math.min(owner.failures-1,retryDelays.length-1)]!;await this.saveOwner(config.agentId,owner);
+        owner.failures++;owner.retryAt=nextDreamingRetryAt(this.now(), owner.failures);await this.saveOwner(config.agentId,owner);
       }
       if(work.finalized)return;
-      if(!run)return {accepted:completed.length>0,state:'failed',runIds:completed,reason:String(failureError)};
+      if(!run){
+        const cancelledByCaller = signal.aborted && !work.timedOut;
+        if (!cancelledByCaller) {
+          const failedId = randomUUID();
+          const nowMs = this.now();
+          const emptyBatch: FrozenBatch = { id: failedId, units: [], ranges: [], filtered: 0, blocked: [], inputTokens: 0 };
+          const emptyTarget: CycleTarget = { generation: 0, activationAt: owner.activationAt, roots: {}, children: {}, blocked: [] };
+          const failedRun: DreamingRun = {
+            id: failedId,
+            agentId: config.agentId,
+            rootSessionId: parent.id,
+            childSessionId: `dreaming-${failedId}`,
+            identityRecorded: false,
+            stage: 'consolidate',
+            cycleId: failedId,
+            workVersion: 1,
+            workMetrics: { tool_count: 0, model_request_state: 'none' },
+            mode: work.automatic ? 'automatic' : 'manual',
+            state: 'failed',
+            at: nowMs,
+            endedAt: nowMs,
+            generation: 0,
+            directory: join(library.agentHome, 'maintenance/dreaming', failedId),
+            batch: emptyBatch,
+            target: emptyTarget,
+            summaries: [],
+            receipts: [],
+            error: String(failureError),
+          };
+          failedRun.summary = this.summary(failedRun);
+          await this.saveRun(failedRun);
+          if (!work.finalized) {
+            await this.publish(failedRun);
+          }
+        }
+        return {accepted:completed.length>0,state:'failed',runIds:completed,reason:String(failureError)};
+      }
       run.state=run.receipts.some(receipt=>receipt.saved)?'partial':(signal.aborted&&!work.timedOut?'cancelled':'failed');
       if(run.stage==='consolidate'&&!work.timedOut){
         try{
@@ -1132,7 +1116,7 @@ export class Dreaming {
       if(flushTimeoutMs!==undefined) await awaitBounded(flushPromise,flushTimeoutMs);
       else await flushPromise;
     }
-    if(run.childSessionId){
+    if(run.childSessionId && run.identityRecorded !== false){
       const finishPromise=this.ctx.nanoTrajectoryRuns.finishMaintenance(run.id,run.state==='completed'?'completed':run.state==='cancelled'?'cancelled':'failed');
       if(flushTimeoutMs!==undefined) await awaitBounded(finishPromise,flushTimeoutMs);
       else await finishPromise;
@@ -1164,6 +1148,7 @@ export class Dreaming {
     parentId: SessionId;
     label: string;
     activity: 'running' | 'inactive';
+    prelaunchFailed?: boolean;
   } | undefined> {
     if (!childSessionId.startsWith('dreaming-')) return undefined;
     const runId = childSessionId.slice('dreaming-'.length);
@@ -1171,11 +1156,13 @@ export class Dreaming {
     const run = (await this.domain).table('runs').get(runId);
     if (!run || run.childSessionId !== childSessionId || run.rootSessionId !== rootSessionId) return undefined;
     const live = this.ctx.sessions.get(SessionId(childSessionId));
+    const prelaunchFailed = run.identityRecorded === false && run.state === 'failed';
     return {
       id: SessionId(childSessionId),
       parentId: SessionId(rootSessionId),
       label: dreamingStageTitles[run.stage] ?? 'Dreaming · 自动整理记忆',
       activity: live ? 'running' : 'inactive',
+      ...(prelaunchFailed ? { prelaunchFailed: true } : {}),
     };
   }
   /** Report both source streams without making a model call or consuming any progress. */

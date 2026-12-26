@@ -49,6 +49,7 @@ export interface MaintenanceChildInfo {
   parentId: SessionId;
   label: string;
   activity: 'running' | 'inactive';
+  prelaunchFailed?: boolean;
 }
 interface MaintenanceCut {
   root: SessionId;
@@ -189,7 +190,7 @@ export class DescendantReader {
         const cached = this.maintenanceCuts.get(child);
         const unchanged = cached && cached.root === root && snapshot &&
           (cached.identity === persistence.identity && cached.revision === snapshot.revision || sameWitness(cached.witness, snapshot));
-        const throughSeq = unchanged ? cached.cursor : undefined;
+        const throughSeq = !snapshot && maintenance.prelaunchFailed ? -1 : (unchanged ? cached.cursor : undefined);
         return [{kind:'child',id:maintenance.id,parentId:root,mode:'one-shot',label:maintenance.label,
           depth:1,activity:'inactive',hasChildren:false,throughSeq}];
       }
@@ -290,6 +291,9 @@ export class DescendantReader {
         }
         const persistence = this.ctx.sessionPersistence;
         const snapshot = await persistence.stat(id);
+        if (!snapshot && maintenance.prelaunchFailed) {
+          return { durable: true, events: [], modelRuns: [], modelVersion: '0', throughSeq: -1, more: false };
+        }
         if (snapshot?.header) this.assertMaintenanceHeader(snapshot.header, undefined, root);
         const cached = this.maintenanceCuts.get(id);
         const covered = cached && cached.root === root && snapshot &&

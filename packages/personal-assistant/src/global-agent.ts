@@ -1656,8 +1656,7 @@ export class GlobalAgent {
               sessionId: binding.sessionId,
               ownerId: this.options.ownerId,
             });
-            const allowed = this.personalAllowedSources.get(personalConfig.agentId)
-              ?? await this.refreshPersonalSources(personalConfig);
+            const allowed = await this.refreshPersonalSources(personalConfig);
             return {
               synchronized: true,
               pendingTaskContext: items.filter(item => allowed.has(item.conversationId)),

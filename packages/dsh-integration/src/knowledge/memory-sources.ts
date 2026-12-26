@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import type { SessionBinding } from '../index.js';
-import { isTaskContext, isWorkerReport, qualifiedEvents, safeBoundary, sourceConversations } from './memory-source-view.js';
+import { createBoundaryTracker, isTaskContext, isWorkerReport, qualifiedEvents, safeBoundary, sourceConversations } from './memory-source-view.js';
 import { estimateInputTokens } from './dreaming-budget.js';
 import { isPrincipalSource } from '../input-source.js';
 import { batchToolResult, historyLocators, nativeMaterial, renderMaterial, renderSessionMaterials, type HistoryLocators } from './memory-trajectory.js';
@@ -91,24 +91,53 @@ export class MemorySources {
         if (observation.source === 'live') {
           if (!live || this.ctx.sessions.get(id) !== live || !await this.ctx.sessions.flush(live)) throw new Error('Observed source cut could not be durably certified.');
         } else if (!observation.revision) throw new Error('Cold source has no durable revision.');
-        const pending = new Set<string>(); const calls = new Map<string,Extract<SessionEvent,{type:'tool/call'}>>();
+        const tracker = createBoundaryTracker();
+        const calls = new Map<string, Extract<SessionEvent, { type: 'tool/call' }>>();
         let start = Math.max(progress.cursor, progress.baseline); let through = start; let selected: unknown[] = [];
+        // Prime tracker from the last turn/start <= start so freeze() matches safeBoundary(own) across mid-turn cursors.
+        const ownPrefix = observation.events.slice(observation.inheritedEventCount);
+        let turnStartIdx = -1;
+        for (let idx = ownPrefix.length - 1; idx >= 0; idx--) {
+          const ev = ownPrefix[idx]!;
+          if (ev.seq <= start && ev.type === 'turn/start') { turnStartIdx = idx; break; }
+        }
+        if (turnStartIdx >= 0) {
+          for (let idx = turnStartIdx; idx < ownPrefix.length; idx++) {
+            const ev = ownPrefix[idx]!;
+            if (ev.seq > start) break;
+            tracker.observe(ev);
+            if (ev.type === 'tool/call') calls.set(ev.data.callId, ev);
+          }
+        }
         let stopped = false; let continuation: SourceContinuation | undefined;
         for (const event of events) {
           if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') { result.filtered++; continue; }
+          const outcome = tracker.observe(event);
+          if (outcome.kind === 'turn_closed' && outcome.unclosedCallIds.length > 0) {
+            selected.push({
+              type: 'unclosed_tool_calls_gap',
+              seq: event.seq,
+              time: event.time,
+              callIds: outcome.unclosedCallIds,
+              note: 'Historical turn ended with unclosed tool call(s); subsequent completed turns remain eligible.',
+            });
+          }
           if (event.type === 'tool/call') {
-            pending.add(event.data.callId);
-            calls.set(event.data.callId,event);
+            calls.set(event.data.callId, event);
             selected.push(nativeMaterial(event, locators[event.seq]));
           } else if (event.type === 'tool/result') {
-            pending.delete(event.data.message.toolCallId);
+            if (outcome.kind === 'unpaired_result') {
+              result.blocked.push({ sessionId: id, reason: outcome.reason });
+              stopped = true;
+              break;
+            }
             const call = calls.get(event.data.message.toolCallId);
-            if (!call) { result.blocked.push({ sessionId: id, reason: 'Unpaired result; source prefix is incomplete.' }); stopped = true; break; }
-            (result.conversations ??= []).push(...sourceConversations([call,event]));
+            if (call) (result.conversations ??= []).push(...sourceConversations([call, event]));
+            const toolName = call?.data.name ?? (outcome.kind === 'tool_not_started_result' ? outcome.toolName : undefined);
             // Older continuations were computed against full tool output.
             selected.push(progress.continuation && start === progress.cursor && !progress.continuation.boundedToolOutput
               ? nativeMaterial(event, locators[event.seq])
-              : batchToolResult(event, call.data.name, locators[event.seq]));
+              : batchToolResult(event, toolName, locators[event.seq]));
           } else if (event.type === 'user/message') {
             const source = event.data.source;
             const taskMessageId = isTaskContext(source)
@@ -118,13 +147,13 @@ export class MemorySources {
               result.filtered++;
             } else if (isPrincipalSource(source) || isTaskContext(source) || source.kind === 'agent-message' || source.kind === 'subagent-settled' || isWorkerReport(source)) {
               const conversation = 'conversationId' in source ? String(source.conversationId) : '';
-              if(conversation)(result.conversations??=[]).push(conversation);
+              if (conversation) (result.conversations ??= []).push(conversation);
               selected.push(nativeMaterial(event, locators[event.seq]));
             } else result.filtered++;
           } else if (event.type === 'assistant/message') {
             const content = event.data.message.content.filter(block => block.type === 'text');
             if (content.length) selected.push(nativeMaterial(event, locators[event.seq]));
-          } else if (event.type === 'step/end' && pending.size === 0) {
+          } else if (event.type === 'step/end' && outcome.kind === 'step_boundary' && outcome.safe) {
             const tokens = estimateInputTokens(JSON.stringify(selected));
             if (tokens > options.maxInputTokens || progress.continuation && start === progress.cursor) {
               const segments = materialSegments(selected);
@@ -172,7 +201,7 @@ export class MemorySources {
         const boundary = events.find(event => event.seq === (continuation ? result.units.at(-1)?.through : through));
         result.cutoffs[id] = boundary?.time ?? options.target?.roots[id]?.time ?? 0;
         result.ranges.push({ sessionId: id, start: progress.cursor, through, observed, ...(continuation ? { continuation } : {}) });
-        if (!stopped && pending.size) result.blocked.push({ sessionId: id, reason: 'Open tool calls remain beyond the safe step boundary.' });
+        if (!stopped && tracker.pendingCount() > 0) result.blocked.push({ sessionId: id, reason: 'Open tool calls remain beyond the safe step boundary.' });
       } catch (error) { result.blocked.push({ sessionId: id, reason: String(error) }); }
     }
     result.text = renderSessionMaterials(result.units).map(group => group.text).join('\n\n');
@@ -187,7 +216,24 @@ export class MemorySources {
         const root = await this.snapshot(binding.sessionId);
         if (root.header.cwd !== binding.cwd || root.header.origin === 'subagent') throw new Error('Untrusted root identity.');
         const own = root.events.slice(root.inheritedEventCount);
-        target.roots[binding.sessionId] = {...safeBoundary(own),baseline:streams[binding.sessionId]!.baseline};
+        const progress = streams[binding.sessionId]!;
+        const startPos = Math.max(progress.baseline, progress.cursor);
+        const rootCut = safeBoundary(own);
+        target.roots[binding.sessionId] = { through: rootCut.through, time: rootCut.time, baseline: progress.baseline };
+        if (rootCut.blocked) {
+          target.blocked.push({ sessionId: binding.sessionId, reason: rootCut.blocked.reason });
+        } else {
+          // Enforce fail-loud invariant: completed steps after cursor must never be silently treated as no_eligible_increment.
+          const hasTrailingCompletedStep = own.some(
+            event => event.type === 'step/end' && event.seq > startPos && Number.isFinite(event.time),
+          );
+          if (hasTrailingCompletedStep && rootCut.through <= startPos) {
+            target.blocked.push({
+              sessionId: binding.sessionId,
+              reason: `Safe boundary (${rootCut.through}) did not advance past completed steps after cursor (${startPos}).`,
+            });
+          }
+        }
         for (const event of own) {
           if (event.type !== 'subagent/catalog' || event.data.mode === 'unknown') continue;
           const id = event.data.childId;
@@ -199,7 +245,8 @@ export class MemorySources {
             const cut = safeBoundary(events);
             const baseline = event.data.childCreatedAt >= activationAt ? child.inheritedEventCount - 1 : safeBoundary(events, activationAt).through;
             if (!Number.isFinite(event.data.childCreatedAt) || events.some(item => !Number.isFinite(item.time))) throw new Error('Child activation/time boundary is unavailable.');
-            target.children[id] = { rootSessionId: binding.sessionId, ...cut, baseline };
+            if (cut.blocked) target.blocked.push({ sessionId: id, reason: cut.blocked.reason });
+            target.children[id] = { rootSessionId: binding.sessionId, through: cut.through, time: cut.time, baseline };
           } catch (error) { target.blocked.push({sessionId:id,reason:String(error)}); }
         }
       } catch (error) { target.blocked.push({sessionId:binding.sessionId,reason:String(error)}); }
@@ -238,6 +285,7 @@ export class MemorySources {
         if (cutoff === undefined) throw new Error('Root batch cutoff is unavailable.');
         const own = snapshot.events.slice(snapshot.inheritedEventCount).filter(event => event.seq > limit.baseline && event.seq <= limit.through);
         const cut = safeBoundary(own, cutoff);
+        if (cut.blocked) batch.blocked.push({ sessionId, reason: cut.blocked.reason });
         if (cut.through <= limit.baseline) continue;
         const events = qualifiedEvents(own.filter(event => event.seq <= cut.through));
         let parent = parents.get(limit.rootSessionId);

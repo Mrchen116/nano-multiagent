@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
+import type { DreamingScheduleState } from '../knowledge/dreaming-schedule.js';
 import { selectDreamingBatch, type DreamingReferences, type DreamingRequest, type SourceEvent } from './dreaming-sources.js';
 import type {
   MainAgentRuntime,
@@ -59,6 +60,20 @@ export interface LedgerWorkerChange {
   detail?: Record<string, unknown>;
   launch?: { callId: string; turnId: string };
   turnUsage?: { id: string; totalTokens: number | null };
+}
+
+export interface LedgerDreamingStateRecord extends DreamingScheduleState {
+  agentId: string;
+  integratedTaskContextIds: string[];
+  proactivitySignalsMd: string | null;
+  lastError: string | null;
+  updatedAt: number;
+}
+
+export interface LedgerWakeMemoryState {
+  memoryHash: string | null;
+  policyHash: string | null;
+  cliSessionId: string | null;
 }
 
 export interface LedgerDreamingRunRecord {
@@ -181,10 +196,33 @@ export class HostEventLedger {
         last_output_seq INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (session_id, turn)
       );
+      CREATE TABLE IF NOT EXISTS dreaming_state (
+        agent_id TEXT PRIMARY KEY,
+        activation_at INTEGER NOT NULL,
+        last_attempt INTEGER,
+        last_success_automatic INTEGER,
+        last_completed_cycle TEXT,
+        last_consolidated_cycle TEXT,
+        retry_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        integrated_task_context_ids_json TEXT NOT NULL DEFAULT '[]',
+        proactivity_signals_md TEXT,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL
+      );
     `);
     const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: unknown }>;
     if (!sessionColumns.some(col => col.name === 'owner_ref')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN owner_ref TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_memory_hash')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_memory_hash TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_policy_hash')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_policy_hash TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_cli_session_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_cli_session_id TEXT');
     }
     const outputColumns = this.db.prepare('PRAGMA table_info(turn_model_output)').all() as Array<{ name?: unknown }>;
     if (!outputColumns.some(col => col.name === 'last_output_seq')) {
@@ -226,12 +264,14 @@ export class HostEventLedger {
       configDirty: existing?.configDirty ?? false,
       updatedAt: now,
     };
+    const existingWake = this.getWakeMemoryState(params.sessionId);
     this.db
       .prepare(`
         INSERT OR REPLACE INTO sessions (
           session_id, agent_id, conversation_id, main_runtime, cli_session_id,
-          model, reasoning_effort, revision, cwd, owner_id, owner_ref, config_dirty, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          model, reasoning_effort, revision, cwd, owner_id, owner_ref, config_dirty, updated_at,
+          last_wake_memory_hash, last_wake_policy_hash, last_wake_cli_session_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         record.sessionId,
@@ -247,8 +287,136 @@ export class HostEventLedger {
         record.ownerRef,
         record.configDirty ? 1 : 0,
         record.updatedAt,
+        existingWake.memoryHash,
+        existingWake.policyHash,
+        existingWake.cliSessionId,
       );
     return record;
+  }
+
+  /** Read persisted proactive-wake memory/policy deduplication hashes for one session. */
+  getWakeMemoryState(sessionId: string): LedgerWakeMemoryState {
+    const row = this.db
+      .prepare('SELECT last_wake_memory_hash, last_wake_policy_hash, last_wake_cli_session_id FROM sessions WHERE session_id = ?')
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return { memoryHash: null, policyHash: null, cliSessionId: null };
+    return {
+      memoryHash: typeof row.last_wake_memory_hash === 'string' ? row.last_wake_memory_hash : null,
+      policyHash: typeof row.last_wake_policy_hash === 'string' ? row.last_wake_policy_hash : null,
+      cliSessionId: typeof row.last_wake_cli_session_id === 'string' ? row.last_wake_cli_session_id : null,
+    };
+  }
+
+  /** Persist proactive-wake memory/policy deduplication hashes for one session. */
+  setWakeMemoryState(sessionId: string, state: LedgerWakeMemoryState): void {
+    this.db
+      .prepare(`
+        UPDATE sessions
+        SET last_wake_memory_hash = ?, last_wake_policy_hash = ?, last_wake_cli_session_id = ?
+        WHERE session_id = ?
+      `)
+      .run(state.memoryHash, state.policyHash, state.cliSessionId, sessionId);
+  }
+
+  /** Read or initialize durable Dreaming scheduling, task-dedup, and private signal-pool state. */
+  getDreamingState(agentId: string): LedgerDreamingStateRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM dreaming_state WHERE agent_id = ?').get(agentId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    let integratedTaskContextIds: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row.integrated_task_context_ids_json ?? '[]'));
+      if (Array.isArray(parsed)) integratedTaskContextIds = parsed.filter((id): id is string => typeof id === 'string');
+    } catch {
+      integratedTaskContextIds = [];
+    }
+    return {
+      agentId: String(row.agent_id),
+      activationAt: Number(row.activation_at),
+      ...(row.last_attempt != null ? { lastAttempt: Number(row.last_attempt) } : {}),
+      ...(row.last_success_automatic != null ? { lastSuccessAutomatic: Number(row.last_success_automatic) } : {}),
+      ...(typeof row.last_completed_cycle === 'string' && row.last_completed_cycle ? { lastCompletedCycle: row.last_completed_cycle } : {}),
+      ...(typeof row.last_consolidated_cycle === 'string' && row.last_consolidated_cycle ? { lastConsolidatedCycle: row.last_consolidated_cycle } : {}),
+      ...(row.retry_at != null ? { retryAt: Number(row.retry_at) } : {}),
+      failures: Number(row.failures ?? 0),
+      integratedTaskContextIds,
+      proactivitySignalsMd: typeof row.proactivity_signals_md === 'string' ? row.proactivity_signals_md : null,
+      lastError: typeof row.last_error === 'string' ? row.last_error : null,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  /** Upsert durable Dreaming scheduling, task-dedup, and private signal-pool state. */
+  saveDreamingState(state: LedgerDreamingStateRecord): void {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO dreaming_state (
+          agent_id, activation_at, last_attempt, last_success_automatic,
+          last_completed_cycle, last_consolidated_cycle, retry_at, failures,
+          integrated_task_context_ids_json, proactivity_signals_md, last_error, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        state.agentId,
+        state.activationAt,
+        state.lastAttempt ?? null,
+        state.lastSuccessAutomatic ?? null,
+        state.lastCompletedCycle ?? null,
+        state.lastConsolidatedCycle ?? null,
+        state.retryAt ?? null,
+        state.failures,
+        JSON.stringify(state.integratedTaskContextIds.slice(-512)),
+        state.proactivitySignalsMd,
+        state.lastError,
+        state.updatedAt,
+      );
+  }
+
+  /** Read the private background proactivity observation pool stored in SQLite (never exposed in memory/). */
+  getProactivitySignals(agentId: string): string | null {
+    return this.getDreamingState(agentId)?.proactivitySignalsMd ?? null;
+  }
+
+  /** Persist or explicitly clear (`null`) the private proactivity observation pool in SQLite. */
+  setProactivitySignals(agentId: string, content: string | null, nowMs = Date.now()): void {
+    const existing = this.getDreamingState(agentId);
+    const normalized = content && content.trim().length > 0 ? content : null;
+    this.saveDreamingState({
+      agentId,
+      activationAt: existing?.activationAt ?? nowMs,
+      ...(existing?.lastAttempt !== undefined ? { lastAttempt: existing.lastAttempt } : {}),
+      ...(existing?.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: existing.lastSuccessAutomatic } : {}),
+      ...(existing?.lastCompletedCycle !== undefined ? { lastCompletedCycle: existing.lastCompletedCycle } : {}),
+      ...(existing?.lastConsolidatedCycle !== undefined ? { lastConsolidatedCycle: existing.lastConsolidatedCycle } : {}),
+      ...(existing?.retryAt !== undefined ? { retryAt: existing.retryAt } : {}),
+      failures: existing?.failures ?? 0,
+      integratedTaskContextIds: existing?.integratedTaskContextIds ?? [],
+      proactivitySignalsMd: normalized,
+      lastError: existing?.lastError ?? null,
+      updatedAt: nowMs,
+    });
+  }
+
+  /** Recover latest substantive business event timestamp across restarts for Dreaming quiet-gate evaluation. */
+  latestBusinessEventTime(agentId: string): number | undefined {
+    const row = this.db
+      .prepare(`
+        SELECT MAX(e.time) AS max_time
+        FROM events e JOIN sessions s ON s.session_id = e.session_id
+        WHERE s.agent_id = ?
+          AND (
+            e.type = 'tool/result'
+            OR (
+              e.type = 'user/message'
+              AND COALESCE(json_extract(e.payload_json, '$.source.channel'), '') NOT IN (
+                'proactive_review', 'proactive_nightly', 'heartbeat', 'dreaming-receipt'
+              )
+            )
+          )
+      `)
+      .get(agentId) as { max_time?: number | null } | undefined;
+    return typeof row?.max_time === 'number' && Number.isFinite(row.max_time) && row.max_time > 0
+      ? row.max_time
+      : undefined;
   }
 
   getSession(sessionId: string): LedgerSessionRecord | undefined {
@@ -776,7 +944,13 @@ export class HostEventLedger {
   }
 
   /** Freeze eligible facts in ledger insertion order, including paired host results from open turns. */
-  dreamingBatch(agentId: string, refs: DreamingReferences, policy?: SourceEligibility, request?: DreamingRequest) {
+  dreamingBatch(
+    agentId: string,
+    refs: DreamingReferences,
+    policy?: SourceEligibility,
+    request?: DreamingRequest,
+    excludeTaskContextIds?: ReadonlySet<string>,
+  ) {
     const rows = this.db.prepare(`
       SELECT e.session_id, s.conversation_id, e.turn, e.time, e.type, e.payload_json
       FROM events e JOIN sessions s ON s.session_id=e.session_id
@@ -793,7 +967,7 @@ export class HostEventLedger {
     `).iterate(agentId);
     const seen = this.db.prepare('SELECT 1 FROM dreaming_consumed WHERE source_key=?');
     return selectDreamingBatch(rows as unknown as Iterable<SourceEvent>, agentId, refs,
-      key => !!seen.get(key), policy, request);
+      key => !!seen.get(key), policy, request, excludeTaskContextIds);
   }
 
   /** Acknowledge only the frozen source keys, in a single durable SQLite operation. */

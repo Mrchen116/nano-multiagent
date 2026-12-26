@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import {
+  DEFAULT_DREAMING_SCHEDULE,
   isCustomAcpWorkerRuntime,
   type AgentConfiguration,
   type ExternalCliMainRuntime,
@@ -21,15 +22,33 @@ import {
 } from '@nano/product-contracts';
 import type { CliProcess } from '../drivers/cli-process.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
-import type { HostEventLedger } from '../ledger/event-ledger.js';
-import type { DreamingReferences, DreamingRequest } from '../ledger/dreaming-sources.js';
+import type { HostEventLedger, LedgerDreamingStateRecord } from '../ledger/event-ledger.js';
+import type { DreamingReadTaskSignal, DreamingReferences, DreamingRequest, DreamingTaskReadRef } from '../ledger/dreaming-sources.js';
 import { createNodeDocumentFileSystem } from './atomic-write.js';
 import { consolidationPrompt, extractionPromptForRole } from './dreaming-prompts.js';
 import {
+  canonicalDreamingTimeZone,
+  computeDreamingNightlyStatus,
+  cycleSlotKey,
+  DREAMING_MAX_INTEGRATED_TASK_IDS,
+  evaluateDreamingTiming,
+  isHumanTaskRecord,
+  isInitialSeedMemory,
+  nextDreamingRetryAt,
+  shouldDeferLowVolumeCycle,
+  type DreamingNightlyStatus,
+} from './dreaming-schedule.js';
+import {
   MemoryDocuments,
+  proactivityPolicyLimit,
   type MemoryConsolidationRole,
 } from './memory-documents.js';
-import { MEMORY_INDEX_FILENAME } from './memory-index.js';
+import {
+  buildCompactDreamingIndexPreview,
+  DREAMING_INDEX_PREVIEW_LIMIT,
+  MEMORY_INDEX_FILENAME,
+} from './memory-index.js';
+import { roleDocument, roleLimit } from './role-document.js';
 
 export const DEFAULT_CLI_DREAMING_TIMEOUT_MS = 60 * 60 * 1000;
 const CLI_DREAMING_TIMEOUT_CODE = 'dreaming_timeout';
@@ -52,10 +71,25 @@ async function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promi
   if (timer !== undefined) clearTimeout(timer);
 }
 
-const FORBIDDEN_STAGE_FILES = new Set([
-  'knowledge/proactivity-signals.md',
+export const PROACTIVITY_SIGNALS_REL = 'knowledge/proactivity-signals.md';
+const PROACTIVITY_POLICY_REL = 'knowledge/proactivity-policy.md';
+
+const HOST_MANAGED_INDEX_FILES = new Set([
   MEMORY_INDEX_FILENAME,
 ]);
+
+const STAGE_COPY_EXCLUDED_FILES = new Set([
+  PROACTIVITY_SIGNALS_REL,
+  MEMORY_INDEX_FILENAME,
+]);
+
+export interface CliDreamingPendingTaskContext {
+  messageId: string;
+  conversationId: string;
+  conversationRef?: string;
+  timeMs: number;
+  text: string;
+}
 
 export interface CliDreamingRunnerOptions {
   /** Retrieve current `AgentConfiguration` for `agentId`. */
@@ -63,8 +97,27 @@ export interface CliDreamingRunnerOptions {
   /** Runtime-owned state. The runner must not reopen or close the formal document owner. */
   getMemoryContext: (agentId: string) => Promise<{ ledger: HostEventLedger; documents: MemoryDocuments } | undefined>;
   references: DreamingReferences;
-  /** Optional check: skip dreaming while agent is paused/degraded/disabled. */
+  /** Optional check: skip dreaming while agent is administratively disabled/recovering. */
   isAgentPaused?: (agentId: string) => boolean;
+  /** Optional degraded/auth/rate-limit reason surfaced as a failed Work Dreaming run when backlog exists. */
+  pausedReason?: (agentId: string) => string | undefined;
+  /** Optional check: defer automatic dreaming while the agent has an active foreground turn or worker. */
+  isForegroundBusy?: (agentId: string) => boolean;
+  /** Optional latest real activity timestamp (in-memory + store) combined with persisted ledger history. */
+  getLastActivityAt?: (agentId: string) => number | undefined;
+  /** Optional effective owner IANA timezone provider (defaults to host timezone / UTC). */
+  timeZone?: () => string;
+  /** Optional host bridge refreshing PA source eligibility and prefetching unconsumed task context. */
+  refreshSources?: (
+    agentId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ synchronized: boolean; pendingTaskContext?: CliDreamingPendingTaskContext[] }>;
+  /** Optional host bridge resolving authoritative `{ messageId, ref, human }` for inbox/read_messages task reads. */
+  queryTaskReadSignals?: (
+    agentId: string,
+    taskReads: DreamingTaskReadRef[],
+    signal?: AbortSignal,
+  ) => Promise<DreamingReadTaskSignal[]>;
   /** Optional executable overrides per CLI runtime (for tests). */
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
   /** Resolve custom ACP launch config for `acp:<slug>` main runtimes. */
@@ -120,7 +173,7 @@ function copyMemoryToStage(sourceMemoryDir: string, stageMemoryDir: string): voi
       const abs = join(dir, entry.name);
       const rel = relative(sourceMemoryDir, abs).replace(/\\/g, '/');
       if (rel === '.git' || rel.startsWith('.git/')) continue;
-      if (FORBIDDEN_STAGE_FILES.has(rel)) continue;
+      if (STAGE_COPY_EXCLUDED_FILES.has(rel)) continue;
       const dest = join(stageMemoryDir, rel);
       if (entry.isDirectory()) {
         mkdirSync(dest, { recursive: true });
@@ -131,6 +184,41 @@ function copyMemoryToStage(sourceMemoryDir: string, stageMemoryDir: string): voi
     }
   };
   walk(sourceMemoryDir);
+}
+
+/** Move any legacy disk `knowledge/proactivity-signals.md` out of formal `memory/` into SQLite so foreground CLI cannot read it. */
+export async function isolateDiskProactivitySignalsToLedger(
+  formalDocs: MemoryDocuments,
+  ledger: HostEventLedger,
+  agentId: string,
+  role: MemoryConsolidationRole,
+  nowMs: number,
+  generation?: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const diskPath = join(formalDocs.agentHome, 'memory', PROACTIVITY_SIGNALS_REL);
+  if (!existsSync(diskPath)) return;
+  let diskContent = '';
+  try {
+    diskContent = readFileSync(diskPath, 'utf8');
+  } catch {
+    return;
+  }
+  const supportsProactive = role === 'personal' || role === 'global_expert';
+  if (supportsProactive && diskContent.trim() && !ledger.getProactivitySignals(agentId)) {
+    ledger.setProactivitySignals(agentId, diskContent, nowMs);
+  }
+  const versions = await formalDocs.versions();
+  const normalizedHash = versions[PROACTIVITY_SIGNALS_REL] ?? versions[PROACTIVITY_SIGNALS_REL.replace(/\//g, '\\')] ?? null;
+  if (normalizedHash) {
+    await formalDocs.remove({
+      operationId: `isolate-signals:${agentId}:${randomUUID().slice(0, 8)}`,
+      path: PROACTIVITY_SIGNALS_REL,
+      beforeHash: normalizedHash,
+    }, generation, signal).catch(() => {});
+  } else {
+    rmSync(diskPath, { force: true });
+  }
 }
 
 function listStageMarkdownFiles(stageMemoryDir: string): Map<string, string> {
@@ -547,20 +635,24 @@ async function runStatelessCliTurn(options: {
 }
 
 /**
- * Sandbox 2-stage (`extract` -> `consolidate`) Dreaming runner for external CLI main agents.
+ * Sandbox 2-stage (`extract` -> `consolidate`) Dreaming runner for external CLI/ACP main agents.
  *
  * Isolation & correctness invariants:
- * - Copies ONLY `<agentHome>/memory/` into a fresh temp stage directory.
- * - Physically EXCLUDES `knowledge/proactivity-signals.md` and `_index.md` (plus `.git`) from the stage.
+ * - Shares scheduling, timezone anchoring, deferral, exponential backoff, and `proactive_nightly`
+ *   gating with DSH via `dreaming-schedule.ts`, persisted in `cli-ledger.sqlite3` (`dreaming_state`).
+ * - Stores `knowledge/proactivity-signals.md` in `cli-ledger.sqlite3` (never as a plaintext file
+ *   under `<agentHome>/memory/`), materializing it ONLY inside the ephemeral sandbox stage for
+ *   `personal` and `global_expert` roles and syncing updates/deletions back to SQLite.
  * - Validates staged edits via `MemoryDocuments.consolidationIssues()` with up to 2 repair turns.
  * - Checks optimistic concurrency against formal Git HEAD before atomically applying & committing.
- * - Refreshes `_index.md` via `MemoryDocuments.syncMemoryIndex()` and notifies active main sessions.
+ * - Refreshes `_index.md` via `MemoryDocuments.syncMemoryIndex()` and publishes failures/blocks
+ *   (including pre-launch refresh/auth/source blocks) as durable Work Dreaming records.
  */
 export class CliDreamingRunner {
   private readonly docFs = createNodeDocumentFileSystem();
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
+  private readonly tickInFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly cleanups = new Map<string, Set<Promise<void>>>();
-  private readonly lastRunCycle = new Map<string, string>();
   private nowFn: () => number;
 
   constructor(private readonly options: CliDreamingRunnerOptions) {
@@ -574,12 +666,24 @@ export class CliDreamingRunner {
 
   /** Wait for the current receipt without holding up other agents on a slow process exit. */
   async whenSettled(agentId: string): Promise<void> {
-    const active = this.inFlight.get(agentId);
-    if (active) await active.catch(() => {});
+    while (true) {
+      const pendingTick = this.tickInFlight.get(agentId);
+      if (pendingTick) {
+        await pendingTick.catch(() => {});
+        continue;
+      }
+      const active = this.inFlight.get(agentId);
+      if (active) {
+        await active.catch(() => {});
+        continue;
+      }
+      return;
+    }
   }
 
   /** Wait for the current run and outstanding process and directory cleanup for this agent. */
   async whenIdle(agentId: string): Promise<void> {
+    await this.whenSettled(agentId);
     const pending = this.cleanups.get(agentId);
     if (!pending) return;
     const results = await Promise.allSettled(pending);
@@ -589,27 +693,264 @@ export class CliDreamingRunner {
 
   /** True if any Dreaming run is currently executing for `agentId` (or globally if omitted). */
   busy(agentId?: string): boolean {
-    if (agentId) return this.inFlight.has(agentId);
-    return this.inFlight.size > 0;
+    if (agentId) return this.inFlight.has(agentId) || this.tickInFlight.has(agentId);
+    return this.inFlight.size > 0 || this.tickInFlight.size > 0;
   }
 
-  /** Trigger nightly Dreaming for an external CLI agent if not already executed in today's cycle. */
+  private effectiveTimeZone(): string {
+    return canonicalDreamingTimeZone(this.options.timeZone?.());
+  }
+
+  private ensureState(
+    ledger: HostEventLedger,
+    agentId: string,
+    cfg: AgentConfiguration,
+    nowMs: number,
+  ): LedgerDreamingStateRecord {
+    const existing = ledger.getDreamingState(agentId);
+    if (existing) {
+      if (existing.lastCompletedCycle === undefined) {
+        const tz = this.effectiveTimeZone();
+        const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+        existing.lastCompletedCycle = cycleSlotKey(existing.lastSuccessAutomatic ?? existing.activationAt, tz, anchorHour);
+        existing.lastConsolidatedCycle ??= existing.lastCompletedCycle;
+        existing.updatedAt = nowMs;
+        ledger.saveDreamingState(existing);
+      }
+      return existing;
+    }
+    const tz = this.effectiveTimeZone();
+    const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+    const latestEvent = ledger.latestBusinessEventTime(agentId);
+    const activationAt = latestEvent !== undefined && latestEvent < nowMs ? latestEvent : nowMs;
+    const initialCycle = cycleSlotKey(activationAt, tz, anchorHour);
+    const created: LedgerDreamingStateRecord = {
+      agentId,
+      activationAt,
+      lastCompletedCycle: initialCycle,
+      lastConsolidatedCycle: initialCycle,
+      failures: 0,
+      integratedTaskContextIds: [],
+      proactivitySignalsMd: null,
+      lastError: null,
+      updatedAt: nowMs,
+    };
+    ledger.saveDreamingState(created);
+    return created;
+  }
+
+  private effectiveLastActivityAt(
+    ledger: HostEventLedger,
+    agentId: string,
+    state: LedgerDreamingStateRecord,
+  ): number {
+    return Math.max(
+      this.options.getLastActivityAt?.(agentId) ?? 0,
+      ledger.latestBusinessEventTime(agentId) ?? 0,
+      state.activationAt,
+    );
+  }
+
+  /** Report whether the current 03:00 nightly slot has completed, plus retry bounds for `proactive_nightly` gating. */
+  async nightlyStatus(agentId: string, nowMs = this.nowFn()): Promise<DreamingNightlyStatus> {
+    const tz = this.effectiveTimeZone();
+    const cfg = this.options.getConfig(agentId);
+    const enabled = Boolean(
+      cfg
+      && cfg.mainRuntime
+      && cfg.mainRuntime !== 'dsh'
+      && cfg.knowledge?.enabled !== false
+      && cfg.knowledge?.memoryMode !== 'legacy'
+      && cfg.features?.dreaming !== false,
+    );
+    if (!enabled || !cfg) {
+      return computeDreamingNightlyStatus({
+        enabled: false,
+        active: false,
+        settings: cfg?.knowledge?.dreaming,
+        nowMs,
+        timeZone: tz,
+      });
+    }
+    const context = await this.options.getMemoryContext(agentId);
+    if (!context) {
+      return computeDreamingNightlyStatus({
+        enabled: false,
+        active: this.busy(agentId),
+        settings: cfg.knowledge?.dreaming,
+        nowMs,
+        timeZone: tz,
+      });
+    }
+    const state = this.ensureState(context.ledger, agentId, cfg, nowMs);
+    return computeDreamingNightlyStatus({
+      enabled: true,
+      active: this.busy(agentId),
+      settings: cfg.knowledge?.dreaming,
+      state,
+      nowMs,
+      timeZone: tz,
+    });
+  }
+
+  /** Report structured Dreaming status aligned with DSH `memory_maintenance(action="status")`. */
+  async status(agentId: string, nowMs = this.nowFn()): Promise<Record<string, unknown>> {
+    const cfg = this.options.getConfig(agentId);
+    const automatic = cfg?.features?.dreaming !== false;
+    const base = {
+      status: this.busy(agentId) ? 'busy' : 'ready',
+      agent_id: agentId,
+      automatic,
+    };
+    if (!cfg || !cfg.mainRuntime || cfg.mainRuntime === 'dsh') return base;
+    const context = await this.options.getMemoryContext(agentId);
+    if (!context) return base;
+    const { ledger, documents: formalDocs } = context;
+    const state = this.ensureState(ledger, agentId, cfg, nowMs);
+    const policy = await formalDocs.status();
+    const paused = this.options.pausedReason?.(agentId);
+    let backlogState: string;
+    if (paused) {
+      backlogState = 'blocked';
+    } else if (cfg.personal && (policy.sourcesPending || !policy.sources)) {
+      backlogState = 'source_eligibility_pending';
+    } else {
+      const integratedIds = new Set(state.integratedTaskContextIds);
+      const preview = ledger.dreamingBatch(
+        agentId,
+        this.options.references,
+        cfg.personal ? policy.sources : undefined,
+        undefined,
+        integratedIds,
+      );
+      const repoIssues = await formalDocs.repositoryIssues();
+      const hasWork = preview.keys.length > 0 || repoIssues.length > 0;
+      backlogState = hasWork ? 'pending' : (state.failures > 0 && state.lastError ? 'blocked' : 'no_eligible_increment');
+    }
+    return {
+      ...base,
+      maintenance: {
+        active: this.busy(agentId),
+        backlog: {
+          state: backlogState,
+          ...(paused ? { reason: paused } : state.lastError ? { reason: state.lastError } : {}),
+        },
+        failures: state.failures,
+        ...(state.retryAt !== undefined ? { retry_at: state.retryAt } : {}),
+        ...(state.lastCompletedCycle ? { last_completed_cycle: state.lastCompletedCycle } : {}),
+        ...(state.lastConsolidatedCycle ? { last_consolidated_cycle: state.lastConsolidatedCycle } : {}),
+        ...(state.lastError ? { last_error: state.lastError } : {}),
+      },
+    };
+  }
+
+  /** Evaluate unified schedule/quiet/busy gates and execute automatic multi-batch Dreaming when due. */
   async tick(agentId: string, nowMs = this.nowFn()): Promise<CliDreamingRunResult> {
-    const dayKey = new Date(nowMs).toISOString().slice(0, 10);
-    if (this.lastRunCycle.get(agentId) === dayKey) {
-      return { runId: `skip-${dayKey}`, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'already_ran_cycle' };
+    const skip = (reason: string): CliDreamingRunResult => ({
+      runId: `skip-${randomUUID().slice(0, 8)}`,
+      agentId,
+      status: 'skipped',
+      changedPaths: [],
+      repairTurnsUsed: 0,
+      reason,
+    });
+    if (this.busy(agentId)) return skip('busy');
+    const task = this.tickInternal(agentId, nowMs, skip);
+    this.tickInFlight.set(agentId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.tickInFlight.get(agentId) === task) this.tickInFlight.delete(agentId);
     }
-    const res = await this.run(agentId);
-    if (res.status === 'completed' && !res.more) {
-      this.lastRunCycle.set(agentId, dayKey);
-    }
-    return res;
   }
 
-  /** Execute one sandboxed 2-stage (`extract` -> `consolidate`) Dreaming pass for `agentId`. */
+  private async tickInternal(
+    agentId: string,
+    nowMs: number,
+    skip: (reason: string) => CliDreamingRunResult,
+  ): Promise<CliDreamingRunResult> {
+    const cfg = this.options.getConfig(agentId);
+    if (!cfg || !cfg.mainRuntime || cfg.mainRuntime === 'dsh') return skip('not_external_cli');
+    if (cfg.knowledge?.enabled === false || cfg.knowledge?.memoryMode === 'legacy') return skip('document_memory_disabled');
+    if (cfg.features?.dreaming === false) return skip('automatic_disabled');
+    if (this.options.isAgentPaused?.(agentId)) return skip('agent_paused');
+    if (this.inFlight.has(agentId)) return skip('busy');
+    const context = await this.options.getMemoryContext(agentId);
+    if (!context) return skip('agent_unavailable');
+    const state = this.ensureState(context.ledger, agentId, cfg, nowMs);
+    const tz = this.effectiveTimeZone();
+    const timing = evaluateDreamingTiming({
+      settings: cfg.knowledge?.dreaming,
+      state,
+      lastActivityAt: this.effectiveLastActivityAt(context.ledger, agentId, state),
+      nowMs,
+      timeZone: tz,
+    });
+    if (nowMs < timing.dueAt) {
+      if (!timing.explicitInterval && state.lastCompletedCycle && state.lastCompletedCycle >= timing.currentSlot) {
+        return skip('already_ran_cycle');
+      }
+      return skip('not_due');
+    }
+    if (!timing.explicitInterval && nowMs < timing.quietAt) return skip('not_quiet');
+    if (this.options.isForegroundBusy?.(agentId)) return skip('foreground_busy');
+
+    let completedInCycle = 0;
+    let lastResult: CliDreamingRunResult = skip('no_new_transcript');
+    while (true) {
+      const res = await this.runInternal(agentId, undefined, { automatic: true, nowMs, completedInCycle });
+      lastResult = res;
+      if (res.status === 'completed') {
+        completedInCycle += 1;
+        if (res.more) {
+          nowMs = Math.max(nowMs, this.nowFn());
+          continue;
+        }
+        break;
+      }
+      if (res.status === 'skipped' && (res.reason === 'nothing_to_retain' || res.reason === 'no_new_transcript') && res.more) {
+        completedInCycle += 1;
+        nowMs = Math.max(nowMs, this.nowFn());
+        continue;
+      }
+      break;
+    }
+
+    // Advance automatic cycle completion ONLY when the entire cycle succeeded (or had nothing to retain).
+    const finishedCleanly =
+      lastResult.status === 'completed'
+      || (lastResult.status === 'skipped' && (lastResult.reason === 'nothing_to_retain' || lastResult.reason === 'no_new_transcript'));
+    if (finishedCleanly) {
+      const latest = this.ensureState(context.ledger, agentId, cfg, Math.max(nowMs, this.nowFn()));
+      const finishedAt = Math.max(nowMs, this.nowFn());
+      const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      const slot = cycleSlotKey(finishedAt, tz, anchorHour);
+      latest.failures = 0;
+      delete latest.retryAt;
+      latest.lastError = null;
+      latest.lastSuccessAutomatic = finishedAt;
+      if (cfg.knowledge?.dreaming?.intervalMs === undefined) {
+        latest.lastCompletedCycle = slot;
+        latest.lastConsolidatedCycle = slot;
+      }
+      latest.updatedAt = finishedAt;
+      context.ledger.saveDreamingState(latest);
+    }
+    return lastResult;
+  }
+
+  /** Execute one manual sandboxed 2-stage (`extract` -> `consolidate`) Dreaming pass for `agentId`. */
   run(agentId: string, request?: DreamingRequest): Promise<CliDreamingRunResult> {
+    return this.runInternal(agentId, request, { automatic: false, nowMs: this.nowFn(), completedInCycle: 0 });
+  }
+
+  private runInternal(
+    agentId: string,
+    request: DreamingRequest | undefined,
+    meta: { automatic: boolean; nowMs: number; completedInCycle: number },
+  ): Promise<CliDreamingRunResult> {
     const runId = `dream-${randomUUID().slice(0, 12)}`;
-    if (this.busy(agentId)) {
+    if (this.inFlight.has(agentId)) {
       return Promise.resolve({ runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'busy' });
     }
     if (request?.signal?.aborted) {
@@ -713,7 +1054,7 @@ export class CliDreamingRunner {
     }, timeoutMs);
     watchdogTimer.unref?.();
 
-    this.execute(agentId, runId, request, runController.signal, abortGraceMs, runState).then(
+    this.execute(agentId, runId, request, meta, runController.signal, abortGraceMs, runState).then(
       value => finish({ ok: true, value }),
       error => finish({ ok: false, error }),
     );
@@ -724,6 +1065,7 @@ export class CliDreamingRunner {
     agentId: string,
     runId: string,
     request: DreamingRequest | undefined,
+    meta: { automatic: boolean; nowMs: number; completedInCycle: number },
     signal: AbortSignal,
     abortGraceMs: number,
     runState: {
@@ -759,31 +1101,13 @@ export class CliDreamingRunner {
     if (signal.aborted) return skip('cancelled');
     if (!context) return skip('agent_unavailable');
     const { documents: formalDocs, ledger } = context;
-    const policy = await formalDocs.status();
-    if (runState.finalized || runState.timedOut) {
-      return {
-        runId,
-        agentId,
-        status: 'failed',
-        changedPaths,
-        repairTurnsUsed: 0,
-        reason: runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`,
-      };
-    }
-    if (signal.aborted) return skip('cancelled');
-    if (cfg.personal && (policy.sourcesPending || !policy.sources)) return skip('sources_pending');
-    const generation = cfg.personal ? policy.generation : undefined;
-    const batch = ledger.dreamingBatch(agentId, this.options.references, cfg.personal ? policy.sources : undefined, request);
-    if (batch.reason === 'invalid_request_ref') return { ...skip(batch.reason), status: 'failed' };
-    if (batch.reason) return skip(batch.reason);
-    const canPublish = async () => {
-      const current = this.options.getConfig(agentId);
-      if (!current || current.mainRuntime !== cfg.mainRuntime || current.knowledge?.enabled === false ||
-          current.knowledge?.memoryMode === 'legacy' || (!request && current.features?.dreaming === false) ||
-          this.options.isAgentPaused?.(agentId) || signal.aborted || runState.finalized) return false;
-      const status = await formalDocs.status();
-      return generation === undefined || (!status.sourcesPending && status.generation === generation);
-    };
+    const nowMs = Math.max(meta.nowMs, this.nowFn());
+    const role = roleForConfig(cfg);
+    const supportsProactive = role === 'personal' || role === 'global_expert';
+    const state = this.ensureState(ledger, agentId, cfg, nowMs);
+    state.lastAttempt = nowMs;
+    state.updatedAt = nowMs;
+    ledger.saveDreamingState(state);
 
     const redact = (value: string) => (this.options.redact ? this.options.redact(value) : value);
     const runtime = cfg.mainRuntime;
@@ -802,7 +1126,7 @@ export class CliDreamingRunner {
       || cfg.personal?.ownerId?.trim()
       || ''
     );
-    const startedAt = this.nowFn();
+    const startedAt = nowMs;
     const initialModel = cfg.model || acpLaunch?.display_name || runtime;
     let toolCount = 0;
     let modelRequested = false;
@@ -812,6 +1136,18 @@ export class CliDreamingRunner {
     let completeTotals = true;
     let currentTurn = 0;
     let repairTurnsUsed = 0;
+    let failureRecorded = false;
+
+    const recordFailureBackoff = (reason: string) => {
+      if (failureRecorded) return;
+      failureRecorded = true;
+      const latest = this.ensureState(ledger, agentId, cfg, this.nowFn());
+      latest.failures += 1;
+      latest.retryAt = nextDreamingRetryAt(this.nowFn(), latest.failures);
+      latest.lastError = redact(reason);
+      latest.updatedAt = this.nowFn();
+      ledger.saveDreamingState(latest);
+    };
 
     const buildWorkMetrics = () => ({
       tool_count: toolCount,
@@ -843,9 +1179,12 @@ export class CliDreamingRunner {
           : params.result;
       }
       runState.finalized = true;
+      if (params.reviewStatus === 'failed' || params.reviewStatus === 'partial') {
+        recordFailureBackoff(params.result.reason ?? params.summary);
+      }
       const endedAt = this.nowFn();
       const safeSummary = redact(params.summary);
-      const facts = params.facts ?? [];
+      const runFacts = params.facts ?? [];
       ledger.appendEvent(
         childSessionId,
         Math.max(1, currentTurn),
@@ -880,10 +1219,10 @@ export class CliDreamingRunner {
         review,
         updatedAt: endedAt,
       });
-      for (const fact of facts) {
+      for (const fact of runFacts) {
         ledger.putKnowledgeFact(fact, endedAt);
       }
-      this.options.onMemoryUpdated?.(agentId, facts, review);
+      this.options.onMemoryUpdated?.(agentId, runFacts, review);
       return params.result.reason
         ? { ...params.result, reason: redact(params.result.reason) }
         : params.result;
@@ -904,6 +1243,166 @@ export class CliDreamingRunner {
         : `Dreaming failed: ${timeoutErr.message}`,
       facts,
     });
+
+    // Refresh PA source eligibility and prefetch unconsumed task-panel context before evaluating batches.
+    let pendingTaskPool: CliDreamingPendingTaskContext[] = [];
+    if (this.options.refreshSources && (cfg.personal || cfg.mode === 'global')) {
+      try {
+        const refreshed = await this.options.refreshSources(agentId, signal);
+        if (Array.isArray(refreshed?.pendingTaskContext)) {
+          pendingTaskPool = refreshed.pendingTaskContext;
+        }
+      } catch (error) {
+        if (signal.aborted && !runState.timedOut) return skip('cancelled');
+        if (cfg.personal) {
+          const reason = `sources_refresh_failed: ${error instanceof Error ? error.message : String(error)}`;
+          recordStageNotice(`Dreaming blocked before launch: ${reason}`);
+          return finalizeRun({
+            result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+            reviewStatus: 'failed',
+            summary: `Dreaming failed: ${reason}`,
+          });
+        }
+      }
+    }
+
+    const policy = await formalDocs.status();
+    if (runState.finalized || runState.timedOut) {
+      return {
+        runId,
+        agentId,
+        status: 'failed',
+        changedPaths,
+        repairTurnsUsed: 0,
+        reason: runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`,
+      };
+    }
+    if (signal.aborted) return skip('cancelled');
+    if (cfg.personal && (policy.sourcesPending || !policy.sources)) {
+      const reason = 'sources_pending';
+      recordStageNotice('Dreaming blocked before launch: sources_pending (PA source eligibility has not been refreshed).');
+      return finalizeRun({
+        result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+        reviewStatus: 'failed',
+        summary: 'Dreaming failed: sources_pending (PA source eligibility has not been refreshed).',
+      });
+    }
+    const generation = cfg.personal ? policy.generation : undefined;
+
+    // Defensively move any legacy disk proactivity-signals.md into SQLite before foreground or stage runs.
+    await isolateDiskProactivitySignalsToLedger(formalDocs, ledger, agentId, role, nowMs, generation, signal);
+
+    const integratedTaskIds = new Set(state.integratedTaskContextIds);
+    const batch = ledger.dreamingBatch(
+      agentId,
+      this.options.references,
+      cfg.personal ? policy.sources : undefined,
+      request,
+      integratedTaskIds,
+    );
+    if (batch.reason === 'invalid_request_ref') return { ...skip(batch.reason), status: 'failed' };
+
+    let hostTaskSignals: DreamingReadTaskSignal[] = [];
+    if (batch.taskReads.length > 0 && this.options.queryTaskReadSignals && cfg.mode === 'global') {
+      try {
+        hostTaskSignals = await this.options.queryTaskReadSignals(agentId, batch.taskReads, signal);
+      } catch (error) {
+        if (signal.aborted && !runState.timedOut) return skip('cancelled');
+        if (cfg.personal) {
+          const reason = `task_signals_refresh_failed: ${error instanceof Error ? error.message : String(error)}`;
+          recordStageNotice(`Dreaming blocked before launch: ${reason}`);
+          return finalizeRun({
+            result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+            reviewStatus: 'failed',
+            summary: `Dreaming failed: ${reason}`,
+          });
+        }
+      }
+    }
+    const readSignalsMap = new Map<string, DreamingReadTaskSignal>();
+    for (const item of [...batch.readTaskSignals, ...hostTaskSignals]) {
+      const existing = readSignalsMap.get(item.messageId);
+      readSignalsMap.set(item.messageId, {
+        messageId: item.messageId,
+        ref: item.ref ?? existing?.ref,
+        human: Boolean(item.human || existing?.human),
+      });
+    }
+    const readSignals = [...readSignalsMap.values()];
+    const batchTaskIds = new Set(readSignals.map(item => item.messageId));
+    const selectedPending = pendingTaskPool.filter(item => {
+      if (integratedTaskIds.has(item.messageId) || batchTaskIds.has(item.messageId)) return false;
+      if (cfg.personal && policy.sources) {
+        const convRef = item.conversationRef ?? this.options.references.conversationRef(agentId, item.conversationId);
+        const base = convRef.replace(/^conversation:/, '').split(':')[0];
+        if (!base || !policy.sources.allowed.includes(base) || policy.sources.excluded.includes(base)) return false;
+      }
+      return true;
+    });
+
+    const hasPendingTask = selectedPending.length > 0;
+    let cachedRepoIssues: boolean | undefined;
+    const checkRepoIssues = async (): Promise<boolean> => {
+      if (cachedRepoIssues === undefined) {
+        cachedRepoIssues = (await formalDocs.repositoryIssues()).length > 0;
+      }
+      return cachedRepoIssues;
+    };
+    if (batch.reason === 'already_processed') return skip('already_processed');
+    if (batch.reason === 'no_new_transcript' && !hasPendingTask && !(await checkRepoIssues())) {
+      return skip('no_new_transcript');
+    }
+
+    const hasHumanTaskDecision =
+      readSignals.some(item => item.human && !integratedTaskIds.has(item.messageId))
+      || selectedPending.some(item => isHumanTaskRecord(item.text));
+    if (meta.automatic) {
+      const deferral = shouldDeferLowVolumeCycle({
+        settings: cfg.knowledge?.dreaming,
+        state,
+        nowMs,
+        timeZone: this.effectiveTimeZone(),
+        substantiveTokens: batch.substantiveTokens,
+        hasHumanTaskDecision,
+        isInitialSeed: await isInitialSeedMemory(formalDocs),
+        hasContinuation: false,
+        hasRepoIssues: await checkRepoIssues(),
+        hasPendingChildMaterial: false,
+        importPending: false,
+        isAutomatic: true,
+        completedInThisCycle: meta.completedInCycle,
+      });
+      if (deferral.defer) {
+        const latest = this.ensureState(ledger, agentId, cfg, this.nowFn());
+        latest.failures = 0;
+        delete latest.retryAt;
+        latest.lastError = null;
+        latest.lastCompletedCycle = deferral.currentSlot;
+        latest.updatedAt = this.nowFn();
+        ledger.saveDreamingState(latest);
+        return skip('deferred_below_min_volume');
+      }
+    }
+
+    const pausedReason = this.options.pausedReason?.(agentId);
+    if (pausedReason) {
+      const reason = `runtime_unavailable: ${pausedReason}`;
+      recordStageNotice(`Dreaming blocked before launch: ${reason}`);
+      return finalizeRun({
+        result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+        reviewStatus: 'failed',
+        summary: `Dreaming failed: ${reason}`,
+      });
+    }
+
+    const canPublish = async () => {
+      const current = this.options.getConfig(agentId);
+      if (!current || current.mainRuntime !== cfg.mainRuntime || current.knowledge?.enabled === false ||
+          current.knowledge?.memoryMode === 'legacy' || (!request && current.features?.dreaming === false) ||
+          this.options.isAgentPaused?.(agentId) || signal.aborted || runState.finalized) return false;
+      const status = await formalDocs.status();
+      return generation === undefined || (!status.sourcesPending && status.generation === generation);
+    };
 
     if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
       const reason = `custom_acp_unconfigured:${runtime}`;
@@ -993,15 +1492,34 @@ export class CliDreamingRunner {
       return outcome;
     };
 
-    const role = roleForConfig(cfg);
+    const agentHome = formalDocs.agentHome;
+    const roleDoc = await roleDocument(this.docFs, agentHome).catch(() => ({ content: '', version: null as string | null }));
+    const roleAgreement = 'content' in roleDoc && typeof roleDoc.content === 'string'
+      ? roleDoc.content.trim().slice(0, roleLimit)
+      : '';
     const mainAgentBackground = [
       '<main_agent_background>',
       `<agent_id>${agentId}</agent_id>`,
       `<role>${role}</role>`,
       ...(boundAdministrator ? [`<bound_administrator>${boundAdministrator}</bound_administrator>`] : []),
+      ...(roleAgreement ? [`<role_content>\n${roleAgreement}\n</role_content>`] : []),
       '</main_agent_background>',
     ].join('\n');
-    const agentHome = formalDocs.agentHome;
+
+    const renderedPendingTaskContext = selectedPending.length
+      ? selectedPending.map(item => [
+          `[task context] · ${item.timeMs > 0 ? new Date(item.timeMs).toISOString() : 'unknown-time'}`,
+          `messageId: ${item.messageId}`,
+          `conversationId: ${item.conversationRef ?? item.conversationId}`,
+          item.text,
+        ].join('\n')).join('\n\n')
+      : '';
+    const repeatedTaskRefs = [...new Set(
+      readSignals
+        .filter(item => integratedTaskIds.has(item.messageId))
+        .map(item => item.ref ?? item.messageId.slice(0, 8)),
+    )];
+
     const stageRoot = mkdtempSync(join(tmpdir(), 'nano-cli-dream-'));
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
@@ -1024,8 +1542,15 @@ export class CliDreamingRunner {
         Object.entries(rawBeforeVersions).map(([k, v]) => [k.replace(/\\/g, '/'), v]),
       );
 
-      // Copy ONLY memory/ into sandbox stage, physically EXCLUDING proactivity-signals.md, _index.md, and .git.
+      // Copy ONLY formal memory/ into sandbox stage, excluding _index.md, .git, and any stray signals file.
       copyMemoryToStage(join(agentHome, 'memory'), stageMemoryDir);
+      // Materialize private proactivity observation pool ONLY inside ephemeral stage for personal / global_expert.
+      const priorSignals = supportsProactive ? ledger.getProactivitySignals(agentId) : null;
+      if (supportsProactive && priorSignals) {
+        const stageSignalsPath = join(stageMemoryDir, PROACTIVITY_SIGNALS_REL);
+        mkdirSync(join(stageMemoryDir, 'knowledge'), { recursive: true });
+        writeFileSync(stageSignalsPath, priorSignals, 'utf8');
+      }
       mkdirSync(stageRolloutsDir, { recursive: true });
 
       if (!await canPublish()) {
@@ -1043,22 +1568,37 @@ export class CliDreamingRunner {
           summary: 'Dreaming cancelled: source eligibility changed before extraction.',
         });
       }
+
       // Stage 1: Extract rollout summary (stateless, zero business tools).
+      const extractPromptParts = [
+        'Extract durable memory facts from the following recent conversation transcript and task context updates.',
+        'Return ONLY the JSON object with `rollout_summary` and `rollout_slug`.',
+        '',
+        mainAgentBackground,
+      ];
+      if (repeatedTaskRefs.length) {
+        extractPromptParts.push(
+          '',
+          `Task decisions already consolidated (message refs): ${JSON.stringify(repeatedTaskRefs)}. Later reads are part of the trajectory only. Do not count these decisions again or infer new feedback.`,
+        );
+      }
+      if (batch.transcript.trim()) {
+        extractPromptParts.push('', '<recent-transcript>', batch.transcript, '</recent-transcript>');
+      }
+      if (renderedPendingTaskContext) {
+        extractPromptParts.push('', '## Unconsumed task context updates', renderedPendingTaskContext);
+      }
+      const isRepoRepairOnly = !batch.transcript.trim() && !renderedPendingTaskContext;
+      if (isRepoRepairOnly && (await checkRepoIssues())) {
+        extractPromptParts.push('', '<repository-repair-required>Formal memory repository has validation issues that must be repaired.</repository-repair-required>');
+      }
+
       const extractOutcome = await runRecordedTurn({
         stage: 'extract',
         channel: 'dreaming-extraction',
         cwd: stageRoot,
         instructions: extractionPromptForRole(role),
-        prompt: [
-          'Extract durable memory facts from the following recent conversation transcript.',
-          'Return ONLY the JSON object with `rollout_summary` and `rollout_slug`.',
-          '',
-          mainAgentBackground,
-          '',
-          '<recent-transcript>',
-          batch.transcript,
-          '</recent-transcript>',
-        ].join('\n'),
+        prompt: extractPromptParts.join('\n'),
       });
 
       if (extractOutcome.state !== 'completed') {
@@ -1089,7 +1629,7 @@ export class CliDreamingRunner {
       } catch {
         // Accept raw markdown if model returned prose instead of strict JSON wrapper.
       }
-      if (!rolloutSummary) {
+      if (!rolloutSummary && !isRepoRepairOnly) {
         if (!await canPublish()) {
           if (runState.timedOut) {
             const reason = runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`;
@@ -1105,7 +1645,8 @@ export class CliDreamingRunner {
             summary: 'Dreaming cancelled: source eligibility changed after extraction.',
           });
         }
-        ledger.confirmDreamingBatch(batch.keys);
+        if (batch.keys.length) ledger.confirmDreamingBatch(batch.keys);
+        this.recordConsolidatedProgress(ledger, agentId, cfg, readSignals, selectedPending);
         return finalizeRun({
           result: { ...skip('nothing_to_retain'), more: batch.more, requestPending: batch.requestPending },
           reviewStatus: 'completed',
@@ -1114,32 +1655,80 @@ export class CliDreamingRunner {
       }
 
       const rolloutPath = join(stageRolloutsDir, `${rolloutSlug}.md`);
-      writeFileSync(rolloutPath, rolloutSummary + '\n', 'utf8');
+      writeFileSync(rolloutPath, (rolloutSummary || '(repository repair pass)') + '\n', 'utf8');
 
-      // Stage 2: Consolidate into sandbox stageMemoryDir.
+      // Stage 2: Consolidate into sandbox stageMemoryDir (strictly sandbox-relative paths; never formal agentHome paths).
+      const sandboxRules = [
+        'SANDBOX RULES:',
+        `- Edit ONLY Markdown files under the current working directory (${stageMemoryDir}). Never write outside this directory.`,
+        supportsProactive
+          ? '- NEVER create or edit `_index.md` (host-managed). You MAY create, update, or empty `knowledge/proactivity-signals.md` inside this sandbox to track single-occurrence human proactivity signals and promote repeated signals into `MEMORY.md` (never link to `knowledge/proactivity-signals.md` from `MEMORY.md`).'
+          : '- NEVER create or edit `_index.md` or `knowledge/proactivity-signals.md`.',
+        '- Do NOT run git commands; the host validates and commits atomically after you finish.',
+      ];
       const consolidateSystem = [
         consolidationPrompt(role),
         '',
-        'SANDBOX RULES:',
-        `- Edit ONLY Markdown files under the current working directory (${stageMemoryDir}).`,
-        '- NEVER create or edit `_index.md` or `knowledge/proactivity-signals.md` (those are host-managed).',
-        '- Do NOT run git commands; the host validates and commits atomically after you finish.',
+        ...sandboxRules,
       ].join('\n');
+
+      const indexPreview = await buildCompactDreamingIndexPreview(stageMemoryDir, role, DREAMING_INDEX_PREVIEW_LIMIT);
+      const consolidatePromptParts = [
+        `Consolidate the extracted rollout summary below into the staged memory repository at ${stageMemoryDir}.`,
+        '',
+        mainAgentBackground,
+        '',
+        '<memory_index>',
+        indexPreview,
+        '</memory_index>',
+      ];
+      if (repeatedTaskRefs.length) {
+        consolidatePromptParts.push(
+          '',
+          `Task decisions already consolidated (message refs): ${JSON.stringify(repeatedTaskRefs)}. Later reads are part of the trajectory only. Do not count these decisions again or infer new feedback.`,
+        );
+      }
+      if (supportsProactive) {
+        const currentSignalsText = priorSignals ?? '';
+        if (currentSignalsText) {
+          consolidatePromptParts.push(
+            '',
+            `Contents of ${PROACTIVITY_SIGNALS_REL} (in sandbox ${stageMemoryDir}) — background single-signal observation pool (Dreaming-only; never link from MEMORY.md):`,
+            '<proactivity_signals>',
+            currentSignalsText,
+            '</proactivity_signals>',
+          );
+        }
+        const stagePolicyPath = join(stageMemoryDir, PROACTIVITY_POLICY_REL);
+        if (existsSync(stagePolicyPath)) {
+          const policyBody = readFileSync(stagePolicyPath, 'utf8');
+          if (policyBody.length <= proactivityPolicyLimit) {
+            consolidatePromptParts.push(
+              '',
+              `Contents of ${PROACTIVITY_POLICY_REL} (in sandbox ${stageMemoryDir}) — current confirmed proactive playbook (<= ${proactivityPolicyLimit} UTF-16 code units):`,
+              '<proactivity_policy>',
+              policyBody || '(empty)',
+              '</proactivity_policy>',
+            );
+          } else {
+            consolidatePromptParts.push(
+              '',
+              `Notice for ${PROACTIVITY_POLICY_REL}: file currently has ${policyBody.length} UTF-16 code units (limit ${proactivityPolicyLimit}); condense it within ${proactivityPolicyLimit} UTF-16 code units if updating proactive policy.`,
+            );
+          }
+        }
+      }
+      if (renderedPendingTaskContext) {
+        consolidatePromptParts.push('', '## Unconsumed task context updates', renderedPendingTaskContext);
+      }
+      consolidatePromptParts.push('', '<rollout-summary>', rolloutSummary || '(repair formal repository issues)', '</rollout-summary>');
 
       const consolidateOutcome = await runRecordedTurn({
         stage: 'consolidate',
         channel: 'dreaming-consolidation',
         cwd: stageMemoryDir,
         instructions: consolidateSystem,
-        prompt: [
-          `Consolidate the extracted rollout summary below into the staged memory repository at ${stageMemoryDir}.`,
-          '',
-          mainAgentBackground,
-          '',
-          '<rollout-summary>',
-          rolloutSummary,
-          '</rollout-summary>',
-        ].join('\n'),
+        prompt: consolidatePromptParts.join('\n'),
       });
 
       if (consolidateOutcome.state !== 'completed') {
@@ -1161,7 +1750,7 @@ export class CliDreamingRunner {
       // Validate staged memory via MemoryDocuments.consolidationIssues() with up to `maxRepairTurns` repair turns.
       const validateStage = async (): Promise<Array<{ path: string; reason: string }>> => {
         const extraIssues: Array<{ path: string; reason: string }> = [];
-        for (const forbidden of FORBIDDEN_STAGE_FILES) {
+        for (const forbidden of HOST_MANAGED_INDEX_FILES) {
           const abs = join(stageMemoryDir, forbidden);
           if (existsSync(abs)) {
             rmSync(abs, { force: true });
@@ -1254,7 +1843,7 @@ export class CliDreamingRunner {
         });
       }
 
-      // Atomically write back validated changed/added/deleted pages through formal MemoryDocuments.
+      // Atomically write back validated changed/added/deleted formal pages (never writing proactivity-signals.md to memory/).
       const stagedFiles = listStageMarkdownFiles(stageMemoryDir);
       if (!await canPublish()) {
         if (runState.timedOut) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
@@ -1267,7 +1856,7 @@ export class CliDreamingRunner {
       for (const [relPath, content] of stagedFiles) {
         if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
         signal.throwIfAborted();
-        if (FORBIDDEN_STAGE_FILES.has(relPath)) continue;
+        if (STAGE_COPY_EXCLUDED_FILES.has(relPath)) continue;
         const beforeHash = beforeVersions[relPath] ?? null;
         const afterHash = sha256(content);
         if (beforeHash === afterHash) continue;
@@ -1311,7 +1900,7 @@ export class CliDreamingRunner {
       for (const [relPath, beforeHash] of Object.entries(beforeVersions)) {
         if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
         signal.throwIfAborted();
-        if (!beforeHash || relPath === 'MEMORY.md' || FORBIDDEN_STAGE_FILES.has(relPath)) continue;
+        if (!beforeHash || relPath === 'MEMORY.md' || STAGE_COPY_EXCLUDED_FILES.has(relPath)) continue;
         if (stagedFiles.has(relPath)) continue;
         const receipt = await formalDocs.remove({
           operationId: `${runId}:delete:${relPath}`,
@@ -1362,7 +1951,15 @@ export class CliDreamingRunner {
         });
       }
       if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
-      ledger.confirmDreamingBatch(batch.keys);
+
+      // Persist or explicitly clear (`null`) the private observation pool in SQLite (never written to memory/).
+      if (supportsProactive) {
+        const nextSignals = stagedFiles.get(PROACTIVITY_SIGNALS_REL);
+        ledger.setProactivitySignals(agentId, nextSignals && nextSignals.trim() ? nextSignals : null, this.nowFn());
+      }
+
+      if (batch.keys.length) ledger.confirmDreamingBatch(batch.keys);
+      this.recordConsolidatedProgress(ledger, agentId, cfg, readSignals, selectedPending);
 
       const summary = changedPaths.length
         ? `Dreaming updated ${changedPaths.length} memory page(s): ${changedPaths.join(', ')}`
@@ -1424,5 +2021,31 @@ export class CliDreamingRunner {
     } finally {
       runState.cleanupStage?.();
     }
+  }
+
+  private recordConsolidatedProgress(
+    ledger: HostEventLedger,
+    agentId: string,
+    cfg: AgentConfiguration,
+    readSignals: readonly DreamingReadTaskSignal[],
+    selectedPending: readonly CliDreamingPendingTaskContext[],
+  ): void {
+    const nowMs = this.nowFn();
+    const latest = this.ensureState(ledger, agentId, cfg, nowMs);
+    const mergedTaskIds = [
+      ...new Set([
+        ...latest.integratedTaskContextIds,
+        ...readSignals.map(item => item.messageId),
+        ...selectedPending.map(item => item.messageId),
+      ]),
+    ].slice(-DREAMING_MAX_INTEGRATED_TASK_IDS);
+    const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+    latest.integratedTaskContextIds = mergedTaskIds;
+    latest.lastConsolidatedCycle = cycleSlotKey(nowMs, this.effectiveTimeZone(), anchorHour);
+    latest.failures = 0;
+    delete latest.retryAt;
+    latest.lastError = null;
+    latest.updatedAt = nowMs;
+    ledger.saveDreamingState(latest);
   }
 }
