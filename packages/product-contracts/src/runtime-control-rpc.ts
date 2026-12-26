@@ -104,6 +104,25 @@ export const hostControl = {
   'plugins.manage':rpc(input({...agent,action:z.enum(['list_bundles','set_bundle','remove_bundle']),target:id.optional(),enabled:bool.optional()}),
     z.object({entries:z.array(named)})),
   'knowledge.usage':rpc(input(agent),z.object({skills:z.array(named),health:dataObject})),
+  'knowledge.dreaming.handoff.export':rpc(input(agent),z.object({
+    snapshot:z.object({
+      lastSuccessAutomatic:z.number().optional(),
+      lastCompletedCycle:text.optional(),
+      lastConsolidatedCycle:text.optional(),
+      integratedTaskContextIds:ids.optional(),
+      proactivitySignalsMd:text.nullable().optional(),
+    }).nullable(),
+  })),
+  'knowledge.dreaming.handoff.import':rpc(input({
+    ...agent,
+    snapshot:z.object({
+      lastSuccessAutomatic:z.number().optional(),
+      lastCompletedCycle:text.optional(),
+      lastConsolidatedCycle:text.optional(),
+      integratedTaskContextIds:ids.optional(),
+      proactivitySignalsMd:text.nullable().optional(),
+    }),
+  }),z.object({merged:bool})),
   'workflow.read':rpc(workflowRead,z.array(workflowRun)),
   'workflow.control':rpc(workflowRead.extend({runId:id,action:z.enum(['pause','resume','stop','restart_child','stop_child']),ordinal:count.optional()}),z.union([workflowRun,z.object({runId:id})])),
   'workflow.catalog':rpc(input(session),z.array(named)),

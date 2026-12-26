@@ -1,5 +1,6 @@
 import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
+import { estimateDreamingInputTokens, isHumanTaskRecord } from '../knowledge/dreaming-schedule.js';
 
 export interface DreamingRequest {
   sessionId: string;
@@ -13,9 +14,21 @@ export interface DreamingReferences {
   conversationRef(agentId: string, id: string): string;
 }
 
+export interface DreamingTaskReadRef {
+  sessionId: string;
+  callId: string;
+}
+
+export interface DreamingReadTaskSignal {
+  messageId: string;
+  ref?: string;
+  human: boolean;
+}
+
 // InboxStore.parts and IM WorkService page text at different UTF-16 offsets.
 const inboxPartSize = 6_000;
 const historyPartSize = 24_000;
+const maxInteractiveSummaryChars = 2_400;
 type Row = Record<string, unknown>;
 export interface SourceEvent {
   session_id: string;
@@ -41,15 +54,114 @@ function textOf(content: unknown): string {
   return content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
 }
 
-/** Only host receipts and verified human or non-PA represented submissions can contribute message text. */
-function* messages(events: Iterable<SourceEvent>, agentId: string, refs: DreamingReferences, personal: boolean) {
-  const calls = new Map<string, { name: string; args: Row }>();
+function summarizeAttachments(args: Row): string {
+  const candidates: unknown[] = [];
+  for (const field of ['attachments', 'files', 'images'] as const) {
+    const value = args[field];
+    if (Array.isArray(value)) candidates.push(...value);
+  }
+  if (!candidates.length) return '';
+  const labels = candidates.slice(0, 12).map((item, idx) => {
+    if (typeof item === 'string') return item.split('/').pop() || `attachment-${idx + 1}`;
+    const rec = record(item);
+    const name = typeof rec.name === 'string' && rec.name.trim()
+      ? rec.name.trim()
+      : typeof rec.filename === 'string' && rec.filename.trim()
+        ? rec.filename.trim()
+        : typeof rec.path === 'string' && rec.path.trim()
+          ? rec.path.trim().split('/').pop() || `attachment-${idx + 1}`
+          : `attachment-${idx + 1}`;
+    const mime = typeof rec.mime_type === 'string'
+      ? rec.mime_type
+      : typeof rec.media_type === 'string'
+        ? rec.media_type
+        : typeof rec.content_type === 'string'
+          ? rec.content_type
+          : typeof rec.type === 'string'
+            ? rec.type
+            : '';
+    return mime ? `${name} (${mime})` : name;
+  });
+  return `[attachments: ${labels.join(', ')}]`;
+}
+
+function summarizeInteractiveCard(interactive: unknown): string {
+  if (interactive === undefined || interactive === null) return '';
+  let serialized = '';
+  if (typeof interactive === 'string') {
+    serialized = interactive.trim();
+  } else {
+    try {
+      serialized = JSON.stringify(interactive);
+    } catch {
+      return '[interactive card]';
+    }
+  }
+  if (!serialized) return '';
+  const clipped = serialized.length > maxInteractiveSummaryChars
+    ? `${serialized.slice(0, maxInteractiveSummaryChars)}…`
+    : serialized;
+  return `[interactive card] ${clipped}`;
+}
+
+function projectSentMessageText(args: Row): string {
+  const parts: string[] = [];
+  if (typeof args.text === 'string' && args.text.trim()) {
+    parts.push(args.text.trim());
+  } else if (typeof args.content === 'string' && args.content.trim()) {
+    parts.push(args.content.trim());
+  }
+  const card = summarizeInteractiveCard(args.interactive);
+  if (card) parts.push(card);
+  const attachments = summarizeAttachments(args);
+  if (attachments) parts.push(attachments);
+  return parts.join('\n').trim();
+}
+
+/** Only host receipts and verified human, non-PA represented, or durable host task-context records contribute text. */
+function* messages(
+  events: Iterable<SourceEvent>,
+  agentId: string,
+  refs: DreamingReferences,
+  personal: boolean,
+  collected: { taskReads: DreamingTaskReadRef[]; taskReadKeys: Set<string>; readTaskSignals: DreamingReadTaskSignal[] },
+) {
+  const calls = new Map<string, { name: string; args: Row; callId: string }>();
   for (const event of events) {
     const data = parse(event.payload_json);
     const { session_id: session, turn, time } = event;
     if (event.type === 'user/message') {
-      // PA and Global IM wakes are system inputs. PA ownership comes exclusively from the Inbox.
       const source = record(data.source);
+      // Persisted host task-context events carry authoritative task-panel human decisions.
+      if (source.kind === 'nano-system' && source.channel === 'task-context' && typeof source.messageId === 'string') {
+        const rawConv = typeof source.conversationId === 'string' && source.conversationId
+          ? source.conversationId
+          : event.conversation_id;
+        const target = refs.conversationRef(agentId, rawConv);
+        const refId = refs.messageRef(agentId, source.messageId);
+        const text = textOf(data.content);
+        if (text.trim()) {
+          yield {
+            session,
+            turn,
+            request: false,
+            part: 1,
+            text,
+            taskContextMessageId: source.messageId,
+            taskContextHuman: isHumanTaskRecord(text),
+            facts: {
+              id: refId,
+              target,
+              time,
+              source: 'task-context',
+              sender: { type: 'system', channel: 'task-context' },
+              task_message_id: source.messageId,
+            },
+          };
+        }
+        continue;
+      }
+      // PA and Global IM wakes are system inputs. PA ownership comes exclusively from the Inbox.
       const isHuman = source.kind === 'human';
       const represented = !personal && source.kind === 'represented'
         ? (representedPrincipal({ type: 'agent', represents: source.represents }) ?? representedPrincipal(source.sender))
@@ -87,23 +199,48 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
       const name = String(data.name);
       if (data.native || !['inbox', 'read_messages', 'send_message', 'send_user_message'].includes(name)) continue;
       const args = parse(data.arguments);
-      if (name !== 'inbox' || args.action === 'read') calls.set(key, { name, args });
+      if (name !== 'inbox' || args.action === 'read') calls.set(key, { name, args, callId });
       continue;
     }
     const call = calls.get(key);
     calls.delete(key);
     if (!call || result.isError !== false) continue;
-    const body = parse(textOf(result.content));
+    const rawResultText = textOf(result.content);
+    const body = parse(rawResultText);
     if (body.ok === false || body.error || body.kind === 'external_event' || body.trust === 'untrusted_external_event') continue;
     if (call.name === 'send_message' || call.name === 'send_user_message') {
-      if (body.status !== 'sent' || typeof body.message_id !== 'string' || typeof call.args.text !== 'string') continue;
+      if (body.status !== 'sent' || typeof body.message_id !== 'string') continue;
       const target = body.conversation_id ?? body.target;
       if (typeof target !== 'string') continue;
-      yield { session, turn, request: false, part: 1, text: call.args.text,
-        facts: { id: body.message_id, target, time, source: call.name, sender: 'assistant', status: 'sent' } };
+      const projectedText = projectSentMessageText(call.args);
+      if (!projectedText) continue;
+      yield {
+        session,
+        turn,
+        request: false,
+        part: 1,
+        text: projectedText,
+        facts: {
+          id: body.message_id,
+          target,
+          time,
+          source: call.name,
+          sender: 'assistant',
+          status: 'sent',
+          ...(call.args.interactive !== undefined ? { interactive: true } : {}),
+        },
+      };
       continue;
     }
     if (!Array.isArray(body.messages)) continue;
+    // Collect host-authoritative task-read references from both inbox(read) and read_messages (matches DSH dreaming.ts:525).
+    if (rawResultText.includes('task_graph')) {
+      const readKey = `${session}\0${call.callId}`;
+      if (!collected.taskReadKeys.has(readKey)) {
+        collected.taskReadKeys.add(readKey);
+        collected.taskReads.push({ sessionId: session, callId: call.callId });
+      }
+    }
     const inbox = call.name === 'inbox';
     for (const item of body.messages) {
       const msg = record(item);
@@ -145,23 +282,38 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
 
 /** Select a bounded batch without advancing progress over excluded, failed or omitted material. */
 export function selectDreamingBatch(
-  events: Iterable<SourceEvent>, agentId: string, refs: DreamingReferences,
-  consumed: (key: string) => boolean, policy?: SourceEligibility, request?: DreamingRequest,
+  events: Iterable<SourceEvent>,
+  agentId: string,
+  refs: DreamingReferences,
+  consumed: (key: string) => boolean,
+  policy?: SourceEligibility,
+  request?: DreamingRequest,
+  excludeTaskContextIds?: ReadonlySet<string>,
 ) {
   const keys = new Set<string>();
   const lines: string[] = [];
+  const substantiveChunks: string[] = [];
+  const collected = {
+    taskReads: [] as DreamingTaskReadRef[],
+    taskReadKeys: new Set<string>(),
+    readTaskSignals: [] as DreamingReadTaskSignal[],
+  };
+  const seenTaskSignalIds = new Set<string>();
   let remaining = 32_000;
   let matched = false;
   let requestUnseen = false;
   let requestPending = false;
   let full = false;
-  for (const msg of messages(events, agentId, refs, Boolean(policy))) {
+  for (const msg of messages(events, agentId, refs, Boolean(policy), collected)) {
     const { target, id } = msg.facts;
     const base = target.replace(/^conversation:/, '').split(':')[0];
     if (!base || !id || !msg.text.trim() || (policy && (!policy.allowed.includes(base) || policy.excluded.includes(base)))) continue;
+    const taskMessageId = 'taskContextMessageId' in msg ? msg.taskContextMessageId : undefined;
+    if (taskMessageId && excludeTaskContextIds?.has(taskMessageId)) continue;
     const direct = request && msg.request && msg.session === request.sessionId && msg.turn === request.turn && id === request.requestRef;
     if (direct) matched = true;
     // Message references are stable per agent across inbox, history and send receipts.
+    let includedAnyPart = false;
     for (let offset = 0; offset < msg.text.length; offset += inboxPartSize) {
       const text = msg.text.slice(offset, offset + inboxPartSize);
       const part = msg.part + offset / inboxPartSize;
@@ -177,12 +329,34 @@ export function selectDreamingBatch(
       }
       keys.add(key);
       lines.push(line);
+      substantiveChunks.push(text);
+      includedAnyPart = true;
       remaining -= line.length + 1;
+    }
+    if (includedAnyPart && taskMessageId && !seenTaskSignalIds.has(taskMessageId)) {
+      seenTaskSignalIds.add(taskMessageId);
+      collected.readTaskSignals.push({
+        messageId: taskMessageId,
+        ref: id,
+        human: Boolean('taskContextHuman' in msg && msg.taskContextHuman),
+      });
     }
     if (full && (!request || requestPending)) break;
   }
   const reason = request && !matched ? 'invalid_request_ref'
     : request && !requestUnseen ? 'already_processed'
     : !keys.size ? 'no_new_transcript' : undefined;
-  return { transcript: lines.join('\n'), keys: [...keys], more: full, requestPending, reason };
+  const substantiveTokens = substantiveChunks.length
+    ? estimateDreamingInputTokens(substantiveChunks.join('\n'))
+    : 0;
+  return {
+    transcript: lines.join('\n'),
+    keys: [...keys],
+    more: full,
+    requestPending,
+    reason,
+    substantiveTokens,
+    taskReads: collected.taskReads,
+    readTaskSignals: collected.readTaskSignals,
+  };
 }

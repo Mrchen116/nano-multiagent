@@ -14,10 +14,14 @@ const records = [
 ] as unknown as SessionEvent[];
 
 it('advances the completed evidence cut past native result replacements',()=>{
-  expect(safeBoundary(records)).toEqual({through:6,time:7});
-  expect(safeBoundary(records,4)).toEqual({through:2,time:3});
+  expect(safeBoundary(records)).toEqual({through:6,time:7,anomalies:[]});
+  expect(safeBoundary(records,4)).toEqual({through:2,time:3,anomalies:[]});
 });
 it('still stops at a genuinely unpaired appended result',()=>{
   const unpaired=[...records,record(7,'tool/result',{message:{toolCallId:'unknown'}}),record(8,'step/end')] as SessionEvent[];
-  expect(safeBoundary(unpaired)).toEqual({through:6,time:7});
+  expect(safeBoundary(unpaired)).toMatchObject({
+    through:6,
+    time:7,
+    blocked:{seq:7,reason:expect.stringContaining('unknown')},
+  });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type AgentDeletionLedger } from './agent-deletion.js';
 import { type NodeAgentLifecycle } from './agent-lifecycle.js';
 import { join, resolve } from 'node:path';
@@ -20,6 +21,8 @@ import {
 import { type AgentConfiguration, type ProactiveSyncObservationsInput } from '@nano/product-contracts';
 import {
   CliDreamingRunner,
+  type CliDreamingPendingTaskContext,
+  type DreamingReadTaskSignal,
   type HostCredentialVault,
   type HostDynamicMcpProxy,
   HostScheduler,
@@ -96,6 +99,30 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
       return { accepted: true, targetSessionId: binding.sessionId };
     },
   });
+  const invokeGlobalMemoryRefresh = async (
+    agentId: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> => {
+    const agent = agents.find((a) => a.agentId === agentId);
+    if (!agent || agent.mode !== 'global') return undefined;
+    const binding =
+      store.bindingFor(agentId, `global:${agentId}`)
+      ?? store.bindings(agentId).find((b) => !b.conversationId.startsWith('history:'))
+      ?? (await options.globalProduct.heartbeatBinding(agent));
+    const operationId = `cli-dreaming-refresh:${agentId}:${randomUUID().slice(0, 8)}`;
+    const call: ProductCall = {
+      operationId,
+      callId: operationId,
+      agentId,
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      ownerId: binding.ownerId,
+      method: 'memory.sources.refresh',
+      args,
+    };
+    return (await options.globalProduct.call(call)) as Record<string, unknown> | undefined;
+  };
+  let resolveEffectiveTimeZone: () => string = () => store.ownerTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
   const cliDreamingRunner = new CliDreamingRunner({
     getConfig: (agentId) => agents.find((a) => a.agentId === agentId),
     getMemoryContext: async (agentId) => options.hosts.cliMainRuntime?.dreamingContext(agentId),
@@ -107,7 +134,35 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
       store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
     resolveAcpLaunch: (rt) => catalog.launches.find((item) => item.id === rt),
     redact: (text) => nodeRedaction.redactText(text),
-    isAgentPaused: (agentId) => !store.lifecycle.allowed(agentId) || inbox.isCliPausedDegraded(agentId),
+    timeZone: () => resolveEffectiveTimeZone(),
+    isAgentPaused: (agentId) =>
+      options.stopping() || options.recovering(agentId) || !store.lifecycle.allowed(agentId),
+    pausedReason: (agentId) =>
+      inbox.isCliPausedDegraded(agentId) ? 'external_cli_degraded_or_unauthenticated' : undefined,
+    isForegroundBusy: (agentId) => options.hosts.cliMainRuntime?.isAgentForegroundBusy(agentId) ?? false,
+    getLastActivityAt: (agentId) =>
+      Math.max(
+        options.hosts.cliMainRuntime?.getLastActivityAtForAgent(agentId) ?? 0,
+        store.proactiveState(agentId).lastActivityAt ?? 0,
+      ) || undefined,
+    refreshSources: async (agentId) => {
+      const res = await invokeGlobalMemoryRefresh(agentId, { includePendingTaskContext: true });
+      const pending = Array.isArray(res?.pendingTaskContext)
+        ? (res.pendingTaskContext as CliDreamingPendingTaskContext[]).filter(
+            (item) =>
+              item
+              && typeof item.messageId === 'string'
+              && typeof item.conversationId === 'string'
+              && typeof item.timeMs === 'number'
+              && typeof item.text === 'string',
+          )
+        : [];
+      return { synchronized: Boolean(res?.synchronized), pendingTaskContext: pending };
+    },
+    queryTaskReadSignals: async (agentId, taskReads) => {
+      const res = await invokeGlobalMemoryRefresh(agentId, { taskReads });
+      return Array.isArray(res?.taskSignals) ? (res.taskSignals as DreamingReadTaskSignal[]) : [];
+    },
     onDreamingProgress: (agentId, review) => {
       options.hosts.cliMainRuntime?.notifyDreamingProgress(agentId, review);
     },
@@ -116,11 +171,18 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
     },
   });
 
-  return { hostScheduler, cliDreamingRunner };
+  return {
+    hostScheduler,
+    cliDreamingRunner,
+    setTimeZoneProvider: (provider: () => string) => {
+      resolveEffectiveTimeZone = provider;
+    },
+  };
 }
 export interface HostSchedule {
   hostScheduler: HostScheduler;
   cliDreamingRunner: CliDreamingRunner;
+  setTimeZoneProvider(provider: () => string): void;
 }
 export type ProductCalls = Map<string, { sessionId: string; promise: Promise<unknown> }>;
 
@@ -463,13 +525,12 @@ export function createNodeClock(options: ClockOptions) {
         if (
           agent.mainRuntime &&
           agent.mainRuntime !== 'dsh' &&
-          store.lifecycle.allowed(agent.agentId) &&
-          !inbox.isCliPausedDegraded(agent.agentId)
+          store.lifecycle.allowed(agent.agentId)
         ) {
           void cliDreamingRunner.tick(agent.agentId, nowMs).catch(reportError);
         }
       }
-    }, 10 * 60_000);
+    }, 60_000);
     cliDreamingWatch.unref();
 
     return cliDreamingWatch;

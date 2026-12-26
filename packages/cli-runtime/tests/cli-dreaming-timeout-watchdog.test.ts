@@ -351,7 +351,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       let drained = false;
       const idle = runner.whenIdle(cfg.agentId).then(() => { drained = true; });
       clockTick = true;
-      await runtime.request('runtime.clock.advance', {nowMs: Date.now() + 1000});
+      await runtime.request('runtime.clock.advance', {nowMs: Date.now() + 26 * 60 * 60_000});
       await runner.whenIdle(other.cfg.agentId);
       const afterTick = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
       expect(afterTick.reviews.find(r => r.agentId === other.cfg.agentId)?.summary).toContain('custom_acp_unconfigured');

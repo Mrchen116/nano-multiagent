@@ -65,6 +65,7 @@ function unwrapCredentialGatewayResult(payload: Record<string, unknown>, operati
 export class GlobalAgent {
   private readonly sourceRefreshes = new Map<string, Promise<ReadonlySet<string>>>();
   private readonly personalAllowedSources = new Map<string, ReadonlySet<string>>();
+  private readonly personalSourcesRefreshCount = new Map<string, number>();
   private taskContext?: TaskContext;
   private eventInbox?: EventInboxStore;
   private eventSources?: ManagedEventSources;
@@ -1122,6 +1123,7 @@ export class GlobalAgent {
       } });
       this.options.inbox.revokeUnavailableSources(config.agentId, allowed);
       this.personalAllowedSources.set(config.agentId, allowed);
+      this.personalSourcesRefreshCount.set(config.agentId, (this.personalSourcesRefreshCount.get(config.agentId) ?? 0) + 1);
       return allowed;
     });
     this.sourceRefreshes.set(config.agentId, task);
@@ -1651,13 +1653,16 @@ export class GlobalAgent {
             if (this.options.inbox.reviews.pendingConversations(personalConfig.agentId, this.clockNow()).length > 0) {
               await this.flushPendingReviews(personalConfig, binding);
             }
+            const refreshBefore = this.personalSourcesRefreshCount.get(personalConfig.agentId) ?? 0;
             const items = await this.taskContext.peekPendingForDreaming({
               agentId: personalConfig.agentId,
               sessionId: binding.sessionId,
               ownerId: this.options.ownerId,
             });
-            const allowed = this.personalAllowedSources.get(personalConfig.agentId)
-              ?? await this.refreshPersonalSources(personalConfig);
+            const refreshedDuringPeek = (this.personalSourcesRefreshCount.get(personalConfig.agentId) ?? 0) > refreshBefore;
+            const allowed = refreshedDuringPeek
+              ? this.personalAllowedSources.get(personalConfig.agentId)!
+              : await this.refreshPersonalSources(personalConfig);
             return {
               synchronized: true,
               pendingTaskContext: items.filter(item => allowed.has(item.conversationId)),

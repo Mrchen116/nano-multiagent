@@ -1,4 +1,6 @@
-import { mkdir } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { migrateAgentHomes } from './agent-home-migration.js';
 import { type NodeParams } from '@nano/product-contracts/node-rpc';
 import { validateCapabilities, definitionsForRole, effectiveFeatures } from '@nano/product-contracts/capabilities';
@@ -22,7 +24,16 @@ import {
 } from '@nano/personal-assistant';
 import { type AgentConfiguration } from '@nano/product-contracts';
 import { InspectionError, RpcError } from '@nano/dsh-integration/client';
-import { ensureDesktopDriverRunning, type HostScheduler, type RuntimeHandoffStore } from '@nano/cli-runtime';
+import {
+  createNodeDocumentFileSystem,
+  ensureDesktopDriverRunning,
+  HostEventLedger,
+  MemoryDocuments,
+  PROACTIVITY_SIGNALS_REL,
+  type DreamingHandoffSnapshot,
+  type HostScheduler,
+  type RuntimeHandoffStore,
+} from '@nano/cli-runtime';
 import { type RuntimeHosts } from './runtime-hosts.js';
 import { type RuntimeRecovery } from './runtime-recovery.js';
 
@@ -456,6 +467,43 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
       const nextRuntime = next.mainRuntime ?? 'dsh';
       const runtimeChanged = Boolean(previous && prevRuntime !== nextRuntime);
       const crossingDshBoundary = Boolean(previous && (prevRuntime === 'dsh') !== (nextRuntime === 'dsh'));
+      const agentHomeDir = next.agentHome ?? previous?.agentHome ?? configuration.agentHome(next.agentId);
+      let dreamingHandoff: DreamingHandoffSnapshot | null = null;
+      if (crossingDshBoundary) {
+        // Phase 1: export Dreaming schedule/dedup/signals BEFORE unregisterAgent or DSH reclaim closes the source runtime.
+        if (prevRuntime === 'dsh') {
+          const oldPart = runtime.forAgent(next.agentId);
+          if (oldPart.key !== 'cli-main' && oldPart.runtime.available) {
+            const exported = (await oldPart.runtime
+              .request('knowledge.dreaming.handoff.export', { agentId: next.agentId })
+              .catch(() => ({ snapshot: null }))) as { snapshot: DreamingHandoffSnapshot | null };
+            dreamingHandoff = exported?.snapshot ? { ...exported.snapshot } : null;
+          }
+          if (!dreamingHandoff) {
+            const legacyStatePath = join(agentHomeDir, 'maintenance/dreaming-state.json');
+            try {
+              const raw = JSON.parse(await readFile(legacyStatePath, 'utf8')) as Partial<DreamingHandoffSnapshot>;
+              dreamingHandoff = {
+                ...(raw.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: raw.lastSuccessAutomatic } : {}),
+                ...(raw.lastCompletedCycle ? { lastCompletedCycle: raw.lastCompletedCycle } : {}),
+                ...(raw.lastConsolidatedCycle ? { lastConsolidatedCycle: raw.lastConsolidatedCycle } : {}),
+                ...(Array.isArray(raw.integratedTaskContextIds) ? { integratedTaskContextIds: raw.integratedTaskContextIds } : {}),
+              };
+            } catch {
+              // No prior DSH dreaming state file.
+            }
+          }
+          const diskSignalsPath = join(agentHomeDir, 'memory', PROACTIVITY_SIGNALS_REL);
+          if (existsSync(diskSignalsPath)) {
+            const diskSignals = await readFile(diskSignalsPath, 'utf8').catch(() => '');
+            if (diskSignals.trim()) {
+              dreamingHandoff = { ...(dreamingHandoff ?? {}), proactivitySignalsMd: diskSignals };
+            }
+          }
+        } else if (hosts.cliMainRuntime) {
+          dreamingHandoff = hosts.cliMainRuntime.exportDreamingHandoff(next.agentId);
+        }
+      }
       if (runtimeChanged && !transition) {
         const activeBindings = store.bindings(next.agentId).filter((b) => !b.conversationId.startsWith('history:'));
         if (prevRuntime !== 'dsh' && hosts.cliMainRuntime) {
@@ -562,6 +610,61 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         }
         Object.assign(previous, next);
       } else agents.push(next);
+      // Phase 2: import Dreaming continuity snapshot AFTER configuration.apply succeeds and BEFORE reclaiming dormant DSH.
+      if (crossingDshBoundary) {
+        try {
+          if (nextRuntime !== 'dsh' && hosts.cliMainRuntime) {
+            await hosts.cliMainRuntime.importDreamingHandoff(next.agentId, dreamingHandoff ?? {});
+          } else if (nextRuntime === 'dsh' && dreamingHandoff) {
+            if (dreamingHandoff.proactivitySignalsMd && (next.personal || next.mode === 'global')) {
+              const role = next.personal ? 'personal' : 'global_expert';
+              const docs = await MemoryDocuments.open(agentHomeDir, role, createNodeDocumentFileSystem());
+              try {
+                const versions = await docs.versions();
+                const beforeHash = versions[PROACTIVITY_SIGNALS_REL] ?? versions[PROACTIVITY_SIGNALS_REL.replace(/\//g, '\\')] ?? null;
+                const receipt = await docs.apply({
+                  operationId: `handoff-signals:${next.agentId}:${randomUUID().slice(0, 8)}`,
+                  path: PROACTIVITY_SIGNALS_REL,
+                  beforeHash,
+                  content: dreamingHandoff.proactivitySignalsMd,
+                });
+                if (receipt.saved) {
+                  // Crash-safe ordering (R2-R2): clear SQLite copy only AFTER formal memory apply succeeded.
+                  const shortLedger = new HostEventLedger(agentHomeDir);
+                  try {
+                    shortLedger.setProactivitySignals(next.agentId, null);
+                  } finally {
+                    shortLedger.close();
+                  }
+                }
+              } finally {
+                await docs.close();
+              }
+            }
+            const targetPart = runtime.forAgent(next.agentId);
+            const scheduleOnly: DreamingHandoffSnapshot = {
+              ...(dreamingHandoff.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: dreamingHandoff.lastSuccessAutomatic } : {}),
+              ...(dreamingHandoff.lastCompletedCycle ? { lastCompletedCycle: dreamingHandoff.lastCompletedCycle } : {}),
+              ...(dreamingHandoff.lastConsolidatedCycle ? { lastConsolidatedCycle: dreamingHandoff.lastConsolidatedCycle } : {}),
+              ...(dreamingHandoff.integratedTaskContextIds?.length ? { integratedTaskContextIds: dreamingHandoff.integratedTaskContextIds } : {}),
+            };
+            if (targetPart.key !== 'cli-main' && targetPart.runtime.available) {
+              await targetPart.runtime.request('knowledge.dreaming.handoff.import', {
+                agentId: next.agentId,
+                snapshot: scheduleOnly,
+              });
+            } else {
+              const maintenanceDir = join(agentHomeDir, 'maintenance');
+              const handoffPath = join(maintenanceDir, 'dreaming-handoff.json');
+              await mkdir(maintenanceDir, { recursive: true, mode: 0o700 });
+              await writeFile(handoffPath, JSON.stringify(scheduleOnly), { mode: 0o600 });
+              await chmod(handoffPath, 0o600).catch(() => {});
+            }
+          }
+        } catch (error) {
+          reportError(error);
+        }
+      }
       if (crossingDshBoundary && prevRuntime === 'dsh') {
         await reclaimDormantOrdinary().catch(reportError);
       }

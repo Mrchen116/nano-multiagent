@@ -1,8 +1,9 @@
 /// <reference lib="es2024.promise" />
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  DEFAULT_DREAMING_SCHEDULE,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
   type AgentConfiguration,
@@ -16,7 +17,14 @@ import type {
   ProductCallMethod,
 } from '@nano/product-contracts/runtime-rpc';
 import { createNodeDocumentFileSystem } from '../knowledge/atomic-write.js';
-import { MemoryDocuments } from '../knowledge/memory-documents.js';
+import { MemoryDocuments, memoryEntryLimit, proactivityPolicyLimit } from '../knowledge/memory-documents.js';
+import {
+  canonicalDreamingTimeZone,
+  cycleSlotKey,
+  mergeDreamingScheduleHandoff,
+  shouldDeferProactiveNightly,
+  type DreamingHandoffSnapshot,
+} from '../knowledge/dreaming-schedule.js';
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
 import { acknowledged, type CliProcess } from '../drivers/cli-process.js';
 import { cliSignature } from '../drivers/signature.js';
@@ -52,7 +60,10 @@ import { buildCliMainSystemPrompt } from './prompt-builder.js';
 import { LocalCliWorkers } from './cli-workers.js';
 import { WorkerWarmPool, type WorkerWarmPoolPolicy } from './worker-warm-pool.js';
 import type { HostScheduler } from '../scheduler/host-scheduler.js';
-import type { CliDreamingRunner } from '../knowledge/cli-dreaming-runner.js';
+import {
+  isolateDiskProactivitySignalsToLedger,
+  type CliDreamingRunner,
+} from '../knowledge/cli-dreaming-runner.js';
 
 export const DEFAULT_CLI_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -157,6 +168,7 @@ interface LiveSessionSlot {
     route: TurnApprovalRoute;
     interactive: boolean;
     isExternalEvent: boolean;
+    isProactiveWake?: boolean;
     ownerRequestId?: string;
     stagedMedia: StagedInboxMedia[];
   }>;
@@ -454,6 +466,84 @@ export class CliMainRuntime {
     this.emit('knowledge.changed', {});
   }
 
+  /** Build deduplicated `<updated-formal-memory>` / `<proactive-policy>` wake tags (never proactivity-signals.md). */
+  private buildProactiveWakeMemoryTags(
+    slot: LiveSessionSlot,
+    ledger: HostEventLedger,
+  ): { tags: string[]; includesMemory: boolean; commit?: () => void } {
+    const cfg = this.agents.get(slot.agentId);
+    if (!cfg || cfg.knowledge?.enabled === false || cfg.knowledge?.memoryMode === 'legacy') {
+      return { tags: [], includesMemory: false };
+    }
+    const agentHome = this.agentHomeFor(slot.agentId);
+    const sessionHeader = ledger.getSession(slot.sessionId);
+    const currentCliSessionId = sessionHeader?.cliSessionId ?? null;
+    const prev = ledger.getWakeMemoryState(slot.sessionId);
+    const providerChanged = prev.cliSessionId !== currentCliSessionId;
+    const tags: string[] = [];
+
+    const memoryPath = join(agentHome, 'memory', 'MEMORY.md');
+    let nextMemoryHash = prev.memoryHash;
+    let clearMemoryNotice = false;
+    if (existsSync(memoryPath)) {
+      try {
+        const raw = readFileSync(memoryPath, 'utf8').trim();
+        if (raw) {
+          const complete = raw.length <= memoryEntryLimit;
+          const body = complete ? raw : raw.slice(0, memoryEntryLimit);
+          const hash = createHash('sha256').update(body).digest('hex');
+          nextMemoryHash = hash;
+          if (providerChanged || prev.memoryHash !== hash) {
+            tags.push(`<updated-formal-memory complete="${complete ? 'true' : 'preview'}">\n${body}\n</updated-formal-memory>`);
+            clearMemoryNotice = true;
+          }
+        }
+      } catch {
+        // Ignore transient read errors.
+      }
+    }
+
+    const policyPath = join(agentHome, 'memory', 'knowledge', 'proactivity-policy.md');
+    let nextPolicyHash = prev.policyHash;
+    if ((cfg.personal || cfg.mode === 'global') && existsSync(policyPath)) {
+      try {
+        const raw = readFileSync(policyPath, 'utf8').trim();
+        if (raw && raw.length <= proactivityPolicyLimit) {
+          const hash = createHash('sha256').update(raw).digest('hex');
+          nextPolicyHash = hash;
+          if (providerChanged || prev.policyHash !== hash) {
+            tags.push(`<proactive-policy>\n${raw}\n</proactive-policy>`);
+          }
+        }
+      } catch {
+        // Ignore transient read errors.
+      }
+    }
+
+    const changed =
+      nextMemoryHash !== prev.memoryHash
+      || nextPolicyHash !== prev.policyHash
+      || currentCliSessionId !== prev.cliSessionId;
+    return {
+      tags,
+      includesMemory: clearMemoryNotice,
+      ...(changed || clearMemoryNotice
+        ? {
+            commit: () => {
+              if (clearMemoryNotice) slot.memoryNotice = undefined;
+              if (changed) {
+                ledger.setWakeMemoryState(slot.sessionId, {
+                  memoryHash: nextMemoryHash,
+                  policyHash: nextPolicyHash,
+                  cliSessionId: currentCliSessionId,
+                });
+              }
+            },
+          }
+        : {}),
+    };
+  }
+
   private upsertReview(agentId: string, review: Record<string, unknown>): void {
     const reviewId = typeof review.id === 'string' ? review.id : undefined;
     const ledger = this.agents.has(agentId) ? this.ledgerFor(agentId) : undefined;
@@ -519,6 +609,86 @@ export class CliMainRuntime {
   /** Read the last protocol or host activity time in milliseconds, without capturing payloads. */
   getLastActivityAt(sessionId: string): number | undefined {
     return this.sessions.get(sessionId)?.lastActivityAt;
+  }
+
+  /** True if any session of `agentId` has an active turn, queued input, or active worker. */
+  isAgentForegroundBusy(agentId: string): boolean {
+    for (const slot of this.sessions.values()) {
+      if (slot.agentId !== agentId) continue;
+      if (
+        slot.state === 'running'
+        || Boolean(slot.activeTurn)
+        || slot.queuedInputs.length > 0
+        || Boolean(slot.workers?.hasActiveWorkers())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Recover the latest substantive activity time for `agentId` across live slots and durable SQLite events. */
+  getLastActivityAtForAgent(agentId: string): number | undefined {
+    let latest = 0;
+    for (const slot of this.sessions.values()) {
+      if (slot.agentId !== agentId) continue;
+      if (slot.lastActivityAt && slot.lastActivityAt > latest) latest = slot.lastActivityAt;
+    }
+    if (this.agents.has(agentId)) {
+      const persisted = this.ledgerFor(agentId).latestBusinessEventTime(agentId);
+      if (persisted && persisted > latest) latest = persisted;
+    }
+    return latest > 0 ? latest : undefined;
+  }
+
+  /** Export Dreaming cycle, task-dedup, and private proactivity signals before leaving external CLI runtime. */
+  exportDreamingHandoff(agentId: string): DreamingHandoffSnapshot | null {
+    if (!this.agents.has(agentId)) return null;
+    const saved = this.ledgerFor(agentId).getDreamingState(agentId);
+    if (!saved) return null;
+    return {
+      ...(saved.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: saved.lastSuccessAutomatic } : {}),
+      ...(saved.lastCompletedCycle !== undefined ? { lastCompletedCycle: saved.lastCompletedCycle } : {}),
+      ...(saved.lastConsolidatedCycle !== undefined ? { lastConsolidatedCycle: saved.lastConsolidatedCycle } : {}),
+      ...(saved.integratedTaskContextIds.length ? { integratedTaskContextIds: [...saved.integratedTaskContextIds] } : {}),
+      proactivitySignalsMd: saved.proactivitySignalsMd,
+    };
+  }
+
+  /** Merge incoming DSH Dreaming handoff metadata and isolate any disk `proactivity-signals.md` into SQLite. */
+  async importDreamingHandoff(agentId: string, snapshot: DreamingHandoffSnapshot): Promise<{ merged: boolean }> {
+    const cfg = this.agents.get(agentId);
+    if (!cfg) return { merged: false };
+    const ledger = this.ledgerFor(agentId);
+    const nowMs = this.nowMs();
+    const tz = canonicalDreamingTimeZone(this.ownerTimezone);
+    const anchorHour = cfg.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+    const existing = ledger.getDreamingState(agentId) ?? {
+      agentId,
+      activationAt: nowMs,
+      lastCompletedCycle: cycleSlotKey(nowMs, tz, anchorHour),
+      lastConsolidatedCycle: cycleSlotKey(nowMs, tz, anchorHour),
+      failures: 0,
+      integratedTaskContextIds: [],
+      proactivitySignalsMd: null,
+      lastError: null,
+      updatedAt: nowMs,
+    };
+    const merged = mergeDreamingScheduleHandoff(existing, snapshot);
+    const nextSignals =
+      snapshot.proactivitySignalsMd !== undefined
+        ? (snapshot.proactivitySignalsMd && snapshot.proactivitySignalsMd.trim() ? snapshot.proactivitySignalsMd : existing.proactivitySignalsMd)
+        : existing.proactivitySignalsMd;
+    ledger.saveDreamingState({
+      ...merged,
+      proactivitySignalsMd: nextSignals,
+      lastError: existing.lastError,
+      updatedAt: nowMs,
+    });
+    const docs = await this.memoryDocsFor(agentId);
+    const role = cfg.personal ? 'personal' : cfg.mode === 'global' ? 'global_expert' : 'single_thread_expert';
+    await isolateDiskProactivitySignalsToLedger(docs, ledger, agentId, role, nowMs);
+    return { merged: true };
   }
 
   /**
@@ -632,8 +802,11 @@ export class CliMainRuntime {
           ? 'global_expert'
           : 'single_thread_expert';
       // Cache the opening promise so concurrent policy sync and Dreaming cannot create separate owners.
-      docs = MemoryDocuments.open(this.agentHomeFor(agentId), role, this.docFs).then(owner => {
+      docs = MemoryDocuments.open(this.agentHomeFor(agentId), role, this.docFs).then(async owner => {
         if (cfg?.personal) owner.markSourcesPending();
+        if (this.agents.has(agentId)) {
+          await isolateDiskProactivitySignalsToLedger(owner, this.ledgerFor(agentId), agentId, role, this.nowMs()).catch(() => {});
+        }
         return owner;
       }).catch(error => {
         this.memoryDocs.delete(agentId);
@@ -1162,6 +1335,15 @@ export class CliMainRuntime {
       case 'knowledge.usage':
         return { skills: [], health: {} };
 
+      case 'knowledge.dreaming.handoff.export':
+        return { snapshot: this.exportDreamingHandoff(String(params.agentId)) };
+
+      case 'knowledge.dreaming.handoff.import':
+        return this.importDreamingHandoff(
+          String(params.agentId),
+          (params.snapshot ?? {}) as DreamingHandoffSnapshot,
+        );
+
       case 'credential.handoff.submit_and_verify': {
         if (!this.options.credentials) throw new Error('Host credential vault is unavailable.');
         return this.options.credentials.submitAndVerify({
@@ -1430,6 +1612,18 @@ export class CliMainRuntime {
       return {accepted:true,pending:true,durable:true};
     }
 
+    // Gate proactive_nightly behind current nightly Dreaming completion (matching DSH index.ts:2358-2364).
+    const isProactiveWake =
+      source.kind === 'system'
+      && (source.channel === 'proactive_review' || source.channel === 'proactive_nightly');
+    if (isProactiveWake && source.channel === 'proactive_nightly' && this.options.dreamingRunner) {
+      const ds = await this.options.dreamingRunner.nightlyStatus(slot.agentId, this.nowMs());
+      if (shouldDeferProactiveNightly(ds)) {
+        void this.options.dreamingRunner.tick(slot.agentId, this.nowMs()).catch(() => {});
+        return { accepted: false, busy: true };
+      }
+    }
+
     // Stage inbound images locally under `<agentHome>/downloads/inbox/` with bounded LRU GC.
     const mediaStaging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));
     const stagedMedia: StagedInboxMedia[] = [];
@@ -1540,6 +1734,7 @@ export class CliMainRuntime {
         route: srcInfo.route,
         interactive: srcInfo.interactive,
         isExternalEvent: srcInfo.isExternalEvent,
+        isProactiveWake,
         ownerRequestId: srcInfo.ownerRequestId,
         stagedMedia,
       });
@@ -1568,6 +1763,7 @@ export class CliMainRuntime {
       route: srcInfo.route,
       interactive: srcInfo.interactive,
       isExternalEvent: srcInfo.isExternalEvent,
+      isProactiveWake,
       ownerRequestId: srcInfo.ownerRequestId,
       stagedMedia,
       initialMessages: [
@@ -1602,6 +1798,7 @@ export class CliMainRuntime {
       route: TurnApprovalRoute;
       interactive: boolean;
       isExternalEvent: boolean;
+      isProactiveWake?: boolean;
       ownerRequestId?: string;
       ownerRequestIds?: readonly string[];
       hasDirectOwnerRequest?: boolean;
@@ -1721,6 +1918,7 @@ export class CliMainRuntime {
       inputSource: TurnInputSource;
       interactive: boolean;
       isExternalEvent: boolean;
+      isProactiveWake?: boolean;
       ownerRequestId?: string;
       stagedMedia: StagedInboxMedia[];
     },
@@ -1758,6 +1956,18 @@ export class CliMainRuntime {
         slot.guardrailNotice = undefined;
       }
 
+      const wakeMemory = turnInput.isProactiveWake && turnInput.text
+        ? this.buildProactiveWakeMemoryTags(slot, ledger)
+        : { tags: [] as string[], includesMemory: false };
+      let effectiveTurnText = turnInput.text;
+      if (wakeMemory.tags.length > 0) {
+        const newlineIdx = effectiveTurnText.indexOf('\n');
+        const joinedTags = wakeMemory.tags.join('\n');
+        effectiveTurnText = newlineIdx >= 0
+          ? `${effectiveTurnText.slice(0, newlineIdx + 1)}${joinedTags}\n${effectiveTurnText.slice(newlineIdx + 1)}`
+          : `${effectiveTurnText}\n${joinedTags}`;
+      }
+
       const contextXml = buildRuntimeContextXml({
         generatedAtIso: new Date(this.nowMs()).toISOString(),
         inputSource: turnInput.inputSource,
@@ -1773,15 +1983,44 @@ export class CliMainRuntime {
               content: handoff.content,
             }
           : null,
-        memoryNotice: slot.memoryNotice ?? null,
+        memoryNotice: wakeMemory.includesMemory ? null : (slot.memoryNotice ?? null),
         extraNotes,
       });
       slot.memoryNotice = undefined;
 
-      const composedPrompt = `${contextXml}\n\n${turnInput.text}`;
+      const composedPrompt = `${contextXml}\n\n${effectiveTurnText}`;
       slot.activeTurnPromptSent = true;
       await slot.driver!.send(composedPrompt);
+      wakeMemory.commit?.();
       if (pendingItems.length > 0) {
+        // Persist consumed passive_task_context into `events` so daytime human task decisions survive for nightly Dreaming.
+        for (const item of pendingItems) {
+          if (item.kind !== 'passive_task_context') continue;
+          const payloadContent = item.payload.content;
+          const normalizedContent = Array.isArray(payloadContent)
+            ? payloadContent
+            : typeof payloadContent === 'string'
+              ? [{ type: 'text', text: payloadContent }]
+              : [];
+          if (!normalizedContent.length) continue;
+          ledger.appendEvent(
+            slot.sessionId,
+            turnInput.turnNumber,
+            'user/message',
+            {
+              id: item.inputId,
+              source: {
+                kind: 'nano-system',
+                actorId: slot.agentId,
+                channel: 'task-context',
+                messageId: item.inputId,
+                conversationId: item.conversationId ?? slot.conversationId,
+              },
+              content: normalizedContent,
+            },
+            item.createdAt || this.nowMs(),
+          );
+        }
         ledger.removePendingContext(pendingItems.map(i => i.inputId));
       }
       const outcome = await slot.activeTurnDone!.promise;
@@ -2031,6 +2270,7 @@ export class CliMainRuntime {
       route: mergedRoute,
       interactive: anyInteractive,
       isExternalEvent: anyExternalEvent,
+      isProactiveWake: batch.some(item => item.isProactiveWake),
       ownerRequestId: firstOwnerReq,
       ownerRequestIds: allOwnerReqs,
       hasDirectOwnerRequest,
@@ -2191,8 +2431,7 @@ export class CliMainRuntime {
           ? async (action, signal, requestRef) => {
               const runner = this.options.dreamingRunner!;
               if (action === 'status') {
-                return { status: runner.busy(slot.agentId) ? 'busy' : 'ready', agent_id: slot.agentId,
-                  automatic: this.agents.get(slot.agentId)?.features?.dreaming !== false };
+                return runner.status(slot.agentId, this.nowMs());
               }
               if (
                 !requestRef

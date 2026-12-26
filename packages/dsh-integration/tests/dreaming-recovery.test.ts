@@ -126,6 +126,12 @@ it('reports unavailable model capacity without advancing or guessing a default',
     expect(await dreaming.status('a')).toMatchObject({backlog:{state:'model_capacity_unavailable',scope:'unavailable'}});
     expect(await dreaming.start(f.parent,false)).toMatchObject({state:'failed',reason:expect.stringContaining('declared model context')});
     expect(f.owners.get('YQ').streams.s.cursor).toBe(-1);
-    expect(f.runs.size).toBe(0);
+    expect(f.runs.size).toBe(1);
+    const [failedRun] = [...f.runs.values()];
+    expect(failedRun).toMatchObject({
+      state: 'failed',
+      identityRecorded: false,
+      error: expect.stringContaining('declared model context'),
+    });
   }finally{await f.close();}
 });
