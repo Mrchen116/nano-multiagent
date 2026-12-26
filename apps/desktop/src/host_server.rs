@@ -132,7 +132,8 @@ use im_websocket::handle_im_ws_proxy;
 use local_bridge::{BoxedIpcRead, BoxedIpcWrite, connect_local_bridge_ipc, write_local_bridge};
 use node_admin::{
     handle_local_inspect, handle_local_probe_workers, handle_local_refresh_workers,
-    handle_local_upsert_acp_worker, handle_local_delete_acp_worker, handle_local_browser,
+    handle_local_probe_acp_worker, handle_local_upsert_acp_worker, handle_local_delete_acp_worker,
+    handle_local_browser,
 };
 use node_lifecycle::{handle_local_connect, handle_local_lifecycle, handle_local_config};
 use server_switch::{handle_put_server, handle_dismiss_pending_server};

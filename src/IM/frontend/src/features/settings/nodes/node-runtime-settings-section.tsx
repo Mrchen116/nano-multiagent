@@ -17,6 +17,7 @@ import {
   getAgentConfigRequestDetail,
   getNodeCapabilities,
   normalizeModelOptions,
+  probeNodeAcpWorker,
   refreshNodeWorkers,
   updateNodeRuntimeSettings,
   upsertNodeAcpWorker,
@@ -239,20 +240,21 @@ export function NodeRuntimeSettingsSection({
       upsertNodeAcpWorker(nodeId, runtimeId, payload),
     onSuccess: (res, variables) => {
       setAcpModalError(null);
-      setAcpModalOpen(false);
-      setEditingAcpItem(null);
       setSaveError(null);
-      setSaveSuccess(
-        res.catalog_item.available
-          ? text(
-              `已保存并探测「${res.catalog_item.display_name ?? variables.runtimeId}」，免重启即时生效。`,
-              `Saved and probed "${res.catalog_item.display_name ?? variables.runtimeId}" without restart.`,
-            )
-          : text(
-              `已保存「${res.catalog_item.display_name ?? variables.runtimeId}」，当前状态：${res.catalog_item.detail}`,
-              `Saved "${res.catalog_item.display_name ?? variables.runtimeId}". Status: ${res.catalog_item.detail}`,
-            ),
-      );
+      setEditingAcpItem((prev) => (prev?.runtime === variables.runtimeId ? res.catalog_item : prev));
+      if (res.catalog_item.available || variables.payload.skip_probe) {
+        setSaveSuccess(
+          res.catalog_item.available
+            ? text(
+                `已保存并探测「${res.catalog_item.display_name ?? variables.runtimeId}」，免重启即时生效。`,
+                `Saved and probed "${res.catalog_item.display_name ?? variables.runtimeId}" without restart.`,
+              )
+            : text(
+                `已暂存「${res.catalog_item.display_name ?? variables.runtimeId}」配置草稿（当前未启用），就绪后可随时重新探测启用。`,
+                `Saved draft configuration for "${res.catalog_item.display_name ?? variables.runtimeId}" (disabled until verified).`,
+              ),
+        );
+      }
       const isEnabledOnServer = res.catalog_item.enabled;
       setSelectedRuntimes((prev) => {
         const next = isEnabledOnServer
@@ -436,6 +438,15 @@ export function NodeRuntimeSettingsSection({
                       : text("暂无法列出模型（可直接使用默认模型，或稍后点击右上角刷新模型）", "Unable to list models right now (use CLI default or click Refresh models later)")
                     : text("暂未探测模型列表（点击右上角刷新模型，或默认不传模型运行）", "Models not probed yet (click Refresh models or use CLI default)");
 
+              const customModeBadge =
+                isCustom && available && entry?.acp?.mode?.trim()
+                  ? (() => {
+                      const modeId = entry.acp.mode.trim();
+                      const matched = entry.acp.available_modes?.find((m) => m.id === modeId);
+                      const label = matched?.name && matched.name !== matched.id ? `${matched.name} (${matched.id})` : modeId;
+                      return text(`模式: ${label}`, `Mode: ${label}`);
+                    })()
+                  : null;
               const customCommandMeta =
                 isCustom && entry?.acp
                   ? `${entry.acp.command}${entry.acp.args.length ? ` ${entry.acp.args.join(" ")}` : ""}${
@@ -471,8 +482,15 @@ export function NodeRuntimeSettingsSection({
                               ? text("不可用", "Unavailable")
                               : text("未安装", "Not installed")}
                         </span>
+                        {customModeBadge && (
+                          <span className="node-runtime-mode-pill" data-testid={`acp-mode-pill-${rt}`}>
+                            {customModeBadge}
+                          </span>
+                        )}
                       </div>
-                      <span className="node-runtime-meta">{metaLine}</span>
+                      <span className={`node-runtime-meta${!available && isCustom && entry?.detail ? " err" : ""}`}>
+                        {metaLine}
+                      </span>
                       {customCommandMeta && (
                         <span className="node-runtime-meta node-runtime-cmd-meta">{customCommandMeta}</span>
                       )}
@@ -673,8 +691,10 @@ export function NodeRuntimeSettingsSection({
           setEditingAcpItem(null);
           setAcpModalError(null);
         }}
+        onProbe={async (payload, signal) => (await probeNodeAcpWorker(nodeId, payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+          const res = await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+          return res.catalog_item;
         }}
       />
     </section>

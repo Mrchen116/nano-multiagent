@@ -136,8 +136,11 @@ async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>
   return response.parse(await res.json());
 }
 
-async function authedDesktopJson<Result>({path, init, response}: HostRequest<Result>): Promise<Result> {
-  const res = await authFetch(path, init);
+async function authedDesktopJson<Result>(
+  {path, init, response}: HostRequest<Result>,
+  signal?: AbortSignal,
+): Promise<Result> {
+  const res = await authFetch(path, signal ? { ...init, signal } : init);
   if (!res.ok) {
     const err = await readHttpError(res);
     if (res.status === 409 && (err.code === "transfer_confirmation_required" || err.detail.includes("transfer_confirmation_required"))) {
@@ -400,6 +403,14 @@ export function probeDesktopWorkers(extraPath?: string) {
 /** Refresh the local model catalog through the daemon when it is running. */
 export function refreshDesktopWorkers() {
   return authedDesktopJson(desktopRequest('localRefreshWorkers', {}));
+}
+
+/** Run a read-only dry-run probe for a local custom ACP worker runtime on this computer. */
+export function probeDesktopAcpWorker(
+  payload: Parameters<typeof desktopRequest<'localProbeAcpWorker'>>[1],
+  signal?: AbortSignal,
+) {
+  return authedDesktopJson(desktopRequest('localProbeAcpWorker', payload), signal);
 }
 
 /** Create or update a local custom ACP worker runtime on this computer. */

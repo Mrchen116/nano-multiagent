@@ -27,6 +27,7 @@ import {
   getDesktopContext,
   inspectDesktopLocalNode,
   localInspectionScope,
+  probeDesktopAcpWorker,
   probeDesktopWorkers,
   refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
@@ -323,10 +324,13 @@ export function DesktopLocalComputerCard({
       upsertDesktopAcpWorker({ runtime_id: runtimeId, ...payload }),
     onSuccess: (res, variables) => {
       setAcpModalError(null);
-      setAcpModalOpen(false);
-      setEditingAcpProbe(null);
       setRefreshError(null);
       setLiveWorkers(res.workers);
+      setEditingAcpProbe((prev) =>
+        prev?.runtime === variables.runtimeId
+          ? (res.workers.find((w) => w.runtime === variables.runtimeId) ?? prev)
+          : prev,
+      );
       const serverEnabled = res.worker_runtimes
         .filter((item) => item.enabled)
         .map((item) => item.runtime)
@@ -843,6 +847,15 @@ export function DesktopLocalComputerCard({
                                 "Not installed yet (auto-detected once installed, or add PATH below)",
                               );
                 const labelText = desktopWorkerLabel(rt, probe, zh);
+                const customModeBadge =
+                  isCustom && available && probe?.acp?.mode?.trim()
+                    ? (() => {
+                        const modeId = probe.acp.mode.trim();
+                        const matched = probe.acp.available_modes?.find((m) => m.id === modeId);
+                        const label = matched?.name && matched.name !== matched.id ? `${matched.name} (${matched.id})` : modeId;
+                        return text(`模式: ${label}`, `Mode: ${label}`);
+                      })()
+                    : null;
                 const confirmingDelete = isCustom && confirmDeleteAcpId === rt;
                 return (
                   <div key={rt} className="local-worker-option-wrap" data-testid={`desktop-worker-row-${rt}`}>
@@ -868,8 +881,19 @@ export function DesktopLocalComputerCard({
                         <strong style={{ fontSize: 13 }}>
                           {labelText}
                           {isCustom && <code style={{ marginLeft: 6, fontSize: 11, fontWeight: 500, opacity: 0.72 }}>{rt}</code>}
+                          {customModeBadge && (
+                            <span
+                              className="node-runtime-mode-pill"
+                              style={{ marginLeft: 6 }}
+                              data-testid={`desktop-acp-mode-pill-${rt}`}
+                            >
+                              {customModeBadge}
+                            </span>
+                          )}
                         </strong>
-                        <small>{detailText}</small>
+                        <small style={!available && isCustom && probe?.detail ? { color: "#b42318" } : undefined}>
+                          {detailText}
+                        </small>
                         {modelSummary && <small>{modelSummary}</small>}
                       </div>
                       <span className={`desktop-chip ${available ? "online" : "warn"}`}>
@@ -1264,8 +1288,10 @@ export function DesktopLocalComputerCard({
           setEditingAcpProbe(null);
           setAcpModalError(null);
         }}
+        onProbe={async (payload, signal) => (await probeDesktopAcpWorker(payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+          const res = await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+          return res.catalog_item;
         }}
       />
     </section>

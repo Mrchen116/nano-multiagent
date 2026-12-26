@@ -52,11 +52,23 @@ export const externalCliWorkerRuntimeSchema: z.ZodType<ExternalCliWorkerRuntime>
   customAcpWorkerRuntimeSchema,
 ]);
 
+export const MAX_CUSTOM_ACP_MODES = 32;
+export const MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS = 240;
+
+export const customAcpModeOptionSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().max(120).optional(),
+  description: z.string().max(MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS).optional(),
+});
+export type CustomAcpModeOption = z.output<typeof customAcpModeOptionSchema>;
+
 export const customAcpWorkerMetadataSchema = z.object({
   command: z.string().min(1),
   args: z.array(z.string()),
   mode: z.string().nullish(),
   env_keys: z.array(z.string()),
+  available_modes: z.array(customAcpModeOptionSchema).optional(),
+  default_mode: z.string().nullable().optional(),
 });
 export type CustomAcpWorkerMetadata = z.output<typeof customAcpWorkerMetadataSchema>;
 
@@ -66,6 +78,11 @@ export const customAcpEnvUpdateSchema = z.object({
 });
 export type CustomAcpEnvUpdate = z.output<typeof customAcpEnvUpdateSchema>;
 
+export const acpDraftProbeOutcomes = ['not_found', 'auth_required', 'handshake_failed', 'timeout'] as const;
+export type AcpDraftProbeOutcome = (typeof acpDraftProbeOutcomes)[number];
+export const acpProbeOutcomeKinds = ['ready', 'no_models', ...acpDraftProbeOutcomes] as const;
+export type AcpProbeOutcomeKind = (typeof acpProbeOutcomeKinds)[number];
+
 export const customAcpWorkerUpsertInputSchema = z.object({
   display_name: z.string().min(1),
   command: z.string().min(1),
@@ -73,8 +90,20 @@ export const customAcpWorkerUpsertInputSchema = z.object({
   mode: z.string().nullish(),
   env_updates: z.array(customAcpEnvUpdateSchema).optional(),
   enable: z.boolean().optional(),
+  skip_probe: z.boolean().optional(),
+  draft_probe_outcome: z.enum(acpDraftProbeOutcomes).optional(),
+  draft_probe_detail: z.string().max(300).optional(),
 });
 export type CustomAcpWorkerUpsertInput = z.output<typeof customAcpWorkerUpsertInputSchema>;
+
+export const customAcpWorkerProbeInputSchema = z.object({
+  runtime_id: customAcpWorkerRuntimeSchema.optional(),
+  command: z.string().min(1),
+  args: z.array(z.string()),
+  mode: z.string().nullish(),
+  env_updates: z.array(customAcpEnvUpdateSchema).optional(),
+});
+export type CustomAcpWorkerProbeInput = z.output<typeof customAcpWorkerProbeInputSchema>;
 
 /** Node-internal launch definition passed over private local stdio RPC to DSH partitions. */
 export const resolvedAcpWorkerLaunchConfigSchema = z.object({
@@ -94,6 +123,19 @@ export const workerModelOptionSchema = z.object({
   default_reasoning_effort: z.string().nullish(),
 });
 export type WorkerModelOption = z.output<typeof workerModelOptionSchema>;
+
+export const customAcpWorkerProbeResultSchema = z.object({
+  outcome: z.enum(acpProbeOutcomeKinds),
+  available: z.boolean(),
+  resolved_path: z.string().nullable(),
+  detail: z.string(),
+  default_model: z.string().nullable(),
+  models: z.array(workerModelOptionSchema),
+  available_modes: z.array(customAcpModeOptionSchema),
+  default_mode: z.string().nullable(),
+  checked_at: z.string(),
+});
+export type CustomAcpWorkerProbeResult = z.output<typeof customAcpWorkerProbeResultSchema>;
 
 export const workerRuntimeCatalogItemSchema = z.object({
   runtime: workerRuntimeSchema,
@@ -312,6 +354,38 @@ export function normalizeCustomAcpWorkerUpsert(
     if (typeof obj.enable !== 'boolean') throw new Error('enable must be a boolean');
     enable = obj.enable;
   }
+  let skip_probe: boolean | undefined;
+  if (obj.skip_probe !== undefined) {
+    if (typeof obj.skip_probe !== 'boolean') throw new Error('skip_probe must be a boolean');
+    skip_probe = obj.skip_probe;
+  }
+  let draft_probe_outcome: AcpDraftProbeOutcome | undefined;
+  if (obj.draft_probe_outcome !== undefined) {
+    if (
+      typeof obj.draft_probe_outcome !== 'string' ||
+      !(acpDraftProbeOutcomes as readonly string[]).includes(obj.draft_probe_outcome)
+    ) {
+      throw new Error('draft_probe_outcome must be one of not_found, auth_required, handshake_failed, timeout');
+    }
+    draft_probe_outcome = obj.draft_probe_outcome as AcpDraftProbeOutcome;
+  }
+  let draft_probe_detail: string | undefined;
+  if (obj.draft_probe_detail !== undefined) {
+    if (typeof obj.draft_probe_detail !== 'string' || obj.draft_probe_detail.includes('\0')) {
+      throw new Error('draft_probe_detail must be a string without NUL characters');
+    }
+    const trimmedDetail = obj.draft_probe_detail.replace(/\s+/g, ' ').trim();
+    if (trimmedDetail.length > 300) {
+      throw new Error('draft_probe_detail must be at most 300 chars');
+    }
+    if (trimmedDetail) draft_probe_detail = trimmedDetail;
+  }
+  if (skip_probe === true) {
+    if (enable === true) {
+      throw new Error('Cannot enable an unverified custom ACP draft when skip_probe is true');
+    }
+    enable = false;
+  }
   return {
     runtimeId,
     input: {
@@ -321,8 +395,115 @@ export function normalizeCustomAcpWorkerUpsert(
       ...(mode !== undefined ? { mode } : {}),
       ...(env_updates !== undefined ? { env_updates } : {}),
       ...(enable !== undefined ? { enable } : {}),
+      ...(skip_probe !== undefined ? { skip_probe } : {}),
+      ...(draft_probe_outcome !== undefined ? { draft_probe_outcome } : {}),
+      ...(draft_probe_detail !== undefined ? { draft_probe_detail } : {}),
     },
   };
+}
+
+/** Validate and normalize a read-only custom ACP worker dry-run probe payload.
+ *
+ * Args:
+ *   raw: Untrusted probe input from HTTP/RPC or local-admin.
+ * Returns:
+ *   Canonical validated probe input.
+ */
+export function normalizeCustomAcpWorkerProbe(raw: unknown): CustomAcpWorkerProbeInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Custom ACP probe payload must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  let runtime_id: CustomAcpWorkerRuntime | undefined;
+  if (obj.runtime_id !== undefined && obj.runtime_id !== null && obj.runtime_id !== '') {
+    if (!isCustomAcpWorkerRuntime(obj.runtime_id)) {
+      throw new Error('runtime_id must match acp:<slug> (lowercase letters, digits, ., _, -)');
+    }
+    runtime_id = obj.runtime_id;
+  }
+  const command = typeof obj.command === 'string' ? obj.command.trim() : '';
+  if (!command || command.length > 512 || /[\r\n\0]/.test(command)) {
+    throw new Error('command must be a non-empty single-line executable name or path');
+  }
+  if (!Array.isArray(obj.args) || obj.args.length > 64) {
+    throw new Error('args must be an array of at most 64 literal strings');
+  }
+  const args: string[] = [];
+  for (const arg of obj.args) {
+    if (typeof arg !== 'string' || /[\r\n\0]/.test(arg) || arg.length > 1024) {
+      throw new Error('Each arg must be a single-line string without NUL or newline characters');
+    }
+    args.push(arg);
+  }
+  let mode: string | null | undefined;
+  if (obj.mode !== undefined) {
+    if (obj.mode === null || (typeof obj.mode === 'string' && obj.mode.trim() === '')) {
+      mode = null;
+    } else if (typeof obj.mode === 'string') {
+      const cleaned = obj.mode.trim();
+      if (cleaned.length > 80 || /[\r\n\0]/.test(cleaned)) {
+        throw new Error('mode must be a single-line string (<= 80 chars) or null');
+      }
+      mode = cleaned;
+    } else {
+      throw new Error('mode must be a string or null');
+    }
+  }
+  let env_updates: CustomAcpEnvUpdate[] | undefined;
+  if (obj.env_updates !== undefined) {
+    if (!Array.isArray(obj.env_updates) || obj.env_updates.length > 64) {
+      throw new Error('env_updates must be an array of at most 64 entries');
+    }
+    const seenKeys = new Set<string>();
+    env_updates = [];
+    for (const item of obj.env_updates) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('Each env_updates entry must be an object with key and string|null value');
+      }
+      const entry = item as Record<string, unknown>;
+      const key = typeof entry.key === 'string' ? entry.key.trim() : '';
+      if (!key || key.length > 128 || !CUSTOM_ACP_ENV_KEY_RE.test(key)) {
+        throw new Error(`Invalid environment variable name: ${key || '<empty>'}`);
+      }
+      if (seenKeys.has(key)) {
+        throw new Error(`Duplicate environment variable name in env_updates: ${key}`);
+      }
+      seenKeys.add(key);
+      if (entry.value !== null && typeof entry.value !== 'string') {
+        throw new Error(`Invalid environment variable value for ${key}: must be string or null`);
+      }
+      if (typeof entry.value === 'string' && (entry.value.includes('\0') || entry.value.length > 8192)) {
+        throw new Error(`Invalid environment variable value for ${key}`);
+      }
+      env_updates.push({ key, value: entry.value });
+    }
+  }
+  return {
+    ...(runtime_id !== undefined ? { runtime_id } : {}),
+    command,
+    args,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(env_updates !== undefined ? { env_updates } : {}),
+  };
+}
+
+/** Compute a deterministic browser-safe launch signature for custom ACP runtime hot-reload comparison.
+ *
+ * Args:
+ *   launch: Resolved custom ACP launch definition (or undefined).
+ * Returns:
+ *   Canonical signature string, or undefined when launch is absent.
+ */
+export function acpLaunchSignature(launch: ResolvedAcpWorkerLaunchConfig | undefined): string | undefined {
+  if (!launch) return undefined;
+  const sortedEnv = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify({
+    id: launch.id,
+    command: launch.command,
+    args: launch.args,
+    mode: launch.mode ?? null,
+    env: sortedEnv,
+  });
 }
 
 /** Normalize node-level enabled worker runtimes with backward compatibility for legacy single selection.

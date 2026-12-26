@@ -78,6 +78,7 @@ interface ManagedWorkerHandle {
   driver?: Awaited<ReturnType<typeof openCliWorker>>;
   bridge?: Awaited<ReturnType<typeof workerReportBridge>>;
   runtimeFingerprint?: WorkerRuntimeFingerprint;
+  configDirty?: boolean;
   closing?: Promise<void>;
 }
 
@@ -250,6 +251,7 @@ export class LocalCliWorkers {
     if (worker.driver === driver) {
       worker.driver = undefined;
       worker.runtimeFingerprint = undefined;
+      worker.configDirty = false;
     }
     if (worker.bridge === bridge) worker.bridge = undefined;
     if (!driver && !bridge) return worker.closing ?? Promise.resolve();
@@ -294,9 +296,22 @@ export class LocalCliWorkers {
 
     const activeDriver = settledDriver ?? worker.driver;
     const activeBridge = settledBridge ?? worker.bridge;
+    const latestAcpLaunch = isCustomAcpWorkerRuntime(worker.runtime)
+      ? this.options.resolveAcpLaunch?.(worker.runtime)
+      : undefined;
+    const acpConfigChanged =
+      worker.configDirty === true ||
+      Boolean(
+        latestAcpLaunch &&
+        worker.runtimeFingerprint?.acpSignature &&
+        hashAcpLaunchSignature(latestAcpLaunch, this.options.executableOverrides?.[worker.runtime]) !==
+          worker.runtimeFingerprint.acpSignature,
+      );
+    worker.configDirty = false;
     const canKeepWarm =
       state === 'completed' &&
       !worker.pendingHandback &&
+      !acpConfigChanged &&
       Boolean(activeDriver && !activeDriver.ended) &&
       Boolean(worker.cliSessionId) &&
       worker.runtimeFingerprint?.hasThread === Boolean(worker.thread);
@@ -594,6 +609,8 @@ export class LocalCliWorkers {
         reasoningEffort: effortOverride,
         acpSignature: hashAcpLaunchSignature(acpLaunch, this.options.executableOverrides?.[runtime]),
       };
+      handle.configDirty = false;
+      handle.runtimeFingerprint = runtimeFingerprint;
 
       let driverRef: Awaited<ReturnType<typeof openCliWorker>> | undefined;
       const driver = await openCliWorker({
@@ -658,6 +675,25 @@ export class LocalCliWorkers {
     handle.state = 'running';
     this.emitWorkerChange(handle, handle.activeCallId);
     void driver.send(prompt).catch(error => this.finish(handle, 'failed', String(error)));
+  }
+
+  /** Gently invalidate warm or running custom ACP workers whose launch configuration changed. */
+  syncAcpLaunches(): void {
+    for (const worker of this.workers.values()) {
+      if (!isCustomAcpWorkerRuntime(worker.runtime)) continue;
+      const nextLaunch = this.options.resolveAcpLaunch?.(worker.runtime);
+      // Only invalidate when the engine still exists with a changed launch signature; never interrupt deleted engines.
+      if (!nextLaunch) continue;
+      const currentSig = worker.runtimeFingerprint?.acpSignature;
+      if (!currentSig) continue;
+      const nextSig = hashAcpLaunchSignature(nextLaunch, this.options.executableOverrides?.[worker.runtime]);
+      if (currentSig === nextSig) continue;
+      if (worker.state === 'running' || worker.state === 'starting') {
+        worker.configDirty = true;
+      } else if (worker.driver || worker.bridge) {
+        void this.closeWorkerRuntime(worker).catch(() => {});
+      }
+    }
   }
 
   /** Handle `read_worker` MCP calls. */

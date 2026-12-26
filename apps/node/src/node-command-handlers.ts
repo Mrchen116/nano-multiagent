@@ -87,6 +87,7 @@ export function createNodeCommands(services: CommandServices) {
     publishCatalogChange,
     refreshWorkerCatalogAndBroadcast,
     applyNodeRuntimeSettings,
+    probeNodeAcpWorker,
     applyNodeAcpWorkerUpsert,
     applyNodeAcpWorkerDelete,
   } = workers;
@@ -149,6 +150,27 @@ export function createNodeCommands(services: CommandServices) {
         return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
       }
     },
+    'node.acp_workers.probe': async (input) => {
+      try {
+        const probe = await probeNodeAcpWorker({
+          runtime_id: input.runtime_id,
+          command: input.command,
+          args: input.args,
+          mode: input.mode,
+          env_updates: input.env_updates,
+        });
+        return { probe };
+      } catch (error) {
+        const errorCode =
+          error &&
+          typeof error === 'object' &&
+          'error_code' in error &&
+          typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'acp_worker_probe_failed';
+        return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
+      }
+    },
     'node.acp_workers.upsert': async (input) => {
       try {
         return await applyNodeAcpWorkerUpsert(input.runtime_id, {
@@ -158,6 +180,9 @@ export function createNodeCommands(services: CommandServices) {
           mode: input.mode,
           env_updates: input.env_updates,
           enable: input.enable,
+          skip_probe: input.skip_probe,
+          draft_probe_outcome: input.draft_probe_outcome,
+          draft_probe_detail: input.draft_probe_detail,
         });
       } catch (error) {
         const errorCode =

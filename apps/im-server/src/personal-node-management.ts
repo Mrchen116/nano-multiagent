@@ -278,6 +278,18 @@ export class PersonalNodeManagement {
     if (args.action === 'upsert_acp_worker') {
       const runtimeId = optionalText(args.runtime_id);
       if (!runtimeId) fail(422, { code: 'invalid_acp_worker', message: 'runtime_id is required' });
+      const rawAcpWorker = args.acp_worker && typeof args.acp_worker === 'object' ? (args.acp_worker as Record<string, unknown>) : null;
+      if (
+        rawAcpWorker &&
+        (rawAcpWorker.skip_probe !== undefined ||
+          rawAcpWorker.draft_probe_outcome !== undefined ||
+          rawAcpWorker.draft_probe_detail !== undefined)
+      ) {
+        fail(422, {
+          code: 'invalid_acp_worker',
+          message: 'PA upsert_acp_worker does not support skip_probe or draft_probe_* overrides',
+        });
+      }
       this.admitWrite();
       const result = await upsertNodeAcpWorker(ctx, ownerId, targetNodeId, runtimeId, args.acp_worker);
       this.admitWrite();

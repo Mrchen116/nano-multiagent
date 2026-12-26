@@ -9,6 +9,8 @@
  *   --no-resume              Omit loadSession/resumeSession capabilities and reject session/resume.
  *   --auth-error             Reject session/new with an authentication-required error.
  *   --modes=a,b              Report availableModes (default: none unless set).
+ *   --modes-json=JSON        Report rich availableModes objects [{id,name?,description?}].
+ *   --default-mode=ID        Set currentModeId reported in session/new.
  *   --require-permission     Send a session/request_permission before replying.
  *   --hosted-mcp-tool=NAME   Send a session/request_permission for a hosted MCP tool name.
  *   --echo-env=KEY           Echo process.env[KEY] inside the reply/error to verify redaction.
@@ -30,15 +32,39 @@ if (hasFlag('--banner') || process.env.FAKE_ACP_BANNER === '1') {
 const noModels = hasFlag('--no-models') || process.env.FAKE_ACP_NO_MODELS === '1';
 const noResume = hasFlag('--no-resume') || process.env.FAKE_ACP_NO_RESUME === '1';
 const authError = hasFlag('--auth-error') || process.env.FAKE_ACP_AUTH_ERROR === '1';
+const modesJsonRaw = flagValue('--modes-json') ?? process.env.FAKE_ACP_MODES_JSON;
 const modesRaw = flagValue('--modes') ?? process.env.FAKE_ACP_MODES;
-const availableModes = modesRaw ? modesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+const richModes = (() => {
+  if (modesJsonRaw) {
+    try {
+      const parsed = JSON.parse(modesJsonRaw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim())
+          .map((item) => ({
+            id: item.id.trim(),
+            ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : { name: item.id.trim() }),
+            ...(typeof item.description === 'string' && item.description.trim() ? { description: item.description.trim() } : {}),
+          }));
+      }
+    } catch {
+      // Ignore malformed JSON in fixture flag.
+    }
+  }
+  if (modesRaw) {
+    return modesRaw.split(',').map((s) => s.trim()).filter(Boolean).map((m) => ({ id: m, name: m }));
+  }
+  return [];
+})();
+const availableModes = richModes.map((m) => m.id);
+const defaultModeFlag = flagValue('--default-mode') ?? process.env.FAKE_ACP_DEFAULT_MODE;
 const requirePermission = hasFlag('--require-permission') || process.env.FAKE_ACP_REQUIRE_PERMISSION === '1';
 const hostedMcpTool = flagValue('--hosted-mcp-tool') ?? process.env.FAKE_ACP_HOSTED_MCP_TOOL;
 const echoEnvKey = flagValue('--echo-env') ?? process.env.FAKE_ACP_ECHO_ENV;
 const failWithEnvKey = flagValue('--fail-with-env') ?? process.env.FAKE_ACP_FAIL_WITH_ENV;
 
 let sessionSeq = 0;
-let currentMode = availableModes[0] ?? 'default';
+let currentMode = (defaultModeFlag && defaultModeFlag.trim()) || availableModes[0] || 'default';
 let currentModel = noModels ? null : 'fake-acp-pro';
 let rpcSeq = 1000;
 const pendingClientRequests = new Map();
@@ -141,11 +167,11 @@ rl.on('line', async (line) => {
     const result = {
       sessionId,
       ...(configOptions.length > 0 ? { configOptions } : {}),
-      ...(availableModes.length > 0
+      ...(richModes.length > 0
         ? {
             modes: {
               currentModeId: currentMode,
-              availableModes: availableModes.map((m) => ({ id: m, name: m })),
+              availableModes: richModes,
             },
           }
         : {}),

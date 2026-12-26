@@ -4,6 +4,8 @@ import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import {
   encodeTrajectoryValue,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type CustomAcpWorkerUpsertInput,
   type SessionBinding,
@@ -68,6 +70,9 @@ export interface LocalNodeBridgeOptions {
     target_agent_id: string;
     custom_knowledge: unknown;
   }) => Promise<{ synced: boolean }>;
+  probeAcpWorker?: (
+    input: CustomAcpWorkerProbeInput,
+  ) => Promise<CustomAcpWorkerProbeResult>;
   upsertAcpWorker?: (
     runtimeId: CustomAcpWorkerRuntime,
     input: CustomAcpWorkerUpsertInput,
@@ -400,6 +405,39 @@ export class LocalNodeBridge {
       return;
     }
 
+    if (msg.method === localBridgeRequests.probeAcpWorker.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (!this.options.probeAcpWorker) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Custom ACP worker probe is unavailable on this node' }));
+        return;
+      }
+      try {
+        const probe = await this.options.probeAcpWorker({
+          runtime_id: msg.runtime_id,
+          command: msg.command,
+          args: msg.args,
+          mode: msg.mode,
+          env_updates: msg.env_updates,
+        });
+        await sendFrame(localBridgeReply('probeAcpWorker', { id: rpcId, ok: true, result: { probe } }));
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'acp_worker_probe_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
     if (msg.method === localBridgeRequests.upsertAcpWorker.shape.method.value) {
       if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
@@ -421,6 +459,9 @@ export class LocalNodeBridge {
           mode: msg.mode,
           env_updates: msg.env_updates,
           enable: msg.enable,
+          skip_probe: msg.skip_probe,
+          draft_probe_outcome: msg.draft_probe_outcome,
+          draft_probe_detail: msg.draft_probe_detail,
         });
         await sendFrame(localBridgeReply('upsertAcpWorker', { id: rpcId, ok: true, result }));
       } catch (error) {

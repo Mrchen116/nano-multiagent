@@ -6,6 +6,8 @@ export {guardrailStatusSchema, type GuardrailStatus};
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
 import {
+  customAcpWorkerProbeInputSchema,
+  customAcpWorkerProbeResultSchema,
   customAcpWorkerRuntimeSchema,
   customAcpWorkerUpsertInputSchema,
   workerRuntimeCatalogItemSchema,
@@ -263,6 +265,17 @@ export const nodeCommands = {
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
     ),
     {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
+  ),
+  'node.acp_workers.probe':command(
+    'node.acp_workers.probe.result',
+    customAcpWorkerProbeInputSchema,
+    z.object({
+      probe:customAcpWorkerProbeResultSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'probe' | 'error_code'> => p.probe !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker probe configuration.'},
   ),
   'node.acp_workers.upsert':command(
     'node.acp_workers.upsert.result',

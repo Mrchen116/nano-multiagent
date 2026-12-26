@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {customAcpWorkerUpsertInputSchema, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {customAcpWorkerProbeInputSchema, customAcpWorkerProbeResultSchema, customAcpWorkerUpsertInputSchema, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
 import {imJsonOperation} from './im-json-operation.js';
 import {nodeCommands} from './node-rpc.js';
 import {scheduleActions} from './runtime-rpc-schedule.js';
@@ -62,6 +62,9 @@ export const controlHttp = {
   ),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable(),guardrail:guardrailStatusSchema.nullish()}),
     rpc['node.runtime_settings.update'].input),
+  probeAcpWorker:imJsonOperation(`${node}/acp-workers/probe`,'POST',
+    z.object({node_id:text,probe:customAcpWorkerProbeResultSchema}),
+    customAcpWorkerProbeInputSchema),
   upsertAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id`,'PUT',
     refreshedWorkers.extend({catalog_item:workerRuntimeCatalogItemSchema}),
     customAcpWorkerUpsertInputSchema),

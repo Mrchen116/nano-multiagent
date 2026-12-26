@@ -36,7 +36,7 @@ import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type P
 import { updateAccount } from '../settings/im-settings-api';
 import { ModelProxyDialog } from '../settings/models/model-proxy-dialog';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
-import { upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
+import { probeNodeAcpWorker, upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
 import { CustomAcpWorkerModal } from '../settings/nodes/custom-acp-worker-modal';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
@@ -238,7 +238,7 @@ export function OnboardingPage() {
     onSuccess: async (result, { runtimeId }) => {
       setCliFailure(null);
       setAcpModalError(null);
-      setAcpModalOpen(false);
+      setEditingAcp((prev) => (prev?.runtime === runtimeId ? result.catalog_item : prev));
       const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);
       if (refreshed) {
         cache.setQueryData(['node-setup', user.id, currentNodeId], refreshed);
@@ -1033,8 +1033,10 @@ export function OnboardingPage() {
             setAcpModalError(null);
           }
         }}
+        onProbe={async (payload, signal) => (await probeNodeAcpWorker(currentNodeId, payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          await saveAcpWorker.mutateAsync({ runtimeId, payload });
+          const res = await saveAcpWorker.mutateAsync({ runtimeId, payload });
+          return res.catalog_item;
         }}
       />
     )}

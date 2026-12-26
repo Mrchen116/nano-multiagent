@@ -382,4 +382,67 @@ describe('LocalWorkers warm pool, seat hygiene, drift rebuild, and concurrency s
       await h.dispose();
     }
   });
+
+  it('gently hot-reloads idle and busy custom ACP workers on setWorkerCatalog edit without interrupting deleted engines', async () => {
+    const h = createHarness({ maxWarmIdle: 3, threadIdleMs: 60_000, backgroundIdleMs: 60_000 });
+    const launchV1: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:custom',
+      display_name: 'Custom ACP',
+      command: '/bin/custom-v1',
+      args: ['acp'],
+      mode: 'plan',
+      env: {},
+    };
+    const launchV2: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:custom',
+      display_name: 'Custom ACP',
+      command: '/bin/custom-v2',
+      args: ['acp'],
+      mode: 'code',
+      env: {},
+    };
+    const launchV3: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:custom',
+      display_name: 'Custom ACP',
+      command: '/bin/custom-v3',
+      args: ['acp'],
+      mode: 'auto',
+      env: {},
+    };
+    try {
+      h.manager.setWorkerCatalog([], [], [launchV1]);
+      const w = await h.manager.start(h.rootA, 'acp:custom', 'custom-w', 'turn 1', h.exec('c-acp-1'));
+      await h.clis[0]!.options.onEnd('t-1', 'completed', 'done 1');
+      await vi.waitFor(() => expect(h.clis[0]!.closeCalls).toBe(0));
+
+      // Deleting acp:custom from catalog MUST NOT close/kill the warm worker (R2-R1)
+      h.manager.setWorkerCatalog([], [], []);
+      await new Promise(r => setTimeout(r, 20));
+      expect(h.clis[0]!.closeCalls).toBe(0);
+
+      // Editing launchV1 -> launchV2 closes the idle warm worker proactively
+      h.manager.setWorkerCatalog([], [], [launchV2]);
+      await vi.waitFor(() => expect(h.clis[0]!.closeCalls).toBe(1));
+
+      // Turn 2 launches a fresh worker with launchV2
+      await h.manager.control(h.rootA, w.workerId, 'send', 'turn 2', new AbortController().signal, 'c-acp-2');
+      expect(h.clis).toHaveLength(2);
+      expect(h.clis[1]!.options.acpLaunch?.command).toBe('/bin/custom-v2');
+
+      // Editing launchV2 -> launchV3 WHILE BUSY must NOT close immediately; closes right after turn 2 completes!
+      h.manager.setWorkerCatalog([], [], [launchV3]);
+      await new Promise(r => setTimeout(r, 20));
+      expect(h.clis[1]!.closeCalls).toBe(0);
+
+      await h.clis[1]!.options.onEnd('t-2', 'completed', 'done 2');
+      await vi.waitFor(() => expect(h.clis[1]!.closeCalls).toBe(1));
+
+      // Turn 3 opens with launchV3
+      await h.manager.control(h.rootA, w.workerId, 'send', 'turn 3', new AbortController().signal, 'c-acp-3');
+      expect(h.clis).toHaveLength(3);
+      expect(h.clis[2]!.options.acpLaunch?.command).toBe('/bin/custom-v3');
+    } finally {
+      await h.dispose();
+    }
+  });
 });

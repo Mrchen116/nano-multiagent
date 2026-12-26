@@ -30,7 +30,7 @@ import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {deleteNodeAcpWorker, ensureNodeDesktopControl, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
+import {deleteNodeAcpWorker, ensureNodeDesktopControl, probeNodeAcpWorker, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
@@ -228,6 +228,12 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     return updateNodeRuntimeSettings(ctx, u.owner_id, nodeId, body(req));
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.probeAcpWorker), handler: async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    const nodeId = controlRouteId(req, "node_id");
+    return probeNodeAcpWorker(ctx, u.owner_id, nodeId, body(req));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.upsertAcpWorker), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");

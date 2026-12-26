@@ -10,13 +10,22 @@ import {
   readAcpWorkerSecrets,
   type NodeConfigurationFile,
 } from '../src/configuration.js';
-import { probeDesktopWorkers } from '../src/local-admin.js';
+import {
+  probeDesktopWorkers,
+  probeLocalNodeAcpWorker,
+  upsertLocalNodeAcpWorker,
+} from '../src/local-admin.js';
 import { runLocalAdminCli } from '../src/local-admin-cli.js';
 import {
   probeAcpV1Models,
+  probeAcpWorkerDraft,
   readWorkerModelsCache,
   WorkerModelCatalogManager,
 } from '../src/worker-models.js';
+import { installWorkerCatalog, prepareWorkerCatalog } from '../src/worker-catalog-service.js';
+import { processBirth } from '../src/lifecycle.js';
+import { localNodeBridgeEndpoint } from '../src/platform-io.js';
+import net from 'node:net';
 
 const FIXTURE = resolve(
   fileURLToPath(new URL('../../../packages/dsh-integration/tests/fixtures/fake-acp-v1-worker.mjs', import.meta.url)),
@@ -314,6 +323,316 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
       Object.defineProperty(process.stdin, 'isTTY', { value: prevIsTTY, configurable: true });
       writeSpy.mockRestore();
     }
+  });
+
+  it('extracts and persists rich available_modes/default_mode across ready, no_models, invalid-mode handshake_failed, and observe()', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-modes-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    const modesJson = JSON.stringify([
+      { id: 'default', name: 'Default', description: 'Standard approval before edits and commands.' },
+      { id: 'auto', name: 'Auto', description: 'Classifier approves routine safe actions.' },
+      { id: 'plan', name: 'plan' },
+    ]);
+
+    // 1. Ready branch returns rich modes + default_mode
+    const ready = await probeAcpV1Models(
+      process.execPath,
+      [FIXTURE, `--modes-json=${modesJson}`, '--default-mode=default'],
+      process.env,
+      5_000,
+    );
+    expect(ready.outcome).toBe('ready');
+    expect(ready.default_mode).toBe('default');
+    expect(ready.available_modes).toEqual([
+      { id: 'default', name: 'Default', description: 'Standard approval before edits and commands.' },
+      { id: 'auto', name: 'Auto', description: 'Classifier approves routine safe actions.' },
+      { id: 'plan' },
+    ]);
+
+    // 2. no_models branch also returns available_modes & default_mode
+    const noModels = await probeAcpV1Models(
+      process.execPath,
+      [FIXTURE, '--no-models', `--modes-json=${modesJson}`, '--default-mode=auto'],
+      process.env,
+      5_000,
+    );
+    expect(noModels.outcome).toBe('no_models');
+    expect(noModels.default_mode).toBe('auto');
+    expect(noModels.available_modes?.map(m => m.id)).toEqual(['default', 'auto', 'plan']);
+
+    // 3. Invalid configured mode returns handshake_failed WITH available_modes & default_mode
+    await config.upsertAcpWorker('acp:moded', {
+      display_name: 'Moded ACP',
+      command: process.execPath,
+      args: [FIXTURE, `--modes-json=${modesJson}`, '--default-mode=default'],
+      mode: '--allow-dangerously-skip-permissions',
+      enable: true,
+    });
+    const manager = new WorkerModelCatalogManager(
+      () => config.ownerRoot,
+      () => config.value,
+      () => probeDesktopWorkers(undefined, config.configuredAcpWorkers()),
+      () => process.env,
+      { timeoutMs: 5_000, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
+    );
+    const failedCatalog = await manager.refresh(undefined, ['acp:moded']);
+    const failedItem = failedCatalog.find(item => item.runtime === 'acp:moded');
+    expect(failedItem?.available).toBe(false);
+    expect(failedItem?.detail).toContain('--allow-dangerously-skip-permissions');
+    expect(failedItem?.acp?.default_mode).toBe('default');
+    expect(failedItem?.acp?.available_modes?.map(m => m.id)).toEqual(['default', 'auto', 'plan']);
+
+    // Fix mode -> ready -> observe() MUST preserve available_modes & default_mode when config_fingerprint matches!
+    await config.upsertAcpWorker('acp:moded', {
+      display_name: 'Moded ACP',
+      command: process.execPath,
+      args: [FIXTURE, `--modes-json=${modesJson}`, '--default-mode=default'],
+      mode: 'auto',
+      enable: true,
+    });
+    const readyCatalog = await manager.refresh(undefined, ['acp:moded']);
+    expect(readyCatalog.find(item => item.runtime === 'acp:moded')?.acp?.available_modes?.length).toBe(3);
+
+    await manager.observe('acp:moded', [{ id: 'fake-acp-pro-v2', is_default: true }], 'fake-acp-pro-v2');
+    const afterObserve = await manager.snapshot();
+    const observedItem = afterObserve.find(item => item.runtime === 'acp:moded');
+    expect(observedItem?.models[0]?.id).toBe('fake-acp-pro-v2');
+    expect(observedItem?.acp?.default_mode).toBe('default');
+    expect(observedItem?.acp?.available_modes?.map(m => m.id)).toEqual(['default', 'auto', 'plan']);
+  });
+
+  it('probes read-only without disk writes, merges stored secrets in memory, handles unknown runtime_id, and enforces skip_probe invariants', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-draft-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    const secretVal = 'STORED_ACP_SECRET_991122';
+    await config.upsertAcpWorker('acp:existing', {
+      display_name: 'Existing ACP',
+      command: process.execPath,
+      args: [FIXTURE],
+      env_updates: [{ key: 'EXISTING_KEY', value: secretVal }],
+      enable: true,
+    });
+    const configBefore = await readFile(config.path, 'utf8');
+    const secretsBefore = await readFile(acpWorkerSecretsPath(ownerRoot), 'utf8');
+
+    // Dry-run probe with runtime_id merges stored secrets in memory and redacts errors without touching disk!
+    const leakProbe = await probeAcpWorkerDraft({
+      input: {
+        runtime_id: 'acp:existing',
+        command: process.execPath,
+        args: [FIXTURE, '--fail-with-env=EXISTING_KEY'],
+      },
+      existingLaunches: await config.resolveAcpWorkerLaunchConfigs(),
+      baseEnv: process.env,
+      timeoutMs: 5_000,
+    });
+    expect(leakProbe.outcome).toBe('handshake_failed');
+    expect(leakProbe.available).toBe(false);
+    expect(leakProbe.detail).not.toContain(secretVal);
+    expect(leakProbe.detail).toContain('[redacted]');
+
+    // Unknown/deleted runtime_id probes gracefully without throwing 404
+    const unknownProbe = await probeAcpWorkerDraft({
+      input: {
+        runtime_id: 'acp:deleted-engine',
+        command: process.execPath,
+        args: [FIXTURE, '--modes=default,auto'],
+      },
+      existingLaunches: await config.resolveAcpWorkerLaunchConfigs(),
+      baseEnv: process.env,
+      timeoutMs: 5_000,
+    });
+    expect(unknownProbe.outcome).toBe('ready');
+    expect(unknownProbe.available).toBe(true);
+    expect(unknownProbe.available_modes.map(m => m.id)).toEqual(['default', 'auto']);
+
+    // Verify zero disk writes to config.yaml, acp-worker-secrets.json, or worker-models-cache.json
+    expect(await readFile(config.path, 'utf8')).toBe(configBefore);
+    expect(await readFile(acpWorkerSecretsPath(ownerRoot), 'utf8')).toBe(secretsBefore);
+    const cacheAfterProbe = await readWorkerModelsCache(ownerRoot);
+    expect(cacheAfterProbe.runtimes['acp:existing']).toBeUndefined();
+    expect(cacheAfterProbe.runtimes['acp:deleted-engine']).toBeUndefined();
+
+    // skip_probe: true with enable: true MUST be rejected
+    await expect(
+      config.upsertAcpWorker('acp:draft-bad', {
+        display_name: 'Bad Draft',
+        command: process.execPath,
+        args: [FIXTURE, '--auth-error'],
+        skip_probe: true,
+        enable: true,
+      }),
+    ).rejects.toMatchObject({ error_code: 'invalid_acp_worker' });
+
+    // skip_probe: true omitting enable forces enable: false and writes scrubbed non-ready draft cache entry
+    const draftSaved = await config.upsertAcpWorker('acp:draft-auth', {
+      display_name: 'Draft Auth ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--auth-error'],
+      env_updates: [{ key: 'DRAFT_SECRET', value: secretVal }],
+      skip_probe: true,
+      draft_probe_outcome: 'auth_required',
+      draft_probe_detail: `Need login token=${secretVal}`,
+    });
+    expect(draftSaved.workerRuntimes).not.toContain('acp:draft-auth');
+    const manager = new WorkerModelCatalogManager(
+      () => config.ownerRoot,
+      () => config.value,
+      () => probeDesktopWorkers(undefined, config.configuredAcpWorkers()),
+      () => process.env,
+      { resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
+    );
+    const draftCatalog = await manager.recordDraftProbe(draftSaved.runtimeId, draftSaved.launchConfig, {
+      outcome: 'auth_required',
+      detail: `Need login token=${secretVal}`,
+    });
+    const draftItem = draftCatalog.find(item => item.runtime === 'acp:draft-auth');
+    expect(draftItem).toMatchObject({
+      enabled: false,
+      available: false,
+      ready_for_main: false,
+      auth_status: 'unauthenticated',
+      unready_reason: 'not_logged_in',
+    });
+    expect(draftItem?.detail).not.toContain(secretVal);
+    expect(draftItem?.detail).toContain('[redacted]');
+  });
+
+  it('refuses silent disk fallback when live daemon bridge is unreachable or times out', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-bridge-guard-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    const birth = await processBirth(process.pid);
+    await writeFile(
+      join(ownerRoot, '.gateway-state.json'),
+      JSON.stringify({
+        pid: process.pid,
+        process_start: birth,
+        config_path: config.path,
+        ready: true,
+        connected: true,
+      }),
+      'utf8',
+    );
+    const beforeYaml = await readFile(config.path, 'utf8');
+
+    // 1. Live daemon with unreachable bridge -> 503 local_node_bridge_unavailable, config.yaml untouched!
+    await expect(
+      upsertLocalNodeAcpWorker({
+        origin: 'http://127.0.0.1:8011',
+        ownerId: 'owner-1',
+        runtimeId: 'acp:live-fail',
+        input: { display_name: 'Live Fail', command: process.execPath, args: [FIXTURE] },
+        configPath: config.path,
+        bridgeTimeoutMs: 500,
+      }),
+    ).rejects.toMatchObject({ status: 503, errorCode: 'local_node_bridge_unavailable' });
+    expect(await readFile(config.path, 'utf8')).toBe(beforeYaml);
+
+    await expect(
+      probeLocalNodeAcpWorker({
+        origin: 'http://127.0.0.1:8011',
+        ownerId: 'owner-1',
+        input: { command: process.execPath, args: [FIXTURE] },
+        configPath: config.path,
+        bridgeTimeoutMs: 500,
+      }),
+    ).rejects.toMatchObject({ status: 503, errorCode: 'local_node_bridge_unavailable' });
+
+    // 2. Live daemon with hanging bridge socket -> 504 acp_worker_bridge_timeout, config.yaml untouched!
+    const endpoint = localNodeBridgeEndpoint(config.path);
+    const serverSockets = new Set<net.Socket>();
+    const hangingServer = net.createServer(sock => {
+      serverSockets.add(sock);
+      sock.once('close', () => serverSockets.delete(sock));
+      // Intentionally do not reply so client bridge timeout triggers.
+    });
+    await new Promise<void>((resolveListen, rejectListen) => {
+      hangingServer.once('error', rejectListen);
+      hangingServer.listen(endpoint, () => resolveListen());
+    });
+    try {
+      await expect(
+        upsertLocalNodeAcpWorker({
+          origin: 'http://127.0.0.1:8011',
+          ownerId: 'owner-1',
+          runtimeId: 'acp:live-timeout',
+          input: { display_name: 'Live Timeout', command: process.execPath, args: [FIXTURE] },
+          configPath: config.path,
+          bridgeTimeoutMs: 120,
+        }),
+      ).rejects.toMatchObject({ status: 504, errorCode: 'acp_worker_bridge_timeout' });
+      expect(await readFile(config.path, 'utf8')).toBe(beforeYaml);
+    } finally {
+      for (const s of serverSockets) s.destroy();
+      await new Promise<void>(r => hangingServer.close(() => r()));
+      await rm(endpoint, { force: true }).catch(() => {});
+    }
+  });
+
+  it('tracks catalogRevision in fanOutWorkerCatalog and replays missed updates when a partition becomes ready', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-fanout-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    const controller = new AbortController();
+    const catalogState = await prepareWorkerCatalog(config, controller.signal);
+
+    let partitionAvailable = false;
+    const receivedUpdates: Array<{ acpWorkers: Array<{ id: string; command: string }> }> = [];
+    const fakePartition = {
+      key: 'ordinary',
+      agents: [],
+      runtime: {
+        get available() {
+          return partitionAvailable;
+        },
+        request: vi.fn(async (method: string, params: unknown) => {
+          if (method === 'runtime.workers.catalog.updated') {
+            receivedUpdates.push(params as { acpWorkers: Array<{ id: string; command: string }> });
+          }
+          return {};
+        }),
+      },
+    };
+    const workers = installWorkerCatalog({
+      health: {} as never,
+      catalog: catalogState,
+      configuration: config,
+      agents: [],
+      runtime: { partitions: new Map([['ordinary', fakePartition]]), isDormant: () => false } as never,
+      relay: { ready: false, request: vi.fn() } as never,
+      inspector: { invalidate: vi.fn() } as never,
+      release: { kind: 'source', version: 'source' } as never,
+      nodeRedaction: { registerValues: vi.fn() } as never,
+      cli: () => undefined,
+      updating: () => false,
+      trackAdmission: (fn) => fn(),
+      reportError: () => {},
+    });
+
+    // Save custom ACP while ordinary partition is unavailable -> fanOut increments revision, skips unavailable
+    await config.upsertAcpWorker('acp:late', {
+      display_name: 'Late Sync ACP',
+      command: process.execPath,
+      args: [FIXTURE],
+      enable: true,
+    });
+    await workers.fanOutWorkerCatalog(await catalogState.manager.snapshot());
+    expect(receivedUpdates).toHaveLength(0);
+    expect(workers.currentCatalogRevision()).toBe(1);
+
+    // Partition finishes initialize at revision 0 and becomes available -> syncPartitionWorkerCatalog replays update!
+    partitionAvailable = true;
+    await workers.syncPartitionWorkerCatalog('ordinary', 0);
+    expect(receivedUpdates).toHaveLength(1);
+    expect(receivedUpdates[0]?.acpWorkers.find(w => w.id === 'acp:late')).toBeDefined();
+
+    // Already synced at current revision -> no duplicate replay
+    await workers.syncPartitionWorkerCatalog('ordinary');
+    expect(receivedUpdates).toHaveLength(1);
+    controller.abort();
   });
 
   it('never uses shell: true in apps/node/src/worker-models.ts', async () => {

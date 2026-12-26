@@ -355,4 +355,142 @@ describe('Custom ACP v1 Main Agent runtime', () => {
       ledger.close();
     }
   });
+
+  it('gently hot-reloads idle and running custom ACP main sessions on config edit without interrupting deleted engines', async () => {
+    const paths = makeWorkspace('nano-acp-hotreload-');
+    const launchV1: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:hot',
+      display_name: 'Hot ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--modes=plan,code'],
+      mode: 'plan',
+      env: {},
+    };
+    const launchV2: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:hot',
+      display_name: 'Hot ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--modes=plan,code'],
+      mode: 'code',
+      env: {},
+    };
+    const cfg = makeAgentConfig('acp-hot-agent', 'acp:hot', paths, 'single_thread');
+    const rt = new CliMainRuntime({ agents: [cfg], acpWorkers: [launchV1], idleTimeoutMs: 60_000 });
+    runtimes.push(rt);
+    await rt.start();
+
+    await rt.request('session.ensure', {
+      sessionId: 'sess-hot-1',
+      agentId: cfg.agentId,
+      conversationId: 'conv-hot',
+      cwd: paths.workspace,
+      ownerId: 'owner-1',
+      revision: cfg.revision,
+    });
+
+    // Turn 1 with mode=plan -> ends in idle_warm
+    await rt.request('session.submit', {
+      sessionId: 'sess-hot-1',
+      inputId: 'in-hot-1',
+      content: [{ type: 'text', text: 'first turn' }],
+      source: { kind: 'human', messageId: 'm-hot-1' },
+    });
+    await waitForStatus(rt, 'sess-hot-1', 'idle');
+    expect(rt.getSessionState('sess-hot-1')).toBe('idle_warm');
+
+    let observed = (await rt.request('session.observe', { sessionId: 'sess-hot-1', afterSeq: -1 })) as {
+      events: Array<{ type: string; data: Record<string, unknown> }>;
+    };
+    const firstReply = String(
+      ((observed.events.filter(e => e.type === 'assistant/message')[0]?.data?.message as { content?: Array<{ text?: string }> })?.content?.[0]?.text) ?? '',
+    );
+    expect(firstReply).toContain('mode=plan');
+
+    // 1. Delete event (`setAcpWorkers([])`) MUST NOT detach/kill the warm session (R2-R1)
+    rt.setAcpWorkers([]);
+    expect(rt.getSessionState('sess-hot-1')).toBe('idle_warm');
+
+    // 2. Edit config (`mode: plan -> code`) immediately detaches the idle_warm session -> hibernated
+    rt.setAcpWorkers([launchV2]);
+    expect(rt.getSessionState('sess-hot-1')).toBe('hibernated');
+
+    // Turn 2 launches with new config (mode=code) without restarting runtime!
+    await rt.request('session.submit', {
+      sessionId: 'sess-hot-1',
+      inputId: 'in-hot-2',
+      content: [{ type: 'text', text: 'second turn' }],
+      source: { kind: 'human', messageId: 'm-hot-2' },
+    });
+    await waitForStatus(rt, 'sess-hot-1', 'idle');
+    observed = (await rt.request('session.observe', { sessionId: 'sess-hot-1', afterSeq: -1 })) as {
+      events: Array<{ type: string; data: Record<string, unknown> }>;
+    };
+    const replies = observed.events
+      .filter(e => e.type === 'assistant/message')
+      .map(e => String(((e.data?.message as { content?: Array<{ text?: string }> })?.content?.[0]?.text) ?? ''));
+    expect(replies[1]).toContain('mode=code');
+
+    // 3. Edit config mid-turn (busy session) MUST NOT kill active turn; detaches at turn end so next turn uses v3!
+    const launchV3: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:hot',
+      display_name: 'Hot ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--modes=plan,code', '--session-delay-ms=400'],
+      mode: 'plan',
+      env: {},
+    };
+    // Start a turn with slow permission so we can update config while running
+    const launchSlowPerm: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:hot',
+      display_name: 'Hot ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--modes=plan,code', '--require-permission'],
+      mode: 'code',
+      env: {},
+    };
+    rt.setAcpWorkers([launchSlowPerm]);
+    let resolveApprovalGate!: () => void;
+    const approvalSeen = new Promise<string>(resolveReq => {
+      rt.onNotification((method, params) => {
+        if (method === 'approval.request') {
+          const reqId = String((params as { requestId?: string }).requestId ?? '');
+          resolveReq(reqId);
+        }
+      });
+    });
+    await rt.request('session.submit', {
+      sessionId: 'sess-hot-1',
+      inputId: 'in-hot-3',
+      content: [{ type: 'text', text: 'busy turn' }],
+      source: { kind: 'human', messageId: 'm-hot-3' },
+    });
+    const reqId = await approvalSeen;
+    expect(rt.getSessionState('sess-hot-1')).toBe('running');
+
+    // Update config to launchV3 (mode=plan) while turn 3 is running
+    rt.setAcpWorkers([launchV3]);
+    expect(rt.getSessionState('sess-hot-1')).toBe('running');
+
+    // Allow turn 3 to finish -> should complete with mode=code and then detach to hibernated
+    await rt.request('approval.answer', { requestId: reqId, decision: 'allowed-once' });
+    await waitForStatus(rt, 'sess-hot-1', 'idle');
+    expect(rt.getSessionState('sess-hot-1')).toBe('hibernated');
+
+    // Turn 4 picks up launchV3 (mode=plan)
+    await rt.request('session.submit', {
+      sessionId: 'sess-hot-1',
+      inputId: 'in-hot-4',
+      content: [{ type: 'text', text: 'after busy edit' }],
+      source: { kind: 'human', messageId: 'm-hot-4' },
+    });
+    await waitForStatus(rt, 'sess-hot-1', 'idle');
+    observed = (await rt.request('session.observe', { sessionId: 'sess-hot-1', afterSeq: -1 })) as {
+      events: Array<{ type: string; data: Record<string, unknown> }>;
+    };
+    const finalReplies = observed.events
+      .filter(e => e.type === 'assistant/message')
+      .map(e => String(((e.data?.message as { content?: Array<{ text?: string }> })?.content?.[0]?.text) ?? ''));
+    expect(finalReplies[2]).toContain('mode=code');
+    expect(finalReplies[3]).toContain('mode=plan');
+  }, 20_000);
 });
