@@ -161,6 +161,7 @@ export function createChannelHost(options: ChannelOptions) {
         payload: event.payload,
         occurred_at: event.occurred_at ?? new Date().toISOString(),
       }),
+    onSourceFailure: (diagnostic) => options.globalProduct.notifyEventSourceFailure(diagnostic.agent_id),
     create: (source, secret, callbacks) => {
       const stateDir = join(eventSourceStateRoot, source.source_id);
       if (source.source_type === 'local_plugin') {

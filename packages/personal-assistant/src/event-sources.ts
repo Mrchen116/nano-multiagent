@@ -46,6 +46,56 @@ export interface EventSourceDiagnosticView {
   last_activity_at: string | null;
   error_code: string | null;
   error_message: string | null;
+  /** Read-only non-secret launch metadata for local_plugin troubleshooting. */
+  command?: string;
+  args?: string[];
+  cwd?: string | null;
+  /** Read-only non-secret account email for gmail troubleshooting. */
+  account_email?: string | null;
+}
+
+export interface EventSourceFailureDiagnostic {
+  alert_id: string;
+  agent_id: string;
+  source_id: string;
+  source_type: EventSourceType;
+  display_name: string;
+  source_revision: number;
+  runtime_state: 'error' | 'auth_expired';
+  error_code: string | null;
+  error_message: string | null;
+  last_activity_at: string | null;
+  occurred_at: string;
+  command?: string;
+  args?: string[];
+  cwd?: string | null;
+  account_email?: string | null;
+}
+
+/** Extract strictly non-secret source location metadata for Agent troubleshooting. */
+function nonSecretSourceMetadata(
+  item: ManagedEventSourceItem,
+  accountEmailOverride?: string | null,
+): Pick<EventSourceDiagnosticView, 'command' | 'args' | 'cwd' | 'account_email'> {
+  const cfg = item.config && typeof item.config === 'object' ? item.config : {};
+  if (item.source_type === 'local_plugin') {
+    const command = typeof cfg.command === 'string' && cfg.command.trim() ? cfg.command : undefined;
+    const args = Array.isArray(cfg.args)
+      ? cfg.args.filter((entry): entry is string => typeof entry === 'string')
+      : undefined;
+    const cwd = typeof cfg.cwd === 'string' && cfg.cwd.trim() ? cfg.cwd : null;
+    return {
+      ...(command !== undefined ? { command } : {}),
+      ...(args !== undefined ? { args } : {}),
+      ...(cwd !== null ? { cwd } : {}),
+    };
+  }
+  if (item.source_type === 'gmail') {
+    const configuredEmail = typeof cfg.account_email === 'string' && cfg.account_email.trim() ? cfg.account_email : null;
+    const accountEmail = accountEmailOverride ?? configuredEmail;
+    return accountEmail ? { account_email: accountEmail } : {};
+  }
+  return {};
 }
 
 interface Options {
@@ -64,6 +114,7 @@ interface Options {
     },
   ): EventSourceRuntime | null;
   onEvent(source: ManagedEventSourceItem, event: EmittedSourceEvent): Promise<'inbox' | 'woken' | 'deduped' | 'dropped_disabled'>;
+  onSourceFailure?(diagnostic: EventSourceFailureDiagnostic): Promise<void> | void;
   purgeSource?(info: { sourceId: string; agentId: string; sourceType: EventSourceType }): Promise<void> | void;
   onError(error: unknown): void;
 }
@@ -103,6 +154,13 @@ export class ManagedEventSources {
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS alert_state(
+        source_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        last_alert_key TEXT,
+        pending_json TEXT,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -189,6 +247,7 @@ export class ManagedEventSources {
   /** Stop active runtimes for a disabled Agent and reset incremental cursors so re-enable skips disabled-period backlog. */
   pauseAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
+      this.db.prepare('DELETE FROM alert_state WHERE agent_id=?').run(agentId);
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
         await this.drop(sourceId);
@@ -253,6 +312,8 @@ export class ManagedEventSources {
       const item = cached?.sources.find(s => s.agent_id === agentId && s.source_id === sourceId);
       if (!cached || !item) return { ok: false, error: 'event_source_not_found' };
       if (!item.enabled || !this.options.isAgentEnabled(agentId)) return { ok: false, error: 'event_source_disabled' };
+      // Clear dedupe key on explicit retry so a repeated failure still surfaces to the Agent.
+      this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(sourceId);
       const active = this.instances.get(sourceId);
       if (active?.runtime.retry) {
         await active.runtime.retry();
@@ -268,6 +329,7 @@ export class ManagedEventSources {
   /** Permanently remove all cached/running event sources owned by a deleted Agent. */
   purgeAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
+      this.db.prepare('DELETE FROM alert_state WHERE agent_id=?').run(agentId);
       const cached = this.get<EventSourceManifest>('manifest');
       const purgedIds = new Set<string>();
       for (const [sourceId, instance] of [...this.instances.entries()]) {
@@ -312,8 +374,50 @@ export class ManagedEventSources {
         last_activity_at: active?.lastActivityAt ?? recorded?.lastActivityAt ?? null,
         error_code: active?.errorCode ?? recorded?.errorCode ?? null,
         error_message: active?.errorMessage ?? recorded?.errorMessage ?? null,
+        ...nonSecretSourceMetadata(item),
       };
     });
+  }
+
+  /** List durable pending event-source failure diagnostics waiting to wake an Agent. */
+  pendingFailureAlerts(agentId: string): EventSourceFailureDiagnostic[] {
+    if (this.closed || this.revoked) return [];
+    const rows = this.db
+      .prepare('SELECT pending_json FROM alert_state WHERE agent_id=? AND pending_json IS NOT NULL ORDER BY updated_at ASC')
+      .all(agentId) as { pending_json: string }[];
+    const diagnostics: EventSourceFailureDiagnostic[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.pending_json) as EventSourceFailureDiagnostic;
+        if (parsed && typeof parsed.alert_id === 'string' && parsed.agent_id === agentId) {
+          diagnostics.push(parsed);
+        }
+      } catch {
+        /* ignore malformed persisted diagnostic */
+      }
+    }
+    return diagnostics;
+  }
+
+  /** Acknowledge durably admitted failure diagnostics without clearing deduplication state. */
+  ackFailureAlerts(agentId: string, alertIds: readonly string[]): void {
+    if (this.closed || this.revoked || !alertIds.length) return;
+    const ids = new Set(alertIds);
+    const rows = this.db
+      .prepare('SELECT source_id, pending_json FROM alert_state WHERE agent_id=? AND pending_json IS NOT NULL')
+      .all(agentId) as { source_id: string; pending_json: string }[];
+    const clearPending = this.db.prepare('UPDATE alert_state SET pending_json=NULL, updated_at=? WHERE source_id=?');
+    const at = new Date().toISOString();
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.pending_json) as { alert_id?: unknown };
+        if (typeof parsed.alert_id === 'string' && ids.has(parsed.alert_id)) {
+          clearPending.run(at, row.source_id);
+        }
+      } catch {
+        clearPending.run(at, row.source_id);
+      }
+    }
   }
 
   /** Lookup a cached desired event source item by source_id (used on incoming webhook delivery). */
@@ -338,6 +442,7 @@ export class ManagedEventSources {
       }
       this.db.prepare('DELETE FROM state').run();
       this.db.prepare('DELETE FROM outbox').run();
+      this.db.prepare('DELETE FROM alert_state').run();
       this.lastStatus.clear();
     });
   }
@@ -431,6 +536,7 @@ export class ManagedEventSources {
       try {
         await this.drop(removal.source_id);
         this.lastStatus.delete(removal.source_id);
+        this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(removal.source_id);
         if (removal.agent_id && removal.source_type) {
           await this.options.purgeSource?.({
             sourceId: removal.source_id,
@@ -459,6 +565,7 @@ export class ManagedEventSources {
       if (!desiredIds.has(sourceId)) {
         await this.drop(sourceId);
         this.lastStatus.delete(sourceId);
+        this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(sourceId);
       }
     }
 
@@ -608,5 +715,76 @@ export class ManagedEventSources {
     };
     this.enqueue('event_source.status', frame as unknown as Record<string, unknown>);
     void this.flush();
+    this.updateAlertState(item, report);
+  }
+
+  private updateAlertState(item: ManagedEventSourceItem, report: EventSourceStatusUpdate): void {
+    if (this.closed || this.revoked) return;
+    const at = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT last_alert_key, pending_json FROM alert_state WHERE source_id=?')
+      .get(item.source_id) as { last_alert_key: string | null; pending_json: string | null } | undefined;
+    const prevKey = existing?.last_alert_key ?? null;
+    const isFailure = report.state === 'error' || report.state === 'auth_expired';
+
+    if (report.state === 'running' || report.state === 'disabled') {
+      this.db
+        .prepare(
+          `INSERT INTO alert_state(source_id, agent_id, last_alert_key, pending_json, updated_at)
+           VALUES(?,?,NULL,NULL,?)
+           ON CONFLICT(source_id) DO UPDATE SET
+             agent_id=excluded.agent_id,
+             last_alert_key=NULL,
+             pending_json=NULL,
+             updated_at=excluded.updated_at`,
+        )
+        .run(item.source_id, item.agent_id, at);
+      return;
+    }
+
+    if (!isFailure) {
+      // Preserve last_alert_key and any undelivered pending diagnostic across transient 'starting' retries.
+      return;
+    }
+
+    const alertKey = `${report.state}:${report.code ?? 'error'}:${item.source_revision}`;
+    const shouldNotify =
+      alertKey !== prevKey
+      && item.enabled
+      && this.options.hasAgent(item.agent_id)
+      && this.options.isAgentEnabled(item.agent_id);
+
+    if (!shouldNotify) return;
+
+    const diagnostic: EventSourceFailureDiagnostic = {
+      alert_id: randomUUID(),
+      agent_id: item.agent_id,
+      source_id: item.source_id,
+      source_type: item.source_type,
+      display_name: item.display_name,
+      source_revision: item.source_revision,
+      runtime_state: report.state as 'error' | 'auth_expired',
+      error_code: report.code ?? null,
+      error_message: report.message ? report.message.slice(0, 500) : null,
+      last_activity_at: report.lastActivityAt ?? this.lastStatus.get(item.source_id)?.lastActivityAt ?? null,
+      occurred_at: at,
+      ...nonSecretSourceMetadata(item, report.accountEmail),
+    };
+
+    this.db
+      .prepare(
+        `INSERT INTO alert_state(source_id, agent_id, last_alert_key, pending_json, updated_at)
+         VALUES(?,?,?,?,?)
+         ON CONFLICT(source_id) DO UPDATE SET
+           agent_id=excluded.agent_id,
+           last_alert_key=excluded.last_alert_key,
+           pending_json=excluded.pending_json,
+           updated_at=excluded.updated_at`,
+      )
+      .run(item.source_id, item.agent_id, alertKey, JSON.stringify(diagnostic), at);
+
+    if (this.options.onSourceFailure) {
+      void Promise.resolve(this.options.onSourceFailure(diagnostic)).catch(error => this.options.onError(error));
+    }
   }
 }

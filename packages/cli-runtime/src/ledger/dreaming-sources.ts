@@ -55,7 +55,7 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
         ? (representedPrincipal({ type: 'agent', represents: source.represents }) ?? representedPrincipal(source.sender))
         : undefined;
       if (personal || (!isHuman && !represented) || source.pa_agent_id || source.credentialResume ||
-          typeof source.messageId !== 'string' || /^event(:|$)|^external_event$/.test(String(source.channel))) continue;
+          typeof source.messageId !== 'string' || /^event(:|$)|^external_event$|^event-source-diagnostic$/.test(String(source.channel))) continue;
       const id = refs.messageRef(agentId, source.messageId);
       const target = refs.conversationRef(agentId, event.conversation_id);
       const text = typeof source.directHumanText === 'string' ? source.directHumanText : textOf(data.content);

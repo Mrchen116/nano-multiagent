@@ -13,6 +13,8 @@ export interface GmailDriverOptions {
   gmailApiBaseUrl?: string;
   fetchImpl?: typeof fetch;
   requestTimeoutMs?: number;
+  /** Consecutive background transient errors required before reporting error status (default 3). */
+  transientErrorThreshold?: number;
   onStatus(report: EventSourceStatusUpdate): void;
   onEmit(event: EmittedSourceEvent): Promise<void>;
 }
@@ -24,6 +26,7 @@ interface GmailCursorState {
 
 const DEFAULT_IGNORE_CATEGORIES = ['CATEGORY_PROMOTIONS', 'SPAM', 'TRASH'];
 const DEFAULT_GMAIL_HTTP_TIMEOUT_MS = 30_000;
+const DEFAULT_TRANSIENT_ERROR_THRESHOLD = 3;
 
 /** Classify a Gmail message according to source-level filter rules (ignore / silent_inbox / immediate_wake). */
 export function classifyGmailMessage(
@@ -71,6 +74,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
   private readonly apiBase: string;
   private readonly cursorPath: string;
   private readonly requestTimeoutMs: number;
+  private readonly transientErrorThreshold: number;
   private accessToken?: string;
   private accessTokenExpiresAt = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -78,6 +82,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
   private stopped = false;
   private authExpired = false;
   private backoffMs = 0;
+  private consecutiveTransientErrors = 0;
+  private immediateErrorReport = false;
   private syncing?: Promise<void>;
 
   constructor(private readonly options: GmailDriverOptions) {
@@ -86,6 +92,10 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     this.apiBase = (options.gmailApiBaseUrl ?? process.env.NANO_GMAIL_API_BASE_URL ?? 'https://gmail.googleapis.com/gmail/v1').replace(/\/$/, '');
     this.cursorPath = join(options.stateDir, 'gmail-cursor.json');
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_GMAIL_HTTP_TIMEOUT_MS;
+    this.transientErrorThreshold = Math.max(
+      1,
+      Math.floor(options.transientErrorThreshold ?? DEFAULT_TRANSIENT_ERROR_THRESHOLD),
+    );
   }
 
   async start(): Promise<void> {
@@ -95,6 +105,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     this.stopped = false;
     this.authExpired = false;
     this.backoffMs = 0;
+    this.consecutiveTransientErrors = 0;
+    this.immediateErrorReport = false;
     if (!this.options.secret.refresh_token) {
       this.options.onStatus({
         state: 'auth_expired',
@@ -112,6 +124,9 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     if (this.stopped) return;
     this.authExpired = false;
     this.backoffMs = 0;
+    this.consecutiveTransientErrors = 0;
+    // Manual retry should surface an immediate failure if the upstream is still broken.
+    this.immediateErrorReport = true;
     clearTimeout(this.timer);
     await this.triggerSyncNow();
     this.scheduleNext();
@@ -251,6 +266,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         await this.writeCursor(cursor);
         if (this.stopped) return;
         this.backoffMs = 0;
+        this.consecutiveTransientErrors = 0;
+        this.immediateErrorReport = false;
         this.options.onStatus({
           state: 'running',
           code: null,
@@ -291,6 +308,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
             await this.writeCursor(cursor);
             if (this.stopped) return;
             this.backoffMs = 0;
+            this.consecutiveTransientErrors = 0;
+            this.immediateErrorReport = false;
             this.options.onStatus({
               state: 'running',
               code: 'cursor_reset',
@@ -376,6 +395,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       }
 
       this.backoffMs = 0;
+      this.consecutiveTransientErrors = 0;
+      this.immediateErrorReport = false;
       this.options.onStatus({
         state: 'running',
         code: null,
@@ -396,13 +417,18 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
 
   private handleAuthExpired(code: string, message: string): void {
     this.authExpired = true;
+    this.immediateErrorReport = false;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.options.onStatus({ state: 'auth_expired', code, message });
   }
 
   private handleTransientError(status: number, message: string): void {
+    this.consecutiveTransientErrors += 1;
     this.backoffMs = this.backoffMs === 0 ? 15_000 : Math.min(300_000, this.backoffMs * 2);
+    const shouldReport = this.immediateErrorReport || this.consecutiveTransientErrors >= this.transientErrorThreshold;
+    this.immediateErrorReport = false;
+    if (!shouldReport) return;
     this.options.onStatus({
       state: 'error',
       code: status === 429 ? 'rate_limited' : 'sync_error',

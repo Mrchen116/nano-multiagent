@@ -202,7 +202,7 @@ export function classifyInputSource(
       ownerRequestId: messageId,
     };
   }
-  if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
+  if (channel === 'event' || channel === 'external_event' || channel === 'event-source-diagnostic' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', route: 'unattended', interactive: false, isExternalEvent: true };
   }
   if (kind === 'system' && channel === 'runtime-recovery') {
