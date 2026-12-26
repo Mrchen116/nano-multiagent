@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: feat-1030
+> 对齐: feat-1173
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -365,15 +365,23 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - THEN 保留现有节点和数据，显示继续/恢复方法，不切换到未准备好的版本。
 
 #### Scenario: macOS 安装准备 Computer Use
-- **WHEN** 用户通过 Nano 安装入口安装带有 Computer Use Skill 的 macOS 版本
+- **WHEN** 用户通过官方在线安装入口安装带有 Computer Use Skill 的 macOS 版本
 - **THEN** 安装器准备官方 CuaDriver CLI，已有官方 CuaDriver 应用时复用
 - **AND** Agent 的 Shell 可调用该 CLI，屏幕录制与辅助功能权限仍由 macOS 管理
+- **WHEN** 用户在私有离线源模式下安装 macOS 自包含后台节点
+- **THEN** 安装器给出明确提示并跳过公网 CuaDriver 下载，不阻断节点启动与设备绑定
+
+#### Scenario: 零外网无预装运行时环境完成自包含 Unix Headless 首次安装
+- **GIVEN** 目标机器为受支持的 Unix 平台（Linux x64 / Linux arm64 / macOS arm64 / macOS x64），无公网访问权限且未预装 Node.js / pnpm，而内网 IM 私有软件源已发布该平台的自包含离线安装包
+- **WHEN** 用户执行内网 IM 提供的一键后台节点安装命令
+- **THEN** 安装器自动识别本机系统与架构，仅从内网 IM 与受信私有源下载并校验自包含运行时与应用归档，完成装配并启动向该内网 IM 的设备绑定，全程不访问任何公网地址
+- **AND** 若当前私有软件源未发布本机系统与架构的离线包，安装器清晰提示缺失平台与当前已发布平台列表并安全退出，不回退公网，也不破坏既有安装
 
 ### Requirement: 受管电脑按一次明确授权安全切换固定版本
 
 #### Scenario: 准备和切换
-- **WHEN** 用户发起该电脑更新
-- **THEN** 电脑下载并校验服务指定版本，完整准备成功且现有任务安全结束后才切换；关闭网页不取消已授权更新。
+- **WHEN** 用户发起该电脑更新（包含通过私有离线源安装的四平台自包含 Unix Headless 节点）
+- **THEN** 电脑仅从官方源或安装时持久化的受信私有发布源下载并校验服务指定版本（私有源安装的离线节点严格拒绝指向公网的未受信更新源），离线自包含节点在零外网环境下复用已缓存的同哈希运行时并完成装配验证，完整准备成功且现有任务安全结束后才切换；关闭网页不取消已授权更新。
 
 #### Scenario: 失败与数据保留
 - **WHEN** 更新失败或用户在切换前取消
