@@ -25,7 +25,7 @@ import { listMessages, readInteractionDraft } from '../chat-api';
 import type { Message } from '../chat-types';
 import type { InteractionReplyInput } from './types';
 import { useTranslation } from '../../../i18n';
-import { openDesktopExternal } from '../../../desktop/desktop-api';
+import { openDesktopWebLink } from '../../../desktop/desktop-link-router';
 import { getDesktopImOrigin, isDesktopClient } from '../../../desktop/desktop-context';
 import { resolveInAppImRoute } from '../../navigation/in-app-im-link';
 import { TaskGraphLink } from '../../tasks/task-graph-link';
@@ -50,9 +50,9 @@ class RenderBoundary extends Component<{ children: React.ReactNode; fallback: Re
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-function CardMessageImage({ url, alt, report }: { url: string; alt: string; report?: InteractiveCardProps['onAttachmentVisibility'] }) {
+function CardMessageImage({ url, alt, messageId, report }: { url: string; alt: string; messageId?: string; report?: InteractiveCardProps['onAttachmentVisibility'] }) {
   const onCardVisibility = useCallback((visible: boolean) => report?.(url, visible), [url, report]);
-  return <MessageImage src={url} alt={alt} onCardVisibility={onCardVisibility} />;
+  return <MessageImage src={url} alt={alt} messageId={messageId} onCardVisibility={onCardVisibility} />;
 }
 
 function RouterBridge({
@@ -242,7 +242,9 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
           const externalHref = isSafeRelative && desktopImOrigin
             ? `${desktopImOrigin}${url.pathname}${url.search}${url.hash}`
             : url.href;
-          void openDesktopExternal(externalHref).catch(() => { if (viewActive.current) setError('action'); });
+          const domEvent = typeof window !== 'undefined' ? (window.event as MouseEvent | undefined) : undefined;
+          const forceExternal = Boolean(domEvent?.metaKey || domEvent?.ctrlKey);
+          void openDesktopWebLink(externalHref, { forceExternal }).catch(() => { if (viewActive.current) setError('action'); });
         } else {
           window.open(url.href, '_blank', 'noopener,noreferrer');
         }
@@ -265,7 +267,7 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
     if (!isRasterImageMime(attachment?.content_type) || !protectedResourceUrl(attachment?.url, message.conversation_id)) {
       return <MessageImage alt={alt} />;
     }
-    return <CardMessageImage url={attachment.url} alt={alt} report={onAttachmentVisibility} />;
+    return <CardMessageImage url={attachment.url} alt={alt} messageId={message.id} report={onAttachmentVisibility} />;
   };
   const fallback = <p role="status">{t('chat.interactive.fallback')}</p>;
   function markTouched(event: React.SyntheticEvent) {

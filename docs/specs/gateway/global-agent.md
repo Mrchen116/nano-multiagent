@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: bugfix-1005
+> 对齐: feat-1168
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -608,7 +608,7 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 ### Requirement: 全局 Agent 上报运行健康态、入站处理失败原因并消费对端不可用与失败反馈
 
-全局 Agent 宿主在每轮主会话执行结束时，不依赖故障模型本身，直接依据运行时终态向 IM 上报当前运行健康态：仅当整轮因模型不可用、鉴权失效、限流/配额耗尽、上下文超限或网络/执行故障终结时上报运行异常态与脱敏后的失败分类元数据；通过有序备用模型自动切换并成功完成该轮时不上报异常态；任意后续主轮次成功完成后立即上报恢复健康态。当某轮失败涉及已入站消息（含首调用即失败尚未读取的当次唤醒入站消息）时，宿主在失败中继回执中附带结构化失败分类和供管理者查看的本次错误原文，只有错误码时保留原码。宿主支持接收管理者触发的幂等重试中继，在不新增重复聊天消息的前提下重新入队原消息并唤醒主会话。调用 `send_message` 发往离线或处于运行异常态的对端 Agent 时，工具结果保留 IM 返回的对端即时状态提示；收到异步 `agent_processing_failed` 系统通知时作为低噪收件箱输入呈现给发送方 Agent，不自动循环重发。
+全局 Agent 宿主依据运行时事实通过节点唯一持久化健康 outbox（`agent_health_outbox`）向 IM 可靠上报运行健康态（支持瞬时失败退避重试与重连后无条件补发，并对已确认健康态去重、避免冗余广播与发包）：仅当整轮因模型不可用、鉴权失效、限流/配额耗尽、上下文超限或网络/执行故障终结时上报运行异常态与脱敏后的失败分类元数据；通过有序备用模型自动切换并成功完成该轮时不上报异常态；处于运行异常态的助手在后续主轮次一旦获得首个有效模型输出或工具调用即提前上报恢复健康态（单纯 `turn/start` 不提前清除，避免连续故障时误闪绿点；同一批次合并投影若已以失败终结则直接落盘异常态不发中间态健康广播；恢复后若该轮后续再次失败则重新上报异常态，恢复后被用户中断 `/stop` 则保持健康态），同时保留后续主轮次成功完成（`turn/end (completed)`）作为兜底恢复。节点本机直连工作快照与实时推送共享同一份节点持久化健康事实源，确保本机直连与 IM Server 状态口径一致。当某轮失败涉及已入站消息（含首调用即失败尚未读取的当次唤醒入站消息）时，宿主在失败中继回执中附带结构化失败分类和供管理者查看的本次错误原文，只有错误码时保留原码。宿主支持接收管理者触发的幂等重试中继，在不新增重复聊天消息的前提下重新入队原消息并唤醒主会话。调用 `send_message` 发往离线或处于运行异常态的对端 Agent 时，工具结果保留 IM 返回的对端即时状态提示；收到异步 `agent_processing_failed` 系统通知时作为低噪收件箱输入呈现给发送方 Agent，不自动循环重发。
 
 #### Scenario: 全局主轮次因模型故障失败后上报运行异常态与结构化失败回执
 - **GIVEN** 全局 Agent 所在节点在线并接纳了一条入站消息
@@ -617,9 +617,9 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **AND** 若该轮在主模型失败后经备用模型成功完成回复，则不上报异常态
 
 #### Scenario: 后续轮次成功后自动恢复健康态并完成重试闭环
-- **GIVEN** 某全局 Agent 当前处于 `degraded` 运行异常态，且管理者发起针对原失败入站消息的幂等重试
-- **WHEN** 宿主接收该重试中继、重新唤醒该 Agent 并成功完成本轮执行
-- **THEN** 宿主向 IM 上报该 Agent 恢复为 `healthy`，并对该重试中继回传 `completed` 回执
+- **GIVEN** 某全局 Agent 当前处于 `degraded` 运行异常态，且管理者发起针对原失败入站消息的幂等重试或新任务唤醒
+- **WHEN** 宿主接收唤醒并开启新一轮，在新轮次获得首个有效模型输出或工具调用，随后继续执行并最终完成（或中途被用户手动停止、或后续步骤再次失败）
+- **THEN** 仅 `turn/start` 且尚未收到有效模型输出时不提前清除异常态；一旦收到首个有效模型输出或工具调用即立即上报恢复为 `healthy` 并实时推送至 IM 与本机直连；若恢复后本轮被用户手动停止则保持 `healthy`，若后续步骤再次失败则重新上报 `degraded`，若整轮正常完成则对该重试中继回传 `completed` 回执
 
 #### Scenario: 协作 Agent 发送消息获知对端离线或异常状态并接收异步失败提示
 - **WHEN** 全局 Agent 通过 `send_message` 向已离线或处于 `degraded` 态的对端 Agent 发消息
@@ -629,51 +629,51 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 ### Requirement: 外部 CLI 主 Agent 具备完整宿主产品工具、宿主侧安全门禁、原生子代理禁令、差异化上下文缓冲、15 分钟休眠自愈与健康态联动
 
-当 Global、PA 或 SingleThread 主 Agent 配置为外部 CLI 主运行引擎（`codex` / `claude` / `antigravity`）时，节点宿主在进程内通过零 DSH 依赖的统一本地 MCP 网关为其挂载 Nano 完整产品工具面（含 `agent_management`、`dynamic_mcp` 与独立 `nano-computer`），在 MCP `tools/call` 入口结合当前激活轮次来源上下文强制执行宿主侧安全与人工审批门禁（不依赖 CLI 层自动放行后的 `onPermission`），通过宿主事件账本同步 Work 记录与实时流式输出，仅在 Super 禁止 Global / PA 外部 CLI 主 Agent 调用自身原生子代理并将全部后台派工统一收口至 `delegate_worker`，按各 CLI 协议能力差异化处理并发输入注入与发言前复核，并在 15 分钟空闲休眠、底层会话丢失自愈、夜间主动筹划文件交接与 CLI 未登录/限流运行健康态联动上保持全生命周期可靠。
+当 Global、PA 或 SingleThread 主 Agent 配置为外部 CLI 或本地自定义 ACP v1 主运行引擎（`codex` / `claude` / `antigravity` / `acp:<slug>`）时，节点宿主在进程内通过零 DSH 依赖的统一本地 MCP 网关为其挂载 Nano 完整产品工具面（含 `agent_management`、`dynamic_mcp` 与独立 `nano-computer`），在 MCP `tools/call` 入口及后台 Worker 电脑桥接入口结合当前/冻结轮次来源上下文强制执行宿主侧安全门禁，通过宿主事件账本同步 Work 记录与实时流式输出，仅在 Super 禁止 Global / PA 外部 CLI 主 Agent 调用自身原生子代理并将全部后台派工统一收口至 `delegate_worker`，按各 CLI 协议能力差异化处理并发输入注入与发言前复核，并在 15 分钟空闲休眠、底层会话丢失自愈、夜间主动筹划文件交接与 CLI 未登录/限流运行健康态联动上保持全生命周期可靠。
 
 #### Scenario: Global / PA 外部 CLI 主 Agent 通过统一宿主 MCP 网关执行全量产品能力、动态 MCP 即时热挂与有界媒体落盘
-- **GIVEN** 一个以 `codex`、`claude` 或 `antigravity` 作为主运行引擎的 Global 或 PA 主 Agent 正在运行
+- **GIVEN** 一个以 `codex`、`claude`、`antigravity` 或 `acp:<slug>` 作为主运行引擎的 Global 或 PA 主 Agent 正在运行
 - **WHEN** 主 Agent 消费多聊天 Inbox（含文本、图片、通用文件）、跨聊天检索或显式对外发送消息/图文/附件、操作 TaskGraph、管理定时任务与外部事件源、查看/修改主人名下独立 Agent（`agent_management`）、使用 Computer Use（经独立 `nano-computer` 与节点跨分区表面锁）、申请受管凭据或挂载新外部 MCP（`dynamic_mcp`）
 - **THEN** 全部产品工具经宿主本地 MCP 网关执行并遵守与 DSH 相同的 IM 成员权限、发言前复核（`held_for_revalidation`）、跨 DSH/CLI 分区共享电脑独占表面锁、受管凭据精确脱敏与用户确认卡约束；收到的图片与附件落盘到 `<agentHome>/downloads/inbox/` 并以 `local_path` 交付模型，宿主按 TTL（7 天）与容量上限（256 MiB）LRU 清理无引用历史副本
 - **AND** 通过 `dynamic_mcp` 热挂载新外部服务后，宿主即时注册工具并发出 MCP 工具列表变更通知，同时始终提供静态注册的 `dynamic_mcp(action="describe"|"call")` 兜底入口，确保即便 CLI 未刷新顶层工具列表或白名单也能当轮立即可用，且任何注入到外部 MCP 的受管凭证明文均经宿主精确脱敏、不回流给模型或写入账本
 - **AND** 夜间主动筹划在外部 CLI 模式下将待发早报/交接写入与 `memory/` 平级的独立目录 `<agentHome>/proactive/pending-*.md`，不写入 Git 管理的 `memory/` 目录且不引用 DSH 专属 `notes` 工具
 
 #### Scenario: Super 的 Global / PA 外部 CLI 主 Agent 禁止调用原生子代理并统一通过 delegate_worker 派工
-- **GIVEN** 一个以 `codex`、`claude` 或 `antigravity` 作为主运行引擎的 Super 模式 Global 或 PA 主 Agent 收到需要并行调研或后台长时处理的任务
+- **GIVEN** 一个以 `codex`、`claude`、`antigravity` 或 `acp:<slug>` 作为主运行引擎的 Super 模式 Global 或 PA 主 Agent 收到需要并行调研或后台长时处理的任务
 - **WHEN** 宿主构建该主 Agent 的首轮启动参数与运行时系统指令，并由主 Agent 发起后台派工
-- **THEN** 宿主在首轮系统指令中明确禁止调用外部 CLI 自身原生 Subagent 机制（对 Claude Code 同时在启动参数显式禁用原生子代理工具并在 `onPermission` 拦截兜底拒回），要求全部后台委派统一使用 `delegate_worker`（并继续沿用节点已开放的跨运行时 Worker 策略、`feat-907` 话题直交 Worker 与 `read_worker` 只读观测）
+- **THEN** 宿主在首轮系统指令中明确禁止调用外部 CLI 自身原生 Subagent 机制（对 Claude Code 同时在启动参数显式禁用原生子代理工具并在 `onPermission` 拦截兜底拒回），要求全部后台委派统一使用 `delegate_worker`（并继续沿用节点已开放的跨运行时 Worker 策略、话题直交 Worker 与 `read_worker` 只读观测）
 - **AND** 派发产生的一级后台 Worker 与既有 DSH 主 Agent 派发的 Worker 一致，统一在 Work 视图中呈现完整派工关系、状态、轮次与汇报，不引入无法观测的嵌套原生子代理黑盒
 
 #### Scenario: SingleThread 外部 CLI 主 Agent 支持实时流式输出、中途停止、会话重置与健康态上报
-- **GIVEN** 一个配置为外部 CLI 主运行引擎的 SingleThread Agent 收到用户在私聊或群聊中发送的消息
+- **GIVEN** 一个配置为外部 CLI / 自定义 ACP 主运行引擎的 SingleThread Agent 收到用户在私聊或群聊中发送的消息
 - **WHEN** 底层 CLI 执行回复、用户触发中途停止、用户执行重置会话，或遭遇底层 CLI 未登录/限流故障
-- **THEN** 宿主订阅对应 CLI 的增量文本事件（Codex `item/agentMessage/delta`、Claude `--include-partial-messages`、Antigravity `agent_message_chunk`）并节流推送到聊天流式气泡与工具时间线，轮末以最终完整消息兜底收口
+- **THEN** 宿主订阅对应 CLI 的增量文本事件并节流推送到聊天流式气泡与工具时间线，轮末以最终完整消息兜底收口
 - **AND** 用户点击停止时，宿主向对应 CLI 发送中断信号并收敛当前轮次状态；用户重置会话时，宿主轮换该会话绑定并开启全新 CLI 上下文；发送 `/compact` 或 `/workflows` 等 DSH 专属斜杠命令或请求消息分叉时返回清晰友好的不支持说明而不报错崩溃
 - **AND** 当 SingleThread 外部 CLI 遭遇 `cli_auth_required` / `cli_rate_limited` 时，同步上报 `agent.health.report` 呈现运行异常态并在恢复成功后自动回正
 
 #### Scenario: 多轮并发来消息时按 CLI 协议差异化执行实时 steer 或安全队列合并，并在发送前执行发言前复核
 - **GIVEN** 一个外部 CLI 主 Agent 当前正处于运行中轮次（`active_turn`）
 - **WHEN** 新的聊天消息、主人催办、后台 Worker 终局回报或定时唤醒同时到达
-- **THEN** 对支持同轮注入的 Codex，宿主经 `turn/steer` 在当前轮内及时送达增量上下文；对不支持同轮注入的 Claude Code 与 Antigravity，宿主不强行打断当前轮，而是将增量事件持久化写入 `PendingContextBuffer`，待当前轮结束后自动合并发起紧凑续跑轮次
+- **THEN** 对支持同轮注入的 Codex，宿主经 `turn/steer` 在当前轮内及时送达增量上下文；对不支持同轮注入的 Claude Code、Antigravity 与自定义 ACP，宿主不强行打断当前轮，而是将增量事件持久化写入 `PendingContextBuffer`，待当前轮结束后自动合并发起紧凑续跑轮次
 - **AND** 当 Global / PA 外部 CLI 主 Agent 调用 `send_message` 发送对外消息前，若目标会话已出现未消费的新消息，宿主按既有发言前复核规则返回 `held_for_revalidation` 并附最新未读增量，要求主 Agent 审阅后再决定是否重发
 
-#### Scenario: 宿主 MCP 网关对高危产品工具与外部事件强制执行 fail-closed 与人工审批门禁，CLI 原生工具信任对应 CLI 权限
-- **GIVEN** 一个外部 CLI 主 Agent 在 CLI 层自动放行 `nano-host` 与 `nano-computer` MCP 服务器
-- **WHEN** 主 Agent 调用外部 CLI 原生文件/命令工具，或经 `nano-host` / `nano-computer` 调用高危产品动作（`external_credential(request|clear|run_cli)`、`dynamic_mcp(mount|unmount|call)`、代理第三方 `mcp__*`、`computer_use`、`propose_event_source`、`agent_creation`/`agent_management`）
-- **THEN** 外部 CLI 原生文件/命令工具遵循对应 CLI 自身原生权限机制（Codex `auto_review`、Claude `--permission-mode auto`、Antigravity `auto`），Nano 不叠加独立 LLM 工具审批器；CLI 主动升级到宿主的 `onPermission` 请求按有人值守人工审批卡或无人值守 `unattendedFallback` 处理（外部事件轮次强制拒绝）
-- **AND** 所有经 `nano-host` / `nano-computer` 进入的高危产品工具由宿主 `HostToolSecurityGate` 依据当前轮次 `ActiveTurnContext` 强制裁决：`external_event` 轮次对全部高危产品动作与第三方 MCP 调用强制 fail-closed；`schedule`/`heartbeat`/`proactive` 等无人值守轮次对 `external_credential(request|clear|run_cli)` 与 `dynamic_mcp(mount|unmount)` 执行独立 fail-closed（不受 `unattendedFallback = "allow"` 放宽）；`dynamic_mcp(action="call")` 与顶层代理工具走完全一致的门禁，绝无绕过路径；有人值守轮次按既有交互边界向当前聊天（SingleThread）或主人私聊（Global/PA）发送人工确认/审批卡片
+#### Scenario: 宿主 MCP 网关对高危产品工具与外部事件强制执行 fail-closed 与门禁，CLI 原生工具统一信任对应引擎权限，电脑操作按节点安全审核态分流
+- **GIVEN** 一个外部 CLI 或自定义 ACP 主 Agent（含其后台 Worker）在 CLI 层自动放行 `nano-host` 与 `nano-computer` MCP 服务器
+- **WHEN** 主 Agent 调用外部引擎原生文件/命令工具，或经 `nano-host` / `nano-computer` 调用宿主产品工具（`external_credential`、`dynamic_mcp`、代理第三方 `mcp__*`、`computer_use`、`propose_event_source`、`agent_creation`/`agent_management`/`node_management`）
+- **THEN** 所有第三方外部引擎（Codex / Claude Code / Antigravity / 自定义 ACP）的原生文件/命令工具统一遵循各自原生权限机制，Nano 不叠加第二层独立 LLM 工具审批器；引擎主动升级到宿主的 `onPermission` 请求按有人值守人工审批卡、无人值守 `unattendedFallback` 或外部事件强制拒绝处理
+- **AND** 经 `nano-host` / `nano-computer` 进入的高危产品工具由宿主依据当前（或后台 Worker 冻结的）`ActiveTurnContext` 强制裁决：`external_event` 轮次对全部高危动作与第三方 MCP 调用强制 fail-closed；无人值守轮次对 `external_credential(request|clear|run_cli)` 与 `dynamic_mcp(mount|unmount)` 执行独立 fail-closed；`dynamic_mcp(action="call")` 与顶层代理工具走一致门禁；`computer_use` 的只读观察免审直通、`desktop:read_clipboard` 严守系统剪贴板硬边界、普通写操作在节点具备可用独立 AI 安全审核时结合 `host_observation` 经节点安全审核模型判定，在节点零 LLM API 时与普通工具拉平（保留确定性硬边界，主人交互轮次直接执行，不逐次弹人工审批卡）
 
 #### Scenario: 15 分钟空闲自动休眠、按需秒级唤醒与底层会话丢失自愈重建
 - **GIVEN** 一个外部 CLI 主 Agent 持续空闲超过配置阈值（默认 15 分钟，`900_000 ms`）且无在途运行轮次、无挂起人工审批、无缓冲待处理事件
 - **WHEN** 宿主执行空闲回收，随后新的聊天消息、Cron 提醒或 Worker 回报抵达；或在此期间用户手动清空了外部 CLI 本地会话存储导致恢复原会话失败
 - **THEN** 空闲超时时宿主优雅关闭外部 CLI 常驻进程以释放内存与句柄，同时完整保留 `cli_session_id` 与宿主事件账本；新事件到达时自动拉起进程并恢复原会话无缝接续
-- **AND** 若底层外部 CLI 明确报告原会话不存在或损坏（`session not found` / `invalid session`），宿主不无限报错，而是自动开启全新 CLI 会话，由 `SessionRehydration` 注入完整角色职责（`ROLE.md`）、正式记忆、活跃任务图与近期关键对话摘录（来自宿主事件账本）平滑接续，并在 Work 记录中写入透明的系统恢复说明
+- **AND** 若底层外部 CLI 明确报告原会话不存在或损坏（`session not found` / `invalid session`），宿主不无限报错，而是自动开启全新 CLI 会话，由 `SessionRehydration` 注入完整角色职责（`ROLE.md`）、正式记忆、活跃任务图与近期关键对话摘录平滑接续，并在 Work 记录中写入透明的系统恢复说明
 
-#### Scenario: 本机外部 CLI 未登录或订阅限流时按三家 CLI 规则归类健康异常并自动暂停周期后台唤醒直至恢复
-- **GIVEN** 某个外部 CLI 主 Agent 在本机的底层 CLI 登录凭据过期/登出，或触发订阅配额限流（429 / usage limit / RESOURCE_EXHAUSTED）
+#### Scenario: 本机外部 CLI 未登录或订阅限流时按各引擎规则归类健康异常并自动暂停周期后台唤醒直至恢复
+- **GIVEN** 某个外部 CLI 主 Agent 在本机的底层 CLI 登录凭据过期/登出，或触发订阅配额限流
 - **WHEN** 该外部 CLI 主 Agent 在对话或后台唤醒中遭遇鉴权失败或限流失败
-- **THEN** 宿主按各 CLI 结构化错误规则（含认证失效时复测零 Token 认证探针）准确归类为 `cli_auth_required` 或 `cli_rate_limited`（附经 `sanitizeFailureDetail` 脱敏的诊断摘要），复用既有 `agent.health.report` 通道上报至 IM，呈现橙黄运行异常态、明确修复建议与一键切换主运行引擎入口
-- **AND** 异常态期间宿主自动暂停该 Agent 的 Heartbeat 与 Proactive 周期后台唤醒以避免循环报错消耗配额，待用户重新登录、配额恢复、重试成功或切换至可用引擎后自动恢复健康态与正常调度
+- **THEN** 宿主按各 CLI 结构化错误规则（含认证失效时复测零 Token 认证探针，全局模式下不得绕过探针将普通下游 401 误升格为 `cli_auth_required`）准确归类为 `cli_auth_required` 或 `cli_rate_limited`（附经 `sanitizeFailureDetail` 脱敏的诊断摘要），统一经节点持久化健康 outbox（断网重连与节点重启不丢失）可靠上报至 IM 并同步至本机直连，呈现橙黄运行异常态、明确修复建议与一键切换主运行引擎入口
+- **AND** 仅当节点持久化健康事实源处于 `cli_auth_required` 或 `cli_rate_limited` 时，宿主自动暂停该 Agent 的 Heartbeat、定时调度、Dreaming 与 Proactive 周期后台唤醒以避免循环报错消耗配额；待用户重新登录、限流解除后新一轮获得首个有效模型输出、手动恢复或切换至可用引擎时即自动收敛为 `healthy` 并恢复正常调度（手动恢复同步复位内存中的暂停态）
 
 #### Scenario: Native 的对外回复
 - **WHEN** Native 主 Agent 使用原生子 Agent
@@ -706,3 +706,39 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **WHEN** 有资格的 Global 或 PA 收到任务动态和聊天发言
 - **THEN** Inbox 按聊天目标和消息顺序提供未读，@ 影响提醒时机，不额外插入任务正文。操作者 Agent 不收自己的回流，重投不重复消费。
 - **AND** 系统动态通过系统来源识别，无发信联系人。任务保留实际操作者、消息和会话定位、时间、任务图与节点标识、版本、标题及具体变更。展示、引用和提及不提供真人授权。
+
+### Requirement: 话题直接委派与外部主引擎保持严格回执语义
+
+#### Scenario: 话题直接委派先持久入队，模型实际消费后推进送达与已读
+- **WHEN** 处于直接委派状态的话题收到新的真人消息
+- **THEN** 节点先持久记录该条待处理消息，再登记 `accepted` 中继接单（此时回执仍为待送达）；仅当直答 worker（DSH 子会话或外部 CLI worker）的模型实际收到该消息正文并产出有效模型输出（或基于已投递消息成功发布 `thread_reply`）时，才推进为已送达与已读
+- **AND** 若直答 worker 在模型收到前崩溃或触发 2 分钟超时回退至主会话 Inbox，不得误报已送达或已读，也不得因回复途中新到达的消息而提前将其标为已读
+
+#### Scenario: 外部 CLI 主引擎准确上报收件提醒送达与含图/脱敏消息已读
+- **WHEN** 外部 CLI 主引擎（Codex / Claude / Antigravity / ACP）承载一条或多条收件箱提醒（含运行中 `steer` 注入）并在发送后产出有效模型输出
+- **THEN** 持久化记录并确认 `inboxDelivered`，触发 `sent` 回执推进至已送达；失败或中断不误报
+- **WHEN** 外部 CLI 主引擎调用 `inbox(action="read")` 完整读取含光栅图片或命中密钥脱敏的消息
+- **THEN** 宿主按需加载图片并以轻量摘要块完成 `inbox.prepare`（脱敏场景校验消息列表完整性与图片数量），确保 `commitRead` 持久化并推进至已读
+
+### Requirement: 外部 CLI 一级 Worker 采用有界分层热驻留与 fail-closed 回收机制
+
+Global / PA 主 Agent（无论采用 DSH 主引擎还是外部 CLI 主引擎）派发的外部 CLI 一级 Worker（`codex`、`claude`、`antigravity` 及本地自定义 ACP v1 引擎 `acp:<slug>`）在正常完成回合且进程存活、已建立可恢复 `cliSessionId` 时，不再于回合结束 0 秒强杀，而是由宿主共享热池按任务层级与引擎冷启动代价保留热进程（直交话题：`codex`/`claude` 默认 10 分钟，`antigravity`/自定义 ACP 默认 15 分钟；普通后台 Worker 默认 2 分钟），并在有界双层优先 LRU 容量上限（默认每运行分区最多 3 个空闲热 Worker，启动新进程前满池预腾挪，优先淘汰普通后台且禁止后台任务驱逐直交话题）内复用热进程，同时对终结态、交还、能力漂移与空闲意外退出维持确定性 fail-closed 与无损自愈。
+
+#### Scenario: 正常回合结束后分层热驻留、释放独占电脑席位并零冷启动复用
+- **GIVEN** Global / PA 主 Agent 已派发一个外部 CLI 一级 Worker 且已建立 `cliSessionId`
+- **WHEN** 该 Worker 正常完成当前回合（`completed`，未交还话题、未交付失败且进程存活）
+- **THEN** 宿主立即释放该 Worker 持有的 `computer_use` 独占席位，并按其任务层级与运行引擎将其纳入共享热驻留池（直交话题 `codex`/`claude` 默认 10 分钟、`antigravity`/自定义 ACP 默认 15 分钟；普通后台默认 2 分钟）
+- **AND** 若在空闲窗口内收到后续消息且底层进程存活、委派模式、插件面、`computer_use` 授权、模型/推理强度及自定义 ACP 配置未漂移，宿主取消空闲定时器并直接复用同一热进程执行，不触发冷启动
+- **AND** 若配置或授权发生漂移，宿主先关闭旧进程与桥接，再按最新配置与原 `cliSessionId` 干净重建
+
+#### Scenario: 多话题并发下通过有界优先 LRU 与预腾挪控制内存并在回收后无缝冷恢复
+- **GIVEN** 同一节点分区存在多条并发直交话题与普通后台外部 CLI Worker
+- **WHEN** 空闲热 Worker 数量超过默认上限（3 个）或即将冷启动新 CLI 进程时热池已满
+- **THEN** 宿主优先淘汰最久未使用的普通后台热 Worker，再淘汰最久未使用的直交话题热 Worker（满池且全为直交话题时，新完成的普通后台 Worker 直接即时关闭而不驱逐直交话题；运行中 Worker 永不被热池淘汰）
+- **AND** 被淘汰或空闲超时的热 Worker 经进程树清理彻底回收全部子进程与临时桥接文件，同时保留持久化 `cliSessionId` 供后续消息自动冷恢复
+
+#### Scenario: 终结态、交还、停用与休眠即时关闭，空闲意外退出静默清理且不误拆话题
+- **WHEN** 外部 CLI Worker 回合以 `failed` 或 `interrupted` 结束、触发 `thread_handback` / `undelegate` / `stop` / 话题 `/stop` / 停词 / 失权解除，或所属主会话执行空闲休眠、停用与节点停机
+- **THEN** 宿主立即取消其热池条目并终止该 CLI 进程与桥接（主时间线 `/stop` 仍豁免无关的直交话题热 Worker），确保重新登录或权限变更后下轮拉起全新干净进程
+- **WHEN** 处于 `completed` 空闲热驻留态且已记录 `cliSessionId` 的外部 CLI Worker 进程在回合间自行退出
+- **THEN** 宿主静默清理该失效进程与桥接，保持 `completed` 状态与既有话题委派不断开，并在下轮消息到来时透明冷恢复原 `cliSessionId`；仅当运行中崩溃或缺少可恢复 `cliSessionId` 时才按失败终止并回流主 Agent

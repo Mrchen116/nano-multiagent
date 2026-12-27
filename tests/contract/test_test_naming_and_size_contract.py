@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.ci_pr_diff import load_manifest
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -37,6 +39,11 @@ def _comparison_base() -> str:
         return explicit
     github_base = os.environ.get("GITHUB_BASE_REF")
     return f"origin/{github_base}" if github_base else "origin/main"
+
+
+def _comparison_head() -> str:
+    explicit = os.environ.get("NANO_TEST_HEAD_REF", "").strip()
+    return explicit or "HEAD"
 
 
 def _is_test_path(path: str) -> bool:
@@ -55,14 +62,20 @@ def _is_test_path(path: str) -> bool:
 
 def _new_test_files_vs_base() -> list[Path]:
     """Return test files added relative to the PR base plus local additions."""
-    comparison = f"{_comparison_base()}...HEAD"
-    result = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=A", comparison],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=_REPO_ROOT,
-    )
+    manifest_raw = os.environ.get("NANO_CHANGE_MANIFEST", "").strip()
+    if manifest_raw:
+        manifest = load_manifest(Path(manifest_raw))
+        committed_added = set(manifest.added_paths)
+    else:
+        comparison = f"{_comparison_base()}...{_comparison_head()}"
+        result = subprocess.run(
+            ["git", "diff", "--name-only", "--diff-filter=A", comparison],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=_REPO_ROOT,
+        )
+        committed_added = set(result.stdout.strip().splitlines())
     staged = subprocess.run(
         ["git", "diff", "--cached", "--name-only", "--diff-filter=A"],
         check=True,
@@ -77,7 +90,6 @@ def _new_test_files_vs_base() -> list[Path]:
         text=True,
         cwd=_REPO_ROOT,
     )
-    committed_added = set(result.stdout.strip().splitlines())
     staged_added = set(staged.stdout.strip().splitlines())
     untracked_added = set(untracked.stdout.strip().splitlines())
     return [

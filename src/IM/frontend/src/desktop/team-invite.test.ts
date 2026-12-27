@@ -51,3 +51,38 @@ describe("team invitations", () => {
     expect(assign).toHaveBeenCalledWith("/register?invite=ABCD-EFGH");
   });
 });
+
+describe("parseTeamInviteInput optional agent query param", () => {
+  it("preserves a valid optional agent query param and rejects invalid or duplicate agent params", () => {
+    const parsed = parseTeamInviteInput(
+      "https://team.example.com/register?invite=crw_8f2a&agent=code-reviewer.v1",
+      "https://current.example.com",
+    );
+    expect(parsed).toEqual({
+      origin: "https://team.example.com",
+      code: "crw_8f2a",
+      agentId: "code-reviewer.v1",
+      url: "https://team.example.com/register?invite=crw_8f2a&agent=code-reviewer.v1",
+      crossOrigin: true,
+    });
+
+    expect(() =>
+      parseTeamInviteInput(
+        "https://team.example.com/register?invite=crw_8f2a&agent=bad/agent",
+        "https://current.example.com",
+      ),
+    ).toThrow("invalid_team_invite");
+    expect(() =>
+      parseTeamInviteInput(
+        "https://team.example.com/register?invite=crw_8f2a&agent=a1&agent=a2",
+        "https://current.example.com",
+      ),
+    ).toThrow("invalid_team_invite");
+    expect(() =>
+      parseTeamInviteInput(
+        "https://team.example.com/register?invite=crw_8f2a&agent=a1&extra=1",
+        "https://current.example.com",
+      ),
+    ).toThrow("invalid_team_invite");
+  });
+});

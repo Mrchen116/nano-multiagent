@@ -8,8 +8,9 @@ export function intervalMilliseconds(value: string): number {
 }
 /** File content supplies tasks; top-level every/interval never overrides configuration. */
 export function heartbeatTasks(content: string, settings: HeartbeatSettings): HeartbeatTask[] {
+  const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const tasks: HeartbeatTask[] = [];
-  const block = /(?:^|\n)tasks:\s*\n((?:[ \t].*(?:\n|$)|\s*\n)*)/.exec(content)?.[1];
+  const block = /(?:^|\n)tasks:\s*\n((?:[ \t].*(?:\n|$)|\s*\n)*)/.exec(normalized)?.[1];
   if (block) for (const task of block.split(/\n?\s*- name:/).slice(1)) {
     const name = task.split('\n')[0]!.trim().replace(/^['"]|['"]$/g, '');
     const interval = /^\s*interval:\s*(.+)$/m.exec(task)?.[1]?.trim().replace(/^['"]|['"]$/g, '');
@@ -19,7 +20,7 @@ export function heartbeatTasks(content: string, settings: HeartbeatSettings): He
   if (tasks.length) return tasks;
   let at: number | undefined; let cron: string | undefined;
   const lines: string[] = [];
-  for (const raw of content.split('\n')) {
+  for (const raw of normalized.split('\n')) {
     const line = raw.trim();
     if (!line || /^#|^<!--.*-->$|^```\w*$|^(---|\*\*\*)$|^[-*+]\s*(\[[ xX]?\]\s*)?$/.test(line)) continue;
     if (/^(every|interval):/i.test(line) || line === 'tasks:') continue;

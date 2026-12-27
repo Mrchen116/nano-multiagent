@@ -29,8 +29,8 @@ export function nodeUpdateLabel(update?: NodeUpdateView): string | null {
 }
 
 /** Authorize updates once and show the next action beside its real progress. */
-export function NodeUpdatePanel({ nodeId, update, onInstructions }: {
-  nodeId: string; update: NodeUpdateView; onInstructions?(): void;
+export function NodeUpdatePanel({ nodeId, update, onInstructions, variant = 'detail' }: {
+  nodeId: string; update: NodeUpdateView; onInstructions?(): void; variant?: 'inline' | 'detail';
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
@@ -57,6 +57,8 @@ export function NodeUpdatePanel({ nodeId, update, onInstructions }: {
   const newVersion = update.target && update.target.version !== update.current?.version;
   // Offline is not evidence of a new release. Do not offer an inert update CTA.
   if (state === 'current' || (state === 'offline' && !newVersion)) return null;
+  // On the directory list, hide purely informational non-actionable bands (already updated, source checkout, unpublished, cancelled).
+  if (variant === 'inline' && ['succeeded', 'source', 'unpublished', 'cancelled'].includes(state)) return null;
   const canCancel = !!op && cancellable.includes(op.state);
   const canUpdate = !active && update.available;
   const step = cancellable.includes(state) ? (state === 'waiting' ? 1 : 0) : 2;
@@ -69,7 +71,7 @@ export function NodeUpdatePanel({ nodeId, update, onInstructions }: {
       : state === 'incompatible' && isDesktopTarget
         ? (zh ? '需要升级新版桌面客户端' : 'Desktop app upgrade available')
         : t(`nodeUpdate.${state}.title`);
-  return <div data-testid={`node-update-${nodeId}`} className={`node-update-band ${error ? 'warning' : ['source', 'legacy', 'unpublished', 'offline', 'cancelled'].includes(state) ? 'neutral' : ''}`}>
+  return <div data-testid={`node-update-${nodeId}`} className={`node-update-band ${variant === 'inline' ? 'compact' : ''} ${error ? 'warning' : ['source', 'legacy', 'unpublished', 'offline', 'cancelled'].includes(state) ? 'neutral' : ''}`}>
     <span className="node-update-symbol"><NodeIcon name={state === 'succeeded' ? 'check' : state === 'waiting' ? 'clock' : error || bridge ? 'info' : 'update'} spin={active && state !== 'waiting'}/></span>
     <div className="node-update-copy"><h3 aria-live="polite">{title}</h3>
       <p>{state === 'available' && update.target?.release_notes ? update.target.release_notes

@@ -1,7 +1,14 @@
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve, win32 } from 'node:path';
+import {
+  cliEnvironmentKey,
+  isWindowsBatch,
+  mergeCliEnvironment,
+  resolveWindowsCmdShim,
+  resolveWorkerExecutable,
+} from '@nano/cli-runtime';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type {} from '@deepseek-ai/dsh-sandbox';
@@ -61,6 +68,82 @@ function buildTempCredentialParentDir(): string {
     return join(process.env.LOCALAPPDATA, 'NanoAssistant', 'cred-tmp');
   }
   return tmpdir();
+}
+
+/**
+ * Resolve Windows `.cmd`/`.bat` shims and construct a `CreateProcessW`/`CommandLineToArgvW`-safe
+ * argv + environment tuple for `ctx.subprocess.spawn` without exposing unrequested secrets.
+ *
+ * Args:
+ *   input: Validated controlled CLI command, literal arguments, and explicit child environment.
+ * Returns:
+ *   Resolved `{ argv, env }` ready for `sandbox.confine` and `subprocess.spawn`.
+ */
+export async function prepareControlledCliSpawn(input: {
+  command: string;
+  args: readonly string[];
+  childEnv: NodeJS.ProcessEnv;
+  baseEnv?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}): Promise<{ argv: string[]; env: NodeJS.ProcessEnv }> {
+  const platform = input.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return { argv: [input.command, ...input.args], env: { ...input.childEnv } };
+  }
+  const baseEnv = input.baseEnv ?? process.env;
+  const normalizedChildEnv = mergeCliEnvironment({}, input.childEnv, 'win32');
+  const searchEnv = mergeCliEnvironment(baseEnv, normalizedChildEnv, 'win32');
+  const rawSearchPath = searchEnv[cliEnvironmentKey(searchEnv, 'PATH', 'win32')] ?? '';
+  const searchPath = rawSearchPath.split(';').join(delimiter);
+  const resolvedCommand =
+    (await resolveWorkerExecutable(input.command, searchPath, 'win32')) ?? input.command;
+
+  if (!isWindowsBatch(resolvedCommand, 'win32')) {
+    return { argv: [resolvedCommand, ...input.args], env: normalizedChildEnv };
+  }
+
+  // Unwrap verified standard npm/pnpm `.cmd` shims (e.g. `lark-cli.cmd`) directly to
+  // `node.exe` / native `.exe` while keeping `normalizedChildEnv` strictly isolated from `baseEnv`.
+  const unwrapped = resolveWindowsCmdShim(resolvedCommand, searchEnv);
+  if (unwrapped) {
+    for (const value of input.args) {
+      if (value.includes('\0')) {
+        throw new Error('Invalid Windows batch CLI argument');
+      }
+    }
+    const nextEnv: NodeJS.ProcessEnv = { ...normalizedChildEnv };
+    if (unwrapped.nodePathPrefix) {
+      const key = cliEnvironmentKey(nextEnv, 'NODE_PATH', 'win32');
+      const existing = nextEnv[key];
+      nextEnv[key] = existing ? `${unwrapped.nodePathPrefix};${existing}` : unwrapped.nodePathPrefix;
+    }
+    return { argv: [unwrapped.program, ...unwrapped.prefixArgs, ...input.args], env: nextEnv };
+  }
+
+  const systemRoot =
+    searchEnv[cliEnvironmentKey(searchEnv, 'SystemRoot', 'win32')]?.trim() || 'C:\\Windows';
+  const nextEnv: NodeJS.ProcessEnv = { ...normalizedChildEnv };
+  const existingKeys = new Set([
+    ...Object.keys(baseEnv).map(k => k.toUpperCase()),
+    ...Object.keys(nextEnv).map(k => k.toUpperCase()),
+  ]);
+  let bridgeKey = 'NANO_CLI_COMMAND';
+  while (existingKeys.has(bridgeKey)) bridgeKey += '_';
+  nextEnv[bridgeKey] = [resolvedCommand, ...input.args]
+    .map(value => {
+      if (/["\r\n\0]/.test(value)) {
+        throw new Error('Invalid Windows batch CLI argument');
+      }
+      return `"${value}"`;
+    })
+    .join(' ');
+
+  return {
+    // Keep every argv token after cmd.exe free of spaces and quotes so CommandLineToArgvW/quoteArg
+    // forwards `/d /v:off /c set <KEY>=&%<KEY>%` verbatim to cmd.exe without `\"` escapes.
+    argv: [win32.join(systemRoot, 'System32', 'cmd.exe'), '/d', '/v:off', '/c', 'set', `${bridgeKey}=&%${bridgeKey}%`],
+    env: nextEnv,
+  };
 }
 
 function serializeCredentialFilePayload(values: Readonly<Record<string, string>>): string {
@@ -156,7 +239,13 @@ export async function runControlledCli(
       throw new Error('Subprocess runtime service is unavailable.');
     }
 
-    let spawnArgv: string[] = [command, ...effectiveArgs];
+    const preparedSpawn = await prepareControlledCliSpawn({
+      command,
+      args: effectiveArgs,
+      childEnv,
+    });
+    let spawnArgv: string[] = preparedSpawn.argv;
+    const spawnEnv: NodeJS.ProcessEnv = preparedSpawn.env;
     const sandboxPolicy = ctx.get('sandboxPolicy');
     if (!sandboxPolicy) {
       throw new Error(
@@ -194,7 +283,7 @@ export async function runControlledCli(
       const handle = subprocess.spawn({
         argv: spawnArgv,
         cwd,
-        env: childEnv,
+        env: spawnEnv,
         graceMs: GRACE_MS,
         signal: fusedSignal,
         stdio: {

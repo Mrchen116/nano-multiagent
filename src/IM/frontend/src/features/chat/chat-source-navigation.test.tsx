@@ -133,7 +133,8 @@ it("opens an old Work link at the exact reply, even when the root is absent from
   await act(async () => { resolve(response({execution_cleanup_revision:0,message:message("reply","root")})); });
   const thread = await screen.findByRole("complementary", {name:"Thread"}, {timeout:5000});
   await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
-  expect(within(thread).getByText("Message root")).toBeVisible();
+  expect(within(thread).getByTestId("thread-header-title")).toHaveTextContent("Message root");
+  expect(thread.querySelector("#thread-message-root")).toHaveTextContent("Message root");
   expect(new URLSearchParams(router.state.location.search).get("thread")).toBe("root");
   expect(beforeLeave).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", {name:/back to work/i}));
@@ -317,6 +318,8 @@ it("tracks the ordinary read boundary when a search result is already on the liv
 });
 
 it("keeps the main timeline visible on /context 404/503, preserves window on page 404, and resumes live reads", async () => {
+  const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
   await signIn();
   let contextMode: "404" | "503" | "ok" = "404";
   const reads: string[] = [];
@@ -369,6 +372,9 @@ it("keeps the main timeline visible on /context 404/503, preserves window on pag
   expect(screen.getByRole("button", { name: "Back to latest" })).toBeVisible();
   expect(screen.queryByText("Unable to read this chat")).not.toBeInTheDocument();
   view.unmount(); client.clear();
+  } finally {
+    focusSpy.mockRestore();
+  }
 });
 
 it("opens canonical ?thread=&message_id= links directly and surfaces chat read error when history fails", async () => {

@@ -343,7 +343,7 @@ export const gmailReplies = {
   token: z.object({access_token:text.optional(),refresh_token:text.optional(),expires_in:z.number().optional(),
     error:text.optional(),error_description:text.optional()}),
   profile: z.object({historyId:text.optional(),emailAddress:text.optional()}),
-  history: z.object({historyId:text,history:z.array(z.object({
+  history: z.object({historyId:text,nextPageToken:text.optional(),history:z.array(z.object({
     messagesAdded:z.array(z.object({message:z.object({id:text})})).optional(),
   })).optional()}),
   message: z.object({id:text,threadId:text.optional(),labelIds:z.array(text).optional(),snippet:text.optional(),

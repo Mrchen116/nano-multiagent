@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Client } from '@modelcontextprotocol/client';
+import { mergeCliEnvironment } from '@nano/cli-runtime';
 import type { RpcPeer } from '../rpc.js';
 
 export interface EvaluationAppServer {
@@ -61,8 +62,13 @@ export function evaluationApps(ctx: Context, policy: AppPolicy) {
     let closing: Promise<void> | undefined;
     mounted.close = () => closing ??= close();
     try {
+      const mergedEnv = mergeCliEnvironment(process.env, spec.env);
+      const stringEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(mergedEnv)) {
+        if (typeof v === 'string') stringEnv[k] = v;
+      }
       const transport = new StdioClientTransport({
-        command: spec.command, args: spec.args, env: { ...(process.env as Record<string, string>), ...spec.env },
+        command: spec.command, args: spec.args, env: stringEnv,
         ...policy.transport(spec),
       });
       await mounted.connect(transport, { signal });

@@ -7,6 +7,7 @@ import { useLocation } from "react-router-dom";
 import type { Conversation } from "../chat-types";
 import { compareConversationsPinnedFirst } from "../chat-list-cache";
 import { patchPendingChatReads, scheduleChatList } from "../chat-event-refresh";
+import { invalidateMessagePreviews } from "../message-preview-cache";
 import { getConversation, listConversations } from "../chat-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
@@ -34,6 +35,7 @@ export interface ToastPayload {
   id: string;
   conversationId: string;
   threadRootId?: string;
+  threadTitle?: string;
   targetRoute?: string;
   senderName: string;
   preview: string;
@@ -202,8 +204,15 @@ function patchConversationPreview(
   return patched.sort(compareConversationsPinnedFirst);
 }
 
-function isViewingConversation(pathname: string, conversationId: string): boolean {
-  return pathname === `/chat/${conversationId}`;
+function isViewingConversation(
+  pathname: string,
+  search: string,
+  conversationId: string,
+  threadRootId?: string | null
+): boolean {
+  if (pathname !== `/chat/${conversationId}`) return false;
+  if (!threadRootId) return true;
+  return new URLSearchParams(search).get("thread") === threadRootId;
 }
 
 function buildConversationRoute(conversationId: string, threadRootId?: string | null): string {
@@ -284,6 +293,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
+  const searchRef = useRef(location.search);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
   const selfUserIdRef = useRef<string | null>(selfUserId);
   /** 按会话记录已处理 event_id，避免重复 toast。 */
@@ -294,11 +304,12 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
+    searchRef.current = location.search;
     const viewedConversationId = location.pathname.startsWith("/chat/")
       ? location.pathname.slice("/chat/".length)
       : null;
     if (viewedConversationId) clearLocalUnreadFeedback(viewedConversationId);
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     selfUserIdRef.current = selfUserId;
@@ -339,6 +350,10 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           patchPendingChatReads<Conversation>(queryClient, detailFilter, patchDetail);
           queryClient.setQueriesData<Conversation>(detailFilter, (previous) => previous && patchDetail(previous));
           void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] }).catch(() => undefined);
+          invalidateMessagePreviews(queryClient, { conversationId: cid });
+          void queryClient.invalidateQueries({ queryKey: ["task-graphs"] }).catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: ["task-write-conversations"] }).catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: ["task-conversation", cid] }).catch(() => undefined);
           return;
         }
 
@@ -437,7 +452,13 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             return;
           }
 
-          const viewingConversation = isViewingConversation(pathnameRef.current, conversationId);
+          const viewingConversation = isViewingConversation(
+            pathnameRef.current,
+            searchRef.current,
+            conversationId,
+            threadRootId
+          );
+          const threadTitle = normalizeText(hint.thread_title);
           const rawPreview =
             hint.kind === "chat_permission"
               ? hint.preview_text ??
@@ -498,7 +519,9 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                   ...completion.candidate,
                   messageKey: hint.dedupe_key,
                   preview: rawPreview,
-                  targetRoute: hint.target_route
+                  targetRoute: hint.target_route,
+                  ...(threadRootId ? { threadRootId } : {}),
+                  ...(threadTitle ? { threadTitle } : {})
                 }
               : {
                   conversationId,
@@ -509,7 +532,9 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                   messageKey: hint.dedupe_key,
                   messageId: normalizeText(payload.message_id) ?? hint.dedupe_key,
                   preview: rawPreview,
-                  targetRoute: hint.target_route
+                  targetRoute: hint.target_route,
+                  ...(threadRootId ? { threadRootId } : {}),
+                  ...(threadTitle ? { threadTitle } : {})
                 };
             setAgentCompletionCandidate(bgCandidate);
           }
@@ -522,6 +547,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             id: hint.dedupe_key,
             conversationId,
             ...(threadRootId ? { threadRootId } : {}),
+            ...(threadTitle ? { threadTitle } : {}),
             targetRoute: hint.target_route,
             senderName,
             preview: mentionPlainText(rawPreview, mentionNameMap(cachedConv?.participants)).slice(0, 80),
@@ -540,6 +566,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
         if (completion.candidate && !cachedConversation?.is_observer && (!cachedConversation?.is_muted || mentionsSelf)) {
           setAgentCompletionCandidate({
             ...completion.candidate,
+            ...(threadRootId ? { threadRootId } : {}),
             targetRoute
           });
         }
@@ -562,7 +589,12 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           else void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
         }
         if (!candidate) return;
-        const viewingConversation = isViewingConversation(pathnameRef.current, conversationId);
+        const viewingConversation = isViewingConversation(
+          pathnameRef.current,
+          searchRef.current,
+          conversationId,
+          threadRootId
+        );
         const authoredByAccountUser = isSelfAuthoredUserMessage(payload, selfUserIdRef.current);
         const surfaceCandidate = (resolvedSelfAuthored: boolean): void => {
           if (!candidate) return;

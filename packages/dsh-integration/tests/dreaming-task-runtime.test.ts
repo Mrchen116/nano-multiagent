@@ -57,8 +57,7 @@ export function apply(ctx){
           ['read',{file_path:stage+'/knowledge/travel.md'}],
           ...Array.from({length:25},()=>['source_history',{action:'search',session_id:root.session_id,query:'free cancellation',limit:10}]),
           ['write',{file_path:stage+'/knowledge/travel.md',content:resumed?'Updated option, still refundable and not booked.':'Parents Saturday, budget 5000, free cancellation; not booked.'}],
-          ['write',{file_path:stage+'/MEMORY.md',content:resumed?'# Expert memory\\nUpdated [travel conditions](knowledge/travel.md).':'# Expert memory\\n[Travel conditions](knowledge/travel.md).'}],
-          ['bash',{description:'Commit the travel memory batch',command:'git add -- MEMORY.md knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m travel'}]];
+          ['write',{file_path:stage+'/MEMORY.md',content:resumed?'# Expert memory\\nUpdated [travel conditions](knowledge/travel.md).':'# Expert memory\\n[Travel conditions](knowledge/travel.md).'}]];
         call=calls[n];
       }
     }else if(o.sessionId==='root'){

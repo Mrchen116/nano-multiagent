@@ -78,7 +78,7 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 
 两机 Gateway 的公网 HTTP/HTTPS、fetch 与 WebSocket 使用现有 Clash 普通代理，无需开启 TUN：Mini `http://127.0.0.1:7890`，Air `http://127.0.0.1:7895`。两机 gateway.environment 持久提供大小写 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY（同一 HTTP 代理地址；DSH 不支持 SOCKS URL）、NO_PROXY，以及 NODE_USE_ENV_PROXY=1；Mini IM launcher 使用同一环境。NO_PROXY 覆盖 localhost、loopback、两台 Tailscale 地址及实际 LLM 内网地址。DSH 和工具继承环境，Node 在配置应用后刷新原生 HTTP/HTTPS/fetch，WebSocket 显式传 agent；配置秘密不复制进 Gateway plist。
 
-社区用户可使用自己的普通 HTTP 代理地址，不依赖 Clash 名称、节点组、控制 API 或 TUN。正式公网探针读取服务持久代理配置并消费完整正文；显式直连诊断与业务验收分开。Cloudflare Tunnel 是独立的中心服务部署组件，当前 HTTP2/IPv6 TCP 出口直接经 Mini en0；客户端 HTTP 代理成功不代表 Tunnel 已代理。操作见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#公网代理)。
+社区用户可使用自己的普通 HTTP 代理地址，不依赖 Clash 名称、节点组、控制 API 或 TUN。正式公网探针读取服务持久代理配置并消费完整正文；显式直连诊断与业务验收分开。Cloudflare Tunnel 是独立的中心服务部署组件，当前 HTTP2/IPv6 TCP 出口直接经 Mini 的有线或 Wi-Fi 网卡；客户端 HTTP 代理成功不代表 Tunnel 已代理。操作见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#公网代理)。
 
 ## 源站与隧道
 
@@ -96,11 +96,11 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 | Tunnel LaunchAgent | `io.github.mrchen116.nano-multiagent.public-tunnel` |
 | Tunnel | `nano-im-public`，配置 `~/.cloudflared/nano-im-public.yml` |
 | Tunnel supervisor | 仓库 `scripts/prod_tunnel.py` 安装到 `~/.nanoassistant/bin/prod-tunnel.py`，原 LaunchAgent 使用独立 `~/.nanoassistant/runtime/tunnel-venv/bin/python` 启动 |
-| Tunnel 出站 | `protocol: http2`、`edge-ip-version: "6"`，IPv6 TCP `7844` 经 Mini `en0` 直连 Cloudflare；不依赖系统代理或 Clash TUN，不自动切换 QUIC/IPv4 |
+| Tunnel 出站 | `protocol: http2`、`edge-ip-version: "6"`，IPv6 TCP `7844` 经 Mini 有线 `en0` 或 Wi-Fi `en1` 直连 Cloudflare；不依赖系统代理或 Clash TUN，不自动切换 QUIC/IPv4 |
 | metrics | `127.0.0.1:20241`，由同一受管 cloudflared 子 PID 监听；不对公网开放 |
-| 健康恢复 | supervisor 每 5 秒检查配置和 IPv6 en0 路由；路径漂移则停止子进程，路径恢复后自动启动。`/ready` 连续失败 30 秒则重建 cloudflared；检查、终止及重新握手另需时间 |
+| 健康恢复 | supervisor 每 5 秒检查配置和 IPv6 物理路由；两个边缘探测地址须同走 en0 或同走 en1。接口切换时重建子进程，期间连接会短暂中断。路由分裂、缺失或走虚拟接口时停止，恢复后自动启动。`/ready` 连续失败 30 秒则重建 cloudflared；检查、终止及重新握手另需时间 |
 | Tunnel gate | `~/.nanoassistant/bin/prod-tunnel.py --ready` 检查启动条件；无该参数时核对 live 子 PID、metrics listener、四个已建立的 IPv6 TCP `7844` edge socket、HA=4、连接端点签名稳定，并验证公网 TLS/200 |
-| Tunnel 路径 | HTTP2 / IPv6，经 Mini `en0`；部署前执行已安装脚本的 `--ready`，普通服务部署采样 `--seconds 30`，路径、协议或恢复机制变更及故障恢复才采样 600 秒 |
+| Tunnel 路径 | HTTP2 / IPv6，跟随 Mini 系统物理路由；部署前执行已安装脚本的 `--ready`，普通服务部署采样 `--seconds 30`，路径、协议或恢复机制变更及故障恢复才采样 600 秒 |
 | ingress | `im.nanoim.win` → `http://127.0.0.1:8011`，最后兜底 `http_status:404` |
 | HTTPS 强制规则 | Cloudflare Single Redirect `IM — Force HTTPS`：仅该主机 HTTP → HTTPS，308，保留路径/query/请求方法 |
 | 日志 | Mini `~/.nanoassistant/public-im.log`、`~/.nanoassistant/public-tunnel.log` |
@@ -114,7 +114,7 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 | 本次变更 | 验收要求 |
 |---|---|
 | 纯文档，不改变运行服务 | 文档与链接检查；不重启服务、不做运行验收 |
-| 普通 IM、前端或完整舰队部署，Tunnel 出口、协议、cloudflared 版本及 supervisor 不变 | 部署前检查已配置的 HTTP2/IPv6 en0 路径；完成后 `scripts/prod_tunnel.py --seconds 30`，并只读核对 HTTPS/API、实时连接及受影响页面/既有数据；遵循 [生产验证边界](../../.claude/skills/prod-fleet-deploy/references/runbook.md#生产验证范围与停止条件) |
+| 普通 IM、前端或完整舰队部署，Tunnel 出口、协议、cloudflared 版本及 supervisor 不变 | 部署前检查已配置的 HTTP2/IPv6 物理出口；完成后 `scripts/prod_tunnel.py --seconds 30`，并只读核对 HTTPS/API、实时连接及受影响页面/既有数据；遵循 [生产验证边界](../../.claude/skills/prod-fleet-deploy/references/runbook.md#生产验证范围与停止条件) |
 | 只更新 Gateway 或 LLM 代理，Tunnel 不变 | 核对受影响服务、节点连接及已有调用日志；模型调用验证在隔离环境完成，不例行发送生产探针；无需例行 Tunnel 连续采样 |
 | 修改 Tunnel 出口路由、协议/IP 家族、cloudflared 版本或 supervisor/恢复机制，或恢复已观察到的 Tunnel 故障 | 完成后 `scripts/prod_tunnel.py --seconds 600`；恢复机制演练优先在隔离环境完成，生产暂停与退出演练须有明确授权及限定窗口，随后开始连续采样 |
 

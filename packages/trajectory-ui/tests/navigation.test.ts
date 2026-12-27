@@ -37,8 +37,38 @@ describe('native execution projection', () => {
 it('keeps native tool and live assistant coordinates tied to their request epoch', async () => {
   const { coordinateLayout } = await import('../src/client/navigation-model');
   const turns=[{turn:2,groups:[{title:'step',cells:[{index:1,recordId:'assistant\u00002\u00001',sourceSeq:Number.MAX_SAFE_INTEGER,kind:'message' as const,text:'live',timeSeconds:null},{index:2,callId:'new',kind:'tool' as const,text:'tool',timeSeconds:null}]}]}];
-  const cells=coordinateLayout(turns,snapshot).flatMap(t=>t.groups.flatMap(g=>g.cells));
+  const cells=coordinateLayout(turns,{eventNodes:snapshot.eventNodes,runningCalls:snapshot.runningCalls,requests:snapshot.requests}).flatMap(t=>t.groups.flatMap(g=>g.cells));
   expect(cells.map(c=>c.sourceSeq)).toEqual([82,82]);
+});
+
+it('preserves first-matching step request order and reuses unchanged turn/group references in coordinateLayout', async () => {
+  const { coordinateLayout } = await import('../src/client/navigation-model');
+  const finalizedGroup = {
+    title: 'Step 1',
+    cells: [{ index: 1, recordId: 'assistant\u00001\u00001', sourceSeq: 42, kind: 'message' as const, text: 'settled', timeSeconds: 1 }],
+  };
+  const finalizedTurn = { turn: 1, groups: [finalizedGroup] };
+  const liveTurn = {
+    turn: 2,
+    groups: [{
+      title: 'Step 1',
+      cells: [{ index: 2, recordId: 'assistant\u00002\u00001', sourceSeq: Number.MAX_SAFE_INTEGER, kind: 'message' as const, text: 'streaming', timeSeconds: null }],
+    }],
+  };
+  const retryRequests = [
+    request(42, 1),
+    request(82, 2),
+    request(99, 2), // later retry for same (turn=2, step=1) must not override first startSeq
+  ] as unknown as TrajectorySnapshot['requests'];
+  const result = coordinateLayout([finalizedTurn, liveTurn], {
+    eventNodes: snapshot.eventNodes,
+    runningCalls: [],
+    requests: retryRequests,
+  });
+  expect(result[0]).toBe(finalizedTurn);
+  expect(result[0]?.groups[0]).toBe(finalizedGroup);
+  expect(result[1]).not.toBe(liveTurn);
+  expect(result[1]?.groups[0]?.cells[0]?.sourceSeq).toBe(82);
 });
 
 it('labels a combined review as one Memory and Skill execution', () => {

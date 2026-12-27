@@ -11,65 +11,24 @@ import { agentAvailable } from './identity.js';
 import { isPureOwnerPrivateConversation } from './collaboration.js';
 import { resolveRecipientDeliveryStatus } from './agent-health.js';
 import { conversationAccess } from './conversation-access.js';
+import { conversationName } from './conversation-name.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
+import { applyResolvedManagedSchedules, taskHasWaitSchedule } from './personal-action-schedules.js';
 import type { PersonalAgents } from './personal-agent.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function taskHasWaitSchedule(command: Row | undefined): boolean {
-  const args = command?.arguments;
-  if (!args || typeof args !== 'object') return false;
-  if (command.action === 'create' && args.wait && typeof args.wait === 'object' && Object.prototype.hasOwnProperty.call(args.wait, 'schedule')) {
-    return true;
-  }
-  if (Array.isArray(args.operations)) {
-    for (const op of args.operations) {
-      if (!op || typeof op !== 'object') continue;
-      if (op.op === 'add_task' && op.wait && typeof op.wait === 'object' && Object.prototype.hasOwnProperty.call(op.wait, 'schedule')) return true;
-      if (op.op === 'update_task' && op.patch?.wait && typeof op.patch.wait === 'object' && Object.prototype.hasOwnProperty.call(op.patch.wait, 'schedule')) return true;
-    }
-  }
-  return false;
-}
-
-function applyResolvedManagedSchedules(command: Row, resolved: unknown): Row {
-  const cloned: Row = JSON.parse(JSON.stringify(command));
-  const map = resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? (resolved as Record<string, unknown>) : {};
-  const consumed = new Set<string>();
-  const resolveWait = (nodeKey: string, wait: Row | undefined) => {
-    if (!wait || typeof wait !== 'object' || !Object.prototype.hasOwnProperty.call(wait, 'schedule')) return;
-    const raw = wait.schedule;
-    delete wait.schedule;
-    delete wait.next_check_at;
-    delete wait.owner_agent_id;
-    delete wait.session_id;
-    if (raw === null) {
-      delete wait.schedule_id;
-      return;
-    }
-    if (raw === undefined) return;
-    const scheduleId = map[nodeKey];
-    if (typeof scheduleId !== 'string' || !scheduleId.trim()) {
-      fail(422, 'invalid_managed_schedule_binding');
-    }
-    wait.schedule_id = scheduleId.trim();
-    consumed.add(nodeKey);
-  };
-  if (cloned.action === 'create') resolveWait('root', cloned.arguments?.wait);
-  if (Array.isArray(cloned.arguments?.operations)) {
-    for (let i = 0; i < cloned.arguments.operations.length; i += 1) {
-      const op = cloned.arguments.operations[i];
-      if (!op || typeof op !== 'object') continue;
-      if (op.op === 'add_task') resolveWait(`op:${i}`, op.wait);
-      else if (op.op === 'update_task') resolveWait(`op:${i}`, op.patch?.wait);
-    }
-  }
-  for (const key of Object.keys(map)) {
-    if (!consumed.has(key)) fail(422, 'invalid_managed_schedule_binding');
-  }
-  return cloned;
-}
+/** Mutually exclusive destination domains for PA disclosure gating.
+ *
+ * Invariant: `domain !== 'reviewed'` is strictly equivalent to
+ * `PersonalAgents.pureOwnerPrivateDestination(binding, conversationId)`.
+ */
+type PersonalDestinationDomain =
+  | 'owner_web_dm'
+  | 'owner_external_dm'
+  | 'owner_only_internal'
+  | 'reviewed';
 function additionalGroupReaders(chat: Row | undefined) {
   return chat?.type === 'group' && chat.space_id === 'company:default' && chat.visibility === 'public'
     ? 'eligible_team_members_outside_group' : undefined;
@@ -79,6 +38,34 @@ function additionalGroupReaders(chat: Row | undefined) {
 export class PersonalActions {
   constructor(readonly pa:PersonalAgents) {}
   get db(){return this.pa.db;}
+  /** Classify a proposal destination into its single authoritative disclosure domain. */
+  private classifyDestination(b: Row, conversationId: unknown): PersonalDestinationDomain {
+    if (typeof conversationId !== 'string' || !conversationId) return 'reviewed';
+    if (conversationId === b.conversation_id) return 'owner_web_dm';
+    if (this.pa.ownerConversation(b, conversationId)) return 'owner_external_dm';
+    if (isPureOwnerPrivateConversation(this.db, conversationId, b.owner_id, b.agent_id)) {
+      return 'owner_only_internal';
+    }
+    return 'reviewed';
+  }
+  /** Resolve and authorize the target conversation of a task mutation proposal. */
+  private resolveTaskDestination(b: Row, command: Row): string {
+    if (!['create', 'apply', 'delete'].includes(command.action) || !command.arguments || typeof command.arguments !== 'object') {
+      fail(422, 'invalid_task_proposal');
+    }
+    const graph = command.action === 'create'
+      ? undefined
+      : one(this.db, 'SELECT * FROM task_graphs WHERE graph_id=?', command.arguments.graph_id);
+    const destination = command.action === 'create'
+      ? command.arguments.conversation_id
+      : graph?.conversation_id;
+    if (destination) this.requireWritableScope(b, destination);
+    if (!destination || !this.pa.sourceAllowed(b, destination, 'write')) fail(403, 'destination_not_accessible');
+    if (command.arguments.conversation_id && command.arguments.conversation_id !== destination) {
+      fail(422, 'task_conversation_mismatch');
+    }
+    return destination;
+  }
   audience(conversationId:string) {return all(this.db,'SELECT user_id FROM conversation_participants WHERE conversation_id=? ORDER BY user_id',conversationId).map(r=>r.user_id);}
   private recipientMembers(conversationId:string):Row[] {
     return this.pa.ctx.messaging.members(conversationId).map(member=>{
@@ -158,7 +145,7 @@ export class PersonalActions {
     if(!Array.isArray(items)||items.length>MAX_MESSAGE_ATTACHMENTS)fail(422,'invalid_attachments');
     const urls=[...items.map(item=>item.url),...content.matchAll(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g)].map(value=>typeof value==='string'?value:value[0]);
     const snapshots:Row[]=[];
-    const purePrivate=options.pureOwnerPrivate===true || conversationId===b.conversation_id;
+    const purePrivate=options.pureOwnerPrivate===true || this.pa.pureOwnerPrivateDestination(b, conversationId);
     for(const url of [...new Set(urls)]) {
       const match=typeof url==='string'&&url.match(/^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/);
       if(!match||!this.pa.sourceAllowed(b,match[1]!))fail(403,'attachment_source_not_accessible');
@@ -258,7 +245,8 @@ export class PersonalActions {
   private validatePureOwnerPrivate(b: Row, op: Row, lifecycleRevision?: number): void {
     const evidence = JSON.parse(op.evidence_json);
     requireLifecycle(this.db, b.agent_id, lifecycleRevision ?? evidence.lifecycle_revision);
-    if (!isPureOwnerPrivateConversation(this.db, op.conversation_id, b.owner_id, b.agent_id)) {
+    const domain = this.classifyDestination(b, op.conversation_id);
+    if (domain !== 'owner_external_dm' && domain !== 'owner_only_internal') {
       fail(409, 'audience_changed');
     }
     const frozen = JSON.parse(op.payload_json);
@@ -316,31 +304,27 @@ export class PersonalActions {
     this.assertProposalShape(args);
     if(args.task) {
       const command=args.task;
-      if(!['create','apply','delete'].includes(command.action)||!command.arguments||typeof command.arguments!=='object')fail(422,'invalid_task_proposal');
-      const graph=command.action==='create'?undefined:one(this.db,'SELECT * FROM task_graphs WHERE graph_id=?',command.arguments.graph_id);
-      const destination=command.action==='create'?command.arguments.conversation_id:graph?.conversation_id;
-      if(destination)this.requireWritableScope(b,destination);
-      if(!destination||!this.pa.sourceAllowed(b,destination,'write'))fail(403,'destination_not_accessible');
-      if(command.arguments.conversation_id&&command.arguments.conversation_id!==destination)fail(422,'task_conversation_mismatch');
-      if(destination===b.conversation_id)return {owner_private:true,conversation_id:destination};
+      const destination=this.resolveTaskDestination(b,command);
+      if(this.classifyDestination(b,destination)==='owner_web_dm')return {owner_private:true,conversation_id:destination};
       args={...args,conversation_id:destination,content:'Shared task change',task:{action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})}};
     }
+    const destinationDomain=this.classifyDestination(b,args.conversation_id);
+    const isOwnerExternalTransport=Boolean(args.transport) && !args.task && destinationDomain==='owner_external_dm';
     const taskCards = this.authorizedTaskCards(b,args.task_cards);
-    if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||!args.content.trim()&&args.interactive===undefined&&!taskCards?.length&&!(args.transport&&this.pa.ownerConversation(b,args.conversation_id)&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'concrete_proposal_required');
+    if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||!args.content.trim()&&args.interactive===undefined&&!taskCards?.length&&!(isOwnerExternalTransport&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'concrete_proposal_required');
     this.requireWritableScope(b,args.conversation_id);
     if(!this.pa.sourceAllowed(b,args.conversation_id,'write'))fail(403,'destination_not_accessible');
-    if(args.transport&&!args.content.trim()&&!taskCards?.length&&!(this.pa.ownerConversation(b,args.conversation_id)&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'external_text_required');
+    if(args.transport&&!args.content.trim()&&!taskCards?.length&&!(isOwnerExternalTransport&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'external_text_required');
     if(args.incident_ref&&(args.interactive||args.attachments?.length||args.task||taskCards?.length))fail(403,'invalid_security_notice');
     if(args.transport && args.in_thread_of!==undefined)fail(422,'external_thread_unavailable');
     if(args.transport&&args.reply_to_message_id!==undefined)fail(422,'external_quoted_reply_unavailable');
-    if(args.transport && this.pa.ownerConversation(b,args.conversation_id)) {
+    if(isOwnerExternalTransport) {
       this.transport(b,args.conversation_id,args.transport);
       if(args.attachments!==undefined && (!Array.isArray(args.attachments) || args.attachments.length>MAX_MESSAGE_ATTACHMENTS))fail(422,'invalid_attachments');
       return {owner_private:true,conversation_id:args.conversation_id};
     }
     if(args.transport&&args.attachments?.length)fail(409,'external_attachment_adapter_unavailable');
     const {payload, previous, oldPayload, hash, securityNotice} = this.freezePublication(b, args, taskCards, images);
-    if(payload.transport && this.pa.ownerConversation(b,args.conversation_id))return {owner_private:true,conversation_id:args.conversation_id};
     this.destination(b,args.conversation_id,payload);
     if(previous) {
       const samePayload=previous.payload_digest===hash || oldPayload.representation===undefined && digest({representation:'self',...oldPayload})===hash;
@@ -357,11 +341,12 @@ export class PersonalActions {
       ...(payload.task_card_summaries?.map(s => String(s.conversation_id)) ?? []),
     ]);
     const sources = [...sourceIds].sort().map(conversation_id => ({ conversation_id, allowed: this.pa.sourceAllowed(b, conversation_id) }));
-    const chat=one(this.db,'SELECT id,title,type,external_source,space_id,visibility FROM conversations WHERE id=?',args.conversation_id)!;
+    const chat=one(this.db,'SELECT id,title,title_is_custom,type,external_source,config_agent_id,creator_id,space_id,visibility FROM conversations WHERE id=?',args.conversation_id)!;
+    const chatTitle=conversationName(chat,this.pa.ctx.messaging.members(chat.id),this.pa.ctx.messaging.agentUser(b.agent_id).id);
     const evidence={lifecycle_revision:lifecycle(this.db,b.agent_id).revision,agent_profile_version:one(this.db,'SELECT profile_version FROM agent_profiles WHERE agent_id=?',b.agent_id)!.profile_version,
       owner_guard:this.pa.authorizationGuard(b),policy:this.pa.policy(b.binding_id),
       owner_user_id:b.owner_user_id,
-      recipient:{conversation_id:chat.id,name:chat.title,conversation_type:chat.type,channel:chat.external_source??'web',
+      recipient:{conversation_id:chat.id,name:chatTitle,conversation_type:chat.type,channel:chat.external_source??'web',
         members:this.recipientMembers(chat.id),
         additional_readers:additionalGroupReaders(chat)},
       ...(args.task&&args.task.action!=='create'?{task_revision:one(this.db,'SELECT revision FROM task_graphs WHERE graph_id=?',args.task.arguments.graph_id)?.revision}:{}),
@@ -386,6 +371,7 @@ export class PersonalActions {
     if(args.network)fail(422,'unsupported_disclosure_kind');
     if(args.representation!==undefined&&!['self','owner'].includes(args.representation))fail(422,'invalid_representation');
     if(args.representation==='owner'&&(args.task||args.transport||args.incident_ref))fail(422,'invalid_owner_representation');
+    if(args.task&&args.transport)fail(422,'invalid_task_proposal');
   }
 
   private authorizedTaskCards(b: Row, value: unknown): TaskCardRef[] | undefined {
@@ -520,14 +506,13 @@ export class PersonalActions {
     if(args.transport)return undefined;
     if(args.task) {
       const command=args.task;
-      if(!['create','apply','delete'].includes(command.action)||!command.arguments||typeof command.arguments!=='object')fail(422,'invalid_task_proposal');
-      const graph=command.action==='create'?undefined:one(this.db,'SELECT * FROM task_graphs WHERE graph_id=?',command.arguments.graph_id);
-      const destination=command.action==='create'?command.arguments.conversation_id:graph?.conversation_id;
-      if(!destination || destination===b.conversation_id || !isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+      const destination=this.resolveTaskDestination(b,command);
+      const domain=this.classifyDestination(b,destination);
+      // Web owner DM returns { owner_private: true } via prepare() so direct task_graph.command runs;
+      // bound external owner DMs (Feishu/WeChat) and owner_only internal chats commit atomically here
+      // while keeping gateway-task-commands fail-closed for non-Web destinations.
+      if(domain!=='owner_external_dm' && domain!=='owner_only_internal')return undefined;
       if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
-      this.requireWritableScope(b,destination);
-      if(!this.pa.sourceAllowed(b,destination,'write'))fail(403,'destination_not_accessible');
-      if(command.arguments.conversation_id&&command.arguments.conversation_id!==destination)fail(422,'task_conversation_mismatch');
       if(typeof args.request_key!=='string'||!args.request_key)fail(422,'concrete_proposal_required');
       const taskPayload={action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})};
       const payload={representation:'self',content:'Shared task change',attachments:[],attachment_snapshots:[],task:taskPayload};
@@ -542,7 +527,8 @@ export class PersonalActions {
       }
       if(taskHasWaitSchedule(command)) {
         const allowed=transaction(this.db,()=>{
-          if(!isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+          const currentDomain=this.classifyDestination(b,destination);
+          if(currentDomain!=='owner_external_dm' && currentDomain!=='owner_only_internal')return undefined;
           if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
           this.destination(b,destination,payload);
           const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
@@ -566,15 +552,16 @@ export class PersonalActions {
       const hint=taskService.changeHint(command.arguments.graph_id);
       const notices:ChatMessage[]=[];
       const committed=transaction(this.db,()=>{
-        if(!isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+        const currentDomain=this.classifyDestination(b,destination);
+        if(currentDomain!=='owner_external_dm' && currentDomain!=='owner_only_internal')return undefined;
         if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
         this.destination(b,destination,payload);
         const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
         const opId=previous?.operation_id ?? randomUUID();
         const result=taskService.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:taskPayload.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,taskPayload.action,taskPayload.arguments,notices,waits);
         if(previous) {
-          this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,state='confirmed',result_json=?,verdict_ref=NULL WHERE operation_id=?")
-            .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify(result),opId);
+          this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,evidence_json=?,state='confirmed',result_json=?,verdict_json=NULL,verdict_ref=NULL WHERE operation_id=?")
+            .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),JSON.stringify(result),opId);
         } else {
           this.db.prepare("INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,state,result_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'confirmed',?,?)")
             .run(opId,b.binding_id,args.request_key,policy.revision,0,destination,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),JSON.stringify(result),now());
@@ -587,7 +574,9 @@ export class PersonalActions {
       return committed;
     }
     const destination=args.conversation_id;
-    if(typeof destination!=='string' || !destination || destination===b.conversation_id || !isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+    // Only native owner_only internal chats direct-commit local messages here; external shadow DMs
+    // must carry args.transport so replies dispatch through the provider channel rather than only writing locally.
+    if(this.classifyDestination(b,destination)!=='owner_only_internal')return undefined;
     if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
     const taskCards = this.authorizedTaskCards(b,args.task_cards);
     if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||(!args.content.trim()&&args.interactive===undefined&&!taskCards?.length))fail(422,'concrete_proposal_required');
@@ -602,15 +591,15 @@ export class PersonalActions {
     }
     const snapshotsWithBytes: Array<Row & { bytes: Buffer }> = payload.attachment_snapshots.map((snapshot: Row) => ({ ...snapshot, bytes: this.snapshotBytes(snapshot) }));
     const committed=transaction(this.db,()=>{
-      if(!isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+      if(this.classifyDestination(b,destination)!=='owner_only_internal')return undefined;
       if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
       this.destination(b,destination,payload);
       const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
       const opId=previous?.operation_id ?? randomUUID();
       const message=this.persistLocalPublication(b,destination,opId,payload,snapshotsWithBytes);
       if(previous) {
-        this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,state='confirmed',message_id=?,verdict_ref=NULL WHERE operation_id=?")
-          .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,message.id,opId);
+        this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,evidence_json=?,state='confirmed',message_id=?,verdict_json=NULL,verdict_ref=NULL WHERE operation_id=?")
+          .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),message.id,opId);
       } else {
         this.db.prepare("INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,state,message_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'confirmed',?,?)")
           .run(opId,b.binding_id,args.request_key,policy.revision,0,destination,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),message.id,now());
@@ -621,6 +610,12 @@ export class PersonalActions {
     if(!committed)return undefined;
     const m=this.pa.ctx.messaging.message(committed.message_id);
     try {this.pa.ctx.messaging.publishMessages([m],{deferDelivery:true});} catch { /* Browser events replay on reconnect. */ }
+    if (m.thread_root_message_id) {
+      const queuedAgentIds = this.pa.ctx.messaging.records.queuedRelays(m.id)
+        .map(relay => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
+        .filter(Boolean);
+      this.pa.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds: queuedAgentIds });
+    }
     const recipientHint = resolveRecipientDeliveryStatus(this.db, destination, b.agent_id, {
       mentionedAgentIds: this.pa.ctx.messaging.mentionedAgents(destination, m.content),
       replyToAgentId: m.reply_to?.sender.type === 'agent' ? m.reply_to.sender.id : null,
@@ -630,7 +625,7 @@ export class PersonalActions {
   /** Decode images once at prepare; commit uses the frozen hash and checked bytes. */
   async prepareChecked(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args);
-    if(args.transport && this.pa.ownerConversation(b,args.conversation_id)) {
+    if(args.transport && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
       return this.prepare(principal,args,[]);
     }
     const pureCommitted=await this.preparePureOwnerPrivate(b,args);
@@ -649,7 +644,11 @@ export class PersonalActions {
         // Validation errors are reported identically in freezePublication inside prepare().
       }
     }
-    const attachments=this.attachments(b,b.conversation_id,args.attachments??[],String(args.content??'')+interactiveSource);
+    // Collect attachment metadata before decoding images; destination-domain enforcement runs in prepare().
+    const attachmentConversationId = typeof args.conversation_id === 'string' && args.conversation_id
+      ? args.conversation_id
+      : b.conversation_id;
+    const attachments=this.attachments(b,attachmentConversationId,args.attachments??[],String(args.content??'')+interactiveSource,[],{pureOwnerPrivate:true});
     const images=await decodePersonalImages(attachments.snapshots.map(row=>({...row,bytes:this.snapshotBytes(row)})));
     return this.prepare(principal,args,images);
   }
@@ -723,6 +722,12 @@ export class PersonalActions {
     // Message, events and relays are durable; transport failure cannot revoke this receipt.
     // The existing delivery timer/reconnect path drains the queued Agent recipients.
     try {this.pa.ctx.messaging.publishMessages([m],{deferDelivery:true});} catch { /* Browser events replay on reconnect. */ }
+    if (m.thread_root_message_id) {
+      const queuedAgentIds = this.pa.ctx.messaging.records.queuedRelays(m.id)
+        .map(relay => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
+        .filter(Boolean);
+      this.pa.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds: queuedAgentIds });
+    }
     const recipientHint = resolveRecipientDeliveryStatus(this.db, m.conversation_id, b.agent_id, {
       mentionedAgentIds: this.pa.ctx.messaging.mentionedAgents(m.conversation_id, m.content),
       replyToAgentId: m.reply_to?.sender.type === 'agent' ? m.reply_to.sender.id : null,

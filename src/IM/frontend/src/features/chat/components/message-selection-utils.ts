@@ -3,6 +3,11 @@ export const MAX_SELECTION_QUOTE_LENGTH = 1200;
 
 export interface SingleMessageSelection {
   messageId: string;
+  /** Raw selection text with normalized LF line breaks (never trimmed or length-clamped). */
+  rawText: string;
+  /** Trimmed excerpt clamped to <= 1,200 UTF-16 code units on complete grapheme cluster boundaries. */
+  quoteText: string;
+  /** Compatibility alias of `quoteText`. */
   text: string;
   rect: DOMRect;
 }
@@ -24,12 +29,38 @@ const EXCLUDED_SELECTION_SELECTOR = [
   '[data-selection-ignore="true"]',
 ].join(", ");
 
-/** Normalize selected message text while preserving intentional line breaks. */
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/** Truncate text to at most `maxUtf16Units` UTF-16 code units on complete grapheme cluster boundaries. */
+export function truncateGraphemeSafeUtf16(text: string, maxUtf16Units = MAX_SELECTION_QUOTE_LENGTH): string {
+  if (text.length <= maxUtf16Units) return text;
+  let used = 0;
+  let out = "";
+  if (graphemeSegmenter) {
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+      if (used + segment.length > maxUtf16Units) break;
+      out += segment;
+      used += segment.length;
+    }
+    return out;
+  }
+  for (const cp of Array.from(text)) {
+    if (used + cp.length > maxUtf16Units) break;
+    out += cp;
+    used += cp.length;
+  }
+  return out;
+}
+
+/** Normalize selected message text while preserving intentional line breaks and intact grapheme clusters. */
 export function normalizeSelectedQuoteText(raw: string): string {
   const normalized = raw.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return "";
   return normalized.length > MAX_SELECTION_QUOTE_LENGTH
-    ? normalized.slice(0, MAX_SELECTION_QUOTE_LENGTH).trimEnd()
+    ? truncateGraphemeSafeUtf16(normalized, MAX_SELECTION_QUOTE_LENGTH).trimEnd()
     : normalized;
 }
 
@@ -121,8 +152,10 @@ export function resolveSingleMessageSelection(
   )?.trim();
   if (!messageId) return null;
 
-  const text = normalizeSelectedQuoteText(selection.toString());
-  if (!text) return null;
+  const rawText = selection.toString().replace(/\r\n?/g, "\n");
+  if (!rawText.trim()) return null;
+  const quoteText = normalizeSelectedQuoteText(rawText);
+  if (!quoteText) return null;
 
   const rect = selectionRect(range);
   if (!rect) {
@@ -131,10 +164,10 @@ export function resolveSingleMessageSelection(
       typeof startBody.getBoundingClientRect === "function"
         ? startBody.getBoundingClientRect()
         : ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
-    return { messageId, text, rect: fallbackRect };
+    return { messageId, rawText, quoteText, text: quoteText, rect: fallbackRect };
   }
 
-  return { messageId, text, rect };
+  return { messageId, rawText, quoteText, text: quoteText, rect };
 }
 
 /** Compute fixed viewport coordinates for the floating `Copy | Quote` pill. */

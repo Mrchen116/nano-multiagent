@@ -1,0 +1,1433 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>feat-1031 原型 · Crewden Desktop 右侧工作台（启动页 / 浏览器 / 终端）</title>
+  <style>
+    :root {
+      --im-bg: #ffffff;
+      --im-surface: #ffffff;
+      --im-surface-2: #f6f6f6;
+      --im-accent: #6b43d8;
+      --im-accent-2: #5732bf;
+      --im-accent-soft: #eee7fc;
+      --im-accent-border: #d1bff3;
+      --im-text: #30263e;
+      --im-text-muted: #6d6676;
+      --im-border: #e9e6ec;
+      --im-border-strong: #dad6e0;
+      --im-danger: #c44747;
+      --im-warning: #aa6b1d;
+      --im-success: #20835d;
+      --im-user-bubble: #fff0b5;
+      --im-user-bubble-text: #443424;
+      --im-hover: #f5f5f5;
+      --im-shadow: 0 8px 24px -12px rgb(48 32 73 / 0.14);
+      --im-shadow-strong: 0 18px 48px -16px rgb(48 32 73 / 0.22);
+      --im-font-sans: "Helvetica Neue", "PingFang SC", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --im-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+      --demo-orange: #f97316;
+      --sidebar-width: 460px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: var(--im-font-sans);
+      color: var(--im-text);
+      background: #141218;
+      overflow: hidden;
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Outer demo bar (strictly outside product area) */
+    .demo-chrome {
+      background: #1a1822;
+      color: #edeaf4;
+      border-bottom: 1px solid #2e2a3b;
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .demo-title {
+      font-weight: 600;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-right: 4px;
+    }
+    .demo-pill {
+      background: #2b2638;
+      border: 1px solid #3c3550;
+      color: #d6cfe6;
+      border-radius: 6px;
+      padding: 4px 9px;
+      cursor: pointer;
+      font-size: 12px;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .demo-pill:hover { background: #362f48; }
+    .demo-pill.is-active {
+      background: var(--demo-orange);
+      border-color: var(--demo-orange);
+      color: #fff;
+      font-weight: 600;
+    }
+    .demo-sep { width: 1px; height: 18px; background: #342f44; }
+    .demo-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #f8c49a;
+      cursor: pointer;
+      user-select: none;
+    }
+    .demo-legend {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: #aba3bc;
+      font-size: 11px;
+    }
+    .legend-dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      vertical-align: -1px;
+      margin-right: 4px;
+    }
+    .legend-dot--new { border: 1.5px dashed var(--demo-orange); background: rgba(249,115,22,0.14); }
+    .legend-dot--bg { border: 1px solid #6b6578; background: #3b3747; }
+
+    .demo-brief {
+      background: #221f2d;
+      color: #dcd6ea;
+      border-bottom: 1px solid #322d42;
+      padding: 8px 16px;
+      font-size: 12px;
+      line-height: 1.5;
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .demo-brief.is-hidden { display: none; }
+    .demo-brief strong { color: #ffba84; }
+
+    /* Highlight ring when "标出本次新增" is enabled (uses outline so zero layout shift) */
+    body.show-annotations [data-delta] {
+      outline: 2px dashed var(--demo-orange);
+      outline-offset: -2px;
+    }
+
+    /* Product shell */
+    .app-frame {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      background: var(--im-bg);
+      position: relative;
+    }
+
+    /* Left narrow navigation rail (existing background) */
+    .nav-rail {
+      width: 60px;
+      background: #f9f8fb;
+      border-right: 1px solid var(--im-border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 0;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .brand-logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: #fff0b5; color: var(--im-accent);
+      display: grid; place-items: center; font-weight: 800; font-size: 16px;
+      border: 1px solid #f0dd98;
+    }
+    .nav-item {
+      width: 44px; height: 40px; border-radius: 10px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font-size: 10px; color: var(--im-text-muted); gap: 2px;
+    }
+    .nav-item.is-active { background: var(--im-accent-soft); color: var(--im-accent); font-weight: 600; }
+
+    /* Conversation sidebar */
+    .conv-sidebar {
+      width: 244px;
+      border-right: 1px solid var(--im-border);
+      background: var(--im-surface);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .conv-header {
+      padding: 14px 14px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .conv-search {
+      margin: 0 12px 10px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--im-surface-2);
+      border: 1px solid var(--im-border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--im-text-muted);
+      font-size: 12px;
+    }
+    .conv-list { flex: 1; overflow-y: auto; padding: 0 8px; display: flex; flex-direction: column; gap: 3px; }
+    .conv-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 9px 10px; border-radius: 10px; cursor: pointer;
+      border: 1px solid transparent; background: transparent;
+      text-align: left; width: 100%; font: inherit; color: inherit;
+    }
+    .conv-row:hover { background: var(--im-hover); }
+    .conv-row.is-active { background: #f3effb; border-color: #e4dbf7; }
+    .avatar {
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      display: grid; place-items: center; font-weight: 700; font-size: 13px;
+    }
+    .avatar--pa { background: #ffe4cf; color: #b55a24; }
+    .avatar--group { background: var(--im-accent-soft); color: var(--im-accent); }
+    .conv-meta { min-width: 0; flex: 1; }
+    .conv-title-row { display: flex; align-items: center; gap: 5px; }
+    .conv-name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+    .conv-sub { font-size: 11px; color: var(--im-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .conv-audio-badge {
+      display: inline-flex; align-items: center; gap: 3px;
+      font-size: 10px; color: var(--im-accent); background: var(--im-accent-soft);
+      border: 1px solid var(--im-accent-border); border-radius: 99px;
+      padding: 1px 6px; flex-shrink: 0;
+    }
+
+    /* Main chat column */
+    .chat-col {
+      flex: 1 1 auto;
+      min-width: 340px;
+      display: flex;
+      flex-direction: column;
+      background: var(--im-surface);
+    }
+    .chat-topbar {
+      height: 52px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .chat-topbar-left { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+    .chat-topbar-actions { display: flex; align-items: center; gap: 6px; }
+    .icon-btn {
+      width: 32px; height: 32px; border-radius: 8px;
+      border: 1px solid transparent; background: transparent;
+      color: var(--im-text-muted); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      font: inherit;
+    }
+    .icon-btn:hover { background: var(--im-hover); color: var(--im-text); }
+    .icon-btn.is-active { background: var(--im-accent-soft); color: var(--im-accent); border-color: var(--im-accent-border); }
+    .icon-btn:disabled { opacity: 0.38; cursor: default; }
+    .icon-btn--xs { width: 26px; height: 26px; border-radius: 6px; }
+
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .msg-row { display: flex; gap: 10px; max-width: 86%; }
+    .msg-row--me { align-self: flex-end; flex-direction: row-reverse; }
+    .msg-bubble {
+      background: var(--im-surface-2);
+      border-radius: 12px;
+      padding: 10px 13px;
+      line-height: 1.55;
+      font-size: 13px;
+    }
+    .msg-row--me .msg-bubble { background: var(--im-user-bubble); color: var(--im-user-bubble-text); }
+    .msg-link {
+      color: var(--im-accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .msg-link:hover { color: var(--im-accent-2); }
+    .msg-hint { font-size: 11px; color: var(--im-text-muted); margin-top: 6px; }
+
+    .composer {
+      margin: 0 16px 14px;
+      border: 1px solid var(--im-border-strong);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--im-text-muted);
+      background: var(--im-surface);
+      font-size: 13px;
+    }
+
+    /* Right Unified Workspace Panel */
+    .workspace-panel {
+      width: var(--sidebar-width);
+      flex: none;
+      border-left: 1px solid var(--im-border);
+      background: var(--im-surface);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      min-width: 340px;
+    }
+    .workspace-panel.is-hidden { display: none; }
+    .workspace-panel.is-expanded { width: auto; flex: 1 1 auto; }
+    .chat-col.is-hidden { display: none; }
+
+    .resize-handle {
+      position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 10;
+    }
+    .resize-handle:hover::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: var(--im-accent);
+    }
+
+    /* Tab strip */
+    .tabstrip {
+      height: 38px;
+      padding: 4px 6px 0;
+      background: var(--im-surface-2);
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: stretch;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .tabs-row {
+      display: flex;
+      align-items: stretch;
+      gap: 2px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .tab-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 7px 0 9px;
+      min-width: 96px;
+      max-width: 164px;
+      flex: 1 1 116px;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 7px 7px 0 0;
+      background: transparent;
+      color: var(--im-text-muted);
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      position: relative;
+      user-select: none;
+    }
+    .tab-chip.is-active {
+      background: var(--im-surface);
+      color: var(--im-text);
+      border-color: var(--im-border);
+      font-weight: 600;
+      margin-bottom: -1px;
+      padding-bottom: 1px;
+      min-width: 118px;
+      flex: 1.2 0 132px;
+    }
+    .tab-chip:not(.is-active) .tab-close { display: none; }
+    .tab-chip:not(.is-active):hover .tab-close { display: inline-flex; }
+    .tab-favicon {
+      width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 10px;
+    }
+    .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .tab-audio-btn {
+      border: 0; background: transparent; padding: 2px; border-radius: 4px;
+      color: var(--im-accent); cursor: pointer; display: inline-flex; flex-shrink: 0;
+    }
+    .tab-audio-btn:hover { background: var(--im-accent-soft); }
+    .tab-audio-btn.is-muted { color: var(--im-text-muted); }
+    .tab-close {
+      border: 0; background: transparent; color: var(--im-text-muted);
+      width: 16px; height: 16px; border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0; font-size: 12px;
+    }
+    .tab-close:hover { background: var(--im-border); color: var(--im-text); }
+    .tabstrip-actions {
+      display: inline-flex; align-items: center; gap: 2px; padding-bottom: 4px; flex-shrink: 0;
+    }
+
+    /* Launcher ("打开面板") */
+    .launcher-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: var(--im-surface);
+    }
+    .launcher-card { width: 100%; max-width: 248px; }
+    .launcher-title {
+      text-align: center;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--im-text);
+      margin: 0 0 14px;
+    }
+    .launcher-list { display: flex; flex-direction: column; gap: 4px; }
+    .launcher-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 10px; border-radius: 9px;
+      border: 1px solid transparent; background: transparent;
+      color: var(--im-text); cursor: pointer; font: inherit; font-size: 13px;
+      width: 100%; text-align: left;
+    }
+    .launcher-row:hover { background: var(--im-surface-2); border-color: var(--im-border); }
+    .launcher-icon { color: var(--im-text-muted); width: 18px; display: inline-flex; justify-content: center; }
+    .launcher-name { flex: 1; }
+    .kbd {
+      font-family: var(--im-font-mono);
+      font-size: 11px;
+      color: var(--im-text-muted);
+      background: var(--im-surface-2);
+      border: 1px solid var(--im-border-strong);
+      border-radius: 5px;
+      padding: 1px 6px;
+      min-width: 22px;
+      text-align: center;
+    }
+
+    /* Compact single-row Browser toolbar */
+    .browser-bar {
+      height: 40px;
+      padding: 0 8px;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--im-surface);
+      flex-shrink: 0;
+    }
+    .address-shell {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--im-border);
+      background: var(--im-surface-2);
+      display: flex;
+      align-items: center;
+      padding: 0 6px 0 9px;
+      gap: 6px;
+    }
+    .address-shell.is-editing {
+      background: var(--im-surface);
+      border-color: var(--im-accent);
+      box-shadow: 0 0 0 2px var(--im-accent-soft);
+    }
+    .address-domain-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      text-align: left;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--im-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: text;
+      padding: 0;
+    }
+    .address-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 0;
+      outline: none;
+      background: transparent;
+      font: inherit;
+      font-size: 12px;
+      color: var(--im-text);
+    }
+    .address-inline-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+
+    /* Find bar */
+    .find-bar {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--im-border);
+      background: #faf9fc;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .find-bar.is-hidden { display: none; }
+    .find-input {
+      flex: 1; min-width: 0; height: 26px; border-radius: 6px;
+      border: 1px solid var(--im-border-strong); padding: 0 8px; font: inherit; font-size: 12px;
+      outline: none;
+    }
+    .find-input:focus { border-color: var(--im-accent); }
+    .find-count { color: var(--im-text-muted); font-variant-numeric: tabular-nums; min-width: 36px; text-align: right; }
+
+    /* Notice banner (permission / download / scheme / blocked) */
+    .notice-banner {
+      padding: 7px 10px;
+      border-bottom: 1px solid #f0dfc2;
+      background: #fffaf0;
+      color: #6a4612;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .notice-banner.is-info { background: #f4f0fc; border-color: var(--im-accent-border); color: var(--im-text); }
+    .notice-banner.is-hidden { display: none; }
+    .notice-text { flex: 1; min-width: 0; }
+    .mini-btn {
+      border: 1px solid var(--im-border-strong);
+      background: var(--im-surface);
+      color: var(--im-text);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover { background: var(--im-surface-2); }
+    .mini-btn--primary { background: var(--im-accent); border-color: var(--im-accent); color: #fff; }
+    .mini-btn--primary:hover { background: var(--im-accent-2); }
+
+    /* Browser surface */
+    .browser-surface {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      position: relative;
+      background: var(--im-surface);
+    }
+    .recent-wrap { padding: 16px 16px; }
+    .recent-heading { font-size: 12px; color: var(--im-text-muted); margin: 0 0 10px; display: flex; align-items: center; gap: 6px; }
+    .recent-card {
+      border: 1px solid var(--im-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      background: var(--im-surface);
+    }
+    .recent-card:hover { background: var(--im-surface-2); border-color: var(--im-border-strong); }
+    .recent-title { font-weight: 600; font-size: 13px; }
+    .recent-sub { font-size: 11px; color: var(--im-text-muted); margin-top: 2px; }
+
+    .mock-webpage { padding: 18px 20px; line-height: 1.65; }
+    .mock-webpage h2 { margin: 0 0 8px; font-size: 18px; }
+    .mock-webpage p { margin: 0 0 12px; color: #3a3444; }
+    .hl { background: #fef08a; border-radius: 2px; padding: 0 2px; }
+    .hl--active { background: #fb923c; color: #fff; }
+    .page-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--im-border-strong); }
+
+    .state-placeholder {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      gap: 10px;
+    }
+    .state-placeholder h3 { margin: 0; font-size: 15px; }
+    .state-placeholder p { margin: 0; font-size: 12px; color: var(--im-text-muted); max-width: 280px; line-height: 1.5; }
+    .state-url { font-family: var(--im-font-mono); font-size: 11px; color: var(--im-text-muted); background: var(--im-surface-2); padding: 4px 8px; border-radius: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Terminal surface */
+    .terminal-wrap {
+      flex: 1; min-height: 0; display: flex; flex-direction: column;
+      background: #17151f; color: #e9e4f5;
+    }
+    .terminal-subheader {
+      height: 32px; flex: 0 0 32px; padding: 0 10px;
+      background: #211e2c; border-bottom: 1px solid #302c40;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11px; color: #b7afc9; overflow: hidden; white-space: nowrap;
+    }
+    .terminal-cwd {
+      flex: 1; min-width: 0;
+      font-family: var(--im-font-mono);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .terminal-meta {
+      flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
+    }
+    .terminal-status-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      white-space: nowrap; font-size: 11px; font-weight: 500;
+    }
+    .recent-remove-btn {
+      width: 24px; height: 24px; border: 0; border-radius: 6px;
+      background: transparent; color: var(--im-text-muted);
+      cursor: pointer; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+      font-size: 14px;
+    }
+    .recent-remove-btn:hover { background: var(--im-surface-3); color: var(--im-text); }
+    .terminal-screen {
+      flex: 1; padding: 12px 14px; overflow-y: auto;
+      font-family: var(--im-font-mono); font-size: 12px; line-height: 1.65;
+    }
+    .term-green { color: #6ee7b7; }
+    .term-purple { color: #c4b5fd; }
+    .term-dim { color: #8c84a3; }
+    .term-link { color: #93c5fd; text-decoration: underline; cursor: pointer; }
+    .term-exit-bar {
+      padding: 8px 12px; background: #262133; border-top: 1px solid #3a334d;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+    }
+    .term-exit-bar.is-hidden { display: none; }
+
+    /* Popovers / Context Menu / Modal overlay */
+    .menu-popover {
+      position: fixed;
+      z-index: 200;
+      min-width: 184px;
+      background: var(--im-surface);
+      border: 1px solid var(--im-border-strong);
+      border-radius: 10px;
+      box-shadow: var(--im-shadow-strong);
+      padding: 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .menu-popover.is-hidden { display: none; }
+    .menu-item {
+      border: 0; background: transparent; color: var(--im-text);
+      padding: 6px 9px; border-radius: 6px; font: inherit; font-size: 12px;
+      text-align: left; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .menu-item:hover { background: var(--im-surface-2); }
+    .menu-sep { height: 1px; background: var(--im-border); margin: 3px 4px; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 260;
+      background: rgba(24, 19, 36, 0.36);
+      display: grid; place-items: center;
+    }
+    .modal-backdrop.is-hidden { display: none; }
+    .modal-card {
+      width: 360px; background: var(--im-surface); border-radius: 14px;
+      border: 1px solid var(--im-border-strong); box-shadow: var(--im-shadow-strong);
+      padding: 18px 20px;
+    }
+    .modal-card h4 { margin: 0 0 6px; font-size: 15px; }
+    .modal-card p { margin: 0 0 16px; font-size: 12px; color: var(--im-text-muted); line-height: 1.5; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body class="show-annotations">
+  <!-- Outer Demo Control Bar -->
+  <div class="demo-chrome">
+    <span class="demo-title">feat-1031 交互原型</span>
+    <button class="demo-pill is-active" data-scene="launcher" onclick="setScene('launcher')">1. 启动页 &amp; 顶栏开关</button>
+    <button class="demo-pill" data-scene="browser-loaded" onclick="setScene('browser-loaded')">2. 浏览器 + ⌘F + 混合标签</button>
+    <button class="demo-pill" data-scene="browser-empty" onclick="setScene('browser-empty')">3. 浏览器空白 &amp; 最近使用</button>
+    <button class="demo-pill" data-scene="browser-states" onclick="setScene('browser-states')">4. 惰性恢复 / 崩溃自愈</button>
+    <button class="demo-pill" data-scene="terminal" onclick="setScene('terminal')">5. 本机终端 &amp; 跳浏览器</button>
+    <span class="demo-sep"></span>
+    <button class="demo-pill" id="width-toggle" onclick="toggleNarrowWidth()">宽度: 460px</button>
+    <button class="demo-pill" onclick="toggleBrief()">收起/展开判断决定</button>
+    <span class="demo-sep"></span>
+    <button class="demo-pill" onclick="demoTriggerDownload()">模拟下载</button>
+    <button class="demo-pill" onclick="demoTriggerPermission()">模拟权限拒绝</button>
+    <button class="demo-pill" onclick="demoTriggerCrash()">模拟崩溃</button>
+    <button class="demo-pill" onclick="demoToggleTermExit()">模拟终端退出</button>
+    <label class="demo-toggle">
+      <input type="checkbox" id="annot-toggle" checked onchange="document.body.classList.toggle('show-annotations', this.checked)" />
+      标出本次新增
+    </label>
+    <span class="demo-legend">
+      <span><i class="legend-dot legend-dot--bg"></i>现有界面背景</span>
+      <span><i class="legend-dot legend-dot--new"></i>本次新增/修改</span>
+    </span>
+  </div>
+  <div class="demo-brief" id="demo-brief">
+    <div><strong>判断决定 1</strong>：顶栏标准右侧边栏图标（毗邻现有本会话任务按钮）替代旧文件图标，能否让用户一眼辨认「打开面板」与一键收起？</div>
+    <div><strong>判断决定 2</strong>：空白会话展开居中「打开面板」（支持单键 B/T/F/W）+ 点进「浏览器」再展开单行地址栏与「最近使用」层级是否清晰？</div>
+    <div><strong>判断决定 3</strong>：360px 窄侧边栏同时放 6+ 混合标签（自适应溢出菜单 + Favicon + 喇叭静音）、单行紧凑地址栏 + ⌘F 与单行终端头是否不挤爆换行？</div>
+    <div><strong>判断决定 4</strong>：终端输出点击 URL 直达浏览器、活跃进程防误关确认与退出重开条、跨空会话自动收起 + 左侧行发声标是否流畅闭环？</div>
+  </div>
+
+  <!-- Product Viewport -->
+  <div class="app-frame">
+    <!-- Left Nav Rail (existing background) -->
+    <aside class="nav-rail" aria-label="主导航">
+      <div class="brand-logo">C</div>
+      <div class="nav-item is-active"><span>💬</span><span>聊天</span></div>
+      <div class="nav-item"><span>👥</span><span>同事</span></div>
+      <div class="nav-item"><span>📋</span><span>任务</span></div>
+      <div class="nav-item"><span>🤖</span><span>智能体</span></div>
+    </aside>
+
+    <!-- Conversation Sidebar -->
+    <aside class="conv-sidebar" aria-label="会话列表">
+      <div class="conv-header"><span>消息</span><span style="color:var(--im-text-muted);font-weight:400">+</span></div>
+      <div class="conv-search"><span>搜索…</span><span class="kbd">⌘K</span></div>
+      <div class="conv-list">
+        <button class="conv-row is-active" id="conv-pa" onclick="switchConversation('pa')">
+          <div class="avatar avatar--pa">PA</div>
+          <div class="conv-meta">
+            <div class="conv-title-row">
+              <span class="conv-name">Personal Agent</span>
+              <span class="conv-audio-badge" id="conv-pa-audio" data-delta="audio-row" style="display:none">🔊 发声中</span>
+            </div>
+            <div class="conv-sub">本地工作区 · ~/Repos/nano-multiagent</div>
+          </div>
+        </button>
+        <button class="conv-row" id="conv-group" onclick="switchConversation('group')">
+          <div class="avatar avatar--group">群</div>
+          <div class="conv-meta">
+            <div class="conv-title-row">
+              <span class="conv-name">J 和陈生菜</span>
+            </div>
+            <div class="conv-sub">（无右侧标签，切换时自动收起侧栏）</div>
+          </div>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Chat Column -->
+    <main class="chat-col" id="chat-col">
+      <header class="chat-topbar">
+        <div class="chat-topbar-left">
+          <div class="avatar avatar--pa" id="chat-avatar" style="width:28px;height:28px;font-size:11px">PA</div>
+          <span id="chat-title">Personal Agent</span>
+        </div>
+        <div class="chat-topbar-actions">
+          <button class="icon-btn" title="本会话任务（既有互斥入口）">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="5" width="6" height="6" rx="1"/>
+              <path d="m3 17 2 2 4-4"/>
+              <path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>
+            </svg>
+          </button>
+          <button
+            class="icon-btn is-active"
+            id="sidebar-toggle-btn"
+            data-delta="topbar-toggle"
+            title="展开/收起右侧工作台 (⌘\)"
+            onclick="toggleWorkspacePanel()"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="3" rx="2"/>
+              <path d="M15 3v18"/>
+            </svg>
+          </button>
+          <button class="icon-btn" title="会话更多">⋯</button>
+        </div>
+      </header>
+
+      <section class="chat-stream" id="chat-stream">
+        <div class="msg-row">
+          <div class="avatar avatar--pa" style="width:28px;height:28px;font-size:11px">PA</div>
+          <div class="msg-bubble">
+            我把 Tauri 2 多视图文档整理好了，直接点开看：
+            <br />
+            <a class="msg-link" href="https://v2.tauri.app/develop/" onclick="handleChatLink(event, 'https://v2.tauri.app/develop/', 'Tauri 2 Documentation')" oncontextmenu="openChatLinkContextMenu(event, 'https://v2.tauri.app/develop/', 'Tauri 2 Documentation')">https://v2.tauri.app/develop/</a>
+            <br />
+            演示视频也在这里（可体验后台发声与一键静音）：
+            <br />
+            <a class="msg-link" href="https://www.bilibili.com/video/BV1demo" onclick="handleChatLink(event, 'https://www.bilibili.com/video/BV1demo', 'Bilibili · 架构演示')" oncontextmenu="openChatLinkContextMenu(event, 'https://www.bilibili.com/video/BV1demo', 'Bilibili · 架构演示')">https://www.bilibili.com/video/BV1demo</a>
+            <div class="msg-hint">左键默认在右侧打开 · ⌘/Ctrl+点击 用系统浏览器打开</div>
+          </div>
+        </div>
+        <div class="msg-row msg-row--me">
+          <div class="msg-bubble">好，我顺手在右侧开个终端跑一下本地预览服务。</div>
+        </div>
+      </section>
+
+      <div class="composer">
+        <span>给 Personal Agent 发消息…（切右侧标签草稿保持不动）</span>
+        <span style="font-size:12px">↑</span>
+      </div>
+    </main>
+
+    <!-- Right Unified Workspace Panel -->
+    <aside class="workspace-panel" id="workspace-panel" aria-label="右侧工作台">
+      <div class="resize-handle" title="拖拽调整宽度"></div>
+
+      <!-- Unified Multi-Type Tab Strip -->
+      <div class="tabstrip" data-delta="tabstrip">
+        <div class="tabs-row" id="tabs-row"></div>
+        <div class="tabstrip-actions">
+          <button class="icon-btn icon-btn--xs" id="more-tabs-btn" title="更多标签" onclick="toggleOverflowMenu(event)" style="display:none">▾</button>
+          <button class="icon-btn icon-btn--xs" title="打开面板 (⌘T)" onclick="openLauncherTab()">+</button>
+          <button class="icon-btn icon-btn--xs" title="全宽展开/还原" onclick="toggleExpand()">⤢</button>
+          <button class="icon-btn icon-btn--xs" title="收起右侧工作台 (⌘\)" onclick="toggleWorkspacePanel()">×</button>
+        </div>
+      </div>
+
+      <!-- View 1: Launcher ("打开面板") -->
+      <div class="launcher-body" id="view-launcher" data-delta="launcher">
+        <div class="launcher-card">
+          <h3 class="launcher-title">打开面板</h3>
+          <div class="launcher-list">
+            <button class="launcher-row" onclick="openBlankBrowser()">
+              <span class="launcher-icon">🌐</span>
+              <span class="launcher-name">浏览器</span>
+              <span class="kbd">B</span>
+            </button>
+            <button class="launcher-row" onclick="openTerminal()">
+              <span class="launcher-icon">&gt;_</span>
+              <span class="launcher-name">终端</span>
+              <span class="kbd">T</span>
+            </button>
+            <button class="launcher-row" onclick="openFilesView()">
+              <span class="launcher-icon">📄</span>
+              <span class="launcher-name">文件</span>
+              <span class="kbd">F</span>
+            </button>
+            <button class="launcher-row" onclick="openAgentWork()">
+              <span class="launcher-icon">⚡</span>
+              <span class="launcher-name">工作记录</span>
+              <span class="kbd">W</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- View 2: Embedded Browser -->
+      <div id="view-browser" style="display:none;flex:1;min-height:0;flex-direction:column;">
+        <div class="browser-bar" data-delta="browser-bar">
+          <button class="icon-btn icon-btn--xs" title="后退 (⌘[)">←</button>
+          <button class="icon-btn icon-btn--xs" title="前进 (⌘])" disabled>→</button>
+          <button class="icon-btn icon-btn--xs" title="刷新 (⌘R)">↻</button>
+
+          <div class="address-shell" id="address-shell">
+            <button class="address-domain-btn" id="address-domain" title="点击编辑完整网址 (⌘L)" onclick="enterAddressEdit()">v2.tauri.app</button>
+            <input class="address-input" id="address-input" style="display:none" placeholder="搜索或输入 URL" onkeydown="handleAddressKey(event)" onblur="exitAddressEdit()" />
+            <span class="address-inline-actions">
+              <button class="icon-btn icon-btn--xs" title="复制链接" onclick="showBanner('已复制当前网页链接', 'info')">⧉</button>
+              <button class="icon-btn icon-btn--xs" title="在系统浏览器打开" onclick="showBanner('已在系统默认浏览器打开当前网页', 'info')">↗</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="find-bar is-hidden" id="browser-find-bar" data-delta="find-bar">
+          <input class="find-input" id="find-input" value="WebView" placeholder="页内搜索…" />
+          <span class="find-count" id="find-count">2 / 3</span>
+          <button class="icon-btn icon-btn--xs" title="上一个 (Shift+Enter)" onclick="stepFind(-1)">↑</button>
+          <button class="icon-btn icon-btn--xs" title="下一个 (Enter)" onclick="stepFind(1)">↓</button>
+          <button class="icon-btn icon-btn--xs" title="关闭 (Esc)" onclick="toggleFindBar(false)">×</button>
+        </div>
+
+        <div class="notice-banner is-hidden" id="browser-notice" data-delta="notice-banner">
+          <span class="notice-text" id="browser-notice-text"></span>
+          <button class="mini-btn" id="browser-notice-action" onclick="hideBanner()">在系统浏览器打开</button>
+          <button class="icon-btn icon-btn--xs" onclick="hideBanner()">×</button>
+        </div>
+
+        <div class="browser-surface" id="browser-surface"></div>
+      </div>
+
+      <!-- View 3: Native Local Terminal -->
+      <div class="terminal-wrap" id="view-terminal" data-delta="terminal-view" style="display:none;">
+        <div class="terminal-subheader">
+          <span class="terminal-cwd" id="terminal-cwd" title="~/Repos/nano-multiagent · zsh">~/Repos/nano-multiagent · zsh</span>
+          <span class="terminal-meta">
+            <span class="terminal-status-pill" id="terminal-running-pill" style="color:#6ee7b7" title="当前终端有正在运行的子进程">● 运行中</span>
+            <button class="mini-btn" style="background:#2d283d;color:#e9e4f5;border-color:#443d59;padding:2px 7px;white-space:nowrap" title="搜索终端输出 (⌘F)" onclick="toggleTermFind()">⌘F</button>
+          </span>
+        </div>
+        <div class="find-bar is-hidden" id="term-find-bar" style="background:#242031;border-color:#352f47;color:#edeaf4">
+          <input class="find-input" style="background:#17151f;color:#fff;border-color:#494162" value="localhost" placeholder="搜索终端输出…" />
+          <span class="find-count" id="term-find-count" style="color:#b7afc9">1 / 2</span>
+          <button class="icon-btn icon-btn--xs" style="color:#d6cfe6" title="上一个 (Shift+Enter)" onclick="stepTermFind(-1)">↑</button>
+          <button class="icon-btn icon-btn--xs" style="color:#d6cfe6" title="下一个 (Enter)" onclick="stepTermFind(1)">↓</button>
+          <button class="icon-btn icon-btn--xs" style="color:#d6cfe6" title="关闭 (Esc)" onclick="toggleTermFind(false)">×</button>
+        </div>
+        <div class="terminal-screen">
+          <div><span class="term-green">czj@air</span> <span class="term-purple">~/Repos/nano-multiagent</span> % pnpm --filter im-frontend dev</div>
+          <div class="term-dim">  VITE v7.3.8  ready in 312 ms</div>
+          <div>  ➜  Local:   <span class="term-link" data-delta="term-link" title="⌘/Ctrl+点击 直接在右侧浏览器打开" onclick="openUrlInBrowser('http://localhost:5173', 'Crewden Dev Preview')">http://localhost:5173/</span></div>
+          <div class="term-dim">  ➜  press h + enter to show help</div>
+        </div>
+        <div class="term-exit-bar is-hidden" id="term-exit-bar">
+          <span>终端进程已退出（退出码 0）</span>
+          <span style="display:inline-flex;gap:6px">
+            <button class="mini-btn mini-btn--primary" onclick="restartTerminal()">重新启动</button>
+            <button class="mini-btn" onclick="closeActiveTab()">关闭</button>
+          </span>
+        </div>
+      </div>
+
+      <!-- View 4: Existing Files / Agent Work placeholder -->
+      <div id="view-existing" style="display:none;flex:1;padding:24px;color:var(--im-text-muted);text-align:center;">
+        <p id="existing-view-label" style="margin-top:40px;font-size:13px"></p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Tab Context Menu / Overflow Menu -->
+  <div class="menu-popover is-hidden" id="context-menu"></div>
+
+  <!-- Active Terminal Close Confirmation Modal -->
+  <div class="modal-backdrop is-hidden" id="confirm-modal">
+    <div class="modal-card">
+      <h4>关闭正在运行的终端？</h4>
+      <p>当前终端仍有活跃子进程（<code style="font-family:var(--im-font-mono)">vite dev</code>）正在运行。关闭标签会终止该进程并清空本标签输出。</p>
+      <div class="modal-footer">
+        <button class="mini-btn" onclick="closeConfirmModal(false)">取消</button>
+        <button class="mini-btn mini-btn--primary" style="background:var(--im-danger);border-color:var(--im-danger)" onclick="closeConfirmModal(true)">终止并关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      conv: 'group',
+      panelOpenByConv: { pa: true, group: true },
+      expanded: false,
+      narrow: false,
+      findIndex: 2,
+      termFindIndex: 1,
+      editingAddress: false,
+      termRunning: true,
+      termExited: false,
+      pendingCloseTabId: null,
+      lastOverflowTabs: [],
+      tabsByConv: {
+        pa: [
+          { id: 'web-1', kind: 'browser', title: 'Tauri 2 Docs', url: 'https://v2.tauri.app/develop/', favicon: '🦀', audible: false, muted: false, mode: 'loaded' },
+          { id: 'web-2', kind: 'browser', title: 'Bilibili · 架构演示', url: 'https://www.bilibili.com/video/BV1demo', favicon: '📺', audible: true, muted: false, mode: 'loaded' },
+          { id: 'term-1', kind: 'terminal', title: '终端 · nano-multiagent', favicon: '>_', activeChild: true },
+          { id: 'file-1', kind: 'file', title: 'design-review.md', favicon: '📄' },
+          { id: 'work-1', kind: 'work', title: 'Personal Agent · Work', favicon: '⚡' },
+          { id: 'web-3', kind: 'browser', title: 'GitHub PR #816', url: 'https://github.com/Mrchen116/nano-multiagent/pull/816', favicon: '🐙', audible: false, muted: false, mode: 'lazy-restore' },
+        ],
+        group: []
+      },
+      activeTabByConv: { pa: 'web-1', group: null },
+      launcherModeByConv: { pa: false, group: true },
+      recent: [
+        { title: 'Crewden 本地预览', url: 'http://localhost:5173', host: 'localhost:5173', age: '刚刚', favicon: '🟣' },
+        { title: 'Tauri 2 Multi-Webview Guide', url: 'https://v2.tauri.app/develop/', host: 'v2.tauri.app', age: '12 分钟前', favicon: '🦀' },
+        { title: 'GitHub · nano-multiagent', url: 'https://github.com/Mrchen116/nano-multiagent', host: 'github.com', age: '2 小时前', favicon: '🐙' },
+      ],
+    };
+
+    function activeTab() {
+      const tabs = state.tabsByConv[state.conv];
+      const id = state.activeTabByConv[state.conv];
+      return tabs.find(t => t.id === id) || null;
+    }
+
+    function render() {
+      const isOpen = state.panelOpenByConv[state.conv];
+      const tabs = state.tabsByConv[state.conv];
+      const showLauncher = state.launcherModeByConv[state.conv] || tabs.length === 0;
+      const cur = showLauncher ? null : (activeTab() || tabs[0]);
+
+      document.getElementById('workspace-panel').classList.toggle('is-hidden', !isOpen);
+      document.getElementById('workspace-panel').classList.toggle('is-expanded', state.expanded);
+      document.getElementById('chat-col').classList.toggle('is-hidden', isOpen && state.expanded);
+      document.getElementById('sidebar-toggle-btn').classList.toggle('is-active', isOpen);
+
+      // Background audio indicator on Personal Agent row when viewing another chat
+      const paHasAudible = state.tabsByConv.pa.some(t => t.kind === 'browser' && t.audible && !t.muted);
+      document.getElementById('conv-pa-audio').style.display = (state.conv !== 'pa' && paHasAudible) ? 'inline-flex' : 'none';
+
+      // Dynamic width-aware tab fit (active tab always visible, min ~122px budget per tab so audio icons never clip, overflow into ▾ menu)
+      const panelPx = state.narrow ? 360 : 460;
+      const availableForTabs = Math.max(120, panelPx - 126);
+      const visibleLimit = Math.max(1, Math.floor(availableForTabs / 122));
+      let orderedTabs = [...tabs];
+      if (cur && orderedTabs.findIndex(t => t.id === cur.id) >= visibleLimit) {
+        const idx = orderedTabs.findIndex(t => t.id === cur.id);
+        const [picked] = orderedTabs.splice(idx, 1);
+        orderedTabs.splice(visibleLimit - 1, 0, picked);
+      }
+      const visibleTabs = orderedTabs.slice(0, visibleLimit);
+      const overflowTabs = orderedTabs.slice(visibleLimit);
+      state.lastOverflowTabs = overflowTabs;
+      const tabsRow = document.getElementById('tabs-row');
+      tabsRow.innerHTML = visibleTabs.map(t => {
+        const active = !showLauncher && cur && cur.id === t.id;
+        const audioHtml = t.kind === 'browser' && t.audible
+          ? `<button class="tab-audio-btn ${t.muted ? 'is-muted' : ''}" title="${t.muted ? '取消静音' : '静音此标签'}" onclick="toggleMute(event, '${t.id}')">${t.muted ? '🔇' : '🔊'}</button>`
+          : '';
+        return `<div class="tab-chip ${active ? 'is-active' : ''}" onclick="selectTab('${t.id}')" onauxclick="if(event.button===1) requestCloseTab(event, '${t.id}')" oncontextmenu="openTabContextMenu(event, '${t.id}')">
+          <span class="tab-favicon">${t.favicon}</span>
+          <span class="tab-label">${t.title}</span>
+          ${audioHtml}
+          <button class="tab-close" title="关闭" onclick="requestCloseTab(event, '${t.id}')">×</button>
+        </div>`;
+      }).join('');
+      const moreBtn = document.getElementById('more-tabs-btn');
+      moreBtn.style.display = overflowTabs.length > 0 ? 'inline-flex' : 'none';
+      moreBtn.textContent = `▾${overflowTabs.length}`;
+
+      // Toggle body views
+      document.getElementById('view-launcher').style.display = showLauncher ? 'flex' : 'none';
+      document.getElementById('view-browser').style.display = (!showLauncher && cur && cur.kind === 'browser') ? 'flex' : 'none';
+      document.getElementById('view-terminal').style.display = (!showLauncher && cur && cur.kind === 'terminal') ? 'flex' : 'none';
+      document.getElementById('view-existing').style.display = (!showLauncher && cur && (cur.kind === 'file' || cur.kind === 'work')) ? 'block' : 'none';
+
+      if (!showLauncher && cur && cur.kind === 'browser') renderBrowser(cur);
+      if (!showLauncher && cur && (cur.kind === 'file' || cur.kind === 'work')) {
+        document.getElementById('existing-view-label').textContent =
+          cur.kind === 'file' ? `现有 Artifact 视图：${cur.title}（保留既有渲染与批注能力）` : `现有只读 Agent Work 视图：${cur.title}`;
+      }
+    }
+
+    function renderBrowser(tab) {
+      const domainBtn = document.getElementById('address-domain');
+      const input = document.getElementById('address-input');
+      const shell = document.getElementById('address-shell');
+      const surface = document.getElementById('browser-surface');
+
+      const editing = state.editingAddress || tab.mode === 'blank';
+      shell.classList.toggle('is-editing', editing);
+      domainBtn.style.display = editing ? 'none' : 'block';
+      input.style.display = editing ? 'block' : 'none';
+      if (!editing && tab.url) {
+        try { domainBtn.textContent = new URL(tab.url).host; } catch { domainBtn.textContent = tab.url; }
+        domainBtn.title = tab.url;
+      } else {
+        input.value = tab.url || '';
+      }
+
+      if (tab.mode === 'blank') {
+        surface.innerHTML = `<div class="recent-wrap" data-delta="recent-list">
+          <div class="recent-heading">🕒 最近使用</div>
+          ${state.recent.length === 0
+            ? '<div style="font-size:12px;color:var(--im-text-muted);padding:16px 4px">暂无最近访问记录，在上方输入网址或关键词开始浏览。</div>'
+            : state.recent.map(r => `<div class="recent-card" onclick="openUrlInBrowser('${r.url}', '${r.title}')">
+            <span class="tab-favicon" style="width:24px;height:24px;font-size:14px">${r.favicon}</span>
+            <div style="min-width:0;flex:1"><div class="recent-title">${r.title}</div><div class="recent-sub">${r.host} · ${r.age}</div></div>
+            <button class="recent-remove-btn" title="移除记录" aria-label="移除 ${r.title}" onclick="removeRecent(event, '${r.url}')">×</button>
+          </div>`).join('')}
+        </div>`;
+      } else if (tab.mode === 'lazy-restore') {
+        surface.innerHTML = `<div class="state-placeholder" data-delta="lazy-restore">
+          <div style="font-size:28px">🐙</div>
+          <h3>上次打开的网页</h3>
+          <div class="state-url">${tab.url}</div>
+          <p>重启客户端后不自动后台加载，点击下方按钮即可恢复页面浏览。</p>
+          <button class="mini-btn mini-btn--primary" onclick="restoreTab('${tab.id}')">恢复页面</button>
+        </div>`;
+      } else if (tab.mode === 'crashed') {
+        surface.innerHTML = `<div class="state-placeholder" data-delta="crash-recovery">
+          <div style="font-size:28px">⚠️</div>
+          <h3>页面异常中断</h3>
+          <div class="state-url">${tab.url}</div>
+          <p>该网页渲染进程意外终止，不会影响左侧聊天或其他标签。</p>
+          <div style="display:flex;gap:8px">
+            <button class="mini-btn mini-btn--primary" onclick="restoreTab('${tab.id}')">重新加载</button>
+            <button class="mini-btn" onclick="showBanner('已在系统浏览器打开', 'info')">在系统浏览器打开</button>
+          </div>
+        </div>`;
+      } else {
+        surface.innerHTML = `<div class="mock-webpage">
+          <h2>${tab.title}</h2>
+          <p>原生子 <span class="hl ${state.findIndex===1?'hl--active':''}">WebView</span> 贴合在此区域（macOS WKWebView / Windows WebView2），支持独立持久化登录态与系统代理。</p>
+          <p>按 ⌘F 触发页内搜索高亮匹配 <span class="hl ${state.findIndex===2?'hl--active':''}">WebView</span>，主界面弹弹窗或右键菜单时宿主截静帧隐藏原生视图防止穿模遮挡。</p>
+          <p>下载文件复用当前 <span class="hl ${state.findIndex===3?'hl--active':''}">WebView</span> 登录态直存系统 Downloads 目录，支持进度显示、取消、失败重试与 Finder/资源管理器定位。</p>
+        </div>`;
+      }
+    }
+
+    function syncConvHeader() {
+      document.getElementById('conv-pa').classList.toggle('is-active', state.conv === 'pa');
+      document.getElementById('conv-group').classList.toggle('is-active', state.conv === 'group');
+      document.getElementById('chat-title').textContent = state.conv === 'pa' ? 'Personal Agent' : 'J 和陈生菜';
+      document.getElementById('chat-avatar').textContent = state.conv === 'pa' ? 'PA' : '群';
+    }
+
+    function setScene(name) {
+      document.querySelectorAll('.demo-pill[data-scene]').forEach(b => b.classList.toggle('is-active', b.dataset.scene === name));
+      hideMenus();
+      hideBanner();
+      toggleFindBar(false);
+      toggleTermFind(false);
+      state.editingAddress = false;
+      if (name === 'launcher') {
+        state.conv = 'group';
+        state.tabsByConv.group = [];
+        state.activeTabByConv.group = null;
+        state.panelOpenByConv.group = true;
+        state.launcherModeByConv.group = true;
+        syncConvHeader();
+      } else if (name === 'browser-loaded') {
+        state.conv = 'pa';
+        state.panelOpenByConv.pa = true;
+        state.launcherModeByConv.pa = false;
+        state.tabsByConv.pa[0].mode = 'loaded';
+        state.activeTabByConv.pa = 'web-1';
+        syncConvHeader();
+        toggleFindBar(true);
+        showBanner('侧边栏暂不支持摄像头/麦克风权限，请在系统浏览器中继续', 'warn', '在系统浏览器打开');
+      } else if (name === 'browser-empty') {
+        state.conv = 'pa';
+        syncConvHeader();
+        openBlankBrowser();
+        document.querySelectorAll('.demo-pill[data-scene]').forEach(b => b.classList.toggle('is-active', b.dataset.scene === name));
+        return;
+      } else if (name === 'browser-states') {
+        state.conv = 'pa';
+        state.panelOpenByConv.pa = true;
+        state.launcherModeByConv.pa = false;
+        const lazyTab = state.tabsByConv.pa.find(t => t.id === 'web-3') || state.tabsByConv.pa[state.tabsByConv.pa.length - 1];
+        if (lazyTab) { lazyTab.mode = 'lazy-restore'; state.activeTabByConv.pa = lazyTab.id; }
+        syncConvHeader();
+      } else if (name === 'terminal') {
+        state.conv = 'pa';
+        state.panelOpenByConv.pa = true;
+        state.launcherModeByConv.pa = false;
+        state.activeTabByConv.pa = 'term-1';
+        syncConvHeader();
+      }
+      render();
+    }
+
+    function demoTriggerDownload() {
+      setScene('browser-loaded');
+      toggleFindBar(false);
+      showBanner('已保存 report-2026.pdf 到「下载」文件夹', 'info', '在 Finder 中显示');
+    }
+    function demoTriggerPermission() {
+      setScene('browser-loaded');
+      toggleFindBar(false);
+      showBanner('侧边栏暂不支持摄像头/麦克风/定位/通知权限，请在系统浏览器中继续', 'warn', '在系统浏览器打开');
+    }
+    function demoTriggerCrash() {
+      setScene('browser-loaded');
+      toggleFindBar(false);
+      hideBanner();
+      simulateCrash('web-1');
+    }
+    function demoToggleTermExit() {
+      if (state.conv !== 'pa' || state.activeTabByConv.pa !== 'term-1') setScene('terminal');
+      if (state.termExited) restartTerminal(); else simulateTermExit();
+    }
+    function removeRecent(e, url) {
+      e.stopPropagation();
+      state.recent = state.recent.filter(r => r.url !== url);
+      render();
+    }
+
+    function toggleNarrowWidth() {
+      state.narrow = !state.narrow;
+      document.documentElement.style.setProperty('--sidebar-width', state.narrow ? '360px' : '460px');
+      document.getElementById('width-toggle').textContent = state.narrow ? '宽度: 360px (窄栏)' : '宽度: 460px';
+      render();
+    }
+    function toggleBrief() {
+      const el = document.getElementById('demo-brief');
+      el.classList.toggle('is-hidden');
+      document.body.classList.toggle('brief-open', !el.classList.contains('is-hidden'));
+    }
+    function toggleWorkspacePanel() {
+      state.panelOpenByConv[state.conv] = !state.panelOpenByConv[state.conv];
+      if (!state.panelOpenByConv[state.conv]) state.expanded = false;
+      render();
+    }
+    function toggleExpand() { state.expanded = !state.expanded; render(); }
+    function openLauncherTab() {
+      state.panelOpenByConv[state.conv] = true;
+      state.launcherModeByConv[state.conv] = true;
+      render();
+    }
+    function openBlankBrowser() {
+      const tabs = state.tabsByConv[state.conv];
+      let blank = tabs.find(t => t.kind === 'browser' && t.mode === 'blank');
+      if (!blank) {
+        blank = { id: 'web-blank-' + Date.now(), kind: 'browser', title: '浏览器', url: '', favicon: '🌐', audible: false, muted: false, mode: 'blank' };
+        tabs.unshift(blank);
+      }
+      state.activeTabByConv[state.conv] = blank.id;
+      state.launcherModeByConv[state.conv] = false;
+      state.panelOpenByConv[state.conv] = true;
+      state.editingAddress = true;
+      render();
+      setTimeout(() => document.getElementById('address-input')?.focus(), 0);
+    }
+    function openTerminal() {
+      state.launcherModeByConv[state.conv] = false;
+      state.panelOpenByConv[state.conv] = true;
+      const tabs = state.tabsByConv[state.conv];
+      let term = tabs.find(t => t.kind === 'terminal');
+      if (!term) {
+        term = { id: 'term-' + Date.now(), kind: 'terminal', title: '终端 · ~', favicon: '>_', activeChild: false };
+        tabs.unshift(term);
+      }
+      state.activeTabByConv[state.conv] = term.id;
+      render();
+    }
+    function openFilesView() {
+      state.launcherModeByConv[state.conv] = false;
+      state.panelOpenByConv[state.conv] = true;
+      const tabs = state.tabsByConv[state.conv];
+      let f = tabs.find(t => t.kind === 'file');
+      if (!f) {
+        f = { id: 'file-' + Date.now(), kind: 'file', title: '本会话文件', favicon: '📄' };
+        tabs.unshift(f);
+      }
+      state.activeTabByConv[state.conv] = f.id;
+      render();
+    }
+    function openAgentWork() {
+      state.launcherModeByConv[state.conv] = false;
+      state.panelOpenByConv[state.conv] = true;
+      const tabs = state.tabsByConv[state.conv];
+      let w = tabs.find(t => t.kind === 'work');
+      if (!w) {
+        w = { id: 'work-' + Date.now(), kind: 'work', title: 'Personal Agent · Work', favicon: '⚡' };
+        tabs.unshift(w);
+      }
+      state.activeTabByConv[state.conv] = w.id;
+      render();
+    }
+    function selectTab(id) {
+      hideMenus();
+      state.launcherModeByConv[state.conv] = false;
+      state.activeTabByConv[state.conv] = id;
+      state.editingAddress = false;
+      render();
+    }
+    function handleChatLink(e, url, title) {
+      e.preventDefault();
+      if (e.metaKey || e.ctrlKey) {
+        showBanner('按住 ⌘/Ctrl 点击：已用系统浏览器打开 ' + url, 'info');
+        return;
+      }
+      openUrlInBrowser(url, title);
+    }
+    function openUrlInBrowser(url, title) {
+      const tabs = state.tabsByConv[state.conv];
+      let tab = tabs.find(t => t.kind === 'browser' && t.url === url);
+      if (!tab) {
+        tab = { id: 'web-' + Date.now(), kind: 'browser', title: title || url, url, favicon: '🌐', audible: false, muted: false, mode: 'loaded' };
+        tabs.unshift(tab);
+      } else {
+        tab.mode = 'loaded';
+      }
+      state.panelOpenByConv[state.conv] = true;
+      state.launcherModeByConv[state.conv] = false;
+      state.activeTabByConv[state.conv] = tab.id;
+      state.editingAddress = false;
+      render();
+    }
+    function switchConversation(id) {
+      state.conv = id;
+      document.getElementById('conv-pa').classList.toggle('is-active', id === 'pa');
+      document.getElementById('conv-group').classList.toggle('is-active', id === 'group');
+      document.getElementById('chat-title').textContent = id === 'pa' ? 'Personal Agent' : 'J 和陈生菜';
+      document.getElementById('chat-avatar').textContent = id === 'pa' ? 'PA' : '群';
+      // Auto collapse on empty conversation, restore on conversation with tabs
+      state.panelOpenByConv[id] = state.tabsByConv[id].length > 0;
+      render();
+    }
+    function toggleMute(e, id) {
+      e.stopPropagation();
+      const tab = state.tabsByConv[state.conv].find(t => t.id === id);
+      if (tab) { tab.muted = !tab.muted; render(); }
+    }
+    function requestCloseTab(e, id) {
+      if (e) e.stopPropagation();
+      const tab = state.tabsByConv[state.conv].find(t => t.id === id);
+      if (tab && tab.kind === 'terminal' && tab.activeChild && !state.termExited) {
+        state.pendingCloseTabId = id;
+        document.getElementById('confirm-modal').classList.remove('is-hidden');
+        return;
+      }
+      closeTabNow(id);
+    }
+    function closeConfirmModal(confirmed) {
+      document.getElementById('confirm-modal').classList.add('is-hidden');
+      if (confirmed && state.pendingCloseTabId) closeTabNow(state.pendingCloseTabId);
+      state.pendingCloseTabId = null;
+    }
+    function closeTabNow(id) {
+      const tabs = state.tabsByConv[state.conv];
+      const idx = tabs.findIndex(t => t.id === id);
+      if (idx >= 0) tabs.splice(idx, 1);
+      if (tabs.length === 0) {
+        state.activeTabByConv[state.conv] = null;
+        state.panelOpenByConv[state.conv] = false;
+      } else if (state.activeTabByConv[state.conv] === id) {
+        state.activeTabByConv[state.conv] = tabs[Math.max(0, idx - 1)].id;
+      }
+      render();
+    }
+    function closeActiveTab() { const cur = activeTab(); if (cur) closeTabNow(cur.id); }
+    function restoreTab(id) { const t = state.tabsByConv[state.conv].find(x => x.id === id); if (t) { t.mode = 'loaded'; render(); } }
+    function simulateCrash(id) { const t = state.tabsByConv[state.conv].find(x => x.id === id); if (t) { t.mode = 'crashed'; render(); } }
+    function enterAddressEdit() { state.editingAddress = true; render(); const i = document.getElementById('address-input'); i.focus(); i.select(); }
+    function exitAddressEdit() { const cur = activeTab(); if (cur && cur.mode !== 'blank') { state.editingAddress = false; render(); } }
+    function handleAddressKey(e) {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') { exitAddressEdit(); return; }
+      if (e.key === 'Enter') {
+        const val = e.target.value.trim();
+        if (!val) return;
+        const looksUrl = /^https?:\/\//i.test(val) || /^(localhost|127\.)/i.test(val) || (val.includes('.') && !val.includes(' '));
+        const target = /^https?:\/\//i.test(val) ? val : looksUrl ? (/^(localhost|127\.)/i.test(val) ? 'http://' + val : 'https://' + val) : 'https://www.google.com/search?q=' + encodeURIComponent(val);
+        const cur = activeTab();
+        if (cur) { cur.url = target; cur.title = looksUrl ? val : '搜索: ' + val; cur.mode = 'loaded'; state.editingAddress = false; render(); }
+      }
+    }
+    function toggleFindBar(force) {
+      const el = document.getElementById('browser-find-bar');
+      const show = typeof force === 'boolean' ? force : el.classList.contains('is-hidden');
+      el.classList.toggle('is-hidden', !show);
+      if (show) document.getElementById('find-input').focus();
+    }
+    function stepFind(delta) {
+      state.findIndex = ((state.findIndex - 1 + delta + 3) % 3) + 1;
+      document.getElementById('find-count').textContent = `${state.findIndex} / 3`;
+      render();
+    }
+    function showBanner(text, kind, actionLabel) {
+      const el = document.getElementById('browser-notice');
+      el.className = 'notice-banner' + (kind === 'info' ? ' is-info' : '');
+      document.getElementById('browser-notice-text').textContent = text;
+      const btn = document.getElementById('browser-notice-action');
+      btn.style.display = actionLabel ? 'inline-block' : 'none';
+      if (actionLabel) btn.textContent = actionLabel;
+    }
+    function hideBanner() { document.getElementById('browser-notice').classList.add('is-hidden'); }
+    function toggleTermFind(force) {
+      const el = document.getElementById('term-find-bar');
+      const show = typeof force === 'boolean' ? force : el.classList.contains('is-hidden');
+      el.classList.toggle('is-hidden', !show);
+    }
+    function stepTermFind(delta) {
+      state.termFindIndex = ((state.termFindIndex - 1 + delta + 2) % 2) + 1;
+      document.getElementById('term-find-count').textContent = `${state.termFindIndex} / 2`;
+    }
+    function simulateTermExit() {
+      state.termExited = true;
+      document.getElementById('terminal-running-pill').textContent = '○ 已退出 (0)';
+      document.getElementById('terminal-running-pill').style.color = '#f59e0b';
+      document.getElementById('term-exit-bar').classList.remove('is-hidden');
+    }
+    function restartTerminal() {
+      state.termExited = false;
+      document.getElementById('terminal-running-pill').textContent = '● 运行中';
+      document.getElementById('terminal-running-pill').style.color = '#6ee7b7';
+      document.getElementById('term-exit-bar').classList.add('is-hidden');
+    }
+    function closeOtherTabs(keepId) {
+      const tabs = state.tabsByConv[state.conv];
+      const keep = tabs.find(t => t.id === keepId);
+      if (!keep) return;
+      state.tabsByConv[state.conv] = [keep];
+      state.activeTabByConv[state.conv] = keep.id;
+      render();
+    }
+    function closeRightTabs(anchorId) {
+      const tabs = state.tabsByConv[state.conv];
+      const idx = tabs.findIndex(t => t.id === anchorId);
+      if (idx < 0) return;
+      state.tabsByConv[state.conv] = tabs.slice(0, idx + 1);
+      if (!state.tabsByConv[state.conv].some(t => t.id === state.activeTabByConv[state.conv])) {
+        state.activeTabByConv[state.conv] = anchorId;
+      }
+      render();
+    }
+    function hideMenus() { document.getElementById('context-menu').classList.add('is-hidden'); }
+    function openChatLinkContextMenu(e, url, title) {
+      e.preventDefault();
+      const menu = document.getElementById('context-menu');
+      menu.innerHTML = `<button class="menu-item" onclick="hideMenus();openUrlInBrowser('${url}','${title}')"><span>在侧边栏打开</span></button>
+         <button class="menu-item" onclick="hideMenus();showBanner('已在系统浏览器打开 ${url}','info')"><span>在系统浏览器打开</span><span>↗</span></button>
+         <div class="menu-sep"></div>
+         <button class="menu-item" onclick="hideMenus();showBanner('已复制链接地址','info')"><span>复制链接地址</span></button>`;
+      menu.style.left = Math.min(e.clientX, window.innerWidth - 200) + 'px';
+      menu.style.top = (e.clientY + 4) + 'px';
+      menu.classList.remove('is-hidden');
+    }
+    function openTabContextMenu(e, id) {
+      e.preventDefault();
+      const tab = state.tabsByConv[state.conv].find(t => t.id === id);
+      const menu = document.getElementById('context-menu');
+      menu.innerHTML = (tab.kind === 'browser'
+        ? `<button class="menu-item" onclick="hideMenus()"><span>刷新</span><span style="color:var(--im-text-muted)">⌘R</span></button>
+           <button class="menu-item" onclick="hideMenus();showBanner('已复制链接','info')"><span>复制链接</span></button>
+           <button class="menu-item" onclick="hideMenus();showBanner('已在系统浏览器打开','info')"><span>在系统浏览器打开</span><span>↗</span></button>
+           <div class="menu-sep"></div>` : '') +
+        `<button class="menu-item" onclick="hideMenus();requestCloseTab(null,'${id}')"><span>关闭标签</span><span style="color:var(--im-text-muted)">⌘W</span></button>
+         <button class="menu-item" onclick="hideMenus();closeOtherTabs('${id}')"><span>关闭其他标签</span></button>
+         <button class="menu-item" onclick="hideMenus();closeRightTabs('${id}')"><span>关闭右侧标签</span></button>`;
+      menu.style.left = Math.min(e.clientX, window.innerWidth - 200) + 'px';
+      menu.style.top = (e.clientY + 4) + 'px';
+      menu.classList.remove('is-hidden');
+    }
+    function toggleOverflowMenu(e) {
+      e.stopPropagation();
+      const menu = document.getElementById('context-menu');
+      const extra = state.lastOverflowTabs || [];
+      menu.innerHTML = extra.map(t => `<button class="menu-item" onclick="selectTab('${t.id}')"><span>${t.favicon} ${t.title}</span></button>`).join('');
+      const rect = e.currentTarget.getBoundingClientRect();
+      menu.style.left = Math.max(8, rect.right - 190) + 'px';
+      menu.style.top = (rect.bottom + 4) + 'px';
+      menu.classList.remove('is-hidden');
+    }
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const isOpen = state.panelOpenByConv[state.conv];
+      const tabs = state.tabsByConv[state.conv];
+      const showLauncher = isOpen && (state.launcherModeByConv[state.conv] || tabs.length === 0);
+      if (!showLauncher) return;
+      const k = e.key.toLowerCase();
+      if (k === 'b') { e.preventDefault(); openBlankBrowser(); }
+      else if (k === 't') { e.preventDefault(); openTerminal(); }
+      else if (k === 'f') { e.preventDefault(); openFilesView(); }
+      else if (k === 'w') { e.preventDefault(); openAgentWork(); }
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#context-menu') && !e.target.closest('#more-tabs-btn')) hideMenus();
+    });
+    syncConvHeader();
+    render();
+  </script>
+</body>
+</html>

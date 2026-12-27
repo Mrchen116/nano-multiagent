@@ -137,3 +137,46 @@ it.each(["current","catching_up"])("distinguishes a retry from a completed tool 
     expect(await screen.findByText("正在重试")).toBeVisible();
   } else expect(screen.queryByText(/重试/)).toBeNull();
 });
+
+it("shows retrying progress while degraded without leaking quiet text or rendering latest_tool under degraded", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  setLanguage("zh");
+  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+    revision: 1, main_session_id: "main", next_cursor: null, main_execution: "running",
+    node_connection_state: "online", record_sync_state: "current",
+    health: { state: "degraded", failure_category: "network_error" },
+    latest_tool: { name: "bash", label: "复核启动文件", status: "completed", turn_id: "t2", item_id: "i1", session_id: "main" },
+    running_count: 0, waiting_permission_count: 0, sessions: [],
+    progress: {
+      session_id: "main", turn_id: "t2", phase: "retrying", since_ms: 0, server_ms: 120000, quiet: false,
+      retry: { segment_id: "1", started_ms: 0, retry_count: 1, last_retry_ms: 60000, reason: "timeout" },
+    },
+  })));
+  const actor = { type: "agent" as const, id: "chan", display_name: "禅" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({ actor, globalAgentIds: ["chan"] });
+  renderRouter({ initialEntries: ["/"], routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} /> }] });
+  expect(await screen.findByText("正在重试")).toBeVisible();
+  expect(screen.getByText("模型响应超时，已等待 2 分钟")).toBeVisible();
+  expect(screen.queryByText(/复核启动文件/)).toBeNull();
+});
+
+it("suppresses quiet progress and latest_tool while degraded without retry", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  setLanguage("zh");
+  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+    revision: 2, main_session_id: "main", next_cursor: null, main_execution: "running",
+    node_connection_state: "online", record_sync_state: "current",
+    health: { state: "degraded", failure_category: "network_error" },
+    latest_tool: { name: "bash", label: "复核启动文件", status: "completed", turn_id: "t2", item_id: "i1", session_id: "main" },
+    running_count: 0, waiting_permission_count: 0, sessions: [],
+    progress: { session_id: "main", turn_id: "t2", phase: "waiting", since_ms: 0, server_ms: 180000, quiet: true },
+  })));
+  const actor = { type: "agent" as const, id: "chan-quiet", display_name: "禅" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({ actor, globalAgentIds: ["chan-quiet"] });
+  renderRouter({ initialEntries: ["/"], routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} /> }] });
+  expect(await screen.findByText("运行异常")).toBeVisible();
+  expect(screen.queryByText(/未收到新进展/)).toBeNull();
+  expect(screen.queryByText(/复核启动文件/)).toBeNull();
+});

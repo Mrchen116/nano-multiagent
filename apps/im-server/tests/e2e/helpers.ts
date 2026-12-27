@@ -1,3 +1,4 @@
+import {seedDatabaseFile} from '../helpers/database-file.js';
 import { afterEach, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -71,7 +72,7 @@ export class Frames {
 export async function start(existingDbPath?: string, environment: NodeJS.ProcessEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), "im-process-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = existingDbPath ?? join(dir, "im.sqlite3"),
+  const dbPath = existingDbPath ?? seedDatabaseFile(join(dir, "im.sqlite3")),
     db = openDatabase(dbPath);
   for (const id of ["alice", "bob", "outsider"])
     db.prepare(
@@ -96,6 +97,12 @@ export async function start(existingDbPath?: string, environment: NodeJS.Process
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  cleanups.push(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await once(child, "exit");
+    }
+  });
   child.stderr!.on("data", (d) => (stderr += d));
   const port = await new Promise<number>((resolve, reject) => {
     const timeout = setTimeout(() => reject(Error(stderr)), 10000);
@@ -110,12 +117,6 @@ export async function start(existingDbPath?: string, environment: NodeJS.Process
       clearTimeout(timeout);
       reject(Error(stderr));
     });
-  });
-  cleanups.push(async () => {
-    if (child.exitCode === null) {
-      child.kill("SIGTERM");
-      await once(child, "exit");
-    }
   });
   const base = `http://127.0.0.1:${port}`;
   const http = async (

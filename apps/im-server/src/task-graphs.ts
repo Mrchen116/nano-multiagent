@@ -23,9 +23,11 @@ import type { FastifyInstance } from "fastify";
 import type { ImContext } from "./context.js";
 import type { Messaging } from "./messaging.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
+import { conversationName, listConversationTitleMembers } from "./conversation-name.js";
 import { taskContextEligible } from "./task-context-access.js";
 import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
+import { paPrincipal } from "./pa-principal.js";
 
 type Obj = Record<string, any>;
 export const EXPIRED_EVENT_CUE_CHANGE_NOTE = '等待窗口已过，自动收口';
@@ -587,11 +589,39 @@ const fields: Obj = {
 };
 interface TaskExecutionHooks {
   runtime?(agentId:string): Promise<TaskExecutionState>;
-  inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string}): Promise<TaskWaitInspection>;
+  inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string;bound_session_id?:string}): Promise<TaskWaitInspection>;
   changed(change:TaskExecutionChange): void;
   now?(): number;
 }
 type CheckedWait = {node_id:string; wait:Obj; preserved?:boolean};
+
+function eventCueExpiry(node: Obj, agentId: string): number | null {
+  if (node.status !== 'waiting' || node.assignee?.type !== 'agent' || node.assignee.id !== agentId ||
+      node.wait?.kind !== 'event_cue' || typeof node.wait.expires_at !== 'string') return null;
+  const expiry = Date.parse(node.wait.expires_at);
+  if (!Number.isFinite(expiry)) return null;
+  const check = Date.parse(node.wait.next_check_at);
+  return node.wait.schedule_id && Number.isFinite(check) ? Math.max(expiry, check) : expiry;
+}
+
+function matchesWaitSession(wait: Obj, proof: TaskWaitInspection): boolean {
+  return !!wait.session_id && !!proof.session_id &&
+    (proof.session_id === wait.session_id || proof.rebound_from_session_id === wait.session_id);
+}
+
+// Unknown evidence must not suppress the next sweep. Require the original
+// session or an explicit migration attestation from the owning node.
+function scheduleExpiry(wait: Obj, proof: TaskWaitInspection | undefined, nowMs: number): number {
+  const retry = nowMs + 60_000;
+  if (!proof || !proof.owner_agent_id || proof.owner_agent_id !== wait.owner_agent_id ||
+      !matchesWaitSession(wait, proof) || proof.pending_occurrence_id) return retry;
+  if (!proof.valid) {
+    return proof.reason_code === 'missing' || proof.reason_code === 'inactive' || proof.reason_code === 'expired'
+      ? nowMs : retry;
+  }
+  const next = Date.parse(proof.next_check_at ?? '');
+  return next > nowMs ? next : retry;
+}
 
 /** Persist graph documents and replay receipts in the same synchronous transaction. */
 export class TaskGraphService {
@@ -650,31 +680,50 @@ export class TaskGraphService {
   private canDelete(node: Obj, actor: Obj, user: string): boolean {
     return sameActor(node.created_by, actor) || (actor.type === "user" && !!this.row("SELECT is_company_admin FROM users WHERE id=?", user)?.is_company_admin);
   }
-  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user)): Obj {
+  private chatTitle(chat: Obj, user: string, cache?: Map<string, string>): string {
+    const readerId = this.personalRead ? this.personalRead.agentUserId : user;
+    const key = `${chat.id}\0${readerId}`;
+    if (cache?.has(key)) return cache.get(key)!;
+    const resolved = conversationName(chat, listConversationTitleMembers(this.db, String(chat.id)), readerId);
+    cache?.set(key, resolved);
+    return resolved;
+  }
+  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user), titleCache?: Map<string, string>): Obj {
     if (!c) forbidden();
     // Query mode does not revoke mutation rights; shared PA writes still use reviewed delivery.
     const canWrite = c.can_write || (!!this.personalRead && !!conversationAccess(this.db, doc.conversation_id, this.personalRead.agentUserId)?.can_write);
-    return {id:c.id,title:c.title,visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
+    return {id:c.id,title:this.chatTitle(c, user, titleCache),visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
   }
 
   private conversationReader(user: string) {
     const cache = new Map<string, Obj | null>();
+    const titleCache = new Map<string, string>();
     return (doc: Obj) => {
       const id = doc.conversation_id;
       if (!cache.has(id)) {
         const chat = this.chat(id, user);
-        cache.set(id, chat ? this.projection(doc, user, chat) : null);
+        cache.set(id, chat ? this.projection(doc, user, chat, titleCache) : null);
       }
       return cache.get(id);
     };
   }
 
-  private source(id: string, user: string) {
-    return this.row(
-      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=? AND m.sender_type='user'",
+  private source(id: string, user: string, allowRepresentedPa = false) {
+    const candidate = this.row(
+      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=?",
       user,
       id,
     );
+    if (!candidate) return null;
+    if (candidate.sender_type === "user") return candidate;
+    if (
+      allowRepresentedPa &&
+      candidate.sender_type === "agent" &&
+      paPrincipal(this.db, String(candidate.conversation_id), String(candidate.id))
+    ) {
+      return candidate;
+    }
+    return null;
   }
 
   /** Return the sole eligible human peer ID when conversationId is a 1-on-1 direct chat with an Agent. */
@@ -800,7 +849,7 @@ export class TaskGraphService {
               conversation_id: next.conversation_id,
               graph_id: before?.graph_id ?? next.graph_id,
               node_id: n.id,
-              schedule_id: n.wait.schedule_id,
+              schedule_id: n.wait.schedule_id, bound_session_id: old.wait.session_id,
             });
             const nextMs = probe.next_check_at ? Date.parse(probe.next_check_at) : Number.NaN;
             if (
@@ -990,7 +1039,18 @@ export class TaskGraphService {
     if (chat !== null) this.writable(text(chat, "conversation_id"), user);
     if (action === "create" && !chat) fail("conversation_required", "Choose a writable conversation for the task");
     const before = action === "create" ? null : doc;
-    const source = actor.source_message_id ? this.source(actor.source_message_id, user) : null;
+    const actorIsPersonalAgent =
+      Boolean(delegatedOwner) ||
+      (actor.kind === "agent" &&
+        Boolean(
+          this.row(
+            "SELECT 1 FROM personal_agent_bindings WHERE agent_id=?",
+            actor.id,
+          ),
+        ));
+    const source = actor.source_message_id
+      ? this.source(actor.source_message_id, user, actor.kind === "agent" && !actorIsPersonalAgent)
+      : null;
     if (actor.source_message_id && !source) forbidden();
     const provenance = {
       agent_id: actor.kind === "agent" ? actor.id : null,
@@ -1370,106 +1430,170 @@ export class TaskGraphService {
     }catch(error){this.db.exec('ROLLBACK');throw error;}
     if(publish) {this.messaging.publishMessages(notices);this.execution?.changed({agent_ids:[agentId],conversation_ids:[]});}
   }
-  /** Deterministically close expired pure event_cue waiting nodes owned by an Agent without LLM wakeups.
+  /** Close expired event cues after checking any due fallback schedules without LLM wakeups.
    *
    * Args:
    *   actor: Authenticated Agent identity requesting expiry sweep.
    *   nowIso: Effective ISO timestamp (server clock in production; logical clock only in isolated E2E).
-   *   restrictedConversationId: When present (e.g. PA direct-write boundary), restrict mutations to this conversation.
+   *   restricted: Optional conversation ID or pure-owner-private policy limiting expiry mutations for PAs.
+   *   reauthorize: Recheck the requesting connection and its PA scope at commit time.
    * Returns:
    *   Count and identifiers of expired waiting nodes closed in this pass.
    */
-  expireDueEventCues(
+  async expireDueEventCues(
     actor: TaskGraphActor,
     nowIso: string,
-    restrictedConversationId?: string,
-  ): { expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null } {
+    restricted?: string | { ownerUserId?: string; allowConversation: (conversationId: string) => boolean },
+    reauthorize?: () => void,
+  ): Promise<{ expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null }> {
     if (actor.kind !== 'agent') forbidden();
     const nowMs = Date.parse(nowIso);
     if (!Number.isFinite(nowMs)) fail('invalid_arguments', 'now_iso must be a valid ISO timestamp');
     const agentUserId = this.messaging.agentUser(actor.id).id;
-    if (lifecycle(this.db, actor.id).desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
-    const notices: ChatMessage[] = [];
+    const generation = lifecycle(this.db, actor.id);
+    if (generation.desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
     const expiredNodes: { graph_id: string; node_id: string }[] = [];
-    const touchedConversations = new Set<string>();
     let nextExpiryMs: number | null = null;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const rows = this.rows(
-        "SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=? AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue' AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL",
-        actor.id,
-      );
-      for (const row of rows) {
-        const before = JSON.parse(row.document_json);
-        if (restrictedConversationId && before.conversation_id !== restrictedConversationId) continue;
-        const access = conversationAccess(this.db, before.conversation_id, agentUserId);
-        if (!access?.can_write || access.dissolved_at) continue;
-        const doc = structuredClone(before);
-        let changed = false;
-        for (const node of doc.nodes) {
-          if (node.status !== 'waiting') continue;
-          if (node.assignee?.type !== 'agent' || node.assignee.id !== actor.id) continue;
-          if (node.wait?.kind !== 'event_cue' || typeof node.wait.expires_at !== 'string') continue;
-          const expMs = Date.parse(node.wait.expires_at);
-          if (!Number.isFinite(expMs)) continue;
-          const nextCheckMs = typeof node.wait.next_check_at === 'string' ? Date.parse(node.wait.next_check_at) : NaN;
-          const effectiveAt = node.wait.schedule_id && Number.isFinite(nextCheckMs) ? Math.max(expMs, nextCheckMs) : expMs;
-          if (effectiveAt > nowMs) {
-            if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
-            continue;
-          }
-          if (node.wait.schedule_id && !Number.isFinite(nextCheckMs)) continue;
-          node.status = 'closed';
-          delete node.wait;
-          delete node.resume_request;
-          delete node.doing_wake;
-          node.updated_at = nowIso;
-          node.updated_by = actor.id;
-          node.updated_by_actor = { type: 'agent', id: actor.id };
-          node.change_note = EXPIRED_EVENT_CUE_CHANGE_NOTE;
-          expiredNodes.push({ graph_id: doc.graph_id, node_id: node.id });
-          changed = true;
-        }
-        if (changed) {
-          const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
-          this.save(next);
-          touchedConversations.add(doc.conversation_id);
-          const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
-          const liveRoot = this.liveThreadRoot(next) ?? undefined;
-          for (const notice of taskNotices(
-            next,
-            before,
-            actorLabel,
-            ref => this.identity(ref),
-            uid => this.canMention(doc.conversation_id, uid),
-            { kind: 'agent', id: actor.id },
-          )) {
-            notices.push(
-              this.messaging.persistTaskNotice(
-                doc.conversation_id,
-                agentUserId,
-                notice.content,
-                { ...notice.metadata, actor: { type: 'agent', id: actor.id } },
-                actor.id,
-                liveRoot,
-              ),
-            );
-          }
-        }
+    const restrictedConversationId = typeof restricted === 'string' ? restricted : null;
+    const candidates = (scheduledOnly = false) => this.rows(
+      `SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n
+       WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=?
+         AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue'
+         AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL AND (? IS NULL OR g.conversation_id=?)
+         AND (?=0 OR json_extract(n.value,'$.wait.schedule_id') IS NOT NULL)`,
+      actor.id, restrictedConversationId, restrictedConversationId, Number(scheduledOnly),
+    );
+    const canWrite = (doc: Obj) => {
+      if (typeof restricted === 'string' && doc.conversation_id !== restricted) return false;
+      if (restricted && typeof restricted === 'object' && !restricted.allowConversation(doc.conversation_id)) return false;
+      const access = conversationAccess(this.db, doc.conversation_id, agentUserId)
+        ?? (restricted && typeof restricted === 'object' && restricted.ownerUserId
+          ? conversationAccess(this.db, doc.conversation_id, restricted.ownerUserId)
+          : undefined);
+      return Boolean(access?.can_write && !access.dissolved_at);
+    };
+    type Target = { doc: Obj; node: Obj };
+    const targets: Target[] = [];
+    const deferred = new Map<string, number>();
+    const expectedRevisions = new Map<string, number>();
+    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, node.id]);
+    for (const row of candidates(true)) {
+      const doc = JSON.parse(row.document_json);
+      if (!canWrite(doc)) continue;
+      expectedRevisions.set(doc.graph_id, doc.revision);
+      for (const node of doc.nodes) {
+        const at = eventCueExpiry(node, actor.id);
+        if (at !== null && at <= nowMs && node.wait.schedule_id) targets.push({ doc, node });
       }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
     }
-    if (notices.length) {
-      try { this.messaging.publishMessages(notices); } catch { /* Durable events and relay are replayed. */ }
-    }
-    if (expiredNodes.length) {
+    const inspect = async ({ doc, node }: Target) => {
       try {
-        this.execution?.changed({ agent_ids: [actor.id], conversation_ids: [...touchedConversations] });
-      } catch { /* Reconnect performs a fresh read. */ }
+        const proof = await this.execution?.inspect({
+          agent_id: actor.id, conversation_id: doc.conversation_id, graph_id: doc.graph_id,
+          node_id: node.id, schedule_id: node.wait.schedule_id, bound_session_id: node.wait.session_id,
+        });
+        return scheduleExpiry(node.wait, node.wait.owner_agent_id === actor.id ? proof : undefined, nowMs);
+      } catch { return nowMs + 60_000; }
+    };
+    // Never wait for an unrelated RPC between a terminal confirmation and its
+    // write. The final pass handles local waits and computes the next wake.
+    const commit = (target?: Target) => {
+      const notices: ChatMessage[] = [];
+      const touchedConversations = new Set<string>();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (targets.length) reauthorize?.();
+        requireLifecycle(this.db, actor.id, generation.revision);
+        const rows = target
+          ? this.rows('SELECT * FROM task_graphs WHERE graph_id=?', target.doc.graph_id)
+          : candidates();
+        for (const row of rows) {
+          const before = JSON.parse(row.document_json);
+          if (!canWrite(before) || (target && before.revision !== target.doc.revision)) continue;
+          const doc = structuredClone(before);
+          let changed = false;
+          for (const node of doc.nodes) {
+            if (target && node.id !== target.node.id) continue;
+            let effectiveAt = eventCueExpiry(node, actor.id);
+            if (effectiveAt === null) continue;
+            if (!target && effectiveAt <= nowMs && node.wait.schedule_id) {
+              effectiveAt = doc.revision === expectedRevisions.get(doc.graph_id)
+                ? (deferred.get(key(doc, node)) ?? nowMs + 60_000)
+                : nowMs + 60_000;
+            }
+            if (effectiveAt > nowMs) {
+              if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
+              continue;
+            }
+            node.status = 'closed';
+            delete node.wait;
+            delete node.resume_request;
+            delete node.doing_wake;
+            node.updated_at = nowIso;
+            node.updated_by = actor.id;
+            node.updated_by_actor = { type: 'agent', id: actor.id };
+            node.change_note = EXPIRED_EVENT_CUE_CHANGE_NOTE;
+            expiredNodes.push({ graph_id: doc.graph_id, node_id: node.id });
+            changed = true;
+          }
+          if (changed) {
+            const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
+            this.save(next);
+            if (target) {
+              target.doc.revision = next.revision;
+              expectedRevisions.set(doc.graph_id, next.revision);
+            }
+            touchedConversations.add(doc.conversation_id);
+            const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
+            const liveRoot = this.liveThreadRoot(next) ?? undefined;
+            for (const notice of taskNotices(
+              next,
+              before,
+              actorLabel,
+              ref => this.identity(ref),
+              uid => this.canMention(doc.conversation_id, uid),
+              { kind: 'agent', id: actor.id },
+            )) {
+              notices.push(
+                this.messaging.persistTaskNotice(
+                  doc.conversation_id,
+                  agentUserId,
+                  notice.content,
+                  { ...notice.metadata, actor: { type: 'agent', id: actor.id } },
+                  actor.id,
+                  liveRoot,
+                ),
+              );
+            }
+          }
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+      if (notices.length) {
+        try { this.messaging.publishMessages(notices); } catch { /* Durable events and relay are replayed. */ }
+      }
+      if (touchedConversations.size) {
+        try {
+          this.execution?.changed({ agent_ids: [actor.id], conversation_ids: [...touchedConversations] });
+        } catch { /* Reconnect performs a fresh read. */ }
+      }
+    };
+    // Probe in bounded batches. Only terminal results that waited on peers
+    // need another read, since a schedule edit need not change graph revision.
+    for (let i = 0; i < targets.length; i += 8) {
+      const batch = targets.slice(i, i + 8);
+      const times = await Promise.all(batch.map(inspect));
+      for (const [index, target] of batch.entries()) {
+        let at = times[index]!;
+        if (at <= nowMs && batch.length > 1) at = await inspect(target);
+        if (at <= nowMs) commit(target);
+        else deferred.set(key(target.doc, target.node), at);
+      }
     }
+    commit();
     return {
       expired_count: expiredNodes.length,
       expired_nodes: expiredNodes,
@@ -1497,8 +1621,8 @@ export class TaskGraphService {
         check=(async()=>{
           try {
             if(!this.execution)throw Error();
-            const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id});
-            const valid=proof.valid&&proof.owner_agent_id===node.assignee.id&&proof.session_id===node.wait.session_id;
+            const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id,bound_session_id:node.wait.session_id});
+            const valid=proof.valid&&proof.owner_agent_id===node.assignee.id&&matchesWaitSession(node.wait,proof);
             return {
               health:{state:valid?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code},
               ...(valid&&typeof proof.next_check_at==='string'&&proof.next_check_at?{liveNextCheckAt:proof.next_check_at}:{}),
@@ -2020,7 +2144,8 @@ export class TaskGraphService {
     const liveRoot = this.liveThreadRoot(doc);
     const { owner_id: _owner, ...projected } = doc;
     projected.thread_root_id = liveRoot;
-    projected.conversation = this.projection(doc,user);
+    const titleCache = new Map<string, string>();
+    projected.conversation = this.projection(doc, user, undefined, titleCache);
     const nodes = new Map<string, Obj>();
     projected.nodes = doc.nodes.map((n: Obj) => {
       const chat = this.chat(n.last_chat_id, user),
@@ -2048,7 +2173,7 @@ export class TaskGraphService {
           return !match || !!this.chat(match[1], user);
         }),
         last_chat_id: chat?.id ?? null,
-        last_chat_title: chat?.title ?? null,
+        last_chat_title: chat ? this.chatTitle(chat, user, titleCache) : null,
       };
       nodes.set(n.id, projectedNode);
       return projectedNode;

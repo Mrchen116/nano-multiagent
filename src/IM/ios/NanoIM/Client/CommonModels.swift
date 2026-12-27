@@ -213,6 +213,10 @@ struct APIError: Error, LocalizedError, Sendable {
     var code: String? = nil
     var blocks: [CapabilityBlock] = []
     var credentialRequest: ChatCredentialRequest? = nil
+    var operationId: String? = nil
+    var changedKeys: [String] = []
+    var reason: String? = nil
+    var startedAt: String? = nil
     var errorDescription: String? {
         if let code {
             switch code {

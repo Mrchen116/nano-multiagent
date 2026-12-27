@@ -10,7 +10,12 @@ const sessionId = 'session';
 let promptId;
 let history = '';
 const memory = join(import.meta.dirname, 'memory');
-log({ cwd: process.cwd(), args: process.argv.slice(2), pid: process.pid });
+const args = process.argv.slice(2);
+const promptFileFlagIdx = args.findIndex(arg => arg === '--append-system-prompt-file' || arg === '--system-prompt-file');
+const promptFile = promptFileFlagIdx >= 0 && args[promptFileFlagIdx + 1]
+  ? readFileSync(args[promptFileFlagIdx + 1], 'utf8')
+  : undefined;
+log({ cwd: process.cwd(), args, pid: process.pid, ...(promptFile !== undefined ? { promptFile } : {}) });
 
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
@@ -68,10 +73,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   promptId = id;
   if (method === 'turn/start') answer({ turn: { id: 't' } });
-  if (mode === 'crash') process.exit(9);
+  if (mode === 'crash' || mode === 'restore-crash') process.exit(9);
   if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
   if (mode === 'disconnect') {
-    process.stdout.end();
+    log({ disconnected: process.pid });
+    if (process.platform === 'win32') process.stdout.write('disconnect\n');
+    else process.stdout.end();
     return;
   }
   if (mode === 'tool') {

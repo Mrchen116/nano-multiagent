@@ -1,7 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
+import type { DreamingScheduleState } from '../knowledge/dreaming-schedule.js';
 import { selectDreamingBatch, type DreamingReferences, type DreamingRequest, type SourceEvent } from './dreaming-sources.js';
 import type {
   MainAgentRuntime,
@@ -22,6 +23,7 @@ export interface LedgerSessionRecord {
   revision: string;
   cwd: string;
   ownerId: string;
+  ownerRef: string | null;
   configDirty: boolean;
   updatedAt: number;
 }
@@ -60,6 +62,20 @@ export interface LedgerWorkerChange {
   turnUsage?: { id: string; totalTokens: number | null };
 }
 
+export interface LedgerDreamingStateRecord extends DreamingScheduleState {
+  agentId: string;
+  integratedTaskContextIds: string[];
+  proactivitySignalsMd: string | null;
+  lastError: string | null;
+  updatedAt: number;
+}
+
+export interface LedgerWakeMemoryState {
+  memoryHash: string | null;
+  policyHash: string | null;
+  cliSessionId: string | null;
+}
+
 export interface LedgerDreamingRunRecord {
   runId: string;
   agentId: string;
@@ -79,7 +95,20 @@ export class HostEventLedger {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly pendingWorkerChanges = new Map<string, LedgerWorkerChange[]>();
-  private readonly pendingInboxDelivered = new Map<string, Set<string>>();
+
+  /** Read retired CLI sessions without registering the Agent or initializing a new ledger. */
+  static deletionSessionIds(agentHome: string, agentId: string): string[] {
+    const path = join(agentHome, 'cli-ledger.sqlite3');
+    for (const entry of [agentHome, path, path + '-wal', path + '-shm']) {
+      if (lstatSync(entry, {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error('Unexpected Agent Home link');
+    }
+    if (!lstatSync(path, {throwIfNoEntry:false})) return [];
+    const db = new DatabaseSync(path, {readOnly:true});
+    try {
+      const rows = db.prepare('SELECT session_id FROM sessions WHERE agent_id=? UNION SELECT child_session_id FROM dreaming_runs WHERE agent_id=?').all(agentId, agentId);
+      return rows.map(row => String(row.session_id));
+    } finally { db.close(); }
+  }
 
   constructor(readonly agentHome: string) {
     mkdirSync(agentHome, { recursive: true });
@@ -98,6 +127,7 @@ export class HostEventLedger {
         revision TEXT NOT NULL DEFAULT '',
         cwd TEXT NOT NULL DEFAULT '',
         owner_id TEXT NOT NULL DEFAULT '',
+        owner_ref TEXT,
         config_dirty INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
@@ -155,7 +185,49 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pending_inbox_delivered (
+        session_id TEXT NOT NULL,
+        input_id TEXT NOT NULL,
+        PRIMARY KEY (session_id, input_id)
+      );
+      CREATE TABLE IF NOT EXISTS turn_model_output (
+        session_id TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        last_output_seq INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, turn)
+      );
+      CREATE TABLE IF NOT EXISTS dreaming_state (
+        agent_id TEXT PRIMARY KEY,
+        activation_at INTEGER NOT NULL,
+        last_attempt INTEGER,
+        last_success_automatic INTEGER,
+        last_completed_cycle TEXT,
+        last_consolidated_cycle TEXT,
+        retry_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        integrated_task_context_ids_json TEXT NOT NULL DEFAULT '[]',
+        proactivity_signals_md TEXT,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL
+      );
     `);
+    const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: unknown }>;
+    if (!sessionColumns.some(col => col.name === 'owner_ref')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN owner_ref TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_memory_hash')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_memory_hash TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_policy_hash')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_policy_hash TEXT');
+    }
+    if (!sessionColumns.some(col => col.name === 'last_wake_cli_session_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN last_wake_cli_session_id TEXT');
+    }
+    const outputColumns = this.db.prepare('PRAGMA table_info(turn_model_output)').all() as Array<{ name?: unknown }>;
+    if (!outputColumns.some(col => col.name === 'last_output_seq')) {
+      this.db.exec('ALTER TABLE turn_model_output ADD COLUMN last_output_seq INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   /** Create or update a durable session header record. */
@@ -169,9 +241,14 @@ export class HostEventLedger {
     revision: string;
     cwd: string;
     ownerId: string;
+    ownerRef?: string | null;
   }): LedgerSessionRecord {
     const existing = this.getSession(params.sessionId);
     const now = Date.now();
+    const normalizedOwnerRef =
+      params.ownerRef !== undefined
+        ? (params.ownerRef && params.ownerRef.trim() ? params.ownerRef.trim() : null)
+        : (existing?.ownerRef ?? null);
     const record: LedgerSessionRecord = {
       sessionId: params.sessionId,
       agentId: params.agentId,
@@ -183,15 +260,18 @@ export class HostEventLedger {
       revision: params.revision,
       cwd: params.cwd,
       ownerId: params.ownerId,
+      ownerRef: normalizedOwnerRef,
       configDirty: existing?.configDirty ?? false,
       updatedAt: now,
     };
+    const existingWake = this.getWakeMemoryState(params.sessionId);
     this.db
       .prepare(`
         INSERT OR REPLACE INTO sessions (
           session_id, agent_id, conversation_id, main_runtime, cli_session_id,
-          model, reasoning_effort, revision, cwd, owner_id, config_dirty, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          model, reasoning_effort, revision, cwd, owner_id, owner_ref, config_dirty, updated_at,
+          last_wake_memory_hash, last_wake_policy_hash, last_wake_cli_session_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         record.sessionId,
@@ -204,10 +284,139 @@ export class HostEventLedger {
         record.revision,
         record.cwd,
         record.ownerId,
+        record.ownerRef,
         record.configDirty ? 1 : 0,
         record.updatedAt,
+        existingWake.memoryHash,
+        existingWake.policyHash,
+        existingWake.cliSessionId,
       );
     return record;
+  }
+
+  /** Read persisted proactive-wake memory/policy deduplication hashes for one session. */
+  getWakeMemoryState(sessionId: string): LedgerWakeMemoryState {
+    const row = this.db
+      .prepare('SELECT last_wake_memory_hash, last_wake_policy_hash, last_wake_cli_session_id FROM sessions WHERE session_id = ?')
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return { memoryHash: null, policyHash: null, cliSessionId: null };
+    return {
+      memoryHash: typeof row.last_wake_memory_hash === 'string' ? row.last_wake_memory_hash : null,
+      policyHash: typeof row.last_wake_policy_hash === 'string' ? row.last_wake_policy_hash : null,
+      cliSessionId: typeof row.last_wake_cli_session_id === 'string' ? row.last_wake_cli_session_id : null,
+    };
+  }
+
+  /** Persist proactive-wake memory/policy deduplication hashes for one session. */
+  setWakeMemoryState(sessionId: string, state: LedgerWakeMemoryState): void {
+    this.db
+      .prepare(`
+        UPDATE sessions
+        SET last_wake_memory_hash = ?, last_wake_policy_hash = ?, last_wake_cli_session_id = ?
+        WHERE session_id = ?
+      `)
+      .run(state.memoryHash, state.policyHash, state.cliSessionId, sessionId);
+  }
+
+  /** Read or initialize durable Dreaming scheduling, task-dedup, and private signal-pool state. */
+  getDreamingState(agentId: string): LedgerDreamingStateRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM dreaming_state WHERE agent_id = ?').get(agentId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    let integratedTaskContextIds: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row.integrated_task_context_ids_json ?? '[]'));
+      if (Array.isArray(parsed)) integratedTaskContextIds = parsed.filter((id): id is string => typeof id === 'string');
+    } catch {
+      integratedTaskContextIds = [];
+    }
+    return {
+      agentId: String(row.agent_id),
+      activationAt: Number(row.activation_at),
+      ...(row.last_attempt != null ? { lastAttempt: Number(row.last_attempt) } : {}),
+      ...(row.last_success_automatic != null ? { lastSuccessAutomatic: Number(row.last_success_automatic) } : {}),
+      ...(typeof row.last_completed_cycle === 'string' && row.last_completed_cycle ? { lastCompletedCycle: row.last_completed_cycle } : {}),
+      ...(typeof row.last_consolidated_cycle === 'string' && row.last_consolidated_cycle ? { lastConsolidatedCycle: row.last_consolidated_cycle } : {}),
+      ...(row.retry_at != null ? { retryAt: Number(row.retry_at) } : {}),
+      failures: Number(row.failures ?? 0),
+      integratedTaskContextIds,
+      proactivitySignalsMd: typeof row.proactivity_signals_md === 'string' ? row.proactivity_signals_md : null,
+      lastError: typeof row.last_error === 'string' ? row.last_error : null,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  /** Upsert durable Dreaming scheduling, task-dedup, and private signal-pool state. */
+  saveDreamingState(state: LedgerDreamingStateRecord): void {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO dreaming_state (
+          agent_id, activation_at, last_attempt, last_success_automatic,
+          last_completed_cycle, last_consolidated_cycle, retry_at, failures,
+          integrated_task_context_ids_json, proactivity_signals_md, last_error, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        state.agentId,
+        state.activationAt,
+        state.lastAttempt ?? null,
+        state.lastSuccessAutomatic ?? null,
+        state.lastCompletedCycle ?? null,
+        state.lastConsolidatedCycle ?? null,
+        state.retryAt ?? null,
+        state.failures,
+        JSON.stringify(state.integratedTaskContextIds.slice(-512)),
+        state.proactivitySignalsMd,
+        state.lastError,
+        state.updatedAt,
+      );
+  }
+
+  /** Read the private background proactivity observation pool stored in SQLite (never exposed in memory/). */
+  getProactivitySignals(agentId: string): string | null {
+    return this.getDreamingState(agentId)?.proactivitySignalsMd ?? null;
+  }
+
+  /** Persist or explicitly clear (`null`) the private proactivity observation pool in SQLite. */
+  setProactivitySignals(agentId: string, content: string | null, nowMs = Date.now()): void {
+    const existing = this.getDreamingState(agentId);
+    const normalized = content && content.trim().length > 0 ? content : null;
+    this.saveDreamingState({
+      agentId,
+      activationAt: existing?.activationAt ?? nowMs,
+      ...(existing?.lastAttempt !== undefined ? { lastAttempt: existing.lastAttempt } : {}),
+      ...(existing?.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: existing.lastSuccessAutomatic } : {}),
+      ...(existing?.lastCompletedCycle !== undefined ? { lastCompletedCycle: existing.lastCompletedCycle } : {}),
+      ...(existing?.lastConsolidatedCycle !== undefined ? { lastConsolidatedCycle: existing.lastConsolidatedCycle } : {}),
+      ...(existing?.retryAt !== undefined ? { retryAt: existing.retryAt } : {}),
+      failures: existing?.failures ?? 0,
+      integratedTaskContextIds: existing?.integratedTaskContextIds ?? [],
+      proactivitySignalsMd: normalized,
+      lastError: existing?.lastError ?? null,
+      updatedAt: nowMs,
+    });
+  }
+
+  /** Recover latest substantive business event timestamp across restarts for Dreaming quiet-gate evaluation. */
+  latestBusinessEventTime(agentId: string): number | undefined {
+    const row = this.db
+      .prepare(`
+        SELECT MAX(e.time) AS max_time
+        FROM events e JOIN sessions s ON s.session_id = e.session_id
+        WHERE s.agent_id = ?
+          AND (
+            e.type = 'tool/result'
+            OR (
+              e.type = 'user/message'
+              AND COALESCE(json_extract(e.payload_json, '$.source.channel'), '') NOT IN (
+                'proactive_review', 'proactive_nightly', 'heartbeat', 'dreaming-receipt'
+              )
+            )
+          )
+      `)
+      .get(agentId) as { max_time?: number | null } | undefined;
+    return typeof row?.max_time === 'number' && Number.isFinite(row.max_time) && row.max_time > 0
+      ? row.max_time
+      : undefined;
   }
 
   getSession(sessionId: string): LedgerSessionRecord | undefined {
@@ -235,6 +444,7 @@ export class HostEventLedger {
       revision: String(row.revision ?? ''),
       cwd: String(row.cwd ?? ''),
       ownerId: String(row.owner_id ?? ''),
+      ownerRef: typeof row.owner_ref === 'string' && row.owner_ref.trim() ? row.owner_ref.trim() : null,
       configDirty: Number(row.config_dirty) === 1,
       updatedAt: Number(row.updated_at ?? 0),
     };
@@ -367,6 +577,29 @@ export class HostEventLedger {
     };
   }
 
+  /** Persist durable proof that the model produced valid output at or after the latest session event seq. */
+  recordTurnModelOutput(sessionId: string, turn: number): void {
+    this.db
+      .prepare(`
+        INSERT INTO turn_model_output (session_id, turn, last_output_seq)
+        VALUES (?, ?, COALESCE((SELECT MAX(seq) FROM events WHERE session_id = ?), 0))
+        ON CONFLICT(session_id, turn) DO UPDATE SET last_output_seq = MAX(last_output_seq, excluded.last_output_seq)
+      `)
+      .run(sessionId, turn, sessionId);
+  }
+
+  /** Check whether `(sessionId, turn)` observed valid model output at or after `minSeq`. */
+  hasTurnModelOutput(sessionId: string, turn: number, minSeq = 0): boolean {
+    const flagged = this.db
+      .prepare('SELECT 1 FROM turn_model_output WHERE session_id = ? AND turn = ? AND last_output_seq >= ? LIMIT 1')
+      .get(sessionId, turn, minSeq);
+    if (flagged) return true;
+    const eventRow = this.db
+      .prepare("SELECT 1 FROM events WHERE session_id = ? AND turn = ? AND seq > ? AND type IN ('assistant/message', 'tool/call') LIMIT 1")
+      .get(sessionId, turn, minSeq);
+    return Boolean(eventRow);
+  }
+
   lookupInput(sessionId: string, inputId: string): {
     accepted: boolean;
     pending: boolean;
@@ -384,6 +617,7 @@ export class HostEventLedger {
     if (!row || row.status !== 'accepted') return { accepted: false, pending: false };
     const seq = Number(row.seq);
     const turn = Number(row.turn);
+    const hasModelOutput = this.hasTurnModelOutput(sessionId, turn, seq);
     const endRow = this.db
       .prepare("SELECT payload_json FROM events WHERE session_id = ? AND turn = ? AND type = 'turn/end' ORDER BY seq DESC LIMIT 1")
       .get(sessionId, turn) as { payload_json: string } | undefined;
@@ -395,6 +629,7 @@ export class HostEventLedger {
         consumedSeq: seq,
         turn,
         turns: [turn],
+        providerDelivered: hasModelOutput,
       };
     }
     const parsed = JSON.parse(endRow.payload_json) as { reason?: { kind?: string } };
@@ -407,7 +642,7 @@ export class HostEventLedger {
       turn,
       turns: [turn],
       terminal: { kind },
-      providerDelivered: kind === 'completed',
+      providerDelivered: kind === 'completed' || hasModelOutput,
       ...(kind === 'interrupted' ? { hostInterrupted: true } : {}),
     };
   }
@@ -453,16 +688,33 @@ export class HostEventLedger {
 
   recordInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
     if (!inputIds.length) return;
-    const set = this.pendingInboxDelivered.get(sessionId) ?? new Set<string>();
-    for (const id of inputIds) set.add(id);
-    this.pendingInboxDelivered.set(sessionId, set);
+    const stmt = this.db.prepare('INSERT OR IGNORE INTO pending_inbox_delivered (session_id, input_id) VALUES (?, ?)');
+    for (const id of inputIds) {
+      if (id) stmt.run(sessionId, id);
+    }
   }
 
   confirmInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
-    const set = this.pendingInboxDelivered.get(sessionId);
-    if (!set) return;
-    for (const id of inputIds) set.delete(id);
-    if (set.size === 0) this.pendingInboxDelivered.delete(sessionId);
+    if (!inputIds.length) return;
+    const stmt = this.db.prepare('DELETE FROM pending_inbox_delivered WHERE session_id = ? AND input_id = ?');
+    for (const id of inputIds) {
+      if (id) stmt.run(sessionId, id);
+    }
+  }
+
+  /** List durable unconfirmed `inboxDelivered` input IDs for one session (bounded page). */
+  listPendingInboxDelivered(sessionId: string, limit = 256): string[] {
+    const rows = this.db
+      .prepare('SELECT input_id FROM pending_inbox_delivered WHERE session_id = ? ORDER BY rowid ASC LIMIT ?')
+      .all(sessionId, limit) as Array<{ input_id: string }>;
+    return rows.map(row => String(row.input_id));
+  }
+
+  /** Check whether a session still has unconfirmed `inboxDelivered` acknowledgements. */
+  hasPendingInboxDelivered(sessionId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 FROM pending_inbox_delivered WHERE session_id = ? LIMIT 1').get(sessionId),
+    );
   }
 
   /** Read events strictly after `afterSeq` (default -1 so 0-based seq=0 is returned on initial sync). */
@@ -488,7 +740,7 @@ export class HostEventLedger {
     const normalizedAfter = Math.max(-1, afterSeq);
     const { events, throughSeq, more } = this.readEvents(sessionId, normalizedAfter);
     const workerChanges = this.pendingWorkerChanges.get(sessionId);
-    const inboxDelivered = stoppedRevision === undefined ? [...(this.pendingInboxDelivered.get(sessionId) ?? [])] : [];
+    const inboxDelivered = stoppedRevision === undefined ? this.listPendingInboxDelivered(sessionId) : [];
     return {
       durable: true,
       events,
@@ -692,7 +944,13 @@ export class HostEventLedger {
   }
 
   /** Freeze eligible facts in ledger insertion order, including paired host results from open turns. */
-  dreamingBatch(agentId: string, refs: DreamingReferences, policy?: SourceEligibility, request?: DreamingRequest) {
+  dreamingBatch(
+    agentId: string,
+    refs: DreamingReferences,
+    policy?: SourceEligibility,
+    request?: DreamingRequest,
+    excludeTaskContextIds?: ReadonlySet<string>,
+  ) {
     const rows = this.db.prepare(`
       SELECT e.session_id, s.conversation_id, e.turn, e.time, e.type, e.payload_json
       FROM events e JOIN sessions s ON s.session_id=e.session_id
@@ -709,7 +967,7 @@ export class HostEventLedger {
     `).iterate(agentId);
     const seen = this.db.prepare('SELECT 1 FROM dreaming_consumed WHERE source_key=?');
     return selectDreamingBatch(rows as unknown as Iterable<SourceEvent>, agentId, refs,
-      key => !!seen.get(key), policy, request);
+      key => !!seen.get(key), policy, request, excludeTaskContextIds);
   }
 
   /** Acknowledge only the frozen source keys, in a single durable SQLite operation. */
@@ -731,10 +989,14 @@ export class HostEventLedger {
     for (const r of rows) {
       const data = JSON.parse(r.payload_json) as Record<string, unknown>;
       if (r.type === 'user/message') {
-        const source = data.source as {channel?:string;kind?:string}|undefined;
+        const source = data.source as { channel?: string; kind?: string; represents?: { name?: string } } | undefined;
         if (source?.channel === 'inbox') continue;
         const text = extractTextFromBlocks(data.content);
-        const role = source?.kind === 'system' ? `system:${source.channel}` : 'user';
+        const role = source?.kind === 'system'
+          ? `system:${source.channel}`
+          : source?.kind === 'represented'
+            ? `user (represented${source.represents?.name ? `=${source.represents.name}` : ''})`
+            : 'user';
         if (text) lines.push(`[${role}] ${text.slice(0, 400)}`);
       } else if (r.type === 'assistant/message') {
         const msg = data.message as { content?: unknown } | undefined;
@@ -750,9 +1012,11 @@ export class HostEventLedger {
     return buf.subarray(buf.byteLength - maxBytes).toString('utf8');
   }
 
-  /** Export a human-readable session transcript to `<agentHome>/exports/<sessionId>.txt`. */
+  /** Export a human-readable session transcript to `<agentHome>/exports/<safeSessionId>.txt`. */
   exportTranscript(sessionId: string): string {
-    const outPath = join(this.agentHome, 'exports', `${sessionId}.txt`);
+    const safeStem = sessionId.replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_').replace(/[. ]+$/, '') || 'session';
+    const fileStem = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safeStem.split('.')[0] ?? safeStem) ? `_${safeStem}` : safeStem;
+    const outPath = join(this.agentHome, 'exports', `${fileStem}.txt`);
     mkdirSync(dirname(outPath), { recursive: true });
     const rows = this.db
       .prepare('SELECT seq, turn, time, type, payload_json FROM events WHERE session_id = ? ORDER BY seq ASC')

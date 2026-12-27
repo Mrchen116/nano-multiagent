@@ -309,4 +309,47 @@ final class MarkdownContentTests: XCTestCase {
         XCTAssertEqual(json["reply_to_message_id"] as? String, "m1")
         XCTAssertEqual(json["reply_quoted_text"] as? String, "lots of extra details")
     }
+
+    func testQuotedTextTruncationRespects1200UTF16GraphemeBoundariesAndPreservesSticker() throws {
+        // 1199 CJK chars (1199 UTF-16 units) + "😀" (2 UTF-16 units) = 1200 Characters but 1201 UTF-16 units.
+        let cjk1199PlusEmoji = String(repeating: "汉", count: 1199) + "😀"
+        XCTAssertEqual(cjk1199PlusEmoji.count, 1200)
+        XCTAssertEqual(cjk1199PlusEmoji.utf16.count, 1201)
+
+        let expected1199 = String(repeating: "汉", count: 1199)
+        let fromSelection = TaskTagMarkdownTextView.TaskTagUITextView.normalizedQuotedSelection(cjk1199PlusEmoji)
+        XCTAssertEqual(fromSelection, expected1199)
+        XCTAssertLessThanOrEqual(fromSelection.utf16.count, 1200)
+
+        // Exact 1200 UTF-16 units (1198 CJK + "😀") keeps the trailing emoji intact.
+        let exact1200 = String(repeating: "汉", count: 1198) + "😀"
+        XCTAssertEqual(exact1200.utf16.count, 1200)
+        XCTAssertEqual(ChatReply.truncateQuotedText(exact1200), exact1200)
+
+        // Compound ZWJ family emoji ("👨‍👩‍👧‍👦", 11 UTF-16 units) straddling the 1200 boundary is never torn apart,
+        // and trailing spaces left before the dropped cluster are trimmed cleanly.
+        let zwjBoundary = String(repeating: "a", count: 1194) + "  👨‍👩‍👧‍👦"
+        let truncatedZwj = ChatReply.truncateQuotedText(zwjBoundary)
+        XCTAssertEqual(truncatedZwj, String(repeating: "a", count: 1194))
+        XCTAssertLessThanOrEqual(truncatedZwj.utf16.count, 1200)
+
+        // availableReply(quotedText:) applies the same <= 1200 UTF-16 grapheme truncation AND preserves base.sticker (R1-W3).
+        let slacking = MessageSticker(pack_id: DefaultEmojiCatalog.defaultStickerPackID, sticker_id: "slacking")
+        let msg = ChatMessage(
+            id: "m_sticker_quote",
+            conversation_id: "c1",
+            sender: ActorRef(type: "user", id: "u1", display_name: "Alice"),
+            sender_user_id: "u1",
+            sender_type: "user",
+            content: "Original body",
+            sticker: slacking,
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-01-01T00:00:00Z"
+        )
+        let quotedReply = try XCTUnwrap(msg.availableReply(quotedText: cjk1199PlusEmoji))
+        XCTAssertEqual(quotedReply.quoted_text, expected1199)
+        XCTAssertLessThanOrEqual(quotedReply.quoted_text?.utf16.count ?? 0, 1200)
+        XCTAssertEqual(quotedReply.sticker, slacking)
+    }
 }

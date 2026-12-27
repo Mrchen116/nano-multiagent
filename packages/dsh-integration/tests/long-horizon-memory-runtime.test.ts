@@ -51,7 +51,6 @@ export function apply(ctx) {
         ['write', { file_path: stage + '/_index.md', content: '# Forbidden manual edit\\n' }],
         ['write', { file_path: stage + '/entities/alice.md', content: '---\\nid: alice\\ntype: person\\naliases: [Alice Chen, Product Manager]\\ndescription: Owns roadmap\\n---\\n\\n# Alice Chen\\n\\nEmail: alice@acme.io\\n' }],
         ['write', { file_path: stage + '/MEMORY.md', content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## 当前重点事项\\n\\n- 与 [Alice](entities/alice.md) 对齐路线图\\n' }],
-        ['bash', { description: 'Commit consolidated pages', command: 'git add -- MEMORY.md entities && git -c user.name=Nano -c user.email=memory@localhost commit -m m2-dream' }],
       ];
       const call = calls[step];
       if (call) {

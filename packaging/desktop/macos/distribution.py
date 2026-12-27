@@ -165,6 +165,7 @@ def prepare_archive(archive, tmp, identity):
 
 def verify_archive(archive, tmp, floor, requirement):
     found_node = False
+    found_git = False
     with tarfile.open(archive) as src:
         for item in src:
             binary = tmp / Path(item.name).name
@@ -177,9 +178,12 @@ def verify_archive(archive, tmp, floor, requirement):
             if "arm64" in output("lipo", "-archs", binary).split():
                 check_target(binary, floor)
                 found_node |= item.name == "bin/node"
+                found_git |= item.name == "git/bin/git"
             binary.unlink()
     if archive.name == ARCHIVES["runtime"] and not found_node:
         raise ValueError("Missing arm64 bin/node in the runtime seed")
+    if archive.name == ARCHIVES["runtime"] and not found_git:
+        raise ValueError("Missing arm64 git/bin/git in the runtime seed")
 
 
 def sign_candidate(candidate, target, identity, profile):
@@ -225,7 +229,7 @@ def sign_candidate(candidate, target, identity, profile):
         release.rename(target)
 
 
-def verify(directory, mode, team):
+def verify(directory, mode, team, *, lifecycle=False):
     dmg = directory / DMG
     manifest = read_json(directory / MANIFEST)
     verify_hash(dmg, manifest["installer"])
@@ -296,6 +300,15 @@ def verify(directory, mode, team):
             tmp / "Crewden.app",
             manifest["sha256"],
         )
+        if lifecycle:
+            # Only the mounted package, not the producer's build tree, is available.
+            run(
+                "bash",
+                Path(__file__).with_name("mac-candidate.sh"),
+                "lifecycle",
+                installed,
+                manifest["sha256"],
+            )
     # Mark the outer manifest only after the exact DMG passes the selected checks.
     manifest["macos_distribution"] = mode
     write_json(directory / MANIFEST, manifest)
@@ -310,6 +323,11 @@ def main():
     verifier = commands.add_parser("verify")
     verifier.add_argument("directory", type=Path)
     verifier.add_argument(
+        "--lifecycle",
+        action="store_true",
+        help="Exercise the host copied from this DMG before admitting the candidate",
+    )
+    verifier.add_argument(
         "--mode",
         choices=("unsigned-test", "unnotarized", "developer-id-notarized"),
         required=True,
@@ -323,7 +341,12 @@ def main():
             os.environ.get("MACOS_NOTARY_PROFILE", ""),
         )
     else:
-        verify(args.directory, args.mode, os.environ.get("MACOS_TEAM_ID", ""))
+        verify(
+            args.directory,
+            args.mode,
+            os.environ.get("MACOS_TEAM_ID", ""),
+            lifecycle=args.lifecycle,
+        )
 
 
 if __name__ == "__main__":

@@ -2,12 +2,13 @@ import { createServer } from 'node:http';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { gatewayState, processBirth } from '../src/lifecycle.js';
+import { downloadCommand, releaseCommand, releaseEnvironment, releasePreload } from './release-fixture.js';
 import { installedDesktopUpdate } from './desktop-update-fixture.js';
 import type { NodeUpdateOperation, ReleaseManifest } from '@nano/product-contracts';
 const exec = promisify(execFile);
@@ -30,9 +31,9 @@ it.each([false, true])('switches actual detached processes and verifies %s rollb
   })().catch(e => {res.statusCode = 500;res.end(String(e));}); }); });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   const port = (server.address() as {port: number}).port;
-  const bin = join(home, 'bin');
+  const windows = process.platform === 'win32';
   const cli = join(oldRoot, 'apps/node/lib/cli.js');
-  const environment = {...process.env, PATH: `${bin}:${process.env.PATH}`};
+  const environment = {...releaseEnvironment(home), NANO_TEST_AUTOSTART_DIR: join(home, 'autostart')};
   const runCli = (...args: string[]) => exec(process.execPath, [cli, ...args, '--config', config], {env: environment, timeout: 15000});
   // This fixture uses real OS processes, lifecycle stop, controller lease and detached worker.
   // Runtime/registration readiness is deliberately simulated; full DSH is covered by stack acceptance.
@@ -49,37 +50,81 @@ const release=await loadNodeRelease(root);const action=process.argv[2];
 if(action==='stop'){await manageGateway(config.path,config.value,'stop');}
 else if(action==='start'){
  if(${fail}&&release.version==='1.2.3')process.exit(2);
- const child=spawn(process.execPath,[entry,'run','--config',config.path],{detached:true,stdio:'ignore',env:process.env});child.unref();
- const until=Date.now()+5000;let ready=false;while(Date.now()<until){const s=await gatewayState(config.path);if(s?.ready){ready=true;break;}await new Promise(r=>setTimeout(r,50));}if(!ready)process.exit(3);
+ const win=process.platform==='win32';
+ const child=win
+   ? spawn(join(dirname(entry),'GatewayHost.exe'),['serve',config.path,'2000'],{detached:true,stdio:'ignore',windowsHide:true})
+   : spawn(process.execPath,[entry,'run','--config',config.path],{detached:true,stdio:'ignore'});
+ child.unref();
+ const until=Date.now()+5000;let ready=false;while(Date.now()<until){const s=await gatewayState(config.path);if(s?.ready){ready=true;break;}await new Promise(r=>setTimeout(r,50));}if(!ready){child.kill();process.exit(3);}
 }else{
  const state={pid:process.pid,process_start:await processBirth(process.pid),config_path:config.path,ready:true,connected:true,runtime_pid:process.pid,entry,node_exec:process.execPath,release};
  const updater=new NodeUpdater(config,{prepare:async()=>true,resume:async()=>{}});await updater.start();
  await atomicPrivate(join(dirname(config.path),'.gateway-state.json'),state);
- const timer=setInterval(()=>{},1000);process.on('SIGTERM',async()=>{clearInterval(timer);await updater.close();await rm(join(dirname(config.path),'.gateway-state.json'),{force:true});process.exit(0);});
+ const timer=setInterval(()=>{},1000);const stop=async()=>{clearInterval(timer);await updater.close();await rm(join(dirname(config.path),'.gateway-state.json'),{force:true});process.exit(0);};
+ process.on('SIGTERM',stop);
+ if(process.platform==='win32')process.stdin.on('data',chunk=>{if(chunk.toString().trim()==='stop')void stop();});
 }
 `;
   try {
-    await mkdir(dirname(config), {recursive: true}); await mkdir(dirname(cli), {recursive: true}); await mkdir(bin);
+    await mkdir(dirname(config), {recursive: true}); await mkdir(dirname(cli), {recursive: true});
     await writeFile(config, JSON.stringify({node:{node_id:'fixture',user_id:'owner'}, im_service:{url:`http://127.0.0.1:${port}`,token:'token'},agents:[],llm:{default_model:'',providers:[]},gateway:{autostart:false,startup_timeout_seconds:3}}));
     const oldManifest: ReleaseManifest = {version:'1.2.2',source_commit:'a'.repeat(40),sha256:'b'.repeat(64),package:'nano-node.tgz',node_major:24,pnpm_version:'11.7.0',updater_protocol:1,data_epoch:1,download_url:'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.2/nano-node.tgz'};
-    for (const [file, value] of Object.entries({'package.json':{type:'module'},'.nano-release.json':{source_commit:'a'.repeat(40),updater_protocol:1,data_epoch:1},'.release-manifest.json':oldManifest})) await writeFile(join(oldRoot,file),JSON.stringify(value));
-    await writeFile(cli,program);
-    const payload=join(home,'payload');await mkdir(join(payload,'apps/node/lib'),{recursive:true});
-    await writeFile(join(payload,'apps/node/lib/cli.js'),program);await writeFile(join(payload,'package.json'),'{"type":"module"}');
-    await writeFile(join(payload,'.nano-release.json'),JSON.stringify({source_commit:'c'.repeat(40),updater_protocol:1,data_epoch:1}));
-    const archive=join(home,'fixture.tgz');execFileSync('tar',['-czf',archive,'-C',payload,'.']);
-    const target={...oldManifest,version:'1.2.3',source_commit:'c'.repeat(40),sha256:createHash('sha256').update(await readFile(archive)).digest('hex'),download_url:'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/nano-node.tgz'};
+    const payload = join(home, 'payload');
+    const release = async (root: string, manifest: ReleaseManifest) => {
+      await mkdir(join(root, 'apps/node/lib'), {recursive:true});
+      await writeFile(join(root, 'apps/node/lib/cli.js'), program);
+      await writeFile(join(root, 'package.json'), '{"type":"module"}');
+      await writeFile(join(root, '.nano-release.json'), JSON.stringify({
+        source_commit:manifest.source_commit, updater_protocol:1, data_epoch:1,
+      }));
+      if (windows) {
+        const base = new URL('.', manifest.download_url).href;
+        Object.assign(manifest, {
+          platform:'win32-x64', package:'windows-x64.json', size:1200, download_url:base+'windows-x64.json',
+          installer:{size:2000, sha256:'e'.repeat(64), download_url:base+'Crewden-Setup-x64.exe'},
+        });
+        await mkdir(join(root, 'runtime'));
+        await copyFile(process.execPath, join(root, 'runtime/node.exe'));
+        await copyFile(resolve('apps/node/lib/GatewayHost.exe'), join(root, 'apps/node/lib/GatewayHost.exe'));
+        await writeFile(join(root, '.ready'), manifest.sha256);
+      }
+      if (windows || root === oldRoot) await writeFile(join(root, '.release-manifest.json'), JSON.stringify(manifest));
+    };
+    const target = {...oldManifest, version:'1.2.3', source_commit:'c'.repeat(40), sha256:'d'.repeat(64),
+      download_url:'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/nano-node.tgz'};
+    await release(oldRoot, oldManifest);
+    await release(payload, target);
+    if (windows) {
+      // Only the external bootstrap is simulated. The worker validates the prepared
+      // release and the real GatewayHost selects it from the live switch lease.
+      await releaseCommand(home, 'crewden', `
+        require('node:assert/strict').deepEqual(args, ['prepare', 'http://127.0.0.1:${port}', '${target.sha256}']);
+        fs.renameSync(dir+'/payload', dir+'/releases/'+args[2]);
+      `);
+    } else {
+      const archive=join(home,'fixture.tgz');
+      execFileSync('tar',['-czf',archive,'-C',payload,'.']);
+      target.sha256=createHash('sha256').update(await readFile(archive)).digest('hex');
+      await mkdir(join(home,'tooling/node_modules/pnpm/bin'),{recursive:true});
+      await writeFile(join(home,'tooling/node_modules/pnpm/bin/pnpm.cjs'),'');
+      await downloadCommand(home, target.download_url, archive);
+    }
     operation={id:'op',request_id:'req',node_id:'fixture',owner_id:'owner',node_epoch:1,target,state:'requested',cancel_requested:false,relay_gated:false,updated_at:new Date().toISOString()};
-    await mkdir(join(home,'tooling/node_modules/pnpm/bin'),{recursive:true});await writeFile(join(home,'tooling/node_modules/pnpm/bin/pnpm.cjs'),'');
-    await writeFile(join(bin,'curl'),`#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2);if(!a.includes('${target.download_url}'))process.exit(8);fs.copyFileSync(${JSON.stringify(archive)},a[a.indexOf('-o')+1]);`);await chmod(join(bin,'curl'),0o700);
     await runCli('start');const before=(await gatewayState(config))!;
-    await exec(process.execPath,[resolve('apps/node/lib/update-worker.js'),config,'op'],{env:environment,timeout:25000});
-    expect(operation.state).toBe(fail?'rolled_back':'succeeded');
+    const {stderr} = await exec(process.execPath,[...releasePreload,resolve('apps/node/lib/update-worker.js'),config,'op'],{env:environment,timeout:25000});
+    expect(operation.state, stderr).toBe(fail?'rolled_back':'succeeded');
     const after=(await gatewayState(config))!;
     expect(after.pid).not.toBe(before.pid);expect(await processBirth(before.pid)).toBeUndefined();
     expect(after.release?.sha256).toBe(fail?oldManifest.sha256:target.sha256);
+    if (windows) {
+      const active = JSON.parse(await readFile(join(dirname(config), '.windows-active.json'),'utf8'));
+      expect(active.sha256).toBe(after.release?.sha256);
+      await expect(readFile(join(dirname(config), '.windows-switch.json'))).rejects.toMatchObject({code:'ENOENT'});
+    }
     expect(phases).toContain('switching');expect(phases).toContain(fail?'rolling_back':'verifying');
-  } finally { await runCli('stop').catch(()=>{});server.close();await rm(home,{recursive:true,force:true}); }
+  } finally { server.close();
+    if (await gatewayState(config)) await runCli('stop');
+    await rm(home, {recursive:true, force:true, maxRetries:5}); }
 }, 40000);
 
 it.each([false, true])('updates desktop-darwin-arm64 split archives, reuses cached runtime, updates .desktop-active.json, and rolls back on failure (%s)', async (fail) => {

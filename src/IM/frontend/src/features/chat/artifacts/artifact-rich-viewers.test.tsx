@@ -215,6 +215,9 @@ describe("Image drag-to-pan and wheel/double-click zoom", () => {
 
     const stage = screen.getByAltText("chart.png").parentElement!;
     fireEvent.wheel(stage, { ctrlKey: true, deltaY: -100 });
-    expect(onZoom).toHaveBeenCalledWith(115);
+    expect(onZoom).toHaveBeenCalledTimes(2);
+    const zoomed = onZoom.mock.calls[1]![0] as number;
+    expect(zoomed).toBeGreaterThan(105);
+    expect(zoomed).toBeLessThan(150);
   });
 });

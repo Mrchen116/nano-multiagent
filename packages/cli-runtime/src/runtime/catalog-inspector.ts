@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load as parseYaml } from 'js-yaml';
-import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
+import { normalizeSkillDenylist, type AgentConfiguration, type ExternalCliMainRuntime } from '@nano/product-contracts';
 import { definitionsForRole, effectiveFeatures, isComputerUseSkillActive } from '@nano/product-contracts/capabilities';
 import { buildCliMainSystemPrompt } from './prompt-builder.js';
 
@@ -12,6 +12,9 @@ export interface CatalogToolItem {
 
 export interface CatalogSkillItem {
   name: string;
+  description?: string;
+  path?: string;
+  source?: string;
 }
 
 export interface CliConfigurationCatalog {
@@ -167,9 +170,9 @@ export function cliMainToolsForConfig(config: AgentConfiguration): string[] {
   return [...new Set(filtered)];
 }
 
-async function scanSkillNamesFromRoot(rootPath: string): Promise<string[]> {
+async function scanSkillsFromRoot(rootPath: string, source: string): Promise<CatalogSkillItem[]> {
   if (!rootPath || !existsSync(rootPath)) return [];
-  const names: string[] = [];
+  const items: CatalogSkillItem[] = [];
   let entries;
   try {
     entries = await readdir(rootPath, { withFileTypes: true });
@@ -177,20 +180,32 @@ async function scanSkillNamesFromRoot(rootPath: string): Promise<string[]> {
     return [];
   }
   for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const skillMd = join(rootPath, entry.name, 'SKILL.md');
     if (!existsSync(skillMd)) continue;
     try {
       const content = await readFile(skillMd, 'utf8');
       const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-      const parsed = match ? (parseYaml(match[1]!) as { name?: unknown } | null) : null;
+      const parsed = match ? (parseYaml(match[1]!) as { name?: unknown; description?: unknown } | null) : null;
       const name = typeof parsed?.name === 'string' && parsed.name.trim() ? parsed.name.trim() : entry.name;
-      names.push(name);
+      const description = typeof parsed?.description === 'string' ? parsed.description.trim() : '';
+      items.push({ name, description, path: skillMd, source });
     } catch {
-      names.push(entry.name);
+      items.push({ name: entry.name, description: '', path: skillMd, source });
     }
   }
-  return names;
+  return items;
+}
+
+function isCliCatalogSkillVisible(mode: 'global' | 'single_thread', name: string, source: string): boolean {
+  if (DSH_ONLY_CLI_SKILLS.has(name)) return false;
+  if (name === 'nano-ecosystem' && (source !== 'builtin' || mode !== 'global')) return false;
+  if (name === 'nano-proactive-care' && (source !== 'builtin' || mode !== 'global')) return false;
+  if (name === 'nano-event-source-development' && (source !== 'builtin' || mode !== 'global')) return false;
+  if (name === 'nano-computer-use' && source !== 'builtin') return false;
+  if (name === 'conversation-skill-distiller' && mode === 'global') return false;
+  return true;
 }
 
 /**
@@ -218,25 +233,24 @@ export class CliCatalogInspector {
       },
       defs,
     );
-    const seenAll = new Set<string>();
-    const seenActive = new Set<string>();
+    const seenAll = new Map<string, CatalogSkillItem>();
+    const seenActive = new Map<string, CatalogSkillItem>();
     for (const root of config.skillRoots ?? []) {
-      const names = await scanSkillNamesFromRoot(root.path);
-      for (const name of names) {
-        if (DSH_ONLY_CLI_SKILLS.has(name)) continue;
-        seenAll.add(name);
+      const items = await scanSkillsFromRoot(root.path, root.source);
+      for (const item of items) {
+        if (!isCliCatalogSkillVisible(mode, item.name, root.source)) continue;
+        if (!seenAll.has(item.name)) seenAll.set(item.name, item);
         if (root.audience === 'computer_use' && !computerSkillActive) continue;
-        seenActive.add(name);
+        if (!seenActive.has(item.name)) seenActive.set(item.name, item);
       }
     }
-    const all = [...seenAll].sort().map(name => ({ name }));
+    const all = [...seenAll.values()].sort((a, b) => a.name.localeCompare(b.name));
     const denied = new Set(
-      config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : [],
+      config.skillSelection?.mode === 'explicit_denylist' ? normalizeSkillDenylist(config.skillSelection.names) : [],
     );
-    const enabled = [...seenActive]
-      .sort()
-      .filter(name => !denied.has(name))
-      .map(name => ({ name }));
+    const enabled = [...seenActive.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .filter(item => !denied.has(item.name));
     return { all, enabled };
   }
 

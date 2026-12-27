@@ -1,5 +1,6 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
-import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, type FeatureDependency} from '@nano/product-contracts/capabilities';
+import {normalizeSkillDenylist} from '@nano/product-contracts';
+import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, normalizeLegacyScheduleTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
 import {requireDenylistMode} from './control.js';
 import type {Connection} from './gateway.js';
@@ -54,8 +55,8 @@ export function settingsReadCurrent(ctx: ImContext, before: Row, after: Row, con
 
 /** Project configuration names and resolved selections, never the full optional catalog. */
 export function configurationDisplay(profile: Row, capabilities: Row, derivedCurrent = true): Row {
-  const configuredSkills: string[] = (JSON.parse(profile.skills_json) ?? []).filter((name: string) => name !== 'skill-creator');
-  const configuredTools: string[] = JSON.parse(profile.tool_allowlist_json) ?? [];
+  const configuredSkills: string[] = normalizeSkillDenylist(JSON.parse(profile.skills_json) ?? []);
+  const configuredTools: string[] = normalizeLegacyScheduleTools(JSON.parse(profile.tool_allowlist_json) ?? []);
   const mode = requireDenylistMode(profile.skills_selection_mode, `agent_profiles(${profile.agent_id})`);
   const skills: Row[] = capabilities.skills ?? [];
   const tools: Row[] = capabilities.tools ?? [];
@@ -138,6 +139,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
     inherited_approval_rules:derivedCurrent ? capabilities.inherited_approval_rules ?? null : null,
+    ...(capabilities.guardrail !== undefined ? { guardrail: capabilities.guardrail } : {}),
     ...(workMode === 'global' ? {execution_mode: profile.execution_mode ?? 'super'} : {}),
     worker_policy: rawWorkerPolicy,
     revoked_runtimes: revokedRuntimes,

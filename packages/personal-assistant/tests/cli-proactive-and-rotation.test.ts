@@ -60,6 +60,28 @@ describe('External CLI proactive nightly handoff and NodeStore session rotation'
     expect(cliGlobalPrompt).toContain('/home/g1/proactive/pending-handoff-<target>.md');
     expect(cliGlobalPrompt).toContain('do NOT write into memory/');
 
+    const winPaPrompt = renderProactiveNightlyWake({
+      localTime: '2026-07-01T03:30:00+08:00',
+      quietMinutes: 45,
+      quietHours: true,
+      personal: true,
+      mainRuntime: 'codex',
+      agentHome: 'C:\\Users\\alice\\.nanoassistant\\agents\\pa',
+    });
+    expect(winPaPrompt).toContain('C:\\Users\\alice\\.nanoassistant\\agents\\pa\\proactive\\pending-morning-brief.md');
+    expect(winPaPrompt).not.toContain('agents\\pa/proactive');
+
+    const winGlobalPrompt = renderProactiveNightlyWake({
+      localTime: '2026-07-01T03:30:00+08:00',
+      quietMinutes: 45,
+      quietHours: true,
+      personal: false,
+      mainRuntime: 'antigravity',
+      agentHome: 'D:\\NanoData\\agents\\eng-1',
+    });
+    expect(winGlobalPrompt).toContain('D:\\NanoData\\agents\\eng-1\\proactive\\pending-handoff-<target>.md');
+    expect(winGlobalPrompt).not.toContain('eng-1/proactive');
+
     expect(
       isProactivePlanningEnabled({
         agentId: 'pa-cli',

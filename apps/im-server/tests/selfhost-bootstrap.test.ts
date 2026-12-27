@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { expectPrivateFile, grantInheritedGuestRead, expectInheritedGuestRead } from './helpers/private-file.js';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -32,7 +34,6 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     };
     const secretFile = join(dir, '.im_jwt_secret');
     expect(existsSync(secretFile)).toBe(true);
-    expect(statSync(secretFile).mode & 0o777).toBe(0o600);
     const persisted = readFileSync(secretFile, 'utf8').trim();
     expect(persisted.length).toBeGreaterThanOrEqual(32);
 
@@ -49,6 +50,7 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     expect(setupRes.statusCode).toBe(201);
     const cookieHeader = String(setupRes.headers['set-cookie']).split(';')[0]!;
     await app1.close();
+    expectPrivateFile(secretFile);
 
     // Restart with the same data directory and still no IM_JWT_SECRET env var.
     const app2 = (await createServer({ dbPath, publicUrl: 'http://localhost:8011' })) as FastifyInstance & {
@@ -75,6 +77,29 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     }
   });
 
+  it.runIf(process.platform === 'win32')('isolates new secrets from inherited access and leaves existing files alone', () => {
+    delete process.env.IM_JWT_SECRET;
+    delete process.env.IM_PUBLIC_MODE;
+    const dir = temporaryDirectory('im 密钥 ');
+    const db = join(dir, 'im.db');
+    const secret = join(dir, '.im_jwt_secret');
+    grantInheritedGuestRead(dir);
+    const control = join(dir, 'control');
+    writeFileSync(control, 'control');
+    expectInheritedGuestRead(control);
+    expect(resolveSecret(db)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expectPrivateFile(secret);
+
+    const existing = join(dir, 'existing');
+    mkdirSync(existing);
+    const existingPath = join(existing, '.im_jwt_secret');
+    const fixture = 'synthetic-existing-secret-for-test-only';
+    writeFileSync(existingPath, fixture);
+    expect(resolveSecret(join(existing, 'im.db'))).toBe(fixture);
+    expect(readFileSync(existingPath, 'utf8')).toBe(fixture);
+    expectInheritedGuestRead(existingPath);
+  });
+
   it('keeps explicit env precedence, public-mode enforcement, :memory: isolation, and corrupted secret failure', () => {
     const dir = temporaryDirectory('im-secret-rules-');
     const dbPath = join(dir, 'im.sqlite3');
@@ -99,23 +124,35 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     // Unwritable data directory must fail loudly.
     const readonlyDir = join(dir, 'readonly');
     mkdirSync(readonlyDir, { mode: 0o500 });
+    // Deny adding files on the temporary directory only. The Windows read-only flag does not do this.
+    if (process.platform === 'win32') {
+      const account = execFileSync('whoami.exe', {encoding:'utf8'}).trim();
+      execFileSync('icacls.exe', [readonlyDir, '/deny', account + ':(WD)']);
+    }
     try {
       expect(() => resolveSecret(join(readonlyDir, 'im.sqlite3'))).toThrow(/unable to persist IM JWT secret/);
     } finally {
-      chmodSync(readonlyDir, 0o700);
+      if (process.platform !== 'win32') chmodSync(readonlyDir, 0o700);
     }
   });
 });
 
 describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSockets', () => {
-  it('pairs localhost and 127.0.0.1 on the same port while blocking cross-port and foreign origins', async () => {
+  it('pairs localhost, 127.0.0.1, and [::1] on the same port while blocking cross-port and foreign origins', async () => {
     expect(allowedBrowserOrigins('http://localhost:8011', '')).toEqual([
       'http://localhost:8011',
       'http://127.0.0.1:8011',
+      'http://[::1]:8011',
     ]);
     expect(allowedBrowserOrigins('http://127.0.0.1:9000', '')).toEqual([
       'http://127.0.0.1:9000',
       'http://localhost:9000',
+      'http://[::1]:9000',
+    ]);
+    expect(allowedBrowserOrigins('http://[::1]:7000', '')).toEqual([
+      'http://[::1]:7000',
+      'http://localhost:7000',
+      'http://127.0.0.1:7000',
     ]);
     expect(allowedBrowserOrigins('https://im.example.com', '')).toEqual(['https://im.example.com']);
 
@@ -140,6 +177,7 @@ describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSo
       const csp = String(htmlRes.headers['content-security-policy'] ?? '');
       expect(csp).toContain('ws://localhost:8011');
       expect(csp).toContain('ws://127.0.0.1:8011');
+      expect(csp).toContain('ws://[::1]:8011');
 
       const badOriginRes = await app.inject({
         method: 'POST',
@@ -192,13 +230,23 @@ describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSo
         ws.once('error', reject);
       });
 
-      const foreignClose = await new Promise<number>(resolve => {
+      const foreignStatus = await new Promise<number>((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${actualPort}/im/ws/user?ticket=ignored`, {
           headers: { origin: 'https://evil.example' },
         });
-        ws.once('close', code => resolve(code));
+        ws.once('open', () => {
+          ws.terminate();
+          reject(new Error('foreign WS origin should be rejected before HTTP 101 upgrade'));
+        });
+        ws.once('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        ws.once('error', err => {
+          if (!String(err.message).includes('Unexpected server response')) reject(err);
+        });
       });
-      expect(foreignClose).toBe(1008);
+      expect(foreignStatus).toBe(403);
 
       const trajForeignClose = await new Promise<number>(resolve => {
         const ws = new WebSocket(

@@ -189,12 +189,14 @@
     "userMenu": {
       "newAgent": "新建 Agent",
       "nodes": "节点",
-      "models": "AI 模型与 API",
+      "models": "模型",
       "account": "账号",
-      "policies": "用量与团队规则",
+      "policies": "存储容量",
       "language": "语言",
       "downloadApps": "下载客户端",
-      "signOut": "退出登录"
+      "signOut": "退出登录",
+      "settings": "设置",
+      "teamManagement": "团队管理"
     },
     "home": "Crewden 工作空间"
   },
@@ -223,17 +225,19 @@
     "sections": {
       "account": "账号",
       "accountSubtitle": "头像、昵称与登录安全",
-      "nodes": "我的电脑",
-      "nodesSubtitle": "连接运行助手的电脑",
-      "models": "AI 模型与 API",
-      "modelsSubtitle": "模型接入与 API 密钥配置",
-      "policies": "用量与团队规则",
-      "policiesSubtitle": "附件存储用量与团队运行预设",
+      "nodes": "节点",
+      "nodesSubtitle": "连接和管理运行助手的节点",
+      "models": "模型",
+      "modelsSubtitle": "模型服务与接入配置",
+      "policies": "存储容量",
+      "policiesSubtitle": "查看服务附件占用与成员用量",
       "companySubtitle": "成员审批与团队访问权限",
       "downloadAppsSubtitle": "获取 macOS、Windows 与手机客户端",
       "language": "语言",
       "notifications": "通知",
-      "signOut": "退出登录"
+      "signOut": "退出登录",
+      "generalSubtitle": "语言、显示与本机偏好",
+      "usageSubtitle": "匿名活跃与产品使用趋势"
     },
     "language": {
       "en": "English",
@@ -269,21 +273,27 @@
       "account": "账号"
     },
     "models": {
-      "title": "AI 模型与 API",
-      "subtitle": "配置助手使用的 AI 模型与 API 密钥。",
-      "backToModels": "← AI 模型与 API"
+      "title": "模型",
+      "subtitle": "配置助手使用的模型服务与接入密钥。",
+      "backToModels": "← 模型",
+      "reviewConflictTitle": "请核对电脑上的最新配置",
+      "reviewConflictBody": "另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。",
+      "reviewUnconfirmedTitle": "请求超时或连接中断，保存结果尚未确认",
+      "reviewUnconfirmedBody": "无法确认上次保存是否已生效。上方表单仍是你的草稿，请先核对电脑上的最新配置后再决定是否重新提交。",
+      "reviewReconnectTitle": "电脑已重新连接，请核对最新配置",
+      "reviewReconnectBody": "编辑期间与电脑的连接曾中断。上方表单仍是你的草稿，请先核对电脑上的最新配置后再保存。"
     },
     "nodes": {
       "title": "节点",
       "subtitle": "管理已连接的节点及更新。",
-      "loading": "电脑加载中…",
+      "loading": "节点加载中…",
       "empty": "还没有绑定节点",
       "emptyBody": "绑定节点后，就可以在上面运行和管理自己的 Agent。",
       "bindStart": "在你的节点上启动 Gateway，并连接到此 IM。",
       "bindConfirm": "打开 Gateway 提供的绑定链接，用当前账号确认绑定。",
       "refresh": "刷新节点",
       "refreshing": "正在刷新…",
-      "loadFailed": "电脑加载失败，请重试。",
+      "loadFailed": "节点加载失败，请重试。",
       "aliasLabel": "节点名称",
       "liveSnapshot": "连接信息",
       "allSaved": "已保存",
@@ -354,6 +364,21 @@
         "notifications": "启用桌面通知",
         "notificationsHint": "标签未激活时,Agent 回复完成会弹出系统通知。"
       },
+      "display": {
+        "heading": "界面与显示",
+        "subtitleWeb": "管理当前浏览器的界面语言。",
+        "subtitleDesktop": "管理本机界面语言与显示比例。",
+        "language": "界面语言",
+        "languageSystem": "跟随系统（{{current}}）",
+        "languageHint": "切换后立即生效。",
+        "zoom": "界面缩放",
+        "zoomHint": "调整主窗口显示比例。",
+        "zoomOut": "缩小界面",
+        "zoomIn": "放大界面",
+        "zoomSelect": "选择界面缩放比例",
+        "zoomReset": "重置",
+        "zoomSaveError": "保存界面缩放失败，请稍后重试。"
+      },
       "actions": {
         "save": "保存",
         "saveAccount": "保存修改",
@@ -395,12 +420,12 @@
       },
       "linked": {
         "heading": "关联管理",
-        "computers": "我的电脑",
-        "summary": "已连接 {{count}} 台电脑",
-        "summary_one": "已连接 {{count}} 台电脑",
-        "summary_other": "已连接 {{count}} 台电脑",
-        "empty": "连接电脑后即可运行助手。",
-        "manage": "管理电脑"
+        "computers": "我的节点",
+        "summary": "已连接 {{count}} 个节点",
+        "summary_one": "已连接 {{count}} 个节点",
+        "summary_other": "已连接 {{count}} 个节点",
+        "empty": "尚未连接运行助手的节点。",
+        "manage": "管理节点"
       },
       "security": {
         "heading": "登录与安全",
@@ -435,8 +460,8 @@
       }
     },
     "policies": {
-      "title": "用量与团队规则",
-      "subtitle": "查看实际附件存储用量，维护团队运行与安全策略预设。",
+      "title": "存储容量",
+      "subtitle": "查看当前服务的真实附件存储占用与各成员使用明细。",
       "loading": "加载中…",
       "fields": {
         "defaultModel": "默认模型",
@@ -465,7 +490,7 @@
       "presetsSubtitle": "保存的是预设值，尚未接入执行。",
       "notAppliedTitle": "这些预设目前不会改变实际运行",
       "notAppliedHint": "模型、轮次、审计、限流、附件大小和留存预设目前仅保存记录。实际模型在助手设置中管理；实际附件限制以服务端为准。",
-      "manageModels": "管理 AI 模型与 API",
+      "manageModels": "管理模型",
       "groups": {
         "runtime": {
           "title": "运行预设",
@@ -492,7 +517,8 @@
         "rate_limit_per_min": "记录期望的每用户每分钟消息上限。",
         "max_attachment_size_mb": "记录期望值；不决定实际上传限制。",
         "retention_days": "记录期望留存时长；不会据此自动删除消息。"
-      }
+      },
+      "adminOnly": "仅团队管理员可查看存储容量。"
     },
     "surface": {
       "unchanged": "尚未修改",
@@ -505,16 +531,37 @@
       "positiveInteger": "请输入大于或等于 1 的整数。"
     },
     "capacity": {
-      "subtitle": "当前实际用量，与下方预设分开管理。",
+      "subtitle": "当前服务的真实附件占用与各成员使用情况。",
       "occupied": "已占用",
       "available": "可上传",
       "remaining": "剩余",
       "members": "可见账号用量 · {{count}} 人",
       "visibility": "仅列出你有权查看的账号，用量之和可能小于全服务。",
       "empty": "可见账号暂无附件用量。",
-      "failed": "暂时无法读取存储用量。预设仍可单独查看和编辑。",
+      "failed": "暂时无法读取存储用量，请稍后重试。",
       "fullHint": "存储已满，新的附件上传将暂停，文字聊天仍可使用。",
       "refresh": "刷新用量"
+    },
+    "center": {
+      "title": "设置",
+      "ariaLabel": "设置中心导航",
+      "personalGroup": "个人与本机",
+      "teamGroup": "团队管理",
+      "account": "账号与安全",
+      "generalDesktop": "通用与桌面",
+      "generalWeb": "通用与显示",
+      "nodes": "节点",
+      "models": "模型",
+      "remoteAccess": "多设备与远程连接",
+      "company": "团队与成员",
+      "storage": "存储容量",
+      "usage": "产品使用统计"
+    },
+    "general": {
+      "desktopTitle": "通用与桌面",
+      "desktopSubtitle": "界面显示、全局网络代理、客户端更新与本机偏好",
+      "webTitle": "通用与显示",
+      "webSubtitle": "管理界面语言与显示偏好"
     }
   },
   "agents": {
@@ -524,8 +571,8 @@
       "retained": "已保留当前功能需要的能力，其余选择已取消",
       "activeTasks": "还有进行中或等待中的任务，请先暂停或结束这些任务，再关闭 Task",
       "activeSchedules": "还有生效中的定时任务，请先停用或删除这些安排，再关闭 Cron",
-      "providedByPlugin": "此工具由插件「{{plugin}}」提供，请在「插件」页关闭",
-      "providedByPluginGeneric": "此工具由当前 Agent 已启用的插件提供，请在「插件」页关闭",
+      "providedByPlugin": "此工具由插件「{{plugin}}」提供，请在「插件」页停用或卸载",
+      "providedByPluginGeneric": "此工具由当前 Agent 已启用的插件提供，请在「插件」页停用或卸载",
       "pluginRequiresManager": "此工具由插件「{{plugin}}」提供，需先开启「插件开发与管理」或 plugin_manager",
       "pluginRequiresManagerGeneric": "此 Agent 插件工具需先开启「插件开发与管理」或 plugin_manager",
       "fixed": "这是当前模式的基础能力，不能关闭",
@@ -554,7 +601,11 @@
       "selectPrompt": "选择一个 Agent",
       "selectHint": "选择一个 Agent 以查看或编辑其配置。",
       "openChatPending": "正在打开直聊…",
-      "editPages": {"config": "助手设置", "abilities": "能力管理", "automation": "自动化"},
+      "editPages": {
+        "config": "助手设置",
+        "abilities": "能力管理",
+        "automation": "自动化"
+      },
       "leaveTitle": "「{{page}}」有未保存的修改",
       "leaveBody": "离开后，这些修改将丢失。",
       "discardAndLeave": "放弃修改并离开",
@@ -959,10 +1010,11 @@
         "widenScopeGlobalToTeamBody": "确认将该全局助手切换为「团队公开」？切换后全体团队成员可发现并私聊该助手，且可查看其完整全局工作记录（Work 与执行轨迹），此前的私有任务记录也将对团队可见。",
         "widenScopeThreadBody": "确认放宽该助手的协作范围？放宽后授权范围内的同事可发现并向该助手发起会话；你此前的私有单聊历史不会向其他成员公开。",
         "widenScopeConfirm": "确认放宽并保存",
-        "paTeamEngineNotice": "助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。",
-        "paPrivateEngineNotice": "建议使用内置引擎（LLM API），协作时可多一道隐私检查。使用外部引擎时，请留意转发给你其他助手的内容。",
-        "paUnknownEngineNotice": "如果使用外部引擎，Crewden 不会在助手回复同事前额外检查私人信息。建议使用内置引擎（LLM API）获得这项保护。",
-        "paEnginePrivacyDetails": "外部引擎可以直接使用，无需另配 API。Crewden 不会额外检查收到的外部消息或发出的内容。即使设为私有，转发给你名下团队公开或项目级助手的内容也没有这道检查。电脑和聊天权限仍然生效。",
+        "paTeamEngineNotice": "你当前选了「团队公开」，同事可以直接找助手聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。",
+        "paTeamEngineSavedNotice": "助手当前对团队公开，同事可以直接找它聊天。由于这台电脑还没配模型 API，助手对外回复前暂时没有额外的 AI 隐私复查。",
+        "paPrivateEngineNotice": "当前只有你能找到这个助手，日常可放心使用。以后如果想开启团队协作，或希望它在操作电脑、转发内容给其他公开助手前多一层 AI 把关，随时配一个轻量模型 API 即可。",
+        "paUnknownEngineNotice": "助手当前对团队公开，但尚未配置模型 API，对外回复前暂时没有额外的 AI 隐私复查。",
+        "paEnginePrivacyDetails": "日常权限控制始终生效——如果主要自己用，可以把协作范围改为「私有」（仅自己可见），或随时在设置里限定它能看的聊天。需要和同事协作时，配一个轻量模型 API 即可自动开启把关。",
         "runtimeSwitchTitle": "确认切换主运行引擎？",
         "runtimeSwitchBody": "切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。",
         "runtimeSwitchConfirm": "确认切换并保存",
@@ -1223,6 +1275,8 @@
       "这个时间范围内没有派工记录。": "这个时间范围内没有派工记录。",
       "未发起模型请求": "未发起模型请求",
       "查看 Dreaming 轨迹": "查看 Dreaming 轨迹",
+      "校验修复反馈": "校验修复反馈",
+      "结果回执": "结果回执",
       "轮次耗时": "轮次耗时",
       "无 token 消耗": "无 token 消耗",
       "部分完成": "部分完成",
@@ -1260,6 +1314,10 @@
       "思考": "思考",
       "Agent 正文": "Agent 正文",
       "工作记录存在缺口": "工作记录存在缺口",
+      "节点当前离线，仅展示轻量预览；节点上线后可查看完整内容": "节点当前离线，仅展示轻量预览；节点上线后可查看完整内容",
+      "内容已截断": "内容已截断",
+      "内容已截断（原大小 {{kb}} KB）": "内容已截断（原大小 {{kb}} KB）",
+      "原大小": "原大小",
       "加载更多过程": "加载更多过程",
       "本页正文已持久摄取": "本页正文已持久摄取",
       "原草稿 · 未发送": "原草稿 · 未发送",
@@ -1383,7 +1441,7 @@
       "description": "管理助手安装的插件，按需启用或停用。",
       "refresh": "刷新插件",
       "scope": "哪些助手能用这些插件？",
-      "scopeHelp": "只有这位助手能使用。停用会保留安装包，你可以在「能力管理」里单独调整工具权限。",
+      "scopeHelp": "只有这位助手能使用。停用会保留安装包；如需关闭该插件提供的工具，请在此页停用或卸载插件。",
       "loading": "正在读取插件…",
       "unavailable": "暂时无法读取插件状态",
       "operationFailed": "插件更改失败",
@@ -1424,7 +1482,43 @@
       "inheritedLastKnown": "跟随节点 · 上次确认值",
       "conflict": "设置已在别处更新，你的修改尚未保存。",
       "catalogUnavailable": "当前已不可用：{{names}}。请调整后保存。",
-      "featureUnknown": "状态未确认"
+      "featureUnknown": "状态未确认",
+      "itemApplying": "生效中",
+      "itemWaitingIdle": "等待生效",
+      "itemWaitingIdleHint": "当前回复结束后生效，可先离开",
+      "itemVerifying": "核对中",
+      "itemVerifyingHint": "正在核对是否生效…",
+      "itemApplied": "✓ 已生效",
+      "itemAllowedNeedsPermission": "已允许 · 需本机授权",
+      "itemTurnedOff": "✓ 已关闭",
+      "itemFailed": "未生效",
+      "itemFailedHint": "本次修改未生效，可重试或取消",
+      "needsPermission": "需本机授权",
+      "desktopPermissionsTitle": "需要 Mac 系统权限",
+      "desktopPermissionsStartingTitle": "正在准备桌面控制",
+      "desktopPermissionsRecoveryTitle": "桌面控制组件暂未启动",
+      "desktopPermissionsReady": "Mac 桌面控制权限已就绪",
+      "desktopPermissionsNeedBothLocal": "{{agent}}可以操作网页。要让它看见窗口并操作 Mac 应用，还需要开启「屏幕录制」和「辅助功能」。",
+      "desktopPermissionsNeedBothRemote": "{{agent}}可以操作网页。要让它看见窗口并操作 Mac 应用，请前往「{{computer}}」开启「屏幕录制」和「辅助功能」。",
+      "desktopPermissionsNeedScreenLocal": "{{agent}}可以操作网页。要让它看见 Mac 应用窗口，还需要开启「屏幕录制」。",
+      "desktopPermissionsNeedScreenRemote": "{{agent}}可以操作网页。要让它看见 Mac 应用窗口，请前往「{{computer}}」开启「屏幕录制」。",
+      "desktopPermissionsNeedAccessibilityLocal": "{{agent}}可以操作网页。要让它操作 Mac 应用，还需要开启「辅助功能」。",
+      "desktopPermissionsNeedAccessibilityRemote": "{{agent}}可以操作网页。要让它操作 Mac 应用，请前往「{{computer}}」开启「辅助功能」。",
+      "desktopPermissionsCheckHintLocal": "在系统设置中勾选「{{appName}}」即可，切回 Crewden 后会自动生效。",
+      "desktopPermissionsCheckHintRemote": "请在「{{computer}}」的系统设置 → 隐私与安全性中勾选「{{appName}}」。",
+      "desktopPermissionsStarting": "{{agent}}可以操作网页。正在自动准备 Mac 桌面控制组件…",
+      "desktopPermissionsUnavailable": "{{agent}}可以操作网页。{{computer}}上的桌面控制组件暂未启动，请重试恢复。",
+      "desktopPermissionsOpenSettings": "打开系统设置",
+      "desktopPermissionsOpening": "正在打开…",
+      "desktopPermissionsOpenFailed": "未能打开系统设置，请手动打开「系统设置 → 隐私与安全性」。",
+      "desktopPermissionsRetry": "重试",
+      "desktopPermissionsRetrying": "正在恢复…",
+      "desktopPermissionsRetryFailed": "暂未恢复桌面控制组件，请稍后重试。",
+      "desktopPermissionsRefresh": "刷新状态",
+      "desktopPermissionsAccessibility": "辅助功能",
+      "desktopPermissionsScreenRecording": "屏幕录制",
+      "desktopPermissionsRecheck": "重新检测",
+      "desktopPermissionsChecking": "检测中…"
     },
     "redesign": {
       "workMode": "工作模式",
@@ -1457,6 +1551,24 @@
     }
   },
   "chat": {
+    "workspaceLayout": {
+      "resizeList": "拖拽调整会话列表宽度（双击恢复默认）",
+      "resizeThread": "拖拽调整话题栏宽度（双击恢复默认）",
+      "resizeSidebar": "拖拽调整右侧工作台宽度（双击恢复默认）",
+      "collapseList": "收起会话列表",
+      "collapseListShortcut": "收起列表 ({{shortcut}})",
+      "expandList": "展开会话列表",
+      "expandListShortcut": "展开列表 ({{shortcut}})",
+      "pullRestoreSplit": "拉出左侧分栏",
+      "expandThread": "展开话题",
+      "expandThreadShortcut": "展开话题 ({{shortcut}})",
+      "restoreSplit": "恢复分栏",
+      "restoreSplitShortcut": "恢复分栏 (Esc)",
+      "backToMainChat": "切回主聊天",
+      "openSidebar": "展开右侧工作台",
+      "closeSidebar": "收起右侧工作台",
+      "expandWideTable": "展开话题查看宽表"
+    },
     "browserVersion": {
       "title": "请更新浏览器以打开聊天",
       "description": "当前浏览器版本过低，无法显示聊天。请将 Safari 更新至 16.4 或更高版本，或在电脑上用最新版 Chrome 打开 Crewden。",
@@ -1515,6 +1627,8 @@
       "searchTitle": "搜索",
       "exitSearch": "返回会话列表",
       "offlineEmpty": "当前离线，恢复连接后加载会话",
+      "soloStartingEmpty": "正在启动本机服务，就绪后自动加载会话",
+      "soloFailedEmpty": "本机服务尚未启动，重试恢复后加载会话",
       "clearSearch": "清空搜索",
       "searchHint": "搜索会话和聊天记录",
       "noSearchResults": "没有找到相关结果",
@@ -1742,6 +1856,13 @@
       "reply": "回复",
       "thread": "在话题中回复",
       "threadTitle": "话题",
+      "threadScrollToStart": "点击回到话题开头",
+      "threadRename": "修改话题标题",
+      "threadRenamePlaceholder": "输入话题标题（最多 60 字）",
+      "threadRenameSave": "保存",
+      "threadRenameCancel": "取消",
+      "threadRenameInvalid": "请输入 1 至 60 字的单行标题",
+      "threadRenameError": "修改话题标题失败，请重试",
       "threadReplies": "{{n}} 条话题",
       "threadMessage": "查看消息",
       "threadViewAll": "查看全部 {{n}} 条回复",
@@ -1808,12 +1929,15 @@
       "clearLocalText": "清除本机聊天文字",
       "clearLocalTextError": "清除失败，请重试。",
       "offlineHistory": "当前离线，恢复连接后读取消息历史",
+      "soloStartingHistory": "正在启动本机服务，就绪后自动读取消息历史",
+      "soloFailedHistory": "本机服务尚未启动，重试恢复后读取消息历史",
       "olderReplies": "加载更早回复",
       "earlierContext": "加载更早消息",
       "laterContext": "加载后续消息",
       "latestContext": "回到最新消息",
       "historyLoading": "正在加载更早消息…",
       "historyEnd": "没有更早消息了",
+      "unreadDivider": "以下为新消息",
       "toolCall": "次工具调用",
       "toolCalls": "次工具调用",
       "process": "过程",
@@ -1894,14 +2018,19 @@
       "agentChannels": "外部通道",
       "agentChannelsWithName": "{{name}} · 外部通道",
       "nodes": "节点管理",
+      "nodeDetail": "节点详情",
       "pairBrowser": "连接日常 Chrome",
+      "usage": "使用统计",
       "models": "模型服务",
+      "remoteAccess": "多设备与远程连接",
       "company": "成员管理",
-      "policies": "用量与规则",
+      "policies": "存储容量",
       "account": "账号设置",
       "people": "同事",
+      "personProfile": "同事资料",
       "onboarding": "初始化引导",
-      "bindConfirm": "确认设备绑定"
+      "bindConfirm": "确认设备绑定",
+      "general": "通用与桌面"
     },
     "groupSettings": {
       "title": "群聊信息",
@@ -2528,20 +2657,46 @@
   "realtime": {
     "agentReadOnly": "助手设置暂时只读。",
     "reconnecting": "正在恢复实时更新。",
+    "policyRejected": "服务器连续拒绝实时连接，稍后将自动重试。",
     "cooldown": "实时更新繁忙，稍后自动重试。",
+    "replaced": "已在其他设备或窗口连接，当前页面实时更新已暂停。",
     "retrying": "正在恢复连接…",
     "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
-    "signInAgain": "重新登录"
+    "networkProxy": "网络代理",
+    "signInAgain": "重新登录",
+    "soloStartup": {
+      "starting": "正在启动本机服务，可先浏览历史记录与撰写草稿…",
+      "startingWithPhase": "正在启动本机服务（{{phase}}，已等待 {{seconds}} 秒），可先浏览历史记录与撰写草稿…",
+      "startingSlow": "本机服务仍在启动中（已等待 {{seconds}} 秒），首次启动或杀毒软件扫描可能耗时较长（最长等待约 {{minutes}} 分钟），期间可先浏览历史记录与撰写草稿。",
+      "startingSlowWithPhase": "本机服务仍在启动中（{{phase}}，已等待 {{seconds}} 秒），首次启动或杀毒软件扫描可能耗时较长（最长等待约 {{minutes}} 分钟），期间可先浏览历史记录与撰写草稿。",
+      "failed": "本机服务启动失败，可先浏览已缓存的历史记录与撰写草稿，请查看本机日志或重试启动。",
+      "failedWithError": "本机服务启动失败（{{error}}），当前仍可浏览已缓存的历史记录与撰写草稿。",
+      "syncingAfterReady": "本机服务已就绪，正在同步最新消息…",
+      "retry": "重试",
+      "retryStart": "重试启动",
+      "viewLogs": "查看本机日志",
+      "hideLogs": "收起日志",
+      "soloLogLabel": "本机工作区日志",
+      "hostLogLabel": "桌面宿主日志",
+      "noLogsYet": "暂无可展示的本机日志，请稍后重试查看。",
+      "phases": {
+        "preparing_runtime": "准备运行环境",
+        "launching_im": "启动本机工作区服务",
+        "waiting_im_ready": "等待本机服务就绪",
+        "connecting_node": "连接本机节点"
+      }
+    }
   },
   "onboarding": {
     "continue": "继续设置助手",
     "team": "团队资格",
     "bindNext": "继续设置模型和助手",
     "bindWaiting": "已确认，等待节点完成连接…",
-    "transferHistory": "设备、助手及助手工作历史将转交给当前账号；私人助手进入接收人的本机团队。原私人聊天、附件和任务不会转交。",
+    "transferHistory": "设备、助手及助手工作历史将转交给当前账号；私人助手进入接收人的私有空间。原私人聊天、附件和任务不会转交。",
     "bindTitle": "连接你的节点",
     "bindDescription": "确认后，此节点会连接到你的本机团队，用于运行你创建的助手。",
+    "bindDescriptionTeam": "确认后，此节点会连接到你的团队，用于运行你创建的助手。",
     "bindAccept": "确认连接此节点",
     "bindAccount": "当前登录账号",
     "bindComplete": "账号和节点均已确认。",
@@ -2588,11 +2743,11 @@
     },
     "switching": {
       "title": "正在更新",
-      "body": "电脑即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
+      "body": "节点即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
     },
     "verifying": {
       "title": "正在确认连接",
-      "body": "新版本正在连接，消息会在电脑恢复后继续处理。"
+      "body": "新版本正在连接，消息会在节点恢复后继续处理。"
     },
     "rolling_back": {
       "title": "正在恢复原版本",
@@ -2600,7 +2755,7 @@
     },
     "succeeded": {
       "title": "已更新",
-      "body": "电脑已连接，助手可以继续工作。"
+      "body": "节点已连接，助手可以继续工作。"
     },
     "cancelled": {
       "title": "已取消更新",
@@ -2616,15 +2771,15 @@
     },
     "interrupted": {
       "title": "更新已中断",
-      "body": "更新进程已停止。电脑在线时可重新尝试更新。"
+      "body": "更新进程已停止。节点在线时可重新尝试更新。"
     },
     "recovery_required": {
-      "title": "需要恢复电脑",
-      "body": "电脑尚未恢复。聊天和文件已保留，请在这台电脑上运行恢复命令。"
+      "title": "需要恢复节点",
+      "body": "节点尚未恢复。聊天和文件已保留，请在该设备上运行恢复命令。"
     },
     "offline": {
-      "title": "电脑上线后可更新",
-      "body": "在这台电脑上打开 Crewden 后，再回来更新。"
+      "title": "节点上线后可更新",
+      "body": "在该设备上打开 Crewden 后，再回来更新。"
     },
     "current": {
       "title": "已是最新版本",
@@ -2632,7 +2787,7 @@
     },
     "legacy": {
       "title": "启用按钮更新",
-      "body": "这台电脑需要完成一次升级，以后即可在这里点击更新。"
+      "body": "该节点需要完成一次升级，以后即可在这里点击更新。"
     },
     "source": {
       "title": "源码部署",
@@ -2663,8 +2818,8 @@
   },
   "computers": {
     "operatingSystem": "系统平台",
-    "reconnectAction": "重新连接这台电脑",
-    "recoveryBody": "电脑尚未恢复。请在这台电脑上重新打开 Crewden，聊天和文件会保留。",
+    "reconnectAction": "重新连接此节点",
+    "recoveryBody": "节点尚未恢复。请在该设备上重新打开 Crewden，聊天和文件会保留。",
     "windows": {
       "unavailable": "Windows 安装包暂不可用",
       "unavailableHelp": "当前服务尚未提供可用的 Windows 安装入口。你可以稍后回来继续。",
@@ -2684,16 +2839,16 @@
       "online": "现在可以为此节点连接模型。"
     },
     "account": "我的账号",
-    "summary": "共 {{total}} 台 · {{online}} 台在线",
-    "subtitle": "你的电脑与助手",
-    "connect": "连接电脑",
-    "connected": "运行助手的电脑",
+    "summary": "共 {{total}} 个节点 · {{online}} 个在线",
+    "subtitle": "管理运行助手的节点",
+    "connect": "连接节点",
+    "connected": "运行助手的节点",
     "private": "仅你可见",
-    "unnamed": "未命名电脑",
+    "unnamed": "未命名节点",
     "viewDetails": "查看{{name}}详情",
     "details": "详情",
-    "detailsTitle": "电脑详情",
-    "backToList": "返回电脑列表",
+    "detailsTitle": "节点详情",
+    "backToList": "返回节点列表",
     "recoveryTitle": "恢复与安装",
     "lastVersion": "上次版本",
     "assistantCount_zero": "暂无助手",
@@ -2701,23 +2856,23 @@
     "assistantCount_other": "{{count}} 个助手",
     "assistantCount": "{{count}} 个助手",
     "lastSeen": "上次在线于 {{time}}",
-    "reconnect": "启动电脑上的 Crewden 即可重新连接",
+    "reconnect": "在该节点设备上打开 Crewden 以重新连接",
     "noConnection": "暂无连接记录",
-    "help": "在电脑上保持 Crewden 运行，助手才能继续工作。",
-    "emptyTitle": "连接第一台电脑",
-    "emptyBody": "在电脑上安装并启动 Crewden，就能让助手开始工作。",
+    "help": "保持节点在线运行，助手就能持续为你工作。",
+    "emptyTitle": "连接你的第一个节点",
+    "emptyBody": "在设备上安装并打开 Crewden 即可运行助手。",
     "loadHelp": "请检查网络连接，然后重新试一次。",
     "stale": "刷新失败，以下是上次读取的状态。",
-    "name": "电脑名称",
+    "name": "节点名称",
     "rename": "重命名",
     "saveName": "保存名称",
-    "nameRequired": "请输入电脑名称",
+    "nameRequired": "请输入节点名称",
     "saveFailed": "暂时无法保存，请稍后重试。输入已保留。",
-    "saved": "电脑名称已更新",
-    "offlineManage": "请在这台电脑上打开 Crewden。重新连接后，就可以改名或创建助手。",
-    "updateManage": "电脑恢复后可改名或创建助手。",
+    "saved": "节点名称已更新",
+    "offlineManage": "请在该设备上打开 Crewden，恢复在线后可重命名或创建助手。",
+    "updateManage": "节点恢复在线后可重命名或创建助手。",
     "lastOnline": "最后在线",
-    "assistantsHere": "这台电脑上的助手",
+    "assistantsHere": "此节点上的助手",
     "noAssistants": "还没有助手",
     "assistantsFailed": "暂时无法读取助手列表",
     "createAssistant": "创建助手",
@@ -2725,11 +2880,11 @@
     "id": "节点 ID",
     "connectionLog": "连接记录",
     "noError": "无异常记录",
-    "notFound": "这台电脑已不在列表中，请返回刷新。",
+    "notFound": "该节点已不在列表中，请返回并刷新。",
     "releaseReady": "Crewden {{version}} 已就绪",
     "updateStages": "更新阶段",
-    "continueOnComputer": "到这台电脑上继续",
-    "getStarted": "让助手开始工作",
+    "continueOnComputer": "在此设备上继续",
+    "getStarted": "为助手连接一个节点",
     "recoveryOn": "请在「{{name}}」上完成以下步骤。电脑恢复连接后，页面会更新状态。",
     "connectBody": "在你想运行助手的设备上安装 Crewden，再用当前账号确认连接。",
     "installFailed": "暂时无法读取安装说明，请重试。",
@@ -2741,13 +2896,13 @@
     "openTerminal": "打开这台电脑上的终端。",
     "giveInstructions": "复制说明，发给 Agent 完成安装。",
     "pasteCommand": "粘贴安装命令，按提示完成安装。",
-    "confirmBinding": "在浏览器确认绑定，回到电脑列表。",
-    "returnAfterRecovery": "等待电脑重新连接，然后回到列表查看状态。",
+    "confirmBinding": "在浏览器确认绑定，回到节点列表。",
+    "returnAfterRecovery": "等待节点重新连接，然后回到列表查看状态。",
     "copyInstructions": "复制安装说明",
     "copyCommand": "复制安装命令",
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",
     "platforms": "支持 macOS / Linux，Windows 可在 WSL 中运行。",
-    "refreshList": "已在电脑上完成，刷新列表",
+    "refreshList": "已完成配置？刷新节点列表",
     "agentInstructions": "请帮我安装或恢复 Crewden 节点，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
     "stage": {
       "prepare": "准备",
@@ -2755,7 +2910,7 @@
       "switch": "切换"
     },
     "agentRecoveryInstructions": "请帮我恢复此节点上的 Crewden。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
-    "title": "我的电脑"
+    "title": "节点"
   },
   "pa": {
     "firstChatTitle": "从一件小事开始",
@@ -2832,10 +2987,13 @@
   },
   "firstUse": {
     "eyebrow": "欢迎来到你的本机团队",
+    "remoteEyebrow": "欢迎来到你的团队",
+    "remoteEyebrowNamed": "欢迎来到 {{teamName}}",
     "title": "你的个人助手，从这里开始。",
     "intro": "先给助手准备一个工作位置，再聊聊你想做的事。我们一步一步来。",
     "setupTitle": "为助手准备一个位置",
     "accountReady": "账号已创建，本机团队已就绪",
+    "remoteAccountReady": "账号已创建，团队已就绪",
     "done": "已完成",
     "continue": "继续设置助手",
     "resume": "不用一次做完，随时回来接着设置。",

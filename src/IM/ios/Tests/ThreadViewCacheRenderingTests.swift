@@ -107,8 +107,8 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         }
         let livePayload = try makeThreadPageData(root: root, replies: replies)
         await transport.setThreadResponse(livePayload)
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
-        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
+        XCTAssertNotNil(store.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
 
         // Re-enter the thread while the network request is held mid-flight.
         await transport.resetRecordedRequests()
@@ -163,7 +163,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
                 try await repo.cacheTaskCards([try makeTaskCardSummary()])
             }
             await primingTransport.setThreadResponse(livePayload)
-            _ = try await primingStore.readThreadPage(conversationID: "c1", rootID: "r1")
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
             primingStore.stop()
         }
 
@@ -171,7 +171,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         let (coldStore, coldTransport) = try await makeStore(directory: rootDir)
         defer { coldStore.stop() }
         await coldStore.loadSeed()
-        XCTAssertNil(coldStore.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"),
+        XCTAssertNil(coldStore.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"),
                      "Cold launch must start with empty in-memory LRU")
 
         await coldTransport.hold("/im/v1/conversations/c1/threads/r1", result: .success(livePayload))
@@ -185,7 +185,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         XCTAssertTrue(diskPainted, "Cold-start online open MUST paint v13 SQLite cache immediately while HTTP is in flight")
         XCTAssertFalse(hasVisibleLoadingIndicator(in: host.view), "Must not show loading spinner once v13 disk cache loads")
         // Disk cache read should also warm the in-memory LRU immediately.
-        let warmed = try XCTUnwrap(coldStore.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
+        let warmed = try XCTUnwrap(coldStore.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
         XCTAssertEqual(warmed.replies.count, 5)
         XCTAssertEqual(warmed.replies.first?.interactive_summary?.title, "PA 怎么管理设置")
         XCTAssertEqual(warmed.replies.first?.attachments.map(\.file_name), ["feat-995-spec.md", "feat-995-design.md"])
@@ -222,7 +222,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
                 try await repo.cacheTaskCards([try makeTaskCardSummary()])
             }
             await primingTransport.setThreadResponse(livePayload)
-            _ = try await primingStore.readThreadPage(conversationID: "c1", rootID: "r1")
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
             primingStore.stop()
         }
 
@@ -298,7 +298,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         defer { store.stop() }
         try await seedConversation(store, conversation: convo, root: root)
         await transport.setThreadResponse(livePayload)
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
 
         // While `.online`, a finished URLError(.timedOut) must NOT permanently hide the Retry banner.
         store.connection = .online
@@ -317,7 +317,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         defer { store.stop() }
         try await seedConversation(store, conversation: convo, root: root)
         await transport.setThreadResponse(try makeThreadPageData(root: root, replies: replies))
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
         try await prepareFreshThread(transport, root: root, replies: replies)
         await transport.hold(threadPath, result: .failure(URLError(.timedOut)))
 
@@ -349,7 +349,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
     private func assertRefreshed(_ store: ChatStore, transport: ThreadViewStubTransport, expectedReads: Int = 1,
                                  file: StaticString = #filePath, line: UInt = #line) async {
         let applied = await waitUntil(timeout: 10) {
-            store.inMemoryThreadWindow(conversationID: "c1", rootID: "r1")?.replies.last?.content == self.freshContent
+            store.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1")?.replies.last?.content == self.freshContent
         }
         let reads = await transport.recordedPaths().filter { $0 == self.threadPath }
         XCTAssertEqual(reads.count, expectedReads, "Unexpected thread request count after reconnect", file: file, line: line)
@@ -403,6 +403,179 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
             return maxOffsetY - sv.contentOffset.y < 60
         }
         XCTAssertTrue(stayedPinned, "Shrinking viewport height while following tail must keep the latest reply pinned at the bottom")
+    }
+
+    // MARK: - 8. CachedThreadMessage round-trips stickers, reply stickers, batch annotations, and copyable text (V2, V3, #15-iOS)
+
+    func testCachedThreadMessageRoundTripsStickersReplyStickersBatchAnnotationsAndCopyText() async throws {
+        let (convo, root, _) = try makeRichFixture(conversationID: "c1", rootID: "r1")
+        let slacking = MessageSticker(pack_id: DefaultEmojiCatalog.defaultStickerPackID, sticker_id: "slacking")
+        let overtime = MessageSticker(pack_id: DefaultEmojiCatalog.defaultStickerPackID, sticker_id: "overtime")
+
+        let stickerReply = ChatMessage(
+            id: "reply-sticker",
+            conversation_id: "c1",
+            sender: ActorRef(type: "user", id: "user", display_name: "J", user_id: "user"),
+            sender_user_id: "user",
+            sender_type: "user",
+            content: "",
+            sticker: slacking,
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-11-01T00:01:00Z",
+            thread_root_message_id: "r1"
+        )
+
+        let exactEmojiQuote = String(repeating: "汉", count: 1198) + "😀"
+        let quoteStickerReply = ChatMessage(
+            id: "reply-quote-sticker",
+            conversation_id: "c1",
+            sender: ActorRef(type: "agent", id: "zen-pa", display_name: "禅", user_id: "u_zen"),
+            sender_user_id: "u_zen",
+            sender_type: "agent",
+            content: "收到表情与摘录引用",
+            sticker: overtime,
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-11-01T00:02:00Z",
+            reply_to: ChatReply(
+                message_id: "reply-sticker",
+                sender: stickerReply.sender,
+                content: "",
+                attachments: [],
+                quoted_text: exactEmojiQuote,
+                sticker: slacking
+            ),
+            thread_root_message_id: "r1"
+        )
+
+        let batchAnnotations = [
+            ChatAttachmentAnnotationBatchItem(
+                attachment_message_id: "r1",
+                attachment_url: "/im/v1/uploads/spec",
+                file_name: "ios-client.md",
+                content_type: "text/markdown",
+                anchor: .object([
+                    "kind": .string("lines"),
+                    "start": .number(55),
+                    "end": .number(55),
+                    "quote": .string("CachedThreadMessage"),
+                ]),
+                comment: "离线话题缓存必须保留贴纸与批量批注"
+            ),
+            ChatAttachmentAnnotationBatchItem(
+                attachment_message_id: "r1",
+                attachment_url: "/im/v1/uploads/spec",
+                file_name: "ios-client.md",
+                content_type: "text/markdown",
+                anchor: nil,
+                comment: "话题复制正文也必须输出带文件名的可读文本"
+            ),
+        ]
+        let batchReply = ChatMessage(
+            id: "reply-batch",
+            conversation_id: "c1",
+            sender: ActorRef(type: "user", id: "user", display_name: "J", user_id: "user"),
+            sender_user_id: "user",
+            sender_type: "user",
+            content: "",
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-11-01T00:03:00Z",
+            attachment_annotations: batchAnnotations,
+            thread_root_message_id: "r1"
+        )
+
+        let livePayload = try makeThreadPageData(root: root, replies: [stickerReply, quoteStickerReply, batchReply])
+        do {
+            let (primingStore, primingTransport) = try await makeStore(directory: rootDir)
+            try await seedConversation(primingStore, conversation: convo, root: root)
+            await primingTransport.setThreadResponse(livePayload)
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
+            primingStore.stop()
+        }
+
+        // Cold-start offline and verify v13 SQLite cache restores sticker, reply_to.sticker, UTF-16-safe quoted_text, and attachment_annotations.
+        let (offlineStore, offlineTransport) = try await makeStore(directory: rootDir)
+        defer { offlineStore.stop() }
+        await offlineStore.loadSeed()
+        await offlineTransport.setThreadFailure(URLError(.notConnectedToInternet))
+
+        let loadedCached = await offlineStore.threads.cachedThreadWindow(conversationID: "c1", rootID: "r1")
+        let cached = try XCTUnwrap(loadedCached)
+        XCTAssertEqual(cached.replies.count, 3)
+
+        let restoredStickerMsg = cached.replies[0].toDisplayMessage()
+        XCTAssertEqual(restoredStickerMsg.sticker, slacking)
+        XCTAssertEqual(restoredStickerMsg.copyableBodyText(participants: convo.participants),
+                       DefaultEmojiCatalog.shared.formatStickerPreview(slacking))
+
+        let restoredQuoteMsg = cached.replies[1].toDisplayMessage()
+        XCTAssertEqual(restoredQuoteMsg.sticker, overtime)
+        XCTAssertEqual(restoredQuoteMsg.reply_to?.sticker, slacking)
+        XCTAssertEqual(restoredQuoteMsg.reply_to?.quoted_text, exactEmojiQuote)
+
+        // Direct CachedThreadMessage sanitization also clamps 1199 CJK + 😀 (1201 UTF-16 units) to <= 1200 UTF-16 units without splitting emoji.
+        var localOversized = quoteStickerReply
+        localOversized.reply_to?.quoted_text = String(repeating: "汉", count: 1199) + "😀"
+        let sanitizedLocal = try XCTUnwrap(CachedThreadMessage(reply: localOversized)).toDisplayMessage()
+        XCTAssertEqual(sanitizedLocal.reply_to?.sticker, slacking)
+        XCTAssertEqual(sanitizedLocal.reply_to?.quoted_text, String(repeating: "汉", count: 1199))
+        XCTAssertLessThanOrEqual(sanitizedLocal.reply_to?.quoted_text?.utf16.count ?? 0, 1200)
+
+        let restoredBatchMsg = cached.replies[2].toDisplayMessage()
+        XCTAssertEqual(restoredBatchMsg.attachment_annotations, batchAnnotations)
+        let batchCopy = try XCTUnwrap(restoredBatchMsg.copyableBodyText(participants: convo.participants))
+        XCTAssertEqual(
+            batchCopy,
+            "re: ios-client.md\n“CachedThreadMessage”\n离线话题缓存必须保留贴纸与批量批注\n\nre: ios-client.md\n话题复制正文也必须输出带文件名的可读文本"
+        )
+        let batchAvailableReply = try XCTUnwrap(restoredBatchMsg.availableReply)
+        XCTAssertTrue(batchAvailableReply.content.contains("re: ios-client.md (2): 离线话题缓存必须保留贴纸与批量批注"))
+
+        // Pure attachment-only message with empty content, no sticker, and no batch annotations has nil copyableBodyText.
+        let attachmentOnly = ChatMessage(
+            id: "reply-att",
+            conversation_id: "c1",
+            sender: stickerReply.sender,
+            sender_user_id: "user",
+            sender_type: "user",
+            content: "",
+            attachments: [ChatAttachment(url: "/im/v1/uploads/1", content_type: "application/pdf", file_name: "a.pdf")],
+            delivery_status: "completed",
+            created_at: "2026-11-01T00:04:00Z",
+            thread_root_message_id: "r1"
+        )
+        XCTAssertNil(attachmentOnly.copyableBodyText(participants: convo.participants))
+
+        // Historical cached payloads encoded before sticker / attachment_annotations existed still decode cleanly.
+        let legacyJSON = Data("""
+            {
+              "id": "legacy-1",
+              "conversation_id": "c1",
+              "thread_root_message_id": "r1",
+              "sender": {"type":"user","id":"user","user_id":"user","display_name":"J"},
+              "sender_user_id": "user",
+              "sender_type": "user",
+              "content": "legacy cached text",
+              "attachments": [],
+              "delivery_status": "completed",
+              "created_at": "2026-11-01T00:00:10Z"
+            }
+            """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(CachedThreadMessage.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.sticker)
+        XCTAssertNil(decodedLegacy.attachment_annotations)
+        XCTAssertEqual(decodedLegacy.toDisplayMessage().content, "legacy cached text")
+
+        // Mount ThreadView offline to verify non-empty visual layout with sticker & batch annotation bubbles.
+        let host = mountThreadView(store: offlineStore, conversation: convo, root: root)
+        let rendered = await waitUntil(timeout: 5.0) {
+            guard await offlineTransport.didFailThreadRead,
+                  let sv = self.findPrimaryScrollView(in: host.view) else { return false }
+            return !self.hasVisibleLoadingIndicator(in: host.view) && sv.contentSize.height > 450
+        }
+        XCTAssertTrue(rendered, "Offline ThreadView must render cached sticker and batch annotation bubbles without blank state")
     }
 
     // MARK: - Helpers (100% synthetic local fixtures, zero real credentials)

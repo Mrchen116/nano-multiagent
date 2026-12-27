@@ -61,6 +61,8 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/channels",
         "@nano/product-contracts/im-chat-http",
+        "@nano/product-contracts/pa-representation",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "packages/cli-runtime": {
         "@nano/product-contracts",
@@ -76,6 +78,7 @@ ALLOWED = {
         "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/agent-health",
+        "@nano/product-contracts/pa-representation",
     },
     "packages/dsh-integration": {
         "@nano/product-contracts/runtime-rpc",
@@ -83,6 +86,7 @@ ALLOWED = {
         "@nano/product-contracts",
         "@nano/product-contracts/capabilities",
         "@nano/product-contracts/builtin-model-catalog",
+        "@nano/product-contracts/pa-representation",
         "@nano/cli-runtime",
     },
     "packages/dsh-trajectory-viewer": {
@@ -129,6 +133,7 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",
         "@nano/product-contracts/default-emojis",
+        "@nano/product-contracts/trajectory-wire",
     },
     "apps/desktop": {
         "@nano/product-contracts",
@@ -166,6 +171,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/product-contracts",
         "@nano/product-contracts/capabilities",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "apps/node": {
         "@nano/product-contracts/im-chat-http",
@@ -177,6 +183,7 @@ ALLOWED = {
         "@nano/product-contracts/im-media-http",
         "@nano/product-contracts/im-settings-http",
         "@nano/product-contracts/im-trajectory-http",
+        "@nano/product-contracts/im-work-http",
         "@nano/product-contracts/desktop-http",
         "@nano/product-contracts/desktop-local-wire",
         "@nano/channels/channel-credentials",
@@ -307,3 +314,27 @@ def test_retired_kernel_and_cli_have_no_shipped_entrypoints() -> None:
     workspace = (ROOT / "pnpm-workspace.yaml").read_text()
     assert "patchedDependencies" not in workspace
     assert not (ROOT / ".pnpmfile.cjs").exists()
+
+
+def test_node_agent_health_uses_single_outbox_ssot() -> None:
+    """Node-side Agent health must flow solely through InboxStore's persisted outbox and GlobalAgent drain.
+
+    Prevents re-introducing split-brain in-memory degraded Sets (e.g. cliDegradedAgents) or
+    fire-and-forget direct `agent.health.report` RPC calls that drop updates when offline.
+    """
+    direct_health_rpc = re.compile(r"""['"]agent\.health\.report['"]""")
+    for path in (ROOT / "apps/node/src").rglob("*.ts"):
+        text = path.read_text()
+        assert "cliDegradedAgents" not in text, (
+            f"{path.relative_to(ROOT)} must read InboxStore.readAgentHealth / isCliPausedDegraded instead of a separate cliDegradedAgents Set"
+        )
+        assert not direct_health_rpc.search(text), (
+            f"{path.relative_to(ROOT)} must write health through InboxStore.saveHealthReport + GlobalAgent.scheduleReceipts instead of calling agent.health.report directly"
+        )
+    pa_root = ROOT / "packages/personal-assistant/src"
+    for path in pa_root.rglob("*.ts"):
+        if path.name == "global-agent.ts":
+            continue
+        assert not direct_health_rpc.search(path.read_text()), (
+            f"{path.relative_to(ROOT)} must not bypass GlobalAgent.drainReceiptQueue for agent.health.report"
+        )

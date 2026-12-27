@@ -1,4 +1,4 @@
-# The runner is disposable. Use the real per-user shell registration and install layout.
+﻿# The runner is disposable. Use the real per-user shell registration and install layout.
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '../..')
 $build = (Resolve-Path 'dist\windows-build').Path
@@ -11,7 +11,7 @@ if ($process.ExitCode) { throw "Installer failed: $($process.ExitCode)" }
 $command = (Get-Item 'HKCU:/Software/Classes/crewden/shell/open/command').GetValue('')
 if (!$command.Contains($m.installer.sha256)) { throw 'URI registration did not select the actual installer SHA' }
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:Smoke "/out:$build\Smoke.exe" /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll packaging\windows\Package.cs packaging\windows\Launcher.cs packaging\windows\Smoke.cs
+& $csc /nologo /target:exe /platform:x64 /codepage:65001 /win32manifest:packaging\windows-host\long-path.manifest /main:Smoke "/out:$build\Smoke.exe" /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll packaging\windows\Package.cs packaging\windows\Launcher.cs packaging\windows\Smoke.cs
 if ($LASTEXITCODE) { throw 'Smoke driver failed to build' }
 Copy-Item "$build\Crewden.exe.config" "$build\Smoke.exe.config" -Force
 $server = Start-Process -FilePath (Get-Command python).Source -ArgumentList '-m','http.server','8129','--bind','127.0.0.1' -WorkingDirectory $out -NoNewWindow -PassThru

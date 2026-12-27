@@ -6,7 +6,8 @@ import { openMcp } from '../src/computer/mcp.js';
 vi.mock('../src/computer/desktop-status.js', async (original) => ({
   ...(await original<typeof import('../src/computer/desktop-status.js')>()),
   cuaDriver: '/fixture/cua-driver',
-  desktopStatus: async () => ({ available: true, accessibility: true, screen_recording: true }),
+  resolveCuaDriverApp: () => ({ appPath: '/fixture/CuaDriver.app', binaryPath: '/fixture/cua-driver', installSource: 'bundled' as const }),
+  desktopStatus: async () => ({ platform: 'darwin' as const, available: true, state: 'ready' as const, accessibility: true, screen_recording: true }),
   verifyDesktopApp: async (bundle: string) => checkDesktopRole({ CFBundleIdentifier: bundle }),
 }));
 vi.mock('../src/computer/mcp.js', () => ({ openMcp: vi.fn() }));

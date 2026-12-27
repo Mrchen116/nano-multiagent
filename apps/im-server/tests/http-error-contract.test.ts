@@ -3,6 +3,7 @@ import {expect, it} from 'vitest';
 import {imHttpError, readWireError} from '@nano/product-contracts/im-http-error';
 import {resourceHttp} from '@nano/product-contracts/im-service-http';
 import {checkErrorResponse, jsonRouteOptions} from '../src/json-response.js';
+import {createServer} from '../src/server.js';
 
 it('rejects a changed 409 wire field while preserving a genuine revision conflict', async () => {
   const app=Fastify();
@@ -21,4 +22,21 @@ it('rejects a changed 409 wire field while preserving a genuine revision conflic
       expect(imHttpError.parse(changed.json()).detail).toBe('invalid response');
     }
   } finally {await app.close();}
+});
+
+it('returns HTTP 404 instead of 500 for non-upgrade GET requests to /im/ws/* routes', async () => {
+  const app = await createServer({dbPath: ':memory:', publicUrl: 'http://localhost', jwtSecret: 'ws-404-test-secret'});
+  try {
+    for (const url of [
+      '/im/ws/gateway',
+      '/im/ws/user?ticket=test',
+      '/im/ws/agent-trajectory?ticket=test&agent_id=a&session_id=s',
+      '/im/ws/node-trajectory?ticket=test',
+    ]) {
+      const res = await app.inject({method: 'GET', url});
+      expect(res.statusCode, url).toBe(404);
+    }
+  } finally {
+    await app.close();
+  }
 });

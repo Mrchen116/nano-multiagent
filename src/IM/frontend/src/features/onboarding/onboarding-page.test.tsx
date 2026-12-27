@@ -523,3 +523,74 @@ it('keeps the displayed API choice when the node loses its model before submit',
  expect(await screen.findByRole('alert')).toHaveTextContent('Go back to reconnect');
  expect(screen.getByRole('button',{name:'Check and retry'})).toBeDisabled();
 });
+
+it('prefers an online node over a stale offline draft/bindingTarget and distinguishes duplicate node labels', async () => {
+  const targetKey = bindingTargetKey(TEST_AUTH_USER.id);
+  localStorage.setItem(targetKey, 'node-stale-aaa111');
+  localStorage.setItem(
+    `nano-onboarding:${TEST_AUTH_USER.id}`,
+    JSON.stringify({ started: true, nodeId: 'node-stale-aaa111' }),
+  );
+  const staleOffline = { ...computer, node_id: 'node-stale-aaa111', node_name: 'Studio Mac', status: 'offline' };
+  const freshOnline = { ...computer, node_id: 'node-fresh-bbb222', node_name: 'Studio Mac', status: 'online' };
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [staleOffline, freshOnline], agents: [], install });
+  mount();
+
+  expect(await screen.findByRole('heading', { name: 'Connect a model' })).toBeInTheDocument();
+  expect(setupNode).toHaveBeenCalledWith('node-fresh-bbb222', { action: 'status' });
+  expect(localStorage.getItem(targetKey)).toBe('node-fresh-bbb222');
+
+  await userEvent.click(screen.getByRole('button', { name: '← Back' }));
+  const select = await screen.findByRole('combobox', { name: 'Choose node' });
+  const optionLabels = Array.from(select.querySelectorAll('option')).map(o => o.textContent);
+  expect(optionLabels).toContain('Studio Mac · offline (aaa111)');
+  expect(optionLabels).toContain('Studio Mac · online (bbb222)');
+});
+
+it('hides contradictory unix reconnect prompt when active view shows no command', async () => {
+  const offlineMac = { ...computer, node_id: 'mac-off', node_name: 'Mac Off', status: 'offline' };
+  vi.mocked(getOnboarding).mockResolvedValue({
+    nodes: [offlineMac],
+    agents: [],
+    install: {
+      available: true,
+      origin: 'http://10.0.0.5:8011',
+      command: 'curl -fsSL http://10.0.0.5:8011/install.sh | bash',
+      script_url: 'http://10.0.0.5:8011/install.sh',
+      origin_status: 'allowed',
+      release_source: 'private',
+      headless_unix: { mode: 'offline', platforms: ['headless-linux-x64'] },
+      desktop_darwin_arm64: null,
+      desktop_win32_x64: { download_url: 'http://10.0.0.5:8011/downloads/v1/Crewden-Desktop-Setup-x64.exe', connect_url: 'crewden-desktop://connect?origin=http%3A%2F%2F10.0.0.5%3A8011', version: '1.0.0' },
+      windows_x64: null,
+    },
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'macOS' }));
+  expect(screen.queryByText(/Run the command on that node again to reconnect/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Linux / WSL' }));
+  expect(await screen.findByText(/Run the command on that node again to reconnect/)).toBeVisible();
+});
+
+it('aligns Desktop unavailable heading with origin_status when private HTTP is disabled', async () => {
+  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`, JSON.stringify({ started: true }));
+  vi.mocked(getOnboarding).mockResolvedValue({
+    nodes: [],
+    agents: [],
+    install: {
+      available: false,
+      origin: 'http://10.0.0.5:8011',
+      command: 'curl -fsSL http://10.0.0.5:8011/install.sh | bash',
+      script_url: 'http://10.0.0.5:8011/install.sh',
+      origin_status: 'private_http_disabled',
+      release_source: 'official',
+      headless_unix: null,
+      desktop_darwin_arm64: null,
+      desktop_win32_x64: null,
+      windows_x64: null,
+    },
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'macOS' }));
+  expect(await screen.findByRole('heading', { name: 'Installer is unavailable for this service address' })).toBeVisible();
+});

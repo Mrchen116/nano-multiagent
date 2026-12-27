@@ -62,7 +62,7 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onInvit
           <circle cx="18" cy="19" r="3" />
           <path d="m8.6 13.5 6.8 4m0-11-6.8 4" />
         </svg>
-        {getCurrentLanguage() === "zh" ? "邀请同事 / 多设备" : "Invite teammates / Multi-device"}
+        {getCurrentLanguage() === "zh" ? "邀请同事" : "Invite teammates"}
       </button>}
       {onJoinTeam && <button type="button" role="menuitem" data-testid="new-conv-join-team" onClick={() => select(onJoinTeam)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"

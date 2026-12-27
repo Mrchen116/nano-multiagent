@@ -8,7 +8,7 @@ import {getDesktopBootContext,isDesktopClient,isDesktopSoloMode} from '../../des
 import {useInstallation, useInstallationActivity} from './installation';
 import './usage.css';
 
-function useUsageConsent(enabled=true){
+export function useUsageConsent(enabled=true){
   const userId=useAuthStore(s=>s.user?.id);
   const online=useAuthStore(s=>Boolean(s.accessToken)&&accountEnabled(s.user));
   const scope=usageScope(userId??'signed-out');
@@ -164,7 +164,7 @@ export function UsageConsentCard(){
           if(installation.accepted)installation.report(kind);else if(consent)void reportUsage(scope,consent,kind);
           setFeedback(true);
         }}>{kind==='feedback_helpful'?text('有帮助','Helpful'):text('遇到问题','Had a problem')}</button>)}</>}</div>}
-      {isTeamAdmin(user)&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
+      {isTeamAdmin(user)&&consent?.summary_available===true&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
     </div>
   </section>;
 }

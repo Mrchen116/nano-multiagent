@@ -14,7 +14,10 @@ const install = 'apps/im-server/assets/install.sh';
 const nodeRelease = 'scripts/publish-node-release.mjs';
 const officialRelease = 'apps/im-server/src/official-release.ts';
 const desktopRelease = 'scripts/publish-desktop-release.py';
+const privateRelease = 'scripts/publish-private-release.py';
 const archives = 'scripts/build-desktop-archives.py';
+const privateGitBundle = 'scripts/private_git_bundle.py';
+const headlessArchives = 'scripts/build-headless-archives.py';
 const windows = 'scripts/build-desktop-windows.ps1';
 const tunnel = 'scripts/prod_tunnel.py';
 
@@ -55,21 +58,38 @@ const contracts: Record<string, string[]> = {
   [resource + 'image-search.ts']: ['fetch GET https://{}/w/api.php?{}', 'MediaWiki en.wikipedia.org', 'MediaWiki commons.wikimedia.org'],
   [resource + 'street-route.ts']: ['fetch GET https://router.project-osrm.org/route/v1/driving/{}?overview=full&geometries=geojson&steps=false'],
   [install]: [
-    'curl GET <dynamic: "$1">', 'fetch GET /install/manifest.json', 'fetch_package GET <dynamic: "$NANO_DOWNLOAD_URL">',
+    'curl GET <dynamic: "$1">',
+    'fetch GET /install/manifest.json',
+    'fetch_package GET <dynamic: "$1">',
+    'fetch_private_http GET <dynamic: "$1">',
+    'fetch_package GET <dynamic: "$NANO_DOWNLOAD_URL">',
     'fetch GET https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt', 'fetch GET https://nodejs.org/dist/latest-v24.x/{param}',
     'fetch_package GET https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/_install-rust.sh',
     'fetch_package GET https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.38.0/libs/cua-driver/scripts/_install-common.sh',
     'node pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"',
     'node setup --im-service-url "$NANO_ORIGIN"',
   ],
-  [desktopRelease]: ['GET entry["download_url"]', 'GET {im_origin}/install/candidates/{token}/{MANIFEST}'],
+  [desktopRelease]: [],
+  [privateRelease]: ['GET entry["download_url"]', 'GET {im_origin}/install/candidates/{token}/{manifest_name}'],
+  [headlessArchives]: [],
   [nodeRelease]: [
     'gh repo view repository --json visibility --jq .visibility',
     'gh release create tag archive ...assets --repo repository --target revision --title Nano Node v{} --notes notes',
     'gh release upload tag ...assets --repo repository',
     'curl GET asset.url',
   ],
-  [archives]: ['curl GET url', 'GET {NODE_DIST_BASE}/SHASUMS256.txt', 'GET {NODE_DIST_BASE}/{archive_name}', 'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz'],
+  [archives]: [
+    'curl GET url',
+    'GET {NODE_DIST_BASE}/SHASUMS256.txt',
+    'GET {NODE_DIST_BASE}/{archive_name}',
+    'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz',
+    'GET https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz',
+  ],
+  [privateGitBundle]: [
+    'curl GET url',
+    'GET https://github.com/git-for-windows/git/releases/download/{WINDOWS_MINGIT_TAG}/{WINDOWS_MINGIT_ARCHIVE}',
+    'GET https://mirrors.edge.kernel.org/pub/software/scm/git/{MACOS_GIT_ARCHIVE}',
+  ],
   [tunnel]: ['httpx.get GET <dynamic: PUBLIC_URL>', 'httpx.get GET <dynamic: METRICS + "/ready">', 'httpx.get GET <dynamic: METRICS + "/metrics">'],
   [windows]: [
     'GET https://raw.githubusercontent.com/jrsoftware/issrc/cfdf48923178df4b4f040e038b423aa555a61ffc/Files/Languages/Unofficial/ChineseSimplified.isl',
@@ -195,7 +215,7 @@ function curlMethod(args: string[]) {
 }
 
 function inspectScript(file: string, source: string, native: readonly SourceFinding[], report: Report) {
-  const lines = source.split('\n');
+  const lines = source.split(/\r?\n/);
   if (file === install) {
     const methods = new Map<string, string>();
     for (const row of native) {
@@ -210,19 +230,23 @@ function inspectScript(file: string, source: string, native: readonly SourceFind
       const cli = /^\s*"\$NANO_NODE"\s+"[^"]*\/cli\.js"\s+(.+)/.exec(line);
       if (cli) report(i + 1, 'node ' + cli[1].trim());
     }
-  } else if (file === windows || file === archives) {
+  } else if (file === windows || file === archives || file === privateGitBundle) {
     for (const row of native) {
       const snippet = lines.slice(row.line - 1).join('\n').split(file === windows ? ')' : ']')[0];
       const args = [...snippet.matchAll(/["']([^"']+)["']/g)].map(m => m[1]);
       const target = file === windows ? args.find(a => /^https?:/.test(a)) : /\n\s*(\w+)\s*,\s*\n\s*["']-o/.exec(snippet)?.[1];
-      report(row.line, (file === archives ? 'curl ' : '') + curlMethod(args) + ' ' + (target ?? '<dynamic>'));
+      report(row.line, (file === archives || file === privateGitBundle ? 'curl ' : '') + curlMethod(args) + ' ' + (target ?? '<dynamic>'));
     }
     if (file === archives) for (const [i, line] of lines.entries()) {
       const download = /^\s*download_url_to_file\(f?"([^"]+)"/.exec(line);
       if (download) report(i + 1, 'GET ' + download[1]);
       else if (/^\s*download_url_to_file\(/.test(line)) report(i + 1, '<dynamic> ' + line.trim());
     }
-  } else if (file === desktopRelease) {
+    if (file === privateGitBundle) for (const [i, line] of lines.entries()) {
+      const urlConst = /(?:^\s*|=\s*)f?"(https:\/\/[^"]+)"/.exec(line);
+      if (urlConst) report(i + 1, 'GET ' + urlConst[1]);
+    }
+  } else if (file === desktopRelease || file === privateRelease) {
     for (const row of native) {
       const args = /opener\.open\(([^,]+)/.exec(lines[row.line - 1])?.[1];
       const assignment = args === 'url' ? lines.slice(0, row.line - 1).findLast(l => /^\s*url = /.test(l)) : undefined;
@@ -256,9 +280,9 @@ export function compareExternalBoundaries(root: string, files: readonly string[]
     for (const op of expected) if (!seen.has(op)) missing.push(file + ' ' + op);
   }
   for (const { file, line, operation } of operations) {
-    const path = file === install ? /^fetch (\w+) (\/install\/\S+)$/.exec(operation)
-      : file === desktopRelease ? /^(\w+) \{im_origin\}(\/install\/\S+)$/.exec(operation) : undefined;
-    if (path && !matchImHttpRoute(path[1], path[2].replace('{token}', 'fixture').replace('{MANIFEST}', 'manifest.desktop-win32-x64.json'))) {
+    const path = file === install ? /^fetch(?:_strict)? (\w+) (\/install\/\S+)$/.exec(operation)
+      : (file === desktopRelease || file === privateRelease) ? /^(\w+) \{im_origin\}(\/install\/\S+)$/.exec(operation) : undefined;
+    if (path && !matchImHttpRoute(path[1], path[2].replace('{token}', 'fixture').replace('{MANIFEST}', 'manifest.desktop-win32-x64.json').replace('{manifest_name}', 'manifest.headless-linux-x64.json'))) {
       unmapped.push(file + ':' + line + ' unmounted IM route ' + operation);
     }
   }

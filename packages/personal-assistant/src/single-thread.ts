@@ -1,6 +1,7 @@
 import {revokedTasks} from './task-context.js';
 import {ownTaskNotice,taskSignal} from './system-notice.js';
 import { executionFailureCategory } from '@nano/product-contracts';
+import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import {computerOwnerText} from './computer-source.js';
 import { randomUUID } from 'node:crypto';
 import type { RuntimeInput } from '@nano/product-contracts/runtime-rpc';
@@ -53,6 +54,8 @@ function threadEnvelope(
   lines.push('Current message:', `- ${shortMessageId} ${sender}: ${current}`);
   return lines.join('\n');
 }
+
+class CurrentInputImageError extends Error {}
 
 /** Single-thread product routing; DSH remains the only model/turn scheduler. */
 export class SingleThread {
@@ -199,9 +202,11 @@ export class SingleThread {
 
   /** Covers reconciliation, output delivery and durable inputs still awaiting completion. */
   get busy(): boolean {
-    return this.controls.busy || this.draining.size > 0 || this.dirty.size > 0 || this.streams.size > 0 || this.pendingApprovals.size > 0 ||
-      this.options.store.bindings().some(binding => this.options.agents.some(agent => agent.agentId === binding.agentId && agent.mode === 'single_thread') &&
-        (this.options.store.inputs(binding.sessionId).some(input => !input.terminal) || this.options.store.activeDeliveries(binding.sessionId).length > 0));
+    if (this.controls.busy || this.draining.size > 0 || this.dirty.size > 0 || this.streams.size > 0 || this.pendingApprovals.size > 0) {
+      return true;
+    }
+    const singleThreadIds = this.options.agents.filter(agent => agent.mode === 'single_thread').map(agent => agent.agentId);
+    return this.options.store.hasActiveSingleThreadWork(singleThreadIds);
   }
 
   /** Store inbound content before acknowledging its durable runtime handoff. */
@@ -462,47 +467,74 @@ export class SingleThread {
       const attachmentSources: ({kind:'chat';conversationId:string;messageId:string;url:string}|null)[] = [];
       let contextEnvelope: string | undefined;
       const newlyRenderedThreads: string[] = [];
-      for (const member of members.length ? members : [input]) {
-        const carrier = member.message.id === input.message.id;
-        if ((deadline || members.length > 1) && member.message.sender_type !== 'system') {
-          const label = !deadline && carrier ? 'Current message' : 'Background message';
-          const sender = member.message.sender?.display_name ?? member.metadata.sender_display_name ?? member.message.sender_user_id;
-          const shortMemberId = store.toolReferences.messageRef(binding.agentId, member.message.id);
-          content.push({type:'text', text:`\n\n${label} (sender: ${JSON.stringify(sender)}, type: ${member.message.sender_type}, message ID: ${JSON.stringify(shortMemberId)})\n`});
-          attachmentSources.push(null);
+      try {
+        for (const member of members.length ? members : [input]) {
+          const carrier = member.message.id === input.message.id;
+          if ((deadline || members.length > 1) && member.message.sender_type !== 'system') {
+            const label = !deadline && carrier ? 'Current message' : 'Background message';
+            const sender = member.message.sender?.display_name ?? member.metadata.sender_display_name ?? member.message.sender_user_id;
+            const shortMemberId = store.toolReferences.messageRef(binding.agentId, member.message.id);
+            content.push({type:'text', text:`\n\n${label} (sender: ${JSON.stringify(sender)}, type: ${member.message.sender_type}, message ID: ${JSON.stringify(shortMemberId)})\n`});
+            attachmentSources.push(null);
+          }
+          const rendered = await this.messageContent(binding, member, carrier, !deadline && members.length <= 1, deadline || !carrier);
+          content.push(...rendered.content);
+          attachmentSources.push(...rendered.attachmentSources);
+          if (rendered.renderedThreadRoot) newlyRenderedThreads.push(rendered.renderedThreadRoot);
+          if (carrier) contextEnvelope = rendered.contextEnvelope;
         }
-        const rendered = await this.messageContent(binding, member, carrier, !deadline && members.length <= 1);
-        content.push(...rendered.content);
-        attachmentSources.push(...rendered.attachmentSources);
-        if (rendered.renderedThreadRoot) newlyRenderedThreads.push(rendered.renderedThreadRoot);
-        if (carrier) contextEnvelope = rendered.contextEnvelope;
+      } catch (error) {
+        if (!(error instanceof CurrentInputImageError)) throw error;
+        if (current?.() === false || store.chatBlocked(inputId)) return;
+        const parked = !deadline ? members.filter(member => member.message.id !== input.message.id) : [];
+        await this.deliverPreSubmitFailure(binding, input, inputId, error.message);
+        store.failUnsubmittedInput(binding, inputId, parked, 'image_unavailable');
+        const cfg = this.options.agents.find(agent => agent.agentId === binding.agentId);
+        if (parked.length > 0 && cfg) this.schedule(cfg);
+        return;
       }
       if (current?.() === false || store.chatBlocked(inputId)) return;
       const config = this.options.agents.find(agent => agent.agentId === binding.agentId)!;
       const chat = !!chatBatch || !input.metadata.origin && !input.metadata.runtime_input_id &&
         ['direct','group'].includes(String(input.metadata.conversation_type));
       const teamChat = chat && chatDelivery(input,{...config,collaborationScope:'owner_only'},this.options.ownerId) === 'skip';
+      const trackReceipt = (members.length ? members : [input]).some(
+        member => member.metadata.conversation_type === 'group' && Boolean(member.metadata.agent_receipt),
+      );
       const computerRequest = config.toolAllowlist?.includes('computer_use') && computerOwnerText(input,binding.ownerId,!!config.personal);
       const credentialResume = input.metadata.channel === 'credential-handoff' && input.metadata.credential_resume
         ? input.metadata.credential_resume as import('@nano/product-contracts/runtime-rpc').CredentialResumeContext
         : undefined;
       const taskSignals=(members.length ? members : [input]).flatMap(taskSignal);
+      const rawRepresented = !config.personal
+        ? representedPrincipal({ type: input.message.sender_type, represents: input.message.sender?.represents })
+        : undefined;
+      const projectedRepresents = rawRepresented
+        ? { id: store.toolReferences.userRef(binding.agentId, rawRepresented.id), name: rawRepresented.name }
+        : undefined;
+      const projectedSender = {
+        id: input.message.sender_user_id,
+        kind: input.message.sender_type,
+        ...input.message.sender,
+        ...(projectedRepresents ? { represents: projectedRepresents } : {}),
+      };
       const source: SubmitInput['source'] = input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph'
         ? {kind:'system', channel:'task-notice', actorId:binding.agentId, messageId:input.message.id}
         : deadline
         ? {kind:'system', channel:'chat-background', actorId:binding.agentId, messageId:inputId}
-        : {kind:input.message.sender_type === 'user' ? 'human' : 'system', actorId:input.message.sender_user_id,
+        : {kind:input.message.sender_type === 'user' ? 'human' : rawRepresented ? 'represented' : 'system', actorId:input.message.sender_user_id,
           ...((input.metadata.channel === 'feishu' || input.metadata.channel === 'wechat') && input.metadata.owner_user_id === binding.ownerId ? {roleAccountId:binding.ownerId} : {}),
-          channel:typeof input.metadata.channel === 'string' ? input.metadata.channel : 'web_relay', messageId:input.message.id, sender:{id:input.message.sender_user_id,kind:input.message.sender_type,...input.message.sender},
+          channel:typeof input.metadata.channel === 'string' ? input.metadata.channel : 'web_relay', messageId:input.message.id, sender:projectedSender,
+          ...(projectedRepresents && rawRepresented ? {represents:projectedRepresents, representedAccountId:rawRepresented.id} : {}),
           ...(input.message.pa_agent_id ? {pa_agent_id:input.message.pa_agent_id} : {}), contextEnvelope,
           ...(credentialResume ? {credentialResume} : {}),
           ...(computerRequest ? {computerOwnerRequest:store.toolReferences.messageRef(binding.agentId,input.message.id)} : {}),
-          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
+          ...((input.message.sender_type === 'user' || rawRepresented) && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
             ? { directHumanText: input.message.content || (input.message.sticker ? formatStickerForAgent(input.message.sticker) : '') }
             : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,
         mode:chatBatch ? 'steer' : input.metadata.context_only ? 'inject' : 'followup', content,
-        attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {})}});
+        attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {}),...(trackReceipt ? {trackReceipt:true} : {})}});
       if (newlyRenderedThreads.length) {
         let seen = this.seenThreads.get(binding.sessionId);
         if (!seen) { seen = new Set(); this.seenThreads.set(binding.sessionId, seen); }
@@ -518,7 +550,52 @@ export class SingleThread {
     }
   }
 
-  private async messageContent(binding:SessionBinding, input:RelayInput, includeRoster:boolean, labelSource:boolean) {
+  private async deliverPreSubmitFailure(binding: SessionBinding, input: RelayInput, _inputId: string, reason: string): Promise<void> {
+    const { store } = this.options;
+    const noticeKey = `image-failed:${binding.sessionId}:${input.message.id}`;
+    if (!store.command(noticeKey)) {
+      const threadRoot = typeof input.metadata.thread_root_message_id === 'string' ? input.metadata.thread_root_message_id : undefined;
+      const externalReply = typeof input.metadata.external_reply === 'string' ? input.metadata.external_reply : undefined;
+      const text = `无法读取消息中的图片附件，未能提交给助手处理（${reason}）。请重新发送有效的图片后再试。`;
+      try {
+        const start = await this.delta({
+          kind: 'turn_start',
+          ...(binding.conversationId.startsWith('owner:') ? { to_user_id: binding.ownerId } : { conversation_id: binding.conversationId }),
+          agent_id: binding.agentId,
+          source_message_id: input.message.id,
+          run_id: noticeKey,
+          idempotency_key: noticeKey,
+          ...(threadRoot ? { thread_root_message_id: threadRoot } : {}),
+          ...(externalReply ? { external_reply: externalReply } : {}),
+        });
+        if (binding.conversationId.startsWith('owner:') && typeof start.payload.conversation_id === 'string') {
+          Object.assign(binding, store.adoptConversation(binding, start.payload.conversation_id));
+        }
+        await this.delta({
+          kind: 'message_completed',
+          message_id: start.payload.message_id,
+          final_content: text,
+          delivery_status: 'failed',
+          execution_outcome: 'failed',
+          idempotency_key: `${noticeKey}:complete`,
+        });
+        store.saveCommand(noticeKey, 'delivered');
+      } catch (error) {
+        if (
+          error instanceof RelayDeliveryError &&
+          error.delivery === 'rejected' &&
+          /collaboration_scope_restricted|agent_private|agent_project_restricted|conversation_id not found/.test(`${error.code ?? ''} ${error.message}`)
+        ) {
+          store.saveCommand(noticeKey, 'rejected');
+        } else {
+          throw error;
+        }
+      }
+    }
+    await this.receipt(input, 'failed');
+  }
+
+  private async messageContent(binding:SessionBinding, input:RelayInput, includeRoster:boolean, labelSource:boolean, degradeBrokenImages = false) {
     const refs = this.options.store.toolReferences;
     const shortChat = refs.conversationRef(binding.agentId, input.conversation_id);
     const shortMsgId = refs.messageRef(binding.agentId, input.message.id);
@@ -626,7 +703,13 @@ export class SingleThread {
       }
       prevWasMessageText = false;
       const attachment = input.message.attachments.find(attachment => attachment.url === part.url);
-      if (!attachment) throw new Error('Unsupported image media type');
+      if (!attachment) {
+        if (degradeBrokenImages) {
+          content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image unavailable: attachment — content was not read (Unsupported image media type)]` });
+          continue;
+        }
+        throw new CurrentInputImageError('Unsupported image media type');
+      }
       if (!isRasterImageMime(attachment.content_type)) {
         const ref = this.options.store.toolReferences.attachmentRef(binding.agentId, attachment.url);
         const label = attachment.file_name || 'file';
@@ -647,15 +730,36 @@ export class SingleThread {
         }
         continue;
       }
+      const label = attachment.file_name || 'image';
+      let imageData: string;
+      try {
+        imageData = await this.options.image(attachment.url, binding.agentId);
+      } catch (error) {
+        const reason = error instanceof Error && error.message ? error.message : String(error);
+        if (degradeBrokenImages) {
+          content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image unavailable: ${label} — content was not read (${reason})]` });
+          continue;
+        }
+        throw new CurrentInputImageError(`${label}: ${reason}`);
+      }
       const ref = this.options.store.toolReferences.attachmentRef(binding.agentId, attachment.url);
       if (ref) {
-        const label = attachment.file_name || 'image';
         content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image attachment_id=${ref} (${label})]` });
       }
       imageSources.set(content.length, { kind: 'chat', conversationId: input.conversation_id, messageId: input.message.id, url: attachment.url });
-      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name ?? undefined, data: await this.options.image(attachment.url, binding.agentId) });
+      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name ?? undefined, data: imageData });
     }
     return {content, contextEnvelope, attachmentSources:content.map((_,index) => imageSources.get(index) ?? null), renderedThreadRoot};
+  }
+
+  /** Load only the original schedule session. A /new reset retains its delivery chat. */
+  async scheduleBinding(agentId: string, sessionId: string): Promise<SessionBinding | undefined> {
+    const { store, ownerId } = this.options;
+    const binding = store.bindingForSession(sessionId);
+    if (!binding || binding.agentId !== agentId || binding.ownerId !== ownerId ||
+        binding.conversationId.startsWith('history:')) return;
+    await this.ensure(binding);
+    return binding;
   }
 
   /** A first proactive turn reserves the future owner chat without creating a visible bubble. */
@@ -846,10 +950,11 @@ export class SingleThread {
         }
       }
       const group = turnInputs.some(item => item.input.metadata.conversation_type === 'group');
-      const automaticOnly=turnInputs.every(item=>['heartbeat','task_execution'].includes(String(item.input.metadata.origin))
+      const scheduled = turnInputs.some(item => item.input.metadata.origin === 'schedule');
+      const automaticOnly=turnInputs.every(item=>['heartbeat','task_execution','schedule'].includes(String(item.input.metadata.origin))
         || item.input.message.sender_type==='system'&&item.input.message.system_notice?.kind==='task_graph');
       const approvalPending=[...this.pendingApprovals.values()].some(p=>p.sessionId===sessionId&&!p.posted);
-      if (automaticOnly || group) {
+      if (automaticOnly || group || scheduled) {
         if (!end && automaticOnly && !approvalPending && !approvalVisible) continue;
         const last = events.filter(event => event.type === 'assistant/message' && event.data.turn === turn).at(-1)?.data.message as { content: { type: string; text?: string }[] } | undefined;
         const text = last?.content.filter(part => part.type === 'text').map(part => part.text ?? '').join('').trim();
@@ -932,10 +1037,7 @@ export class SingleThread {
       }
       let correction = false;
       if (group && !binding.conversationId.startsWith('external:')) {
-        const sessionInputs = store.inputs(sessionId);
-        const position = sessionInputs.findLastIndex(item => item.turn === turn);
-        correction = sessionInputs.slice(position + 1).some(item => !item.input.metadata.context_only && !item.terminal?.includes('cancelled_by_scope')
-          && (typeof item.input.metadata.thread_root_message_id === 'string' ? item.input.metadata.thread_root_message_id : undefined) === threadRoot);
+        correction = store.hasLaterSubstantiveInput(sessionId, turn, threadRoot);
       }
       if (completed && correction && text && delivery.state !== 'completing') {
         const identity = `revalidation:${delivery.operationId}`;
@@ -976,6 +1078,12 @@ export class SingleThread {
   }
   /** Drain in-flight publication before the runtime chooses another model. */
   async modelCheck(request: { sessionId: string; turn: number }): Promise<{ published: boolean }> {
+    const binding = this.options.store.bindingForSession(request.sessionId);
+    if (!binding || binding.conversationId.startsWith('global:') || binding.conversationId.startsWith('history:')) {
+      return { published: false };
+    }
+    const agent = this.options.agents.find(item => item.agentId === binding.agentId);
+    if (agent && agent.mode !== 'single_thread') return { published: false };
     await Promise.all([...this.streams.values()].filter(stream => stream.sessionId === request.sessionId).map(stream => this.flushStream(stream)));
     await this.reconcile(request.sessionId);
     // A lost publication acknowledgement is also ineligible for replay.
@@ -1018,11 +1126,11 @@ export class SingleThread {
     this.pendingApprovals.set(request.requestId, pending);
     await this.reconcile(request.sessionId);
     if (pending.outcome) { this.pendingApprovals.delete(request.requestId); return; }
-    const input = this.options.store.inputs(request.sessionId).find(input => input.turn !== null && input.terminal === null);
-    const delivery = input?.turn === undefined || input.turn === null ? undefined : this.options.store.delivery(request.sessionId, input.turn);
-    if (!delivery?.messageId) throw new Error('Approval has no product output binding');
+    const activeTurn = this.options.store.activeInputTurn(request.sessionId);
+    const delivery = activeTurn === undefined ? undefined : this.options.store.delivery(request.sessionId, activeTurn);
+    if (!delivery?.messageId || activeTurn === undefined) throw new Error('Approval has no product output binding');
     pending.messageId = delivery.messageId;
-    this.options.store.saveCommand(`task-approval-visible:${request.sessionId}:${input!.turn}`,'visible');
+    this.options.store.saveCommand(`task-approval-visible:${request.sessionId}:${activeTurn}`,'visible');
     const call = request.callId === undefined ? undefined : this.options.store.toolCall(request.sessionId,request.callId);
     await this.delta({ kind: 'permission_request', message_id: delivery.messageId, session_id: request.sessionId,
       agent_id: this.binding(request.sessionId).agentId, run_id: request.sessionId,
@@ -1116,6 +1224,8 @@ export class SingleThread {
           const { sessionId } = stream;
           const turn = this.modelRuns.get(sessionId)?.find(run => run.attempts.some(attempt => attempt.turn === stream.turn))?.turn ?? stream.turn;
           const turnInputs = this.options.store.inputs(sessionId, turn);
+          // A scheduled reply can be a silent marker split over multiple chunks.
+          if (turnInputs.some(input => input.input.metadata.origin === 'schedule')) continue;
           if (!turnInputs.length || turnInputs.every(input => input.input.metadata.origin === 'task_execution' || input.input.message.sender_type === 'system' && input.input.message.system_notice?.kind === 'task_graph')) continue;
           const delivery = this.options.store.delivery(sessionId, turn);
           if (!delivery?.messageId || delivery.state !== 'sending') continue;

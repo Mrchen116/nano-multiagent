@@ -10,7 +10,19 @@ import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
 
-export type WorkStopClaim = NodeParams<'agent.work.stop'> & {stoppedAt:string;settled?:boolean;paused?:number};
+export type WorkCancelClaim = {
+  kind: 'active_turn';
+  agent_id: string;
+  owner_id: string;
+  lifecycle_revision: number;
+  operation_id: string;
+  node_epoch: number;
+  session_id: string;
+  target: { kind: 'active_turn'; node_epoch: number; session_id: string | null; turn_id: string | null };
+  stoppedAt: string;
+  paused?: number;
+};
+export type WorkStopClaim = (NodeParams<'agent.work.stop'> & { kind?: 'retry'; stoppedAt: string; settled?: boolean; paused?: number }) | WorkCancelClaim;
 export interface TaskManagedScheduleRow {
   scheduleId: string;
   agentId: string;
@@ -99,6 +111,7 @@ export class NodeStore {
   readonly threadDelegations: ThreadDelegationStore;
   constructor(path: string, readonly ownerId: string) {
     this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA busy_timeout=5000;');
     const migrateInputs=!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_lifecycles'").get();
     this.db.exec(`
       PRAGMA journal_mode=WAL;
@@ -197,9 +210,11 @@ export class NodeStore {
       ON runtime_events(session_id,json_extract(event,'$.data.callId'),seq)
       WHERE json_extract(event,'$.type')='tool/call'`);
     this.db.exec('CREATE INDEX IF NOT EXISTS inputs_evidence_pending ON inputs(session_id,evidence_final)');
-    this.db.exec(`CREATE INDEX IF NOT EXISTS inputs_group_session ON inputs(session_id)
+    this.db.exec(`CREATE INDEX IF NOT EXISTS sessions_by_agent ON sessions(agent_id);
+      CREATE INDEX IF NOT EXISTS inputs_group_session ON inputs(session_id)
       WHERE json_extract(payload,'$.metadata.conversation_type')='group';
       CREATE INDEX IF NOT EXISTS inputs_session_turn ON inputs(session_id,turn);
+      CREATE INDEX IF NOT EXISTS inputs_non_terminal ON inputs(session_id) WHERE terminal IS NULL OR terminal='';
       CREATE INDEX IF NOT EXISTS inputs_unsubmitted ON inputs(session_id) WHERE accepted=0 AND (terminal IS NULL OR terminal='');`);
     this.toolReferences = new ToolReferences(this.db);
     this.lifecycle = new AgentLifecycleAuthority(this.db);
@@ -304,8 +319,9 @@ export class NodeStore {
 
   /** Only a successful synchronous runtime claim can create a recoverable Work stop. */
   saveWorkStop(claim: WorkStopClaim):void {
+    const sessionId = claim.kind === 'active_turn' ? claim.session_id : claim.target.session_id;
     this.db.prepare('INSERT INTO work_stop_claims VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET claim=excluded.claim')
-      .run(claim.operation_id,claim.target.session_id,JSON.stringify(claim));
+      .run(claim.operation_id,sessionId,JSON.stringify(claim));
   }
   /** Recover only the exact operation, never a cancellation by session alone. */
   workStop(operationId:string):WorkStopClaim|undefined {
@@ -372,9 +388,9 @@ export class NodeStore {
       this.db.prepare("DELETE FROM command_results WHERE (id GLOB ? AND instr(substr(id,?),':')=0) OR id GLOB ?")
         .run(`${agentId}:*`,agentId.length+2,`${agentId}:external:${agentId}:*`);
       const sessionCommands=this.db.prepare(`DELETE FROM command_results
-        WHERE id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ?`);
+        WHERE id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ?`);
       for (const id of sessionIds) sessionCommands.run(`published:${id}:*`,`interactive-delivered:${id}:*`,
-        `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
+        `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`image-failed:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
       this.db.prepare('DELETE FROM sessions WHERE agent_id=?').run(agentId);
     });
   }
@@ -558,13 +574,13 @@ export class NodeStore {
     agentId: string,
     revision: string,
     nextSessionId: () => string = () => randomUUID(),
-  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> {
+  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> {
     const active = (
       this.db
         .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%'")
         .all(agentId) as { binding: string }[]
     ).map(row => JSON.parse(row.binding) as SessionBinding);
-    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> = [];
+    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> = [];
     if (active.length === 0) return rotated;
     writeTransaction(this.db, () => {
       for (const oldBinding of active) {
@@ -583,19 +599,46 @@ export class NodeStore {
           JSON.stringify(retiredBinding),
           oldBinding.sessionId,
         );
+        // Also retire `/new`-reset sessions that still retained this conversationId for old-engine schedules.
+        const retainedResets = (
+          this.db
+            .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id LIKE 'history:%' AND json_extract(binding,'$.conversationId')=?")
+            .all(agentId, oldBinding.conversationId) as { binding: string }[]
+        ).map(row => JSON.parse(row.binding) as SessionBinding);
+        const retiredResetSessionIds: string[] = [];
+        for (const resetBinding of retainedResets) {
+          const retiredReset: SessionBinding = {
+            ...resetBinding,
+            conversationId: `history:${resetBinding.sessionId}`,
+          };
+          this.db.prepare('UPDATE sessions SET binding=? WHERE session_id=?').run(
+            JSON.stringify(retiredReset),
+            resetBinding.sessionId,
+          );
+          retiredResetSessionIds.push(resetBinding.sessionId);
+        }
         this.bind(newBinding);
         this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(
           newBinding.sessionId,
           agentId,
           oldBinding.sessionId,
         );
+        const rotatedAt = new Date().toISOString();
         this.db.prepare('UPDATE task_managed_schedules SET session_id=?,updated_at=? WHERE agent_id=? AND session_id=?').run(
           newBinding.sessionId,
-          new Date().toISOString(),
+          rotatedAt,
           agentId,
           oldBinding.sessionId,
         );
-        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
+        for (const resetSessionId of retiredResetSessionIds) {
+          this.db.prepare('UPDATE task_managed_schedules SET session_id=?,updated_at=? WHERE agent_id=? AND session_id=?').run(
+            newBinding.sessionId,
+            rotatedAt,
+            agentId,
+            resetSessionId,
+          );
+        }
+        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding, retiredResetSessionIds });
       }
     });
     return rotated;
@@ -895,6 +938,26 @@ export class NodeStore {
       }
     });
   }
+  /** Terminally settle an unsubmitted trigger input after a pre-submit attachment failure while preserving its parked group siblings. */
+  failUnsubmittedInput(binding: SessionBinding, nativeId: string, parked: RelayInput[], reason: string): void {
+    writeTransaction(this.db, () => {
+      for (const item of parked) {
+        const due = item.metadata.parked_due_at;
+        const { parked_due_at: _parkedDueAt, ...restMeta } = item.metadata;
+        const restored: RelayInput = {
+          ...item,
+          metadata: typeof due === 'number' ? { ...restMeta, context_only: false } : restMeta,
+        };
+        this.db
+          .prepare('DELETE FROM inputs WHERE session_id=? AND native_input_id=? AND input_id=? AND accepted=0')
+          .run(binding.sessionId, nativeId, `${item.agent_id}:${item.message.id}`);
+        this.bufferGroup(restored, typeof due === 'number' ? due : null);
+      }
+      this.db
+        .prepare('UPDATE inputs SET terminal=?, evidence_final=1 WHERE session_id=? AND input_id=? AND accepted=0')
+        .run(JSON.stringify({ kind: 'failed', reason }), binding.sessionId, nativeId);
+    });
+  }
   batchInputs(sessionId:string, nativeId:string):RelayInput[] {
     return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? AND scope_blocked=0 ORDER BY rowid')
       .all(sessionId,nativeId) as {payload:string}[]).map(row=>JSON.parse(row.payload));
@@ -964,6 +1027,50 @@ export class NodeStore {
   inputTerminal(sessionId: string, inputId: string): string | null | undefined {
     return (this.db.prepare('SELECT terminal FROM inputs WHERE session_id=? AND input_id=?').get(sessionId, inputId) as {terminal:string|null}|undefined)?.terminal;
   }
+  /** Check whether any single-thread session for `agentIds` has non-terminal inputs or active streaming deliveries without decoding payloads. */
+  hasActiveSingleThreadWork(agentIds: readonly string[]): boolean {
+    if (agentIds.length === 0) return false;
+    return !!this.db
+      .prepare(`SELECT 1 FROM sessions s
+        WHERE s.agent_id IN (SELECT value FROM json_each(?))
+          AND (
+            EXISTS(SELECT 1 FROM inputs i WHERE i.session_id = s.session_id AND (i.terminal IS NULL OR i.terminal = ''))
+            OR EXISTS(SELECT 1 FROM deliveries d WHERE d.session_id = s.session_id AND d.state = 'sending' AND d.message_id IS NOT NULL)
+          )
+        LIMIT 1`)
+      .get(JSON.stringify(agentIds));
+  }
+  /** Return the earliest active non-terminal logical turn for `sessionId` without loading historical payloads. */
+  activeInputTurn(sessionId: string): number | undefined {
+    const row = this.db
+      .prepare('SELECT turn FROM inputs WHERE session_id=? AND turn IS NOT NULL AND terminal IS NULL ORDER BY rowid LIMIT 1')
+      .get(sessionId) as { turn: number } | undefined;
+    return row?.turn;
+  }
+  /** Read the `metadata.trigger_source` of the most recent input in `sessionId` without loading prior history. */
+  latestInputTriggerSource(sessionId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT json_extract(payload,'$.metadata.trigger_source') AS src FROM inputs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
+      .get(sessionId) as { src: string | null } | undefined;
+    return typeof row?.src === 'string' ? row.src : undefined;
+  }
+  /** Check whether any non-context-only, non-scope-cancelled input in the same thread arrived after `turn`. */
+  hasLaterSubstantiveInput(sessionId: string, turn: number | undefined, threadRoot: string | undefined): boolean {
+    const last = turn === undefined
+      ? undefined
+      : (this.db.prepare('SELECT max(rowid) AS r FROM inputs WHERE session_id=? AND turn=?').get(sessionId, turn) as { r: number | null } | undefined);
+    const afterRowid = last?.r ?? 0;
+    const rows = this.db
+      .prepare('SELECT payload, terminal FROM inputs WHERE session_id=? AND rowid>? ORDER BY rowid')
+      .all(sessionId, afterRowid) as { payload: string; terminal: string | null }[];
+    return rows.some(row => {
+      if (row.terminal?.includes('cancelled_by_scope')) return false;
+      const parsed = JSON.parse(row.payload) as RelayInput;
+      if (parsed.metadata.context_only) return false;
+      const itemRoot = typeof parsed.metadata.thread_root_message_id === 'string' ? parsed.metadata.thread_root_message_id : undefined;
+      return itemRoot === threadRoot;
+    });
+  }
 
   /** Select admitted turns that can still publish a notice, output, or missing receipt.
    *
@@ -999,16 +1106,23 @@ export class NodeStore {
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','external_event'].includes(String(source.channel)))) return;
+    // HostScheduler wakes arrive over session.submit; CLI echoes system/schedule while DSH publishes native schedule events.
+    const origin =
+      source?.kind === 'schedule' || (source?.kind === 'system' && source.channel === 'schedule')
+        ? 'schedule'
+        : source?.kind === 'nano-system'
+          ? source.channel
+          : undefined;
+    if (!source || (origin !== 'schedule' && origin !== 'heartbeat' && origin !== 'external_event')) return;
     const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp
     // the same message through public Inbox.replace. Do not bind that transient
     // unversioned representation to epoch 1 after a stop/enable transition.
-    if (inserted && source.kind === 'schedule' && source.lifecycle_revision === undefined && (this.lifecycle.snapshot(binding.agentId)?.revision ?? 1) > 1) return;
+    if (inserted && origin === 'schedule' && source.lifecycle_revision === undefined && (this.lifecycle.snapshot(binding.agentId)?.revision ?? 1) > 1) return;
     const input: RelayInput = {
       relay_task_id: `runtime:${sessionId}:${message.id}`, idempotency_key: message.id,
       agent_id: binding.agentId, conversation_id: binding.conversationId,lifecycle_revision:source.lifecycle_revision??1,
-      metadata: { runtime_input_id: message.id, origin: source.kind === 'schedule' ? 'schedule' : source.channel==='external_event'?'external_event':'heartbeat',
+      metadata: { runtime_input_id: message.id, origin,
         ...(binding.conversationId.startsWith('external:')
           ? {
             external_reply: `runtime:${message.id}`,
@@ -1033,6 +1147,29 @@ export class NodeStore {
   }
   cursor(sessionId: string): number {
     return (this.db.prepare('SELECT coalesce(max(seq),-1) AS seq FROM runtime_events WHERE session_id=?').get(sessionId) as { seq: number }).seq;
+  }
+
+  /**
+   * Safely prune old runtime_events for global sessions past checkpoint.replayFrom & tail window,
+   * never deleting sessionMaxSeq (preserving cursor()), never touching single_thread sessions,
+   * and skipping sessions with unsourced pendingPublications.
+   */
+  pruneGlobalRuntimeEvents(
+    sessionId: string,
+    checkpointReplayFrom: number,
+    checkpointThroughSeq: number,
+    tail = 200,
+    hasUnsourcedPendingPublications = false,
+  ): number {
+    if (hasUnsourcedPendingPublications) return 0;
+    const binding = this.db.prepare('SELECT conversation_id FROM sessions WHERE session_id=?').get(sessionId) as { conversation_id: string } | undefined;
+    if (!binding || !binding.conversation_id.startsWith('global:')) return 0;
+    const maxSeq = this.cursor(sessionId);
+    if (maxSeq <= 0) return 0;
+    const ceiling = Math.min(checkpointReplayFrom, Math.max(0, checkpointThroughSeq - tail), maxSeq);
+    if (ceiling <= 0) return 0;
+    const res = this.db.prepare('DELETE FROM runtime_events WHERE session_id=? AND seq<?').run(sessionId, ceiling);
+    return Number(res.changes ?? 0);
   }
 
   prepareDelivery(sessionId: string, turn: number): Delivery {

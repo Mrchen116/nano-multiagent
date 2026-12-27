@@ -21,6 +21,8 @@ export interface AgentCompletionCandidate extends PendingAgentCompletion {
   preview: string;
   cardOnly?: true;
   targetRoute?: string;
+  threadRootId?: string;
+  threadTitle?: string;
 }
 
 export interface AgentCompletionReduction {

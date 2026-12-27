@@ -5,9 +5,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CTRIP_OFFICIAL_ENDPOINT,
   runCtripQuery,
-} from '../assets/personal-skills/nano-pa-ecosystem/scripts/ctrip-query.mjs';
+} from '../assets/skills/nano-ecosystem/scripts/ctrip-query.mjs';
 
-describe('nano-pa-ecosystem fixed-endpoint ctrip-query.mjs', () => {
+describe('nano-ecosystem fixed-endpoint ctrip-query.mjs', () => {
   it('checks legacy ~/.config/tripai-skill/api_key existence without ever printing the secret', async () => {
     const home = await mkdtemp(join(tmpdir(), 'nano-ctrip-home-'));
     try {

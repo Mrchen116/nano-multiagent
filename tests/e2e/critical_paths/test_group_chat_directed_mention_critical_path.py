@@ -25,35 +25,26 @@ def test_group_mentions_route_to_peer_and_leave_unmentioned_peer_idle(
 ) -> None:
     """Both positive relay and negative admission cross real IM/Node/provider seams."""
     client = stub_im_user
-    node = client.wait_for_online_node()
-    client.create_agent(
-        node,
-        "group-b",
-        initial_role="FIXTURE_GROUP_B",
-        default_model=stub_llm_stack.llm_model,
-    )
+    # Existing Single-Thread peers retain per-conversation history. New agents are Global.
+    client.wait_for_online_node()
+    client.update_agent_role("e2e-peer", "FIXTURE_GROUP_B")
     user_b = next(
-        a["user_id"] for a in client.list_agents() if a["agent_id"] == "group-b"
+        a["user_id"] for a in client.list_agents() if a["agent_id"] == "e2e-peer"
     )
-    client.create_agent(
-        node,
-        "group-a",
-        initial_role=f"FIXTURE_GROUP_A target={user_b}",
-        default_model=stub_llm_stack.llm_model,
-    )
-    chat = client.create_group_conversation(["group-a", "group-b"])
-    client.send_message(chat, "GROUP_START", mentions=["group-a"])
+    client.update_agent_role("e2e", f"FIXTURE_GROUP_A target={user_b}")
+    chat = client.create_group_conversation(["e2e", "e2e-peer"])
+    client.send_message(chat, "GROUP_START", mentions=["e2e"])
     replies = poll_until(
         lambda: client.list_messages(chat),
         lambda rows: any(
-            (m.get("sender") or {}).get("id") == "group-b"
+            (m.get("sender") or {}).get("id") == "e2e-peer"
             and "GROUP_B_RECEIVED" in m.get("content", "")
             for m in rows
         ),
         timeout=40,
         desc="group B wakes from A's actual mention",
     )
-    a = [m for m in replies if (m.get("sender") or {}).get("id") == "group-a"]
+    a = [m for m in replies if (m.get("sender") or {}).get("id") == "e2e"]
     assert len(a) == 1
     assert f'target_id="{user_b}"' in a[0]["content"]
     record = Path(stub_llm_stack.record_path)
@@ -63,11 +54,11 @@ def test_group_mentions_route_to_peer_and_leave_unmentioned_peer_idle(
     assert b_requests and "GROUP_RELAY" in _message_blob(b_requests[-1])
 
     # A second group prevents the first conversation's peer history from hiding admission.
-    solo = client.create_group_conversation(["group-a", "group-b"])
-    client.send_message(solo, "GROUP_SOLO", mentions=["group-a"])
+    solo = client.create_group_conversation(["e2e", "e2e-peer"])
+    client.send_message(solo, "GROUP_SOLO", mentions=["e2e"])
     client.wait_for_agent_reply_with(solo, "GROUP_A_ONLY", timeout=40)
     assert_absent_within(
-        lambda: client.agent_messages(solo, "group-b"),
+        lambda: client.agent_messages(solo, "e2e-peer"),
         bool,
         window=3,
         desc="unmentioned B must not reply",

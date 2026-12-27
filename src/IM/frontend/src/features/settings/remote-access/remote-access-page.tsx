@@ -15,35 +15,18 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import {
   createSoloPairing,
-  getMe,
   getSoloTeamHosting,
   listSoloDevices,
   revokeSoloDevice,
-  updateSoloTeamHosting,
   type SoloPairingResponse,
 } from "../../auth/auth-api";
 import { useAuthStore } from "../../auth/auth-store";
-import {
-  getAgentConfig,
-  listAgentSummaries,
-  updateAgentConfig,
-  type AgentConfig,
-} from "../agents/im-agent-config-api";
-import { configuredPersonalAgent, usePersonalAgentEntry } from "../agents/personal-agent-entry";
+import { openSoloTeamInviteDialog } from "../../team-invite/solo-team-invite-store";
 import { renderSafeQrSvg } from "../agents/qr-svg";
-import { TeamSettingsCard } from "../company/team-settings-card";
 import { SoloDockerExportDialog } from "./solo-docker-export-dialog";
 import "./remote-access-page.css";
 
-type ScopeOption = AgentConfig["collaboration_scope"];
-
-interface PendingScopeWiden {
-  agentId: string;
-  agentName: string;
-  nextScope: ScopeOption;
-}
-
-/** Unified single-page Solo multi-device QR pairing & in-place small team hosting control center (`/settings/remote-access`). */
+/** Solo multi-device QR pairing, remote access switches, and 7x24 Docker export (`/settings/remote-access`). */
 export function RemoteAccessPage() {
   useTranslation();
   const zh = getCurrentLanguage() === "zh";
@@ -57,7 +40,6 @@ export function RemoteAccessPage() {
   const [nodeMethodTab, setNodeMethodTab] = useState<"desktop" | "cli">("cli");
   const { copyText, copiedKey, failed, reset } = useClipboardWrite();
   const [actionError, setActionError] = useState<string | null>(null);
-  const [pendingScopeWiden, setPendingScopeWiden] = useState<PendingScopeWiden | null>(null);
   const [dockerExportOpen, setDockerExportOpen] = useState(false);
 
   const networkQuery = useQuery({
@@ -79,14 +61,6 @@ export function RemoteAccessPage() {
     queryFn: getSoloTeamHosting,
     enabled: isSoloOwnerSession,
   });
-
-  const agentsQuery = useQuery({
-    queryKey: ["owned-agent-summaries", user?.id],
-    queryFn: ({ signal }) => listAgentSummaries(signal),
-    enabled: isSoloOwnerSession,
-  });
-  const personalQuery = usePersonalAgentEntry();
-  const personalBinding = configuredPersonalAgent(personalQuery.data);
 
   const activeShareOrigin = useMemo(() => {
     if (isSoloHostDesktop) {
@@ -155,114 +129,9 @@ export function RemoteAccessPage() {
     },
   });
 
-  const teamHostingMutation = useMutation({
-    mutationFn: updateSoloTeamHosting,
-    onSuccess: async (updated) => {
-      setActionError(null);
-      queryClient.setQueryData(["solo", "team-hosting", user?.id], updated);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: AUTH_CONFIG_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: ["contacts"] }),
-        queryClient.invalidateQueries({ queryKey: ["public-agents"] }),
-      ]);
-      // Refresh the authoritative team projection before changing navigation.
-      try {
-        const refreshedUser = await getMe();
-        useAuthStore.getState().replaceUser(refreshedUser);
-      } catch {
-        // Keep the previous projection until a server refresh succeeds.
-      }
-    },
-    onError: (err) => {
-      setActionError(
-        err instanceof Error ? err.message : text("更新团队邀请设置失败", "Failed to update team invite settings"),
-      );
-    },
-  });
-
-  const scopeMutation = useMutation({
-    mutationFn: async ({
-      agentId,
-      nextScope,
-      confirmWiden,
-    }: {
-      agentId: string;
-      nextScope: ScopeOption;
-      confirmWiden?: boolean;
-    }) => {
-      const current = await getAgentConfig(agentId, "mirror");
-      return updateAgentConfig(agentId, {
-        profile_version: current.profile_version,
-        display_name: current.display_name,
-        description: current.description ?? "",
-        features: current.features,
-        heartbeat: current.heartbeat,
-        skills: current.skills,
-        skills_selection_mode: "explicit_denylist",
-        tool_allowlist: current.tool_allowlist,
-        collaboration_scope: nextScope,
-        confirm_scope_widen: confirmWiden,
-        default_model: current.default_model,
-        model_fallbacks: current.model_fallbacks,
-        reasoning_effort: current.reasoning_effort,
-        approval_mode: current.approval_mode,
-        worker_policy: current.worker_policy,
-      });
-    },
-    onSuccess: async () => {
-      setActionError(null);
-      setPendingScopeWiden(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["owned-agent-summaries"] }),
-        queryClient.invalidateQueries({ queryKey: ["public-agents"] }),
-        queryClient.invalidateQueries({ queryKey: ["personal-agent"] }),
-        queryClient.invalidateQueries({ queryKey: ["contacts"] }),
-      ]);
-    },
-    onError: (err) => {
-      setPendingScopeWiden(null);
-      const msg = err instanceof Error ? err.message : "";
-      if (msg.includes("503")) {
-        setActionError(
-          text(
-            "该助手所在节点当前离线，请待节点在线后再修改可见范围。",
-            "The node hosting this assistant is offline. Bring the node online before changing visibility.",
-          ),
-        );
-      } else {
-        setActionError(msg || text("更新助手可见范围失败", "Failed to update assistant visibility"));
-      }
-    },
-  });
-
-  function handleScopeClick(agentId: string, agentName: string, currentScope: ScopeOption, nextScope: ScopeOption) {
-    if (currentScope === nextScope || scopeMutation.isPending) return;
-    if (currentScope === "owner_only" && (nextScope === "project" || nextScope === "team")) {
-      setPendingScopeWiden({ agentId, agentName, nextScope });
-      return;
-    }
-    scopeMutation.mutate({ agentId, nextScope });
-  }
-
-  const ownedAgents = useMemo(() => {
-    const all = (agentsQuery.data ?? []).filter(
-      (item) => !user?.owner_id || !item.owner_id || item.owner_id === user.owner_id,
-    );
-    const paId = personalBinding?.agent_id;
-    return [...all].sort((a, b) => {
-      if (a.agent_id === paId) return -1;
-      if (b.agent_id === paId) return 1;
-      return a.display_name.localeCompare(b.display_name);
-    });
-  }, [agentsQuery.data, personalBinding?.agent_id, user?.owner_id]);
-
   const inviteState = teamHostingQuery.data;
-  const effectiveInviteUrl = useMemo(() => {
-    if (!inviteState?.invite_enabled || !inviteState.invite_code || !activeShareOrigin) return null;
-    return `${activeShareOrigin}/register?invite=${encodeURIComponent(inviteState.invite_code)}`;
-  }, [activeShareOrigin, inviteState?.invite_code, inviteState?.invite_enabled]);
 
-  useLayoutEffect(reset, [reset, user?.id, isSoloOwnerSession, activeShareOrigin, activePairing, nodeMethodTab, effectiveInviteUrl, dockerExportOpen]);
+  useLayoutEffect(reset, [reset, user?.id, isSoloOwnerSession, activeShareOrigin, activePairing, nodeMethodTab, dockerExportOpen]);
 
   if (!isSoloOwnerSession) {
     return (
@@ -270,7 +139,7 @@ export function RemoteAccessPage() {
         <div className="remote-access-page" data-testid="remote-access-forbidden">
           <div className="remote-access-card">
             <h2>{text("仅限本机空间主人管理", "Host workspace owner only")}</h2>
-            <p>{text("只有这台本机团队的主人可以管理多设备配对与团队邀请开关。", "Only the owner of this hosted local crew can manage device pairing and team invites.")}</p>
+            <p>{text("只有这台本机团队的主人可以管理多设备配对与对外连接设置。", "Only the owner of this hosted local crew can manage device pairing and remote access.")}</p>
             <Link to="/chat" className="im-btn im-btn-primary" style={{ alignSelf: "flex-start" }}>
               {text("返回聊天", "Back to chat")}
             </Link>
@@ -294,15 +163,58 @@ export function RemoteAccessPage() {
       <header className="remote-access-header">
         <div>
           <span className="remote-access-kicker">✦ {text("本机做主 · 免服务器", "Host from this machine")}</span>
-          <h1>{text("多设备与团队邀请", "Multi-device & team invite")}</h1>
+          <h1>{text("多设备与远程连接", "Multi-device & remote")}</h1>
           <p>
             {text(
-              "不用买云服务器，扫码就能让你的手机或第二台节点免密连进来；也可以一键发邀请链接，请几位同事直接进来用你的好助手。",
-              "Connect your phone or another node via a 10-minute QR code, or open an invite link for teammates right from this machine.",
+              "管理对外访问入口、免密连接你的手机与其他节点，或导出 7×24 Docker 迁移包。",
+              "Manage remote access switches, pair your phone or other nodes, or export a 24/7 Docker migration bundle.",
             )}
           </p>
         </div>
       </header>
+
+      {/* Compact Small-Team Invite Status Strip */}
+      <section
+        className="remote-access-card"
+        data-testid="remote-access-team-strip"
+        style={{ padding: "14px 18px" }}
+      >
+        <div className="remote-access-card-head" style={{ alignItems: "center" }}>
+          <div>
+            <h2 style={{ fontSize: 14.5 }}>
+              {inviteState?.invite_enabled
+                ? text("小团队邀请 · 已开启", "Team invitations · Active")
+                : text("小团队邀请 · 未开启", "Team invitations · Off")}
+            </h2>
+            <p style={{ marginTop: 3 }}>
+              {inviteState?.invite_enabled
+                ? text(
+                    `${user?.team?.name || "本机团队"}（${user?.team?.active_member_count ?? 1} 位成员）· 可在邀请弹窗中复制、重新生成或关闭链接。`,
+                    `${user?.team?.name || "Local crew"} (${user?.team?.active_member_count ?? 1} ${(user?.team?.active_member_count ?? 1) === 1 ? "member" : "members"}) — copy, regenerate, or disable invites anytime.`,
+                  )
+                : text(
+                    "通过左上角团队切换器、左侧栏「邀请」或此处快速生成邀请链接。",
+                    "Invite teammates anytime from the workspace switcher, sidebar Invite icon, or here.",
+                  )}
+            </p>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            {inviteState?.invite_enabled && (
+              <Link to="/settings/company" className="remote-access-action-btn">
+                {text("团队与成员 →", "Team & members →")}
+              </Link>
+            )}
+            <button
+              type="button"
+              className="remote-access-action-btn is-primary"
+              data-testid="remote-access-manage-invite-btn"
+              onClick={() => openSoloTeamInviteDialog()}
+            >
+              {text("管理邀请", "Manage invites")}
+            </button>
+          </div>
+        </div>
+      </section>
 
       {actionError && (
         <div className="remote-access-error" role="alert" data-testid="remote-access-error">
@@ -395,15 +307,15 @@ export function RemoteAccessPage() {
             <div className={`remote-access-toggle-box${net?.lan_enabled ? " is-on" : ""}`}>
               <div style={{ minWidth: 0 }}>
                 <div className="remote-access-toggle-title">
-                  <span>{text("局域网访问（同 Wi-Fi）", "Local network (same Wi-Fi)")}</span>
+                  <span>{text("局域网访问", "Local network access")}</span>
                   {net?.lan_enabled && (
                     <span className="remote-access-badge is-green">{text("已开启", "Enabled")}</span>
                   )}
                 </div>
                 <p className="remote-access-toggle-desc">
                   {text(
-                    "无需安装任何额外软件，适合家里或办公室同一局域网下的手机、平板和另一台节点直连。",
-                    "Zero extra software needed — connect devices on the same home or office Wi-Fi / LAN.",
+                    "无需安装任何额外软件，适合同一局域网下的手机、电脑和其他节点直连。",
+                    "Zero extra software needed — connect devices and nodes on the same local network.",
                   )}
                 </p>
                 {net?.lan_enabled && <LanEntry mode="settings" />}
@@ -688,202 +600,17 @@ export function RemoteAccessPage() {
           </div>
         </section>
 
-        {/* Column B: In-Place Upgrade to Small Team */}
-        <section className="remote-access-card" data-testid="remote-access-team-card">
-          <div className="remote-access-card-head">
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <h2>{text("3. 邀请同事一起用（开启小团队）", "3. Invite teammates")}</h2>
-              <p>
-                {text(
-                  "无需部署新服务器，打开开关即可生成注册邀请链接。同事拥有各自独立账号，你的私人聊天和默认私有的个人助手对同事不可见。",
-                  "Turn your local workspace into an invite-only small team. Teammates register their own accounts while your private chats & PA stay private.",
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              data-testid="toggle-team-invite-btn"
-              aria-label={text("开启团队邀请", "Enable team invites")}
-              aria-checked={Boolean(inviteState?.invite_enabled)}
-              disabled={teamHostingMutation.isPending || teamHostingQuery.isPending}
-              className="remote-access-switch"
-              onClick={() =>
-                teamHostingMutation.mutate({
-                  invite_enabled: !inviteState?.invite_enabled,
-                })
-              }
-            >
-              <span className="remote-access-switch-thumb" />
-            </button>
-          </div>
-
-          {!activeShareOrigin ? (
-            <div className="remote-access-hint-box" data-testid="team-invite-network-hint">
-              <span>
-                {text(
-                  "请先在上方第 1 步开启「Tailscale HTTPS」或「局域网访问」，开启后这里会显示可发给同事的邀请链接。",
-                  "Enable Tailscale HTTPS or Local network in Step 1 above to get a shareable teammate invite link.",
-                )}
-              </span>
-            </div>
-          ) : inviteState?.invite_enabled && effectiveInviteUrl ? (
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 14,
-                border: "1.5px solid #5b4df5",
-                background: "#faf9ff",
-                display: "flex",
-                flexDirection: "column",
-                gap: 10,
-              }}
-              data-testid="team-invite-active-box"
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 700, color: "#137a47" }}>
-                  ● {text("受邀注册已开启（同事注册后直接入群可用）", "Invite registration active")}
-                </span>
-                <span style={{ fontSize: 11.5, fontFamily: "monospace", color: "#5b5e71" }}>
-                  {inviteState.invite_code}
-                </span>
-              </div>
-              <div className="remote-access-code-box" data-testid="team-invite-url">
-                {effectiveInviteUrl}
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                <button
-                  type="button"
-                  data-testid="copy-team-invite-btn"
-                  className="remote-access-action-btn is-primary"
-                  style={{ padding: "7px 13px", fontSize: 12.5 }}
-                  onClick={() => copyText("team-invite", effectiveInviteUrl)}
-                >
-                  {copiedKey === "team-invite"
-                    ? text("✓ 已复制邀请链接", "✓ Invite link copied")
-                    : text("复制邀请链接发给同事", "Copy invite link")}
-                </button>
-                {failed?.key === "team-invite" && <ManualCopy value={failed.value} />}
-                <button
-                  type="button"
-                  data-testid="rotate-team-invite-btn"
-                  className="remote-access-action-btn"
-                  style={{ padding: "7px 12px", fontSize: 12.5 }}
-                  disabled={teamHostingMutation.isPending}
-                  onClick={() => teamHostingMutation.mutate({ invite_enabled: true, rotate_invite: true })}
-                >
-                  {text("重新生成邀请码", "Rotate code")}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              style={{
-                padding: "13px 14px",
-                borderRadius: 13,
-                border: "1.5px dashed #d8daea",
-                background: "#fafbfe",
-                fontSize: 12.8,
-                color: "#5b5e71",
-              }}
-            >
-              {text(
-                "打开右上角开关，立即生成发给同事或朋友的专属注册链接。",
-                "Turn on the switch above to generate an invite link for teammates.",
-              )}
-            </div>
-          )}
-
-          <TeamSettingsCard />
-
-          {/* Per-Assistant Visibility Quick Switch */}
-          <div style={{ paddingTop: 4 }} data-testid="team-agent-visibility-list">
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>
-              {text("哪些已有助手对同事可见？", "Which assistants can teammates see?")}
-            </div>
-            <p style={{ margin: "0 0 10px", fontSize: 12.2, color: "#63677a", lineHeight: 1.5 }}>
-              {text(
-                "助手保持原有的可见范围。把某个数字员工设为「团队公开」，同事就能找它帮忙。",
-                "Existing assistant visibility stays unchanged. Set a digital employee to Team Public so teammates can chat with it.",
-              )}
-            </p>
-
-            <div className="remote-access-list">
-              {ownedAgents.map((agent) => {
-                const agentId = agent.agent_id;
-                const isPa = agentId === personalBinding?.agent_id;
-                const rawScope = (agent as { collaboration_scope?: ScopeOption }).collaboration_scope;
-                const currentScope: ScopeOption =
-                  rawScope === "team" || rawScope === "project" || rawScope === "owner_only"
-                    ? rawScope
-                    : "owner_only";
-                const options: Array<{ key: ScopeOption; label: string }> = isPa
-                  ? [
-                      { key: "owner_only", label: text("私有（推荐）", "Private (recommended)") },
-                      { key: "team", label: text("团队公开", "Team public") },
-                    ]
-                  : [
-                      { key: "owner_only", label: text("私有", "Private") },
-                      { key: "project", label: text("项目级", "Project") },
-                      { key: "team", label: text("团队公开", "Team public") },
-                    ];
-
-                return (
-                  <div
-                    key={agentId}
-                    className="remote-access-agent-row"
-                    data-testid={`team-agent-row-${agentId}`}
-                  >
-                    <div className="remote-access-device-meta">
-                      <div className="remote-access-device-name">
-                        <span>{agent.display_name}</span>
-                        {isPa && (
-                          <span className="remote-access-badge">
-                            {text("个人助手", "Personal assistant")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div
-                      className="remote-access-scope-pills"
-                      role="group"
-                      aria-label={`${agent.display_name} ${text("可见范围", "visibility")}`}
-                    >
-                      {options.map((opt) => (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          data-testid={`agent-scope-${agentId}-${opt.key}`}
-                          aria-pressed={currentScope === opt.key}
-                          disabled={scopeMutation.isPending}
-                          className={`remote-access-scope-pill${currentScope === opt.key ? " is-selected" : ""}`}
-                          onClick={() =>
-                            handleScopeClick(agentId, agent.display_name, currentScope, opt.key)
-                          }
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
         {isSoloHostDesktop && (
           <section
             className="remote-access-card"
-            style={{ gridColumn: "1 / -1" }}
             data-testid="remote-access-docker-export-card"
           >
             <div className="remote-access-card-head">
               <div>
                 <h2>
                   {text(
-                    "4. 升级为 7×24 独立团队服务器（Docker 迁移包）",
-                    "4. Upgrade to a 7×24 standalone team server (Docker package)",
+                    "3. 升级为 7×24 独立团队服务器（Docker 迁移包）",
+                    "3. Upgrade to a 7×24 standalone team server (Docker package)",
                   )}
                 </h2>
                 <p>
@@ -912,58 +639,6 @@ export function RemoteAccessPage() {
         currentUsername={user?.username}
         soloNetwork={net}
       />
-
-      {/* Scope-Widen Confirmation Modal */}
-      {pendingScopeWiden && (
-        <div className="remote-access-confirm-backdrop" data-testid="confirm-scope-widen-dialog">
-          <div className="remote-access-confirm-card" role="dialog" aria-modal="true">
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
-              {text(
-                `确认向团队开放「${pendingScopeWiden.agentName}」？`,
-                `Share "${pendingScopeWiden.agentName}" with teammates?`,
-              )}
-            </h3>
-            <p style={{ margin: 0, fontSize: 13.2, color: "#55586b", lineHeight: 1.55 }}>
-              {pendingScopeWiden.nextScope === "team"
-                ? text(
-                    "设为「团队公开」后，通过邀请链接加入的同事将可以在通讯录发现该助手、发起对话或将它拉入群聊。你之前的私人私聊记录不会被公开。",
-                    "Teammates who join via your invite link will be able to discover and chat with this assistant. Your private direct chat history remains private.",
-                  )
-                : text(
-                    "设为「项目级」后，与该助手处于同一个私密群聊的同事可与之协作。",
-                    "Teammates sharing a private group with this assistant will be able to collaborate with it.",
-                  )}
-            </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 4 }}>
-              <button
-                type="button"
-                className="remote-access-action-btn"
-                disabled={scopeMutation.isPending}
-                onClick={() => setPendingScopeWiden(null)}
-              >
-                {text("取消", "Cancel")}
-              </button>
-              <button
-                type="button"
-                data-testid="confirm-scope-widen-submit"
-                className="remote-access-action-btn is-primary"
-                disabled={scopeMutation.isPending}
-                onClick={() =>
-                  scopeMutation.mutate({
-                    agentId: pendingScopeWiden.agentId,
-                    nextScope: pendingScopeWiden.nextScope,
-                    confirmWiden: true,
-                  })
-                }
-              >
-                {scopeMutation.isPending
-                  ? text("正在保存…", "Saving…")
-                  : text("确认开放", "Confirm")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
     </section>
   );

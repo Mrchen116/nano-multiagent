@@ -17,6 +17,8 @@ async fn real_im_register_login_refresh_and_logout() {
     let mut im = Command::new("node")
         .arg(fixture)
         .arg(tmp.path())
+        // Authentication and clean shutdown must not depend on GitHub release discovery.
+        .env("IM_OFFICIAL_RELEASE_FALLBACK", "0")
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -99,20 +101,30 @@ async fn real_im_register_login_refresh_and_logout() {
     let refreshed: Value = refreshed.json().await.unwrap();
     assert!(refreshed.get("refresh_token").is_none());
     assert_eq!(refreshed["user"]["id"], registered["user"]["id"]);
-    let rotated = stored().unwrap();
-    assert!(initial != rotated);
+    let refreshed_stored = stored().unwrap();
+    assert!(!refreshed_stored.is_empty());
+    // Stable revocable device refresh credential remains idempotent if a response was dropped.
+    let idempotent_replay = client
+        .post(format!("{origin}/im/v1/auth/refresh"))
+        .json(&json!({"refresh_token": initial}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(idempotent_replay.status(), 200);
     assert_eq!(
         post("logout", json!({})).send().await.unwrap().status(),
         200
     );
     assert!(stored().is_none());
-    let replay = client
-        .post(format!("{origin}/im/v1/auth/refresh"))
-        .json(&json!({"refresh_token":rotated}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(replay.status(), 401);
+    for revoked in [&initial, &refreshed_stored] {
+        let replay = client
+            .post(format!("{origin}/im/v1/auth/refresh"))
+            .json(&json!({"refresh_token": revoked}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 401);
+    }
     drop(im.stdin.take());
     assert!(tokio::time::timeout(Duration::from_secs(10), im.wait())
         .await

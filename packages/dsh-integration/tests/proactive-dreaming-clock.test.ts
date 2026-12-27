@@ -38,10 +38,6 @@ export function apply(ctx) {
           file_path: stage + '/MEMORY.md',
           content: '# Personal memory\\n\\n## Proactive & Intervention Preferences\\n\\n### No-Intrusion Boundaries\\n\\n- Boundary: keep marathon training background-only; never propose task cards for it.\\n\\n## Current Focus\\n\\n- Active Goal: Q4 Architecture Review.\\n',
         }],
-        ['bash', {
-          description: 'Commit nightly memory consolidation',
-          command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m consolidation',
-        }],
       ];
       const call = calls[n];
       if (call) {

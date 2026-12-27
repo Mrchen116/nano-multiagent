@@ -1,4 +1,4 @@
-import { chatHttp, type ChatBody } from '@nano/product-contracts/im-chat-http';
+import { chatHttp, type ChatBody, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
 import { chatAttachments, chatTaskCards, messageStickerSchema, type ChatAttachment, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
 import { fail } from './context.js';
 import type { MessageMetadata } from './message-records.js';
@@ -21,7 +21,7 @@ export interface MessageInput extends Partial<Pick<WebMessage,'content'|'reply_t
   lifecycle_revision?:number|null;timezone?:string|null;suppress_relay?:boolean;
   interactive?:unknown;interaction_contexts?:unknown;
   interaction_reply?:Record<string,unknown>;
-  created_at?:string;sender_display_name?:string;sender_source_id?:string;system_notice?:unknown;
+  created_at?:string;sender_display_name?:string;sender_source_id?:string;system_notice?:ChatSystemNotice|null;
   personal_source?:MessageMetadata['personal_source'];
   provider_facts?:MessageMetadata['provider_facts'];
 }

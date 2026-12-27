@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT,
     created_at TEXT NOT NULL
-, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT);
+, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT, email TEXT, email_verified_at TEXT);
 CREATE TABLE IF NOT EXISTS settings_policies (
     singleton_key TEXT PRIMARY KEY,
     default_model TEXT NOT NULL,
@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_display_name TEXT,
     sender_source_id TEXT,
     caller_idempotency_key TEXT,
+    caller_payload_json TEXT,
     system_notice_json TEXT, permission_request_json TEXT, awaiting_permission_at TEXT, kernel_message_id TEXT,
     UNIQUE(conversation_id, caller_idempotency_key),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
@@ -198,6 +199,21 @@ CREATE TABLE IF NOT EXISTS thread_deliveries (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     unread INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY(message_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS thread_titles (
+    conversation_id TEXT NOT NULL,
+    root_message_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto', 'manual')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'provisional', 'ready', 'failed')),
+    claimed_agent_id TEXT,
+    generation TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, root_message_id),
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (root_message_id) REFERENCES messages(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS message_images (
     image_id TEXT PRIMARY KEY,
@@ -463,7 +479,30 @@ CREATE TABLE IF NOT EXISTS agent_work_events (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT, journal_id TEXT, seq INTEGER,
  event_id TEXT UNIQUE NOT NULL, root_agent_id TEXT NOT NULL, session_id TEXT NOT NULL,
  turn_id TEXT, type TEXT NOT NULL, observed_at TEXT, payload TEXT NOT NULL,
+ canonical_seq INTEGER, identity_sha256 TEXT,
  UNIQUE(node_id,journal_id,seq));
+CREATE TABLE IF NOT EXISTS agent_work_revisions (
+ root_agent_id TEXT PRIMARY KEY,
+ max_revision INTEGER NOT NULL DEFAULT 0,
+ max_launch_revision INTEGER NOT NULL DEFAULT 0,
+ max_worker_revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS agent_work_journal_offsets (
+ root_agent_id TEXT NOT NULL,
+ node_id TEXT NOT NULL,
+ journal_id TEXT NOT NULL,
+ seq_offset INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(root_agent_id,node_id,journal_id)
+);
+CREATE TABLE IF NOT EXISTS work_sync_identities (
+ node_id TEXT NOT NULL,
+ journal_id TEXT NOT NULL,
+ seq INTEGER NOT NULL,
+ event_id TEXT NOT NULL,
+ identity_sha256 TEXT NOT NULL,
+ was_skeleton INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(node_id,journal_id,seq)
+);
 CREATE TABLE IF NOT EXISTS agent_work_sessions (
  session_id TEXT PRIMARY KEY, root_agent_id TEXT NOT NULL, node_id TEXT NOT NULL,
  scope TEXT NOT NULL, parent_session_id TEXT, payload TEXT NOT NULL);
@@ -491,6 +530,7 @@ CREATE TABLE IF NOT EXISTS agent_work_item_previews (
  PRIMARY KEY(session_id,turn_id,item_id),
  FOREIGN KEY(session_id,turn_id,item_id) REFERENCES agent_work_items(session_id,turn_id,item_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS task_graphs_owner ON task_graphs(owner_id,updated_at DESC,graph_id DESC);
+CREATE INDEX IF NOT EXISTS task_graphs_conversation ON task_graphs(conversation_id,updated_at DESC,graph_id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_config_operation_per_agent
 ON agent_config_operations(agent_id)
 WHERE status IN ('pending', 'gateway_applied');
@@ -504,12 +544,16 @@ CREATE INDEX IF NOT EXISTS auth_rate_expiry ON auth_rate_limits(expires_at);
 CREATE INDEX IF NOT EXISTS relay_tasks_pending_node
 ON relay_tasks(target_node_id,updated_at,created_at)
 WHERE receipt_status IS NULL AND status IN ('queued','sent','accepted');
+CREATE INDEX IF NOT EXISTS relay_tasks_active_node
+ON relay_tasks(target_node_id,message_id,conversation_id,status)
+WHERE status IN ('queued','sent','accepted');
 CREATE INDEX IF NOT EXISTS relay_tasks_message ON relay_tasks(message_id,status);
 CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(message_id,event_type);
 CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(message_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
 CREATE INDEX IF NOT EXISTS public_groups ON conversations(id) WHERE type='group' AND visibility='public';
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(sender_user_id,sender_type);
 CREATE INDEX IF NOT EXISTS messages_owner_activity ON messages(conversation_id,sender_user_id,created_at) WHERE sender_type='user';
 CREATE INDEX IF NOT EXISTS messages_running ON messages(id,conversation_id,created_at) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS messages_running_conversation ON messages(conversation_id) WHERE delivery_status='running';
@@ -833,6 +877,13 @@ CREATE INDEX IF NOT EXISTS agent_work_items_latest_tool
 CREATE INDEX IF NOT EXISTS agent_work_events_dreaming
   ON agent_work_events(root_agent_id,revision DESC,session_id,turn_id)
   WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_events_dreaming_canonical
+  ON agent_work_events(root_agent_id,COALESCE(canonical_seq,revision) DESC,session_id,turn_id)
+  WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_events_root_type_observed
+  ON agent_work_events(root_agent_id,type,observed_at);
+CREATE INDEX IF NOT EXISTS agent_work_events_session_turn
+  ON agent_work_events(session_id,turn_id) WHERE turn_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_work_launch_call ON agent_work_events(root_agent_id,session_id,json_extract(payload,'$.parent_tool_call_id'),revision) WHERE type='session_linked';
 CREATE INDEX IF NOT EXISTS agent_work_link_readiness ON agent_work_events(root_agent_id,revision DESC)
   WHERE type IN ('session_linked','turn_started','turn_start','session_registered');
@@ -1198,10 +1249,11 @@ CREATE TABLE IF NOT EXISTS messages_fts_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+DROP TRIGGER IF EXISTS trg_messages_fts_delete;
+CREATE TRIGGER trg_messages_fts_delete
 AFTER DELETE ON messages
 BEGIN
-  DELETE FROM messages_fts WHERE message_id = OLD.id;
+  DELETE FROM messages_fts WHERE rowid = OLD.rowid;
 END;
 
 CREATE TABLE IF NOT EXISTS agent_health (

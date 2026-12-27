@@ -22,7 +22,7 @@ import type { EvaluationLimits } from '@nano/product-contracts';
 import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
 import { MemoryDocuments } from '../knowledge/memory-documents.js';
-import { roleLimit } from '../knowledge/role-document.js';
+import { roleLimit, sameCanonicalPath } from '../knowledge/role-document.js';
 import { contextTools } from '../agent-context.js';
 
 const execFileAsync = promisify(execFile);
@@ -110,7 +110,7 @@ function normalizeTextContent(blocks: unknown[]): string {
  *
  * Args:
  *   ctx: Isolated DSH Cordis context for one sandbox run.
- *   config: Sandbox paths, stage, limits, and UDS control socket location.
+ *   config: Sandbox paths, stage, limits, and local control endpoint location.
  */
 export function apply(ctx: Context, config: HaloRuntimeConfig) {
   const started = Date.now();
@@ -317,8 +317,17 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     }
 
     const rawPath = args.file_path ?? args.path;
+    const isSearchTool = name === 'glob' || name === 'grep';
+    if (name === 'glob' && typeof args.pattern === 'string') {
+      const pattern = args.pattern;
+      if (isAbsolute(pattern) || /^[A-Za-z]:[\\/]/.test(pattern) || pattern.split(/[\\/]/).includes('..')) {
+        deniedTools++;
+        appendFileSync(deniedPath, JSON.stringify({ name, args, reason: 'glob_pattern_outside_sandbox' }) + '\n');
+        return 'Glob pattern must stay inside the selected sandbox root.';
+      }
+    }
     if (typeof rawPath !== 'string' || !rawPath.trim()) {
-      if (['glob', 'grep'].includes(name)) return;
+      if (isSearchTool) return;
       deniedTools++;
       appendFileSync(deniedPath, JSON.stringify({ name, args, reason: 'missing_path' }) + '\n');
       return 'Evaluation sandbox requires an explicit path.';
@@ -338,7 +347,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         return 'Formal memory may only be modified by Dreaming maintenance.';
       }
       if (config.stage === 'onboarding') {
-        if (resolved !== roleReal) {
+        if (!sameCanonicalPath(resolved, roleReal)) {
           deniedTools++;
           appendFileSync(deniedPath, JSON.stringify({ name, args, reason: 'onboarding_only_role_md' }) + '\n');
           return 'During onboarding, only .nanoassistant/ROLE.md may be written.';
@@ -362,7 +371,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     return;
   });
 
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     apps.bind(peer);
 
     peer.handle('beginTurn', async value => {
@@ -509,10 +518,10 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
       if (!existsSync(join(memDir, '.git'))) return { initialized: false, commits: [], status: '', clean: false };
       try {
         const [logOut, statusOut] = await Promise.all([
-          execFileAsync('git', ['-C', memDir, 'log', '--oneline', '-n', '20']),
-          execFileAsync('git', ['-C', memDir, 'status', '--porcelain']),
+          execFileAsync('git', ['-C', memDir, 'log', '--oneline', '-n', '20'], { windowsHide: true }),
+          execFileAsync('git', ['-C', memDir, 'status', '--porcelain'], { windowsHide: true }),
         ]);
-        const commits = logOut.stdout.trim().split('\n').filter(Boolean);
+        const commits = logOut.stdout.trim().split(/\r?\n/).filter(Boolean);
         const status = statusOut.stdout.trim();
         return { initialized: true, commits, status, clean: status.length === 0 };
       } catch (error) {

@@ -8,16 +8,28 @@ struct ConversationView: View {
     let conversationID: String
     let openChat: (String) -> Void
     let openInbox: () -> Void
+
+    init(store: ChatStore, conversationID: String, openChat: @escaping (String) -> Void, openInbox: @escaping () -> Void) {
+        self.store = store
+        self.conversationID = conversationID
+        self.openChat = openChat
+        self.openInbox = openInbox
+        let initialConv = store.inbox.inspectedConversation?.id == conversationID
+            ? store.inbox.inspectedConversation
+            : store.inbox.conversations.first { $0.id == conversationID }
+        let hasLocation = store.messageLocation?.conversationID == conversationID
+        let expectingUnread = !hasLocation && (initialConv?.unreadSegments().main ?? 0) > 0
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(scopeKey: conversationID, expectingUnread: expectingUnread, hasExplicitTarget: hasLocation)
+        let coordinator = ChatScrollCoordinator()
+        coordinator.deferAutoLatest = anchor.shouldDeferBottomAnchor
+        _unreadAnchor = State(initialValue: anchor)
+        _scrollState = State(initialValue: coordinator)
+    }
+
     @Environment(\.scenePhase) private var phase
-    @Environment(\.openURL) private var openURL
-    @State private var voice = VoiceDraft()
-    @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var previewDraftImage: UIImage?
-    @State private var pickingPhoto = false
-    @State private var showEmojiPicker = false
-    @State private var importing = false
     @State private var commands: [ChatCommandSet] = []
-    @State private var scrollState = ChatScrollCoordinator()
+    @State private var scrollState: ChatScrollCoordinator
     @State private var scrollAttachment: UUID?
     @State private var cardPresentations = InteractiveCardPresentations()
     @State private var confirmFork: ChatMessage?
@@ -48,7 +60,7 @@ struct ConversationView: View {
     private var headerContact: Contact? {
         if let peer { return peer }
         guard let id = conversation?.directActivityAgentID else { return nil }
-        return directContact ?? store.agentContacts[id]
+        return directContact ?? store.directory.agentContacts[id]
     }
 
     private var headerAction: (() -> Void)? {
@@ -96,32 +108,19 @@ struct ConversationView: View {
             in: conversation,
             selfID: store.user.id
         ) else { return nil }
-        return { appendMention(actor) }
+        return { composerCommand = ComposerExternalCommand(kind: .appendMention(actor)) }
     }
 
-    private func contactForMention(_ actor: ActorRef) -> Contact? {
-        if actor.type == "agent" {
-            return store.agentContacts[actor.id]
-                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
-        }
-        let uid = actor.user_id ?? actor.id
-        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
+    static func visitorPollingActions(for conversation: Conversation?) -> (inspectAccess: Bool, reloadTimeline: Bool) {
+        let isNonMemberVisitor = conversation?.is_member == false
+        return (
+            inspectAccess: isNonMemberVisitor,
+            reloadTimeline: isNonMemberVisitor && conversation?.dissolved_at == nil
+        )
     }
 
-    private func appendMention(_ actor: ActorRef) {
-        let current = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
-        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
-        let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
-        store.setDraft(conversationID, text, taskLinks: existingLinks)
-        selection = NSRange(location: (text as NSString).length, length: 0)
-        focusRequest = ComposerFocusRequest(selection: selection)
-    }
-    @State private var selection = NSRange(location: 0, length: 0)
-    @State private var editing = false
-    @State private var composing = false
-    @State private var focusRequest: ComposerFocusRequest?
-    @State private var dismissedCompletion = false
+    @State private var composerEditing = false
+    @State private var composerCommand: ComposerExternalCommand?
     @State private var copied = false
     @State private var copiedLink = false
     @State private var forwardingMessage: ChatMessage?
@@ -133,7 +132,54 @@ struct ConversationView: View {
         guard let conversation else { return false }
         return conversation.is_observer != true && conversation.external_source == nil
     }
+    @State private var isAppeared = false
+    @State private var composerOccluding = false
+    @State private var visibilityTracker = ChatVisibleReceiptTracker()
+    @State private var lastWatermarkMessageID: String?
     @State private var visibleRootIDs: Set<String> = []
+    @State private var bottomVisibleRootIDs: Set<String> = []
+    @State private var unreadAnchor: ChatUnreadAnchorState
+    private struct ReadWatermarkTrigger: Equatable {
+        let conversationID: String
+        let messageID: String?
+        let canMark: Bool
+        let online: Bool
+        let unreadCount: Int
+    }
+    private struct UnreadAnchorEvalKey: Equatable {
+        let conversationID: String
+        let serverHydrated: Bool
+        let serverFirstUnreadID: String?
+        let loadedIDs: [String]
+        let hasMoreOlder: Bool
+        let loadingHistory: Bool
+        let hasExplicitTarget: Bool
+    }
+    private var isOccluded: Bool {
+        !isAppeared
+            || threadRoot != nil
+            || waitDestination != nil
+            || work.activity != nil
+            || work.destination != nil
+            || work.failureDestination != nil
+            || card != nil
+            || forwardingMessage != nil
+            || showConversationTasks
+            || confirmFork != nil
+            || confirmReeditKey != nil
+            || composerOccluding
+            || store.activeMediaCoverCount > 0
+    }
+    private var canSendReadReceipts: Bool {
+        phase == .active
+            && !isOccluded
+            && location == nil
+            && store.selectedID == conversationID
+            && store.access.canRead(conversationID)
+            && conversation != nil
+            && conversation?.is_observer != true
+            && conversation?.is_member != false
+    }
     @State private var highlightedRootID: String?
     @State private var unseenCount = 0
     @State private var seenLiveMessageIDs: Set<String> = []
@@ -148,7 +194,7 @@ struct ConversationView: View {
         case limitExceeded(String)
     }
     private var conversationUnreadThreads: [UnreadThreadSummary] {
-        store.unreadThreads[conversationID] ?? []
+        store.receipts.unreadThreads[conversationID] ?? []
     }
     private func activeJumpTarget(in items: [TimelineItem]) -> UnreadThreadJumpTarget? {
         guard location == nil && history == nil else { return nil }
@@ -164,40 +210,36 @@ struct ConversationView: View {
             visibleRootIDs: visibleRootIDs
         )
     }
-    @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
-    @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
-    private var conversation: Conversation? { store.inspectedConversation?.id == conversationID ? store.inspectedConversation : store.conversations.first { $0.id == conversationID } }
+    private var conversation: Conversation? { store.inbox.inspectedConversation?.id == conversationID ? store.inbox.inspectedConversation : store.inbox.conversations.first { $0.id == conversationID } }
     private var items: [TimelineItem] {
         // A visitor's cached window can be retained during authority verification.
-        guard !store.checkingAccess.contains(conversationID) else { return [] }
-        let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.timelines[conversationID] ?? []
+        guard !store.access.checkingAccess.contains(conversationID) else { return [] }
+        let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.history.timelines[conversationID] ?? []
         let timeline = source.filter { $0.message?.thread_root_message_id == nil }
         guard timeline.contains(where: { $0.message == nil }) else { return timeline }
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
     private func handlingLabel(_ items: [TimelineItem], agentID: String) -> (text: String, waiting: Bool)? {
-        let agentStatus = store.agentDisplayStatus(for: agentID)
-        if agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted {
-            return nil
-        }
-        guard history == nil, store.connection == .online,
-              let index = items.lastIndex(where: { $0.message?.sender_type == "user" }),
-              let message = items[index].message, message.sender_user_id == store.user.id,
-              message.delivery_status != "failed", let status = message.agent_handling else { return nil }
-        for item in items[(index + 1)...] {
-            if let reply = item.message, reply.sender_type == "agent",
-               reply.reply_to?.message_id == message.id { return nil }
-        }
-        let isOffline = agentStatus == .offline || store.agentContacts[agentID]?.status == "offline"
-        switch status {
-        case "waiting" where isOffline:
+        let agentStatus = store.directory.agentDisplayStatus(for: agentID)
+        let isUnavailable = agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted
+        guard history == nil, store.connection == .online else { return nil }
+        let isOffline = agentStatus == .offline || store.directory.agentContacts[agentID]?.status == "offline"
+        guard let state = ChatTimelinePresentation.directAgentHandling(
+            in: items,
+            selfUserID: store.user.id,
+            isOffline: isOffline,
+            isUnavailable: isUnavailable
+        ) else { return nil }
+        switch state {
+        case .offline:
             return (L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect."), false)
-        case "waiting": return (L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…"), false)
-        case "thinking" where !isOffline:
-            return (L("正在思考…", "Thinking…"), store.currentWait?.messageID == message.id)
-        case "accepted", "thinking": return (L("消息已接收，等待处理…", "Message received. Waiting for processing…"), false)
-        default: return nil
+        case .waiting:
+            return (L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…"), false)
+        case .thinking(let messageID):
+            return (L("正在思考…", "Thinking…"), store.currentWait?.messageID == messageID)
+        case .accepted:
+            return (L("消息已接收，等待处理…", "Message received. Waiting for processing…"), false)
         }
     }
 
@@ -227,25 +269,6 @@ struct ConversationView: View {
         Set(items.compactMap(\.message).filter { $0.interactive?.catalog_version == "nano-iui-1" }
             .map(InteractiveCardIdentity.init))
     }
-    private static let maxDraftPhotos = 9
-    private var draftPhotos: [DraftPhoto] { store.draftPhotos[conversationID] ?? [] }
-    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
-    private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
-    private var uploading: Bool { uploads.contains(where: \.uploading) }
-    // Optimistic sends immediately move into the tail outbox, so the composer always owns the live draft.
-    private var draft: Binding<String> { Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) }) }
-    private var draftTaskLinks: Binding<[DraftTaskLink]> {
-        Binding(
-            get: { store.draftTaskLinks[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.draftEmojis[conversationID] ?? []) }
-        )
-    }
-    private var draftEmojis: Binding<[DraftEmoji]> {
-        Binding(
-            get: { store.draftEmojis[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: store.draftTaskLinks[conversationID] ?? [], emojis: $0) }
-        )
-    }
     private var optimisticTail: [OptimisticMessage] {
         guard history == nil else { return [] }
         return store.optimisticTail(conversationID: conversationID, threadRootID: nil, confirmedMessages: items.compactMap(\.message))
@@ -269,44 +292,65 @@ struct ConversationView: View {
             timelineScrollView(items: items, timestampIDs: timestampIDs, timelinePhase: timelinePhase)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.revokedChats.contains(conversationID) {
-                Text(L("此聊天已不可访问。", "This conversation is no longer accessible.")).font(.caption).foregroundStyle(.secondary).padding().frame(maxWidth: .infinity).background(.bar)
-            } else if store.checkingAccess.contains(conversationID) {
-                VStack {
-                    if store.continuity.readFailures[.access(conversationID)] != nil {
-                        Text(L("无法确认聊天权限", "Could not confirm conversation access"))
-                        Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
-                        Button(L("重试", "Retry")) { Task { await store.retryAccess(conversationID) } }
-                            .buttonStyle(.crewdenSecondary)
-                    } else {
-                        ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))
-                    }
-                }.padding().frame(maxWidth: .infinity).background(.bar)
-            } else if let conversation, conversation.can_write == false {
-                VStack {
-                    Text(conversation.is_observer == true
-                         ? L("Agent 协作 · 只读", "Agent collaboration · read only")
-                         : conversation.dissolved_at != nil
-                           ? L("已解散群历史 · 只读", "Dissolved group history · read only")
-                           : conversation.write_blocked_reason == "agent_private"
-                             ? L("该助手当前设为私有，暂不对外接收或发送消息", "This assistant is currently private and unavailable for external messages.")
-                             : conversation.write_blocked_reason == "agent_project_restricted"
-                               ? L("该助手仅面向同项目私密群成员开放，当前无法继续发送消息", "This assistant is open only to members sharing an active private project group and is currently read-only.")
-                               : L("公开群 · 加入后可参与", "Public group · join to participate")).font(.caption).foregroundStyle(.secondary)
-                    if conversation.is_observer == true { Text(L("你可以查看双方往来，不能发送消息。", "You can view this exchange, but cannot send messages.")).font(.caption).foregroundStyle(.secondary) }
-                    if conversation.is_observer != true && conversation.dissolved_at == nil && conversation.visibility == "public" && conversation.is_member == false {
-                        Button(L("加入群聊", "Join group")) { Task {
-                            do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.inspectConversation(conversationID); await store.loadConversations() }
-                            catch { store.errors[conversationID] = error.localizedDescription }
-                        } }.buttonStyle(.crewdenPrimary)
-                    }
-                }.padding().frame(maxWidth: .infinity).background(.bar)
-            } else { composer.disabled(conversation == nil) }
+            Group {
+                if store.access.revokedChats.contains(conversationID) {
+                    Text(L("此聊天已不可访问。", "This conversation is no longer accessible.")).font(.caption).foregroundStyle(.secondary).padding().frame(maxWidth: .infinity).background(.bar)
+                } else if store.access.checkingAccess.contains(conversationID) {
+                    VStack {
+                        if store.transport.continuity.readFailures[.access(conversationID)] != nil {
+                            Text(L("无法确认聊天权限", "Could not confirm conversation access"))
+                            Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
+                            Button(L("重试", "Retry")) { Task { await store.conversationUpdates.retryAccess(conversationID) } }
+                                .buttonStyle(.crewdenSecondary)
+                        } else {
+                            ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))
+                        }
+                    }.padding().frame(maxWidth: .infinity).background(.bar)
+                } else if let conversation, conversation.can_write == false {
+                    VStack {
+                        Text(conversation.is_observer == true
+                             ? L("Agent 协作 · 只读", "Agent collaboration · read only")
+                             : conversation.dissolved_at != nil
+                               ? L("已解散群历史 · 只读", "Dissolved group history · read only")
+                               : conversation.write_blocked_reason == "agent_private"
+                                 ? L("该助手当前设为私有，暂不对外接收或发送消息", "This assistant is currently private and unavailable for external messages.")
+                                 : conversation.write_blocked_reason == "agent_project_restricted"
+                                   ? L("该助手仅面向同项目私密群成员开放，当前无法继续发送消息", "This assistant is open only to members sharing an active private project group and is currently read-only.")
+                                   : L("公开群 · 加入后可参与", "Public group · join to participate")).font(.caption).foregroundStyle(.secondary)
+                        if conversation.is_observer == true { Text(L("你可以查看双方往来，不能发送消息。", "You can view this exchange, but cannot send messages.")).font(.caption).foregroundStyle(.secondary) }
+                        if conversation.is_observer != true && conversation.dissolved_at == nil && conversation.visibility == "public" && conversation.is_member == false {
+                            Button(L("加入群聊", "Join group")) { Task {
+                                do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.conversationUpdates.inspectConversation(conversationID); await store.conversationUpdates.loadConversations() }
+                                catch { store.errors[conversationID] = error.localizedDescription }
+                            } }.buttonStyle(.crewdenPrimary)
+                        }
+                    }.padding().frame(maxWidth: .infinity).background(.bar)
+                } else {
+                    ConversationComposerSection(
+                        store: store,
+                        conversationID: conversationID,
+                        conversation: conversation,
+                        commands: commands,
+                        mentionDirectory: mentionDirectory,
+                        editing: $composerEditing,
+                        externalCommand: $composerCommand,
+                        operationError: $operationError,
+                        isOccluding: $composerOccluding
+                    )
+                    .disabled(conversation == nil)
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                visibilityTracker.updateBottomInset(frame)
+            }
+            .onDisappear {
+                visibilityTracker.updateBottomInset(.zero)
+            }
         }
         .background(NanoTheme.surface)
         .overlay(alignment: .top) { topFeedbackOverlay }
         .navigationDestination(isPresented: Binding(get: { threadRoot != nil }, set: { if !$0 { threadRoot = nil; targetReply = nil } })) {
-            if let root = threadRoot, let conversation, !store.checkingAccess.contains(conversationID), !store.revokedChats.contains(conversationID) {
+            if let root = threadRoot, let conversation, !store.access.checkingAccess.contains(conversationID), !store.access.revokedChats.contains(conversationID) {
                 ThreadView(store: store, conversation: conversation, root: root, targetReply: targetReply, openChat: openChat)
                     .id(root.id)
             }
@@ -350,7 +394,7 @@ struct ConversationView: View {
                         operationError = error.localizedDescription
                         retryLocation = target
                     }
-                    if history == nil && store.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
+                    if history == nil && store.history.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
                 }
             }
             if !Task.isCancelled, store.messageLocation == target { store.messageLocation = nil }
@@ -413,8 +457,11 @@ struct ConversationView: View {
             if store.interactionDrafts.failure(conversationID) != nil { _ = await store.flushDrafts(conversationID) }
             while !Task.isCancelled {
                 // Visitors do not subscribe as members; recheck access while reading public history.
-                if conversation?.is_member == false || conversation?.dissolved_at != nil {
-                    await store.inspectConversation(conversationID)
+                let actions = Self.visitorPollingActions(for: conversation)
+                if actions.inspectAccess {
+                    await store.conversationUpdates.inspectConversation(conversationID)
+                }
+                if actions.reloadTimeline {
                     await store.loadChat(conversationID)
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -426,16 +473,21 @@ struct ConversationView: View {
             }
         }
         .onChange(of: threadRoot?.id) { previous, next in
-            if previous != nil, next == nil, history == nil, store.timelines[conversationID]?.isEmpty != false {
+            if previous != nil, next == nil, history == nil, store.history.timelines[conversationID]?.isEmpty != false {
                 Task { await store.loadChat(conversationID) }
             }
         }
         .task(id: store.composeRequest?.id) {
             guard let request = store.composeRequest, request.target == conversationID else { return }
-            focusRequest = ComposerFocusRequest(selection: NSRange(location: (request.text as NSString).length, length: 0))
+            composerCommand = ComposerExternalCommand(kind: .focusOffset((request.text as NSString).length))
             store.composeRequest = nil
         }
+        .onAppear {
+            isAppeared = true
+            if store.selectedID == nil { store.selectedID = conversationID }
+        }
         .onDisappear {
+            isAppeared = false
             if threadRoot == nil && store.selectedID == conversationID { store.selectedID = nil }
             cardPresentations.clear()
             // Leaving is a draft flush point: the next screen may be a different account.
@@ -448,27 +500,6 @@ struct ConversationView: View {
                 updateReadingCallbacks(live: true)
             }
         }
-        .onChange(of: pickedPhotos) { _, selected in
-            guard !selected.isEmpty else { return }
-            Task { await addPickedMedia(selected) }
-        }
-        .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
-        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
-        .sheet(isPresented: $showEmojiPicker) {
-            EmojiPickerSheet(
-                userID: store.user.id,
-                onSelectInlineEmoji: { emoji, token in
-                    insertInlineEmoji(emojiID: emoji.id, token: token)
-                },
-                onSelectSticker: { sticker in
-                    voice.clearNotice()
-                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
         }
@@ -477,161 +508,10 @@ struct ConversationView: View {
                 if let key = confirmReeditKey {
                     store.applyReeditToMainComposer(key)
                     confirmReeditKey = nil
-                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
-                    selection = NSRange(location: end, length: 0)
-                    focusRequest = ComposerFocusRequest(selection: selection)
+                    composerCommand = ComposerExternalCommand(kind: .focusEnd)
                 }
             }
             Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
-        }
-    }
-    private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let reply = store.replies[conversationID] {
-                HStack {
-                    ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
-                    Spacer()
-                    Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
-                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
-                }
-            }
-            if !draftPhotos.isEmpty {
-                draftPhotoStrip
-            }
-            if !(store.attachments[conversationID] ?? []).isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
-                    HStack {
-                        if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
-                        else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
-                        else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
-                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel(L("移除附件", "Remove attachment"))
-                    }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-                } } }
-            }
-            if !uploads.isEmpty {
-                fileUploadStrip
-            }
-            if let completion,
-               completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
-                completionPanel(completion)
-            }
-            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
-            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !draftPhotos.isEmpty
-                || !(store.attachments[conversationID] ?? []).isEmpty
-            let voiceEnabled = true
-            if voice.isLocked {
-                VoiceLockedBar(voice: voice, client: store.client)
-            } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    Menu {
-                        Button(L("照片与视频", "Photos & Videos"), systemImage: "photo.on.rectangle.angled") {
-                            pickingPhoto = true
-                        }
-                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
-                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                        .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
-                        .opacity(voice.isHolding ? 0 : 1)
-                        .allowsHitTesting(!voice.isHolding)
-                    Button {
-                        showEmojiPicker = true
-                    } label: {
-                        Image(systemName: "face.smiling")
-                            .font(.title2)
-                            .padding(.vertical, 7)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(NanoTheme.muted)
-                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
-                    .accessibilityIdentifier("composer.emoji.button")
-                    .opacity(voice.isHolding ? 0 : 1)
-                    .allowsHitTesting(!voice.isHolding)
-                    HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(
-                            text: draft,
-                            taskLinks: draftTaskLinks,
-                            emojis: draftEmojis,
-                            selection: $selection,
-                            editing: $editing,
-                            composing: $composing,
-                            focusRequest: focusRequest,
-                            enabled: !voice.isRecording,
-                            pastedImage: { image in addDraftImage(image) },
-                            onUpdateRichDraft: { text, links, emojis in
-                                store.setDraft(conversationID, text, taskLinks: links, emojis: emojis)
-                            },
-                            onOpenTaskLink: { url in openURL(url) }
-                        )
-                            .fixedSize(horizontal: false, vertical: true)
-                            .overlay(alignment: .topLeading) {
-                                if draft.wrappedValue.isEmpty {
-                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
-                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
-                                }
-                            }
-                            .opacity(voice.isHolding ? 0 : 1)
-                            .allowsHitTesting(!voice.isHolding)
-                        if hasSendable {
-                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
-                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                .padding(.bottom, 2)
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, hasSendable ? 4 : 10)
-                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
-                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
-                    if hasSendable {
-                        Button {
-                            voice.clearNotice()
-                            _ = store.enqueueSend(conversationID)
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 34))
-                                .frame(width: 40, height: 40)
-                        }
-                        .disabled(voice.busy || !uploads.isEmpty)
-                        .accessibilityLabel(L("发送", "Send"))
-                        .opacity(voice.isHolding ? 0 : 1)
-                        .allowsHitTesting(!voice.isHolding)
-                    } else {
-                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
-                    }
-                }
-                .background {
-                    if voice.isHolding {
-                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
-                    }
-                }
-            }
-        }
-        .voiceDraftLifecycle(voice, draft: draft,
-                             enabled: true,
-                             composing: composing, scopeID: conversationID)
-        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
-            .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
-    }
-    @ViewBuilder
-    private var draftPhotoStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(draftPhotos) { item in
-                    draftPhotoTile(item)
-                }
-            }
-            .padding(.top, 8)
-            .padding(.trailing, 8)
-        }
-        .accessibilityIdentifier("composer.draftPhotoStrip")
-        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
-            if let previewDraftImage {
-                ImagePreview(image: previewDraftImage)
-            }
         }
     }
 
@@ -647,9 +527,7 @@ struct ConversationView: View {
                     confirmReeditKey = opt.key
                 } else {
                     store.applyReeditToMainComposer(opt.key)
-                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
-                    selection = NSRange(location: end, length: 0)
-                    focusRequest = ComposerFocusRequest(selection: selection)
+                    composerCommand = ComposerExternalCommand(kind: .focusEnd)
                 }
             },
             onDelete: { store.cancelOptimistic(opt.key) }
@@ -664,92 +542,22 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder
-    private func draftPhotoTile(_ item: DraftPhoto) -> some View {
-        if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
-            ZStack(alignment: .topTrailing) {
-                Button { previewDraftImage = uiImage } label: {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 68, height: 68)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12)
-                                .strokeBorder(NanoTheme.border, lineWidth: 0.5)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("预览待发图片", "Preview photo"))
-                .accessibilityIdentifier("composer.draftPhoto.preview")
-
-                Button { store.removeDraftPhoto(conversationID, photoID: item.id) } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .background(Color.black.opacity(0.75), in: Circle())
-                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: 8, y: -8)
-                .accessibilityLabel(L("移除图片", "Remove photo"))
-                .accessibilityIdentifier("composer.draftPhoto.remove")
-            }
-            .frame(width: 68, height: 68)
-        }
+    private struct TailContentIdentity: Equatable {
+        let messageIDs: [String]
+        let tailAccessoryID: String?
     }
 
-    @ViewBuilder
-    private var fileUploadStrip: some View {
-        let uploadRows = VStack(alignment: .leading, spacing: 8) {
-            ForEach(uploads) { item in
-                fileUploadRow(item)
-            }
+    private func activeTailAccessoryID(for items: [TimelineItem]) -> String? {
+        if history?.next_cursor != nil {
+            return ChatScrollEndpoint.newerTailID
         }
-        ViewThatFits(in: .vertical) {
-            uploadRows
-            ScrollView { uploadRows }.frame(maxHeight: 140)
+        if optimisticTail.isEmpty,
+           let agent = conversation?.peerAgent,
+           conversation?.is_observer != true,
+           handlingLabel(items, agentID: agent.id) != nil {
+            return ChatScrollEndpoint.handlingTailID
         }
-        let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
-            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
-                voice.clearNotice()
-                _ = store.enqueueSend(conversationID, textOnly: true)
-            }.buttonStyle(.crewdenOutline)
-        }
-    }
-
-    private func fileUploadRow(_ item: AttachmentUpload) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: ChatAttachment.canonicalVideoMime(fileName: item.fileName, contentType: item.contentType) != nil ? "film" : "doc")
-                    .foregroundStyle(NanoTheme.muted)
-                Text(item.fileName).lineLimit(1)
-                Spacer()
-                if item.uploading { ProgressView() }
-                else {
-                    Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
-                        .buttonStyle(.crewdenChip)
-                    if item.retryable {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
-                            Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                Task { await store.retryUpload(conversationID, uploadID: item.id) }
-                            }
-                            .buttonStyle(.crewdenChipAccent)
-                            .disabled(seconds > 0)
-                        }
-                    }
-                }
-            }
-            if let error = item.error { Text(error).foregroundStyle(.red) }
-        }
-        .font(.caption)
-        .padding(8)
-        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+        return nil
     }
 
     private func timelineScrollView(
@@ -762,11 +570,46 @@ struct ConversationView: View {
                 .onChange(of: scrollState.showLatest) { _, awayFromBottom in
                     if !awayFromBottom { unseenCount = 0 }
                 }
-                .onChange(of: conversationID) { _, _ in
+                .onChange(of: conversationID) { oldID, newID in
+                    if oldID != newID {
+                        store.history.clearUnreadAnchor(for: oldID)
+                    }
                     resetUnseenTracking()
+                    lastWatermarkMessageID = nil
+                    visibleRootIDs = []
+                    bottomVisibleRootIDs = []
+                    visibilityTracker.reset()
+                    let expectingUnread = (conversation?.unreadSegments().main ?? 0) > 0
+                    unreadAnchor.reset(
+                        scopeKey: newID,
+                        expectingUnread: expectingUnread,
+                        hasExplicitTarget: location != nil || history != nil
+                    )
+                    scrollState.deferAutoLatest = unreadAnchor.shouldDeferBottomAnchor
                 }
-                .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, _ in
+                .onChange(of: unreadAnchorEvalKey(in: items), initial: true) { _, key in
+                    evaluateUnreadAnchor(key)
+                }
+                .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in
                     trackUnseenIncomingMessages(items)
+                    visibilityTracker.prune(validIDs: Set(ids))
+                    submitVisibleReadReceipts(in: items)
+                }
+                .onChange(of: visibleRootIDs) { _, _ in
+                    submitVisibleReadReceipts(in: items)
+                }
+                .onChange(of: canSendReadReceipts) { _, active in
+                    if active {
+                        submitVisibleReadReceipts(in: items)
+                    }
+                }
+                .task(id: readWatermarkTrigger(in: items)) {
+                    let trigger = readWatermarkTrigger(in: items)
+                    guard trigger.canMark, let messageID = trigger.messageID else { return }
+                    if lastWatermarkMessageID == messageID && trigger.unreadCount == 0 { return }
+                    if await store.readStatus.markRead(conversationID, messageID: messageID, receiptMessageIDs: []) {
+                        lastWatermarkMessageID = messageID
+                    }
                 }
                 .onChange(of: conversationUnreadThreads.map(\.root_message_id)) { _, activeRootIDs in
                     let activeSet = Set(activeRootIDs)
@@ -777,13 +620,22 @@ struct ConversationView: View {
                         break
                     }
                 }
-                .onChange(of: items.compactMap { $0.message?.id } + optimisticTail.map(\.key), initial: true) { _, ids in
-                    scrollState.contentChanged(orderedMessageIDs: ids)
+                .onChange(
+                    of: TailContentIdentity(
+                        messageIDs: items.compactMap { $0.message?.id } + optimisticTail.map(\.key),
+                        tailAccessoryID: activeTailAccessoryID(for: items)
+                    ),
+                    initial: true
+                ) { _, content in
+                    scrollState.contentChanged(
+                        orderedMessageIDs: content.messageIDs,
+                        tailAccessoryID: content.tailAccessoryID
+                    )
                 }
-                .onChange(of: store.restoreReadingPositions[conversationID]) { _, anchor in
+                .onChange(of: store.history.restoreReadingPositions[conversationID]) { _, anchor in
                     if let anchor, history == nil {
                         scrollState.restore(anchor)
-                        store.restoreReadingPositions[conversationID] = nil
+                        store.history.restoreReadingPositions[conversationID] = nil
                     }
                 }
                 .onChange(of: cardIdentities(in: items)) { _, identities in cardPresentations.prune(identities) }
@@ -793,11 +645,19 @@ struct ConversationView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     cardPresentations.releaseOffscreen()
-                    store.localMediaImages.clear()
+                    store.uploads.localMediaImages.clear()
                 }
                 .onAppear {
                     // The coordinator lives in this view's state. Its callbacks must not retain that state.
                     updateReadingCallbacks(live: history == nil)
+                    visibilityTracker.onVisibleIDsChanged = { ids in
+                        visibleRootIDs = ids
+                    }
+                    visibilityTracker.onBottomVisibleIDsChanged = { ids in
+                        bottomVisibleRootIDs = ids
+                    }
+                    visibleRootIDs = visibilityTracker.visibleIDs
+                    bottomVisibleRootIDs = visibilityTracker.bottomVisibleIDs
                     scrollAttachment = scrollState.attachMessageScroller { id, anchor in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -806,8 +666,13 @@ struct ConversationView: View {
                             else { proxy.scrollTo(id, anchor: anchor) }
                         }
                     }
+                    submitVisibleReadReceipts(in: items)
                 }
                 .onDisappear {
+                    visibilityTracker.onVisibleIDsChanged = nil
+                    visibilityTracker.onBottomVisibleIDsChanged = nil
+                    visibilityTracker.reset()
+                    store.history.clearUnreadAnchor(for: conversationID)
                     if let scrollAttachment { scrollState.detachMessageScroller(scrollAttachment) }
                     scrollAttachment = nil
                 }
@@ -826,15 +691,21 @@ struct ConversationView: View {
         .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .viewport))
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(ChatScrollEndpoint.contentMargin, for: .scrollContent)
-        .defaultScrollAnchor(location == nil ? .bottom : .top, for: .initialOffset)
+        .defaultScrollAnchor((location == nil && !unreadAnchor.shouldDeferBottomAnchor) ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
             scrollState.viewportChanged(frame)
+            visibilityTracker.updateViewport(frame)
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
             scrollState.geometryChanged(geometry)
         }
         .onScrollPhaseChange { _, phase, context in
+            if phase == .tracking || phase == .interacting {
+                if unreadAnchor.tripUserScroll() {
+                    scrollState.deferAutoLatest = false
+                }
+            }
             scrollState.phaseChanged(phase, geometry: context.geometry)
         }
         .overlay(alignment: .top) {
@@ -852,10 +723,17 @@ struct ConversationView: View {
             bottomUnreadJumpOverlay(items: items, proxy: proxy)
         }
         .overlay(alignment: .bottomTrailing) {
+            let remainingUnread = ChatUnreadAnchorMetrics.countUnreadBelowViewport(
+                messages: items.compactMap(\.message),
+                entryFirstUnreadID: unreadAnchor.entryFirstUnreadID,
+                lastWatermarkID: lastWatermarkMessageID,
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                selfUserID: store.user.id
+            )
             LatestMessagesButton(
                 scroll: scrollState,
                 locating: location != nil || history != nil,
-                unseenCount: history == nil && location == nil ? unseenCount : 0,
+                unseenCount: history == nil && location == nil ? max(unseenCount, remainingUnread) : 0,
                 action: handleLatestMessagesTap
             )
         }
@@ -869,8 +747,8 @@ struct ConversationView: View {
         LazyVStack(alignment: .leading, spacing: ChatScrollEndpoint.rowSpacing) {
             // A confirmed access loss is not a missing cache or a connection
             // problem; the dedicated revocation notice below owns that state.
-            if items.isEmpty && optimisticTail.isEmpty && !store.revokedChats.contains(conversationID)
-                && !store.checkingAccess.contains(conversationID) {
+            if items.isEmpty && optimisticTail.isEmpty && !store.access.revokedChats.contains(conversationID)
+                && !store.access.checkingAccess.contains(conversationID) {
                 if timelinePhase == .needsConnection || timelinePhase == .failed {
                     VStack(spacing: 8) {
                         Label(timelinePhase == .needsConnection ? L("需要连接后才能读取内容", "A connection is needed to read this conversation") : L("无法读取聊天内容", "Could not load this conversation"), systemImage: timelinePhase == .needsConnection ? "antenna.radiowaves.left.and.right" : "exclamationmark.circle")
@@ -881,21 +759,21 @@ struct ConversationView: View {
                             .buttonStyle(.crewdenSecondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 24)
                 } else if timelinePhase == .empty {
-                    ConversationStarters(store: store, conversation: conversation,
-                        canStart: draft.wrappedValue.isEmpty && draftPhotos.isEmpty && uploads.isEmpty) { text in
-                        guard draft.wrappedValue.isEmpty else { return }
-                        store.setDraft(conversationID, text)
-                    }
+                    ConversationEmptyStartersSection(
+                        store: store,
+                        conversationID: conversationID,
+                        conversation: conversation
+                    )
                 } else {
                     ProgressView(L("正在加载聊天…", "Loading conversation…")).frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
             }
-            if history == nil && !store.checkingAccess.contains(conversationID) && store.olderNeedsNetwork.contains(conversationID) {
+            if history == nil && !store.access.checkingAccess.contains(conversationID) && store.history.olderNeedsNetwork.contains(conversationID) {
                 // B2: the local window was trimmed; offline scrolling must not be
                 // mistaken for "this is the beginning of the conversation".
                 Text(L("更早消息需要连接后才能读取", "Earlier messages need a connection")).font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            if !store.checkingAccess.contains(conversationID) && (history == nil ? store.before[conversationID] != nil : history?.previous_cursor != nil) {
+            if !store.access.checkingAccess.contains(conversationID) && (history == nil ? store.history.before[conversationID] != nil : history?.previous_cursor != nil) {
                 Button(L("更早的消息", "Earlier messages")) {
                     Task { await loadEarlier() }
                 }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
@@ -904,7 +782,7 @@ struct ConversationView: View {
             ForEach(items, id: \.id) { item in
                 if let message = item.message {
                     timelineRow(message, showTimestamp: timestampIDs.contains(message.id))
-                        .id(store.visualKey(for: message))
+                        .id(store.outbox.visualKey(for: message))
                 } else {
                     Label(L("Agent 配置已更新", "Agent configuration updated"), systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.secondary).id(item.id)
                 }
@@ -921,11 +799,26 @@ struct ConversationView: View {
                     } else {
                         Text(label.text).font(.caption).foregroundStyle(.secondary)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(ChatScrollEndpoint.handlingTailID)))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                    scrollState.rowChanged(ChatScrollEndpoint.handlingTailID, frame: frame)
+                }
+                .onDisappear {
+                    scrollState.rowDisappeared(ChatScrollEndpoint.handlingTailID)
+                }
             }
             if history?.next_cursor != nil {
                 Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
                     .buttonStyle(.crewdenChip).disabled(loadingHistory)
+                    .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(ChatScrollEndpoint.newerTailID)))
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                        scrollState.rowChanged(ChatScrollEndpoint.newerTailID, frame: frame)
+                    }
+                    .onDisappear {
+                        scrollState.rowDisappeared(ChatScrollEndpoint.newerTailID)
+                    }
             }
             Color.clear.frame(height: ChatScrollEndpoint.markerHeight).id(ChatScrollEndpoint.latest)
         }
@@ -947,6 +840,8 @@ struct ConversationView: View {
     }
 
     private func handleLatestMessagesTap() {
+        unreadAnchor.tripUserScroll()
+        scrollState.deferAutoLatest = false
         unseenCount = 0
         if history != nil || location != nil {
             history = nil
@@ -1012,8 +907,8 @@ struct ConversationView: View {
             scrollState.readingAnchorChanged = nil
             return
         }
-        scrollState.invalidateRestoration = { [weak store, conversationID] in store?.recordReadingPosition(nil, in: conversationID) }
-        scrollState.readingAnchorChanged = { [weak store, conversationID] in store?.recordReadingPosition($0, in: conversationID) }
+        scrollState.invalidateRestoration = { [weak store, conversationID] in store?.history.recordReadingPosition(nil, in: conversationID) }
+        scrollState.readingAnchorChanged = { [weak store, conversationID] in store?.history.recordReadingPosition($0, in: conversationID) }
     }
 
     private func refreshMessage(_ id: String) async {
@@ -1023,6 +918,9 @@ struct ConversationView: View {
             guard historyVisit == visit, !Task.isCancelled, detail.execution_cleanup_revision == page.execution_cleanup_revision,
                   store.canDisplayContext(page, in: conversationID),
                   let index = history?.items.firstIndex(where: { $0.message?.id == id }) else { return }
+            if detail.message.requiresRecipientReceipt(for: store.user.id) {
+                store.receipts.confirmMessageDelivery([detail.message.id], client: store.client)
+            }
             history?.items[index].message = detail.message
             operationError = nil
         } catch {
@@ -1030,7 +928,7 @@ struct ConversationView: View {
             operationError = error.localizedDescription
             if [403, 404].contains((error as? APIError)?.status ?? 0) {
                 history?.items.removeAll { $0.id == id || $0.before_message_id == id }
-                await store.inspectConversation(conversationID)
+                await store.conversationUpdates.inspectConversation(conversationID)
             }
         }
     }
@@ -1052,218 +950,15 @@ struct ConversationView: View {
         }
     }
 
-    private var hasActiveAgent: Bool {
-        (conversation?.participants ?? []).contains { $0.type == "agent" && $0.is_deleted != true }
-    }
-    private var completion: ChatText.Completion? {
-        guard editing, !composing, !dismissedCompletion else { return nil }
-        return ChatText.completion(
-            draft.wrappedValue,
-            selection: selection,
-            mentions: conversation?.type == "group",
-            participants: conversation?.participants ?? [],
-            taskLinks: store.draftTaskLinks[conversationID] ?? []
-        )
-    }
-    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
-        ChatText.filterCommandChoices(
-            commands,
-            participants: conversation?.participants ?? [],
-            isGroup: conversation?.type == "group",
-            completion: completion
-        )
-    }
-    private func selectCompletion(_ completion: ChatText.Completion, value: String) {
-        let previous = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
-        let existingEmojis = store.draftEmojis[conversationID] ?? []
-        let result = ChatText.replacing(previous, completion: completion, with: value)
-        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
-        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
-        let shiftedLinks = ComposerTaskLink.shift(
-            existingLinks,
-            in: previous,
-            replacing: completion.range,
-            with: replacement,
-            nextText: result.text
-        )
-        let shiftedEmojis = ComposerInlineEmoji.shift(
-            existingEmojis,
-            in: previous,
-            replacing: completion.range,
-            with: replacement,
-            nextText: result.text,
-            nextTaskLinks: shiftedLinks
-        )
-        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
-        selection = result.selection
-        focusRequest = ComposerFocusRequest(selection: result.selection)
-    }
-    private func insertInlineEmoji(emojiID: String, token: String) {
-        let inserted = ComposerInlineEmoji.insert(
-            emojiID: emojiID,
-            token: token,
-            into: draft.wrappedValue,
-            replacing: selection,
-            taskLinks: store.draftTaskLinks[conversationID] ?? [],
-            emojis: store.draftEmojis[conversationID] ?? []
-        )
-        store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
-        selection = inserted.selection
-        focusRequest = ComposerFocusRequest(selection: inserted.selection)
-    }
-    private func completionPanel(_ completion: ChatText.Completion) -> some View {
-        let members = ChatText.filterMentionParticipants(
-            conversation?.participants ?? [],
-            selfID: store.user.id,
-            query: completion.query,
-            usernameFor: { contactForMention($0)?.username }
-        )
-        let choices = commandChoices(completion)
-        let height = min(220, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(completion.kind == .mention ? L("提及成员", "Mention a member") : L("命令", "Commands")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
-                Spacer()
-                Button { dismissedCompletion = true } label: { Image(systemName: "xmark").padding(10) }.accessibilityLabel(L("关闭候选", "Dismiss suggestions"))
-            }.padding(.leading, 12)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if completion.kind == .mention {
-                        ForEach(members, id: \.id) { actor in
-                            let mentionContact = contactForMention(actor)
-                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
-                            Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
-                                HStack(spacing: 10) {
-                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
-                                    Text(actor.display_name ?? actor.id)
-                                        .foregroundStyle(NanoTheme.ink)
-                                        .lineLimit(1)
-                                    if let badge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: actor, contact: mentionContact) {
-                                        CrewdenStatusPill(text: badge.text, tone: badge.tone, dot: badge.dot)
-                                            .fixedSize()
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
-                                        actor: actor,
-                                        contact: mentionContact,
-                                        user: store.user
-                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
-                                }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
-                    } else {
-                        ForEach(choices) { choice in
-                            Button { selectCompletion(completion, value: choice.insertion) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack { Text(choice.label).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink); Spacer(); Text(choice.source).font(.caption).foregroundStyle(NanoTheme.muted) }
-                                    if !choice.description.isEmpty { Text(choice.description).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2) }
-                                }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if choices.isEmpty { Text(L("暂无匹配的命令", "No matching commands")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
-                    }
-                }
-            }.frame(height: height)
-        }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
-    }
-    private func addPickedMedia(_ selected: [PhotosPickerItem]) async {
-        pickedPhotos = []
-        operationError = nil
-        for item in selected {
-            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
-            if isVideo {
-                do {
-                    guard let picked = try await item.loadTransferable(type: PickedVideoTransferable.self) else {
-                        throw PickedVideoError.unreadable
-                    }
-                    defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
-                    let data = try Data(contentsOf: picked.tempURL)
-                    guard !Task.isCancelled else { break }
-                    await upload(data, name: picked.fileName, type: picked.contentType)
-                } catch {
-                    operationError = error.localizedDescription
-                }
-                continue
-            }
-            guard remainingPhotoSlots > 0 else {
-                operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
-                continue
-            }
-            do {
-                if let rawData = try await item.loadTransferable(type: Data.self) {
-                    let prepared = await Task.detached(priority: .userInitiated) {
-                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
-                    }.value
-                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
-                    if let photo = prepared {
-                        operationError = nil
-                        _ = store.addDraftPhoto(
-                            conversationID,
-                            data: photo.data,
-                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
-                            contentType: photo.contentType
-                        )
-                    }
-                }
-            } catch {
-                operationError = error.localizedDescription
-            }
-        }
-    }
-    private func addDraftImage(_ image: UIImage) {
-        guard remainingPhotoSlots > 0 else {
-            operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
-            return
-        }
-        operationError = nil
-        Task {
-            let prepared = await Task.detached(priority: .userInitiated) {
-                MediaImageDownsampler.prepareChatPhoto(from: image)
-            }.value
-            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
-            _ = store.addDraftPhoto(
-                conversationID,
-                data: photo.data,
-                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
-                contentType: photo.contentType
-            )
-        }
-    }
-    private func uploadFiles(_ result: Result<[URL], Error>) async {
-        do {
-            for url in try result.get() {
-                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
-                let type = values?.contentType?.preferredMIMEType
-                    ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
-                    ?? "application/octet-stream"
-                if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
-                    await store.addUpload(
-                        conversationID,
-                        data: nil,
-                        name: url.lastPathComponent,
-                        type: type,
-                        error: L("文件超过 25 MB 单文件上限。", "File exceeds the 25 MB size limit.")
-                    )
-                    continue
-                }
-                do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
-                catch { await store.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
-            }
-        } catch { operationError = error.localizedDescription }
-    }
-    private func upload(_ data: Data, name: String, type: String) async {
-        operationError = nil
-        await store.addUpload(conversationID, data: data, name: name, type: type)
-    }
     private func timelineRow(_ message: ChatMessage, showTimestamp: Bool) -> some View {
         VStack(spacing: 12) {
             if showTimestamp, let date = nanoDate(message.created_at) {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
                     .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
+            }
+            if unreadAnchor.entryFirstUnreadID == message.id {
+                ChatUnreadDividerView(accessibilityID: "chat.unreadDivider")
+                    .id("chat.unreadDivider")
             }
             ChatMessageView(
                 client: store.client,
@@ -1282,15 +977,15 @@ struct ConversationView: View {
                     ? { excerpt in
                         guard let reply = message.availableReply(quotedText: excerpt) else { return }
                         store.setReply(conversationID, reply)
-                        focusRequest = ComposerFocusRequest(selection: selection)
+                        composerCommand = ComposerExternalCommand(kind: .focusCurrentSelection)
                     }
                     : nil,
                 onOpenThreadFromSelection: (conversation?.can_write != false && conversation?.external_source == nil && message.canStartThread)
                     ? { threadRoot = message }
                     : nil,
                 contextMenuActions: { AnyView(messageActions(message)) },
-                composerEditing: editing,
-                onCardFocus: { editing = false },
+                composerEditing: composerEditing,
+                onCardFocus: { composerEditing = false },
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
             if !message.isSystemMessage, let thread = message.thread {
@@ -1303,25 +998,119 @@ struct ConversationView: View {
             .accessibilityActions { if !message.isSystemMessage { messageActions(message) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
                 scrollState.rowChanged(message.id, frame: frame)
+                visibilityTracker.rowChanged(message.id, frame: frame)
             }
             .onDisappear {
                 scrollState.rowDisappeared(message.id)
-                visibleRootIDs.remove(message.id)
-            }
-            .onGeometryChange(for: Bool.self) { geometry in
-                let frame = geometry.frame(in: .global)
-                let viewport = scrollState.viewport
-                return frame.intersection(viewport).height >= min(44, frame.height) && !viewport.isEmpty
-            } action: { _, visible in
-                if visible { visibleRootIDs.insert(message.id) }
-                else { visibleRootIDs.remove(message.id) }
-                if visible, location == nil, history == nil { Task { await store.markRead(conversationID, messageID: message.id) } }
+                visibilityTracker.rowDisappeared(message.id)
             }
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(highlightedRootID == message.id ? NanoTheme.accent.opacity(0.14) : .clear)
             )
             .animation(.easeInOut(duration: 0.25), value: highlightedRootID == message.id)
+    }
+
+    private func submitVisibleReadReceipts(in items: [TimelineItem]) {
+        guard canSendReadReceipts else { return }
+        let ids = ChatVisibleReceiptTracker.receiptMessageIDs(
+            visibleIDs: visibleRootIDs,
+            in: items.compactMap(\.message),
+            selfUserID: store.user.id
+        )
+        if !ids.isEmpty {
+            store.receipts.confirmMessageRead(ids, client: store.client)
+        }
+    }
+
+    private func unreadAnchorEvalKey(in items: [TimelineItem]) -> UnreadAnchorEvalKey {
+        let serverEntry = store.history.initialFirstUnreadMessageID[conversationID]
+        return UnreadAnchorEvalKey(
+            conversationID: conversationID,
+            serverHydrated: serverEntry != nil,
+            serverFirstUnreadID: serverEntry ?? nil,
+            loadedIDs: items.compactMap { $0.message?.id },
+            hasMoreOlder: store.history.before[conversationID] != nil,
+            loadingHistory: loadingHistory,
+            hasExplicitTarget: location != nil || history != nil
+        )
+    }
+
+    private func evaluateUnreadAnchor(_ key: UnreadAnchorEvalKey) {
+        if key.hasExplicitTarget {
+            unreadAnchor.applyExplicitTarget()
+            scrollState.deferAutoLatest = false
+            return
+        }
+        let action = unreadAnchor.evaluate(
+            firstUnreadMessageID: key.serverFirstUnreadID,
+            serverHydrated: key.serverHydrated,
+            loadedMessageIDs: key.loadedIDs,
+            hasMoreOlder: key.hasMoreOlder,
+            isLoadingOlder: key.loadingHistory,
+            maxAutoPages: 3
+        )
+        scrollState.deferAutoLatest = unreadAnchor.shouldDeferBottomAnchor
+        switch action {
+        case .anchor(let targetID):
+            let targetIdx = key.loadedIDs.firstIndex(of: targetID)
+            let hasAboveUnreadThread = conversationUnreadThreads.contains { thread in
+                guard let rootIdx = key.loadedIDs.firstIndex(of: thread.root_message_id) else {
+                    return true
+                }
+                guard let targetIdx else { return true }
+                return rootIdx < targetIdx
+            }
+            let topClearance: CGFloat = hasAboveUnreadThread ? 56 : 12
+            scrollState.anchorToUnreadTop(targetID, scrollTargetID: targetID, topClearance: topClearance)
+            Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                unreadAnchor.finishSettling()
+            }
+        case .fetchOlder:
+            Task { await loadEarlier() }
+        case .none:
+            break
+        }
+    }
+
+    private func readWatermarkTrigger(in items: [TimelineItem]) -> ReadWatermarkTrigger {
+        let canMark = canSendReadReceipts && history == nil && !unreadAnchor.shouldSuppressInitialRead
+        let messages = items.compactMap(\.message)
+        let candidate: String?
+        if !canMark {
+            candidate = nil
+        } else if scrollState.atBottom {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                in: messages
+            ) ?? messages.last(where: { !$0.id.contains(":relay:") })?.id
+        } else {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                in: messages
+            )
+        }
+        let messageID: String?
+        if let candidate {
+            if ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: messages) {
+                messageID = candidate
+            } else if candidate == lastWatermarkMessageID && scrollState.atBottom && (conversation?.unreadSegments().main ?? 0) > 0 {
+                messageID = candidate
+            } else {
+                messageID = nil
+            }
+        } else {
+            messageID = nil
+        }
+        return ReadWatermarkTrigger(
+            conversationID: conversationID,
+            messageID: messageID,
+            canMark: canMark,
+            online: store.connection.isOnline,
+            unreadCount: conversation?.unreadSegments().main ?? conversation?.unread_count ?? 0
+        )
     }
 
     @ViewBuilder
@@ -1419,7 +1208,7 @@ struct ConversationView: View {
                 flashRoot(rootID, revision: revision)
                 return
             }
-            guard let previousCursor = store.before[conversationID] else {
+            guard let previousCursor = store.history.before[conversationID] else {
                 jumpStatus = .limitExceeded(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return
@@ -1427,7 +1216,7 @@ struct ConversationView: View {
             loadingHistory = true
             await store.loadChat(conversationID, older: true)
             loadingHistory = false
-            if store.continuity.readFailures[.earlier(conversationID)] != nil {
+            if store.transport.continuity.readFailures[.earlier(conversationID)] != nil {
                 jumpStatus = .failed(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return
@@ -1437,7 +1226,7 @@ struct ConversationView: View {
                 flashRoot(rootID, revision: revision)
                 return
             }
-            if store.before[conversationID] == previousCursor {
+            if store.history.before[conversationID] == previousCursor {
                 jumpStatus = .limitExceeded(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return
@@ -1512,7 +1301,7 @@ struct ConversationView: View {
            let reply = message.availableReply {
             Button(L("引用", "Quote reply"), systemImage: "quote.opening") {
                 store.setReply(conversationID, reply)
-                focusRequest = ComposerFocusRequest(selection: selection)
+                composerCommand = ComposerExternalCommand(kind: .focusCurrentSelection)
             }
         }
         MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
@@ -1523,8 +1312,626 @@ struct ConversationView: View {
     private func fork(_ message: ChatMessage) async {
         do {
             let chat: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/fork", body: ["fork_message_id": message.id])
-            confirmFork = nil; await store.loadConversations(); openChat(chat.id)
+            confirmFork = nil; await store.conversationUpdates.loadConversations(); openChat(chat.id)
         } catch { operationError = error.localizedDescription }
+    }
+}
+
+struct ComposerExternalCommand: Equatable {
+    enum Kind: Equatable {
+        case appendMention(ActorRef)
+        case focusCurrentSelection
+        case focusEnd
+        case focusOffset(Int)
+    }
+    let id = UUID()
+    let kind: Kind
+
+    /// Consume an external command at most once across `.onChange(..., initial: true)` re-appearances and child remounts.
+    static func consume(
+        _ pending: inout ComposerExternalCommand?,
+        lastAppliedID: inout UUID?
+    ) -> ComposerExternalCommand? {
+        guard let command = pending else { return nil }
+        pending = nil
+        guard lastAppliedID != command.id else { return nil }
+        lastAppliedID = command.id
+        return command
+    }
+}
+
+private struct ConversationEmptyStartersSection: View {
+    let store: ChatStore
+    let conversationID: String
+    let conversation: Conversation?
+
+    var body: some View {
+        let draftText = store.composer.drafts[conversationID] ?? ""
+        let draftPhotos = store.uploads.draftPhotos[conversationID] ?? []
+        let uploads = store.uploads.uploadDrafts[conversationID] ?? []
+        ConversationStarters(
+            store: store,
+            conversation: conversation,
+            canStart: draftText.isEmpty && draftPhotos.isEmpty && uploads.isEmpty
+        ) { text in
+            guard (store.composer.drafts[conversationID] ?? "").isEmpty else { return }
+            store.setDraft(conversationID, text)
+        }
+    }
+}
+
+/// Isolated child view for composer drafts, cursor selection, attachments, and `@`/`/` completion so
+/// keystroke mutations in `@Observable ChatStore` do not invalidate `ConversationView.body` or the timeline.
+private struct ConversationComposerSection: View {
+    private static let maxDraftPhotos = 9
+
+    @Bindable var store: ChatStore
+    let conversationID: String
+    let conversation: Conversation?
+    let commands: [ChatCommandSet]
+    let mentionDirectory: ContactDirectoryPages
+    @Binding var editing: Bool
+    @Binding var externalCommand: ComposerExternalCommand?
+    @Binding var operationError: String?
+    @Binding var isOccluding: Bool
+
+    @Environment(\.openURL) private var openURL
+    @State private var voice = VoiceDraft()
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var previewDraftImage: UIImage?
+    @State private var pickingPhoto = false
+    @State private var showEmojiPicker = false
+    @State private var importing = false
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var composing = false
+    @State private var focusRequest: ComposerFocusRequest?
+    @State private var lastAppliedCommandID: UUID?
+    @State private var dismissedCompletion = false
+    @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
+    @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
+
+    private var draftPhotos: [DraftPhoto] { store.uploads.draftPhotos[conversationID] ?? [] }
+    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
+    private var uploads: [AttachmentUpload] { store.uploads.uploadDrafts[conversationID] ?? [] }
+    private var uploading: Bool { uploads.contains(where: \.uploading) }
+    private var draft: Binding<String> {
+        Binding(get: { store.composer.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) })
+    }
+    private var draftTaskLinks: Binding<[DraftTaskLink]> {
+        Binding(
+            get: { store.composer.draftTaskLinks[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.composer.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.composer.draftEmojis[conversationID] ?? []) }
+        )
+    }
+    private var draftEmojis: Binding<[DraftEmoji]> {
+        Binding(
+            get: { store.composer.draftEmojis[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.composer.drafts[conversationID] ?? "", taskLinks: store.composer.draftTaskLinks[conversationID] ?? [], emojis: $0) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let reply = store.composer.replies[conversationID] {
+                HStack {
+                    ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
+                    Spacer()
+                    Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
+                }
+            }
+            if !draftPhotos.isEmpty {
+                draftPhotoStrip
+            }
+            if !(store.uploads.attachments[conversationID] ?? []).isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.uploads.attachments[conversationID] ?? []) { item in
+                    HStack {
+                        if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
+                        else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
+                        else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
+                        Button { store.uploads.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel(L("移除附件", "Remove attachment"))
+                    }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                } } }
+            }
+            if !uploads.isEmpty {
+                fileUploadStrip
+            }
+            if let completion,
+               completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
+                completionPanel(completion)
+            }
+            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
+            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draftPhotos.isEmpty
+                || !(store.uploads.attachments[conversationID] ?? []).isEmpty
+            let voiceEnabled = true
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Menu {
+                        Button(L("照片与视频", "Photos & Videos"), systemImage: "photo.on.rectangle.angled") {
+                            pickingPhoto = true
+                        }
+                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
+                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    Button {
+                        showEmojiPicker = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.title2)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(NanoTheme.muted)
+                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
+                    .accessibilityIdentifier("composer.emoji.button")
+                    .opacity(voice.isHolding ? 0 : 1)
+                    .allowsHitTesting(!voice.isHolding)
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(
+                            text: draft,
+                            taskLinks: draftTaskLinks,
+                            emojis: draftEmojis,
+                            selection: $selection,
+                            editing: $editing,
+                            composing: $composing,
+                            focusRequest: focusRequest,
+                            enabled: !voice.isRecording,
+                            pastedImage: { image in addDraftImage(image) },
+                            onUpdateRichDraft: { text, links, emojis in
+                                store.setDraft(conversationID, text, taskLinks: links, emojis: emojis)
+                            },
+                            onOpenTaskLink: { url in openURL(url) }
+                        )
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.wrappedValue.isEmpty {
+                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
+                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
+                                }
+                            }
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
+                                             hasDraftPreview: !(store.composer.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .padding(.bottom, 2)
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, hasSendable ? 4 : 10)
+                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button {
+                            voice.clearNotice()
+                            _ = store.enqueueSend(conversationID)
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
+                                .frame(width: 40, height: 40)
+                        }
+                        .disabled(voice.busy || !uploads.isEmpty)
+                        .accessibilityLabel(L("发送", "Send"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
+                    }
+                }
+            }
+        }
+        .voiceDraftLifecycle(voice, draft: draft,
+                             enabled: true,
+                             composing: composing, scopeID: conversationID)
+        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+        .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
+        .onChange(of: pickedPhotos) { _, selected in
+            guard !selected.isEmpty else { return }
+            Task { await addPickedMedia(selected) }
+        }
+        .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
+        .onChange(of: externalCommand, initial: true) { _, _ in
+            guard let command = ComposerExternalCommand.consume(&externalCommand, lastAppliedID: &lastAppliedCommandID) else { return }
+            applyExternalCommand(command)
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $showEmojiPicker) {
+            EmojiPickerSheet(
+                userID: store.user.id,
+                onSelectInlineEmoji: { emoji, token in
+                    insertInlineEmoji(emojiID: emoji.id, token: token)
+                },
+                onSelectSticker: { sticker in
+                    voice.clearNotice()
+                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task { await uploadFiles(result) }
+        }
+        .onChange(of: pickingPhoto || showEmojiPicker || importing || previewDraftImage != nil, initial: true) { _, occluded in
+            isOccluding = occluded
+        }
+        .onDisappear {
+            isOccluding = false
+        }
+    }
+
+    private func applyExternalCommand(_ command: ComposerExternalCommand) {
+        switch command.kind {
+        case .appendMention(let actor):
+            appendMention(actor)
+        case .focusCurrentSelection:
+            focusRequest = ComposerFocusRequest(selection: selection)
+        case .focusEnd:
+            let end = ((store.composer.drafts[conversationID] ?? "") as NSString).length
+            selection = NSRange(location: end, length: 0)
+            focusRequest = ComposerFocusRequest(selection: selection)
+        case .focusOffset(let offset):
+            selection = NSRange(location: offset, length: 0)
+            focusRequest = ComposerFocusRequest(selection: selection)
+        }
+    }
+
+    private func contactForMention(_ actor: ActorRef) -> Contact? {
+        if actor.type == "agent" {
+            return store.directory.agentContacts[actor.id]
+                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
+        }
+        let uid = actor.user_id ?? actor.id
+        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
+    }
+
+    private func appendMention(_ actor: ActorRef) {
+        let current = draft.wrappedValue
+        let existingLinks = store.composer.draftTaskLinks[conversationID] ?? []
+        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
+        let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
+        store.setDraft(conversationID, text, taskLinks: existingLinks)
+        selection = NSRange(location: (text as NSString).length, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
+    }
+
+    @ViewBuilder
+    private var draftPhotoStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(draftPhotos) { item in
+                    draftPhotoTile(item)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 8)
+        }
+        .accessibilityIdentifier("composer.draftPhotoStrip")
+        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
+            if let previewDraftImage {
+                ImagePreview(image: previewDraftImage)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func draftPhotoTile(_ item: DraftPhoto) -> some View {
+        if let uiImage = store.uploads.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
+            ZStack(alignment: .topTrailing) {
+                Button { previewDraftImage = uiImage } label: {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 68, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(NanoTheme.border, lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("预览待发图片", "Preview photo"))
+                .accessibilityIdentifier("composer.draftPhoto.preview")
+
+                Button { store.media.removeDraftPhoto(conversationID, photoID: item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Color.black.opacity(0.75), in: Circle())
+                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: 8, y: -8)
+                .accessibilityLabel(L("移除图片", "Remove photo"))
+                .accessibilityIdentifier("composer.draftPhoto.remove")
+            }
+            .frame(width: 68, height: 68)
+        }
+    }
+
+    @ViewBuilder
+    private var fileUploadStrip: some View {
+        let uploadRows = VStack(alignment: .leading, spacing: 8) {
+            ForEach(uploads) { item in
+                fileUploadRow(item)
+            }
+        }
+        ViewThatFits(in: .vertical) {
+            uploadRows
+            ScrollView { uploadRows }.frame(maxHeight: 140)
+        }
+        let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
+            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
+                voice.clearNotice()
+                _ = store.enqueueSend(conversationID, textOnly: true)
+            }.buttonStyle(.crewdenOutline)
+        }
+    }
+
+    private func fileUploadRow(_ item: AttachmentUpload) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: ChatAttachment.canonicalVideoMime(fileName: item.fileName, contentType: item.contentType) != nil ? "film" : "doc")
+                    .foregroundStyle(NanoTheme.muted)
+                Text(item.fileName).lineLimit(1)
+                Spacer()
+                if item.uploading { ProgressView() }
+                else {
+                    Button(L("移除", "Remove")) { store.media.removeUpload(conversationID, uploadID: item.id) }
+                        .buttonStyle(.crewdenChip)
+                    if item.retryable {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
+                            Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
+                                Task { await store.media.retryUpload(conversationID, uploadID: item.id) }
+                            }
+                            .buttonStyle(.crewdenChipAccent)
+                            .disabled(seconds > 0)
+                        }
+                    }
+                }
+            }
+            if let error = item.error { Text(error).foregroundStyle(.red) }
+        }
+        .font(.caption)
+        .padding(8)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var hasActiveAgent: Bool {
+        (conversation?.participants ?? []).contains { $0.type == "agent" && $0.is_deleted != true }
+    }
+
+    private var completion: ChatText.Completion? {
+        guard editing, !composing, !dismissedCompletion else { return nil }
+        return ChatText.completion(
+            draft.wrappedValue,
+            selection: selection,
+            mentions: conversation?.type == "group",
+            participants: conversation?.participants ?? [],
+            taskLinks: store.composer.draftTaskLinks[conversationID] ?? []
+        )
+    }
+
+    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
+        ChatText.filterCommandChoices(
+            commands,
+            participants: conversation?.participants ?? [],
+            isGroup: conversation?.type == "group",
+            completion: completion
+        )
+    }
+
+    private func selectCompletion(_ completion: ChatText.Completion, value: String) {
+        let previous = draft.wrappedValue
+        let existingLinks = store.composer.draftTaskLinks[conversationID] ?? []
+        let existingEmojis = store.composer.draftEmojis[conversationID] ?? []
+        let result = ChatText.replacing(previous, completion: completion, with: value)
+        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
+        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
+        let shiftedLinks = ComposerTaskLink.shift(
+            existingLinks,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text
+        )
+        let shiftedEmojis = ComposerInlineEmoji.shift(
+            existingEmojis,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text,
+            nextTaskLinks: shiftedLinks
+        )
+        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
+        selection = result.selection
+        focusRequest = ComposerFocusRequest(selection: result.selection)
+    }
+
+    private func insertInlineEmoji(emojiID: String, token: String) {
+        let inserted = ComposerInlineEmoji.insert(
+            emojiID: emojiID,
+            token: token,
+            into: draft.wrappedValue,
+            replacing: selection,
+            taskLinks: store.composer.draftTaskLinks[conversationID] ?? [],
+            emojis: store.composer.draftEmojis[conversationID] ?? []
+        )
+        store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        selection = inserted.selection
+        focusRequest = ComposerFocusRequest(selection: inserted.selection)
+    }
+
+    private func completionPanel(_ completion: ChatText.Completion) -> some View {
+        let members = ChatText.filterMentionParticipants(
+            conversation?.participants ?? [],
+            selfID: store.user.id,
+            query: completion.query,
+            usernameFor: { contactForMention($0)?.username }
+        )
+        let choices = commandChoices(completion)
+        let height = min(220, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(completion.kind == .mention ? L("提及成员", "Mention a member") : L("命令", "Commands")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                Button { dismissedCompletion = true } label: { Image(systemName: "xmark").padding(10) }.accessibilityLabel(L("关闭候选", "Dismiss suggestions"))
+            }.padding(.leading, 12)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if completion.kind == .mention {
+                        ForEach(members, id: \.id) { actor in
+                            let mentionContact = contactForMention(actor)
+                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
+                            Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
+                                HStack(spacing: 10) {
+                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
+                                    Text(actor.display_name ?? actor.id)
+                                        .foregroundStyle(NanoTheme.ink)
+                                        .lineLimit(1)
+                                    if let badge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: actor, contact: mentionContact) {
+                                        CrewdenStatusPill(text: badge.text, tone: badge.tone, dot: badge.dot)
+                                            .fixedSize()
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
+                                        actor: actor,
+                                        contact: mentionContact,
+                                        user: store.user
+                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                                }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    } else {
+                        ForEach(choices) { choice in
+                            Button { selectCompletion(completion, value: choice.insertion) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack { Text(choice.label).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink); Spacer(); Text(choice.source).font(.caption).foregroundStyle(NanoTheme.muted) }
+                                    if !choice.description.isEmpty { Text(choice.description).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2) }
+                                }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if choices.isEmpty { Text(L("暂无匹配的命令", "No matching commands")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    }
+                }
+            }.frame(height: height)
+        }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
+    }
+
+    private func addPickedMedia(_ selected: [PhotosPickerItem]) async {
+        pickedPhotos = []
+        operationError = nil
+        for item in selected {
+            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+            if isVideo {
+                do {
+                    guard let picked = try await item.loadTransferable(type: PickedVideoTransferable.self) else {
+                        throw PickedVideoError.unreadable
+                    }
+                    defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
+                    let data = try Data(contentsOf: picked.tempURL)
+                    guard !Task.isCancelled else { break }
+                    await upload(data, name: picked.fileName, type: picked.contentType)
+                } catch {
+                    operationError = error.localizedDescription
+                }
+                continue
+            }
+            guard remainingPhotoSlots > 0 else {
+                operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+                continue
+            }
+            do {
+                if let rawData = try await item.loadTransferable(type: Data.self) {
+                    let prepared = await Task.detached(priority: .userInitiated) {
+                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
+                    }.value
+                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
+                    if let photo = prepared {
+                        operationError = nil
+                        _ = store.media.addDraftPhoto(
+                            conversationID,
+                            data: photo.data,
+                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                            contentType: photo.contentType
+                        )
+                    }
+                }
+            } catch {
+                operationError = error.localizedDescription
+            }
+        }
+    }
+
+    private func addDraftImage(_ image: UIImage) {
+        guard remainingPhotoSlots > 0 else {
+            operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+            return
+        }
+        operationError = nil
+        Task {
+            let prepared = await Task.detached(priority: .userInitiated) {
+                MediaImageDownsampler.prepareChatPhoto(from: image)
+            }.value
+            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
+            _ = store.media.addDraftPhoto(
+                conversationID,
+                data: photo.data,
+                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                contentType: photo.contentType
+            )
+        }
+    }
+
+    private func uploadFiles(_ result: Result<[URL], Error>) async {
+        do {
+            for url in try result.get() {
+                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
+                let type = values?.contentType?.preferredMIMEType
+                    ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
+                    ?? "application/octet-stream"
+                if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
+                    await store.media.addUpload(
+                        conversationID,
+                        data: nil,
+                        name: url.lastPathComponent,
+                        type: type,
+                        error: L("文件超过 25 MB 单文件上限。", "File exceeds the 25 MB size limit.")
+                    )
+                    continue
+                }
+                do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
+                catch { await store.media.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
+            }
+        } catch { operationError = error.localizedDescription }
+    }
+
+    private func upload(_ data: Data, name: String, type: String) async {
+        operationError = nil
+        await store.media.addUpload(conversationID, data: data, name: name, type: type)
     }
 }
 

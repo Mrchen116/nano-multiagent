@@ -36,6 +36,7 @@ it.each(['model snapshot', 'unrelated initialisation error'] as const)('handles 
         home, cwd: home, onError,
         onLaunchAttempt: () => partitions.beginLaunchAttempt(partition),
         initialize: async rpc => {
+          await partitions.waitForStartup(partition);
           if (ordinary && ++ordinaryStarts === 2) {
             ordinaryRestarting.open();
             await allowOrdinary.promise;
@@ -114,3 +115,57 @@ it.each(['model snapshot', 'unrelated initialisation error'] as const)('handles 
     await rm(root, {recursive: true, force: true});
   }
 }, 90_000);
+
+it('drains the preloaded child on ordinary failure and retries without PA crash recovery', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'personal-cold-start-'));
+  const spawned = latch();
+  const errors: unknown[] = [];
+  let fail = true, launches = 0;
+  let child!: RuntimeSupervisor;
+  const partitions = new RuntimePartitions({
+    agents: [personal('target')], bindings: () => [], onError: error => errors.push(error),
+    create(partition) {
+      const ordinary = partition.key === 'ordinary';
+      const home = join(root, ordinary ? 'ordinary' : 'personal');
+      const supervisor = new RuntimeSupervisor({
+        home, cwd: home, onError: error => errors.push(error),
+        initialize: async rpc => {
+          if (ordinary && fail) {
+            await spawned.promise;
+            throw new Error('ordinary failed');
+          }
+          if (!ordinary) {
+            launches++;
+            spawned.open();
+            await partitions.waitForStartup(partition);
+            await rpc.request('model.setup.sync', await partitions.personalModelSnapshot(partition));
+          }
+          await rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
+        },
+        onReady: async () => {},
+      });
+      if (!ordinary) child = supervisor;
+      return supervisor;
+    },
+  });
+  try {
+    for (const name of ['ordinary', 'personal']) {
+      const home = join(root, name);
+      await mkdir(home);
+      await prepareProfile(home);
+    }
+    const results = await Promise.allSettled([partitions.startAgent('target'), partitions.start()]);
+    for (const result of results) expect(result).toMatchObject({status: 'rejected', reason: new Error('ordinary failed')});
+    expect(child.process!.exitCode !== null || child.process!.signalCode !== null).toBe(true);
+    expect(child.available).toBe(false);
+    expect(launches).toBe(1);
+    fail = false;
+    await partitions.start();
+    expect(child.available).toBe(true);
+    expect(launches).toBe(2);
+    expect(errors).toEqual([]);
+  } finally {
+    await partitions.shutdown();
+    await rm(root, {recursive: true, force: true});
+  }
+});

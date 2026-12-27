@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -29,9 +30,18 @@ def _profile_status(profile: str) -> dict[str, object]:
     """Return verified status for the explicitly selected lark-cli profile."""
     try:
         result = subprocess.run(
-            ["lark-cli", "--profile", profile, "auth", "status", "--json", "--verify"],
+            [
+                shutil.which("lark-cli") or "lark-cli",
+                "--profile",
+                profile,
+                "auth",
+                "status",
+                "--json",
+                "--verify",
+            ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
     except FileNotFoundError as exc:
@@ -94,9 +104,17 @@ def _lark_json(profile: str, *args: str) -> dict[str, Any]:
     """Run one dedicated-profile Lark command and return its successful envelope."""
 
     result = subprocess.run(
-        ["lark-cli", "--profile", profile, *args, "--format", "json"],
+        [
+            shutil.which("lark-cli") or "lark-cli",
+            "--profile",
+            profile,
+            *args,
+            "--format",
+            "json",
+        ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         env={
             **os.environ,
@@ -227,7 +245,9 @@ def main() -> int:
         )
         _require_test_profile(_profile_status(profile), values, profile)
         _require_feishu_stack(args.wt)
-        config = yaml.safe_load((args.wt / ".gateway-config.yaml").read_text())
+        config = yaml.safe_load(
+            (args.wt / ".gateway-config.yaml").read_text(encoding="utf-8")
+        )
         native_path = (
             args.wt / ".dsh-runtime" / config["node"]["node_id"] / "external.sqlite3"
         )

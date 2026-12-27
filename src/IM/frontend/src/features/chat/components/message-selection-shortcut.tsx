@@ -14,7 +14,8 @@ import {
 
 interface ActiveSelectionState {
   message: Message;
-  text: string;
+  rawText: string;
+  quoteText: string;
   signature: string;
   position: SelectionPillPosition;
 }
@@ -77,7 +78,7 @@ export function MessageSelectionShortcut({
       setActive(null);
       return;
     }
-    const signature = `${resolved.messageId}::${resolved.text}`;
+    const signature = `${resolved.messageId}::${resolved.rawText}`;
     if (dismissedSignatureRef.current === signature) {
       return;
     }
@@ -89,7 +90,8 @@ export function MessageSelectionShortcut({
     });
     setActive({
       message,
-      text: resolved.text,
+      rawText: resolved.rawText,
+      quoteText: resolved.quoteText,
       signature,
       position,
     });
@@ -182,7 +184,7 @@ export function MessageSelectionShortcut({
 
   function handleCopy() {
     if (!active) return;
-    const selectedText = active.text;
+    const selectedText = active.rawText;
     dismissCurrent(true);
     window.getSelection()?.removeAllRanges();
     onCopy(selectedText);
@@ -190,10 +192,10 @@ export function MessageSelectionShortcut({
 
   function handleQuote() {
     if (!active || !quoteAllowed) return;
-    const { message, text } = active;
+    const { message, quoteText } = active;
     dismissCurrent(true);
     window.getSelection()?.removeAllRanges();
-    onQuote(message, text);
+    onQuote(message, quoteText);
   }
 
   return createPortal(

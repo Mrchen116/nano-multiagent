@@ -24,11 +24,58 @@ internal static class DesktopGatewayHost {
     // Task Scheduler priority 4 gives interactive work normal CPU, I/O and memory priority.
     const int InteractiveTaskPriority = 4;
     const int BackgroundTaskPriority = 7;
+    // Bundled runtime + pnpm node_modules paths add ~160 chars beneath `<install_dir>\data`.
+    // Reject overly deep custom folders up front when Windows LongPathsEnabled is off.
+    const int MaxLegacyInstallPathLength = 80;
+    const int ExitCodePathTooLong = 2;
     static readonly string Exe = Assembly.GetExecutingAssembly().Location;
+
+    sealed class InstallPathTooLongException : IOException {
+        internal InstallPathTooLongException(string message) : base(message) {}
+    }
+
+    static bool WindowsLongPathsEnabled() {
+        object value = Microsoft.Win32.Registry.GetValue(
+            @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem",
+            "LongPathsEnabled",
+            0);
+        return value is int && (int)value == 1;
+    }
+
+    static void ValidateInstallPathLength(string rawPath, bool longPathsEnabled) {
+        if (longPathsEnabled || String.IsNullOrEmpty(rawPath)) return;
+        string trimmed = rawPath.TrimEnd('\\', '/');
+        if (trimmed.Length > MaxLegacyInstallPathLength) {
+            throw new InstallPathTooLongException(
+                "Install path length (" + trimmed.Length + ") exceeds " + MaxLegacyInstallPathLength +
+                " characters while Windows LongPathsEnabled is disabled.");
+        }
+    }
     static readonly string Package = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Exe), @"..\..\.."));
     static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    const long MaxLogBytes = 10L * 1024 * 1024;
+
+    static void RotateLogIfNeeded(string logPath) {
+        try {
+            var info = new FileInfo(logPath);
+            if (!info.Exists || info.Length < MaxLogBytes) return;
+            string prev = logPath + ".prev";
+            if (File.Exists(prev)) File.Delete(prev);
+            File.Move(logPath, prev);
+        } catch (IOException) {
+        } catch (UnauthorizedAccessException) { }
+    }
+
+    static string StripVerbatimPrefix(string path) {
+        if (String.IsNullOrEmpty(path)) return path;
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + path.Substring(8);
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.Length >= 6 && path[5] == ':')
+            return path.Substring(4);
+        return path;
+    }
 
     static int Main(string[] args) {
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), Utf8) {AutoFlush = true});
@@ -37,7 +84,7 @@ internal static class DesktopGatewayHost {
             var call = WindowsHostCall.Parse(args, true);
             switch (call.Name) {
                 case WindowsHostCall.PrepareOverwrite:
-                case WindowsHostCall.Uninstall: StopInstallation(call.ArgApp, call.ArgDesktopHome, call.Name == WindowsHostCall.Uninstall); return 0;
+                case WindowsHostCall.Uninstall: StopInstallation(StripVerbatimPrefix(call.ArgApp), StripVerbatimPrefix(call.ArgDesktopHome), call.Name == WindowsHostCall.Uninstall); return 0;
                 case WindowsHostCall.Birth: call.Write(Birth(Int32.Parse(call.ArgPid))); return 0;
                 case WindowsHostCall.Boot:
                 case WindowsHostCall.BootFiletime:
@@ -57,10 +104,14 @@ internal static class DesktopGatewayHost {
                     acl.SetAccessRuleProtection(true, false);
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    var dir = new DirectoryInfo(call.ArgDirectory);
+                    var rawDir = StripVerbatimPrefix(call.ArgDirectory);
                     if (call.Name == WindowsHostCall.PrepareInstall) {
-                        PrepareInstall(dir, acl);
-                    } else if (!dir.Exists) dir.Create(acl);
+                        ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());
+                        PrepareInstall(new DirectoryInfo(rawDir), acl);
+                        return 0;
+                    }
+                    var dir = new DirectoryInfo(rawDir);
+                    if (!dir.Exists) dir.Create(acl);
                     else if (call.ArgRepair == "managed") {
                         // Repair existing product connection roots, never an explicit shared config parent.
                         if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -71,11 +122,11 @@ internal static class DesktopGatewayHost {
                     }
                     return 0;
             }
-            string config = Path.GetFullPath(call.ArgConfig);
+            string config = Path.GetFullPath(StripVerbatimPrefix(call.ArgConfig));
             string taskKey = TaskKey(config);
             string pipeKey = PipeKey(config);
             if (call.Name == WindowsHostCall.Serve) return Serve(config, taskKey, pipeKey, Int32.Parse(call.ArgGraceMs), call.ArgEncodedOrigin);
-            if (call.Name == WindowsHostCall.Worker) return Worker(config, call.ArgOperation, call.ArgPackage);
+            if (call.Name == WindowsHostCall.Worker) return Worker(config, call.ArgOperation, StripVerbatimPrefix(call.ArgPackage));
             if (call.Name == WindowsHostCall.LaunchWorker) {
                 Request(pipeKey, WindowsPipeCall.Worker(call.ArgPid, call.ArgBirth, call.ArgOperation));
                 return 0;
@@ -144,14 +195,24 @@ internal static class DesktopGatewayHost {
             }
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.Message);
-            if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker"))
-                File.AppendAllText(Path.Combine(Path.GetDirectoryName(args[1]), "gateway.log"), ex.ToString() + Environment.NewLine);
+            if (ex is InstallPathTooLongException || ex is PathTooLongException) {
+                return ExitCodePathTooLong;
+            }
+            if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker")) {
+                string errDir = Path.GetDirectoryName(StripVerbatimPrefix(args[1]));
+                if (!String.IsNullOrEmpty(errDir)) {
+                    string errLog = Path.Combine(errDir, "gateway.log");
+                    RotateLogIfNeeded(errLog);
+                    File.AppendAllText(errLog, ex.ToString() + Environment.NewLine);
+                }
+            }
             return 1;
         }
     }
 
     // The program and its data both need a private parent on shared local drives.
     static void PrepareInstall(DirectoryInfo dir, DirectorySecurity acl) {
+        ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());
         var drive = new DriveInfo(dir.Root.FullName);
         if (dir.Parent == null || drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
             throw new IOException("Expected a local NTFS folder");
@@ -159,13 +220,20 @@ internal static class DesktopGatewayHost {
             dir.Create(acl);
         } else {
             // Never replace permissions on an unrelated folder. A private directory
-            // left by an uninstall may already contain the user's data.
+            // left by an uninstall (containing data/) or an interrupted PrepareInstall (empty) may be reused.
             if ((dir.Attributes & FileAttributes.ReparsePoint) != 0 ||
                 !User.Equals(dir.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
                 throw new IOException("Expected a dedicated user folder");
-            if (!Directory.Exists(Path.Combine(dir.FullName, "data")) ||
-                dir.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) !=
+            if (dir.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) !=
                 acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+                throw new IOException("Folder already in use");
+            bool reusable = Directory.Exists(Path.Combine(dir.FullName, "data"));
+            if (!reusable) {
+                using (var entries = Directory.EnumerateFileSystemEntries(dir.FullName).GetEnumerator()) {
+                    reusable = !entries.MoveNext();
+                }
+            }
+            if (!reusable)
                 throw new IOException("Folder already in use");
         }
         using (File.Create(Path.Combine(dir.FullName, Path.GetRandomFileName()), 4096, FileOptions.DeleteOnClose)) {}
@@ -215,26 +283,42 @@ internal static class DesktopGatewayHost {
     static string PipeKey(string config) { return "crewden-desktop-host-" + Hash24(config); }
     static string StandaloneKey(string config) { return "Crewden-Gateway-" + Hash24(config); }
 
+    static string UpdateTaskName(string taskKey, Guid operationId) {
+        return taskKey + "-Update-" + operationId.ToString("N");
+    }
+    static bool IsUpdateTaskForBase(string taskName, string expectedBase) {
+        return String.Equals(taskName, expectedBase + "-Update", StringComparison.OrdinalIgnoreCase) ||
+            Regex.IsMatch(taskName, "^" + Regex.Escape(expectedBase) + @"-Update-[0-9a-f]{32}$", RegexOptions.IgnoreCase);
+    }
+
     // Uninstall cannot depend on an active session or a current version pointer:
     // an old version can still own the registered action after logout or an upgrade.
     static List<string> InstalledTasks(dynamic folder, string versions, bool updates) {
+        string normalizedVersions = Path.GetFullPath(StripVerbatimPrefix(versions)).TrimEnd('\\', '/');
         var names = new List<string>();
         foreach (dynamic task in folder.GetTasks(0)) {
             string name = task.Name;
-            if (!Regex.IsMatch(name, updates ? @"^CrewdenDesktop-[0-9A-F]{24}-Update$" : @"^CrewdenDesktop-[0-9A-F]{24}$")) continue;
+            if (!Regex.IsMatch(name, updates ? @"^CrewdenDesktop-[0-9A-F]{24}-Update(?:-[0-9a-f]{32})?$" : @"^CrewdenDesktop-[0-9A-F]{24}$", RegexOptions.IgnoreCase)) continue;
             dynamic actions = task.Definition.Actions;
             if (actions.Count != 1) continue;
             dynamic action = actions[1];
             if (action.Type != 0) continue;
             string path = action.Path;
-            if (!Regex.IsMatch(path, "^" + Regex.Escape(versions) + @"\\[a-f0-9]{64}\\apps\\node\\lib\\DesktopGatewayHost\.exe$", RegexOptions.IgnoreCase)) continue;
+            if (!Regex.IsMatch(path, "^" + Regex.Escape(normalizedVersions) + @"\\[a-f0-9]{64}\\apps\\node\\lib\\DesktopGatewayHost\.exe$", RegexOptions.IgnoreCase)) continue;
             Match args = Regex.Match((string)action.Arguments, updates ? "^worker \"([^\"]+)\" " : "^serve \"([^\"]+)\" ");
-            if (args.Success && name == TaskKey(args.Groups[1].Value) + (updates ? "-Update" : "")) names.Add(name);
+            if (!args.Success) continue;
+            string expectedBase = TaskKey(args.Groups[1].Value);
+            bool matched = updates
+                ? IsUpdateTaskForBase(name, expectedBase)
+                : String.Equals(name, expectedBase, StringComparison.OrdinalIgnoreCase);
+            if (matched) names.Add(name);
         }
         return names;
     }
 
     static void StopInstallation(string shell, string desktopHome, bool uninstall) {
+        shell = String.IsNullOrEmpty(shell) ? shell : Path.GetFullPath(StripVerbatimPrefix(shell));
+        desktopHome = Path.GetFullPath(StripVerbatimPrefix(desktopHome)).TrimEnd('\\', '/');
         string versions = Path.Combine(desktopHome, "versions");
         dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
         service.Connect();
@@ -246,20 +330,36 @@ internal static class DesktopGatewayHost {
         if (!uninstall) {
             // Existing shells understand --stop. Check for active updates before
             // draining the gateway they may still be using for their handoff.
-            using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false})) {
+            using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false, CreateNoWindow = true})) {
                 stop.WaitForExit();
                 if (stop.ExitCode != 0) throw new IOException("Could not stop the installed desktop");
             }
+        } else if (!String.IsNullOrEmpty(shell) && File.Exists(shell)) {
+            // Allow up to 35s (above Desktop's 30s internal shutdown deadline) for Solo IM,
+            // Tailscale serve, and pending token rotation to drain before falling back to Kill().
+            try {
+                using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false, CreateNoWindow = true})) {
+                    if (stop != null && !stop.WaitForExit(35000)) {
+                        try { stop.Kill(); } catch { }
+                    }
+                }
+            } catch { }
         }
         // Stop the tray supervisor first so it cannot recreate a gateway task.
         foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(shell))) {
             using (process) {
                 try {
                     if (!String.Equals(process.MainModule.FileName, shell, StringComparison.OrdinalIgnoreCase)) continue;
-                } catch (InvalidOperationException) { if (process.HasExited) continue; throw; }
-                catch (Win32Exception ex) { if (ex.NativeErrorCode == 5) continue; throw; } // Inaccessible foreign process.
-                process.Kill();
-                if (!process.WaitForExit(10000)) throw new IOException("Desktop shell did not stop");
+                } catch (InvalidOperationException) { continue; } // Process exited between enumeration and inspection.
+                catch (Win32Exception ex) {
+                    // 5=ACCESS_DENIED, 299=PARTIAL_COPY (32/64-bit or exiting), 87=INVALID_PARAMETER (exited).
+                    if (ex.NativeErrorCode == 5 || ex.NativeErrorCode == 299 || ex.NativeErrorCode == 87) continue;
+                    throw;
+                }
+                try {
+                    process.Kill();
+                    if (!process.WaitForExit(10000)) throw new IOException("Desktop shell did not stop");
+                } catch (InvalidOperationException) { }
             }
         }
         foreach (string name in InstalledTasks(folder, versions, false)) {
@@ -290,15 +390,20 @@ internal static class DesktopGatewayHost {
     }
 
     static void RemoveOwnedPointers(string install, string versions) {
+        install = StripVerbatimPrefix(install);
+        string normalizedVersions = Path.GetFullPath(StripVerbatimPrefix(versions)).TrimEnd('\\', '/');
         string connections = Path.Combine(install, "connections");
         if (!Directory.Exists(connections)) return;
         foreach (string connection in Directory.GetDirectories(connections)) {
             var active = Read(connection, ".desktop-active.json");
             object owner, root;
             if (active != null && active.TryGetValue("managed_by", out owner) && Equals(owner, "crewden-desktop") &&
-                active.TryGetValue("version_root", out root) && root is string &&
-                String.Equals(Path.GetDirectoryName((string)root), versions, StringComparison.OrdinalIgnoreCase))
-                File.Delete(Path.Combine(connection, ".desktop-active.json"));
+                active.TryGetValue("version_root", out root) && root is string) {
+                string parent = Path.GetDirectoryName(StripVerbatimPrefix((string)root));
+                if (!String.IsNullOrEmpty(parent) &&
+                    String.Equals(Path.GetFullPath(parent).TrimEnd('\\', '/'), normalizedVersions, StringComparison.OrdinalIgnoreCase))
+                    File.Delete(Path.Combine(connection, ".desktop-active.json"));
+            }
         }
     }
 
@@ -361,15 +466,120 @@ internal static class DesktopGatewayHost {
         action.WorkingDirectory = Package;
         return folder.RegisterTaskDefinition(name, def, 6, User.Value, null, 3);
     }
+    static void DeleteTaskIfPresent(dynamic folder, string name) {
+        try { folder.DeleteTask(name, 0); }
+        catch (Exception ex) {
+            if (ex.HResult != unchecked((int)0x80070002)) throw;
+        }
+    }
+    static void DeleteLegacyUpdateTaskIfMatches(dynamic folder, string key, Guid opId) {
+        string legacyName = key + "-Update";
+        dynamic task = FindTask(folder, legacyName);
+        if (task == null) return;
+        try {
+            string opD = opId.ToString("D");
+            string opN = opId.ToString("N");
+            bool matches = false;
+            foreach (dynamic action in task.Definition.Actions) {
+                try {
+                    string args = Convert.ToString(action.Arguments);
+                    if (!String.IsNullOrEmpty(args) &&
+                        (args.IndexOf(opD, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         args.IndexOf(opN, StringComparison.OrdinalIgnoreCase) >= 0)) {
+                        matches = true;
+                        break;
+                    }
+                } catch { }
+            }
+            if (matches) DeleteTaskIfPresent(folder, legacyName);
+        } catch { }
+    }
+    static void CleanupFinishedUpdateTasks(dynamic folder, string taskKey, string keepName) {
+        try {
+            foreach (dynamic existing in folder.GetTasks(0)) {
+                string existingName = existing.Name;
+                if (String.Equals(existingName, keepName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!IsUpdateTaskForBase(existingName, taskKey)) continue;
+                try {
+                    if (existing.GetInstances(0).Count == 0) DeleteTaskIfPresent(folder, existingName);
+                } catch { }
+            }
+        } catch { }
+    }
     static void ScheduleWorker(string config, string taskKey, string operation, string package) {
+        Guid opId = Guid.Parse(operation);
         dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
         service.Connect();
         dynamic folder = service.GetFolder("\\");
-        string name = taskKey + "-Update";
+        // Scope update tasks per operationId so a finishing task can never drop or delete a newer operation.
+        string name = UpdateTaskName(taskKey, opId);
+        CleanupFinishedUpdateTasks(folder, taskKey, name);
         dynamic task = FindTask(folder, name);
         if (task != null && task.GetInstances(0).Count > 0) return;
-        task = Register(service, folder, name, false, WindowsHostCall.WorkerArguments(config: Quote(config), operation: Guid.Parse(operation).ToString(), package: Quote(package)), "Crewden Desktop update coordinator", BackgroundTaskPriority);
+        task = Register(service, folder, name, false, WindowsHostCall.WorkerArguments(config: Quote(config), operation: opId.ToString(), package: Quote(package)), "Crewden Desktop update coordinator", BackgroundTaskPriority);
         task.Run(null);
+    }
+    static readonly string[] DesktopProxyEnvKeys = new[] {
+        "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+        "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+        "NODE_USE_ENV_PROXY", "CREWDEN_DESKTOP_PROXY_BROKER_URL", "CREWDEN_DESKTOP_PROXY_GENERATION"
+    };
+    static bool IsLiveCrewdenDesktopProcessName(string processName) {
+        return String.Equals(processName, "CrewdenDesktop", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(processName, "crewden-desktop", StringComparison.OrdinalIgnoreCase);
+    }
+    static bool IsLiveCrewdenDesktopPid(int pid) {
+        if (pid <= 0) return false;
+        try {
+            using (var proc = Process.GetProcessById(pid)) {
+                return !proc.HasExited && IsLiveCrewdenDesktopProcessName(proc.ProcessName);
+            }
+        } catch {
+            return false;
+        }
+    }
+    static void ApplyDesktopProxyBrokerEnv(string desktopHome) {
+        desktopHome = StripVerbatimPrefix(desktopHome);
+        foreach (string key in DesktopProxyEnvKeys) {
+            Environment.SetEnvironmentVariable(key, null);
+        }
+        if (String.IsNullOrEmpty(desktopHome)) return;
+        Dictionary<string, object> desc;
+        try {
+            desc = Read(desktopHome, "proxy-broker.json");
+        } catch {
+            return;
+        }
+        if (desc == null) return;
+        object portObj, tokenObj, genObj, pidObj;
+        if (!desc.TryGetValue("port", out portObj) || !desc.TryGetValue("token", out tokenObj)
+            || !desc.TryGetValue("generation", out genObj) || !desc.TryGetValue("pid", out pidObj))
+            return;
+        int port, pid;
+        try {
+            port = Convert.ToInt32(portObj);
+            pid = Convert.ToInt32(pidObj);
+        } catch {
+            return;
+        }
+        string token = tokenObj as string;
+        string generation = genObj as string;
+        if (port <= 0 || port > 65535 || String.IsNullOrEmpty(token) || String.IsNullOrEmpty(generation))
+            return;
+        if (!IsLiveCrewdenDesktopPid(pid)) return;
+        string brokerUrl = "http://crewden:" + token + "@127.0.0.1:" + port;
+        string noProxy = "localhost,127.0.0.1,::1,[::1]";
+        Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_PROXY_BROKER_URL", brokerUrl);
+        Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_PROXY_GENERATION", generation);
+        Environment.SetEnvironmentVariable("NODE_USE_ENV_PROXY", "1");
+        Environment.SetEnvironmentVariable("HTTP_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("http_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("HTTPS_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("https_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("ALL_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("all_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("NO_PROXY", noProxy);
+        Environment.SetEnvironmentVariable("no_proxy", noProxy);
     }
     static void ApplyDesktopHostEnv(string package) {
         Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_MANAGED", "1");
@@ -381,14 +591,20 @@ internal static class DesktopGatewayHost {
         string data = InstalledDataRoot();
         if (data != null && Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") == null)
             Environment.SetEnvironmentVariable("NANO_INSTALL_ROOT", Path.Combine(data, "nano"));
+        ApplyDesktopProxyBrokerEnv(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_HOME"));
     }
     static int Worker(string config, string operation, string package) {
+        Guid opId = Guid.Parse(operation);
         ApplyDesktopHostEnv(package);
         var start = new ProcessStartInfo(Path.Combine(package, @"runtime\node.exe"),
-            Quote(Path.Combine(package, @"apps\node\lib\update-worker.js")) + " " + Quote(config) + " " + Guid.Parse(operation).ToString()) {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = package, RedirectStandardOutput = true, RedirectStandardError = true
+            Quote(Path.Combine(package, @"apps\node\lib\update-worker.js")) + " " + Quote(config) + " " + opId.ToString()) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = package,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8
         };
-        using (var log = TextWriter.Synchronized(File.AppendText(Path.Combine(Path.GetDirectoryName(config), "node-update.log"))))
+        string updateLogPath = Path.Combine(Path.GetDirectoryName(config), "node-update.log");
+        RotateLogIfNeeded(updateLogPath);
+        using (var log = TextWriter.Synchronized(new StreamWriter(updateLogPath, true, Utf8)))
         using (var worker = new Process {StartInfo = start}) {
             worker.OutputDataReceived += (s, e) => { if (e.Data != null) { log.WriteLine(e.Data); log.Flush(); } };
             worker.ErrorDataReceived += (s, e) => { if (e.Data != null) { log.WriteLine(e.Data); log.Flush(); } };
@@ -396,7 +612,9 @@ internal static class DesktopGatewayHost {
             int code = worker.ExitCode;
             dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
             service.Connect();
-            service.GetFolder("\\").DeleteTask(TaskKey(config) + "-Update", 0);
+            dynamic folder = service.GetFolder("\\");
+            DeleteTaskIfPresent(folder, UpdateTaskName(TaskKey(config), opId));
+            DeleteLegacyUpdateTaskIfMatches(folder, TaskKey(config), opId);
             return code;
         }
     }
@@ -429,8 +647,8 @@ internal static class DesktopGatewayHost {
         if (sha != null && Regex.IsMatch(sha, @"\A[a-f0-9]{64}\z")) {
             string versionsDir = Path.GetDirectoryName(Package);
             if (active != null && active.ContainsKey("version_root") && active["version_root"] is string && ((string)active["version_root"]).Length > 0) {
-                string candidateParent = Path.GetDirectoryName((string)active["version_root"]);
-                if (Directory.Exists(candidateParent)) versionsDir = candidateParent;
+                string candidateParent = Path.GetDirectoryName(StripVerbatimPrefix((string)active["version_root"]));
+                if (!String.IsNullOrEmpty(candidateParent) && Directory.Exists(candidateParent)) versionsDir = candidateParent;
             }
             string selected = Path.Combine(versionsDir, sha);
             if (File.ReadAllText(Path.Combine(selected, ".ready")).Trim() != sha)
@@ -438,7 +656,7 @@ internal static class DesktopGatewayHost {
             return selected;
         }
         if (active != null && active.ContainsKey("version_root") && active["version_root"] is string) {
-            string root = (string)active["version_root"];
+            string root = StripVerbatimPrefix((string)active["version_root"]);
             if (!String.IsNullOrEmpty(root) && File.Exists(Path.Combine(root, @"apps\node\lib\cli.js")))
                 return root;
         }
@@ -481,7 +699,7 @@ internal static class DesktopGatewayHost {
         acl.SetAccessRuleProtection(true, false);
         acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
         acl.AddAccessRule(new PipeAccessRule(User, PipeAccessRights.FullControl, AccessControlType.Allow));
-        return new NamedPipeServerStream(pipeKey, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, 4096, 4096, acl);
+        return new NamedPipeServerStream(pipeKey, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, acl);
     }
     static string ResolveNodeBinary(string package) {
         string bundled = Path.Combine(package, @"runtime\node.exe");
@@ -504,65 +722,80 @@ internal static class DesktopGatewayHost {
             var gate = new object();
             GatewayJob child = null;
             var control = new Thread(() => {
-                while (true) {
-                    try {
-                        pipe.WaitForConnection();
-                        using (var reader = new StreamReader(pipe, Utf8, false, 1024, true))
-                        using (var writer = new StreamWriter(pipe, Utf8, 1024, true)) {
-                            try {
-                                var request = WindowsPipeCall.Decode(reader.ReadLine());
-                                bool stop = request.StopsGateway;
-                                lock (gate) {
-                                    if (!(stop && request.Pid == 0) && (child == null || request.Pid != child.Pid || request.Birth != child.Birth))
-                                        throw new Exception("Gateway process identity changed");
-                                    if (stop) {
-                                        graceful.Set();
-                                        if (child != null) child.Stop(grace);
-                                    } else ScheduleWorker(config, taskKey, request.Operation.Value.ToString(), package);
-                                }
-                                writer.WriteLine(WindowsPipeCall.Acknowledged);
-                            } catch (Exception e) { writer.WriteLine(e.Message); }
-                            writer.Flush();
+                try {
+                    while (!graceful.WaitOne(0)) {
+                        try {
+                            IAsyncResult pending = pipe.BeginWaitForConnection(null, null);
+                            if (WaitHandle.WaitAny(new WaitHandle[] { pending.AsyncWaitHandle, graceful }) == 1) return;
+                            pipe.EndWaitForConnection(pending);
+                            using (var reader = new StreamReader(pipe, Utf8, false, 1024, true))
+                            using (var writer = new StreamWriter(pipe, Utf8, 1024, true)) {
+                                try {
+                                    var request = WindowsPipeCall.Decode(reader.ReadLine());
+                                    bool stop = request.StopsGateway;
+                                    lock (gate) {
+                                        if (!(stop && request.Pid == 0) && (child == null || request.Pid != child.Pid || request.Birth != child.Birth))
+                                            throw new Exception("Gateway process identity changed");
+                                        if (stop) {
+                                            graceful.Set();
+                                            if (child != null) child.Stop(grace);
+                                        } else ScheduleWorker(config, taskKey, request.Operation.Value.ToString(), package);
+                                    }
+                                    writer.WriteLine(WindowsPipeCall.Acknowledged);
+                                } catch (Exception e) { writer.WriteLine(e.Message); }
+                                writer.Flush();
+                            }
+                            try { pipe.Disconnect(); } catch { }
+                            if (graceful.WaitOne(0)) return;
+                        } catch (ObjectDisposedException) { return; }
+                        catch (IOException) {
+                            // Unconditionally call Disconnect() so PipeState.Broken (IsConnected == false) resets cleanly.
+                            try { pipe.Disconnect(); } catch { }
+                            if (graceful.WaitOne(0)) return;
+                        } catch (InvalidOperationException) {
+                            try { pipe.Disconnect(); } catch { }
+                            if (graceful.WaitOne(0)) return;
                         }
-                        pipe.Disconnect();
-                        if (graceful.WaitOne(0)) return;
-                    } catch (ObjectDisposedException) { return; }
-                    catch (IOException) { if (pipe.IsConnected) pipe.Disconnect(); }
-                }
+                    }
+                } catch (ObjectDisposedException) { }
             });
             control.IsBackground = true;
             control.Start();
             int[] crashBackoffMs = new int[] { 1000, 2000, 5000, 15000 };
             int rapidCrashStreak = 0;
-            while (true) {
-                var runTimer = Stopwatch.StartNew();
-                lock (gate) {
+            try {
+                while (true) {
+                    var runTimer = Stopwatch.StartNew();
+                    lock (gate) {
+                        if (graceful.WaitOne(0)) break;
+                        child = new GatewayJob(node, args, package, Path.Combine(Path.GetDirectoryName(config), "gateway.log"));
+                    }
+                    try { child.Wait(); }
+                    finally { lock (gate) { child.Dispose(); child = null; } }
+                    runTimer.Stop();
                     if (graceful.WaitOne(0)) break;
-                    child = new GatewayJob(node, args, package, Path.Combine(Path.GetDirectoryName(config), "gateway.log"));
+                    dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+                    scheduler.Connect();
+                    dynamic folder = scheduler.GetFolder("\\");
+                    dynamic task = FindTask(folder, taskKey);
+                    if (task == null) return 1;
+                    if (!Enabled(task)) return 0;
+                    int waitMs = 2000;
+                    if (runTimer.ElapsedMilliseconds < 5000) {
+                        waitMs = crashBackoffMs[Math.Min(rapidCrashStreak, crashBackoffMs.Length - 1)];
+                        rapidCrashStreak++;
+                    } else {
+                        rapidCrashStreak = 0;
+                    }
+                    // Back off rapid deterministic startup crashes while preserving recovery after transient exits.
+                    if (graceful.WaitOne(waitMs)) break;
+                    if (!Enabled(FindTask(folder, taskKey))) return 0;
                 }
-                try { child.Wait(); }
-                finally { lock (gate) { child.Dispose(); child = null; } }
-                runTimer.Stop();
-                if (graceful.WaitOne(0)) break;
-                dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
-                scheduler.Connect();
-                dynamic folder = scheduler.GetFolder("\\");
-                dynamic task = FindTask(folder, taskKey);
-                if (task == null) return 1;
-                if (!Enabled(task)) return 0;
-                int waitMs = 2000;
-                if (runTimer.ElapsedMilliseconds < 5000) {
-                    waitMs = crashBackoffMs[Math.Min(rapidCrashStreak, crashBackoffMs.Length - 1)];
-                    rapidCrashStreak++;
-                } else {
-                    rapidCrashStreak = 0;
-                }
-                // Back off rapid deterministic startup crashes while preserving recovery after transient exits.
-                if (graceful.WaitOne(waitMs)) break;
-                if (!Enabled(FindTask(folder, taskKey))) return 0;
+                return 0;
+            } finally {
+                graceful.Set();
+                control.Join(5000);
             }
-            control.Join();
-            return 0;
         }
     }
 
@@ -588,6 +821,7 @@ internal static class DesktopGatewayHost {
                 Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)));
                 input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
                 var security = new SecurityAttributes {Length = Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true};
+                RotateLogIfNeeded(logPath);
                 log = CreateFile(logPath, 4, 3, ref security, 4, 0x80, IntPtr.Zero);
                 Check(log != new IntPtr(-1));
                 var startup = new Startup {Size = Marshal.SizeOf(typeof(Startup)), Flags = 0x100,

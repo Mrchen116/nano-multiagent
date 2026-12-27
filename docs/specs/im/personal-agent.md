@@ -1,6 +1,6 @@
 # IM Personal Agent Specification
 
-> 对齐: feat-995
+> 对齐: feat-1168
 
 ## Purpose
 
@@ -23,6 +23,7 @@
 - **WHEN** 用户创建或配置自己的 PA
 - **THEN** 固定主人关系与私聊入口保持，使用原 Agent 设置与导航；创建时与配置页均保持「团队公开」与「私有（仅自己与名下助手）」两档选择（通常默认团队公开；本机团队仅有所有者一名有效成员、未开邀请和公开申请且无待审批时默认私有）（不提供「项目级」档位；从「私有」放宽为「团队公开」保存前向主人明确提示将开放团队成员发现与联系，同时说明私人 Work 与记忆仍仅主人本人可见）；「团队公开」下其他有效团队成员可联系 PA 但不能读取主人私人配置和 Work，「私有」下 PA 对其他成员隐藏且不接受或向外部成员发起联系，但允许向本人名下的普通/全局助手（含 `owner_only`、`project`、`team`）发起内部一对一沟通。
 - **AND** 已创建 PA 的聊天配置入口直接进入现有 Agent 配置页；名字、模型、指令、技能、协作权限与聊天访问范围在同一页维护，不另设 PA 设置浮窗。来源勾选明确立即生效；创建与未完成创建的恢复仍使用原设置流程并保留创建时所选的协作权限档位。
+- **AND** Web、Desktop 与原生 iOS 的 PA 概览与配置页基于节点上报的权威安全审核状态（离线时沿用持久化的上次已知快照并只读提示，不误报为未配置）呈现真实保护档位：未开启独立 AI 安全审核（节点零 LLM API）且为「团队公开」时在概览 `WorkPulse` 下方与协作设置页持续显著展示「基础规则保护 · 未开启独立 AI 隐私与防注入审核」提示条及带当前电脑与返回地址的轻量 LLM API 补配入口；已开启独立 AI 安全审核时，概览收敛为紧凑绿色状态条并在技术详情中展示生效审核模型，补配 API 后无需更换外部主引擎即自动刷新为已开启态。
 
 #### Scenario: 创建与第一条消息分开
 - **WHEN** 用户在首次设置或聊天入口创建 PA
@@ -37,7 +38,7 @@
 - **AND** 若创建在未形成在途节点操作前失败或被节点明确拒绝，不保留半成品绑定，用户可直接调整名称、头像、协作范围或在线电脑后重新创建；历史遗留的无在途未完成记录在重试或新建时自动恢复或接替，在途未确认期间收到其他创建请求时先确认原操作，未确认前不宣称创建完成。原电脑已有登记但暂未确认该助手（stale）时保留原绑定，待登记恢复后沿用原私聊。
 
 #### Scenario: 注册后创建并沿用同一个 PA
-- **WHEN** 新用户注册并在首次设置中连接电脑、确认可用模型和创建助手
+- **WHEN** 新用户注册并在首次设置中连接电脑、确认可用模型或外部引擎和创建助手
 - **THEN** 创建的是该用户固定的 PA 与主人私聊。
 - **WHEN** 用户所在团队随后有其他成员加入（例如所有者开启成员邀请）
 - **THEN** PA、绑定与主人私聊身份保持，既有消息、配置（含所选公开或私有档位）和工作上下文继续沿用；不再要求创建第二个 PA，也不把私人聊天与 Work 发布给其他成员。
@@ -181,13 +182,13 @@
 #### Scenario: 查询主人名下电脑列表与单台电脑实时配置
 - **WHEN** 可信主 PA 调用节点管理只读查询（`list` 或 `get`）
 - **THEN** IM 服务端仅返回当前主人名下未吊销（`revoked_at IS NULL`）的电脑记录，包含与电脑设置页一致的 `status`（`online` / `offline` / `degraded`）、实时连接态 `connected`、版本、最近心跳、最近连接报错、过滤后的非 stale/非删除中助手摘要（`agent_count === agents.length`，且仅在 `presence === 'degraded'` 时附带 `failure_category`）以及只读可用更新状态（不含触发或取消升级能力）
-- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时省略 `runtime_settings` 并明确返回 `runtime_error`（`{ code: "node_offline" | "node_updating" | "timeout" | "runtime_settings_unavailable", message }`），不误报为空
+- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys` 以及探活发现的有界 `available_modes` / `default_mode`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时省略 `runtime_settings` 并明确返回 `runtime_error`（`{ code: "node_offline" | "node_updating" | "timeout" | "runtime_settings_unavailable", message }`），不误报为空
 
 #### Scenario: 按主人原始指令执行节点日常运维修改
 - **WHEN** 可信主 PA 携带主人直接发给 PA 的原始消息来源与有效代际，提交节点别名修改（`rename`）、刷新后台执行引擎目录（`refresh_workers`）、更新后台执行引擎或审批模型（`update_runtime_settings`）、新增/编辑自定义 ACP 引擎（`upsert_acp_worker`）或删除自定义 ACP 引擎（`delete_acp_worker`）
 - **THEN** IM 服务端在写前与异步返回后复核主 PA 有效绑定、代际、主人直接发给 PA 的合法消息身份溯源（`ownerMessage`，证明消息来自直达 PA 的主人本人而非旁观/他人/代发，不宣称机器语义校验自然语言意图）、PA 已启用 `node_management` 工具以及目标节点归属，复用与 HTTP 设置接口一致的节点校验与 RPC 链路落盘生效，刷新节点能力缓存并回报最新状态及设置页链接
 - **AND** `rename` 拒绝空白、含控制字符或超过 80 字符的别名，并在离线节点上允许更新 IM 持久化别名（保留既有连接开关并如实回报节点当前状态）；其余 4 个节点写动作在目标电脑离线或升级中时明确拒绝（`node_offline` / `node_updating`）；清空至零个后台引擎、指定未注册审批模型、删除正被助手用作主运行引擎的自定义 ACP（`acp_worker_in_use_by_main_agent`）或删除最后一个已启用引擎（`cannot_delete_last_enabled_runtime`）时明确拒绝且原配置不变
-- **AND** 服务端返回值与错误详情绝不回显 `env_updates` 中的敏感环境变量值
+- **AND** PA `upsert_acp_worker` 始终执行实时探活并在返回 `catalog_item.acp` 中透出最新发现的有界 `available_modes` / `default_mode`，显式拒绝 `skip_probe` / `draft_probe_outcome` / `draft_probe_detail`（返回 `422 invalid_acp_worker`）防止绕过实时验证；服务端返回值与错误详情绝不回显 `env_updates` 中的敏感环境变量值
 
 ### 首次建立合作约定
 

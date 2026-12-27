@@ -2,10 +2,12 @@
 
 use serde_json::Value;
 
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 9 } else { 8 };
+
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, RefreshWorkers, AcpWorkerUpsert, AcpWorkerDelete, Browser, Connect, Lifecycle, Config, ResolveWorkspace, InspectSoloAssets, ImportSoloModels, PrepareSoloAgentClone, FinalizeSoloAgentClone, CleanupSoloAgentClone }
+pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, RefreshWorkers, AcpWorkerProbe, AcpWorkerUpsert, AcpWorkerDelete, Browser, Connect, Lifecycle, Config, ResolveWorkspace, InspectSoloAssets, ImportSoloModels, PrepareSoloAgentClone, FinalizeSoloAgentClone, CleanupSoloAgentClone }
 impl LocalAdminCommand {
     pub(crate) fn argv(self) -> &'static [&'static str] {
         match self {
@@ -13,6 +15,7 @@ impl LocalAdminCommand {
             Self::Supervise => &["inspect", "supervision"],
             Self::ProbeWorkers => &["probe-workers"],
             Self::RefreshWorkers => &["refresh-workers"],
+            Self::AcpWorkerProbe => &["acp-worker-probe"],
             Self::AcpWorkerUpsert => &["acp-worker-upsert"],
             Self::AcpWorkerDelete => &["acp-worker-delete"],
             Self::Browser => &["browser"],
@@ -33,6 +36,7 @@ impl LocalAdminCommand {
             Self::Supervise => admin_inspect_input(v),
             Self::ProbeWorkers => admin_probe_workers_input(v),
             Self::RefreshWorkers => admin_inspect_input(v),
+            Self::AcpWorkerProbe => admin_acp_worker_probe_input(v),
             Self::AcpWorkerUpsert => admin_acp_worker_upsert_input(v),
             Self::AcpWorkerDelete => admin_acp_worker_delete_input(v),
             Self::Browser => admin_browser_input(v),
@@ -53,6 +57,7 @@ impl LocalAdminCommand {
             Self::Supervise => admin_inspect_output(v),
             Self::ProbeWorkers => admin_probe_workers_output(v),
             Self::RefreshWorkers => admin_refresh_workers_output(v),
+            Self::AcpWorkerProbe => admin_acp_worker_probe_output(v),
             Self::AcpWorkerUpsert => admin_acp_worker_upsert_output(v),
             Self::AcpWorkerDelete => admin_acp_worker_delete_output(v),
             Self::Browser => admin_browser_output(v),
@@ -70,7 +75,7 @@ impl LocalAdminCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close }
+pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close, WorkCheck, WorkPrepare, WorkRequest, WorkClose }
 impl LocalBridgeMethod {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -80,6 +85,10 @@ impl LocalBridgeMethod {
             Self::AttachmentSources => "local.trajectory.attachment_sources",
             Self::Request => "local.trajectory.request",
             Self::Close => "local.trajectory.close",
+            Self::WorkCheck => "local.work.check",
+            Self::WorkPrepare => "local.work.prepare",
+            Self::WorkRequest => "local.work.request",
+            Self::WorkClose => "local.work.close",
         }
     }
     pub(crate) fn valid(self, v: &Value) -> bool {
@@ -90,12 +99,16 @@ impl LocalBridgeMethod {
             Self::AttachmentSources => ipc_attachment_sources(v),
             Self::Request => ipc_request(v),
             Self::Close => ipc_close(v),
+            Self::WorkCheck => ipc_work_check(v),
+            Self::WorkPrepare => ipc_work_prepare(v),
+            Self::WorkRequest => ipc_work_request(v),
+            Self::WorkClose => ipc_work_close(v),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeReply { Ping, Closed, Failure, Sources, Ready, Failed, Result, Error, TransportError, Fragment }
+pub enum LocalBridgeReply { Ping, Closed, Failure, Sources, Ready, Failed, Result, Error, TransportError, Fragment, WorkCheck, WorkReady, WorkEvent, WorkResult, WorkError }
 impl LocalBridgeReply {
     pub(crate) fn valid(self, v: &Value) -> bool {
         match self {
@@ -109,6 +122,11 @@ impl LocalBridgeReply {
             Self::Error => reply_error(v),
             Self::TransportError => reply_transport_error(v),
             Self::Fragment => reply_fragment(v),
+            Self::WorkCheck => reply_work_check(v),
+            Self::WorkReady => reply_work_ready(v),
+            Self::WorkEvent => reply_work_event(v),
+            Self::WorkResult => reply_work_result(v),
+            Self::WorkError => reply_work_error(v),
         }
     }
 }
@@ -121,6 +139,11 @@ pub(crate) fn valid_local_bridge_reply(v: &Value) -> bool {
         Some("error") => LocalBridgeReply::Error,
         Some("bridge_error") => LocalBridgeReply::TransportError,
         Some("trajectory-fragment") => LocalBridgeReply::Fragment,
+        Some("work_check") => LocalBridgeReply::WorkCheck,
+        Some("work_ready") => LocalBridgeReply::WorkReady,
+        Some("work_event") => LocalBridgeReply::WorkEvent,
+        Some("work_result") => LocalBridgeReply::WorkResult,
+        Some("work_error") => LocalBridgeReply::WorkError,
         Some(_) => return false,
         None if v["ok"] == false => LocalBridgeReply::Failure,
         None if v.get("sources").is_some() => LocalBridgeReply::Sources,
@@ -154,6 +177,9 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("imOrigin").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("contextEpoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("platform").is_some_and(|v| matches!(v.as_str(), Some("darwin-arm64" | "win32-x64")))
+        && obj.get("shellProtocol").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 1 && n <= 9007199254740991))
+        && obj.get("capabilities").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("imageViewer").is_none_or(|v| v.is_boolean())))
         && obj.get("seedReady").is_none_or(|v| v.is_boolean())
         && obj.get("seedError").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("hostLogPath").is_none_or(|v| v.is_string())
@@ -196,7 +222,8 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("soloAvailable").is_none_or(|v| v.is_boolean())
         && obj.get("soloStartupState").is_none_or(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("soloStartupError").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null()))
+        && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("displayZoomPercent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150)))
 }
 
 fn admin_inspect_input(v: &Value) -> bool {
@@ -206,6 +233,17 @@ fn admin_inspect_input(v: &Value) -> bool {
 fn admin_probe_workers_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("path").is_none_or(|v| v.is_string() || v.is_null()))
+}
+
+fn admin_acp_worker_probe_input(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("runtime_id").is_none_or(|v| v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_updates").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("key").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("value").is_some_and(|v| v.is_string() || v.is_null()))))))
 }
 
 fn admin_acp_worker_upsert_input(v: &Value) -> bool {
@@ -218,6 +256,9 @@ fn admin_acp_worker_upsert_input(v: &Value) -> bool {
         obj.get("key").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("value").is_some_and(|v| v.is_string() || v.is_null())))))
         && obj.get("enable").is_none_or(|v| v.is_boolean())
+        && obj.get("skip_probe").is_none_or(|v| v.is_boolean())
+        && obj.get("draft_probe_outcome").is_none_or(|v| matches!(v.as_str(), Some("not_found" | "auth_required" | "handshake_failed" | "timeout")))
+        && obj.get("draft_probe_detail").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 300))
         && obj.get("runtime_id").is_some_and(|v| v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) }))))
 }
 
@@ -260,7 +301,7 @@ fn admin_config_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
-        && obj.get("proxy").is_some_and(|v| v.as_object().is_some_and(|obj|
+        && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
         && obj.get("no_proxy").is_some_and(|v| v.is_string())
@@ -314,6 +355,7 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())
@@ -323,6 +365,19 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
         && obj.get("scheduled_at_login").is_none_or(|v| v.is_boolean())
+        && obj.get("state_conflict").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())))
+        && obj.get("diagnostics").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("pid").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("quarantined").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("relay").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "recovering" | "rejected" | "upgrade_required")))
+        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "waiting" | "paused")))
+        && obj.get("inspections").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("operation").is_some_and(|v| matches!(v.as_str(), Some("catalog" | "preview" | "validation")))
+        && obj.get("reason").is_some_and(|v| matches!(v.as_str(), Some("timeout" | "busy")))
+        && obj.get("agent_id").is_none_or(|v| v.is_string())))))))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -333,7 +388,12 @@ fn admin_inspect_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -371,6 +431,11 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("username").is_none_or(|v| v.is_string())
         && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("guardrail").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("explicit" | "default_model" | "none")))
+        && obj.get("model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("model_display_name").is_none_or(|v| v.is_string() || v.is_null())) || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
         && obj.get("display_name").is_some_and(|v| v.is_string())))))
@@ -394,7 +459,12 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -424,7 +494,12 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -450,7 +525,12 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -471,6 +551,29 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
+fn admin_acp_worker_probe_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("probe").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("outcome").is_some_and(|v| matches!(v.as_str(), Some("ready" | "no_models" | "not_found" | "auth_required" | "handshake_failed" | "timeout")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("checked_at").is_some_and(|v| v.is_string())))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
+}
+
 fn admin_acp_worker_upsert_output(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -481,7 +584,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -507,7 +615,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -533,7 +646,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -564,7 +682,12 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -590,7 +713,12 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -802,6 +930,45 @@ fn ipc_close(v: &Value) -> bool {
         && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
 }
 
+fn ipc_work_check(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.check"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("agentId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+fn ipc_work_prepare(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.prepare"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("agentId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+fn ipc_work_request(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.request"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("action").is_some_and(|v| matches!(v.as_str(), Some("turns" | "item")))
+        && obj.get("sessionId").is_none_or(|v| v.is_string())
+        && obj.get("turnId").is_none_or(|v| v.is_string())
+        && obj.get("itemId").is_none_or(|v| v.is_string())
+        && obj.get("beforeTurn").is_none_or(|v| v.is_string())
+        && obj.get("beforeSeq").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("limit").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991)))
+}
+
+fn ipc_work_close(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.close"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
 fn reply_ping(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("id").is_none_or(|v| v.is_string())
@@ -883,4 +1050,46 @@ fn reply_fragment(v: &Value) -> bool {
         && obj.get("data").is_some_and(|v| v.is_string())
         && obj.get("observerId").is_none_or(|v| v.is_string())
         && obj.get("requestId").is_none_or(|v| v.is_string()))
+}
+
+fn reply_work_check(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("type").is_some_and(|v| v.as_str() == Some("work_check"))
+        && obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("result").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("node_id").is_some_and(|v| v.is_string())
+        && obj.get("main_session_id").is_none_or(|v| v.is_string() || v.is_null()))))
+}
+
+fn reply_work_ready(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_ready"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.contains_key("snapshot"))
+}
+
+fn reply_work_event(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_event"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.contains_key("event"))
+}
+
+fn reply_work_result(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_result"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_some_and(|v| v.is_string())
+        && obj.contains_key("value"))
+}
+
+fn reply_work_error(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_error"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_none_or(|v| v.is_string())
+        && obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string()))
 }

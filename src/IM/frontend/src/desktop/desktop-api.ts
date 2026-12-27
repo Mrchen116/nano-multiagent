@@ -3,11 +3,29 @@ import {
   desktopRequest,
   type DesktopCloneSoloAgentInput,
   type DesktopCloneSoloAgentResponse,
+  type DesktopDisplayPreferencesInput,
+  type DesktopDisplayPreferencesReply,
+  type DesktopDisplayZoomAction,
   type DesktopHistoryWrite,
   type DesktopImportSoloModelsInput,
   type DesktopImportSoloModelsResponse,
   type DesktopManageWorkspaceInput,
+  type DesktopNetworkProxyAuthRequiredSummary,
+  type DesktopNetworkProxyEffectiveSummary,
+  type DesktopNetworkProxyMode,
+  type DesktopNetworkProxyProtocol,
+  type DesktopNetworkProxySnapshot,
+  type DesktopNetworkProxyUpdateInput,
   type DesktopReply,
+  type DesktopSidebarAudioItem,
+  type DesktopSidebarBounds,
+  type DesktopSidebarBrowserActionKind,
+  type DesktopSidebarConversationTabs,
+  type DesktopSidebarLinkOpenMode,
+  type DesktopSidebarPersistedTab,
+  type DesktopSidebarPreferences,
+  type DesktopSidebarRecentEntry,
+  type DesktopSidebarSearchEngine,
   type DesktopSoloBridgeAgentSummary,
   type DesktopSoloBridgeAssets,
   type DesktopSoloBridgeModelService,
@@ -15,6 +33,7 @@ import {
   type DesktopSoloDockerExportResponse,
   type DesktopSoloNetworkStatus,
   type DesktopSoloNetworkUpdateInput,
+  type DesktopSoloStartupPhase,
   type DesktopWorkspaceFileMetaResponse,
   type DesktopWorkspaceItem,
   type DesktopWorkspacesSnapshot,
@@ -32,12 +51,38 @@ import { readHttpError } from "../features/auth/http-error";
 export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
+export type DesktopWorkPrepareResponse = DesktopReply<'workPrepare'>;
+export type DesktopSidebarBootstrapResponse = DesktopReply<'sidebarBootstrap'>;
+export type DesktopSidebarPreferencesResponse = DesktopReply<'sidebarUpdatePrefs'>;
+export type DesktopSidebarBrowserOpenResponse = DesktopReply<'sidebarBrowserOpen'>;
+export type DesktopSidebarBrowserActionResponse = DesktopReply<'sidebarBrowserAction'>;
+export type DesktopSidebarBrowserSnapshotResponse = DesktopReply<'sidebarBrowserSnapshot'>;
+export type DesktopSidebarTerminalCreateResponse = DesktopReply<'sidebarTerminalCreate'>;
+export type DesktopSidebarTerminalStatusResponse = DesktopReply<'sidebarTerminalStatus'>;
 export type {
   DesktopCloneSoloAgentInput,
   DesktopCloneSoloAgentResponse,
+  DesktopDisplayPreferencesInput,
+  DesktopDisplayPreferencesReply,
+  DesktopDisplayZoomAction,
   DesktopImportSoloModelsInput,
   DesktopImportSoloModelsResponse,
   DesktopManageWorkspaceInput,
+  DesktopNetworkProxyAuthRequiredSummary,
+  DesktopNetworkProxyEffectiveSummary,
+  DesktopNetworkProxyMode,
+  DesktopNetworkProxyProtocol,
+  DesktopNetworkProxySnapshot,
+  DesktopNetworkProxyUpdateInput,
+  DesktopSidebarAudioItem,
+  DesktopSidebarBounds,
+  DesktopSidebarBrowserActionKind,
+  DesktopSidebarConversationTabs,
+  DesktopSidebarLinkOpenMode,
+  DesktopSidebarPersistedTab,
+  DesktopSidebarPreferences,
+  DesktopSidebarRecentEntry,
+  DesktopSidebarSearchEngine,
   DesktopSoloBridgeAgentSummary,
   DesktopSoloBridgeAssets,
   DesktopSoloBridgeModelService,
@@ -45,6 +90,7 @@ export type {
   DesktopSoloDockerExportResponse,
   DesktopSoloNetworkStatus,
   DesktopSoloNetworkUpdateInput,
+  DesktopSoloStartupPhase,
   DesktopWorkspaceFileMetaResponse,
   DesktopWorkspaceItem,
   DesktopWorkspacesSnapshot,
@@ -90,8 +136,11 @@ async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>
   return response.parse(await res.json());
 }
 
-async function authedDesktopJson<Result>({path, init, response}: HostRequest<Result>): Promise<Result> {
-  const res = await authFetch(path, init);
+async function authedDesktopJson<Result>(
+  {path, init, response}: HostRequest<Result>,
+  signal?: AbortSignal,
+): Promise<Result> {
+  const res = await authFetch(path, signal ? { ...init, signal } : init);
   if (!res.ok) {
     const err = await readHttpError(res);
     if (res.status === 409 && (err.code === "transfer_confirmation_required" || err.detail.includes("transfer_confirmation_required"))) {
@@ -106,7 +155,19 @@ import { getDesktopBootContext, updateDesktopBootContext } from "./desktop-conte
 
 /** Read current loopback host context (`im_origin`, `context_epoch`, `workspace_mode`, `storage_key`, `platform`). */
 export function getDesktopContext(): Promise<DesktopHostContextResponse> {
-  return hostFetchJson(desktopRequest('context'));
+  return hostFetchJson(desktopRequest('context'), { cache: 'no-store' });
+}
+
+/** Read machine-wide Desktop network proxy settings, live OS observation, effective route, and pending 407 auth prompt. */
+export function getDesktopNetworkProxy(): Promise<DesktopNetworkProxySnapshot> {
+  return hostFetchJson(desktopRequest('networkProxy'), { cache: 'no-store' });
+}
+
+/** Update machine-wide Desktop network proxy mode/manual config/system-proxy credentials and hot-apply immediately. */
+export function updateDesktopNetworkProxy(
+  input: DesktopNetworkProxyUpdateInput,
+): Promise<DesktopNetworkProxySnapshot> {
+  return hostFetchJson(desktopRequest('updateNetworkProxy', input));
 }
 
 export type SwitchDesktopWorkspaceInput =
@@ -223,6 +284,14 @@ export async function openDesktopExternal(url: string): Promise<void> {
   await hostFetchJson(desktopRequest('openExternal', { url }));
 }
 
+/** Open the exact macOS System Settings privacy pane on this Mac (and ensure the helper is running). */
+export async function openDesktopPermissions(
+  target: 'accessibility' | 'screen_recording' | 'privacy',
+  ensureRunning = true,
+): Promise<void> {
+  await hostFetchJson(desktopRequest('openDesktopPermissions', { target, ensure_running: ensureRunning }));
+}
+
 // Signing out and back in changes the host epoch without reloading the WebView.
 async function systemActionEpoch(): Promise<number> {
   const boot = getDesktopBootContext();
@@ -261,7 +330,7 @@ export function desktopAttachmentStatus(paths: string[]): Promise<DesktopReply<"
 
 /** Read a previously committed IM download by receipt without exposing a local path API. */
 export async function previewDesktopAttachment(
-  path: string, downloadId: string, kind: "text" | "pdf" | "html", signal: AbortSignal,
+  path: string, downloadId: string, kind: "text" | "pdf" | "html" | "excel", signal: AbortSignal,
 ): Promise<Response> {
   const request = desktopRequest("attachmentPreview", {
     context_epoch: await systemActionEpoch(), path, download_id: downloadId, kind,
@@ -280,10 +349,50 @@ export async function actOnDesktopAttachment(downloadId: string, action: "open" 
   await systemAction((context_epoch) => desktopRequest("attachmentAction", { download_id: downloadId, action, context_epoch }));
 }
 
+/** Open or reuse the Desktop independent native chat image viewer window. */
+export async function openDesktopImageViewer(input: {
+  conversation_id: string;
+  source_kind: "chat" | "thread";
+  thread_root_message_id?: string | null;
+  items: Array<{ url: string; file_name: string; message_id: string }>;
+  initial_index: number;
+}): Promise<DesktopReply<"imageViewerOpen">> {
+  return systemAction((context_epoch) =>
+    desktopRequest("imageViewerOpen", { ...input, context_epoch }),
+  );
+}
+
+/** Read the host-memory image viewer session state for the standalone Desktop window. */
+export async function getDesktopImageViewerState(
+  viewerId: string,
+): Promise<DesktopReply<"imageViewerState">> {
+  const request = desktopRequest("imageViewerState");
+  return authedDesktopJson({
+    ...request,
+    path: desktopQueryPath("imageViewerState", { viewer: viewerId }),
+  });
+}
+
+/** Invalidate and close any Desktop image viewer bound to a revoked conversation. */
+export async function invalidateDesktopImageViewer(conversationId: string): Promise<void> {
+  await systemAction((context_epoch) =>
+    desktopRequest("imageViewerInvalidate", { conversation_id: conversationId, context_epoch }),
+  );
+}
+
+/** Bind cached observations to the workspace and login that requested them. */
+export function localInspectionScope() {
+  const boot = getDesktopBootContext();
+  const {revision, user} = useAuthStore.getState();
+  return JSON.stringify([boot?.storageKey, boot?.imOrigin, boot?.contextEpoch, revision, user?.id, user?.owner_id]);
+}
+
 /** Inspect local node ownership, live status, proxy/env config, workers, and logs. */
-export function inspectDesktopLocalNode(logQuery?: string) {
+export async function inspectDesktopLocalNode(logQuery?: string): Promise<DesktopReply<'localInspect'> & {inspectionScope?: string}> {
+  const inspectionScope = localInspectionScope();
   const request = desktopRequest('localInspect');
-  return authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
+  const result = await authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
+  return { ...result, inspectionScope };
 }
 
 /** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */
@@ -294,6 +403,14 @@ export function probeDesktopWorkers(extraPath?: string) {
 /** Refresh the local model catalog through the daemon when it is running. */
 export function refreshDesktopWorkers() {
   return authedDesktopJson(desktopRequest('localRefreshWorkers', {}));
+}
+
+/** Run a read-only dry-run probe for a local custom ACP worker runtime on this computer. */
+export function probeDesktopAcpWorker(
+  payload: Parameters<typeof desktopRequest<'localProbeAcpWorker'>>[1],
+  signal?: AbortSignal,
+) {
+  return authedDesktopJson(desktopRequest('localProbeAcpWorker', payload), signal);
 }
 
 /** Create or update a local custom ACP worker runtime on this computer. */
@@ -475,5 +592,144 @@ export const desktopLan = {
   acknowledge: (version: number) => hostFetchJson(desktopRequest("lanAcknowledge", {version})),
   retry: () => hostFetchJson(desktopRequest("lanRetry", {})),
   verify: (storage_key: string, origin: string) => hostFetchJson(desktopRequest("lanVerify", {storage_key, origin})),
-  commit: (storage_key: string, ticket: string) => hostFetchJson(desktopRequest("lanCommit", {storage_key, ticket})),
+  commit: (storage_key: string, ticket: string, force?: boolean) =>
+    hostFetchJson(desktopRequest("lanCommit", force ? {storage_key, ticket, force: true} : {storage_key, ticket})),
 };
+
+/** Prepare local-direct Work WebSocket access for an Agent hosted on this machine's bound node. */
+export function prepareDesktopLocalWork(agentId: string): Promise<DesktopWorkPrepareResponse> {
+  return authedDesktopJson(desktopRequest("workPrepare", { agent_id: agentId }));
+}
+
+/** Build the same-origin loopback WebSocket path for a prepared Desktop local-direct Work stream. */
+export function desktopWorkSocketPath(params: { ticket: string; agent_id: string }): string {
+  return desktopQueryPath("workSocket", params);
+}
+
+/** Read current Desktop sidebar preferences, persisted lazy-restore browser tabs, recent URLs, and active audio states. */
+export function getDesktopSidebarState(): Promise<DesktopSidebarBootstrapResponse> {
+  return hostFetchJson(desktopRequest("sidebarBootstrap"), { cache: "no-store" });
+}
+
+/** Persist Desktop sidebar link-open mode or default search engine across restarts. */
+export function updateDesktopSidebarPreferences(input: {
+  link_open_mode?: DesktopSidebarLinkOpenMode;
+  search_engine?: DesktopSidebarSearchEngine;
+}): Promise<DesktopSidebarPreferencesResponse> {
+  return hostFetchJson(desktopRequest("sidebarUpdatePrefs", input));
+}
+
+/** Persist and apply machine-local Desktop main window zoom and/or native menu locale. */
+export function updateDesktopDisplayPreferences(
+  input: DesktopDisplayPreferencesInput,
+): Promise<DesktopDisplayPreferencesReply> {
+  return hostFetchJson(desktopRequest("displayUpdatePrefs", input));
+}
+
+/** Mint a 20s one-time ticket for the Desktop sidebar events WebSocket. */
+export async function prepareDesktopSidebarEvents(): Promise<{ ticket: string }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarEventsPrepare", { context_epoch }));
+}
+
+/** Build the loopback WebSocket path for Desktop sidebar events. */
+export function desktopSidebarEventsSocketPath(ticket: string): string {
+  return desktopQueryPath("sidebarEventsSocket", { ticket });
+}
+
+/** Create or activate a native sidebar child browser WebView for a conversation tab. */
+export async function openDesktopSidebarBrowser(input: {
+  tab_id: string;
+  conversation_id: string;
+  url: string;
+  bounds: DesktopSidebarBounds;
+}): Promise<DesktopSidebarBrowserOpenResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserOpen", { ...input, context_epoch }));
+}
+
+/** Dispatch a control action (navigate, back/forward, reload, find, mute, zoom, show/hide/close) to a sidebar browser tab. */
+export async function actOnDesktopSidebarBrowser(input: {
+  tab_id: string;
+  action: DesktopSidebarBrowserActionKind;
+  url?: string;
+  muted?: boolean;
+  zoom_percent?: number;
+  query?: string;
+}): Promise<DesktopSidebarBrowserActionResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserAction", { ...input, context_epoch }));
+}
+
+/** Capture an in-memory PNG snapshot of a sidebar browser tab before hiding it behind a main UI overlay or resize drag. */
+export async function snapshotDesktopSidebarBrowser(
+  tab_id: string,
+  hide_after: boolean,
+): Promise<DesktopSidebarBrowserSnapshotResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserSnapshot", { context_epoch, tab_id, hide_after }));
+}
+
+/** Build the same-origin loopback URL for reading a captured sidebar browser snapshot PNG. */
+export function desktopSidebarSnapshotPath(tab_id: string, seq: number): string {
+  return desktopQueryPath("sidebarBrowserSnapshotBytes", { tab_id, v: String(seq) });
+}
+
+/** Trigger reveal, cancel, or retry for a host-tracked sidebar browser download. */
+export async function actOnDesktopSidebarDownload(
+  download_id: string,
+  action: "reveal" | "cancel" | "retry",
+): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserDownloadAction", { context_epoch, download_id, action }));
+}
+
+/** Remove one entry from the current account's sidebar browser Recent list. */
+export async function deleteDesktopSidebarRecent(url: string): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarRecentDelete", { context_epoch, url }));
+}
+
+/** Tear down all live browser WebViews and local terminals associated with a closed or revoked conversation. */
+export async function closeDesktopSidebarConversation(
+  conversation_id: string,
+  reason: "revoked" | "closed",
+): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarConversationClose", { context_epoch, conversation_id, reason }));
+}
+
+/** Spawn a native local interactive PTY terminal in the Desktop host. */
+export async function createDesktopSidebarTerminal(input: {
+  tab_id: string;
+  conversation_id: string;
+  agent_id?: string;
+  cols: number;
+  rows: number;
+}): Promise<DesktopSidebarTerminalCreateResponse> {
+  const context_epoch = await systemActionEpoch();
+  return authedDesktopJson(desktopRequest("sidebarTerminalCreate", { ...input, context_epoch }));
+}
+
+/** Build the loopback WebSocket path for a Desktop local terminal PTY stream. */
+export function desktopSidebarTerminalSocketPath(params: { ticket: string; session_id: string }): string {
+  return desktopQueryPath("sidebarTerminalSocket", params);
+}
+
+/** Query whether a local terminal still has running child processes before closing its tab. */
+export async function getDesktopSidebarTerminalStatus(
+  session_id: string,
+): Promise<DesktopSidebarTerminalStatusResponse> {
+  const context_epoch = await systemActionEpoch();
+  const request = desktopRequest("sidebarTerminalStatus");
+  return hostFetchJson(
+    { ...request, path: desktopQueryPath("sidebarTerminalStatus", { session_id, context_epoch: String(context_epoch) }) },
+    { cache: "no-store" },
+  );
+}
+
+/** Gracefully terminate a Desktop local terminal PTY session and release its process group. */
+export async function closeDesktopSidebarTerminal(session_id: string): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarTerminalClose", { context_epoch, session_id }));
+}

@@ -1,3 +1,4 @@
+import updateWaitCases from "../../../../../shared/message-update-wait.json";
 import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -8,9 +9,14 @@ import { ThreadColumn } from "./thread-column";
 import type { Conversation, Message } from "../chat-types";
 import { createMessage } from "../chat-api";
 import { authFetchJson } from "../../auth/auth-fetch";
+import { type AuthUser, useAuthStore } from "../../auth/auth-store";
+import { confirmMessageDelivery } from "../../../realtime/user-stream/delivery-receipts";
+import { confirmMessageRead } from "../../../realtime/user-stream/read-receipts";
 
 vi.mock("../chat-api", () => ({createMessage: vi.fn(), lookupMessageAttempt: vi.fn().mockResolvedValue(null)}));
 vi.mock("../../auth/auth-fetch", () => ({authFetchJson: vi.fn()}));
+vi.mock("../../../realtime/user-stream/delivery-receipts", () => ({confirmMessageDelivery: vi.fn()}));
+vi.mock("../../../realtime/user-stream/read-receipts", () => ({confirmMessageRead: vi.fn()}));
 
 const message = (id: string): Message => ({
   id, conversation_id: "group", sender: {type: "user", id: "peer"}, sender_type: "user",
@@ -21,6 +27,31 @@ const renderAvatar = (item: Message) => <Avatar id={item.sender_user_id} size={3
 const group: Conversation = {id: "group", type: "group", title: "Planning", participants: [],
   unread_count: 0, last_message_at: null, last_message_preview: null, participant_ids: [], direct_kind: null,
   owner_id: "me", creator_id: "me", is_pinned: false, is_muted: false, created_at: ""};
+
+it("keeps one thread reply as the node update notice changes and clears", async () => {
+  const client = createTestQueryClient();
+  const reply = {...message("waiting reply"), thread_root_message_id: root.id};
+  vi.mocked(createMessage).mockClear();
+  const view = () => render(withQueryClient(client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false} rootId={root.id}
+      onSent={() => {}} onClose={() => {}} mentionCandidates={[]} renderAvatar={renderAvatar}
+      renderBody={item => item.content} renderQuote={item => item.content} />,
+  ));
+  for (const [index, step] of updateWaitCases.entries()) {
+    vi.mocked(authFetchJson).mockResolvedValue({
+      root, following: false, items: [{type: "message", message: {...reply, ...step.snapshot}}],
+    });
+    if (!index) view();
+    else await act(async () => { await client.invalidateQueries({queryKey:["chat","thread",group.id,root.id]}); });
+    await waitFor(() => {
+      expect(screen.getAllByText(reply.content)).toHaveLength(1);
+      for (const {en} of updateWaitCases) {
+        if (en) expect(screen.queryAllByText(en)).toHaveLength(en === step.en ? 1 : 0);
+      }
+    });
+  }
+  expect(createMessage).not.toHaveBeenCalled();
+});
 
 it("locates the searched reply, quotes it in the same thread and retries failed optimistic bubbles with the same key", async () => {
   const first = message("first reply"), second = message("second reply");
@@ -42,7 +73,8 @@ it("locates the searched reply, quotes it in the same thread and retries failed 
   expect(target.querySelector("time")).toHaveAttribute("datetime", first.created_at);
   expect(target.querySelector(".chat-avatar")).toBeVisible();
   expect(target).toHaveFocus();
-  expect(screen.getByText(root.content)).toBeVisible();
+  expect(screen.getByTestId("thread-header-title")).toHaveTextContent(root.content);
+  expect(document.getElementById(`thread-message-${root.id}`)).toHaveTextContent(root.content);
   fireEvent.click(target.querySelector("button")!);
   const input = screen.getByRole("textbox");
   fireEvent.change(input, {target: {value: "answer"}});
@@ -315,4 +347,92 @@ it.each(["missing", "denied"])("reports a %s thread target without showing unava
   expect(document.querySelector(".im-work-message-target")).toBeNull();
   if (reason === "denied") expect(screen.queryByText(root.content)).toBeNull();
   client.clear();
+});
+
+it("confirms delivery on readPage, reports only intersecting visible thread messages when focused, and retries failed onRead", async () => {
+  class StubObserver {
+    static latest: StubObserver | null = null;
+    constructor(private cb: IntersectionObserverCallback) {
+      StubObserver.latest = this;
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+    emit(entries: Array<{ target: Element; isIntersecting: boolean }>) {
+      this.cb(
+        entries.map(({ target, isIntersecting }) => ({
+          target,
+          isIntersecting,
+          intersectionRect: new DOMRect(0, 0, isIntersecting ? 100 : 0, isIntersecting ? 30 : 0),
+        })) as unknown as IntersectionObserverEntry[],
+        this as unknown as IntersectionObserver,
+      );
+    }
+  }
+
+  let focused = false;
+  const focusSpy = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  vi.stubGlobal("IntersectionObserver", StubObserver);
+  useAuthStore.setState({ user: { id: "me" } as AuthUser });
+  vi.mocked(confirmMessageDelivery).mockClear();
+  vi.mocked(confirmMessageRead).mockClear();
+
+  const rootReq: Message = { ...root, receipts_requested: true };
+  const reply1: Message = { ...message("reply-1"), receipts_requested: true };
+  const reply2: Message = { ...message("reply-2"), receipts_requested: true };
+  vi.mocked(authFetchJson).mockResolvedValue({
+    root: rootReq,
+    following: true,
+    items: [
+      { type: "message", message: reply1 },
+      { type: "message", message: reply2 },
+    ],
+  });
+  const onRead = vi.fn<(id: string) => Promise<boolean>>()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+
+  const client = createTestQueryClient();
+  try {
+    render(withQueryClient(client,
+      <ThreadColumn conversation={group} selfUserId="me" isMobile={false} rootId={rootReq.id}
+        onRead={onRead} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
+        renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content} />,
+    ));
+    await screen.findByText("reply-2");
+
+    // Delivery confirmation ran on readPage for root + replies.
+    expect(confirmMessageDelivery).toHaveBeenCalledWith([rootReq, reply1, reply2]);
+
+    // While unfocused, neither visible read receipts nor onRead watermark fire.
+    const reply2El = document.getElementById("thread-message-reply-2")!;
+    act(() => {
+      StubObserver.latest!.emit([{ target: reply2El, isIntersecting: true }]);
+    });
+    expect(confirmMessageRead).not.toHaveBeenCalled();
+    expect(onRead).not.toHaveBeenCalled();
+
+    // Refocus triggers visible read receipt ONLY for reply-2 and attempts onRead (which fails once).
+    focused = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(confirmMessageRead).toHaveBeenCalledWith([reply2]);
+      expect(onRead).toHaveBeenCalledTimes(1);
+      expect(onRead).toHaveBeenCalledWith("reply-2");
+    });
+
+    // Because first onRead resolved false, readRef was not latched and refocus retries it.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(2));
+  } finally {
+    focusSpy.mockRestore();
+    vi.unstubAllGlobals();
+    useAuthStore.getState().clear();
+    client.clear();
+  }
 });

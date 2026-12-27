@@ -296,24 +296,34 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
     }) as typeof fetch;
 
     const user = userEvent.setup();
-    renderRouter({
+    const chatView = renderRouter({
       routes: appRoutes,
       initialEntries: ["/chat"],
       auth: SOLO_OWNER,
     });
 
-    // 1. Open chat `+` menu and click "邀请同事 / 多设备"
+    // 1. Open chat `+` menu and click "邀请同事" -> opens unified SoloTeamInviteDialog; navigate to /settings/remote-access
     const createTrigger = await screen.findByTestId("new-conversation-trigger", undefined, { timeout: 5000 });
     await user.click(createTrigger);
     const inviteEntry = await screen.findByTestId("new-conv-invite-team");
-    expect(inviteEntry).toHaveTextContent("邀请同事 / 多设备");
+    expect(inviteEntry).toHaveTextContent("邀请同事");
     await user.click(inviteEntry);
+    const inviteDialog = await screen.findByTestId("solo-team-invite-dialog");
+    await user.click(within(inviteDialog).getByRole("button", { name: "关闭" }));
+    chatView.unmount();
+
+    // Navigate to /settings/remote-access via Settings center / direct route
+    renderRouter({
+      routes: appRoutes,
+      initialEntries: ["/settings/remote-access"],
+      auth: SOLO_OWNER,
+    });
 
     // 2. Before network is enabled, pairing buttons are disabled and no 127.0.0.1 link is shown
     expect(await screen.findByTestId("remote-access-page")).toBeInTheDocument();
+    expect(screen.getByTestId("remote-access-team-strip")).toBeInTheDocument();
     expect(screen.getByTestId("pair-phone-btn")).toBeDisabled();
     expect(screen.getByTestId("enable-network-hint")).toBeInTheDocument();
-    expect(screen.getByTestId("team-invite-network-hint")).toBeInTheDocument();
     expect(screen.queryByText(/http:\/\/127\.0\.0\.1/)).not.toBeInTheDocument();
 
     // 3. Toggle Tailscale HTTPS ON (without turning LAN on!)
@@ -368,28 +378,23 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
     await user.click(screen.getByTestId("revoke-device-client:sess-iphone-1"));
     await waitFor(() => expect(screen.queryByTestId("paired-device-row-client:sess-iphone-1")).toBeNull());
 
-    // 6. Enable Team Invite & widen "代码审查官" to Team Public with confirmation & lossless merge
-    await user.click(screen.getByTestId("toggle-team-invite-btn"));
-    expect(await screen.findByTestId("team-invite-url")).toHaveTextContent(
+    // 6. Open unified Invite Dialog from remote-access top strip, widen "代码审查官" (PA excluded), and enable invite with lossless merge
+    await user.click(screen.getByTestId("remote-access-manage-invite-btn"));
+    const modal = await screen.findByTestId("solo-team-invite-dialog");
+    expect(within(modal).queryByTestId("solo-invite-agent-pa-1")).toBeNull();
+    const reviewerRow = await within(modal).findByTestId("solo-invite-agent-reviewer-1");
+    await user.click(within(reviewerRow).getByRole("checkbox"));
+    expect(within(modal).getByTestId("solo-invite-widen-notice")).toBeInTheDocument();
+
+    await user.click(within(modal).getByTestId("solo-invite-primary-btn"));
+    expect(await within(modal).findByTestId("solo-invite-message-preview")).toHaveTextContent(
       "https://jj-mac.tail99.ts.net/register?invite=TEAM-7H3K",
     );
-
-    await user.click(screen.getByTestId("copy-team-invite-btn"));
-    expect(write).toHaveBeenLastCalledWith(screen.getByTestId("team-invite-url").textContent);
-    expect(screen.getByTestId("copy-team-invite-btn")).toHaveTextContent("已复制邀请链接");
-
-    // PA only has 2 pills (no `project`), digital employee has 3 pills
-    const paRow = screen.getByTestId("team-agent-row-pa-1");
-    expect(within(paRow).queryByTestId("agent-scope-pa-1-project")).toBeNull();
-    expect(within(paRow).getByTestId("agent-scope-pa-1-owner_only")).toHaveAttribute("aria-pressed", "true");
-
-    await user.click(screen.getByTestId("agent-scope-reviewer-1-team"));
-    const confirmModal = await screen.findByTestId("confirm-scope-widen-dialog");
-    await user.click(within(confirmModal).getByTestId("confirm-scope-widen-submit"));
+    expect(write).toHaveBeenLastCalledWith(
+      expect.stringContaining("https://jj-mac.tail99.ts.net/register?invite=TEAM-7H3K"),
+    );
 
     await waitFor(() => {
-      const errEl = screen.queryByTestId("remote-access-error");
-      if (errEl) throw new Error(`remote-access-error: ${errEl.textContent}`);
       expect(patchPayloads).toHaveLength(1);
     });
     expect(patchPayloads[0]).not.toHaveProperty("approval_mode");

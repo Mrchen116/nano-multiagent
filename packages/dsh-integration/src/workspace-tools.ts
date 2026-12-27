@@ -1,7 +1,7 @@
 /** Workspace ownership around native DSH package installation and scoped plugin trees. */
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { agentContextBundle, contextTools, initializeContextProfile } from './agent-context.js';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -37,7 +37,7 @@ interface Mount {
 /** Shared static declaration for `plugin_manager`, reused by live mounts and resident catalog templates. */
 export const PLUGIN_MANAGER_TOOL_SCHEMA = {
   name: 'plugin_manager',
-  description: 'Create, install and manage standard DSH plugins private to this Agent (stored in this Agent Home plugins profile). For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent Agent-private bundles. Changes are private to this Agent and do not affect other Agents sharing the same workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Agent plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
+  description: 'Manage Agent-private DSH plugins. Load nano-plugin-development first; call describe_api(topic) before coding. Agent plugins are trusted local code, not an OS sandbox; never edit installed package files/runtime.json; approvedBuilds only after explicit user approval. Verify live result (restart-required is not live).',
   parameters: {
     type: 'object' as const,
     properties: {
@@ -109,9 +109,9 @@ export class WorkspaceExtensions {
    * Args:
    *   ctx: Native preset scope receiving the tools.
    *   config: Node-owned Agent Home, workspace and capability selection.
-   *   freshCatalog: An isolated catalog inspection for a directory just created by Node.
+   *   directContext: Skip creating a persistent WorkspaceOwner/watchers; mount built-in context bundle directly iff `contextBundleEnabled`.
    */
-  async attach(ctx: Context, config: AgentConfiguration, freshCatalog: boolean): Promise<void> {
+  async attach(ctx: Context, config: AgentConfiguration, directContext?: { contextBundleEnabled: boolean }): Promise<void> {
     const mountContext = () => ctx.isolate('compaction', Symbol()).plugin(ContextRolloverEngine, {modelSurface: 'always'}).await();
     if (!config.workspace) {
       await mountContext();
@@ -119,14 +119,16 @@ export class WorkspaceExtensions {
     }
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
-    const owner = freshCatalog ? undefined : await this.owner(agentHome, workspace);
+    const owner = directContext ? undefined : await this.owner(agentHome, workspace);
     ctx.tools.register({
       ...PLUGIN_MANAGER_TOOL_SCHEMA,
       execute: async (args, exec) => (owner ?? await this.owner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
     const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
-      await mountContext();
+      if (directContext?.contextBundleEnabled !== false) {
+        await mountContext();
+      }
       const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
       const tools = addedSchemas.map(tool => tool.name);
       const toolSchemas = new Map<string, CatalogToolSchema>(
@@ -250,10 +252,13 @@ class WorkspaceOwner {
     await managerRoot.plugin(PluginManager, {}).await();
     const owner = new WorkspaceOwner(host, agentHome, workspace, dir, managerRoot, resolver, resolution, changed, beforeOwnerPlugin);
     await owner.loadToolOwners();
+    // watchConfig reports existing files during registration. Attach reads the latest profile under the HMR lock.
+    let registering = true;
     for (const file of ['package.json', 'cordis.patch.yml']) owner.watches.push(await host.hmr.watchConfig(join(dir, file), async () => {
       // Management refreshes explicitly after the native package transaction; its intermediate writes are not activations.
-      if (!owner.changing) await owner.refresh();
+      if (!registering && !owner.changing) await owner.refresh();
     }));
+    registering = false;
     return owner;
   }
   private async loadToolOwners(): Promise<void> {
@@ -271,6 +276,13 @@ class WorkspaceOwner {
       await writeFile(join(this.dir, 'nano-tool-owners.json'), JSON.stringify(Object.fromEntries(this.toolOwners)), 'utf8');
     } catch { /* Never block plugin activation on attribution metadata persistence. */ }
   }
+  private publish(next: RuntimeResolution): void {
+    // Match DSH app-boot's ordered routing table, including linked workspace roots.
+    const table = ({localPackageNames, entries, linkedRoots}: RuntimeResolution) =>
+      JSON.stringify([localPackageNames, entries, linkedRoots]);
+    if (table(this.resolution) !== table(next)) this.resolver.pluginPackages.replace(next);
+    this.resolution = next;
+  }
   async refresh(): Promise<void> {
     let rows: EntryOptions[];
     let next: RuntimeResolution;
@@ -287,8 +299,7 @@ class WorkspaceOwner {
         localPackageNames: [...new Set([...next.localPackageNames, ...this.resolution.localPackageNames])],
         linkedRoots: [...next.linkedRoots, ...this.resolution.linkedRoots.filter(old => !next.linkedRoots.some(root => root.realPath === old.realPath))],
       };
-      this.resolver.pluginPackages.replace(retained);
-      this.resolution = retained;
+      this.publish(retained);
     }
     catch (error) { this.diagnostics = [String(error)]; return; }
     if (hasOwnerPlugin) await this.beforeOwnerPlugin?.();
@@ -301,9 +312,18 @@ class WorkspaceOwner {
       }
       const loadErrors: string[] = [];
       // Loader deliberately logs import failures instead of throwing them; retain the original local diagnostic too.
+      // ESM stack frames use file URLs, including percent-encoded directory names.
+      const localPrefixes = [this.workspace, this.dir].flatMap(root => [
+        root.endsWith(sep) ? root : root + sep,
+        // Resolve from a child so drive roots have exactly one trailing slash.
+        new URL('.', pathToFileURL(join(root, 'package.json'))).href,
+      ]);
       const stop = this.host.logger.exporter({ levels: { default: 2 }, export: message => {
         if (message.type !== 'error' || loadErrors.length >= 8) return;
-        for (const arg of message.args) if (arg instanceof Error && (arg.stack?.includes(this.workspace) || arg.stack?.includes(this.dir))) loadErrors.push(arg.stack.slice(0, 3000));
+        for (const arg of message.args) {
+          const stack = arg instanceof Error && arg.stack;
+          if (stack && localPrefixes.some(prefix => stack.includes(prefix))) loadErrors.push(stack.slice(0, 3000));
+        }
       } });
       const retired = new Set([...mount.tree.entries()].flatMap(entry => entry.fiber ? [entry.fiber] : []));
       const scoped = (entries: EntryOptions[]): EntryOptions[] => entries.map(row => ({ ...row,
@@ -347,8 +367,7 @@ class WorkspaceOwner {
       this.changed(mount.config.agentId, false);
     }
     // The removed plugins have drained; their dependency mappings can now leave the native table.
-    this.resolver.pluginPackages.replace(next);
-    this.resolution = next;
+    this.publish(next);
     this.diagnostics = [...new Set(diagnostics)];
   }
   private async assignToolMetadata(mount: Mount): Promise<void> {

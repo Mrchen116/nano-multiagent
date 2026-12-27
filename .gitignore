@@ -13,6 +13,7 @@ CLAUDE.local.md
 # Local worktrees and disposable verification output; source/docs stay visible
 /.worktrees/
 /output/
+/packages/cli-runtime/src/WindowsJobRunner.exe
 
 # The repository root uses pnpm; keep the frontend's npm lockfile tracked
 /package-lock.json
@@ -56,6 +57,7 @@ MANIFEST
 #  Usually these files are written by a python script from a template
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
+!packaging/windows-host/*.manifest
 *.spec
 
 # Installer logs
@@ -301,3 +303,6 @@ node_modules/
 .node-update-handoff.json
 .node-update.lock/
 .im.process-start
+
+# WorkBuddy 本地项目数据（memory / 自动化 / skills 缓存等），非源码
+.workbuddy/

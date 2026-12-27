@@ -1,51 +1,94 @@
-import {inspectionTimeouts} from '@nano/product-contracts';
 import {randomUUID} from 'node:crypto';
-import {nodeCommands, inspectionReplies, type NodeCommand, type NodeInput, type NodeOutput, type NodeRequest} from '@nano/product-contracts/node-rpc';
+import {nodeCommands, type NodeCommand, type NodeInput, type NodeOutput, type NodeRequest} from '@nano/product-contracts/node-rpc';
 import {decodeNodeResult, isRecord} from './node-rpc-values.js';
+import {nodeRpcPolicy, uncorrelatedReplies} from './node-rpc-policy.js';
+export {CLI_PROBE_REQUEST_TIMEOUT_MS, MODEL_SETUP_ACTION_TIMEOUT_MS, NODE_CONTROL_MUTATION_TIMEOUT_MS} from './node-rpc-policy.js';
+
+export interface LateReplyEvent {
+  nodeId: string;
+  command: NodeCommand;
+  responseType: string;
+  requestId: string;
+  reason: 'timeout';
+  ageMs: number;
+  timeoutMs: number;
+}
 
 interface Transport<Connection> {
   current(nodeId: string): Connection | undefined;
   send(nodeId: string, frame: {type: NodeCommand; payload: object} | {type: 'node.request.cancel'; payload: {target_request_id: string}}): boolean;
   updating(nodeId: string): boolean;
   windows(nodeId: string): boolean;
+  onLateReply?(event: LateReplyEvent): void;
 }
 interface Pending<Connection> {
   connection: Connection | undefined;
   responseType: string;
+  disconnect: 'retain' | 'reject';
   complete(payload: unknown): void;
   stop(error: Error): void;
 }
+interface TimedOutConfigReply<Connection> {
+  connection: Connection | undefined;
+  nodeId: string;
+  command: NodeCommand;
+  responseType: string;
+  timedOutAt: number;
+  timeoutMs: number;
+}
 
-/** Allow CLI authentication and cold ACP probes to settle before the control request expires. */
-export const CLI_PROBE_REQUEST_TIMEOUT_MS = 60_000;
-
-const WINDOWS_SLOW_MUTATION_COMMANDS = new Set<NodeCommand>([
-  'agent.create',
-  'agent.config.apply',
-  'agent.config.operation.status',
-  'node.setup.request',
-]);
+/** Retain timed-out configuration request IDs long enough to absorb slow Windows cold-start replies. */
+export const TIMED_OUT_CONFIG_REPLY_TTL_MS = 10 * 60_000;
+/** Bound tracked timed-out configuration request IDs to prevent unbounded memory growth. */
+export const MAX_TIMED_OUT_CONFIG_REPLIES = 1024;
 
 /** Own request correlation and timers, independently of IM persistence and business services. */
 export class NodeRpc<Connection> {
   private readonly pending = new Map<string, Pending<Connection>>();
+  private readonly timedOutConfigReplies = new Map<string, TimedOutConfigReply<Connection>>();
   constructor(private readonly transport: Transport<Connection>) {}
+
+  private pruneExpiredConfigReplies(nowMs: number): void {
+    for (const [id, entry] of this.timedOutConfigReplies) {
+      if (nowMs - entry.timedOutAt >= TIMED_OUT_CONFIG_REPLY_TTL_MS) {
+        this.timedOutConfigReplies.delete(id);
+      }
+    }
+  }
+
+  private recordTimedOutConfigReply(requestId: string, entry: TimedOutConfigReply<Connection>): void {
+    this.pruneExpiredConfigReplies(entry.timedOutAt);
+    this.timedOutConfigReplies.delete(requestId);
+    this.timedOutConfigReplies.set(requestId, entry);
+    while (this.timedOutConfigReplies.size > MAX_TIMED_OUT_CONFIG_REPLIES) {
+      const oldest = this.timedOutConfigReplies.keys().next().value;
+      if (oldest === undefined) break;
+      this.timedOutConfigReplies.delete(oldest);
+    }
+  }
+
+  private lookupTimedOutConfigReply(requestId: string, nowMs: number): TimedOutConfigReply<Connection> | undefined {
+    const entry = this.timedOutConfigReplies.get(requestId);
+    if (!entry) return undefined;
+    if (nowMs - entry.timedOutAt >= TIMED_OUT_CONFIG_REPLY_TTL_MS) {
+      this.timedOutConfigReplies.delete(requestId);
+      return undefined;
+    }
+    return entry;
+  }
 
   /** Bound temporary inspections; durable timeouts still leave recovery to the caller. */
   readonly request: NodeRequest = <K extends NodeCommand>(nodeId: string, command: K, payload: NodeInput<NoInfer<K>>, signal?: AbortSignal): Promise<NodeOutput<K>> => {
     if (this.transport.updating(nodeId)) return Promise.reject(Object.assign(new Error('Computer is updating; try again when it reconnects'), {statusCode:409}));
     const inspection = nodeCommands[command].inspection, requestId = payload.request_id ?? randomUUID();
     const isWindows = this.transport.windows(nodeId);
-    const slowWindowsMutation = isWindows && WINDOWS_SLOW_MUTATION_COMMANDS.has(command);
-    // These calls await cold CLI auth/model probes before replying on every OS.
-    const waitsForCliProbe = command === 'node.workers.refresh' || command === 'node.acp_workers.upsert'
-      || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
-    const slowReply = slowWindowsMutation || command === 'node.agent.signature.request';
-    const verification = command === 'node.runtime.verify';
-    const applying = command === 'agent.runtime.restart' || command === 'agent.runtime.reconnect' || command === 'agent.config.apply' || command === 'agent.create';
-    const carriesDeadline = verification || applying || inspection || slowReply || waitsForCliProbe;
-    const timeoutMs = verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
-    if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
+    const {abortable, disconnect, lateReply, budget} = nodeRpcPolicy(command, payload);
+    const timeoutMs = isWindows ? budget.windowsMs : budget.posixMs;
+    const carriesDeadline = budget.carriesDeadline === 'always' || (isWindows && budget.carriesDeadline === 'windows');
+    const abortError = () => inspection
+      ? Object.assign(new Error('Catalog request cancelled'), {statusCode:503})
+      : (signal?.reason instanceof Error ? signal.reason : Object.assign(new Error('Node request cancelled'), {statusCode:503, code:'request_cancelled'}));
+    if (abortable && signal?.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort',abort); this.pending.delete(requestId); };
@@ -55,9 +98,23 @@ export class NodeRpc<Connection> {
           this.transport.send(nodeId,{type:'node.request.cancel',payload:{target_request_id:requestId}});
         reject(error);
       };
-      const abort = () => stop(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
-      const timer = setTimeout(() => stop(Object.assign(new Error('node response timeout'), {statusCode:504})),timeoutMs);
+      const abort = () => stop(abortError());
+      const timer = setTimeout(() => {
+        if (lateReply === 'correlated' && connection !== undefined && this.transport.current(nodeId) === connection) {
+          this.recordTimedOutConfigReply(requestId, {
+            connection,
+            nodeId,
+            command,
+            responseType: nodeCommands[command].responseType,
+            timedOutAt: Date.now(),
+            timeoutMs,
+          });
+        }
+        stop(Object.assign(new Error('node response timeout'), {statusCode:504}));
+      }, timeoutMs);
+      this.timedOutConfigReplies.delete(requestId);
       this.pending.set(requestId, {
+        disconnect,
         connection,
         responseType: nodeCommands[command].responseType,
         complete: value => {
@@ -71,7 +128,7 @@ export class NodeRpc<Connection> {
         },
         stop,
       });
-      if (inspection) signal?.addEventListener('abort',abort,{once:true});
+      if (abortable) signal?.addEventListener('abort',abort,{once:true});
       if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(carriesDeadline ? {deadline_at:Date.now()+timeoutMs} : {})}})) {
         cleanup();
         reject(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
@@ -79,24 +136,57 @@ export class NodeRpc<Connection> {
     });
   };
 
-  /** Consume authenticated inspection late replies; durable receipts retain dispatcher semantics. */
+  /**
+   * Match an incoming node reply to its pending waiter, or idempotently absorb known late replies.
+   *
+   * Timed-out configuration replies are accepted only when `request_id`, `connection`, and
+   * `responseType` match a previously timed-out request, emitting `onLateReply` without touching
+   * durable operation state. Unmatched, wrong-connection, or wrong-type configuration frames
+   * remain rejected.
+   */
   accept(connection: Connection, type: string, payload: unknown): boolean {
     if (!isRecord(payload) || typeof payload.request_id !== 'string') return false;
-    const waiter = this.pending.get(payload.request_id);
-    if (!waiter) return inspectionReplies.has(type) || type === 'node.runtime.verify.result' || type === 'agent.runtime.restart.result' || type === 'agent.runtime.reconnect.result';
+    const requestId = payload.request_id;
+    const waiter = this.pending.get(requestId);
+    if (!waiter) {
+      const nowMs = Date.now();
+      const timedOut = this.lookupTimedOutConfigReply(requestId, nowMs);
+      if (timedOut) {
+        if (timedOut.connection !== connection || timedOut.responseType !== type) return false;
+        this.transport.onLateReply?.({
+          nodeId: timedOut.nodeId,
+          command: timedOut.command,
+          responseType: type,
+          requestId,
+          reason: 'timeout',
+          ageMs: Math.max(0, nowMs - timedOut.timedOutAt),
+          timeoutMs: timedOut.timeoutMs,
+        });
+        return true;
+      }
+      return uncorrelatedReplies.has(type);
+    }
     if (waiter.connection !== connection || waiter.responseType !== type) return false;
     waiter.complete(payload);
     return true;
   }
 
-  /** Release inspections on disconnect without changing durable mutation recovery. */
+  /** Release non-durable requests immediately on disconnect without changing durable mutation recovery. */
   disconnect(connection: Connection): void {
-    for (const waiter of this.pending.values()) if (waiter.connection === connection && inspectionReplies.has(waiter.responseType))
-      waiter.stop(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
+    // Drop references to closed connections so sockets are never retained by the late-reply cache.
+    for (const [id, entry] of this.timedOutConfigReplies) {
+      if (entry.connection === connection) this.timedOutConfigReplies.delete(id);
+    }
+    for (const waiter of [...this.pending.values()]) {
+      if (waiter.connection === connection && waiter.disconnect === 'reject') {
+        waiter.stop(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
+      }
+    }
   }
 
   /** Reject callers and cancel temporary inspections before sockets are released. */
   close(): void {
+    this.timedOutConfigReplies.clear();
     for (const waiter of this.pending.values()) waiter.stop(new Error('server stopped'));
   }
 }

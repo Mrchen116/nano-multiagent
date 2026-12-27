@@ -133,10 +133,19 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
     case chatPermission = "chat_permission"
 }
 
+enum UserStreamCloseCode: Int, CaseIterable {
+    case goingAway = 1001
+    case unsupportedData = 1003
+    case policyViolation = 1008
+    case messageTooBig = 1009
+    case tryAgainLater = 1013
+    case replaced = 4009
+}
+
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
         "GET /im/v1/usage/summary": .init(required: [], optional: ["days", "channel", "version", "platform"]),
-        "GET /im/v1/auth/invite-preview": .init(required: ["code"], optional: []),
+        "GET /im/v1/auth/invite-preview": .init(required: ["code"], optional: ["agent"]),
         "GET /im/v1/company/members": .init(required: [], optional: ["cursor", "status"]),
         "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
         "GET /im/v1/contacts": .init(required: [], optional: ["q", "kind", "cursor"]),
@@ -168,7 +177,7 @@ extension IMHTTPRoute {
         "GET /im/v1/nodes": .init(required: [], optional: ["include"]),
         "GET /im/v1/nodes/:node_id/approval": .init(required: ["workspace_root"], optional: []),
         "GET /im/v1/agents/:agent_id/config": .init(required: [], optional: ["source"]),
-        "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view"]),
+        "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view", "refresh"]),
         "DELETE /im/v1/agents/:agent_id/channels/:channel_id": .init(required: ["channel_revision"], optional: []),
         "GET /im/v1/agents/:agent_id/work": .init(required: [], optional: ["view", "timeline", "catalog", "before_seq", "before_turn", "message_id", "limit"]),
         "GET /im/v1/agents/:agent_id/work/activity": .init(required: [], optional: ["after_session", "limit"]),
@@ -193,7 +202,7 @@ extension IMHTTPRoute {
         "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
         "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
     ]
-    static let maxParamLength = 100
+    static let maxParamLength = 512
     static let generated: [IMHTTPRoute] = [
         .init("/im/v1/agents", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/bind", ["POST": .json]),
@@ -345,10 +354,13 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/work/delegation", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/focus", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/stop", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/work/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/read-history/reconcile", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/desktop-control/ensure", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/acp-workers/probe", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
@@ -384,6 +396,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id/follow", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/threads/:root_id/title", ["PATCH": .json]),
         .init("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start", ["POST": .json]),
@@ -404,8 +417,8 @@ struct IMQuery: Sendable {
     static func channelsRemove(channel_revision: String) -> Self {
         Self([("channel_revision", channel_revision)])
     }
-    static func controlSettings(view: String? = nil) -> Self {
-        Self([("view", view)])
+    static func controlSettings(view: String? = nil, refresh: String? = nil) -> Self {
+        Self([("view", view), ("refresh", refresh)])
     }
     static func chatListPeople(q: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("cursor", cursor)])
@@ -431,8 +444,8 @@ struct IMQuery: Sendable {
     static func chatRelayThread(agent_id: String? = nil, limit: String? = nil, before: String? = nil, from_cursor: String? = nil) -> Self {
         Self([("agent_id", agent_id), ("limit", limit), ("before", before), ("from_cursor", from_cursor)])
     }
-    static func identityInvitePreview(code: String) -> Self {
-        Self([("code", code)])
+    static func identityInvitePreview(code: String, agent: String? = nil) -> Self {
+        Self([("code", code), ("agent", agent)])
     }
     static func identityMembers(cursor: String? = nil, status: String? = nil) -> Self {
         Self([("cursor", cursor), ("status", status)])
@@ -506,6 +519,7 @@ extension IMNativeOperation {
     static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
     static let controlRestart = Self("control.restart", "POST", "/im/v1/agents/:agent_id/restart")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
+    static let controlEnsureDesktopControl = Self("control.ensureDesktopControl", "POST", "/im/v1/nodes/:node_id/desktop-control/ensure")
     static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
     static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")
@@ -560,6 +574,7 @@ extension IMNativeOperation {
     static let chatRelayUnreadThreads = Self("chatRelay.unreadThreads", "GET", "/im/v1/conversations/:conversation_id/unread-threads")
     static let chatRelayThread = Self("chatRelay.thread", "GET", "/im/v1/conversations/:conversation_id/threads/:root_id")
     static let chatRelayFollow = Self("chatRelay.follow", "POST", "/im/v1/conversations/:conversation_id/threads/:root_id/follow")
+    static let chatRelayUpdateThreadTitle = Self("chatRelay.updateThreadTitle", "PATCH", "/im/v1/conversations/:conversation_id/threads/:root_id/title")
     static let chatRelayPermission = Self("chatRelay.permission", "POST", "/im/v1/conversations/:conversation_id/permissions/:request_id")
     static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
     static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
@@ -663,6 +678,7 @@ struct UserStreamNotificationHint: Codable, Sendable, Equatable {
     var conversation_title: String?
     var conversation_unread: Int?
     var thread_root_message_id: String?
+    var thread_title: String?
     var agent_id: String?
     var sender_name: String?
     var preview_text: String?

@@ -85,6 +85,38 @@ it('checks only the current Task session, including mirrored external conversati
   } finally {store.close();}
 });
 
+it('checks a persisted wait in its retained session or its conversation after engine rotation', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const binding = {agentId:'a',sessionId:'original',ownerId:'owner',conversationId:'chat',cwd:'/tmp',revision:'1'};
+  store.bind(binding);
+  const service = new TaskExecution({nodeId:'node',ownerId:'owner',store,
+    agents:[{agentId:'a',mode:'single_thread',workspace:'/tmp',revision:'1',provider:'p',model:'m'}],
+    runtime:{onNotification:()=>()=>{},request:async (_method,args)=>({
+      valid:false,checked_at:new Date().toISOString(),owner_agent_id:'a',session_id:args.sessionId,reason_code:'missing',
+    })},
+    relay:{request:async()=>({type:'result',payload:{ok:true,result:{items:[]}}})},
+    drain:async()=>{},context:async()=>({messages:[],revoked:[]}),
+  });
+  const input = {agent_id:'a',conversation_id:'chat',schedule_id:'scheduled',bound_session_id:'original'};
+  try {
+    const active = {...binding,sessionId:'active'};
+    store.reset(binding,active,'reset');
+    expect(await service.inspect(input)).toMatchObject({session_id:'original'});
+    store.bind({...binding,conversationId:'other',sessionId:'foreign'});
+    expect(await service.inspect({...input,bound_session_id:'foreign'})).toMatchObject({reason_code:'owner_or_session_mismatch'});
+    const rotated = store.rotateAgentSessions('a','2');
+    const session = store.bindingFor('a','chat')!;
+    expect(rotated[0]?.retiredResetSessionIds).toEqual(['original']);
+    expect(store.bindingForSession('original')?.conversationId).toBe('history:original');
+    expect(await service.inspect({...input,bound_session_id:'active'})).toMatchObject({
+      session_id:session.sessionId,rebound_from_session_id:'active',reason_code:'missing',
+    });
+    expect(await service.inspect(input)).toMatchObject({
+      session_id:session.sessionId,rebound_from_session_id:'original',reason_code:'missing',
+    });
+  } finally {store.close();}
+});
+
 it('rejects expired retry targets before fencing, then resumes an attested pause without cancelling twice',async()=>{
   const store=new NodeStore(':memory:','owner');
   const binding=store.bind({agentId:'a',sessionId:'s',ownerId:'owner',conversationId:'global:a',cwd:'/tmp',revision:'1'});
@@ -130,5 +162,60 @@ it('rejects expired retry targets before fencing, then resumes an attested pause
     expect(await service.stopWork({...current,check_only:true})).toEqual({status:'stopped',paused:2});
     expect(await service.stopWork(current)).toEqual({status:'stopped',paused:2});
     expect(calls.slice(5)).toEqual(['drain','task.execution.pause','task.context.passive','task.execution.block']);
+  } finally {store.close();}
+});
+
+it('cancelActiveWork scopes its fence by workOperationId, preserves fence until pause succeeds, and recovers without re-cancelling', async () => {
+  const store=new NodeStore(':memory:','owner');
+  const binding=store.bind({agentId:'a',sessionId:'s1',ownerId:'owner',conversationId:'global:a',cwd:'/tmp',revision:'1'});
+  const calls:string[]=[];
+  const blocks:Array<{blocked:boolean;workOperationId?:string}>=[];
+  let online=false, wasRunning=false, failCancel=false;
+  const options={
+    nodeId:'n',ownerId:'owner',authorityEpoch:()=>7,store,
+    agents:[{agentId:'a',mode:'global' as const,workspace:'/tmp',revision:'1',provider:'p',model:'m'}],
+    runtime:{onNotification:()=>()=>{},request:async(method:string,args:Record<string,unknown>)=>{
+      calls.push(method);
+      if(method==='task.execution.block')blocks.push({blocked:Boolean(args.blocked),workOperationId:args.workOperationId as string|undefined});
+      if(method==='session.cancel'){if(failCancel)throw new Error('cancel_failed');return {wasRunning};}
+      return {ok:true};
+    }},
+    relay:{request:async(type:string,payload:Record<string,unknown>)=>{
+      calls.push(type);
+      expect(payload).toMatchObject({work_stop:{operation_id:'cancel-2',target:{kind:'active_turn',node_epoch:7,session_id:'s1',turn_id:'t1'},claimed:true}});
+      if(!online)throw new Error('offline');
+      return {type:'result',payload:{ok:true,result:{paused:1}}};
+    }},
+    drain:async()=>{calls.push('drain');},
+    context:async()=>({messages:[],revoked:[]}),
+  };
+  try {
+    let service=new TaskExecution(options);
+    // Idle turn releases scoped fence immediately and stores no recovery claim.
+    expect(await service.cancelActiveWork({agent_id:'a',owner_id:'owner',lifecycle_revision:1,operation_id:'cancel-idle',node_epoch:7,session_id:'s1',turn_id:'t0'})).toEqual({status:'idle',paused:0});
+    expect(blocks).toEqual([{blocked:true,workOperationId:'cancel-idle'},{blocked:false,workOperationId:'cancel-idle'}]);
+    expect(store.recoveryStopped(binding.sessionId)).toBe(false);
+    // session.cancel throw before saveWorkStop releases scoped fence cleanly.
+    blocks.length=0; failCancel=true;
+    await expect(service.cancelActiveWork({agent_id:'a',owner_id:'owner',lifecycle_revision:1,operation_id:'cancel-err',node_epoch:7,session_id:'s1'})).rejects.toThrow('cancel_failed');
+    expect(blocks).toEqual([{blocked:true,workOperationId:'cancel-err'},{blocked:false,workOperationId:'cancel-err'}]);
+    failCancel=false;
+    // check_only never dispatches session.cancel for an unknown claim.
+    expect(await service.cancelActiveWork({agent_id:'a',owner_id:'owner',lifecycle_revision:1,operation_id:'cancel-unknown',node_epoch:7,session_id:'s1',check_only:true})).toEqual({status:'pending'});
+    // Active turn: pause fails offline -> durable claim kept & fence stays raised until recoverStops finishes.
+    wasRunning=true;
+    calls.length=0; blocks.length=0;
+    const req={agent_id:'a',owner_id:'owner',lifecycle_revision:1,operation_id:'cancel-2',node_epoch:7,session_id:'s1',turn_id:'t1'};
+    await expect(service.cancelActiveWork(req)).rejects.toThrow('offline');
+    expect(store.recoveryStopped(binding.sessionId)).toBe(true);
+    expect(blocks).toEqual([{blocked:true,workOperationId:'cancel-2'}]);
+    online=true;
+    service=new TaskExecution(options);
+    await service.recoverStops();
+    expect(store.recoveryStopped(binding.sessionId)).toBe(false);
+    expect(await service.cancelActiveWork({...req,check_only:true})).toEqual({status:'stopped',paused:1});
+    // session.cancel was invoked only once across failure + recovery + check_only replay.
+    expect(calls.filter(c=>c==='session.cancel')).toHaveLength(1);
+    expect(blocks.at(-1)).toEqual({blocked:false,workOperationId:'cancel-2'});
   } finally {store.close();}
 });

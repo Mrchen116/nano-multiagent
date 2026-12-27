@@ -79,7 +79,8 @@ export class InboxMediaStaging {
    */
   cleanup(protectedPaths: ReadonlySet<string> = new Set(), nowMs = Date.now()): { removed: number; freedBytes: number } {
     if (!existsSync(this.inboxDir)) return { removed: 0, freedBytes: 0 };
-    const normalizedProtected = new Set([...protectedPaths].map(p => resolve(p)));
+    const normalizeKey = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+    const normalizedProtected = new Set([...protectedPaths].map(normalizeKey));
     const entries: Array<{ path: string; size: number; mtimeMs: number; protected: boolean }> = [];
     for (const name of readdirSync(this.inboxDir)) {
       const full = resolve(this.inboxDir, name);
@@ -90,7 +91,7 @@ export class InboxMediaStaging {
           path: full,
           size: st.size,
           mtimeMs: st.mtimeMs,
-          protected: normalizedProtected.has(full),
+          protected: normalizedProtected.has(normalizeKey(full)),
         });
       } catch {
         // Ignore vanished entries.

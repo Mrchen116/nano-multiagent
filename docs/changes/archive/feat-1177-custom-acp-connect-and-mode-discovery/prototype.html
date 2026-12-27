@@ -1,0 +1,1931 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>feat-1177 交互原型：自定义 ACP 引擎先连后配、能力回执与模式选择</title>
+<style>
+:root{
+  /* Outer Review Chrome (outside product area) */
+  --rv-bg:#14111d;
+  --rv-panel:#1c1828;
+  --rv-panel-2:#252035;
+  --rv-border:#322b45;
+  --rv-text:#f3effb;
+  --rv-muted:#b0a7c3;
+  --rv-demo:#f97316;
+  --rv-demo-hover:#ea580c;
+  --rv-demo-soft:rgba(249,115,22,.16);
+  --rv-demo-border:rgba(249,115,22,.55);
+
+  /* Authentic Crewden Design Tokens (src/IM/frontend/src/styles/global.css) */
+  --im-bg:#ffffff;
+  --im-surface:#ffffff;
+  --im-surface-2:#f6f6f6;
+  --im-hover:#f5f5f5;
+  --im-accent:#6b43d8;
+  --im-accent-2:#5732bf;
+  --im-accent-soft:#eee7fc;
+  --im-accent-border:#d1bff3;
+  --im-text:#30263e;
+  --im-text-muted:#6d6676;
+  --im-border:#e9e6ec;
+  --im-border-strong:#dad6e0;
+  --im-butter:#fff0b5;
+  --im-user-avatar:#ffe8c9;
+  --im-user-avatar-text:#795839;
+  --im-success:#20835d;
+  --im-success-bg:#e7f5ec;
+  --im-success-border:#bfe3d2;
+  --im-warn:#aa6b1d;
+  --im-warn-bg:#fff8eb;
+  --im-warn-border:#f3d299;
+  --im-danger:#c44747;
+  --im-danger-bg:#fef2f2;
+  --im-danger-border:#f2c6c6;
+  --im-font-sans:"Helvetica Neue","PingFang SC",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --im-font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+
+*{box-sizing:border-box}
+html,body{
+  margin:0;padding:0;min-height:100%;
+  background:#0f0d16;color:var(--rv-text);
+  font-family:var(--im-font-sans);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,textarea,select{font:inherit}
+
+/* ======================== OUTER REVIEW CHROME ======================== */
+.review-topbar{
+  position:sticky;top:0;z-index:100;
+  background:var(--rv-bg);
+  border-bottom:1px solid var(--rv-border);
+  padding:10px 16px;
+  display:flex;flex-direction:column;gap:8px;
+}
+.rv-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.rv-row-between{justify-content:space-between}
+.rv-brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;color:#fff}
+.rv-unit-pill{
+  font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;
+  background:var(--rv-panel-2);border:1px solid var(--rv-border);color:#d7ccf2;
+}
+.rv-legend{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:11.5px;color:var(--rv-muted)}
+.rv-legend-item{display:inline-flex;align-items:center;gap:6px}
+.lg-bg{width:14px;height:10px;border-radius:3px;background:#fff;border:1px solid #cfc9da;display:inline-block}
+.lg-diff{width:14px;height:10px;border-radius:3px;background:rgba(249,115,22,.12);border:2px dashed var(--rv-demo);display:inline-block}
+.lg-demo{width:14px;height:10px;border-radius:3px;background:var(--rv-demo);display:inline-block}
+
+.rv-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.rv-group-label{font-size:11px;font-weight:700;letter-spacing:.03em;color:var(--rv-muted);margin-right:2px}
+.rv-group-label.demo-tag{
+  color:#fdba74;background:var(--rv-demo-soft);border:1px solid var(--rv-demo-border);
+  padding:1px 6px;border-radius:5px;
+}
+.rv-nav{
+  display:inline-flex;flex-wrap:wrap;gap:4px;
+  background:var(--rv-panel);padding:3px;border-radius:9px;border:1px solid var(--rv-border);
+}
+.rv-nav-btn{
+  border:0;background:transparent;color:var(--rv-muted);
+  padding:4px 10px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;
+}
+.rv-nav-btn:hover{color:#fff;background:rgba(255,255,255,.06)}
+.rv-nav-btn.active{background:#342b4d;color:#fff}
+
+.rv-demo-seg{
+  display:inline-flex;flex-wrap:wrap;gap:2px;background:var(--rv-panel);
+  padding:2px;border-radius:8px;border:1px solid var(--rv-demo-border);
+}
+.rv-demo-seg-btn{
+  border:0;background:transparent;color:#fed7aa;
+  padding:3px 8px;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;
+}
+.rv-demo-seg-btn.active{background:var(--rv-demo);color:#fff}
+.rv-demo-seg-btn:hover:not(.active){background:var(--rv-demo-soft)}
+
+.rv-demo-btn{
+  border:1px solid var(--rv-demo-border);background:var(--rv-demo-soft);color:#fed7aa;
+  padding:4px 10px;border-radius:7px;font-size:11.5px;font-weight:600;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;
+}
+.rv-demo-btn:hover{background:rgba(249,115,22,.28);color:#fff}
+
+.rv-switch{
+  display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
+  padding:3px 10px 3px 6px;border-radius:999px;
+  background:var(--rv-panel);border:1px solid var(--rv-demo-border);
+  font-size:11.5px;font-weight:700;color:#fed7aa;
+}
+.rv-switch input{position:absolute;opacity:0;pointer-events:none}
+.rv-switch-track{
+  width:28px;height:16px;border-radius:999px;background:#473d5e;position:relative;flex-shrink:0;
+}
+.rv-switch-track::after{
+  content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;
+  background:#fff;
+}
+.rv-switch input:checked + .rv-switch-track{background:var(--rv-demo)}
+.rv-switch input:checked + .rv-switch-track::after{transform:translateX(12px)}
+
+.rv-brief{
+  background:var(--rv-panel);
+  border-bottom:1px solid var(--rv-border);
+  padding:10px 16px;
+}
+.rv-brief summary{
+  cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  font-size:12px;font-weight:650;color:#e7e0f7;
+}
+.rv-brief summary::-webkit-details-marker{display:none}
+.rv-brief-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;
+  margin-top:10px;
+}
+.rv-decision{
+  background:var(--rv-panel-2);border:1px solid var(--rv-border);border-radius:8px;
+  padding:8px 10px;font-size:12px;color:#dad3eb;line-height:1.48;
+}
+.rv-decision strong{display:block;color:#fff;margin-bottom:2px;font-size:12px}
+.rv-boundary-note{margin-top:8px;font-size:11.5px;color:var(--rv-muted)}
+
+body.show-diff [data-diff]{
+  outline:2px dashed var(--rv-demo) !important;
+  outline-offset:2px;
+}
+
+/* ======================== STAGE CONTAINER ======================== */
+.stage-outer{
+  padding:18px 16px 32px;
+  display:flex;justify-content:center;
+}
+.product-viewport{
+  width:100%;max-width:1240px;
+  height:740px;
+  background:var(--im-bg);
+  color:var(--im-text);
+  border-radius:14px;
+  overflow:hidden;
+  box-shadow:0 24px 64px rgba(0,0,0,.45);
+  border:1px solid rgba(255,255,255,.12);
+  position:relative;
+  display:flex;
+}
+.product-viewport.narrow{
+  max-width:390px;
+  height:680px;
+  flex-direction:column;
+}
+
+/* ======================== AUTHENTIC CREWDEN APP SHELL (app-shell.css) ======================== */
+.im-shell-rail{
+  width:88px;flex-shrink:0;
+  display:flex;flex-direction:column;align-items:center;gap:36px;
+  padding:24px 10px 16px;
+  background:#f7f5fc;
+  border-right:1px solid var(--im-border);
+  z-index:10;
+}
+.product-viewport.narrow .im-shell-rail{display:none}
+.im-shell-brand-link{
+  display:grid;place-items:center;
+  width:48px;height:48px;
+  border-radius:17px 17px 17px 5px;
+  background:var(--im-butter);color:var(--im-accent);
+}
+.im-shell-tabs{
+  display:flex;flex-direction:column;gap:12px;width:100%;flex:1;
+}
+.im-shell-tab{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;
+  min-height:66px;padding:9px 2px;border-radius:14px;
+  color:var(--im-text-muted);font-size:12px;font-weight:600;line-height:1.25;
+}
+.im-shell-tab svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.im-rail-avatar{
+  width:38px;height:38px;border-radius:50%;
+  background:var(--im-user-avatar);color:var(--im-user-avatar-text);
+  display:grid;place-items:center;font-size:14px;font-weight:700;
+  box-shadow:0 0 0 2px #fff;
+}
+
+.im-shell-bottombar{
+  display:none;height:60px;flex-shrink:0;
+  border-top:1px solid var(--im-border);background:#fff;
+  justify-content:space-around;align-items:center;
+}
+.product-viewport.narrow .im-shell-bottombar{display:flex}
+.im-bottomtab{
+  display:flex;flex-direction:column;align-items:center;gap:3px;
+  font-size:11px;font-weight:500;color:var(--im-text-muted);
+}
+.im-bottomtab.active{color:var(--im-text);font-weight:650}
+.im-bottomtab-icon{
+  width:42px;height:28px;border-radius:10px;display:grid;place-items:center;
+}
+.im-bottomtab.active .im-bottomtab-icon{background:var(--im-butter)}
+.im-bottomtab svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+/* ======================== AUTHENTIC CREWDEN NODES PAGE (nodes-page.css) ======================== */
+.computers-page{
+  flex:1;min-width:0;min-height:0;overflow-y:auto;background:var(--im-bg);
+  color:var(--im-text);font-size:14px;
+}
+.computers-frame{max-width:1016px;margin:0 auto;padding:42px 32px 56px}
+.product-viewport.narrow .computers-frame{padding:20px 16px 28px}
+.computers-back{
+  display:none;align-items:center;gap:4px;font-size:12px;color:var(--im-text-muted);margin-bottom:14px;
+}
+.product-viewport.narrow .computers-back{display:inline-flex}
+.computers-heading{
+  display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:32px;
+}
+.computers-heading h1{margin:0;font-size:30px;font-weight:650;letter-spacing:-1.1px;line-height:1.3}
+.computers-heading p{margin:8px 0 0;color:var(--im-text-muted);font-size:14px;line-height:1.6}
+.product-viewport.narrow .computers-heading h1{font-size:24px}
+.product-viewport.narrow .computers-heading p{font-size:12px;margin-top:4px}
+
+.node-icon{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.node-button{
+  min-height:40px;padding:9px 17px;border-radius:9px;
+  display:inline-flex;gap:7px;align-items:center;justify-content:center;
+  font-size:13px;font-weight:600;line-height:20px;
+  background:#fff;border:1px solid var(--im-border-strong);color:var(--im-text);cursor:pointer;flex-shrink:0;
+}
+.node-button:hover{background:var(--im-hover)}
+.node-button.text{background:transparent;border-color:transparent;color:var(--im-accent);min-height:32px;padding:4px 8px}
+
+.computers-list-label{
+  display:flex;justify-content:space-between;margin-bottom:14px;font-size:12px;color:var(--im-text-muted);
+}
+.computers-list-label span:first-child{font-weight:650}
+
+.computer-card{
+  border:1px solid var(--im-border);border-radius:16px;background:#fff;margin-bottom:16px;
+  overflow:hidden;box-shadow:0 2px 3px rgba(48,32,73,.02);
+}
+.computer-main{display:flex;align-items:center;gap:18px;padding:25px 26px 22px}
+.product-viewport.narrow .computer-main{padding:17px 16px;gap:12px}
+.node-computer-icon{
+  height:56px;width:56px;background:var(--im-surface-2);border-radius:14px;
+  display:grid;place-items:center;flex-shrink:0;color:var(--im-text-muted);
+}
+.node-computer-icon .node-icon{width:34px;height:34px;stroke-width:1.25}
+.computer-identity{min-width:0;flex:1}
+.computer-identity h2{margin:0;font-size:17px;font-weight:650;line-height:1.5;letter-spacing:-.2px}
+.computer-identity button{
+  font:inherit;background:none;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;
+}
+.computer-identity button:hover{color:var(--im-accent)}
+.computer-metadata{
+  display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+  color:var(--im-text-muted);font-size:12px;margin-top:7px;line-height:1.5;
+}
+.node-status{display:inline-flex;align-items:center;gap:5px;color:#78847e;font-size:12px;white-space:nowrap}
+.node-status i{width:6px;height:6px;border-radius:50%;background:#a8b3ae;flex-shrink:0}
+.node-status.online{color:#347d68}
+.node-status.online i{background:#21927d}
+.computer-detail-link{
+  display:flex;gap:4px;align-items:center;min-height:44px;background:none;border:0;
+  color:var(--im-text-muted);padding:0 0 0 10px;font-size:12px;cursor:pointer;flex-shrink:0;
+}
+.computer-detail-link:hover{color:var(--im-accent)}
+.computer-detail-link .node-icon{width:16px}
+.computer-offline-note{margin:0;padding:0 26px 22px 100px;font-size:12px;line-height:1.7;color:var(--im-text-muted)}
+.computers-help{display:flex;gap:9px;color:var(--im-text-muted);line-height:1.8;font-size:12px;padding:10px 4px;margin:0}
+.computers-help .node-icon{width:16px;height:20px}
+
+/* ======================== AUTHENTIC RIGHT-HAND NODE DRAWER (456px, nodes-page.css) ======================== */
+.node-drawer-overlay{
+  position:absolute;inset:0;background:rgba(48,32,73,.19);backdrop-filter:blur(2px);z-index:20;
+}
+.node-drawer{
+  position:absolute;right:0;top:0;bottom:0;width:456px;max-width:100%;
+  background:#fff;border-left:1px solid var(--im-border);
+  box-shadow:-10px 0 80px rgba(48,32,73,.07);
+  z-index:21;display:flex;flex-direction:column;color:var(--im-text);font-size:14px;
+}
+.product-viewport.narrow .node-drawer{width:100%;border-left:0}
+.node-drawer-head{
+  min-height:68px;padding:0 24px;display:flex;justify-content:space-between;align-items:center;
+  border-bottom:1px solid var(--im-border);flex-shrink:0;background:#fff;gap:12px;
+}
+.product-viewport.narrow .node-drawer-head{
+  min-height:56px;padding:0 14px;flex-direction:row-reverse;justify-content:flex-end;
+}
+.node-drawer-head h2{margin:0;font-size:15px;font-weight:650}
+.product-viewport.narrow .node-drawer-head h2{flex:1;text-align:center;padding-right:38px}
+.node-icon-button{
+  height:40px;width:40px;padding:0;background:transparent;border:0;border-radius:9px;
+  display:grid;place-items:center;color:var(--im-text-muted);cursor:pointer;flex-shrink:0;
+}
+.node-icon-button:hover{background:var(--im-surface-2)}
+.node-mobile-back{display:none}
+.product-viewport.narrow .node-mobile-back{display:initial}
+.product-viewport.narrow .node-desktop-close{display:none}
+
+.node-drawer-body{
+  padding:22px 24px 28px;overflow-y:auto;min-height:0;flex:1;
+}
+.product-viewport.narrow .node-drawer-body{padding:16px 16px 24px}
+
+.node-detail-identity{display:flex;align-items:center;gap:16px;padding:2px 0 10px}
+.node-detail-identity>div{min-width:0;flex:1}
+.node-detail-identity h3{margin:0 0 6px;font-size:20px;font-weight:650;line-height:1.4}
+.node-detail-row{
+  display:flex;gap:16px;align-items:center;justify-content:space-between;
+  padding:11px 0;border-bottom:1px solid var(--im-surface-2);font-size:13px;line-height:1.6;
+}
+.node-detail-row>span:first-child{color:var(--im-text-muted);flex-shrink:0}
+.node-detail-row>span:last-child{text-align:right;min-width:0}
+
+/* Compact Chrome Pairing Strip (browser-pairing-section.css) */
+.chrome-row{
+  display:flex;flex-wrap:wrap;align-items:center;gap:12px;
+  padding:14px 0 4px;margin-top:8px;border-top:1px solid var(--im-border);
+}
+.chrome-symbol{
+  color:var(--im-accent);background:#f3efff;padding:8px;border-radius:12px;display:grid;place-items:center;
+}
+.chrome-copy{flex:1 1 160px;min-width:0}
+.chrome-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:650}
+.chrome-title span{font-size:11.5px;font-weight:500;color:#217455}
+.chrome-copy p{margin:2px 0 0;font-size:12px;color:var(--im-text-muted)}
+.chrome-btn{
+  border:1px solid var(--im-border);border-radius:10px;min-height:34px;padding:5px 12px;
+  background:#fff;color:var(--im-accent);font-size:12px;font-weight:600;cursor:pointer;
+}
+
+/* ======================== AUTHENTIC NodeRuntimeSettingsSection (node-runtime-settings-section.css) ======================== */
+.node-runtime-section{
+  margin:14px 0 8px;padding:14px 15px;
+  border:1px solid var(--im-border);border-radius:12px;background:#fbfcfa;
+  display:flex;flex-direction:column;gap:12px;
+}
+.node-runtime-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 10px}
+.node-runtime-title{margin:0;font-size:13.5px;font-weight:650;color:var(--im-text)}
+.node-runtime-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.node-runtime-sub{margin:0;font-size:12px;line-height:1.5;color:var(--im-text-muted)}
+.browser-pairing-btn{
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text);
+  border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;
+}
+.browser-pairing-btn:hover{background:var(--im-hover)}
+.browser-pairing-btn.primary{background:var(--im-accent);border-color:var(--im-accent);color:#fff}
+
+.node-runtime-list{display:flex;flex-direction:column;gap:8px}
+.node-runtime-row{
+  display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px 10px;
+  padding:9px 11px;border:1px solid var(--im-border);border-radius:10px;background:#fff;
+}
+.node-runtime-row-main{min-width:0;flex:1 1 200px;display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.node-runtime-row input[type="checkbox"]{margin-top:3px;flex-shrink:0;accent-color:var(--im-accent)}
+.node-runtime-row-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.node-runtime-row-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.node-runtime-name{font-size:13px;font-weight:600;color:var(--im-text)}
+.node-runtime-id-tag{
+  font-family:var(--im-font-mono);font-size:11px;padding:1px 6px;border-radius:6px;
+  background:#f2f5f2;color:#526056;border:1px solid #e1e7e1;
+}
+.browser-pairing-chip{
+  font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;
+}
+.browser-pairing-chip.online{background:var(--im-success-bg);color:var(--im-success)}
+.browser-pairing-chip.warn{background:var(--im-warn-bg);color:var(--im-warn)}
+.node-runtime-mode-pill{
+  font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;
+  background:var(--im-accent-soft);color:var(--im-accent-2);border:1px solid var(--im-accent-border);
+}
+.node-runtime-meta{font-size:11.5px;line-height:1.45;color:var(--im-text-muted);word-break:break-word}
+.node-runtime-meta.err-text{color:var(--im-danger)}
+.node-runtime-cmd-meta{font-family:var(--im-font-mono);font-size:11px}
+
+.node-runtime-row-controls{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
+.node-runtime-inline-btn{
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text);
+  border-radius:7px;padding:4px 8px;font-size:12px;cursor:pointer;white-space:nowrap;
+}
+.node-runtime-inline-btn:hover{background:#f3f6f3}
+.node-runtime-inline-btn.danger-subtle{color:#b42318;border-color:#ebc9c5}
+
+.node-runtime-field{
+  display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--im-border);
+}
+.node-runtime-field label{font-size:12.5px;font-weight:600;color:var(--im-text)}
+.node-runtime-select{
+  min-height:36px;width:100%;padding:6px 10px;border-radius:8px;
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text);font-size:13px;
+}
+.node-runtime-notice{
+  padding:8px 10px;border-radius:9px;font-size:12px;line-height:1.45;
+  background:var(--im-success-bg);border:1px solid var(--im-success-border);color:#286744;font-weight:550;
+}
+.node-runtime-notice.warn{background:var(--im-warn-bg);border-color:var(--im-warn-border);color:var(--im-warn)}
+
+.node-section-title{font-size:12px;font-weight:650;color:var(--im-text-muted);letter-spacing:.3px;margin:20px 0 10px}
+.node-assistant{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--im-text)}
+.node-assistant-avatar{
+  height:28px;width:28px;border-radius:50%;background:#ede6ff;color:var(--im-accent-2);
+  display:grid;place-items:center;font-size:12px;font-weight:700;
+}
+
+/* ======================== CUSTOM ACP MODAL (REDESIGNED, OVER DRAWER) ======================== */
+.acp-modal-backdrop{
+  position:absolute;inset:0;z-index:40;
+  background:rgba(17,24,21,.44);
+  display:flex;align-items:center;justify-content:center;
+  padding:16px;
+}
+.product-viewport.narrow .acp-modal-backdrop{padding:8px;align-items:flex-end}
+
+.acp-modal-dialog{
+  width:min(540px,100%);
+  max-height:min(680px,calc(100% - 16px));
+  display:flex;flex-direction:column;
+  background:#ffffff;
+  border:1px solid var(--im-border);
+  border-radius:14px;
+  box-shadow:0 20px 48px rgba(15,23,18,.22);
+  overflow:hidden;
+}
+.product-viewport.narrow .acp-modal-dialog{max-height:calc(100% - 10px)}
+
+.acp-modal-header{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  padding:16px 18px 12px;border-bottom:1px solid var(--im-border);
+  background:#fff;flex-shrink:0;
+}
+.acp-modal-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.acp-modal-title{margin:0;font-size:15px;font-weight:650;color:var(--im-text)}
+.acp-modal-subtitle{margin:4px 0 0;font-size:12px;line-height:1.45;color:var(--im-text-muted)}
+.acp-modal-close{
+  border:0;background:transparent;color:var(--im-text-muted);
+  font-size:15px;line-height:1;padding:6px;border-radius:8px;cursor:pointer;flex-shrink:0;
+}
+.acp-modal-close:hover{background:var(--im-hover);color:var(--im-text)}
+
+/* Stepper Bar (Create Flow Only) */
+.acp-stepper{
+  display:flex;align-items:center;gap:8px;padding:9px 18px;
+  background:#faf9fc;border-bottom:1px solid var(--im-border);flex-shrink:0;
+}
+.acp-step-item{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--im-text-muted)}
+.acp-step-num{
+  width:19px;height:19px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:700;background:#eae6f2;color:var(--im-text-muted);
+}
+.acp-step-item.active{color:var(--im-accent-2)}
+.acp-step-item.active .acp-step-num{background:var(--im-accent);color:#fff}
+.acp-step-item.done{color:var(--im-success)}
+.acp-step-item.done .acp-step-num{background:var(--im-success);color:#fff}
+.acp-step-sep{flex:0 0 24px;height:1px;background:var(--im-border-strong)}
+
+.acp-modal-body{
+  padding:14px 18px 16px;overflow-y:auto;flex:1 1 auto;min-height:0;
+  display:flex;flex-direction:column;gap:12px;
+}
+.product-viewport.narrow .acp-modal-body{padding:12px 14px 14px}
+
+.acp-modal-field{display:flex;flex-direction:column;gap:5px}
+.acp-modal-field label{font-size:12.5px;font-weight:600;color:var(--im-text)}
+.acp-modal-input,.acp-modal-textarea{
+  width:100%;border:1px solid var(--im-border-strong);border-radius:8px;
+  padding:8px 10px;font-size:13px;color:var(--im-text);background:#fff;
+}
+.acp-modal-input:focus,.acp-modal-textarea:focus{
+  outline:none;border-color:var(--im-accent);box-shadow:0 0 0 3px rgba(107,67,216,.12);
+}
+.acp-modal-input.field-error{border-color:var(--im-danger);box-shadow:0 0 0 3px rgba(196,71,71,.1)}
+.acp-modal-textarea{resize:vertical;min-height:66px;line-height:1.45}
+.acp-modal-mono{font-family:var(--im-font-mono);font-size:12.5px}
+.acp-modal-hint{font-size:11.5px;line-height:1.45;color:var(--im-text-muted)}
+
+/* Subtle Auto-Slug Inline Row */
+.acp-slug-inline{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;
+  font-size:11.5px;color:var(--im-text-muted);margin-top:1px;
+}
+.acp-slug-code{
+  font-family:var(--im-font-mono);font-size:11.5px;color:var(--im-text);
+  background:#f4f2f8;padding:1px 6px;border-radius:5px;border:1px solid var(--im-border);
+}
+.acp-inline-link{border:0;background:transparent;color:var(--im-accent);font-size:11.5px;font-weight:600;cursor:pointer;padding:0}
+.acp-inline-link:hover{text-decoration:underline}
+.acp-slug-editor{display:flex;align-items:stretch;margin-top:4px}
+.acp-slug-prefix{
+  display:inline-flex;align-items:center;padding:0 10px;
+  border:1px solid var(--im-border-strong);border-right:none;border-radius:8px 0 0 8px;
+  background:#f5f3f9;color:var(--im-text-muted);font-family:var(--im-font-mono);font-size:12.5px;
+}
+.acp-slug-editor .acp-modal-input{border-radius:0 8px 8px 0}
+
+/* Env Vars */
+.acp-modal-env-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.acp-modal-link-btn{
+  border:1px solid var(--im-border-strong);background:#faf9fc;color:var(--im-text);
+  border-radius:7px;padding:4px 9px;font-size:12px;font-weight:550;cursor:pointer;
+}
+.acp-modal-link-btn:hover{background:var(--im-hover)}
+.acp-modal-env-list{display:flex;flex-direction:column;gap:7px;margin-top:3px}
+.acp-modal-env-row{
+  display:flex;flex-wrap:wrap;align-items:center;gap:7px;
+  padding:8px 10px;border:1px solid var(--im-border);border-radius:9px;background:#faf9fc;
+}
+.acp-modal-env-row.marked-delete{opacity:.65;background:var(--im-danger-bg);border-color:var(--im-danger-border)}
+.acp-modal-env-key-cell{display:flex;align-items:center;gap:6px;min-width:130px}
+.acp-modal-env-key{font-family:var(--im-font-mono);font-size:12px;font-weight:600;color:var(--im-text)}
+.acp-modal-env-badge{font-size:11px;padding:2px 6px;border-radius:999px;background:#eeebf5;color:#5a5168}
+.acp-modal-env-key-input{flex:1 1 110px;min-width:100px}
+.acp-modal-env-value{flex:2 1 150px;min-width:130px}
+.acp-modal-env-action{
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text-muted);
+  border-radius:7px;padding:5px 8px;font-size:11.5px;cursor:pointer;
+}
+
+/* Status / Receipt / Diagnostic Banners */
+.acp-banner{
+  padding:10px 12px;border-radius:10px;font-size:12.5px;line-height:1.48;
+  display:flex;flex-direction:column;gap:4px;
+}
+.acp-banner.probing{background:var(--im-accent-soft);border:1px solid var(--im-accent-border);color:var(--im-accent-2)}
+.acp-banner.success{background:var(--im-success-bg);border:1px solid var(--im-success-border);color:#175d42}
+.acp-banner.warn{background:var(--im-warn-bg);border:1px solid var(--im-warn-border);color:#92400e}
+.acp-banner.error{background:var(--im-danger-bg);border:1px solid var(--im-danger-border);color:#9b2c2c}
+.acp-banner-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-weight:650}
+.acp-banner-sub{font-size:12px;opacity:.92;word-break:break-word}
+.acp-banner-path{font-family:var(--im-font-mono);font-size:11.5px;opacity:.82}
+
+.acp-spinner{
+  width:13px;height:13px;border-radius:50%;
+  border:2px solid rgba(107,67,216,.25);border-top-color:var(--im-accent);
+  display:inline-block;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:6px;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Mode Radio Cards (Create Step 2) */
+.acp-mode-section{display:flex;flex-direction:column;gap:8px}
+.acp-mode-section-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.acp-mode-section-title{font-size:12.5px;font-weight:650;color:var(--im-text)}
+.acp-mode-list{display:flex;flex-direction:column;gap:6px;padding:2px 1px}
+.acp-mode-card{
+  display:flex;align-items:flex-start;gap:9px;padding:7.5px 10px;border-radius:10px;
+  border:1.5px solid var(--im-border);background:#fff;cursor:pointer;
+}
+.acp-mode-card:hover{border-color:#c8bde3;background:#fcfbff}
+.acp-mode-card.selected{border-color:var(--im-accent);background:#f8f5ff}
+.acp-mode-card.compact{align-items:center;padding:7px 10px}
+.acp-mode-card input[type="radio"]{margin:3px 0 0;flex-shrink:0;accent-color:var(--im-accent)}
+.acp-mode-card.compact input[type="radio"]{margin-top:0}
+.acp-mode-card-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.acp-mode-card-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.acp-mode-card-name{font-size:13px;font-weight:650;color:var(--im-text)}
+.acp-mode-card-id{
+  font-family:var(--im-font-mono);font-size:11px;padding:1px 5px;border-radius:5px;
+  background:#f2eff7;color:#5a5168;
+}
+.acp-mode-card-id.primary-only{font-size:12.5px;font-weight:650;padding:1px 6px;color:var(--im-text)}
+.acp-mode-default-badge{
+  font-size:10.5px;font-weight:650;padding:1px 6px;border-radius:999px;
+  background:var(--im-success-bg);color:var(--im-success);
+}
+.acp-mode-card-desc{font-size:11.5px;line-height:1.42;color:var(--im-text-muted)}
+
+/* Rich Mode Dropdown (Edit Modal — single page, no tabs) */
+.acp-mode-dropdown{position:relative}
+.acp-mode-trigger{
+  width:100%;text-align:left;cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 11px;border-radius:8px;
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text);
+}
+.acp-mode-trigger:hover{border-color:#b8acd8;background:#fcfbff}
+.acp-mode-trigger.open{border-color:var(--im-accent);box-shadow:0 0 0 3px rgba(107,67,216,.12)}
+.acp-mode-trigger.invalid{border-color:var(--im-danger);background:#fff9f9}
+.acp-mode-trigger-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.acp-mode-trigger-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.acp-mode-trigger-desc{font-size:11.5px;color:var(--im-text-muted);line-height:1.4}
+.acp-mode-chevron{color:var(--im-text-muted);font-size:11px;flex-shrink:0}
+.acp-mode-menu{
+  margin-top:5px;padding:4px;border-radius:10px;
+  border:1px solid var(--im-border-strong);background:#fff;
+  box-shadow:0 12px 28px rgba(24,18,36,.14);
+  display:flex;flex-direction:column;gap:2px;max-height:230px;overflow-y:auto;
+}
+.acp-mode-option{
+  width:100%;text-align:left;border:0;background:transparent;cursor:pointer;
+  padding:7px 9px;border-radius:7px;
+  display:flex;align-items:flex-start;justify-content:space-between;gap:8px;
+}
+.acp-mode-option:hover{background:#f6f3fc}
+.acp-mode-option.selected{background:var(--im-accent-soft)}
+.acp-mode-option-check{color:var(--im-accent);font-weight:700;font-size:12px;margin-top:2px;flex-shrink:0}
+
+/* Minimal Engine (No Modes) & Advanced Collapse */
+.acp-no-modes-box{
+  padding:10px 12px;border-radius:10px;background:#faf9fc;border:1px solid var(--im-border);
+  font-size:12px;color:var(--im-text-muted);line-height:1.5;
+}
+.acp-advanced-details{margin-top:6px;font-size:12px;color:var(--im-text-muted)}
+.acp-advanced-details summary{cursor:pointer;font-weight:600;color:var(--im-text-muted);user-select:none}
+.acp-advanced-inner{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.acp-flag-warn{
+  padding:7px 9px;border-radius:8px;font-size:11.5px;line-height:1.45;
+  background:var(--im-warn-bg);border:1px solid var(--im-warn-border);color:#92400e;
+}
+
+/* Footer */
+.acp-modal-footer{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
+  padding:12px 18px 14px;flex-shrink:0;background:#fff;border-top:1px solid var(--im-border);
+}
+.product-viewport.narrow .acp-modal-footer{padding:10px 14px 12px}
+.acp-footer-left,.acp-footer-right{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.acp-modal-btn{
+  min-height:34px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;
+}
+.acp-modal-btn.secondary{border:1px solid var(--im-border-strong);background:#fff;color:var(--im-text)}
+.acp-modal-btn.secondary:hover:not(:disabled){background:var(--im-hover)}
+.acp-modal-btn.ghost{border:1px solid transparent;background:transparent;color:var(--im-text-muted);padding:0 10px}
+.acp-modal-btn.ghost:hover:not(:disabled){background:var(--im-hover);color:var(--im-text)}
+.acp-modal-btn.primary{border:1px solid var(--im-accent);background:var(--im-accent);color:#fff}
+.acp-modal-btn.primary:hover:not(:disabled){background:var(--im-accent-2)}
+.acp-modal-btn:disabled{opacity:.58;cursor:not-allowed}
+</style>
+</head>
+<body class="show-diff">
+
+<!-- ==================== OUTER REVIEW CHROME (OUTSIDE PRODUCT) ==================== -->
+<header class="review-topbar">
+  <div class="rv-row rv-row-between">
+    <div class="rv-brand">
+      <span class="rv-unit-pill">feat-1177</span>
+      <span>自定义 ACP 引擎先连后配、能力回执与模式选择 — 交互原型</span>
+    </div>
+    <div class="rv-legend">
+      <span class="rv-legend-item"><span class="lg-bg"></span>现有界面背景</span>
+      <span class="rv-legend-item"><span class="lg-diff"></span>本次新增或修改</span>
+      <span class="rv-legend-item"><span class="lg-demo"></span>仅演示控件</span>
+    </div>
+  </div>
+
+  <div class="rv-row rv-row-between">
+    <div class="rv-group">
+      <span class="rv-group-label">场景导航</span>
+      <div class="rv-nav" role="tablist" aria-label="原型场景">
+        <button class="rv-nav-btn" data-scene="drawer-only">0. 电脑详情抽屉</button>
+        <button class="rv-nav-btn active" data-scene="create-multi">1. 新建·多模式引擎</button>
+        <button class="rv-nav-btn" data-scene="create-nomodes">2. 新建·无模式引擎</button>
+        <button class="rv-nav-btn" data-scene="create-fail">3. 新建·失败与暂存</button>
+        <button class="rv-nav-btn" data-scene="edit-dirty">4. 编辑·单页与重探</button>
+        <button class="rv-nav-btn" data-scene="edit-repair">5. 编辑·修复失效模式</button>
+      </div>
+    </div>
+
+    <div class="rv-group">
+      <span class="rv-group-label demo-tag">仅演示</span>
+      <div class="rv-demo-seg" title="切换点击「测试并连接 / 重新探测」时的模拟探测结果">
+        <button class="rv-demo-seg-btn active" data-outcome="ready_multi">探活:英文带描述</button>
+        <button class="rv-demo-seg-btn" data-outcome="ready_compact">探活:仅ID无描述</button>
+        <button class="rv-demo-seg-btn" data-outcome="no_models_nomodes">探活:无模式</button>
+        <button class="rv-demo-seg-btn" data-outcome="auth_required">探活:未登录</button>
+        <button class="rv-demo-seg-btn" data-outcome="timeout">探活:超时</button>
+        <button class="rv-demo-seg-btn" data-outcome="not_found">探活:命令缺失</button>
+        <button class="rv-demo-seg-btn" data-outcome="handshake_failed">探活:握手失败</button>
+      </div>
+      <div class="rv-demo-seg" title="切换预览宽度">
+        <button class="rv-demo-seg-btn active" data-width="desktop">桌面 1240</button>
+        <button class="rv-demo-seg-btn" data-width="narrow">手机 390</button>
+      </div>
+      <label class="rv-switch">
+        <input type="checkbox" id="toggle-diff" checked>
+        <span class="rv-switch-track"></span>
+        <span>标出本次新增</span>
+      </label>
+      <button class="rv-demo-btn" id="btn-reset">重置状态</button>
+    </div>
+  </div>
+</header>
+
+<details class="rv-brief" open>
+  <summary>
+    <span>本原型用于判断哪些设计决定？（点此折叠 / 展开）</span>
+    <span style="font-size:11.5px;color:var(--rv-muted);font-weight:500">还原真实 /settings/nodes「我的电脑」+ 右侧 456px「电脑详情」抽屉（Desktop 本机卡片 / Onboarding 共享同一弹窗）</span>
+  </summary>
+  <div class="rv-brief-grid">
+    <div class="rv-decision">
+      <strong>决定 1 · 新建两阶段（先连接，后选模式）</strong>
+      新建首屏只填启动连接信息，彻底隐藏自由文本 Mode 并降噪 <code>acp:&lt;slug&gt;</code>，避免把 CLI <code>--flag</code> 误填成模式。
+    </div>
+    <div class="rv-decision">
+      <strong>决定 2 · 能力回执 + 真实 ACP 模式展示</strong>
+      探测成功后原样展示引擎上报的英文 <code>name</code>/<code>description</code> 单选卡片；无 <code>description</code> 自动收缩为单行紧凑卡片；无模式引擎不露空下拉并带 <code>--flag</code> 防呆。
+    </div>
+    <div class="rv-decision">
+      <strong>决定 3 · 失败留窗排障 + 未登录/超时暂存</strong>
+      探测失败置顶报错、不写盘、不关窗；仅未登录/超时提供次级「暂不验证，先保存配置」（标为不可用草稿，不冒充可用）。
+    </div>
+    <div class="rv-decision">
+      <strong>决定 4 · 编辑态单页表单（不分 Tab）+ 富下拉</strong>
+      编辑弹窗保持单页一屏看全 5 组字段，运行模式采用富下拉选择器（收起看当前模式，点开看完整说明，失效标红高亮）；改启动配置顶部提示，底栏保留唯一「重新探测」。
+    </div>
+  </div>
+  <div class="rv-boundary-note">
+    <strong>交互边界：</strong>可真实点开/关闭「电脑详情」抽屉、点击「+ 添加本地 ACP 引擎」或「编辑」、完整体验探测/切步/选模式/保存并实时更新 456px 抽屉内的引擎列表；左侧导航栏与其余卡片（离线电脑、浏览器连接、助手列表）仅作真实上下文背景。
+  </div>
+</details>
+
+<!-- ==================== AUTHENTIC CREWDEN PRODUCT VIEWPORT ==================== -->
+<div class="stage-outer">
+  <div class="product-viewport" id="product-viewport">
+
+    <!-- Real Crewden Left Navigation Rail (88px, #f7f5fc) -->
+    <header class="im-shell-rail" aria-hidden="true">
+      <div class="im-shell-brand-link" title="Crewden">
+        <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+          <path d="M16 4c6.627 0 12 4.925 12 11s-5.373 11-12 11c-2.1 0-4.07-.5-5.78-1.37L5 26l1.38-4.38C4.88 19.77 4 17.48 4 15 4 8.925 9.373 4 16 4Z" fill="#6b43d8" opacity=".16"/>
+          <circle cx="12.5" cy="14.5" r="2.2" fill="#6b43d8"/>
+          <circle cx="19.5" cy="14.5" r="2.2" fill="#6b43d8"/>
+          <path d="M12.5 19.2c1 1.2 2.2 1.8 3.5 1.8s2.5-.6 3.5-1.8" stroke="#6b43d8" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <nav class="im-shell-tabs">
+        <div class="im-shell-tab">
+          <svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.5 7.5L4 20.5l1.2-4.2A8.5 8.5 0 1 1 21 12Z"/></svg>
+          <span>聊天</span>
+        </div>
+        <div class="im-shell-tab">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.5A4.5 4.5 0 0 1 21 19"/></svg>
+          <span>团队</span>
+        </div>
+        <div class="im-shell-tab">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+          <span>任务</span>
+        </div>
+        <div class="im-shell-tab">
+          <svg viewBox="0 0 24 24"><path d="M12 3v3m-6 6h12a3 3 0 0 1 3 3v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a3 3 0 0 1 3-3Z"/><circle cx="9.5" cy="15.5" r="1"/><circle cx="14.5" cy="15.5" r="1"/></svg>
+          <span>助手</span>
+        </div>
+      </nav>
+      <div class="im-rail-avatar">陈</div>
+    </header>
+
+    <!-- Real Crewden /settings/nodes Page (.computers-page) -->
+    <div class="computers-page">
+      <main class="computers-frame">
+        <span class="computers-back">
+          <svg class="node-icon" style="width:15px" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>
+          我的
+        </span>
+        <header class="computers-heading">
+          <div>
+            <h1>我的电脑</h1>
+            <p>共 2 台 · 1 台在线</p>
+          </div>
+          <button type="button" class="node-button">
+            <svg class="node-icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            连接电脑
+          </button>
+        </header>
+
+        <div class="computers-list-label">
+          <span>运行助手的电脑</span>
+          <span>仅你可见</span>
+        </div>
+
+        <article class="computer-card">
+          <div class="computer-main">
+            <span class="node-computer-icon">
+              <svg class="node-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="1.5"/><path d="M2 19h20M9 16v3m6-3v3"/></svg>
+            </span>
+            <div class="computer-identity">
+              <h2><button type="button" id="open-drawer-title">Studio Mac</button></h2>
+              <div class="computer-metadata">
+                <span class="node-status online"><i></i>在线</span>
+                <span>·</span>
+                <span>2 个助手</span>
+              </div>
+            </div>
+            <button type="button" class="computer-detail-link" id="open-drawer-btn">
+              <span>详情</span>
+              <svg class="node-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+          </div>
+        </article>
+
+        <article class="computer-card offline">
+          <div class="computer-main">
+            <span class="node-computer-icon">
+              <svg class="node-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="1.5"/><path d="M2 19h20M9 16v3m6-3v3"/></svg>
+            </span>
+            <div class="computer-identity">
+              <h2><button type="button" disabled style="cursor:default">MacBook Air</button></h2>
+              <div class="computer-metadata">
+                <span class="node-status"><i></i>离线</span>
+                <span>·</span>
+                <span>1 个助手</span>
+              </div>
+            </div>
+            <button type="button" class="computer-detail-link" disabled style="opacity:.5;cursor:default">
+              <span>详情</span>
+              <svg class="node-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+          </div>
+          <p class="computer-offline-note">上次在线于 2 小时前 · 启动电脑上的 Crewden 即可重新连接</p>
+        </article>
+
+        <p class="computers-help">
+          <svg class="node-icon" viewBox="0 0 24 24"><path d="M5 17C1 9 9 4 20 4c0 11-5 17-12 14M4 21 15 10"/></svg>
+          在电脑上保持 Crewden 运行，助手才能继续工作。
+        </p>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Bar (390px mode only) -->
+    <nav class="im-shell-bottombar" aria-hidden="true">
+      <div class="im-bottomtab"><span class="im-bottomtab-icon"><svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.5 7.5L4 20.5l1.2-4.2A8.5 8.5 0 1 1 21 12Z"/></svg></span><span>聊天</span></div>
+      <div class="im-bottomtab"><span class="im-bottomtab-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/></svg></span><span>团队</span></div>
+      <div class="im-bottomtab"><span class="im-bottomtab-icon"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></span><span>任务</span></div>
+      <div class="im-bottomtab"><span class="im-bottomtab-icon"><svg viewBox="0 0 24 24"><path d="M12 3v3m-6 6h12a3 3 0 0 1 3 3v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a3 3 0 0 1 3-3Z"/></svg></span><span>助手</span></div>
+      <div class="im-bottomtab active"><span class="im-bottomtab-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg></span><span>我的</span></div>
+    </nav>
+
+    <!-- Real Right-Hand 456px NodeDetails Drawer (.node-drawer) -->
+    <div class="node-drawer-overlay" id="drawer-overlay"></div>
+    <aside class="node-drawer" id="node-drawer" aria-label="电脑详情">
+      <header class="node-drawer-head">
+        <h2>电脑详情</h2>
+        <button type="button" class="node-icon-button" id="btn-close-drawer" aria-label="返回电脑列表">
+          <span class="node-mobile-back"><svg class="node-icon" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></span>
+          <span class="node-desktop-close"><svg class="node-icon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></span>
+        </button>
+      </header>
+      <div class="node-drawer-body" id="drawer-body">
+        <div class="node-detail-identity">
+          <span class="node-computer-icon">
+            <svg class="node-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="1.5"/><path d="M2 19h20M9 16v3m6-3v3"/></svg>
+          </span>
+          <div>
+            <h3>Studio Mac</h3>
+            <span class="node-status online"><i></i>在线</span>
+          </div>
+          <button type="button" class="node-button text">重命名</button>
+        </div>
+
+        <div class="node-detail-row"><span>版本</span><span>0.9.4</span></div>
+        <div class="node-detail-row"><span>最后在线</span><span>2026/12/26 18:52</span></div>
+
+        <div class="chrome-row">
+          <span class="chrome-symbol">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/></svg>
+          </span>
+          <div class="chrome-copy">
+            <div class="chrome-title">日常 Chrome 浏览器 <span>已连接</span></div>
+            <p>助手可在你授权时复用本机 Chrome 标签页</p>
+          </div>
+          <button type="button" class="chrome-btn">管理</button>
+        </div>
+
+        <!-- Real NodeRuntimeSettingsSection inside the 456px drawer -->
+        <section class="node-runtime-section">
+          <div class="node-runtime-head">
+            <h4 class="node-runtime-title">后台执行引擎与审批模型</h4>
+            <div class="node-runtime-head-actions">
+              <button type="button" class="browser-pairing-btn" id="bg-add-acp">+ 添加本地 ACP 引擎</button>
+              <button type="button" class="browser-pairing-btn" id="bg-refresh">刷新模型</button>
+            </div>
+          </div>
+          <p class="node-runtime-sub">选择全局助手可用的执行引擎和工具自动审批模型。修改后立即生效。</p>
+
+          <div id="bg-notice"></div>
+          <div class="node-runtime-list" id="bg-engine-list"></div>
+
+          <div class="node-runtime-field">
+            <label for="drawer-approval-model">工具审批模型</label>
+            <select id="drawer-approval-model" class="node-runtime-select">
+              <option>跟随各助手自身模型（默认）</option>
+              <option>DeepSeek Chat (deepseek:chat)</option>
+            </select>
+            <span class="node-runtime-meta">开启自动审批策略时用于判断命令/文件操作是否放行。</span>
+          </div>
+        </section>
+
+        <h4 class="node-section-title">这台电脑上的助手</h4>
+        <div class="node-detail-row"><span class="node-assistant"><span class="node-assistant-avatar">P</span>个人助手</span></div>
+        <div class="node-detail-row"><span class="node-assistant"><span class="node-assistant-avatar">研</span>研发协作助手</span></div>
+      </div>
+    </aside>
+
+    <!-- Interactive Custom ACP Modal (centered over viewport & drawer, z-index 40) -->
+    <div class="acp-modal-backdrop" id="modal-backdrop" style="display:none">
+      <div class="acp-modal-dialog" role="dialog" aria-modal="true" id="modal-dialog"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // Authentic ACP v1 SessionMode payloads (verbatim English strings returned by real ACP engines)
+  const CLAUDE_MODES = [
+    { id: 'default', name: 'Default', description: 'Ask before edits and shell commands, per your permission settings.' },
+    { id: 'acceptEdits', name: 'Accept Edits', description: 'Automatically approve file edits in the workspace; still ask before shell commands.' },
+    { id: 'plan', name: 'Plan', description: 'Read-only analysis and planning without modifying files or running commands.' },
+    { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands automatically via the safety classifier.' },
+    { id: 'bypassPermissions', name: 'Bypass Permissions', description: 'Skip all tool permission checks. Use only in trusted or isolated workspaces.' },
+  ];
+
+  // Minimal ACP wrapper reporting mode IDs without description (name omitted or identical to id)
+  const OPENCODE_MODES = [
+    { id: 'code' },
+    { id: 'plan', name: 'plan' },
+    { id: 'architect' },
+  ];
+
+  function createInitialEngines() {
+    return [
+      {
+        runtime: 'dsh', source: 'builtin', display_name: '内置执行引擎（DSH）',
+        enabled: true, available: true, meta: '已发现 6 个模型 · 默认 deepseek:reasoner',
+      },
+      {
+        runtime: 'codex', source: 'builtin', display_name: 'Codex CLI',
+        enabled: true, available: true, meta: '已发现 4 个模型 · 默认 gpt-5.4',
+      },
+      {
+        runtime: 'acp:opencode', source: 'custom_acp', display_name: 'OpenCode',
+        enabled: true, available: true,
+        model_count: 3, default_model: 'opencode-pro',
+        resolved_path: '/opt/homebrew/bin/opencode',
+        detail: '已发现 3 个模型 · 默认 opencode-pro',
+        acp: {
+          command: 'opencode',
+          args: ['acp'],
+          mode: 'code',
+          env_keys: ['OPENCODE_API_KEY'],
+          available_modes: OPENCODE_MODES,
+          default_mode: 'code',
+        },
+      },
+      {
+        runtime: 'acp:claude-legacy', source: 'custom_acp', display_name: 'Claude Code ACP',
+        enabled: true, available: false,
+        model_count: 0, default_model: null,
+        resolved_path: '/Users/dev/.local/bin/claude-code-acp',
+        detail: '配置的模式 "--allow-dangerously-skip-permissions" 不受支持（可选：default, acceptEdits, plan, auto, bypassPermissions）',
+        acp: {
+          command: 'claude-code-acp',
+          args: [],
+          mode: '--allow-dangerously-skip-permissions',
+          env_keys: ['ANTHROPIC_BASE_URL'],
+          available_modes: CLAUDE_MODES,
+          default_mode: 'default',
+        },
+      },
+    ];
+  }
+
+  let engines = createInitialEngines();
+  let drawerOpen = true;
+  let bgNotice = null;
+  let mockOutcome = 'ready_multi';
+  let currentScene = 'create-multi';
+  let modal = null;
+
+  function slugify(raw) {
+    return raw.trim().toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^[^a-z0-9]+/, '')
+      .replace(/-+$/, '')
+      .slice(0, 64);
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function openCreateModal(preset = {}) {
+    drawerOpen = true;
+    const name = preset.displayName ?? '';
+    modal = {
+      kind: 'create',
+      step: preset.step ?? 1,
+      displayName: name,
+      slug: preset.slug ?? slugify(name),
+      slugTouched: Boolean(preset.slug),
+      slugExpanded: false,
+      command: preset.command ?? '',
+      argsText: preset.argsText ?? '',
+      newEnvRows: preset.newEnvRows ?? [],
+      existingEnvRows: [],
+      mode: preset.mode ?? '',
+      manualModeOpen: Boolean(preset.manualModeOpen),
+      probing: false,
+      saving: false,
+      probeResult: preset.probeResult ?? null,
+      error: preset.error ?? null,
+    };
+    renderAll();
+  }
+
+  function openEditModal(engine, preset = {}) {
+    drawerOpen = true;
+    const existingEnvRows = (engine.acp.env_keys || []).map((key) => ({
+      key, overwriteValue: '', markedDelete: false,
+    }));
+    const baselineCommand = engine.acp.command;
+    const baselineArgs = (engine.acp.args || []).join('\n');
+    modal = {
+      kind: 'edit',
+      modeMenuOpen: Boolean(preset.modeMenuOpen),
+      runtimeId: engine.runtime,
+      displayName: engine.display_name,
+      command: preset.command ?? baselineCommand,
+      argsText: preset.argsText ?? baselineArgs,
+      baselineCommand,
+      baselineArgs,
+      existingEnvRows,
+      newEnvRows: [],
+      mode: engine.acp.mode ?? '',
+      availableModes: engine.acp.available_modes || [],
+      defaultMode: engine.acp.default_mode ?? null,
+      resolvedPath: engine.resolved_path,
+      modelSummary: engine.available ? engine.detail : null,
+      manualModeOpen: false,
+      probing: false,
+      saving: false,
+      probeResult: null,
+      error: null,
+    };
+    renderAll();
+  }
+
+  function isEditLaunchDirty() {
+    if (!modal || modal.kind !== 'edit') return false;
+    if (modal.command.trim() !== modal.baselineCommand.trim()) return true;
+    if (modal.argsText.trim() !== modal.baselineArgs.trim()) return true;
+    if (modal.existingEnvRows.some((r) => r.markedDelete || r.overwriteValue.length > 0)) return true;
+    if (modal.newEnvRows.some((r) => r.key.trim() || r.value.length > 0)) return true;
+    return false;
+  }
+
+  function buildSimulatedProbe(outcomeKey, cmd) {
+    const resolved = cmd.includes('/') ? cmd : `/usr/local/bin/${cmd || 'my-acp'}`;
+    if (outcomeKey === 'ready_multi') {
+      return {
+        outcome: 'ready', available: true, resolved_path: resolved,
+        detail: 'ACP v1 握手成功 · 已发现 4 个可用模型（默认 claude-sonnet-4-6）',
+        default_model: 'claude-sonnet-4-6',
+        models: [
+          { id: 'claude-sonnet-4-6', is_default: true },
+          { id: 'claude-opus-4-6' },
+          { id: 'claude-haiku-4-5' },
+          { id: 'claude-sonnet-4-5' },
+        ],
+        available_modes: CLAUDE_MODES,
+        default_mode: 'default',
+      };
+    }
+    if (outcomeKey === 'ready_compact') {
+      return {
+        outcome: 'ready', available: true, resolved_path: resolved,
+        detail: 'ACP v1 握手成功 · 已发现 3 个可用模型（默认 opencode-pro）',
+        default_model: 'opencode-pro',
+        models: [{ id: 'opencode-pro', is_default: true }, { id: 'opencode-fast' }, { id: 'opencode-mini' }],
+        available_modes: OPENCODE_MODES,
+        default_mode: 'code',
+      };
+    }
+    if (outcomeKey === 'no_models_nomodes') {
+      return {
+        outcome: 'no_models', available: true, resolved_path: resolved,
+        detail: 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型',
+        default_model: null, models: [], available_modes: [], default_mode: null,
+      };
+    }
+    if (outcomeKey === 'auth_required') {
+      return {
+        outcome: 'auth_required', available: false, resolved_path: resolved,
+        detail: '引擎尚未完成登录认证，请先在节点终端执行登录后再重新测试（401 authentication required）',
+        default_model: null, models: [], available_modes: [], default_mode: null,
+      };
+    }
+    if (outcomeKey === 'timeout') {
+      return {
+        outcome: 'timeout', available: false, resolved_path: resolved,
+        detail: '引擎检测超时（>30s，等待 session/new），可重新检测；若持续超时，请检查引擎启动或登录状态。',
+        default_model: null, models: [], available_modes: [], default_mode: null,
+      };
+    }
+    if (outcomeKey === 'not_found') {
+      return {
+        outcome: 'not_found', available: false, resolved_path: null,
+        detail: `未在节点 PATH 中找到可执行命令 "${cmd}"（ENOENT），请检查命令名称或填写绝对路径。`,
+        default_model: null, models: [], available_modes: [], default_mode: null,
+      };
+    }
+    return {
+      outcome: 'handshake_failed', available: false, resolved_path: resolved,
+      detail: 'ACP v1 握手失败：子进程异常退出（exit code 2 · unknown flag "--bad-flag"）',
+      default_model: null, models: [], available_modes: [], default_mode: null,
+    };
+  }
+
+  function runProbe() {
+    if (!modal || modal.probing || modal.saving) return;
+    if (!modal.displayName.trim()) { modal.error = '请先填写引擎显示名称。'; renderModal(); return; }
+    if (!modal.command.trim()) { modal.error = '请先填写本地可执行命令或绝对路径。'; renderModal(); return; }
+    modal.error = null;
+    modal.probing = true;
+    renderModal();
+
+    setTimeout(() => {
+      if (!modal) return;
+      const result = buildSimulatedProbe(mockOutcome, modal.command.trim());
+      modal.probing = false;
+      modal.probeResult = result;
+      if (modal.kind === 'create') {
+        if (result.available) {
+          modal.step = 2;
+          if (modal.mode && !result.available_modes.some((m) => m.id === modal.mode)) modal.mode = '';
+        }
+      } else if (result.available) {
+        modal.availableModes = result.available_modes;
+        modal.defaultMode = result.default_mode;
+        modal.resolvedPath = result.resolved_path;
+        modal.modelSummary = result.models.length > 0
+          ? `已发现 ${result.models.length} 个模型${result.default_model ? ` · 默认 ${result.default_model}` : ''}`
+          : result.detail;
+        modal.baselineCommand = modal.command;
+        modal.baselineArgs = modal.argsText;
+      }
+      renderModal();
+    }, 520);
+  }
+
+  function saveModal({ skipProbe = false } = {}) {
+    if (!modal || modal.probing || modal.saving) return;
+    if (!modal.displayName.trim() || !modal.command.trim()) {
+      modal.error = '请填写显示名称与可执行命令。'; renderModal(); return;
+    }
+    const runtimeId = modal.kind === 'create'
+      ? `acp:${(modal.slug.trim() || slugify(modal.displayName) || 'custom-acp')}`
+      : modal.runtimeId;
+    const args = modal.argsText.split(/\r?\n/).filter((l) => l.length > 0);
+    const modeVal = modal.mode.trim() || null;
+
+    modal.saving = true;
+    modal.error = null;
+    renderModal();
+
+    setTimeout(() => {
+      if (!modal) return;
+      if (!skipProbe && modal.kind === 'edit' && isEditLaunchDirty() && ['not_found', 'auth_required', 'handshake_failed'].includes(mockOutcome)) {
+        const failed = buildSimulatedProbe(mockOutcome, modal.command.trim());
+        modal.saving = false;
+        modal.probeResult = failed;
+        modal.error = `配置已保存，但探测未通过：${failed.detail}（已留在弹窗以便当场修正）`;
+        renderModal();
+        return;
+      }
+
+      const probe = modal.probeResult;
+      const availableModes = modal.kind === 'create' ? (probe?.available_modes || []) : (modal.availableModes || []);
+      const defaultMode = modal.kind === 'create' ? (probe?.default_mode ?? null) : (modal.defaultMode ?? null);
+
+      if (!skipProbe && modeVal && availableModes.length > 0 && !availableModes.some((m) => m.id === modeVal)) {
+        modal.saving = false;
+        modal.modeMenuOpen = true;
+        modal.error = `模式 "${modeVal}" 不受该引擎支持，请改选下方有效模式或「跟随引擎默认」。`;
+        renderModal();
+        return;
+      }
+
+      const envKeys = [
+        ...modal.existingEnvRows.filter((r) => !r.markedDelete).map((r) => r.key),
+        ...modal.newEnvRows.map((r) => r.key.trim()).filter(Boolean),
+      ];
+      const isAvailable = !skipProbe;
+      const modelCount = probe?.models?.length ?? (modal.kind === 'edit' ? 4 : 0);
+      const defaultModel = probe?.default_model ?? (modal.kind === 'edit' ? 'claude-sonnet-4-6' : null);
+
+      const nextItem = {
+        runtime: runtimeId, source: 'custom_acp', display_name: modal.displayName.trim(),
+        enabled: !skipProbe, available: isAvailable,
+        model_count: modelCount, default_model: defaultModel,
+        resolved_path: probe?.resolved_path ?? modal.resolvedPath ?? `/usr/local/bin/${modal.command.trim()}`,
+        detail: skipProbe
+          ? (probe?.detail || '已暂存配置草稿，尚未完成连接探测；在终端就绪后点击刷新模型即可启用')
+          : (modelCount > 0
+            ? `已发现 ${modelCount} 个模型${defaultModel ? ` · 默认 ${defaultModel}` : ''}`
+            : 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型'),
+        acp: {
+          command: modal.command.trim(), args, mode: modeVal,
+          env_keys: [...new Set(envKeys)],
+          available_modes: availableModes, default_mode: defaultMode,
+        },
+      };
+
+      const idx = engines.findIndex((e) => e.runtime === runtimeId);
+      if (idx >= 0) engines[idx] = nextItem;
+      else engines.push(nextItem);
+
+      bgNotice = skipProbe
+        ? { text: `已暂存「${nextItem.display_name}」草稿（当前未启用、未通过验证）；在终端完成登录后点击「刷新模型」或「编辑 → 重新探测」即可启用。`, warn: true }
+        : { text: `已保存并启用「${nextItem.display_name}」${modeVal ? `（模式：${modeVal}）` : '（引擎默认模式）'}，免重启即时生效。`, warn: false };
+
+      modal = null;
+      renderAll();
+    }, 260);
+  }
+
+  function renderBackground() {
+    document.getElementById('drawer-overlay').style.display = drawerOpen ? 'block' : 'none';
+    document.getElementById('node-drawer').style.display = drawerOpen ? 'flex' : 'none';
+
+    const noticeEl = document.getElementById('bg-notice');
+    noticeEl.innerHTML = bgNotice
+      ? `<div class="node-runtime-notice${bgNotice.warn ? ' warn' : ''}">${esc(bgNotice.text)}</div>`
+      : '';
+
+    const listEl = document.getElementById('bg-engine-list');
+    listEl.innerHTML = engines.map((item) => {
+      const isCustom = item.source === 'custom_acp';
+      const modeInvalid = isCustom && item.acp?.mode && (item.acp.available_modes?.length > 0) &&
+        !item.acp.available_modes.some((m) => m.id === item.acp.mode);
+      const modeOption = isCustom && item.acp?.mode
+        ? (item.acp.available_modes || []).find((m) => m.id === item.acp.mode)
+        : null;
+      const distinctModeName = modeOption?.name && modeOption.name.trim() && modeOption.name.trim() !== item.acp.mode
+        ? modeOption.name.trim()
+        : null;
+      const modePill = isCustom && item.acp?.mode && !modeInvalid
+        ? `<span class="node-runtime-mode-pill" data-diff="list-mode-pill">模式: ${esc(distinctModeName ? `${distinctModeName} (${item.acp.mode})` : item.acp.mode)}</span>`
+        : '';
+      const cmdLine = isCustom
+        ? `${item.acp.command}${item.acp.args.length ? ' ' + item.acp.args.join(' ') : ''}${item.acp.env_keys.length ? ` · ${item.acp.env_keys.length} 项密文环境变量` : ''}`
+        : '';
+
+      return `
+        <div class="node-runtime-row">
+          <label class="node-runtime-row-main">
+            <input type="checkbox" ${item.enabled ? 'checked' : ''} data-toggle-rt="${esc(item.runtime)}">
+            <div class="node-runtime-row-body">
+              <div class="node-runtime-row-top">
+                <span class="node-runtime-name">${esc(item.display_name)}</span>
+                ${isCustom ? `<code class="node-runtime-id-tag">${esc(item.runtime)}</code>` : ''}
+                <span class="browser-pairing-chip ${item.available ? 'online' : 'warn'}">${item.available ? '可用' : '不可用'}</span>
+                ${modePill}
+              </div>
+              <span class="node-runtime-meta${!item.available ? ' err-text' : ''}">${esc(isCustom ? item.detail : item.meta)}</span>
+              ${cmdLine ? `<span class="node-runtime-meta node-runtime-cmd-meta">${esc(cmdLine)}</span>` : ''}
+            </div>
+          </label>
+          ${isCustom ? `
+            <div class="node-runtime-row-controls">
+              <button type="button" class="node-runtime-inline-btn" data-edit-rt="${esc(item.runtime)}">编辑</button>
+              <button type="button" class="node-runtime-inline-btn danger-subtle" data-del-rt="${esc(item.runtime)}">删除</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-edit-rt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = engines.find((e) => e.runtime === btn.dataset.editRt);
+        if (target) openEditModal(target);
+      });
+    });
+    listEl.querySelectorAll('[data-del-rt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        engines = engines.filter((e) => e.runtime !== btn.dataset.delRt);
+        bgNotice = { text: '已移除该自定义 ACP 引擎。', warn: false };
+        renderBackground();
+      });
+    });
+    listEl.querySelectorAll('[data-toggle-rt]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const target = engines.find((e) => e.runtime === cb.dataset.toggleRt);
+        if (target) target.enabled = cb.checked;
+      });
+    });
+  }
+
+  function renderModeSelector({ availableModes, defaultMode, selectedMode, allowManualFallback }) {
+    const hasModes = availableModes && availableModes.length > 0;
+    if (hasModes) {
+      const defaultInfo = defaultMode ? availableModes.find((m) => m.id === defaultMode) : null;
+      const defaultDistinctName = defaultInfo?.name && defaultInfo.name.trim() && defaultInfo.name.trim() !== defaultMode
+        ? defaultInfo.name.trim() : null;
+      const defaultLabel = defaultMode
+        ? `当前默认：${defaultDistinctName ? `${defaultDistinctName} (${defaultMode})` : defaultMode}`
+        : '跟随该引擎出厂默认行为';
+
+      return `
+        <div class="acp-mode-section" data-diff="mode-radio-cards">
+          <div class="acp-mode-section-head">
+            <span class="acp-mode-section-title">运行模式（ACP Mode）</span>
+            <span class="acp-modal-hint">原样展示引擎上报的能力与说明</span>
+          </div>
+          <div class="acp-mode-list" role="radiogroup" aria-label="运行模式">
+            <label class="acp-mode-card${selectedMode === '' ? ' selected' : ''}">
+              <input type="radio" name="acp-mode" value="" ${selectedMode === '' ? 'checked' : ''}>
+              <div class="acp-mode-card-body">
+                <div class="acp-mode-card-top">
+                  <span class="acp-mode-card-name">跟随引擎默认</span>
+                  <span class="acp-mode-default-badge">${esc(defaultLabel)}</span>
+                </div>
+                <span class="acp-mode-card-desc">不强制覆盖会话模式，每次启动沿用该引擎自身默认设置。</span>
+              </div>
+            </label>
+            ${availableModes.map((opt) => {
+              const hasDistinctName = Boolean(opt.name && opt.name.trim() && opt.name.trim() !== opt.id);
+              const hasDesc = Boolean(opt.description && opt.description.trim());
+              return `
+              <label class="acp-mode-card${selectedMode === opt.id ? ' selected' : ''}${!hasDesc ? ' compact' : ''}">
+                <input type="radio" name="acp-mode" value="${esc(opt.id)}" ${selectedMode === opt.id ? 'checked' : ''}>
+                <div class="acp-mode-card-body">
+                  <div class="acp-mode-card-top">
+                    ${hasDistinctName
+                      ? `<span class="acp-mode-card-name">${esc(opt.name)}</span><code class="acp-mode-card-id">${esc(opt.id)}</code>`
+                      : `<code class="acp-mode-card-id primary-only">${esc(opt.id)}</code>`}
+                    ${defaultMode === opt.id ? '<span class="acp-mode-default-badge">引擎默认</span>' : ''}
+                  </div>
+                  ${hasDesc ? `<span class="acp-mode-card-desc">${esc(opt.description)}</span>` : ''}
+                </div>
+              </label>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const flagLike = selectedMode.trim().startsWith('-');
+    return `
+      <div class="acp-mode-section" data-diff="no-modes-section">
+        <div class="acp-mode-section-head">
+          <span class="acp-mode-section-title">运行模式</span>
+        </div>
+        <div class="acp-no-modes-box">
+          该引擎未上报可选运行模式，派工与对话时将直接使用引擎默认模式。
+          ${allowManualFallback ? `
+            <details class="acp-advanced-details" ${modal.manualModeOpen || selectedMode ? 'open' : ''}>
+              <summary>高级：手动指定模式 ID（通常无需填写）</summary>
+              <div class="acp-advanced-inner">
+                <input type="text" class="acp-modal-input acp-modal-mono" id="inp-manual-mode"
+                  value="${esc(selectedMode)}" placeholder="仅填 ACP session/set_mode 模式名，留空保持默认">
+                <span class="acp-modal-hint">这是 ACP 协议会话模式名称，不是 CLI 命令行参数（命令行 <code>--flag</code> 请填在启动参数中）。</span>
+                ${flagLike ? `
+                  <div class="acp-flag-warn" data-diff="flag-guard">
+                    检测到以 <code>-</code> 开头的值（<code>${esc(selectedMode.trim())}</code>），这通常是命令行启动参数而非 ACP 模式名，请填写在「启动参数」框中。
+                  </div>
+                ` : ''}
+              </div>
+            </details>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderEditModeDropdown({ availableModes, defaultMode, selectedMode }) {
+    const hasModes = availableModes && availableModes.length > 0;
+    const isInvalidSaved = Boolean(selectedMode) && hasModes && !availableModes.some((m) => m.id === selectedMode);
+    if (!hasModes) return renderModeSelector({ availableModes, defaultMode, selectedMode, allowManualFallback: true });
+
+    const defaultInfo = defaultMode ? availableModes.find((m) => m.id === defaultMode) : null;
+    const defaultDistinctName = defaultInfo?.name && defaultInfo.name.trim() && defaultInfo.name.trim() !== defaultMode
+      ? defaultInfo.name.trim() : null;
+    const defaultLabel = defaultMode
+      ? `默认：${defaultDistinctName ? `${defaultDistinctName} (${defaultMode})` : defaultMode}`
+      : '引擎默认';
+    const selectedOpt = selectedMode ? availableModes.find((m) => m.id === selectedMode) : null;
+    const selectedDistinctName = selectedOpt?.name && selectedOpt.name.trim() && selectedOpt.name.trim() !== selectedOpt.id
+      ? selectedOpt.name.trim() : null;
+
+    return `
+      <div class="acp-modal-field" data-diff="edit-mode-dropdown">
+        <div class="acp-mode-section-head">
+          <label>运行模式（ACP Mode）</label>
+          <span class="acp-modal-hint">来自引擎探测能力（${availableModes.length} 项可选）</span>
+        </div>
+        <div class="acp-mode-dropdown">
+          <button type="button" class="acp-mode-trigger${modal.modeMenuOpen ? ' open' : ''}${isInvalidSaved ? ' invalid' : ''}" id="btn-mode-trigger" aria-expanded="${modal.modeMenuOpen ? 'true' : 'false'}">
+            <div class="acp-mode-trigger-main">
+              <div class="acp-mode-trigger-top">
+                ${isInvalidSaved ? `
+                  <code class="acp-mode-card-id primary-only" style="color:var(--im-danger);background:var(--im-danger-bg)">${esc(selectedMode)}</code>
+                  <span class="browser-pairing-chip warn" style="background:var(--im-danger-bg);color:var(--im-danger)">不受支持 · 请重选</span>
+                ` : selectedMode === '' ? `
+                  <span class="acp-mode-card-name">跟随引擎默认</span>
+                  <span class="acp-mode-default-badge">${esc(defaultLabel)}</span>
+                ` : `
+                  ${selectedDistinctName
+                    ? `<span class="acp-mode-card-name">${esc(selectedDistinctName)}</span><code class="acp-mode-card-id">${esc(selectedOpt.id)}</code>`
+                    : `<code class="acp-mode-card-id primary-only">${esc(selectedMode)}</code>`}
+                  ${defaultMode === selectedMode ? '<span class="acp-mode-default-badge">引擎默认</span>' : ''}
+                `}
+              </div>
+              ${!isInvalidSaved && selectedOpt?.description ? `<span class="acp-mode-trigger-desc">${esc(selectedOpt.description)}</span>` : ''}
+            </div>
+            <span class="acp-mode-chevron">${modal.modeMenuOpen ? '▲' : '▼'}</span>
+          </button>
+
+          ${modal.modeMenuOpen ? `
+            <div class="acp-mode-menu" role="listbox" aria-label="选择运行模式">
+              <button type="button" class="acp-mode-option${selectedMode === '' ? ' selected' : ''}" data-pick-mode="">
+                <div class="acp-mode-card-body">
+                  <div class="acp-mode-card-top">
+                    <span class="acp-mode-card-name">跟随引擎默认</span>
+                    <span class="acp-mode-default-badge">${esc(defaultLabel)}</span>
+                  </div>
+                  <span class="acp-mode-card-desc">不强制覆盖会话模式，沿用该引擎自身默认设置。</span>
+                </div>
+                ${selectedMode === '' ? '<span class="acp-mode-option-check">✓</span>' : ''}
+              </button>
+              ${availableModes.map((opt) => {
+                const hasDistinct = Boolean(opt.name && opt.name.trim() && opt.name.trim() !== opt.id);
+                const hasDesc = Boolean(opt.description && opt.description.trim());
+                return `
+                <button type="button" class="acp-mode-option${selectedMode === opt.id ? ' selected' : ''}" data-pick-mode="${esc(opt.id)}">
+                  <div class="acp-mode-card-body">
+                    <div class="acp-mode-card-top">
+                      ${hasDistinct
+                        ? `<span class="acp-mode-card-name">${esc(opt.name)}</span><code class="acp-mode-card-id">${esc(opt.id)}</code>`
+                        : `<code class="acp-mode-card-id primary-only">${esc(opt.id)}</code>`}
+                      ${defaultMode === opt.id ? '<span class="acp-mode-default-badge">引擎默认</span>' : ''}
+                    </div>
+                    ${hasDesc ? `<span class="acp-mode-card-desc">${esc(opt.description)}</span>` : ''}
+                  </div>
+                  ${selectedMode === opt.id ? '<span class="acp-mode-option-check">✓</span>' : ''}
+                </button>`;
+              }).join('')}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderEnvSection() {
+    return `
+      <div class="acp-modal-field">
+        <div class="acp-modal-env-head">
+          <label>专属环境变量（仅注入该引擎进程）</label>
+          <button type="button" class="acp-modal-link-btn" id="btn-add-env">+ 添加环境变量</button>
+        </div>
+        <span class="acp-modal-hint">仅保存在节点本机受保护的密文文件中，不回显明文；探测与运行时自动注入。</span>
+        ${modal.existingEnvRows.length > 0 ? `
+          <div class="acp-modal-env-list">
+            ${modal.existingEnvRows.map((row, idx) => `
+              <div class="acp-modal-env-row${row.markedDelete ? ' marked-delete' : ''}">
+                <div class="acp-modal-env-key-cell">
+                  <code class="acp-modal-env-key">${esc(row.key)}</code>
+                  <span class="acp-modal-env-badge">${row.markedDelete ? '保存后删除' : '已配置（已隐藏）'}</span>
+                </div>
+                <input type="password" class="acp-modal-input acp-modal-env-value" data-ex-env="${idx}"
+                  value="${esc(row.overwriteValue)}" ${row.markedDelete ? 'disabled' : ''} placeholder="留空保持不变，输入新值覆盖">
+                <button type="button" class="acp-modal-env-action" data-ex-del="${idx}">${row.markedDelete ? '撤销' : '删除'}</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        ${modal.newEnvRows.length > 0 ? `
+          <div class="acp-modal-env-list">
+            ${modal.newEnvRows.map((row, idx) => `
+              <div class="acp-modal-env-row">
+                <input type="text" class="acp-modal-input acp-modal-mono acp-modal-env-key-input" data-new-key="${idx}" value="${esc(row.key)}" placeholder="API_KEY">
+                <input type="password" class="acp-modal-input acp-modal-env-value" data-new-val="${idx}" value="${esc(row.value)}" placeholder="变量值（密文存储）">
+                <button type="button" class="acp-modal-env-action" data-new-del="${idx}">移除</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function renderProbeFailureBanner(probe) {
+    if (!probe || probe.available) return '';
+    const titleMap = {
+      not_found: '找不到可执行命令',
+      auth_required: '引擎尚未完成本机登录认证',
+      handshake_failed: 'ACP 协议握手失败',
+      timeout: '连接探测超时（>30s）',
+    };
+    const isDraftEligible = probe.outcome === 'auth_required' || probe.outcome === 'timeout';
+    const guideMap = {
+      not_found: '请检查上方「可执行命令」是否拼写正确，或填入完整绝对路径后点击重新测试。',
+      auth_required: '请先在节点电脑终端完成该 CLI 登录，再点击「重新测试」；也可以先暂存配置草稿，稍后再刷新启用。',
+      handshake_failed: '请检查「启动参数」与「专属环境变量」是否符合该引擎的 ACP stdio 启动要求。',
+      timeout: '首次冷启动较慢或引擎正在等待交互登录，可重新测试，或先暂存配置草稿稍后刷新。',
+    };
+    return `
+      <div class="acp-banner ${isDraftEligible ? 'warn' : 'error'}" role="alert" data-diff="probe-fail-banner">
+        <div class="acp-banner-head">${esc(titleMap[probe.outcome] || '探测未通过')}</div>
+        <div class="acp-banner-sub">${esc(probe.detail)}</div>
+        <div class="acp-banner-sub" style="opacity:.85">${esc(guideMap[probe.outcome] || '')}</div>
+      </div>
+    `;
+  }
+
+  function renderModal() {
+    const backdrop = document.getElementById('modal-backdrop');
+    const dialog = document.getElementById('modal-dialog');
+    if (!modal) {
+      backdrop.style.display = 'none';
+      dialog.innerHTML = '';
+      return;
+    }
+    backdrop.style.display = 'flex';
+
+    if (modal.kind === 'create') {
+      const slugVal = modal.slug || slugify(modal.displayName) || 'my-acp';
+      const cmdError = modal.probeResult && modal.probeResult.outcome === 'not_found';
+      const canSaveDraft = modal.probeResult && !modal.probeResult.available &&
+        (modal.probeResult.outcome === 'auth_required' || modal.probeResult.outcome === 'timeout');
+
+      dialog.innerHTML = `
+        <div class="acp-modal-header">
+          <div>
+            <div class="acp-modal-title-row"><h3 class="acp-modal-title">添加本地 ACP 引擎</h3></div>
+            <p class="acp-modal-subtitle">
+              ${modal.step === 1
+                ? '先连接并探测本机 ACP 引擎能力；验证通过后再确认运行模式并启用。'
+                : '引擎已连通，请确认运行模式后保存并免重启生效。'}
+            </p>
+          </div>
+          <button type="button" class="acp-modal-close" id="btn-modal-close" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="acp-stepper" data-diff="two-stage-stepper">
+          <div class="acp-step-item ${modal.step === 1 ? 'active' : 'done'}">
+            <span class="acp-step-num">${modal.step === 1 ? '1' : '✓'}</span>
+            <span>连接引擎</span>
+          </div>
+          <span class="acp-step-sep"></span>
+          <div class="acp-step-item ${modal.step === 2 ? 'active' : ''}">
+            <span class="acp-step-num">2</span>
+            <span>能力回执与模式</span>
+          </div>
+        </div>
+
+        <div class="acp-modal-body">
+          ${modal.step === 1 ? `
+            ${modal.probing ? `
+              <div class="acp-banner probing" role="status" data-diff="probe-progress">
+                <div class="acp-banner-head"><span><span class="acp-spinner"></span>正在启动进程并握手 ACP 协议…</span></div>
+                <div class="acp-banner-sub">不会写入正式配置；首次冷启动可能需要数秒。</div>
+              </div>
+            ` : ''}
+            ${!modal.probing && modal.probeResult && !modal.probeResult.available ? renderProbeFailureBanner(modal.probeResult) : ''}
+            ${modal.error ? `<div class="acp-banner error" role="alert"><div class="acp-banner-sub">${esc(modal.error)}</div></div>` : ''}
+
+            <div class="acp-modal-field">
+              <label for="inp-name">显示名称</label>
+              <input id="inp-name" class="acp-modal-input" type="text" value="${esc(modal.displayName)}"
+                placeholder="例如：Claude Code ACP、OpenCode" ${modal.probing ? 'disabled' : ''}>
+              <div class="acp-slug-inline" data-diff="deemphasized-slug">
+                <span>引擎标识：<code class="acp-slug-code">acp:${esc(slugVal)}</code>（创建后不可修改）</span>
+                <button type="button" class="acp-inline-link" id="btn-toggle-slug">${modal.slugExpanded ? '收起标识' : '修改标识'}</button>
+              </div>
+              ${modal.slugExpanded ? `
+                <div class="acp-slug-editor">
+                  <span class="acp-slug-prefix">acp:</span>
+                  <input id="inp-slug" class="acp-modal-input acp-modal-mono" type="text" value="${esc(modal.slug)}" placeholder="claude-acp">
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="acp-modal-field">
+              <label for="inp-cmd">可执行命令</label>
+              <input id="inp-cmd" class="acp-modal-input acp-modal-mono${cmdError ? ' field-error' : ''}" type="text"
+                value="${esc(modal.command)}" placeholder="例如：claude-code-acp 或 /usr/local/bin/opencode" ${modal.probing ? 'disabled' : ''}>
+            </div>
+
+            <div class="acp-modal-field">
+              <label for="inp-args">启动参数（每行一个参数，可选）</label>
+              <textarea id="inp-args" class="acp-modal-textarea acp-modal-mono" rows="2"
+                placeholder="acp&#10;--workspace-dir" ${modal.probing ? 'disabled' : ''}>${esc(modal.argsText)}</textarea>
+              <span class="acp-modal-hint">每行按字面量作为独立命令行参数传递；包含空格无需加引号。运行模式将在下一步探测后自动列出供选择。</span>
+            </div>
+
+            ${renderEnvSection()}
+          ` : `
+            <div class="acp-banner success" data-diff="capability-receipt">
+              <div class="acp-banner-head">
+                <span>✓ 已连通「${esc(modal.displayName)}」</span>
+                <code class="acp-slug-code">acp:${esc(slugVal)}</code>
+              </div>
+              <div class="acp-banner-sub">
+                ${modal.probeResult.models.length > 0
+                  ? `已发现 ${modal.probeResult.models.length} 个可用模型${modal.probeResult.default_model ? ` · 默认 ${modal.probeResult.default_model}` : ''}`
+                  : 'ACP v1 握手成功 · 未上报可选模型列表（派工时将使用引擎默认模型）'}
+              </div>
+              ${modal.probeResult.resolved_path ? `<div class="acp-banner-path">${esc(modal.probeResult.resolved_path)}</div>` : ''}
+            </div>
+
+            ${renderModeSelector({
+              availableModes: modal.probeResult.available_modes,
+              defaultMode: modal.probeResult.default_mode,
+              selectedMode: modal.mode,
+              allowManualFallback: true,
+            })}
+            ${modal.error ? `<div class="acp-banner error" role="alert"><div class="acp-banner-sub">${esc(modal.error)}</div></div>` : ''}
+          `}
+        </div>
+
+        <div class="acp-modal-footer">
+          <div class="acp-footer-left">
+            ${modal.step === 2 ? `
+              <button type="button" class="acp-modal-btn secondary" id="btn-back-step1" ${modal.saving ? 'disabled' : ''}>← 返回修改连接</button>
+            ` : (canSaveDraft ? `
+              <button type="button" class="acp-modal-btn secondary" id="btn-save-draft" data-diff="draft-save-btn" ${modal.saving ? 'disabled' : ''}>暂不验证，先保存配置</button>
+            ` : '')}
+          </div>
+          <div class="acp-footer-right">
+            <button type="button" class="acp-modal-btn ghost" id="btn-cancel" ${modal.probing || modal.saving ? 'disabled' : ''}>取消</button>
+            ${modal.step === 1 ? `
+              <button type="button" class="acp-modal-btn primary" id="btn-probe" data-diff="probe-primary-cta" ${modal.probing ? 'disabled' : ''}>
+                ${modal.probing ? '连接探测中…' : (modal.probeResult && !modal.probeResult.available ? '重新测试' : '测试并连接')}
+              </button>
+            ` : `
+              <button type="button" class="acp-modal-btn primary" id="btn-save-create" data-diff="save-enable-cta" ${modal.saving ? 'disabled' : ''}>
+                ${modal.saving ? '保存中…' : '保存并启用'}
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+    } else {
+      const dirtyLaunch = isEditLaunchDirty();
+      const cmdError = modal.probeResult && modal.probeResult.outcome === 'not_found';
+      const hasInvalidMode = Boolean(modal.mode) && modal.availableModes.length > 0 &&
+        !modal.availableModes.some((m) => m.id === modal.mode);
+
+      dialog.innerHTML = `
+        <div class="acp-modal-header">
+          <div>
+            <div class="acp-modal-title-row">
+              <h3 class="acp-modal-title">编辑本地 ACP 引擎</h3>
+              <code class="node-runtime-id-tag">${esc(modal.runtimeId)}</code>
+            </div>
+            <p class="acp-modal-subtitle">修改名称或切换运行模式可直接保存；变更启动配置后可点左下角「重新探测」刷新可用模式。</p>
+          </div>
+          <button type="button" class="acp-modal-close" id="btn-modal-close" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="acp-modal-body">
+          ${modal.probing ? `
+            <div class="acp-banner probing" role="status">
+              <div class="acp-banner-head"><span><span class="acp-spinner"></span>正在重新探测引擎能力（节点自动合并已存隐藏环境变量）…</span></div>
+            </div>
+          ` : ''}
+          ${!modal.probing && hasInvalidMode ? `
+            <div class="acp-banner error" data-diff="invalid-mode-alert">
+              <div class="acp-banner-head">当前已保存的模式不受此引擎支持</div>
+              <div class="acp-banner-sub">已存值 <code>${esc(modal.mode)}</code> 无效，请在下方「运行模式」中重新选择有效模式后保存。</div>
+            </div>
+          ` : ''}
+          ${!modal.probing && dirtyLaunch ? `
+            <div class="acp-banner warn" data-diff="edit-dirty-banner">
+              <div class="acp-banner-head"><span>启动配置已变更</span></div>
+              <div class="acp-banner-sub">建议点左下角「重新探测」验证并刷新模型与运行模式；未改动的隐藏环境变量会在节点侧自动沿用。</div>
+            </div>
+          ` : (!modal.probing && modal.probeResult && modal.probeResult.available ? `
+            <div class="acp-banner success" data-diff="edit-reprobed-receipt">
+              <div class="acp-banner-head"><span>✓ 已重新探测最新能力</span></div>
+              <div class="acp-banner-sub">${esc(modal.modelSummary || '握手成功')}</div>
+            </div>
+          ` : '')}
+          ${!modal.probing && modal.probeResult && !modal.probeResult.available ? renderProbeFailureBanner(modal.probeResult) : ''}
+          ${modal.error ? `<div class="acp-banner error" role="alert"><div class="acp-banner-sub">${esc(modal.error)}</div></div>` : ''}
+
+          <div class="acp-modal-field">
+            <label for="inp-name">显示名称</label>
+            <input id="inp-name" class="acp-modal-input" type="text" value="${esc(modal.displayName)}" ${modal.probing ? 'disabled' : ''}>
+          </div>
+
+          <div class="acp-modal-field">
+            <label for="inp-cmd">可执行命令</label>
+            <input id="inp-cmd" class="acp-modal-input acp-modal-mono${cmdError ? ' field-error' : ''}" type="text" value="${esc(modal.command)}" ${modal.probing ? 'disabled' : ''}>
+          </div>
+
+          <div class="acp-modal-field">
+            <label for="inp-args">启动参数（每行一个参数）</label>
+            <textarea id="inp-args" class="acp-modal-textarea acp-modal-mono" rows="2" ${modal.probing ? 'disabled' : ''}>${esc(modal.argsText)}</textarea>
+          </div>
+
+          ${renderEditModeDropdown({
+            availableModes: modal.availableModes,
+            defaultMode: modal.defaultMode,
+            selectedMode: modal.mode,
+          })}
+
+          ${renderEnvSection()}
+        </div>
+
+        <div class="acp-modal-footer">
+          <div class="acp-footer-left">
+            <button type="button" class="acp-modal-btn secondary" id="btn-reprobe-footer" data-diff="edit-reprobe-btn" ${modal.probing || modal.saving ? 'disabled' : ''}>
+              ${modal.probing ? '探测中…' : '重新探测'}
+            </button>
+          </div>
+          <div class="acp-footer-right">
+            <button type="button" class="acp-modal-btn ghost" id="btn-cancel" ${modal.probing || modal.saving ? 'disabled' : ''}>取消</button>
+            <button type="button" class="acp-modal-btn primary" id="btn-save-edit" ${modal.probing || modal.saving ? 'disabled' : ''}>
+              ${modal.saving ? '保存中…' : '保存更改'}
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    bindModalEvents();
+  }
+
+  function bindModalEvents() {
+    const close = () => { if (!modal?.probing && !modal?.saving) { modal = null; renderModal(); } };
+    document.getElementById('btn-modal-close')?.addEventListener('click', close);
+    document.getElementById('btn-cancel')?.addEventListener('click', close);
+
+    document.getElementById('inp-name')?.addEventListener('input', (e) => {
+      modal.displayName = e.target.value;
+      if (modal.kind === 'create' && !modal.slugTouched) {
+        modal.slug = slugify(modal.displayName);
+        const codeEl = document.querySelector('.acp-slug-code');
+        if (codeEl) codeEl.textContent = `acp:${modal.slug || 'my-acp'}`;
+      }
+    });
+    document.getElementById('btn-toggle-slug')?.addEventListener('click', () => {
+      modal.slugExpanded = !modal.slugExpanded;
+      renderModal();
+    });
+    document.getElementById('inp-slug')?.addEventListener('input', (e) => {
+      modal.slugTouched = true;
+      modal.slug = e.target.value;
+    });
+    document.getElementById('inp-cmd')?.addEventListener('input', (e) => {
+      modal.command = e.target.value;
+      if (modal.kind === 'edit') renderModalPreserveFocus('inp-cmd', e.target.selectionStart);
+    });
+    document.getElementById('inp-args')?.addEventListener('input', (e) => {
+      modal.argsText = e.target.value;
+      if (modal.kind === 'edit') renderModalPreserveFocus('inp-args', e.target.selectionStart);
+    });
+    document.getElementById('inp-manual-mode')?.addEventListener('input', (e) => {
+      modal.mode = e.target.value;
+      modal.manualModeOpen = true;
+      renderModalPreserveFocus('inp-manual-mode', e.target.selectionStart);
+    });
+    document.querySelectorAll('input[name="acp-mode"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        modal.mode = radio.value;
+        modal.error = null;
+        renderModal();
+      });
+    });
+    document.getElementById('btn-mode-trigger')?.addEventListener('click', () => {
+      modal.modeMenuOpen = !modal.modeMenuOpen;
+      renderModal();
+    });
+    document.querySelectorAll('[data-pick-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        modal.mode = btn.dataset.pickMode;
+        modal.modeMenuOpen = false;
+        modal.error = null;
+        renderModal();
+      });
+    });
+
+    document.getElementById('btn-add-env')?.addEventListener('click', () => {
+      modal.newEnvRows.push({ key: '', value: '' });
+      renderModal();
+    });
+    document.querySelectorAll('[data-ex-env]').forEach((inp) => {
+      inp.addEventListener('input', (e) => {
+        modal.existingEnvRows[Number(inp.dataset.exEnv)].overwriteValue = e.target.value;
+        if (modal.kind === 'edit') renderModalPreserveFocus(null);
+      });
+    });
+    document.querySelectorAll('[data-ex-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.exDel);
+        modal.existingEnvRows[idx].markedDelete = !modal.existingEnvRows[idx].markedDelete;
+        modal.existingEnvRows[idx].overwriteValue = '';
+        renderModal();
+      });
+    });
+    document.querySelectorAll('[data-new-key]').forEach((inp) => {
+      inp.addEventListener('input', (e) => { modal.newEnvRows[Number(inp.dataset.newKey)].key = e.target.value; });
+    });
+    document.querySelectorAll('[data-new-val]').forEach((inp) => {
+      inp.addEventListener('input', (e) => { modal.newEnvRows[Number(inp.dataset.newVal)].value = e.target.value; });
+    });
+    document.querySelectorAll('[data-new-del]').forEach((btn) => {
+      btn.addEventListener('click', () => { modal.newEnvRows.splice(Number(btn.dataset.newDel), 1); renderModal(); });
+    });
+
+    document.getElementById('btn-probe')?.addEventListener('click', runProbe);
+    document.getElementById('btn-reprobe-footer')?.addEventListener('click', runProbe);
+    document.getElementById('btn-back-step1')?.addEventListener('click', () => { modal.step = 1; modal.error = null; renderModal(); });
+    document.getElementById('btn-save-create')?.addEventListener('click', () => saveModal({ skipProbe: false }));
+    document.getElementById('btn-save-draft')?.addEventListener('click', () => saveModal({ skipProbe: true }));
+    document.getElementById('btn-save-edit')?.addEventListener('click', () => saveModal({ skipProbe: false }));
+  }
+
+  function renderModalPreserveFocus(id, caret) {
+    renderModal();
+    if (id) {
+      const el = document.getElementById(id);
+      if (el) { el.focus(); if (typeof caret === 'number' && el.setSelectionRange) el.setSelectionRange(caret, caret); }
+    }
+  }
+
+  function renderAll() {
+    renderBackground();
+    renderModal();
+  }
+
+  function setOutcome(key) {
+    mockOutcome = key;
+    document.querySelectorAll('[data-outcome]').forEach((b) => b.classList.toggle('active', b.dataset.outcome === key));
+  }
+
+  function applyScene(scene) {
+    currentScene = scene;
+    bgNotice = null;
+    document.querySelectorAll('[data-scene]').forEach((b) => b.classList.toggle('active', b.dataset.scene === scene));
+
+    if (scene === 'drawer-only') {
+      drawerOpen = true;
+      modal = null;
+      renderAll();
+      // Scroll drawer down cleanly to NodeRuntimeSettingsSection so engines & mode badge are centered
+      const body = document.getElementById('drawer-body');
+      if (body) body.scrollTop = 190;
+    } else if (scene === 'create-multi') {
+      setOutcome('ready_multi');
+      openCreateModal({ displayName: 'Claude Code ACP', command: 'claude-code-acp', argsText: '', step: 1 });
+    } else if (scene === 'create-nomodes') {
+      setOutcome('no_models_nomodes');
+      openCreateModal({
+        displayName: 'Minimal ACP', command: 'my-minimal-acp', argsText: 'serve\n--stdio', step: 2,
+        probeResult: buildSimulatedProbe('no_models_nomodes', 'my-minimal-acp'), mode: '',
+      });
+    } else if (scene === 'create-fail') {
+      setOutcome('auth_required');
+      openCreateModal({
+        displayName: 'Kimi CLI ACP', command: 'kimi-acp', argsText: 'acp', step: 1,
+        probeResult: buildSimulatedProbe('auth_required', 'kimi-acp'),
+        newEnvRows: [{ key: 'KIMI_WORKSPACE', value: 'team-prod' }],
+      });
+    } else if (scene === 'edit-dirty') {
+      setOutcome('ready_multi');
+      const opencode = engines.find((e) => e.runtime === 'acp:opencode') || createInitialEngines()[2];
+      openEditModal(opencode, { argsText: 'acp\n--workspace-dir', modeMenuOpen: false });
+    } else if (scene === 'edit-repair') {
+      setOutcome('ready_multi');
+      const broken = engines.find((e) => e.runtime === 'acp:claude-legacy') || createInitialEngines()[3];
+      openEditModal(broken, { modeMenuOpen: true });
+    }
+  }
+
+  // Real product interactions
+  const openDrawer = () => { drawerOpen = true; renderBackground(); };
+  document.getElementById('open-drawer-btn').addEventListener('click', openDrawer);
+  document.getElementById('open-drawer-title').addEventListener('click', openDrawer);
+  document.getElementById('btn-close-drawer').addEventListener('click', () => { drawerOpen = false; renderBackground(); });
+  document.getElementById('drawer-overlay').addEventListener('click', () => { drawerOpen = false; renderBackground(); });
+  document.getElementById('bg-add-acp').addEventListener('click', () => openCreateModal());
+  document.getElementById('bg-refresh').addEventListener('click', () => {
+    bgNotice = { text: '已刷新节点可用模型与运行模式目录。', warn: false };
+    renderBackground();
+  });
+
+  // Review chrome controls
+  document.querySelectorAll('[data-scene]').forEach((btn) => btn.addEventListener('click', () => applyScene(btn.dataset.scene)));
+  document.querySelectorAll('[data-outcome]').forEach((btn) => btn.addEventListener('click', () => setOutcome(btn.dataset.outcome)));
+  document.querySelectorAll('[data-width]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-width]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('product-viewport').classList.toggle('narrow', btn.dataset.width === 'narrow');
+    });
+  });
+  document.getElementById('toggle-diff').addEventListener('change', (e) => document.body.classList.toggle('show-diff', e.target.checked));
+  document.getElementById('btn-reset').addEventListener('click', () => {
+    engines = createInitialEngines();
+    bgNotice = null;
+    applyScene(currentScene);
+  });
+
+  applyScene('drawer-only');
+})();
+</script>
+</body>
+</html>

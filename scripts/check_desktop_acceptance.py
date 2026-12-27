@@ -18,6 +18,21 @@ from check_change_unit_archived import (
 )
 from check_platform_parity import _find_unit_dir
 
+try:
+    from scripts.ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+    )
+except ModuleNotFoundError:
+    from ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+    )
+
 CLIENTS = ("macOS WKWebView", "Windows WebView2")
 HEADER = "桌面操作 客户端 验收 受审提交 系统输入 最终观察 证据或原因".split()
 SOURCES = (
@@ -153,11 +168,48 @@ def main() -> int:
     parser.add_argument(
         "--base-ref", default=os.getenv("GITHUB_BASE_REF", "origin/develop")
     )
+    parser.add_argument("--base-sha", default="")
     parser.add_argument("--head-sha", default="HEAD")
+    parser.add_argument("--change-manifest", default="")
     args = parser.parse_args()
-    base = _resolve_base_ref(Path.cwd(), args.base_ref)
-    revision = f"{base}...{args.head_sha}"
-    paths = _git("diff", "--name-only", "-z", "--no-renames", revision).split("\0")
+
+    manifest: ChangeManifest | None = None
+    if args.change_manifest.strip():
+        try:
+            manifest = load_manifest(Path(args.change_manifest.strip()))
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        revision = manifest.diff_range
+        paths = list(manifest.changed_paths)
+        head_sha = manifest.head_sha
+    elif args.base_sha.strip():
+        try:
+            manifest = build_change_manifest(
+                Path.cwd(),
+                base_sha=args.base_sha,
+                head_sha=args.head_sha,
+                tested_sha="HEAD",
+                base_ref=args.base_ref,
+            )
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        revision = manifest.diff_range
+        paths = list(manifest.changed_paths)
+        head_sha = manifest.head_sha
+    else:
+        base = _resolve_base_ref(Path.cwd(), args.base_ref)
+        revision = f"{base}...{args.head_sha}"
+        paths = [
+            p
+            for p in _git("diff", "--name-only", "-z", "--no-renames", revision).split(
+                "\0"
+            )
+            if p
+        ]
+        head_sha = args.head_sha
+
     branch = os.getenv("GITHUB_HEAD_REF") or _git("branch", "--show-current")
     unit = _find_unit_dir(Path.cwd(), branch, paths)
     body = HTML_COMMENT_RE.sub("", os.getenv("GITHUB_PR_BODY", ""))
@@ -174,7 +226,7 @@ def main() -> int:
         r"^[ \t-]*桌面操作范围[：:](.+)$", body + "\n" + review, re.M
     ):
         actions.update(re.findall(r"[^\s、,，]+", line))
-    errors = _validate(actions, review, args.head_sha)
+    errors = _validate(actions, review, head_sha)
     if errors:
         print(*errors, sep="\n", file=sys.stderr)
         print(
@@ -182,7 +234,8 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    print("桌面验收记录检查完成，涉及操作", "、".join(sorted(actions)) or "无")
+    suffix = f"（{format_manifest_summary(manifest)}）" if manifest is not None else ""
+    print(f"桌面验收记录检查完成{suffix}，涉及操作", "、".join(sorted(actions)) or "无")
     return 0
 
 

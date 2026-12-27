@@ -60,6 +60,50 @@ export interface CapabilityCatalog {
 }
 export const pluginInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'] as const;
 export const contextWindowTools = ['notes', 'history', 'new_context', 'get_context_remaining'] as const;
+/** Retired pre-feat-908 schedule tool names replaced by `schedule_view` and `schedule_edit`. */
+export const legacyScheduleTools = ['schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'] as const;
+const legacyScheduleToolSet = new Set<string>(legacyScheduleTools);
+
+/** Normalize pre-feat-908 schedule tool names to `schedule_view`/`schedule_edit` idempotently.
+ *
+ * Args:
+ *   tools: Persisted static tool allowlist entries.
+ * Returns:
+ *   Deduplicated allowlist with legacy schedule names mapped to `schedule_view` and `schedule_edit`;
+ *   lists without legacy schedule names are returned unchanged so intentional misconfigurations stay rejected.
+ */
+export function normalizeLegacyScheduleTools(tools: readonly string[]): string[] {
+  let hasLegacy = false;
+  for (const raw of tools) {
+    if (legacyScheduleToolSet.has(raw.trim())) {
+      hasLegacy = true;
+      break;
+    }
+  }
+  if (!hasLegacy) return [...tools];
+  let replaced = false;
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  const append = (name: string) => {
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    normalized.push(name);
+  };
+  for (const raw of tools) {
+    const name = raw.trim();
+    if (!name) continue;
+    if (legacyScheduleToolSet.has(name)) {
+      if (!replaced) {
+        replaced = true;
+        append('schedule_view');
+        append('schedule_edit');
+      }
+      continue;
+    }
+    append(name);
+  }
+  return normalized;
+}
 /** Tools natively satisfied by external CLI main runtimes without requiring DSH built-in tool IDs. */
 export const cliNativeSatisfiedTools = ['read', 'skill'] as const;
 /** Full set of Nano host/native tool IDs recognized when an Agent runs on an external CLI / custom ACP main runtime. */
@@ -254,7 +298,8 @@ export function isComputerUseSkillActive(
 /** Expand implicit companion inspect tools only for pre-feat-791 configs that allowed plugin_manager. */
 export function effectiveSelectedTools(draft: CapabilityDraft, catalog: CapabilityCatalog = {}): string[] {
   const definitions = definitionsForRole(Boolean(draft.personal_agent), catalog.features ?? featureDependencies, draftWorkMode(draft), draftMainRuntime(draft));
-  const base = draft.tool_allowlist ?? catalog.tools ?? definitions.flatMap(feature => feature.requires.tools);
+  const rawBase = draft.tool_allowlist ?? catalog.tools ?? definitions.flatMap(feature => feature.requires.tools);
+  const base = normalizeLegacyScheduleTools(rawBase);
   if (draftMainRuntime(draft) === 'dsh' && draft.features?.plugin_management === undefined && (draft.tool_allowlist === undefined || base.includes('plugin_manager'))) {
     const availableInspect = pluginInspectTools.filter(name => catalog.tools?.includes(name) ?? true);
     return [...new Set([...base, ...availableInspect])];

@@ -44,12 +44,20 @@ function buildCandidateSpec(
 ): NotificationSpec | null {
   if (!ctx.hidden || !ctx.enabled || !ctx.permissionGranted) return null;
   const resolvedName = ctx.resolveAgentName(candidate.senderUserId);
+  const baseTitle = resolvedName === candidate.senderUserId ? candidate.senderName : resolvedName;
+  const title = candidate.threadTitle ? `${baseTitle} · ${candidate.threadTitle}` : baseTitle;
+  const tag =
+    candidate.conversationId && candidate.threadRootId
+      ? `im-thread-${candidate.conversationId}-${candidate.threadRootId}`
+      : candidate.conversationId
+        ? `im-conv-${candidate.conversationId}`
+        : `im-notif-${candidate.messageKey}`;
   return {
-    title: resolvedName === candidate.senderUserId ? candidate.senderName : resolvedName,
+    title,
     body: truncate(candidate.preview),
     conversationId: candidate.conversationId,
     targetRoute: candidate.targetRoute ?? `/chat/${candidate.conversationId}`,
-    tag: candidate.conversationId ? `im-conv-${candidate.conversationId}` : `im-notif-${candidate.messageKey}`
+    tag
   };
 }
 

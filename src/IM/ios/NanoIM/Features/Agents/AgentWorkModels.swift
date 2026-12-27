@@ -1,7 +1,7 @@
 import Foundation
 
 struct AgentWorkItem: Codable, Identifiable, Sendable {
-    var item_id: String; var seq: Int; var kind: String; var observed_at: String?; var revision: Int?; var execution_links: [AgentWorkExecutionLink]?; var execution_links_pending: Bool?; var payload: [String: JSONValue]
+    var item_id: String; var seq: Int; var kind: String; var observed_at: String?; var revision: Int?; var execution_links: [AgentWorkExecutionLink]?; var execution_links_pending: Bool?; var offline_detail_omitted: Bool? = nil; var detail_source: String? = nil; var payload: [String: JSONValue]
     var id: String { item_id }
 
     var createdAgentID: String? {
@@ -79,6 +79,7 @@ struct AgentWorkPage: Codable, Sendable {
     var timeline: String?; var next_turn_seq: Int?; var execution_links_revision: Int?
     var lifecycle_disabled: Bool? = nil
     var lifecycle_stopping: Bool? = nil
+    var detail_source: String? = nil
     var health: AgentHealthSummary? = nil
     var progress: AgentWorkProgress?
 
@@ -91,7 +92,7 @@ struct AgentWorkPage: Codable, Sendable {
         )
     }
 }
-struct AgentWorkItemPage: Codable, Sendable { var items: [AgentWorkItem]; var next_cursor: String?; var revision: Int? }
+struct AgentWorkItemPage: Codable, Sendable { var items: [AgentWorkItem]; var next_cursor: String?; var revision: Int?; var detail_source: String? = nil }
 
 struct AgentWorkCatalogPage: Codable, Sendable { var sessions: [AgentWorkSession]; var next_cursor: String? }
 
@@ -179,7 +180,8 @@ func agentVisibleWorkItems(_ source: [AgentWorkItem]) -> [AgentWorkItem] {
                 !(item.payload[$0]?.agentString.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
             }
             let hasInput = item.kind == "injection_consumed" && (item.payload["user_message_count"]?.doubleValue ?? 0) > 0
-            if !hasText && !hasInput && (item.payload["background_returns"]?.agentArray ?? []).isEmpty { return nil }
+            let hasOmissionHint = item.offline_detail_omitted == true || item.payload["truncated"]?.boolValue == true
+            if !hasText && !hasInput && !hasOmissionHint && (item.payload["background_returns"]?.agentArray ?? []).isEmpty { return nil }
         }
         return item
     }
@@ -218,6 +220,7 @@ struct AgentActivityPage: Decodable, Sendable {
     let next_cursor: String?
     var lifecycle_disabled: Bool? = nil
     var lifecycle_stopping: Bool? = nil
+    var detail_source: String? = nil
     var health: AgentHealthSummary? = nil
     var progress: AgentWorkProgress?
 

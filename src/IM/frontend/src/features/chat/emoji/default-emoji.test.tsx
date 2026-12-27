@@ -172,6 +172,26 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
     expect(pasted!.emojis[0]).toMatchObject({ id: "celebrate", token: "[撒花]" });
     expect(reconstructWireContent(pasted!.draft, [], [], pasted!.emojis)).toBe("太棒了 [撒花] 代码 `[微笑]`");
 
+    // Windows CRLF & legacy CR clipboard paste normalizes to LF so span/cursor indices match DOM <textarea>
+    const crlfPasted = insertHydratedPasteAtSelection({
+      draft: "前文\n后文",
+      draftMentions: [],
+      draftTaskLinks: [],
+      draftEmojis: [],
+      selectionStart: 3,
+      selectionEnd: 3,
+      pastedText: "第一行\r\n[微笑] 第二行\r[狗头]\r\n",
+    });
+    expect(crlfPasted).not.toBeNull();
+    expect(crlfPasted!.draft).not.toContain("\r");
+    expect(crlfPasted!.emojis).toHaveLength(2);
+    expect(crlfPasted!.emojis[0]).toMatchObject({ id: "smile", token: "[微笑]", start: 7, end: 8 });
+    expect(crlfPasted!.emojis[1]).toMatchObject({ id: "doge", token: "[狗头]", start: 13, end: 14 });
+    expect(crlfPasted!.cursor).toBe(15);
+    expect(reconstructWireContent(crlfPasted!.draft, [], [], crlfPasted!.emojis)).toBe(
+      "前文\n第一行\n[微笑] 第二行\n[狗头]\n后文",
+    );
+
     // Backspace deletes the WYSIWYG atom in one step
     const removed = tryAtomicEmojiBackspace({
       draft: inserted.draft,

@@ -1,6 +1,42 @@
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { TrajectoryRun } from '@nano/product-contracts'
 import { verifiedRun } from './navigation-model.ts'
+
+function isTrajectoryRunEqual(left: TrajectoryRun, right: TrajectoryRun): boolean {
+  if (Object.is(left, right)) return true
+  const leftRecord = left as unknown as Record<string, unknown>
+  const rightRecord = right as unknown as Record<string, unknown>
+  const leftKeys = Object.keys(leftRecord).filter(key => leftRecord[key] !== undefined)
+  const rightKeys = Object.keys(rightRecord).filter(key => rightRecord[key] !== undefined)
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(key => Object.is(leftRecord[key], rightRecord[key]))
+}
+
+/**
+ * Compare two `TrajectoryRun` lists by value so 2s idle polls do not invalidate layout memoization.
+ *
+ * Args:
+ *   previous: Currently retained run list reference.
+ *   next: Freshly polled run list from the viewer bridge.
+ *
+ * Returns:
+ *   True when both lists have identical length, order, and defined field values.
+ */
+export function areTrajectoryRunsEqual(
+  previous: readonly TrajectoryRun[],
+  next: readonly TrajectoryRun[],
+): boolean {
+  if (Object.is(previous, next)) return true
+  if (previous.length !== next.length) return false
+  for (let index = 0; index < previous.length; index++) {
+    const left = previous[index]
+    const right = next[index]
+    if (left === undefined || right === undefined || !isTrajectoryRunEqual(left, right)) {
+      return false
+    }
+  }
+  return true
+}
 
 /** Session-scoped, read-only host operations; no transport or execution controls enter the UI. */
 export interface TrajectoryNavigation {
@@ -23,13 +59,25 @@ export function useRunNavigation(navigation: TrajectoryNavigation | undefined, s
   const [loading,setLoading] = useState(false)
   const [loadError,setLoadError] = useState('')
   const [retryCount,retry] = useReducer(value=>value+1,0)
-  const run = verifiedRun(runs,sessionId,navigation?.initialRunId,navigation?.parentSessionId)
+  const initialRunId = navigation?.initialRunId
+  const parentSessionId = navigation?.parentSessionId
+  const run = useMemo(
+    () => verifiedRun(runs, sessionId, initialRunId, parentSessionId),
+    [runs, sessionId, initialRunId, parentSessionId],
+  )
   useEffect(()=>{
     if (!navigation) return
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>
     const update = async () => {
       if (navigation.isActive()) {
-        try { const value=await navigation.readRuns(controller.signal); if (!controller.signal.aborted) {setRuns(value);setMetadataReady(true);setError('')} }
+        try {
+          const value = await navigation.readRuns(controller.signal)
+          if (!controller.signal.aborted) {
+            setRuns(previous => areTrajectoryRunsEqual(previous, value) ? previous : value)
+            setMetadataReady(true)
+            setError('')
+          }
+        }
         catch(error) {if(!controller.signal.aborted)setError(error instanceof Error?error.message:String(error))}
       }
       if(!controller.signal.aborted)timer=setTimeout(update,2000)

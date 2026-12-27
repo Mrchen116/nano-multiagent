@@ -15,12 +15,17 @@ const metadata = version.extend({
   pnpm_version:z.literal('11.7.0'), updater_protocol:z.int().optional(), data_epoch:z.int().optional(), release_notes:text.optional(),
 });
 const archive = metadata.extend({size:z.int(), installer});
+const headlessArchive = metadata.extend({size:z.int(), updater_protocol:z.literal(1), data_epoch:z.literal(1)});
 // This describes the wire shape. parseReleaseManifest still verifies immutable identities and trusted origins at installation.
 const manifest = z.discriminatedUnion('package', [
   metadata.extend({package:z.literal('nano-node.tgz')}),
   archive.extend({package:z.literal('windows-x64.json'),platform:z.literal('win32-x64')}),
   archive.extend({package:z.literal('desktop-win32-x64.json'),platform:z.literal('desktop-win32-x64'),shell_protocol:z.int()}),
   archive.extend({package:z.literal('desktop-darwin-arm64.json'),platform:z.literal('desktop-darwin-arm64'),shell_protocol:z.int(),macos_distribution:z.enum(macDistributions).optional()}),
+  headlessArchive.extend({package:z.literal('headless-linux-x64.json'),platform:z.literal('headless-linux-x64')}),
+  headlessArchive.extend({package:z.literal('headless-linux-arm64.json'),platform:z.literal('headless-linux-arm64')}),
+  headlessArchive.extend({package:z.literal('headless-darwin-arm64.json'),platform:z.literal('headless-darwin-arm64')}),
+  headlessArchive.extend({package:z.literal('headless-darwin-x64.json'),platform:z.literal('headless-darwin-x64')}),
 ]) satisfies z.ZodType<ReleaseManifest>;
 const operation = z.object({
   id:text,request_id:text,node_id:text,owner_id:text,node_epoch:z.int(),target:manifest,state,cancel_requested:z.boolean(),

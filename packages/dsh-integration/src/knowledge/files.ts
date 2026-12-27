@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, rm, lstat, realpath } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, rm, lstat, realpath } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
@@ -6,6 +6,8 @@ import { load } from 'js-yaml';
 import type { ReviewFiles } from './review-files.js';
 import { isSkillName } from '@deepseek-ai/dsh-skill';
 import { canonicalAgentPath } from '../agent-home.js';
+import { renameWithRetry, WINDOWS_RM_RETRY_OPTIONS } from '../fs-retry.js';
+import { sameCanonicalPath } from './role-document.js';
 
 export interface MemoryChange { action: 'add' | 'replace' | 'remove'; target: 'memory' | 'user'; content?: string; old_text?: string }
 export interface SkillChange { action: 'create' | 'edit' | 'patch' | 'write_file' | 'remove_file'; name: string; scope?: 'project' | 'agent' | 'global'; content?: string; old_string?: string; new_string?: string; file_path?: string; file_content?: string }
@@ -24,8 +26,8 @@ async function readJson<T>(path: string, initial: T): Promise<T> { const text = 
 /** Same-filesystem rename commits complete assets; cancellation precedes the commit. */
 export async function atomicWrite(path: string, text: string, signal?: AbortSignal) {
   await mkdir(dirname(path), { recursive: true }); const temporary = `${path}.${randomUUID()}.tmp`;
-  try { await writeFile(temporary, text); signal?.throwIfAborted(); await rename(temporary, path); }
-  finally { await rm(temporary, { force: true }); }
+  try { await writeFile(temporary, text); signal?.throwIfAborted(); await renameWithRetry(temporary, path); }
+  finally { await rm(temporary, { force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {}); }
 }
 async function locked<T>(root: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   await mkdir(root, { recursive: true });
@@ -73,7 +75,7 @@ export class KnowledgeFiles {
     if (!(change.target in memoryLimits)) throw new Error('Unknown memory target');
     await safePath(this.agentHome, this.memoryRoot);
     return locked(this.memoryRoot, async () => {
-      const entries = (await this.memoryText(change.target)).split(delimiter).map(value => value.trim()).filter(Boolean);
+      const entries = (await this.memoryText(change.target)).split(/\r?\n§\r?\n/).map(value => value.trim()).filter(Boolean);
       const content = change.content?.trim();
       if (change.action !== 'remove' && !content) throw new Error('Memory content is required');
       const entry = `${content}\n<!-- source: ${JSON.stringify({ session_id: sessionId, timestamp: Date.now() / 1000 })} -->`;
@@ -99,7 +101,8 @@ export class KnowledgeFiles {
       review?.check();
       const usageFile = await this.usagePath(root);
       if (review?.target) {
-        if (change.action !== 'patch' || await realpath(root) !== await realpath(review.target.root) || change.name !== review.target.name) throw new Error('F4 may only patch its bound target.');
+        const sameRoot = sameCanonicalPath(await realpath(root), await realpath(review.target.root));
+        if (change.action !== 'patch' || !sameRoot || change.name !== review.target.name) throw new Error('F4 may only patch its bound target.');
         const usage = await readJson<Record<string, Usage>>(usageFile, {});
         if (!auto.has(usage[change.name]?.source ?? '')) throw new Error('F4 cannot change manual or unknown-source Skills.');
       }
@@ -113,8 +116,15 @@ export class KnowledgeFiles {
         content = existing.replace(change.old_string, () => change.new_string ?? '');
       }
       if (change.action === 'write_file' || change.action === 'remove_file') {
-        if (!change.file_path || !/^(references|templates|scripts|assets)\//.test(change.file_path) || change.file_path.split('/').includes('..')) throw new Error('Invalid Skill support-file path');
-        path = join(directory, change.file_path); await safePath(root, path); content = change.file_content;
+        const normalizedPath = change.file_path?.replace(/\\/g, '/');
+        const segments = normalizedPath?.split('/') ?? [];
+        if (
+          !normalizedPath
+          || normalizedPath.includes(':')
+          || !/^(references|templates|scripts|assets)\//.test(normalizedPath)
+          || segments.some(segment => !segment || segment === '.' || segment === '..')
+        ) throw new Error('Invalid Skill support-file path');
+        path = join(directory, ...segments); await safePath(directory, path); content = change.file_content;
         if (review) {
           let previous: string | undefined;
           try { previous = await readFile(path, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -175,7 +185,7 @@ export class KnowledgeFiles {
       for (const [name, raw] of Object.entries(records)) {
         const { statistics, ...record } = raw;
         const own = statistics?.[agentId];
-        if (canonicalRoot !== canonicalSkillRoot && !own) continue;
+        if (!sameCanonicalPath(canonicalRoot, canonicalSkillRoot) && !own) continue;
         const refs = (raw.session_refs ?? []).filter(ref => ref.agent_id === agentId);
         record.use_count = own?.use_count ?? 0; record.last_used_at = own?.last_used_at ?? null;
         const trend_buckets = Array.from({ length: 30 }, () => 0);
@@ -215,7 +225,8 @@ export class KnowledgeFiles {
   async batchCandidate(root: string, name: string) {
     if (!isSkillName(name)) return;
     const allowed = await Promise.all([this.skillRoot, this.globalSkillRoot].filter(Boolean).map(path => realpath(path!).catch(() => resolve(path!))));
-    if (!allowed.includes(await realpath(root).catch(() => resolve(root)))) return;
+    const candidateRoot = await realpath(root).catch(() => resolve(root));
+    if (!allowed.some(entry => sameCanonicalPath(entry, candidateRoot))) return;
     return locked(this.skillStateRoot, async () => {
       await safePath(root, join(root, name, 'SKILL.md'));
       const record = (await readJson<Record<string, Usage>>(await this.usagePath(root), {}))[name];
@@ -244,7 +255,20 @@ export class KnowledgeFiles {
         if (!auto.has(record.source) || record.state === 'archived' || !isSkillName(name)) continue;
         const days = (Date.parse(now) - Date.parse(record.last_used_at ?? record.created_at)) / 86400_000;
         if (days >= 90) {
-          try { await mkdir(archiveRoot, { recursive: true }); await rename(join(root, name), join(archiveRoot, name)); record.state = 'archived'; record.archived_at = now; record.archive_error = null; }
+          const sourceDir = join(root, name);
+          const archiveDir = join(archiveRoot, name);
+          try {
+            await mkdir(archiveRoot, { recursive: true });
+            try {
+              await renameWithRetry(sourceDir, archiveDir);
+            } catch (renameErr) {
+              if ((renameErr as NodeJS.ErrnoException).code !== 'EXDEV') throw renameErr;
+              await rm(archiveDir, WINDOWS_RM_RETRY_OPTIONS).catch(() => {});
+              await cp(sourceDir, archiveDir, { recursive: true, verbatimSymlinks: true });
+              await rm(sourceDir, WINDOWS_RM_RETRY_OPTIONS);
+            }
+            record.state = 'archived'; record.archived_at = now; record.archive_error = null;
+          }
           catch (error) { record.archive_error = String(error); }
         } else record.state = days >= 30 ? 'stale' : 'active';
       }

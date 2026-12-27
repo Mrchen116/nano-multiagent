@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { packagedBuiltinSkillNames } from '@nano/personal-assistant';
+import { renameWithRetry } from './platform-io.js';
 
 export interface AgentMigrationTarget {
   agent_id: string;
@@ -94,20 +95,52 @@ async function atomicWriteJson(target: string, payload: unknown): Promise<void> 
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-    await rename(temp, target);
+    await renameWithRetry(temp, target);
   } finally {
-    await rm(temp, { force: true });
+    await rm(temp, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
   }
 }
 
 async function moveDirectory(source: string, destination: string): Promise<void> {
   await mkdir(dirname(destination), { recursive: true });
   try {
-    await rename(source, destination);
+    await renameWithRetry(source, destination);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    await cp(source, destination, { recursive: true, dereference: false });
-    await rm(source, { recursive: true, force: true });
+    await cp(source, destination, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await rm(source, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+}
+
+const STAGING_SKILL_RE = /^\..+\.migrating-[0-9a-f-]+$/i;
+
+async function cleanupStaleSkillStagingDirs(skillsDir: string): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(skillsDir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (STAGING_SKILL_RE.test(entry.name)) {
+      await rm(join(skillsDir, entry.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    }
+  }
+}
+
+async function copySkillAtomically(source: string, target: string): Promise<boolean> {
+  if (await exists(target)) return false;
+  const parent = dirname(target);
+  await mkdir(parent, { recursive: true });
+  const staging = join(parent, `.${basename(target)}.migrating-${randomUUID()}`);
+  try {
+    await cp(source, staging, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await renameWithRetry(staging, target);
+    return true;
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    throw error;
   }
 }
 
@@ -129,7 +162,7 @@ async function copyMissing(source: string, destination: string): Promise<void> {
   }
   if (await exists(destination)) return;
   await mkdir(dirname(destination), { recursive: true });
-  await cp(source, destination, { dereference: false });
+  await cp(source, destination, { dereference: false, verbatimSymlinks: true });
 }
 
 function timestampSlug(): string {
@@ -198,15 +231,15 @@ export async function migrateAgentHomes(options: AgentHomeMigrationOptions): Pro
 
     const oldGlobalSkills = join(ownerRoot, 'skills');
     if (await exists(oldGlobalSkills)) {
+      await cleanupStaleSkillStagingDirs(userGlobalSkillsDir);
       const entries = await readdir(oldGlobalSkills, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue;
         if (builtinNames.has(entry.name)) continue;
         const target = join(userGlobalSkillsDir, entry.name);
-        if (await exists(target)) continue;
-        await mkdir(userGlobalSkillsDir, { recursive: true });
-        await cp(join(oldGlobalSkills, entry.name), target, { recursive: true, dereference: false });
-        summary.copiedGlobalSkills.push(entry.name);
+        if (await copySkillAtomically(join(oldGlobalSkills, entry.name), target)) {
+          summary.copiedGlobalSkills.push(entry.name);
+        }
       }
       legacyGlobalSkillsBackup = join(ownerRoot, 'backups', `legacy-global-skills-${stamp}`);
       await moveDirectory(oldGlobalSkills, legacyGlobalSkillsBackup);
@@ -280,15 +313,15 @@ export async function migrateAgentHomes(options: AgentHomeMigrationOptions): Pro
     const legacySkillsDir = join(legacyDir, 'skills');
     if (await exists(legacySkillsDir)) {
       const destSkillsDir = join(canonWs, '.agents', 'skills');
+      await cleanupStaleSkillStagingDirs(destSkillsDir);
       const entries = await readdir(legacySkillsDir, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.name.startsWith('.') || entry.name === 'archive') continue;
         if (builtinNames.has(entry.name)) continue;
         const target = join(destSkillsDir, entry.name);
-        if (await exists(target)) continue;
-        await mkdir(destSkillsDir, { recursive: true });
-        await cp(join(legacySkillsDir, entry.name), target, { recursive: true, dereference: false });
-        copiedProjectSkills.push(entry.name);
+        if (await copySkillAtomically(join(legacySkillsDir, entry.name), target)) {
+          copiedProjectSkills.push(entry.name);
+        }
       }
 
       const stateDir = join(agentHome, 'maintenance', 'skill-state');

@@ -1,5 +1,5 @@
 import { checkGatewayReply } from '@nano/product-contracts/im-chat-http';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { connectFixtureGateway } from './control-fixture.js';
 import { personalFixture } from './personal-fixture.js';
 import { upsertAgentHealth } from '../src/agent-health.js';
@@ -195,6 +195,57 @@ it('executes refresh_workers, update_runtime_settings, upsert_acp_worker, and de
   });
   expect(saved.catalog_item.acp).toEqual({ command: 'kimi', args: ['--acp'], mode: 'agent', env_keys: ['KIMI_TOKEN'] });
   expect(JSON.stringify(saved)).not.toContain('raw-token-value-123');
+
+  // PA upsert_acp_worker MUST reject skip_probe and draft_probe_* bypasses
+  await expect(f.call({
+    action: 'upsert_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi',
+    acp_worker: { display_name: 'Kimi CLI', command: 'kimi', args: ['--acp'], skip_probe: true, enable: false },
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'invalid_acp_worker' } });
+  await expect(f.call({
+    action: 'upsert_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi',
+    acp_worker: { display_name: 'Kimi CLI', command: 'kimi', args: ['--acp'], draft_probe_outcome: 'auth_required' },
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'invalid_acp_worker' } });
+  await expect(f.call({
+    action: 'upsert_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi',
+    acp_worker: { display_name: 'Kimi CLI', command: 'kimi', args: ['--acp'], draft_probe_detail: 'forged' },
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'invalid_acp_worker' } });
+
+  // Verify bounded available_modes / default_mode survive PA node_management `get` rendering
+  const originalRequest = f.ctx.gateway.request;
+  f.ctx.gateway.request = vi.fn(async (nodeId, action, payload, signal) => {
+    const res = await originalRequest(nodeId, action, payload, signal);
+    const caps = (res as any)?.capabilities ?? res;
+    if (action === 'node.capabilities.resolve' && caps && Array.isArray(caps.worker_runtimes)) {
+      const wr = caps.worker_runtimes.map((item: any) =>
+        item.runtime === 'acp:opencode'
+          ? {
+              ...item,
+              acp: {
+                ...item.acp,
+                default_mode: 'default',
+                available_modes: [
+                  { id: 'default', name: 'Default', description: 'Ask before edits.' },
+                  { id: 'auto', name: 'Auto', description: 'Approve routine actions automatically.' },
+                ],
+              },
+            }
+          : item,
+      );
+      return (res as any)?.capabilities
+        ? { ...(res as any), capabilities: { ...caps, worker_runtimes: wr } }
+        : { ...(res as any), worker_runtimes: wr };
+    }
+    return res;
+  }) as typeof f.ctx.gateway.request;
+  catalogReads(f.ctx).invalidateNode('n');
+  const getWithModes = await f.call({ action: 'get', target_node_id: 'n' });
+  const opencodeWithModes = getWithModes.runtime_settings.worker_runtimes.find((r: any) => r.runtime === 'acp:opencode');
+  expect(opencodeWithModes.acp.default_mode).toBe('default');
+  expect(opencodeWithModes.acp.available_modes).toEqual([
+    { id: 'default', name: 'Default', description: 'Ask before edits.' },
+    { id: 'auto', name: 'Auto', description: 'Approve routine actions automatically.' },
+  ]);
+  f.ctx.gateway.request = originalRequest;
 
   expect(await f.call({ action: 'delete_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi' })).toMatchObject({ status: 'deleted', runtime_id: 'acp:kimi' });
   await expect(f.call({ action: 'delete_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:in-use' })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'acp_worker_in_use_by_main_agent' } });

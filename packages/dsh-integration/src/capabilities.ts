@@ -1,4 +1,6 @@
+import { mkdirSync } from 'node:fs';
 import {globalWorkRole, isOrdinaryChild} from './child-role.js';
+import {normalizeSkillDenylist} from '@nano/product-contracts';
 import {definitionsForRole, effectiveFeatures, effectiveSelectedTools, fixedTools, isComputerUseSkillActive} from '@nano/product-contracts/capabilities';
 import { freezeMessage, MessageId, type UserMessage } from '@deepseek-ai/dsh-llm';
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill';
@@ -198,9 +200,11 @@ const providers = new WeakMap<AgentConfiguration, Set<{ native: FileSystemSkillP
 export function invalidateSkills(config: AgentConfiguration) { for (const provider of providers.get(config) ?? []) provider.control.invalidate(); }
 function isCatalogSkillVisible(config: AgentConfiguration, name: string, source: string): boolean {
   if (name === 'skill-creator') return false;
+  if (name === 'nano-ecosystem' && (source !== 'builtin' || config.mode !== 'global')) return false;
   if (name === 'nano-proactive-care' && (source !== 'builtin' || config.mode !== 'global')) return false;
   if (name === 'nano-event-source-development' && (source !== 'builtin' || config.mode !== 'global')) return false;
   if (name === 'nano-computer-use' && source !== 'builtin') return false;
+  if (name === 'conversation-skill-distiller' && config.mode === 'global') return false;
   return true;
 }
 
@@ -297,9 +301,14 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
     return additions.length ? { ...decision, messages: [...decision.messages, ...additions] } : decision;
   });
   // Only the host-supplied package root owns fixed guidance; user copies cannot shadow it.
+  const deniedSkills = () => normalizeSkillDenylist(config.skillSelection?.names ?? []);
   const allowed = (name: string, source: string) => {
     if (isWorkWorker && name === 'nano-memory') return false;
     if (name === 'skill-creator') return source === 'builtin';
+    if (name === 'nano-ecosystem') {
+      return source === 'builtin' && config.mode === 'global' && !(isWorkWorker || isInternalChild) && !deniedSkills().includes('nano-ecosystem');
+    }
+    if (name === 'conversation-skill-distiller' && config.mode === 'global') return false;
     if (name === 'nano-proactive-care') {
       return source === 'builtin' && allowsProactiveCareSkill(config, isWorkWorker || isInternalChild);
     }
@@ -309,11 +318,14 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
     if (name === 'nano-computer-use') {
       return source === 'builtin' && allowsComputerUseSkill(config);
     }
-    return !config.skillSelection?.names.includes(name);
+    return !deniedSkills().includes(name);
   };
   const isWorkerOrInternal = isWorkWorker || isInternalChild;
   for (const [index, root] of (config.skillRoots ?? []).entries()) {
     if (isWorkerOrInternal && root.audience === 'root_only') continue;
+    if (!process.env.NANO_CONFIGURATION_INSPECTION_ID && root.source === 'agent' && root.path) {
+      try { mkdirSync(root.path, { recursive: true }); } catch { /* Best-effort pre-create for live watcher. */ }
+    }
     let native!: FileSystemSkillProvider;
     const providerName = `nano-files-${index}`;
     ctx.skills.registerProvider(control => {

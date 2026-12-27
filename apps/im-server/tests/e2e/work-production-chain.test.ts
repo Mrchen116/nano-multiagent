@@ -125,12 +125,16 @@ it('projects real PA main/child facts through its durable journal and HTTP uploa
   expect(cli).toMatchObject({runtime:'claude',has_work_records:true,turn_id:'cli-turn-1',
     usage:{total_tokens:98,reported_turns:1,missing_turns:0},latest_tool:{item_id:'tool:read',name:'Read'}});
   const cliTurns = '/im/v1/agents/global/work/sessions/c-worker/turns';
-  expect((await center.http('GET',cliTurns,undefined,center.tokens.alice)).body.turns).toMatchObject([{
+  const cliPage = (await center.http('GET',cliTurns,undefined,center.tokens.alice)).body;
+  expect(cliPage.turns).toMatchObject([{
     turn_id:'cli-turn-1',status:'completed',model_id:'cli-model',usage:{total_tokens:98,output:8},items:[
       {kind:'message',payload:{text:'我先读取结果。'}},
-      {kind:'tool',payload:{input:{path:'report.txt'},detail:{content:output},status:'completed'}},
+      {kind:'tool',payload:{input:{path:'report.txt'},status:'completed',truncated:true}},
     ],
   }]);
+  const cliToolDetail = cliPage.turns[0].items[1].payload.detail.content as string;
+  expect(Buffer.byteLength(cliToolDetail, 'utf8')).toBeLessThanOrEqual(32 * 1024);
+  expect(output.startsWith(cliToolDetail)).toBe(true);
   expect(first.body.other_executions.map((row:{session_id:string})=>row.session_id).sort()).toEqual(['b-worker','c-worker','child']);
   expect((await center.http('GET','/im/v1/agents/global/work/sessions/a-worker/turns',undefined,center.tokens.alice)).status).toBe(404);
   const native = await center.http('GET','/im/v1/agents/global/work/sessions/b-worker/turns',undefined,center.tokens.alice);
@@ -146,7 +150,11 @@ it('projects real PA main/child facts through its durable journal and HTTP uploa
   expect(first.body.turns[1]).toMatchObject({status: 'completed', usage: {context_used: 12, output: 3, context_window: 8192}, elapsed_ms: 8});
   expect(first.body.turns[1].usage.total_tokens).toBeUndefined();
   const tool = first.body.turns[1].items.find((item: {item_id: string}) => item.item_id === 'tool:write');
-  expect(tool.payload).toMatchObject({input: {path: 'report.txt', content}, detail: {content: output}, status: 'completed', duration_ms: 4});
+  expect(tool.payload).toMatchObject({input: {path: 'report.txt'}, status: 'completed', duration_ms: 4, truncated: true});
+  expect(Buffer.byteLength(tool.payload.input.content, 'utf8')).toBeLessThanOrEqual(32 * 1024);
+  expect(content.startsWith(tool.payload.input.content)).toBe(true);
+  expect(Buffer.byteLength(tool.payload.detail.content, 'utf8')).toBeLessThanOrEqual(32 * 1024);
+  expect(output.startsWith(tool.payload.detail.content)).toBe(true);
   expect(first.body.other_executions).toContainEqual(expect.objectContaining({session_id: 'child', parent_session_id: 'main', scope: 'subagent'}));
   const childPage = await center.http('GET', '/im/v1/agents/global/work/sessions/child/turns', undefined, center.tokens.alice);
   expect(childPage.body.turns[0]).toMatchObject({status: 'completed', usage: null});

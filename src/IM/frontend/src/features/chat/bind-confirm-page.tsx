@@ -11,10 +11,12 @@ import { NanoBrand } from "../../app/shell/nano-brand";
 import { ProductHeader } from "../home/product-header";
 import "./bind-confirm.css";
 import { useTranslation } from "../../i18n";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { bindingTargetKey } from "../onboarding/binding-target";
 
 export function BindConfirmPage() {
   const { t } = useTranslation();
+  const { isSoloInstance } = useSoloWorkspaceState();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -60,7 +62,7 @@ export function BindConfirmPage() {
         <section className="bind-panel" aria-labelledby="bind-title">
           <div className="bind-phase-label"><span />{t(committed ? "onboarding.bindConnectedLabel" : accepted ? "onboarding.bindConnectingLabel" : "onboarding.bindConfirmLabel")}</div>
           <h1 id="bind-title">{t(committed ? "onboarding.bindConnectedTitle" : accepted ? "onboarding.bindConnectingTitle" : binding?.is_transfer ? "company.bind.title" : "onboarding.bindTitle")}</h1>
-          <p className="bind-description">{binding?.is_transfer ? t("onboarding.transferHistory") : t(committed ? "onboarding.bindConnectedNote" : accepted ? "onboarding.bindWaitingNote" : "onboarding.bindDescription")}</p>
+          <p className="bind-description">{binding?.is_transfer ? t("onboarding.transferHistory") : t(committed ? "onboarding.bindConnectedNote" : accepted ? "onboarding.bindWaitingNote" : isSoloInstance ? "onboarding.bindDescription" : "onboarding.bindDescriptionTeam")}</p>
           <div className="bind-account"><Avatar id={user?.id ?? ""} size={40} /><div><small>{t(binding?.is_transfer ? "company.bind.account" : "onboarding.bindAccount")}</small><strong>{accountName}</strong></div>
             {!accepted && !committed && <Link to="/login" state={{ signOut: true, from: location.pathname + location.hash }}>{t("company.bind.switch")}</Link>}
           </div>

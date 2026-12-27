@@ -171,7 +171,19 @@ export class DesktopHistorySession {
     const previous = before.conversations.find(c => c.conversation_id === id);
     if (previous?.suspended) return;
     const result = await this.verify(id, ids);
-    if (!result || !this.current() || mark !== this.changes || this.state?.generation !== before.generation) return;
+    if (!this.current()) return;
+    // Invalidation can rotate the whole directory for another chat. Discard the response,
+    // but let recovery recheck entries the viewport has not retired.
+    if (mark !== this.changes) {
+      // Recovery may already be waiting on us while the host still applies the invalidation.
+      let queued;
+      do {
+        queued = this.changes;
+        await this.localQueue;
+      } while (this.changes !== queued);
+      return "retry" as const;
+    }
+    if (!result || this.state?.generation !== before.generation) return;
     if (result.dissolved_at || (previous && (previous.revision !== result.execution_cleanup_revision ||
         (previous.role === "member" && result.access !== "member")))) {
       await this.invalidate({action:"forget",conversation_id:id});

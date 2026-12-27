@@ -8,6 +8,10 @@ import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { denylistExceptBuiltinSkills } from '../src/evaluation/product-host.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
+const platformSkills = process.platform === 'win32' ? ['diagnose-windows-sandbox-acl'] : [];
+const platformEntries = platformSkills.map(name => expect.objectContaining({
+  name, source: 'bundled', provider: 'dsh-windows-acl',
+}));
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
 
 it('keeps empty business tools and Skills empty while retaining context management, and restores a subset', async () => {
@@ -29,7 +33,7 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     expect((await read('g')).tools.sort()).toEqual([...contextTools, 'conversations', 'download_attachment', 'dynamic_mcp', 'events', 'external_credential', 'inbox', 'propose_event_source', 'read_messages', 'read_worker', 'search_messages', 'send_message', 'threads', 'delegate_worker'].sort());
     expect((await read('g')).tools).not.toContain('list_agents');
     expect((await read('g')).tools).not.toContain('interrupt_agent');
-    expect((await read('a')).skills).toEqual([]);
+    expect((await read('a')).skills).toEqual(platformEntries);
     const catalog = await client.rpc.request('configuration.catalog', { agentId: 'a', cwd: home }) as { tools: { name: string }[]; skills: { name: string }[] };
     expect(catalog.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']));
     expect(catalog.tools.map(tool => tool.name)).not.toContain('schedule_update');
@@ -42,13 +46,13 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     const preview = await client.rpc.request('configuration.preview', { config: { ...config, displayName: 'PREVIEW_ONLY_581' }, cwd: home }) as { prompt: string; tools: string[]; skills: unknown[] };
     expect(preview.prompt).toContain('PREVIEW_ONLY_581');
     expect(preview.tools.sort()).toEqual(contextTools);
-    expect(preview.skills).toEqual([]);
+    expect(preview.skills).toEqual(platformEntries);
     expect(JSON.stringify((await read('a')).prompt)).not.toContain('PREVIEW_ONLY_581');
     expect((await read('b')).tools).toContain('task_graph');
     expect((await read('b')).skills.map(skill => skill.name)).toContain('local-skill');
     await client.rpc.request('configuration.apply', { ...config, revision: '2', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_denylist', names: [] } });
     expect((await read('a')).tools.sort()).toEqual([...contextTools, 'read', 'skill'].sort());
-    expect((await read('a')).skills.map(skill => skill.name)).toEqual(['local-skill']);
+    expect((await read('a')).skills.map(skill => skill.name)).toEqual([...platformSkills, 'local-skill']);
     const selectedPreview = await client.rpc.request('configuration.preview', {config:{...config,revision:'2',toolAllowlist:['read','skill'],skillSelection:{mode:'explicit_denylist',names:[]}},cwd:home}) as {tools:string[];skills:{name:string}[]};
     const selected = await read('a');
     expect(selectedPreview.tools.sort()).toEqual((selected.prompt as {tools:{name:string}[]}).tools.map(tool=>tool.name).sort());
@@ -67,7 +71,7 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     let applied = false;
     const pending = client.rpc.request('configuration.apply', { ...config, revision: '3', toolAllowlist: ['write'], displayName: 'AFTER_IDLE_581' }).then(() => { applied = true; });
     await expect.poll(async () => (await read('a')).tools.sort(), {timeout:8000}).toEqual(contextTools);
-    expect((await read('a')).skills).toEqual([]);
+    expect((await read('a')).skills).toEqual(platformEntries);
     expect(JSON.stringify((await read('a')).prompt)).not.toContain('AFTER_IDLE_581');
     expect(applied).toBe(false);
     await client.rpc.request('session.cancel', { sessionId: 'session-a' }); await pending;
@@ -228,7 +232,7 @@ it('keeps the packaged skill creator loadable across selections without exposing
   const root = join(home, 'skills');
   const packaged = fileURLToPath(new URL('../../personal-assistant/assets/skills/skill-creator/', import.meta.url));
   const builtin = join(home, 'builtin');
-  const packagedBody = (await readFile(join(packaged, 'SKILL.md'), 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+  const packagedBody = (await readFile(join(packaged, 'SKILL.md'), 'utf8')).replaceAll('\r\n', '\n').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
   try {
     // Exercise the distributed asset in an isolated package root, including on a failing run.
     await cp(packaged, join(builtin, 'skill-creator'), {recursive: true});
@@ -260,7 +264,7 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
       const selected = capabilities.skills.map(skill => skill.name);
       expect(selected).toContain('skill-creator');
       expect(selected.includes('optional')).toBe(config.skillSelection.names.length === 0);
-      if (config.skillSelection.names.length > 0) expect(selected).toEqual(['skill-creator']);
+      if (config.skillSelection.names.length > 0) expect(selected).toEqual([...platformSkills, 'skill-creator']);
       expect(capabilities.tools).not.toContain('skill_manage');
       const catalog = await client.rpc.request('configuration.catalog', {agentId: config.agentId, cwd: home}) as {skills: {name: string}[]};
       expect(catalog.skills.map(skill => skill.name)).toContain('optional');
@@ -271,7 +275,7 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
       const result = observed.events.findLast(event => event.type === 'tool/result')?.data.message;
       expect(result?.isError, JSON.stringify(result)).toBe(false);
       const content = (result?.content as {type: string; text?: string}[]).filter(block => block.type === 'text').map(block => block.text).join('\n');
-      expect(content).toContain(packagedBody);
+      expect(content.replaceAll('\r\n', '\n')).toContain(packagedBody);
       expect(content).toContain(join(builtin, 'skill-creator'));
       expect(JSON.stringify(result?.content)).not.toContain('USER_REPLACEMENT');
     }

@@ -1,10 +1,10 @@
 /** Transient capability reads do not wait behind execution or lifecycle recovery. */
 import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
-import type {NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
+import type {DesktopPermissions, NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError, RpcError} from '@nano/dsh-integration/client';
 import type {AgentConfiguration} from '@nano/product-contracts';
-import {CliCatalogInspector} from '@nano/cli-runtime';
+import {CliCatalogInspector, desktopStatus, ensureDesktopDriverRunning} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities, projectModelCatalog} from './capabilities.js';
 import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
@@ -21,11 +21,13 @@ export interface ResidentCatalogParams {
 }
 
 interface Options {
+  health?: import('./host-diagnostics.js').HostHealth;
   configuration:NodeConfiguration;
   inspector:ConfigurationInspector;
   packageManager:ReturnType<typeof installedPackageManager>;
   workerCatalogSnapshot?:()=>Promise<WorkerRuntimeCatalogItem[]>;
   residentCatalog?:(params: ResidentCatalogParams)=>Promise<CatalogPayload | undefined>;
+  isAgentDisabled?:(agentId: string)=>boolean;
 }
 
 function diagnosticCode(error: unknown): string | undefined {
@@ -102,12 +104,49 @@ export class CapabilityRequests {
       if (candidate && !agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
+        if (candidate.skillRoots) candidate.skillRoots = candidate.skillRoots.filter(root => root.source !== 'agent');
       }
-      // Probe worker runtime availability/auth concurrently with DSH catalog inspection so
-      // cold auth probes do not stack serially onto the inspection deadline.
+      // Probe worker runtime availability/auth and local desktop permissions concurrently with DSH catalog inspection so
+      // probes never stack serially onto the inspection deadline.
       const workerCatalogPromise = this.options.workerCatalogSnapshot
         ? this.options.workerCatalogSnapshot().catch(() => undefined)
         : Promise.resolve(undefined);
+      const desktopPermissionsPromise: Promise<DesktopPermissions> = (async () => {
+        const platform: DesktopPermissions['platform'] =
+          process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
+            ? process.platform
+            : 'other';
+        if (platform !== 'darwin') return { platform, available: false, state: 'unsupported' };
+        const shouldAutoEnsure = Boolean(
+          agent && agent.features?.computer_use === true && !this.options.isAgentDisabled?.(agent.agent_id),
+        );
+        const probeController = new AbortController();
+        const forwardAbort = () => probeController.abort(signal.reason);
+        signal.addEventListener('abort', forwardAbort, { once: true });
+        const timer = setTimeout(
+          () => probeController.abort(new Error('desktop status probe timeout')),
+          shouldAutoEnsure ? 3500 : 1500,
+        );
+        timer.unref?.();
+        try {
+          let result = await desktopStatus(probeController.signal);
+          if (!result.available && shouldAutoEnsure) {
+            ({ status: result } = await ensureDesktopDriverRunning(probeController.signal, { timeoutMs: 2500 }));
+          }
+          return result;
+        } catch (error) {
+          return {
+            platform,
+            available: false,
+            state: 'start_failed',
+            app_name: 'Cua Driver',
+            message: error instanceof Error ? error.message : String(error),
+          };
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', forwardAbort);
+        }
+      })();
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
@@ -116,7 +155,12 @@ export class CapabilityRequests {
           const cliCat = await this.cliInspector.catalog(candidate);
           catalog = {
             tools: cliCat.tools.map(t => ({ name: t.name, description: '' })),
-            skills: cliCat.skills.map(s => ({ name: s.name, description: '', source: 'global' })),
+            skills: cliCat.skills.map(s => ({
+              name: s.name,
+              description: s.description ?? '',
+              ...(s.path ? { path: s.path } : {}),
+              source: s.source ?? 'global',
+            })),
             workflows: [],
           };
         } else {
@@ -124,6 +168,14 @@ export class CapabilityRequests {
           const freshWorkspace = nodeDefaults && allocated ? { freshDefaultWorkspace: true as const } : {};
           let resolved: CatalogPayload | undefined;
           if (this.options.residentCatalog) {
+            const residentBudgetMs = inspectionTimeouts(process.platform === 'win32', nodeCatalog).residentMs;
+            const residentController = new AbortController();
+            const forwardAbort = () => residentController.abort(signal.reason);
+            signal.addEventListener('abort', forwardAbort, { once: true });
+            const residentTimer = setTimeout(
+              () => residentController.abort(new InspectionError('catalog_timeout', 'Resident capability inspection deadline exceeded')),
+              Math.max(0, Math.min(residentBudgetMs, deadlineAt - Date.now())),
+            );
             try {
               resolved = await raceWithSignal(
                 this.options.residentCatalog({
@@ -133,16 +185,20 @@ export class CapabilityRequests {
                   ...freshWorkspace,
                   residentOnly: true,
                 }),
-                signal,
+                residentController.signal,
               );
             } catch (error) {
               if (signal.aborted) throw signal.reason;
+              if (residentController.signal.aborted) throw residentController.signal.reason;
               const code = diagnosticCode(error);
               if (code && ['catalog_cancelled', 'catalog_timeout', 'catalog_busy', 'catalog_cleanup_failed'].includes(code)) {
                 throw error instanceof InspectionError ? error : new InspectionError(code as 'catalog_timeout' | 'catalog_busy' | 'catalog_cancelled' | 'catalog_cleanup_failed', error instanceof Error ? error.message : String(error));
               }
               // Fall back to on-demand isolated inspection on resident_catalog_ineligible or partition disconnect.
               resolved = undefined;
+            } finally {
+              clearTimeout(residentTimer);
+              signal.removeEventListener('abort', forwardAbort);
             }
           }
           if (resolved) {
@@ -157,11 +213,11 @@ export class CapabilityRequests {
           }
         }
       }
-      const workerRuntimesCatalog = await workerCatalogPromise;
+      const [workerRuntimesCatalog, desktopPermissions] = await Promise.all([workerCatalogPromise, desktopPermissionsPromise]);
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
-        ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
+        ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog,desktopPermissions),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
-    },nodeCatalog);
+    },nodeCatalog,this.options.health?.begin('catalog', input.agent_id));
   }
 
   preview(input:Preview,context:NodeRequestContext,reply:Reply<NodeReply<'node.prompt.preview.request'>>) {
@@ -176,6 +232,7 @@ export class CapabilityRequests {
       if (!agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
+        if (candidate.skillRoots) candidate.skillRoots = candidate.skillRoots.filter(root => root.source !== 'agent');
       }
       await mkdir(workspace,{recursive:true});
       signal.throwIfAborted();
@@ -186,10 +243,11 @@ export class CapabilityRequests {
       const preview = await this.options.inspector.inspect({method:'preview',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
         packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt},signal) as {prompt:string;section_count:number};
       return {preview:{prompt:preview.prompt,section_count:preview.section_count}};
-    });
+    },false,this.options.health?.begin('preview', input.agent_id,
+      input.agent_id ? undefined : JSON.stringify([input.agent_id_hint, input.workspace_root])));
   }
 
-  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false) {
+  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false,finish?:(code?:unknown)=>void) {
     const controller = new AbortController();
     this.requests.set(context.requestId,controller);
     const deadline = Math.min(context.deadlineAt ?? Infinity,Date.now()+inspectionTimeouts(process.platform === 'win32',nodeCatalog).nodeMs);
@@ -199,8 +257,10 @@ export class CapabilityRequests {
       try {
         result = await inspect(controller.signal,deadline);
         controller.signal.throwIfAborted();
+        finish?.(result && typeof result === 'object' && 'error_code' in result ? result.error_code : undefined);
       } catch (error) {
         const failure = controller.signal.aborted ? controller.signal.reason : error;
+        finish?.(diagnosticCode(failure) ?? 'catalog_failed');
         if (failure instanceof InspectionError && failure.code === 'catalog_cancelled') return;
         result = {error_code:failure instanceof InspectionError?failure.code:'catalog_failed',message:'Capability inspection could not be completed. Retry shortly.'};
       }

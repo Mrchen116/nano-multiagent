@@ -1,10 +1,13 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { FormEvent, useContext, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { isDesktopClient } from "../../desktop/desktop-context";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
 import { getCurrentLanguage, useTranslation } from "../../i18n";
+import { createConversation } from "../chat/chat-api";
+import { colorForAgentSeed, foregroundForAvatar } from "../chat/components/avatar";
 import { AuthApiError, oauthStartUrl, previewInvite, sendEmailCode } from "./auth-api";
 import { AuthPasswordField, AuthTextField } from "./auth-form-fields";
 import {
@@ -30,12 +33,14 @@ type RegistrationStep = "email" | "details";
 
 export function RegisterPage() {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const state = location.state as { from?: string; oauthError?: string } | null;
   const from = safeReturnPath(state?.from);
   const inviteCode = (searchParams.get("invite") ?? "").trim();
+  const sharedAgentId = (searchParams.get("agent") ?? "").trim();
 
   const cooldown = useAuthCooldown();
   const codeCooldown = useAuthCooldown();
@@ -45,18 +50,18 @@ export function RegisterPage() {
 
   const [step, setStep] = useState<RegistrationStep>("email");
   const [lastSentEmail, setLastSentEmail] = useState<string>("");
-  const [invitePreview, setInvitePreview] = useState<({ code: string } & Awaited<ReturnType<typeof previewInvite>>) | null>(null);
+  const [invitePreview, setInvitePreview] = useState<({ code: string; agentId: string } & Awaited<ReturnType<typeof previewInvite>>) | null>(null);
   const [inviteError, setInviteError] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   useEffect(() => {
     if (!inviteCode) return;
     let active = true;
     setInviteError(false);
-    void previewInvite(inviteCode).then(result => {
-      if (active) setInvitePreview({code:inviteCode,...result});
-    }).catch(() => {if (active) setInviteError(true);});
+    void previewInvite(inviteCode, sharedAgentId || undefined).then(result => {
+      if (active) setInvitePreview({ code: inviteCode, agentId: sharedAgentId, ...result });
+    }).catch(() => { if (active) setInviteError(true); });
     return () => { active = false; };
-  }, [inviteCode, previewAttempt]);
+  }, [inviteCode, sharedAgentId, previewAttempt]);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [emailCode, setEmailCode] = useState("");
@@ -78,7 +83,9 @@ export function RegisterPage() {
 
   const emailRequired = config.email_verification_required;
   const invited = searchParams.has("invite");
-  const teamName = (invitePreview?.code === inviteCode ? invitePreview.team_name : undefined) || config.team_name;
+  const previewMatchesRequest = invitePreview?.code === inviteCode && invitePreview?.agentId === sharedAgentId;
+  const previewAgent = previewMatchesRequest && invitePreview?.valid ? invitePreview.agent : undefined;
+  const teamName = (previewMatchesRequest ? invitePreview?.team_name : undefined) || config.team_name;
   const joiningTitle = t(invited ? "teamJoin.invitedTitle" : "teamJoin.applicationTitle", {name:teamName});
   const joiningSubtitle = t(invited ? "teamJoin.invitedSubtitle" : "teamJoin.applicationSubtitle");
   const inEmailDetailsStep = emailRequired && step === "details";
@@ -121,9 +128,12 @@ export function RegisterPage() {
   }, [inEmailDetailsStep]);
 
   function handleOAuth(provider: OAuthProviderName) {
+    const oauthReturnTo = !from.startsWith("/bind/confirm") && previewAgent
+      ? `/chat?openAgent=${encodeURIComponent(previewAgent.agent_id)}`
+      : from;
     window.location.assign(
       oauthStartUrl(provider, {
-        returnTo: from,
+        returnTo: oauthReturnTo,
         inviteCode: inviteCode.trim() || undefined,
         locale: getCurrentLanguage(),
       }),
@@ -264,10 +274,26 @@ export function RegisterPage() {
       });
       // Desktop offers chat and local setup together once the account is active.
       const destination = config.solo_mode || isDesktopClient() ? "/chat" : "/onboarding";
-      navigate(
-        !accountEnabled(useAuthStore.getState().user) ? "/membership" : from.startsWith("/bind/confirm") ? from : destination,
-        { replace: true, state: { from } },
-      );
+      const activeAccount = accountEnabled(useAuthStore.getState().user);
+      if (!activeAccount) {
+        navigate("/membership", { replace: true, state: { from } });
+      } else if (from.startsWith("/bind/confirm")) {
+        navigate(from, { replace: true, state: { from } });
+      } else if (previewAgent) {
+        try {
+          const chat = await createConversation({
+            type: "direct",
+            title: previewAgent.display_name || previewAgent.agent_id,
+            participants: [{ type: "agent", id: previewAgent.agent_id }],
+          });
+          await queryClient?.invalidateQueries({ queryKey: ["chat", "conversations"] });
+          navigate(`/chat/${encodeURIComponent(chat.id)}`, { replace: true });
+        } catch {
+          navigate(destination, { replace: true, state: { from } });
+        }
+      } else {
+        navigate(destination, { replace: true, state: { from } });
+      }
     } catch (error) {
       if (error instanceof AuthApiError && error.code === "invite_required") {
         invalidateAuthConfig();navigate("/join", {replace:true});return;
@@ -321,7 +347,7 @@ export function RegisterPage() {
   if (invited && !inviteCode) return <Navigate to="/join?reason=invalid" replace />;
 
   const checkingRedirectPolicy = configLoading && (config.setup_required || (!invited && !config.public_application_enabled));
-  if (!loadedConfig || checkingRedirectPolicy || (invited && invitePreview?.code !== inviteCode)) {
+  if (!loadedConfig || checkingRedirectPolicy || (invited && !previewMatchesRequest)) {
     return <AuthPageFrame intent="register" title={t("teamJoin.loadingTitle")} subtitle={t("teamJoin.loadingHint")} footer={footer}>
       {!invited && <DesktopServerBar />}
       {(configError || inviteError) ? <div className="im-auth-form"><AuthAlert>{t("auth.login.configError")}</AuthAlert><button type="button" className="im-auth-submit" onClick={() => {void retryConfig();setPreviewAttempt(value=>value+1);}}>{t("auth.common.retry")}</button></div> : <p role="status">{t("common.loading")}</p>}
@@ -330,14 +356,45 @@ export function RegisterPage() {
   if (invited && !invitePreview?.valid) return <Navigate to="/join?reason=invalid" replace />;
   if (!invited && !config.public_application_enabled) return <Navigate to="/join" replace />;
   const inviter = invitePreview?.inviter_display_name;
+  const agentMarkBg = previewAgent ? colorForAgentSeed(previewAgent.display_name) : undefined;
+  const agentMarkFg = agentMarkBg ? foregroundForAvatar(agentMarkBg) : undefined;
+  const zh = getCurrentLanguage() === "zh";
   const invitationBanner = invited ? (
-    <div className="im-auth-admin-notice team-join-invite-banner">
-      <span className="team-join-mark" aria-hidden="true">{Array.from(teamName).slice(0, 2).join("")}</span>
-      <div>
-        <strong>{t("teamJoin.invitationBanner", { name: teamName })}</strong>
-        {inviter && <small>{t("teamJoin.inviter", { name: inviter })}</small>}
+    previewAgent ? (
+      <div className="im-auth-admin-notice team-join-invite-banner team-join-invite-banner--agent">
+        <div className="team-join-invite-meta">
+          <span>
+            {inviter
+              ? (zh ? `${inviter} 邀请你加入「${teamName}」` : `${inviter} invited you to join ${teamName}`)
+              : t("teamJoin.invitationBanner", { name: teamName })}
+          </span>
+          <span className="team-join-agent-chip">
+            {zh ? "注册后直达对话" : "Direct chat on join"}
+          </span>
+        </div>
+        <div className="team-join-agent-body" data-testid="register-shared-agent-preview">
+          <span
+            className="team-join-mark team-join-mark--agent"
+            aria-hidden="true"
+            style={agentMarkBg ? { background: agentMarkBg, color: agentMarkFg } : undefined}
+          >
+            {Array.from(previewAgent.display_name).slice(0, 1).join("")}
+          </span>
+          <div>
+            <strong>{previewAgent.display_name}</strong>
+            {previewAgent.signature && <small>{previewAgent.signature}</small>}
+          </div>
+        </div>
       </div>
-    </div>
+    ) : (
+      <div className="im-auth-admin-notice team-join-invite-banner">
+        <span className="team-join-mark" aria-hidden="true">{Array.from(teamName).slice(0, 2).join("")}</span>
+        <div>
+          <strong>{t("teamJoin.invitationBanner", { name: teamName })}</strong>
+          {inviter && <small>{t("teamJoin.inviter", { name: inviter })}</small>}
+        </div>
+      </div>
+    )
   ) : <DesktopServerBar />;
 
   if (emailRequired && !inEmailDetailsStep) {

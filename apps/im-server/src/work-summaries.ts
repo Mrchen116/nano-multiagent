@@ -1,3 +1,4 @@
+import { resolveMaintenanceRuntime } from '@nano/product-contracts';
 import type { DatabaseSync } from 'node:sqlite';
 import { all, one } from './context.js';
 import type { WorkTurnRecord } from './work-record-types.js';
@@ -46,7 +47,21 @@ export function standaloneCompactions(db: DatabaseSync, session: string, before:
     ORDER BY seq DESC LIMIT ?`, session, before, limit) as CompactionRow[];
 }
 
-type TimelineRow = WorkTurnRecord & {scope: string; maintenance_stage?: string | null; maintenance_title?: string | null};
+type TimelineRow = WorkTurnRecord & {
+  scope: string;
+  child_runtime?: string | null;
+  parent_runtime?: string | null;
+  maintenance_stage?: string | null;
+  maintenance_title?: string | null;
+};
+
+/** Preserve omission on main turns and malformed empty runtime tags. */
+export function maintenanceTrajectoryFields(row: TimelineRow) {
+  if (row.scope !== 'subagent') return {};
+  const history = resolveMaintenanceRuntime(row.child_runtime, row.parent_runtime);
+  return history.runtime ? {native_trajectory_supported: history.nativeTrajectorySupported} : {};
+}
+
 type WorkLifetimeUsage = {total_tokens: number | null; reported_turns: number; missing_turns: number};
 type WorkGraphNode = WorkSummarySession & {ancestor_only: boolean; runtime?: string; runtime_display_name?: string; usage?: WorkLifetimeUsage};
 
@@ -55,9 +70,11 @@ const latestTurnJoin = `LEFT JOIN agent_work_turns t ON t.session_id=s.session_i
 )`;
 const summaryFields = `s.session_id,s.parent_session_id,s.scope,substr(json_extract(s.payload,'$.title'),1,240) AS title,
   CASE WHEN s.scope='worker' THEN json_extract(s.payload,'$.status')
-    ELSE COALESCE(json_extract(t.payload,'$.status'),'unknown') END AS status,CASE WHEN s.scope!='worker' OR json_extract(s.payload,'$.worker_records_revision') IS NOT NULL THEN t.turn_id END AS turn_id,
+    ELSE COALESCE(json_extract(t.payload,'$.status'),json_extract(s.payload,'$.latest_turn_status'),'unknown') END AS status,
+  CASE WHEN s.scope!='worker' OR json_extract(s.payload,'$.worker_records_revision') IS NOT NULL
+    THEN COALESCE(t.turn_id,json_extract(s.payload,'$.latest_turn_id')) END AS turn_id,
   CASE WHEN s.scope='worker' THEN json_extract(s.payload,'$.last_active_at')
-    ELSE COALESCE(json_extract(t.payload,'$.finished_at'),json_extract(t.payload,'$.started_at')) END AS last_active_at`;
+    ELSE COALESCE(json_extract(t.payload,'$.finished_at'),json_extract(t.payload,'$.started_at'),json_extract(s.payload,'$.latest_active_at')) END AS last_active_at`;
 
 /** Read bounded Work summaries from authorized roots and committed projections. */
 export class WorkSummaries {
@@ -77,14 +94,25 @@ export class WorkSummaries {
     main, before, limit + 1) as TimelineRow[];
     // The persisted maintenance start is its stable position, even when an old
     // turn was first created by a fact before the start became available.
-    const maintenanceRows = all(this.db, `SELECT t.session_id,t.turn_id,e.revision AS seq,t.payload,s.scope,
+    const maintenanceRows = all(this.db, `WITH RECURSIVE lineage(session_id,node_id,payload) AS (
+        SELECT session_id,node_id,payload FROM agent_work_sessions WHERE session_id=? AND root_agent_id=? AND scope='global_main'
+        UNION
+        SELECT p.session_id,p.node_id,p.payload FROM lineage l
+        JOIN agent_work_sessions p ON p.session_id=json_extract(l.payload,'$.supersedes_session_id')
+        WHERE p.root_agent_id=? AND p.node_id=l.node_id AND p.scope='global_main'
+          AND json_extract(p.payload,'$.retired')=1 AND json_extract(p.payload,'$.retired_reason')='runtime_switch'
+      )
+      SELECT json_extract(s.payload,'$.runtime') AS child_runtime,
+      json_extract(l.payload,'$.runtime') AS parent_runtime,
+      t.session_id,t.turn_id,COALESCE(e.canonical_seq,e.revision) AS seq,t.payload,s.scope,
       json_extract(s.payload,'$.maintenance_stage') AS maintenance_stage,
       substr(json_extract(s.payload,'$.title'),1,240) AS maintenance_title
-      FROM agent_work_events e INDEXED BY agent_work_events_dreaming
-      JOIN agent_work_sessions s ON s.session_id=e.session_id AND s.root_agent_id=e.root_agent_id AND s.parent_session_id=?
+      FROM agent_work_events e INDEXED BY agent_work_events_dreaming_canonical
+      JOIN agent_work_sessions s ON s.session_id=e.session_id AND s.root_agent_id=e.root_agent_id AND s.node_id=e.node_id AND s.scope='subagent'
+      JOIN lineage l ON l.session_id=s.parent_session_id AND l.node_id=s.node_id
       JOIN agent_work_turns t ON t.session_id=e.session_id AND t.turn_id=e.turn_id
-      WHERE e.root_agent_id=? AND e.revision<? AND e.type IN (${startTypes}) AND json_extract(e.payload,'$.origin')='dreaming'
-      ORDER BY e.revision DESC LIMIT ?`, main, root, before, limit + 1) as TimelineRow[];
+      WHERE e.root_agent_id=? AND COALESCE(e.canonical_seq,e.revision)<? AND e.type IN (${startTypes}) AND json_extract(e.payload,'$.origin')='dreaming'
+      ORDER BY COALESCE(e.canonical_seq,e.revision) DESC LIMIT ?`, main, root, root, root, before, limit + 1) as TimelineRow[];
     const compactions = standaloneCompactions(this.db, main, before, limit + 1)
       .map(row => ({...row, scope: 'global_main'}));
     const rows: TimelineRow[] = [...mainRows, ...maintenanceRows, ...compactions].sort((a, b) => b.seq - a.seq);
@@ -135,7 +163,9 @@ export class WorkSummaries {
       FROM ranked`, root, root) : undefined;
     const pendingLink = complete && one(this.db, `SELECT 1 FROM agent_work_sessions s INDEXED BY agent_work_sessions_unclassified
       WHERE s.root_agent_id=? AND s.scope='subagent' AND json_extract(s.payload,'$.maintenance_kind') IS NULL
-      AND json_type(s.payload,'$.child_agent_id') IS NULL AND NOT EXISTS (
+      AND json_type(s.payload,'$.child_agent_id') IS NULL
+      AND COALESCE(json_extract(s.payload,'$.has_turns'),0)=0
+      AND NOT EXISTS (
         SELECT 1 FROM agent_work_turns t WHERE t.session_id=s.session_id
       ) AND NOT EXISTS (
         SELECT 1 FROM agent_work_events e INDEXED BY agent_work_knowledge_review_links

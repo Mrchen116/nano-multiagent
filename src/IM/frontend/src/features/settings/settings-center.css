@@ -1,0 +1,209 @@
+.im-settings-center {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--im-bg, #f6f6f7);
+}
+
+.im-settings-center-nav {
+  width: 224px;
+  flex-shrink: 0;
+  background: var(--im-surface-subtle, #fbfbfc);
+  border-right: 1px solid var(--im-border);
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+
+.im-settings-center-title {
+  margin: 0;
+  padding: 0 10px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--im-text);
+  flex-shrink: 0;
+}
+
+.im-settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.im-settings-nav-group-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--im-text-muted);
+  padding: 4px 10px 5px;
+  white-space: nowrap;
+}
+
+.im-settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--im-text-muted);
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.im-settings-nav-item:hover {
+  background: var(--im-hover, #f1f2f6);
+  color: var(--im-text);
+}
+
+.im-settings-nav-item.is-active {
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 10%, transparent);
+  color: var(--im-accent, #6b43d8);
+  font-weight: 600;
+}
+
+.im-settings-nav-item svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.im-settings-nav-pill {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+
+.im-settings-nav-pill.online {
+  color: #16794a;
+  background: #ecfdf3;
+}
+
+.im-settings-nav-pill.muted {
+  color: var(--im-text-muted);
+  background: #eef0f4;
+}
+
+.im-settings-center-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.im-settings-center-body > * {
+  flex: 1 0 auto;
+}
+
+/* Keep the Settings Center left sidebar consistent across all desktop/tablet widths (>= 768px);
+   only compact its width slightly below 1024px so wide content tables remain comfortable. */
+@media (max-width: 1023px) {
+  .im-settings-center-nav {
+    width: 196px;
+    padding: 18px 10px;
+  }
+
+  .im-settings-nav-pill {
+    display: none;
+  }
+}
+
+.im-proxy-summary-route {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface-subtle, #f9fafb);
+}
+
+.im-proxy-summary-route-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.im-proxy-summary-route-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--im-text);
+}
+
+.im-proxy-summary-route-detail {
+  font-size: 12.5px;
+  color: var(--im-text-muted);
+  word-break: break-all;
+}
+
+.im-account-role-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--im-text-muted);
+}
+
+.im-account-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface-subtle, #f6f7f9);
+  color: var(--im-text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.im-account-onboarding-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--im-accent, #6b43d8) 14%, var(--im-border));
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 4%, var(--im-surface-subtle, #f8f8fb));
+  font-size: 13.5px;
+  color: var(--im-text);
+}
+
+.im-account-onboarding-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.im-account-onboarding-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 10%, #ffffff);
+  color: var(--im-accent, #6b43d8);
+  flex-shrink: 0;
+}

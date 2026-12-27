@@ -2,36 +2,51 @@ import { desktopRequest } from '@nano/product-contracts/desktop-http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink, lstat } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, access, symlink, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import lockfile from 'proper-lockfile';
 import {
   DESKTOP_SHELL_PROTOCOL,
   classifyOriginSecurity,
+  isHeadlessUnixPlatform,
   normalizeReleaseBaseUrl,
   parseReleaseManifest,
   nodeUpdateTerminal,
   type DesktopPlatform,
+  type HeadlessUnixPlatform,
   type NodeRelease,
   type NodeUpdateReport,
   type ParseReleaseManifestOptions,
   type ReleaseManifest,
 } from '@nano/product-contracts';
 import { renameWithRetry } from './platform-io.js';
+import { windowsStopTimeoutMs } from './windows-platform.js';
+import {
+  canonicalizePathForComparison,
+  checkReadyVersionSlot,
+  isDirectEntrypoint,
+  isRuntimeSlotHealthy,
+  resolveWindowsSystemBinary,
+  retireBrokenSlot,
+  writeRuntimeIntegrityManifest,
+} from './update-slot-integrity.js';
 import { NodeConfiguration } from './configuration.js';
 import { applyGatewayEnvironment, atomicPrivate, defaultGatewayStartupSeconds, gatewayState, processBirth, type GatewayState } from './lifecycle.js';
 import { readUpdateFile, reportUpdate, updatePath, validLease, type UpdateLease, type UpdateHandoff } from './node-updater.js';
 import { loadNodeRelease, loadTrustedReleaseOptions, verifyReleaseMetadata } from './release.js';
 
+export { canonicalizePathForComparison, isDirectEntrypoint, resolveWindowsSystemBinary } from './update-slot-integrity.js';
+
 const exec = promisify(execFile);
-const CURL_BIN = process.platform === 'win32' && existsSync('C:\\Windows\\System32\\curl.exe')
-  ? 'C:\\Windows\\System32\\curl.exe'
-  : 'curl';
-const TAR_BIN = process.platform === 'win32' && existsSync('C:\\Windows\\System32\\tar.exe')
-  ? 'C:\\Windows\\System32\\tar.exe'
-  : 'tar';
+const CURL_BIN = resolveWindowsSystemBinary('curl');
+const TAR_BIN = resolveWindowsSystemBinary('tar');
+export const CURL_CONNECT_TIMEOUT_SECONDS = 30;
+export const CURL_SPEED_TIME_SECONDS = 60;
+export const CURL_SPEED_LIMIT_BYTES_PER_SEC = 1024;
+export const CURL_DOWNLOAD_EXEC_TIMEOUT_MS = 15 * 60 * 1000;
+/** Must stay strictly above `Package.PrepareMutexTimeout` (5 min) so Crewden.exe returns a clean error instead of getting killed. */
+export const WINDOWS_PREPARE_EXEC_TIMEOUT_MS = 15 * 60 * 1000;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const matches = (actual: NodeRelease | undefined | null, expected: NodeRelease | ReleaseManifest) =>
   !!actual && actual.platform === expected.platform && actual.version === expected.version
@@ -40,6 +55,14 @@ const matches = (actual: NodeRelease | undefined | null, expected: NodeRelease |
 
 function isDesktopPlatform(platform: string | undefined): platform is DesktopPlatform {
   return platform === 'desktop-darwin-arm64' || platform === 'desktop-win32-x64';
+}
+
+function expectedHostHeadlessPlatform(): HeadlessUnixPlatform | null {
+  if (process.platform === 'linux' && process.arch === 'x64') return 'headless-linux-x64';
+  if (process.platform === 'linux' && process.arch === 'arm64') return 'headless-linux-arm64';
+  if (process.platform === 'darwin' && process.arch === 'arm64') return 'headless-darwin-arm64';
+  if (process.platform === 'darwin' && process.arch === 'x64') return 'headless-darwin-x64';
+  return null;
 }
 
 const GITHUB_RELEASE_PREFIX = 'https://github.com/Mrchen116/nano-multiagent/releases/download/';
@@ -75,6 +98,37 @@ function curlProtoArgs(url: string, trustedOptions?: ParseReleaseManifestOptions
   return ['--proto', '=https', '--proto-redir', '=https'];
 }
 
+/** Compute a file's SHA-256 hex digest using streaming I/O so large archives are never buffered whole in RAM. */
+export async function sha256File(filePath: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) {
+    digest.update(chunk);
+  }
+  return digest.digest('hex');
+}
+
+/** Build curl download arguments with bounded connect/stall detection and protocol guardrails. */
+export function buildCurlDownloadArgs(
+  url: string,
+  outputPath: string,
+  trustedOptions?: ParseReleaseManifestOptions,
+): string[] {
+  return [
+    '--disable',
+    '--fail',
+    '--location',
+    '--silent',
+    '--show-error',
+    '--retry', '2',
+    '--connect-timeout', String(CURL_CONNECT_TIMEOUT_SECONDS),
+    '--speed-time', String(CURL_SPEED_TIME_SECONDS),
+    '--speed-limit', String(CURL_SPEED_LIMIT_BYTES_PER_SEC),
+    ...curlProtoArgs(url, trustedOptions),
+    url,
+    '-o', outputPath,
+  ];
+}
+
 async function downloadVerifiedAsset(
   rawUrl: string,
   dest: string,
@@ -84,7 +138,7 @@ async function downloadVerifiedAsset(
 ): Promise<boolean> {
   const url = resolveDownloadUrl(rawUrl);
   if (existsSync(dest)) {
-    const cachedDigest = createHash('sha256').update(await readFile(dest)).digest('hex');
+    const cachedDigest = await sha256File(dest);
     if (cachedDigest === expectedSha256) return true;
     await rm(dest, { force: true });
   }
@@ -92,14 +146,14 @@ async function downloadVerifiedAsset(
   try {
     await exec(
       CURL_BIN,
-      ['--disable', '--fail', '--location', '--silent', '--show-error', '--retry', '2', ...curlProtoArgs(url, trustedOptions), url, '-o', tmp],
-      { signal, timeout: 300000, windowsHide: true },
+      buildCurlDownloadArgs(url, tmp, trustedOptions),
+      { signal, timeout: CURL_DOWNLOAD_EXEC_TIMEOUT_MS, windowsHide: true },
     );
-    const actualDigest = createHash('sha256').update(await readFile(tmp)).digest('hex');
+    const actualDigest = await sha256File(tmp);
     if (actualDigest !== expectedSha256) {
       throw new Error(`Archive checksum mismatch for ${url}`);
     }
-    await rename(tmp, dest);
+    await renameWithRetry(tmp, dest);
     return false;
   } finally {
     await rm(tmp, { force: true }).catch(() => {});
@@ -113,12 +167,12 @@ interface DesktopArchiveEntry {
   download_url: string;
 }
 
-interface DesktopDescriptor {
+interface SplitArchiveDescriptor {
   version: string;
   source_commit: string;
   updater_protocol: 1;
   data_epoch: 1;
-  shell_protocol: number;
+  shell_protocol?: number;
   runtime: DesktopArchiveEntry;
   app: DesktopArchiveEntry;
 }
@@ -140,10 +194,10 @@ export async function installRelease(
   const stage = await mkdtemp(join(root, 'releases', '.update-'));
   try {
     const archive = join(stage, 'package.tgz');
-    await exec('curl', ['--disable', '--fail', '--location', '--silent', '--show-error', '--retry', '2', ...curlProtoArgs(target.download_url, opts), target.download_url, '-o', archive], {signal, timeout: 300000});
-    if (createHash('sha256').update(await readFile(archive)).digest('hex') !== target.sha256) throw new Error('Package checksum mismatch');
+    await exec(CURL_BIN, buildCurlDownloadArgs(target.download_url, archive, opts), {signal, timeout: CURL_DOWNLOAD_EXEC_TIMEOUT_MS});
+    if (await sha256File(archive) !== target.sha256) throw new Error('Package checksum mismatch');
     const payload = join(stage, 'payload'); await mkdir(payload);
-    await exec('tar', ['-xzf', archive, '-C', payload], {signal});
+    await exec(TAR_BIN, ['-xzf', archive, '-C', payload], {signal});
     await verifyReleaseMetadata(payload, target);
     await onInstalling();
     const pnpm = join(root, 'tooling/node_modules/pnpm/bin/pnpm.cjs');
@@ -164,7 +218,7 @@ async function prepareWindowsUpdate(target: ReleaseManifest, oldEntry: string, o
   const oldRoot = resolve(dirname(oldEntry), '../../..');
   const versionRoot = resolve(oldRoot, '..', target.sha256);
   await exec(join(oldRoot, 'Crewden.exe'), ['prepare', new URL(origin).origin, target.sha256], {
-    signal, timeout: 600000, windowsHide: true,
+    signal, timeout: WINDOWS_PREPARE_EXEC_TIMEOUT_MS, windowsHide: true,
   });
   const installed = await loadNodeRelease(versionRoot);
   if (installed.platform !== 'win32-x64' || !matches(installed, target))
@@ -185,85 +239,102 @@ async function publishDirectory(stage: string, target: string): Promise<boolean>
   }
 }
 
-/** Prepare a Desktop split-archive (`runtime` + `app` + `ui/`) release while reusing cached `runtime` bytes. */
-export async function prepareDesktopUpdate(
+async function prepareSplitArchiveUpdate(
   target: ReleaseManifest,
-  oldEntry: string,
+  baseDir: string,
+  versionsDirName: 'versions' | 'releases',
   onInstalling: () => Promise<void>,
-  signal?: AbortSignal,
-  trustedOptions?: ParseReleaseManifestOptions,
+  signal: AbortSignal | undefined,
+  opts: ParseReleaseManifestOptions,
+  expectedShellProtocol?: number,
 ): Promise<{ versionRoot: string; runtimeReused: boolean }> {
-  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || target.updater_protocol !== 1 || target.data_epoch !== 1) {
-    throw new Error('Incompatible desktop release');
-  }
-  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
-  const opts = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
-  const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(oldVersionRoot, '../..'));
-  const cacheDir = join(desktopHome, 'cache');
-  const runtimesDir = join(desktopHome, 'runtimes');
-  const versionsDir = join(desktopHome, 'versions');
+  const cacheDir = join(baseDir, 'cache');
+  const runtimesDir = join(baseDir, 'runtimes');
+  const versionsDir = join(baseDir, versionsDirName);
   await mkdir(cacheDir, { recursive: true });
   await mkdir(runtimesDir, { recursive: true });
   await mkdir(versionsDir, { recursive: true });
 
   const finalVersionRoot = join(versionsDir, target.sha256);
   if (existsSync(join(finalVersionRoot, '.ready'))) {
-    const installed = await loadNodeRelease(finalVersionRoot);
-    if (!matches(installed, target)) throw new Error('Installed desktop version does not match the selected target');
-    await onInstalling();
-    return { versionRoot: finalVersionRoot, runtimeReused: true };
+    const readyCheck = await checkReadyVersionSlot(finalVersionRoot, target, versionsDirName, matches, signal);
+    if (readyCheck === 'conflict') {
+      throw new Error('Installed split-archive version does not match the selected target');
+    }
+    if (readyCheck === 'valid') {
+      await onInstalling();
+      return { versionRoot: finalVersionRoot, runtimeReused: true };
+    }
   }
 
   const descriptorPath = join(cacheDir, `descriptor-${target.sha256}.json`);
   await downloadVerifiedAsset(target.download_url, descriptorPath, target.sha256, signal, opts);
-  const desc = JSON.parse(await readFile(descriptorPath, 'utf8')) as DesktopDescriptor;
+  const desc = JSON.parse(await readFile(descriptorPath, 'utf8')) as SplitArchiveDescriptor;
   const base = target.download_url.slice(0, target.download_url.lastIndexOf('/') + 1);
   if (
     desc.version !== target.version ||
     desc.source_commit !== (target.source_commit ?? target.version) ||
     desc.updater_protocol !== 1 ||
     desc.data_epoch !== 1 ||
-    desc.shell_protocol !== target.shell_protocol ||
+    (expectedShellProtocol !== undefined && desc.shell_protocol !== expectedShellProtocol) ||
+    (expectedShellProtocol === undefined && desc.shell_protocol !== undefined) ||
     !/^[a-f0-9]{64}$/.test(desc.runtime?.sha256 ?? '') ||
     !/^[a-f0-9]{64}$/.test(desc.app?.sha256 ?? '') ||
     desc.runtime.download_url !== base + desc.runtime.name ||
     desc.app.download_url !== base + desc.app.name
   ) {
-    throw new Error('Invalid desktop release descriptor');
+    throw new Error('Invalid split-archive release descriptor');
   }
 
   const finalRuntimeRoot = join(runtimesDir, desc.runtime.sha256);
-  let runtimeReused = existsSync(join(finalRuntimeRoot, '.ready'));
+  let runtimeReused = await isRuntimeSlotHealthy(finalRuntimeRoot, desc.runtime.sha256);
   if (!runtimeReused) {
     const runtimeArchive = join(cacheDir, `${desc.runtime.sha256}-${desc.runtime.name}`);
-    runtimeReused = await downloadVerifiedAsset(desc.runtime.download_url, runtimeArchive, desc.runtime.sha256, signal, opts);
-    const runtimeStage = await mkdtemp(join(runtimesDir, '.runtime-stage-'));
-    let keepBacking = false;
+    const archiveCached = await downloadVerifiedAsset(desc.runtime.download_url, runtimeArchive, desc.runtime.sha256, signal, opts);
+    const unlockRuntime = await lockfile.lock(runtimesDir, {
+      lockfilePath: finalRuntimeRoot + '.publish-lock',
+      realpath: false,
+      retries: { retries: 120, minTimeout: 100, maxTimeout: 1000 },
+    });
     try {
-      await exec(TAR_BIN, ['-xzf', runtimeArchive, '-C', runtimeStage], { signal, windowsHide: true });
-      const nodeBin = join(runtimeStage, process.platform === 'win32' ? 'node.exe' : 'bin/node');
-      if (process.platform !== 'win32' && existsSync(nodeBin)) {
-        await chmod(nodeBin, 0o755);
-      }
-      if (existsSync(join(runtimeStage, 'layout.mjs'))) {
-        await exec(existsSync(nodeBin) ? nodeBin : process.execPath, [join(runtimeStage, 'layout.mjs'), 'runtime', runtimeStage, finalRuntimeRoot], { signal, windowsHide: true });
-      }
-      await atomicPrivate(join(runtimeStage, '.ready'), '');
-      if (process.platform === 'win32') {
-        // A child handle can block renaming the backing tree even after layout exits.
-        const junction = runtimeStage + '.junction';
-        await symlink(runtimeStage, junction, 'junction');
-        try {
-          keepBacking = await publishDirectory(junction, finalRuntimeRoot);
-        } finally {
-          await rm(junction, { force: true });
-        }
+      signal?.throwIfAborted();
+      if (await isRuntimeSlotHealthy(finalRuntimeRoot, desc.runtime.sha256)) {
+        runtimeReused = true;
       } else {
-        await publishDirectory(runtimeStage, finalRuntimeRoot);
+        await retireBrokenSlot(runtimesDir, finalRuntimeRoot, '.rejected-runtime');
+        runtimeReused = archiveCached;
+        const runtimeStage = await mkdtemp(join(runtimesDir, '.runtime-stage-'));
+        let keepBacking = false;
+        try {
+          await exec(TAR_BIN, ['-xzf', runtimeArchive, '-C', runtimeStage], { signal, windowsHide: true });
+          const nodeBin = join(runtimeStage, process.platform === 'win32' ? 'node.exe' : 'bin/node');
+          if (process.platform !== 'win32' && existsSync(nodeBin)) {
+            await chmod(nodeBin, 0o755);
+          }
+          if (existsSync(join(runtimeStage, 'layout.mjs'))) {
+            await exec(existsSync(nodeBin) ? nodeBin : process.execPath, [join(runtimeStage, 'layout.mjs'), 'runtime', runtimeStage, finalRuntimeRoot], { signal, windowsHide: true });
+          }
+          await writeRuntimeIntegrityManifest(runtimeStage, desc.runtime.sha256);
+          await atomicPrivate(join(runtimeStage, '.ready'), '');
+          if (process.platform === 'win32') {
+            // A child handle can block renaming the backing tree even after layout exits.
+            const junction = runtimeStage + '.junction';
+            await symlink(runtimeStage, junction, 'junction');
+            try {
+              keepBacking = await publishDirectory(junction, finalRuntimeRoot);
+            } finally {
+              await rm(junction, { force: true });
+            }
+          } else {
+            await publishDirectory(runtimeStage, finalRuntimeRoot);
+          }
+          await access(join(finalRuntimeRoot, '.ready'));
+        } finally {
+          if (!keepBacking) await rm(runtimeStage, { recursive: true, force: true }).catch(() => {});
+        }
       }
-      await access(join(finalRuntimeRoot, '.ready'));
     } finally {
-      if (!keepBacking) await rm(runtimeStage, { recursive: true, force: true }).catch(() => {});
+      await unlockRuntime();
     }
   }
 
@@ -273,43 +344,67 @@ export async function prepareDesktopUpdate(
   const hasLayout = existsSync(layoutScript);
   const ready = join(finalVersionRoot, '.ready');
   async function finishVersion(): Promise<Error | undefined> {
-    if (!matches(await loadNodeRelease(finalVersionRoot), target)) {
-      throw new Error('Installed desktop version does not match the selected target');
+    const hadReadyAtStart = existsSync(ready);
+    let verifyError: Error | undefined;
+    if (hadReadyAtStart) {
+      const readyCheck = await checkReadyVersionSlot(finalVersionRoot, target, versionsDirName, matches, signal);
+      if (readyCheck === 'conflict') {
+        throw new Error('Installed split-archive version does not match the selected target');
+      }
+      if (readyCheck === 'valid') return;
+      verifyError = new Error('Cached split-archive version failed integrity verification');
+    } else if (existsSync(join(finalVersionRoot, '.release-manifest.json'))) {
+      let installed: NodeRelease | undefined;
+      try {
+        installed = await loadNodeRelease(finalVersionRoot);
+      } catch (error) {
+        verifyError = error as Error;
+      }
+      if (!verifyError && !matches(installed, target)) {
+        throw new Error('Installed split-archive version does not match the selected target');
+      }
+    } else {
+      verifyError = new Error('Incomplete split-archive version is missing .release-manifest.json');
     }
-    if (existsSync(ready)) return;
-    if (hasLayout) {
-      const slot = await lstat(finalVersionRoot, { bigint: true });
+    const slot = await lstat(finalVersionRoot, { bigint: true });
+    if (!verifyError && hasLayout) {
       try {
         await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
       } catch (error) {
         // Only the verifier's rejection establishes a bad layout. Cancellation or spawn failure is retryable in place.
         if (signal?.aborted || typeof (error as {code?: unknown}).code !== 'number') throw error;
-        if (existsSync(ready)) return;
-        const rejected = join(versionsDir, '.rejected-' + randomUUID());
-        const changed = new Error('Desktop version changed during layout verification');
-        const isSameSlot = async (path: string) => {
-          const entry = await lstat(path, { bigint: true });
-          return entry.dev === slot.dev && entry.ino === slot.ino && entry.birthtimeNs === slot.birthtimeNs;
-        };
-        try {
-          // The native desktop publisher can finish this slot during a Windows sharing-violation retry.
-          await renameWithRetry(finalVersionRoot, rejected, async () => {
-            if (existsSync(ready) || !(await isSameSlot(finalVersionRoot))) throw changed;
-          });
-        } catch (moveError) {
-          if (moveError === changed && existsSync(ready) && matches(await loadNodeRelease(finalVersionRoot), target)) return;
-          throw moveError;
-        }
-        // Check the detached entry too: a native publication can race the last check and the syscall.
-        if (existsSync(join(rejected, '.ready')) || !(await isSameSlot(rejected))) {
-          await publishDirectory(rejected, finalVersionRoot);
-          throw changed;
-        }
-        await rm(rejected, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
-        return error as Error;
+        verifyError = error as Error;
       }
     }
+    if (verifyError) {
+      if (!hadReadyAtStart && existsSync(ready)) return;
+      const rejected = join(versionsDir, '.rejected-' + randomUUID());
+      const changed = new Error('Release version changed during layout verification');
+      const isSameSlot = async (path: string) => {
+        const entry = await lstat(path, { bigint: true });
+        return entry.dev === slot.dev && entry.ino === slot.ino && entry.birthtimeNs === slot.birthtimeNs;
+      };
+      try {
+        // The native desktop publisher can finish an unready slot during a Windows sharing-violation retry.
+        await renameWithRetry(finalVersionRoot, rejected, async () => {
+          if ((!hadReadyAtStart && existsSync(ready)) || !(await isSameSlot(finalVersionRoot))) throw changed;
+        });
+      } catch (moveError) {
+        if (moveError === changed && existsSync(ready) && matches(await loadNodeRelease(finalVersionRoot), target)) return;
+        throw moveError;
+      }
+      // Check the detached entry too: a native publication can race the last check and the syscall.
+      if ((!hadReadyAtStart && existsSync(join(rejected, '.ready'))) || !(await isSameSlot(rejected))) {
+        await publishDirectory(rejected, finalVersionRoot);
+        throw changed;
+      }
+      await rm(rejected, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      return verifyError;
+    }
     await atomicPrivate(ready, `${target.sha256}\n`);
+    if (versionsDirName === 'releases') {
+      await atomicPrivate(join(finalVersionRoot, '.installed'), '');
+    }
   }
 
   const result = { versionRoot: finalVersionRoot, runtimeReused };
@@ -326,6 +421,10 @@ export async function prepareDesktopUpdate(
   });
   try {
     signal?.throwIfAborted();
+    if (!existsSync(finalVersionRoot)) {
+      // Remove any dangling symlink/junction occupying finalVersionRoot before publishing.
+      await retireBrokenSlot(versionsDir, finalVersionRoot, '.rejected');
+    }
     if (existsSync(finalVersionRoot) && !(await finishVersion())) return result;
     if (!fetched) await fetchApp();
 
@@ -352,6 +451,47 @@ export async function prepareDesktopUpdate(
   }
 }
 
+/** Prepare a Desktop split-archive (`runtime` + `app` + `ui/`) release while reusing cached `runtime` bytes. */
+export async function prepareDesktopUpdate(
+  target: ReleaseManifest,
+  oldEntry: string,
+  onInstalling: () => Promise<void>,
+  signal?: AbortSignal,
+  trustedOptions?: ParseReleaseManifestOptions,
+): Promise<{ versionRoot: string; runtimeReused: boolean }> {
+  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || target.updater_protocol !== 1 || target.data_epoch !== 1) {
+    throw new Error('Incompatible desktop release');
+  }
+  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
+  const opts = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
+  const desktopHome = resolve(process.env.CREWDEN_DESKTOP_HOME ?? resolve(oldVersionRoot, '../..'));
+  return prepareSplitArchiveUpdate(target, desktopHome, 'versions', onInstalling, signal, opts, target.shell_protocol);
+}
+
+/** Prepare a self-contained Unix Headless split-archive release without touching Desktop home env vars. */
+export async function prepareHeadlessUpdate(
+  target: ReleaseManifest,
+  oldEntry: string,
+  onInstalling: () => Promise<void>,
+  signal?: AbortSignal,
+  trustedOptions?: ParseReleaseManifestOptions,
+): Promise<{ versionRoot: string; runtimeReused: boolean }> {
+  if (!isHeadlessUnixPlatform(target.platform) || target.updater_protocol !== 1 || target.data_epoch !== 1) {
+    throw new Error('Incompatible headless release');
+  }
+  const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
+  const baseTrusted = trustedOptions ?? await loadTrustedReleaseOptions(oldVersionRoot);
+  const opts: ParseReleaseManifestOptions =
+    baseTrusted.trustedReleaseBaseUrls && baseTrusted.trustedReleaseBaseUrls.length > 0
+      ? { ...baseTrusted, requireTrustedReleaseBase: true }
+      : baseTrusted;
+  if (!parseReleaseManifest(target, opts)) {
+    throw new Error('Untrusted or invalid headless release manifest');
+  }
+  const installRoot = resolve(oldVersionRoot, '../..');
+  return prepareSplitArchiveUpdate(target, installRoot, 'releases', onInstalling, signal, opts);
+}
+
 async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Promise<void> {
   try {
     const stateRaw = await readFile(join(desktopHome, 'host-state.json'), 'utf8');
@@ -371,7 +511,8 @@ async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Prom
 
 /** Execute an authorized update under one config-scoped lock, independently of the Node it replaces. */
 export async function runUpdate(configPath: string, operationId: string): Promise<void> {
-  const config = await NodeConfiguration.read(resolve(configPath));
+  const canonicalConfigPath = await realpath(resolve(configPath)).catch(() => resolve(configPath));
+  const config = await NodeConfiguration.read(canonicalConfigPath);
   if (process.platform === 'win32') applyGatewayEnvironment(config.value);
   else if (config.value.im_service.lan_im_id) {
     const {applyLanRoute} = await import('./lan-identity.js');
@@ -412,15 +553,23 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     await send({action:'terminal', state, error_code, resumed}); lease.state = state; delete lease.command; await write();
   };
   const startupSeconds = config.value.gateway?.startup_timeout_seconds ?? defaultGatewayStartupSeconds;
+  const graceSeconds = config.value.gateway?.shutdown_grace_seconds ?? 15;
   const cli = async (state: Pick<GatewayState, 'entry' | 'node_exec'>, action: string) => {
-    const timeout = process.platform === 'win32' && action === 'start' ? Math.max(120, startupSeconds + 30) * 1000 : 120000;
+    const timeout = action === 'stop'
+      ? (process.platform === 'win32'
+          ? Math.max(120_000, windowsStopTimeoutMs(graceSeconds) + 15_000)
+          : Math.max(120_000, Math.ceil(graceSeconds * 1000) + 30_000))
+      : process.platform === 'win32' && action === 'start'
+        ? Math.max(120, startupSeconds + 30) * 1000
+        : 120000;
     await exec(state.node_exec!, [state.entry!, action, '--config', config.path], {timeout, maxBuffer: 1024 * 1024, windowsHide: true});
   };
+  const expectedConfigKey = canonicalizePathForComparison(config.path);
   const verify = async (expected: NodeRelease | ReleaseManifest, previousPid: number) => {
     const deadline = Date.now() + startupSeconds * 1000;
     while (Date.now() < deadline) {
       const state = await gatewayState(config.path);
-      if (state && state.pid !== previousPid && state.config_path === config.path && state.ready && state.connected && state.runtime_pid
+      if (state && state.pid !== previousPid && canonicalizePathForComparison(state.config_path) === expectedConfigKey && state.ready && state.connected && state.runtime_pid
           && await processBirth(state.pid) === state.process_start && await processBirth(state.runtime_pid) && matches(state.release, expected)) {
         const r = await send({action:'poll'});
         if (r.registered.online && matches(r.registered.release, expected)) return;
@@ -437,13 +586,20 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     old = await gatewayState(config.path);
     if (!old?.entry || !old.node_exec || old.release?.kind !== 'managed' || old.release.updater_protocol !== 1
         || await processBirth(old.pid) !== old.process_start) throw new Error('Running Node does not support safe updates');
-    const trustedOptions = await loadTrustedReleaseOptions(resolve(dirname(old.entry), '../../..'));
+    const baseTrustedOptions = await loadTrustedReleaseOptions(resolve(dirname(old.entry), '../../..'));
+    const headlessCurrent = isHeadlessUnixPlatform(old.release.platform);
+    const trustedOptions: ParseReleaseManifestOptions =
+      headlessCurrent && baseTrustedOptions.trustedReleaseBaseUrls && baseTrustedOptions.trustedReleaseBaseUrls.length > 0
+        ? { ...baseTrustedOptions, requireTrustedReleaseBase: true }
+        : baseTrustedOptions;
     const target = parseReleaseManifest(report.operation.target, trustedOptions);
     const desktop = isDesktopPlatform(target?.platform);
+    const headless = isHeadlessUnixPlatform(target?.platform);
     const windows = target?.platform === 'win32-x64';
     const expectedWinHost = windows || target?.platform === 'desktop-win32-x64';
     if (!target || target.platform !== old.release.platform || expectedWinHost !== (process.platform === 'win32')
         || (target.platform === 'desktop-darwin-arm64' && process.platform !== 'darwin')
+        || (headless && target.platform !== expectedHostHeadlessPlatform())
         || target.data_epoch !== old.release.data_epoch || target.updater_protocol !== 1
         || (isDesktopPlatform(target.platform) && (target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || old.release.shell_protocol !== target.shell_protocol))) {
       throw new Error('Incompatible target');
@@ -461,6 +617,10 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     let runtimeReused = false;
     if (desktop) {
       const prepared = await prepareDesktopUpdate(target, old.entry, () => phase('installing'), abort.signal, trustedOptions);
+      targetRoot = prepared.versionRoot;
+      runtimeReused = prepared.runtimeReused;
+    } else if (headless) {
+      const prepared = await prepareHeadlessUpdate(target, old.entry, () => phase('installing'), abort.signal, trustedOptions);
       targetRoot = prepared.versionRoot;
       runtimeReused = prepared.runtimeReused;
     } else if (windows) {
@@ -503,11 +663,11 @@ export async function runUpdate(configPath: string, operationId: string): Promis
         previous_sha256: old.release.sha256, target_sha256: target.sha256,
       });
       switched = true;
-      const desktopNodeExec = join(targetRoot, process.platform === 'win32' ? 'runtime/node.exe' : 'runtime/bin/node');
+      const bundledNodeExec = join(targetRoot, process.platform === 'win32' ? 'runtime/node.exe' : 'runtime/bin/node');
       const targetProcess = {
         entry: join(targetRoot, 'apps/node/lib/cli.js'),
-        node_exec: desktop
-          ? (existsSync(desktopNodeExec) ? desktopNodeExec : old.node_exec)
+        node_exec: desktop || headless
+          ? (existsSync(bundledNodeExec) ? bundledNodeExec : old.node_exec)
           : windows
             ? join(targetRoot, 'runtime', 'node.exe')
             : process.execPath,
@@ -579,6 +739,6 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     await unlock();
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isDirectEntrypoint(import.meta.url, process.argv[1])) {
   runUpdate(process.argv[2]!, process.argv[3]!).catch(error => { console.error(error); process.exitCode = 1; });
 }

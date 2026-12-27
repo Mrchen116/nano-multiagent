@@ -11,6 +11,23 @@ import re
 import subprocess
 import sys
 
+try:
+    from scripts.ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+        resolve_base_ref as _resolve_base_ref,
+    )
+except ModuleNotFoundError:
+    from ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+        resolve_base_ref as _resolve_base_ref,
+    )
+
 
 UNIT_BRANCH = re.compile(
     r"^(?:unit|codex)/(?P<unit_id>(?:feat|bugfix|refactor|perf|chore)-\d+)(?:-.+)?$"
@@ -673,28 +690,6 @@ def _unit_directories(repo_root: Path, unit_id: str) -> list[tuple[str, Path]]:
     return sorted(matches, key=lambda match: match[1].as_posix())
 
 
-def _resolve_base_ref(repo_root: Path, raw_base_ref: str) -> str:
-    base_ref = raw_base_ref.strip() or "origin/develop"
-    candidates: list[str] = []
-    if not base_ref.startswith("origin/"):
-        candidates.append(f"origin/{base_ref}")
-    candidates.append(base_ref)
-    for candidate in candidates:
-        probe = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            return candidate
-    raise RuntimeError(
-        f"Unable to resolve base git ref {base_ref!r} in {repo_root}. "
-        "Ensure full git history is fetched (e.g. actions/checkout with fetch-depth: 0)."
-    )
-
-
 def _parse_name_status_z(raw: bytes) -> list[tuple[str, str, str | None]]:
     tokens = [token.decode("utf-8") for token in raw.split(b"\x00")]
     if tokens and tokens[-1] == "":
@@ -890,6 +885,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="PR base branch or git ref (defaults to GITHUB_BASE_REF or origin/develop)",
     )
     parser.add_argument(
+        "--base-sha",
+        default="",
+        help="Immutable PR base commit SHA (overrides --base-ref when provided)",
+    )
+    parser.add_argument(
         "--head-ref",
         default=os.environ.get("GITHUB_HEAD_REF", ""),
         help="Pull request head branch (defaults to GITHUB_HEAD_REF)",
@@ -900,11 +900,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Head commit to compare against base-ref (defaults to HEAD)",
     )
     parser.add_argument(
+        "--change-manifest",
+        default="",
+        help="Path to shared immutable PR change manifest JSON",
+    )
+    parser.add_argument(
         "--pr-body",
         default=os.environ.get("GITHUB_PR_BODY", ""),
         help="Pull request description text (defaults to GITHUB_PR_BODY)",
     )
     return parser.parse_args(argv)
+
+
+def _manifest_to_diff_entries(manifest: ChangeManifest) -> list[DiffEntry]:
+    return [
+        DiffEntry(
+            status=entry.status,
+            path=entry.path,
+            old_path=entry.old_path,
+            lines_changed=entry.lines_changed,
+            is_binary=entry.is_binary,
+        )
+        for entry in manifest.entries
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -918,13 +936,39 @@ def main(argv: list[str] | None = None) -> int:
         and name.split("-", 1)[0] in {"feat", "bugfix", "refactor", "perf", "chore"}
     )
 
+    manifest: ChangeManifest | None = None
+    if args.change_manifest.strip():
+        try:
+            manifest = load_manifest(Path(args.change_manifest.strip()))
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
     if not is_unit:
         try:
-            resolved_base = _resolve_base_ref(repo_root, args.base_ref)
-            entries = _git_diff_entries(repo_root, resolved_base, args.head_sha)
-            commit_messages = _git_commit_messages(
-                repo_root, resolved_base, args.head_sha
-            )
+            if manifest is not None:
+                entries = _manifest_to_diff_entries(manifest)
+                commit_messages = _git_commit_messages(
+                    repo_root, manifest.base_sha, manifest.head_sha
+                )
+            elif args.base_sha.strip():
+                manifest = build_change_manifest(
+                    repo_root,
+                    base_sha=args.base_sha,
+                    head_sha=args.head_sha,
+                    tested_sha="HEAD",
+                    base_ref=args.base_ref,
+                )
+                entries = _manifest_to_diff_entries(manifest)
+                commit_messages = _git_commit_messages(
+                    repo_root, manifest.base_sha, manifest.head_sha
+                )
+            else:
+                resolved_base = _resolve_base_ref(repo_root, args.base_ref)
+                entries = _git_diff_entries(repo_root, resolved_base, args.head_sha)
+                commit_messages = _git_commit_messages(
+                    repo_root, resolved_base, args.head_sha
+                )
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
             return 1
@@ -934,6 +978,8 @@ def main(argv: list[str] | None = None) -> int:
             pr_body=args.pr_body,
             commit_messages=commit_messages,
         )
+        if manifest is not None:
+            message = f"{message} ({format_manifest_summary(manifest)})"
         stream = sys.stdout if passed else sys.stderr
         print(message, file=stream)
         return 0 if passed else 1
@@ -980,8 +1026,9 @@ def main(argv: list[str] | None = None) -> int:
             print(err, file=sys.stderr)
         return 1
 
+    suffix = f" ({format_manifest_summary(manifest)})" if manifest is not None else ""
     print(
-        f"Change unit {unit_id} ({path_kind}) is archived with required artifacts at {rel_path.as_posix()}."
+        f"Change unit {unit_id} ({path_kind}) is archived with required artifacts at {rel_path.as_posix()}{suffix}."
     )
     return 0
 

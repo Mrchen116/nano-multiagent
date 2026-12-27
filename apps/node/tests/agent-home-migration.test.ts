@@ -66,7 +66,8 @@ it('migrates legacy node skills/plugins and single-agent workspace .nanoassistan
     expect(warnings.some(msg => msg.includes('config.yaml'))).toBe(true);
 
     // Verify node-level results
-    expect(await readFile(join(ownerRoot, 'plugins', 'plugins.json'), 'utf8')).toContain(join(ownerRoot, 'shared.mjs'));
+    expect(JSON.parse(await readFile(join(ownerRoot, 'plugins', 'plugins.json'), 'utf8')))
+      .toEqual([{ module: join(ownerRoot, 'shared.mjs') }]);
     expect(await readFile(join(userGlobalSkills, 'my-custom-global', 'SKILL.md'), 'utf8')).toBe('custom global skill');
     expect(await readFile(join(userGlobalSkills, 'already-exists', 'SKILL.md'), 'utf8')).toBe('newer user copy');
     expect(await exists(join(userGlobalSkills, 'nano-memory'))).toBe(false);

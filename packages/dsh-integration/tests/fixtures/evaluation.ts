@@ -40,7 +40,9 @@ export function apply(ctx){
     return h;
   };
   ctx.on('llm/stream',async function*(o){
-    if(process.env.EVALUATION_HANG==='1'){await new Promise(resolve=>o.signal.addEventListener('abort',resolve,{once:true}));return;}
+    if(process.env.EVALUATION_HANG==='1'){
+      writeFileSync(process.env.EVALUATION_ROOT+'/provider-entered',String(process.pid));
+      await new Promise(resolve=>o.signal.addEventListener('abort',resolve,{once:true}));return;}
     let n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);
     let all=JSON.stringify(o.messages);
     let call;

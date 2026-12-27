@@ -61,3 +61,43 @@ def test_signed_channel_rejects_unsigned_dmg_before_mount(tmp_path, monkeypatch)
     assert "macos_distribution" not in distribution.read_json(
         tmp_path / distribution.MANIFEST
     )
+
+
+def test_received_package_checks_lifecycle_on_installed_dmg(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    app = tmp_path / "mounted/Crewden.app"
+    (app / "Contents/Resources/seed-archives").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(
+        distribution.plistlib.dumps({"LSMinimumSystemVersion": "15.0"})
+    )
+
+    def metadata(path):
+        if path.name == distribution.MANIFEST:
+            return {"installer": {}, "sha256": "unpacked"}
+        if path.name == "tauri.conf.json":
+            return {"bundle": {"macOS": {"minimumSystemVersion": "15.0"}}}
+        return {"runtime": {}, "app": {}}
+
+    @contextmanager
+    def mounted(*args):
+        yield app
+
+    monkeypatch.setattr(distribution, "mounted", mounted)
+    monkeypatch.setattr(distribution, "read_json", metadata)
+    for fn in ("verify_hash", "check_target", "verify_archive"):
+        monkeypatch.setattr(distribution, fn, lambda *args: None)
+    calls = []
+
+    def record(*args):
+        calls.append(args)
+        if "lifecycle" in args:
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(distribution, "run", record)
+    with pytest.raises(subprocess.CalledProcessError):
+        distribution.verify(tmp_path, "unnotarized", "", lifecycle=True)
+    installed = next(c[2] for c in calls if c[0] == "ditto")
+    assert calls[-1][-3:] == ("lifecycle", installed, "unpacked")
+    assert calls[-2][-2:] == (installed, "unpacked")
+    assert not (tmp_path / distribution.MANIFEST).exists()

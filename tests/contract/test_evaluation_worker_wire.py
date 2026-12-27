@@ -98,7 +98,12 @@ def test_evaluation_worker_operations(
 
 def test_pa_hosts_use_shared_runtime_assembly() -> None:
     """Production Node and offline eval hosts must assemble PA through assemblePersonalAssistantRuntime."""
-    scan_targets = [ROOT / "apps/node/src/main.ts", *_iter_non_test_eval_scripts()]
+    # The foreground entry point delegates to host modules. Bare assembly there
+    # would otherwise bypass the same checks applied to every evaluation host.
+    scan_targets = [
+        *sorted((ROOT / "apps/node/src").rglob("*.ts")),
+        *_iter_non_test_eval_scripts(),
+    ]
     bare_violations: list[str] = []
     for path in scan_targets:
         stripped = _strip_js_comments(path.read_text(encoding="utf-8"))

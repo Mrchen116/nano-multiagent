@@ -81,6 +81,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var editorID = UUID()
     private var editingManualID = false
     var id: String
+    var name: String? = nil
     var display_name: String?
     var context_window: Int?
     var max_tokens: Int?
@@ -102,10 +103,11 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
+    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning_efforts }
 
     init(
         id: String,
+        name: String? = nil,
         display_name: String? = nil,
         context_window: Int? = nil,
         max_tokens: Int? = nil,
@@ -113,6 +115,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         reasoning_efforts: ReasoningEffortsWire? = nil
     ) {
         self.id = id
+        self.name = name
         self.display_name = display_name
         self.context_window = context_window
         self.max_tokens = max_tokens
@@ -263,6 +266,7 @@ struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let catalog_error: String?
     let operation: ModelServiceOperation?
     let error: ModelServiceSetupError?
+    var guardrail: GuardrailStatus? = nil
 }
 
 struct ModelServiceSetupInput: Encodable, Sendable {
@@ -361,10 +365,6 @@ struct ModelServiceDraft: Equatable {
         if source == "custom" && base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请填写 API 地址。", "Enter an API URL.")
         }
-        if source == "custom" && protocolName == "google-generative-ai"
-            && api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !credential_stored {
-            return L("Gemini API 协议必须填写 API Key。", "Gemini API requires an API key.")
-        }
         let ids = models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
         if ids.isEmpty || ids.contains("") || Set(ids).count != ids.count {
             return L("至少填写一个模型 ID，同一服务内不能重复。", "Add at least one model ID; IDs must be unique within a service.")
@@ -406,13 +406,25 @@ extension IMClient {
     }
 }
 
+enum ModelServiceReviewReason: Equatable, Sendable {
+    case conflict
+    case unconfirmed
+    case reconnected
+}
+
 /// One page follows only the operation it submitted; remote work outlives local polling.
 @MainActor @Observable final class ModelServicesState {
     let client: IMClient
     let nodeID: String
     let nodeName: String
     var status: ModelServiceSetupStatus?
-    var draft: ModelServiceDraft?
+    var draft: ModelServiceDraft? {
+        didSet {
+            if draft?.source != oldValue?.source {
+                cancelDiscovery()
+            }
+        }
+    }
     var originalDraft: ModelServiceDraft?
     var comparison: ModelServiceSetupStatus?
     var error: ModelServiceSetupError?
@@ -421,12 +433,15 @@ extension IMClient {
     var busy = false
     var reading = false
     var needsReview = false
+    var reviewReason: ModelServiceReviewReason?
     var stoppedWaiting = false
     var uncertainSubmission = false
     // Independent read-only discovery state so fetching models never touches write tracking or status cache.
     var discovering = false
     var discoveredModels: [DiscoveredModel]?
     var discoverError: String?
+    private var discoverGeneration = 0
+    private var discoverTask: Task<Void, Never>?
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
     private var verificationDraft: ModelServiceDraft?
@@ -442,14 +457,33 @@ extension IMClient {
     var dirty: Bool { draft != originalDraft }
     var pending: Bool { trackedID != nil || uncertainSubmission || status?.operation?.running == true }
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
-    var conflict: Bool {
+    var hasRevisionConflict: Bool {
         guard let draft else { return false }
-        return needsReview || error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
+        return error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
+    }
+    var conflict: Bool {
+        guard draft != nil else { return false }
+        return needsReview || hasRevisionConflict
+    }
+    var effectiveReviewReason: ModelServiceReviewReason? {
+        guard conflict else { return nil }
+        if hasRevisionConflict { return .conflict }
+        if uncertainSubmission { return .unconfirmed }
+        return reviewReason ?? .conflict
     }
     var canWrite: Bool { !discovering && status != nil && readError == nil && !busy && !reading && !pending }
     var catalog: [ModelServiceCatalog] { (status?.catalog ?? []).filter { $0.provider != "openai-codex" } }
     var availableCatalog: [ModelServiceCatalog] {
         catalog.filter { item in !(status?.services.contains { $0.provider == item.provider } ?? false) }
+    }
+
+    func cancelDiscovery() {
+        discoverGeneration &+= 1
+        discoverTask?.cancel()
+        discoverTask = nil
+        discovering = false
+        discoveredModels = nil
+        discoverError = nil
     }
 
     func open(_ service: ModelService? = nil) {
@@ -461,13 +495,13 @@ extension IMClient {
 
     func closeEditor() {
         cancelVerification()
-        draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil
-        discoveredModels = nil; discoverError = nil
+        cancelDiscovery()
+        draft = nil; originalDraft = nil; comparison = nil; needsReview = false; reviewReason = nil; error = nil
     }
 
     func clearFeedback() {
-        error = nil; notice = nil; comparison = nil; needsReview = false
-        discoveredModels = nil; discoverError = nil
+        cancelDiscovery()
+        error = nil; notice = nil; comparison = nil; needsReview = false; reviewReason = nil
     }
 
     func load(compare: Bool = false) async {
@@ -485,7 +519,10 @@ extension IMClient {
             await receive(result)
         } catch is CancellationError {} catch {
             readError = settingsError(error)
-            if draft != nil { needsReview = true }
+            if draft != nil {
+                needsReview = true
+                if reviewReason == nil { reviewReason = .reconnected }
+            }
         }
     }
 
@@ -499,35 +536,49 @@ extension IMClient {
             discoverError = L("请先填写有效的 HTTP 或 HTTPS API 地址。", "Enter a valid HTTP or HTTPS API URL first.")
             return
         }
+        discoverGeneration &+= 1
+        let requestGeneration = discoverGeneration
         discovering = true
         discoverError = nil
-        defer { discovering = false }
         let trimmedKey = draft.api_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            let result = try await client.modelServices(
-                nodeID: nodeID,
-                input: ModelServiceSetupInput(
-                    action: .discover,
-                    provider: draft.provider,
-                    protocolName: draft.protocolName ?? "openai-completions",
-                    base_url: trimmedURL,
-                    api_key: trimmedKey.isEmpty ? nil : trimmedKey
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.discoverGeneration == requestGeneration {
+                    self.discovering = false
+                    self.discoverTask = nil
+                }
+            }
+            do {
+                let result = try await self.client.modelServices(
+                    nodeID: self.nodeID,
+                    input: ModelServiceSetupInput(
+                        action: .discover,
+                        provider: draft.provider,
+                        protocolName: draft.protocolName ?? "openai-completions",
+                        base_url: trimmedURL,
+                        api_key: trimmedKey.isEmpty ? nil : trimmedKey
+                    )
                 )
-            )
-            try Task.checkCancellation()
-            if let issue = result.error {
-                discoverError = formatModelServiceError(issue, computer: nodeName)
-                return
+                try Task.checkCancellation()
+                guard self.discoverGeneration == requestGeneration, self.draft?.source == "custom" else { return }
+                if let issue = result.error {
+                    self.discoverError = formatModelServiceError(issue, computer: self.nodeName)
+                    return
+                }
+                let models = result.discovered_models ?? []
+                if models.isEmpty {
+                    self.discoverError = L("该服务没有返回可用模型，请手动添加模型 ID。", "This service returned no models. Add model IDs manually.")
+                    return
+                }
+                self.discoveredModels = models
+            } catch is CancellationError {} catch {
+                guard self.discoverGeneration == requestGeneration, self.draft?.source == "custom" else { return }
+                self.discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
             }
-            let models = result.discovered_models ?? []
-            if models.isEmpty {
-                discoverError = L("该服务没有返回可用模型，请手动添加模型 ID。", "This service returned no models. Add model IDs manually.")
-                return
-            }
-            discoveredModels = models
-        } catch is CancellationError {} catch {
-            discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
         }
+        discoverTask = task
+        await task.value
     }
 
     func save() async {
@@ -573,12 +624,12 @@ extension IMClient {
             if let issue = result.error {
                 trackedID = nil; trackedAction = nil; verificationDraft = nil
                 error = issue
-                if issue.code == "conflict" { needsReview = true }
+                if issue.code == "conflict" { needsReview = true; reviewReason = .conflict }
                 return
             }
             guard let operation = result.operation, input.operation_id == nil || operation.id == input.operation_id else {
                 trackedID = nil; trackedAction = nil; verificationDraft = nil
-                uncertainSubmission = true; needsReview = true
+                uncertainSubmission = true; needsReview = true; reviewReason = .unconfirmed
                 notice = L("节点尚未确认结果。请重读状态，草稿已保留。", "The node has not confirmed the result. Reload status; your draft is preserved.")
                 return
             }
@@ -587,7 +638,7 @@ extension IMClient {
         } catch {
             guard input.operation_id == trackedID else { return }
             trackedID = nil; trackedAction = nil; verificationDraft = nil
-            uncertainSubmission = true; needsReview = true
+            uncertainSubmission = true; needsReview = true; reviewReason = .unconfirmed
             readError = settingsError(error)
         }
     }
@@ -597,7 +648,7 @@ extension IMClient {
         if operation.id != trackedID {
             // The node keeps only the latest operation, so the old result cannot be fetched again.
             self.trackedID = nil; trackedAction = nil; verificationDraft = nil; stoppedWaiting = false
-            needsReview = true; comparison = nil
+            needsReview = true; reviewReason = .conflict; comparison = nil
             notice = L("节点已开始后续操作，无法再确认本次结果。草稿已保留，请读取最新配置并核对后继续。", "The node has moved on to another operation, so this result can no longer be confirmed. Your draft is preserved; read and review the latest configuration before continuing.")
             return
         }
@@ -682,12 +733,78 @@ private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer:
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
     case "in_use":
-        return L("此服务或模型仍被助手或工具审批使用，请先更换对应模型。", "This service or model is used by assistants or tool approval. Switch those models first.")
+        return L("此服务或模型仍被助手或安全审核模型指定使用，请先更换对应模型。", "This service or model is used by assistants or the safety review model. Switch those models first.")
     case "busy":
         return L("此节点正在处理另一项模型修改，请等待完成后重读状态。", "The node is processing another model change. Wait for it to finish and reload status.")
     case "conflict":
         return L("模型配置已更新，请读取最新配置并与草稿核对后再保存。", "Model configuration changed. Read the latest version and compare it with your draft before saving.")
+    case "invalid":
+        return localizeInvalidModelServiceMessage(error.message)
     default:
         return error.message
+    }
+}
+
+private func localizeInvalidModelServiceMessage(_ message: String) -> String {
+    switch message {
+    case "Enter a valid API base URL":
+        return L("请输入有效的 API 地址。", message)
+    case "Use an HTTP or HTTPS base URL without embedded credentials":
+        return L("请使用不含内嵌凭据的 HTTP 或 HTTPS 地址。", message)
+    case "Enter an API base URL":
+        return L("请输入 API 地址。", message)
+    case "Choose an API protocol":
+        return L("请选择 API 协议。", message)
+    case "Enter an API key for Gemini API":
+        return L("Gemini API 协议必须填写 API Key。", message)
+    case "Enter an API key for this service":
+        return L("请为此服务填写 API Key。", message)
+    case "Enter an API key for the new address. The previous key cannot be sent to a different origin.":
+        return L("服务地址已更换，请输入新地址的 API Key。", message)
+    case "Add at least one model":
+        return L("请至少添加一个模型。", message)
+    case "Model IDs must be nonempty and unique within this service":
+        return L("模型 ID 不能为空，且同一服务内不能重复。", message)
+    case "Token limits must be positive whole numbers":
+        return L("上下文窗口和最大输出 token 必须为正整数。", message)
+    case "Choose text or image model input":
+        return L("模型输入能力仅支持文本或图片。", message)
+    case "This service is already configured. Edit its connection or add a custom service.":
+        return L("此服务商已配置，请编辑现有连接或添加自定义服务。", message)
+    case "Choose an installed API service":
+        return L("请选择可用的内置 API 服务商。", message)
+    case "Choose an available ChatGPT model":
+        return L("请选择可用的 ChatGPT 模型。", message)
+    case "Choose an unconfigured subscription service":
+        return L("请选择尚未配置的订阅服务。", message)
+    case "Subscription services use the login flow":
+        return L("订阅服务请使用登录授权流程。", message)
+    case "This service uses subscription authorization":
+        return L("此服务使用订阅授权，不能直接替换为 API Key。", message)
+    case "This model service no longer exists":
+        return L("该模型服务已不存在，请刷新后重试。", message)
+    case "Choose a model service to remove":
+        return L("请选择要移除的模型服务。", message)
+    case "Unsupported model setup action":
+        return L("不支持的模型配置操作，请刷新后重试。", message)
+    case "Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values":
+        return L("Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。", message)
+    case "Add at least one reasoning level besides off, or turn reasoning levels off":
+        return L("请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。", message)
+    default:
+        let unsupportedPrefix = "Unsupported reasoning level: "
+        if message.hasPrefix(unsupportedPrefix) {
+            let level = String(message.dropFirst(unsupportedPrefix.count))
+            return L("不支持的推理档位：\(level)。", message)
+        }
+        let emptyPrefix = "Reasoning level \""
+        let emptySuffix = "\" requires a non-empty API value"
+        if message.hasPrefix(emptyPrefix), message.hasSuffix(emptySuffix) {
+            let start = message.index(message.startIndex, offsetBy: emptyPrefix.count)
+            let end = message.index(message.endIndex, offsetBy: -emptySuffix.count)
+            let level = String(message[start..<end])
+            return L("推理档位「\(level)」需要填写非空的 API 参数值。", message)
+        }
+        return message
     }
 }

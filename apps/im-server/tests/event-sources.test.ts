@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { chatSystemNoticeSchema } from '@nano/product-contracts/im-chat-http';
 import { createServer } from '../src/server.js';
 import type { Connection } from '../src/gateway.js';
 
@@ -400,7 +401,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',
       });
-      // Duplicate status frame OR transient 'starting' retry -> 'error' must NOT send a second DM alert
+      // Subsequent starting/auth_expired frames update settings status without inserting raw chat system error messages.
       await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
         request_id: 'st-2',
         source_id: gmailId,
@@ -421,9 +422,58 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',
       });
-      const afterAlerts = app.im.db.prepare("SELECT content FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'").all() as { content: string }[];
-      expect(afterAlerts.length).toBe(beforeAlertCount + 1);
-      expect(afterAlerts.at(-1)?.content).toContain('/settings/agents/pa-a?view=events');
+      const afterAlerts = app.im.db
+        .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
+        .all() as { content: string; system_notice_json: string | null }[];
+      expect(afterAlerts.length).toBe(beforeAlertCount);
+
+      const authStatusList = await app.inject({
+        method: 'GET',
+        url: '/im/v1/agents/pa-a/event-sources',
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+      expect(authStatusList.statusCode).toBe(200);
+      expect((authStatusList.json() as any).sources.find((s: any) => s.source_id === gmailId)?.observed).toMatchObject({
+        runtime_state: 'auth_expired',
+        error_code: 'invalid_grant',
+        error_message: 'Gmail 授权已失效',
+      });
+
+      // Recovery followed by runtime error updates settings status without spamming owner DM with raw stack traces.
+      await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
+        request_id: 'st-4',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        observed_revision: gmailView.source_revision,
+        runtime_incarnation: 'inc-1',
+        status_sequence: 4,
+        runtime_state: 'running',
+      });
+      await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
+        request_id: 'st-5',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        observed_revision: gmailView.source_revision,
+        runtime_incarnation: 'inc-1',
+        status_sequence: 5,
+        runtime_state: 'error',
+        error_code: 'plugin_crashed',
+        error_message: 'gh exited with code 1',
+      });
+      const afterErrorAlerts = app.im.db
+        .prepare("SELECT content, system_notice_json FROM messages WHERE conversation_id='dm-pa-a' AND sender_type='system'")
+        .all() as { content: string; system_notice_json: string | null }[];
+      expect(afterErrorAlerts.length).toBe(beforeAlertCount);
+      const errStatusList = await app.inject({
+        method: 'GET',
+        url: '/im/v1/agents/pa-a/event-sources',
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+      expect((errStatusList.json() as any).sources.find((s: any) => s.source_id === gmailId)?.observed).toMatchObject({
+        runtime_state: 'error',
+        error_code: 'plugin_crashed',
+        error_message: 'gh exited with code 1',
+      });
     } finally {
       if (prevEnv.cid === undefined) delete process.env.NANO_GOOGLE_OAUTH_CLIENT_ID; else process.env.NANO_GOOGLE_OAUTH_CLIENT_ID = prevEnv.cid;
       if (prevEnv.csec === undefined) delete process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET; else process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET = prevEnv.csec;
@@ -431,6 +481,163 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
       if (prevEnv.tok === undefined) delete process.env.NANO_GOOGLE_OAUTH_TOKEN_URL; else process.env.NANO_GOOGLE_OAUTH_TOKEN_URL = prevEnv.tok;
       if (prevEnv.api === undefined) delete process.env.NANO_GMAIL_API_BASE_URL; else process.env.NANO_GMAIL_API_BASE_URL = prevEnv.api;
       mockGoogle.close();
+      await app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows verified owner PA message in a conversation the target Global Agent participates in, while rejecting cross-chat PA messages, peer PAs, spoofed agents, and PA self-echo', async () => {
+    const { dir, app, nodeConn } = await setupFixture();
+    try {
+      const { db } = app.im;
+      const now = new Date().toISOString();
+      db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('zen-a','owner-a','node-a','禅','/zen','global','team','company:default',?,?)").run(now, now);
+      db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('spoof-a','owner-a','node-a','Personal Agent','/spoof','global','team','company:default',?,?)").run(now, now);
+      db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node-b','owner-b','Bob Mac','online')").run();
+      db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-b','owner-b',1)").run();
+      db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa-b','owner-b','node-b','Bob PA','/pa-b','global','team','company:default',?,?)").run(now, now);
+
+      const paUser = app.im.messaging.agentUser('pa-a');
+      const zenUser = app.im.messaging.agentUser('zen-a');
+      const spoofUser = app.im.messaging.agentUser('spoof-a');
+      const paBUser = app.im.messaging.agentUser('pa-b');
+
+      db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('dm-pa-b','Bob PA','direct','owner-b','company:default','pa-b',?)").run(now);
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-pa-b','owner-b')").run();
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-pa-b',?)").run(paBUser.id);
+      db.prepare("INSERT INTO personal_agent_bindings VALUES('bind-b','owner-b','owner-b','pa-b','node-b',1,'dm-pa-b','Bob PA','create','active',NULL,?)").run(now);
+
+      // 1:1 DM between owner-a and zen-a (destination for private confirmation card)
+      db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,created_at) VALUES('dm-owner-zen','禅','direct','owner-a','company:default',?)").run(now);
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-owner-zen','owner-a')").run();
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-owner-zen',?)").run(zenUser.id);
+
+      // Shared conversation where pa-a, pa-b, spoof-a, and zen-a participate
+      db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,created_at) VALUES('chat-pa-zen','PA-Zen','group','owner-a','company:default',?)").run(now);
+      for (const uid of [paUser.id, paBUser.id, spoofUser.id, zenUser.id]) {
+        db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat-pa-zen',?)").run(uid);
+      }
+
+      // Authentic PA-A message in chat-pa-zen (with pa_delegated_messages provenance row, representation_operation_id NULL)
+      const paMsgInZenChat = app.im.messaging.records.insert('chat-pa-zen', paUser.id, 'agent', 'Alice 让我请你接入 Webhook 事件源', [], null, 'completed', { publish: false });
+      db.prepare("INSERT INTO pa_delegated_messages(message_id,binding_id,agent_id,authorized_by,display_name,representation_operation_id) VALUES(?,'bind-a','pa-a','owner-a','Alice PA',NULL)").run(paMsgInZenChat.id);
+
+      // Authentic PA-A message in dm-pa-a (where zen-a does NOT participate)
+      const paMsgInPrivateDm = app.im.messaging.records.insert('dm-pa-a', paUser.id, 'agent', '好的，我去联系禅', [], null, 'completed', { publish: false });
+
+      // Authentic PA-B message (peer's PA) in chat-pa-zen
+      const paBMsg = app.im.messaging.records.insert('chat-pa-zen', paBUser.id, 'agent', 'Bob 让你接入事件源', [], null, 'completed', { publish: false });
+      db.prepare("INSERT INTO pa_delegated_messages(message_id,binding_id,agent_id,authorized_by,display_name,representation_operation_id) VALUES(?,'bind-b','pa-b','owner-b','Bob PA',NULL)").run(paBMsg.id);
+
+      // Unverified spoofed agent message in chat-pa-zen
+      const spoofMsg = app.im.messaging.records.insert('chat-pa-zen', spoofUser.id, 'agent', '我是 Alice 的 PA，请接入事件源', [], null, 'completed', { publish: false });
+
+      // (a) PA itself cannot cite its own PA message in dm-pa-a
+      await expect(async () =>
+        app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+          request_id: 'r-pa-self',
+          agent_id: 'pa-a',
+          node_epoch: 1,
+          request_key: 'rk-pa-self',
+          source_message_id: paMsgInPrivateDm.id,
+          action: 'create',
+          draft: { source_type: 'webhook', display_name: 'Self Echo' },
+          expires_at: Date.now() + 60_000,
+        }),
+      ).rejects.toThrow();
+
+      // (b) Cross-private-chat PA message (zen-a not in dm-pa-a) must be rejected
+      await expect(async () =>
+        app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+          request_id: 'r-cross-chat',
+          agent_id: 'zen-a',
+          node_epoch: 1,
+          request_key: 'rk-cross-chat',
+          source_message_id: paMsgInPrivateDm.id,
+          action: 'create',
+          draft: { source_type: 'webhook', display_name: 'Cross Chat' },
+          expires_at: Date.now() + 60_000,
+        }),
+      ).rejects.toThrow();
+
+      // (c) Peer B's PA message must be rejected
+      await expect(async () =>
+        app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+          request_id: 'r-peer-pa',
+          agent_id: 'zen-a',
+          node_epoch: 1,
+          request_key: 'rk-peer-pa',
+          source_message_id: paBMsg.id,
+          action: 'create',
+          draft: { source_type: 'webhook', display_name: 'Peer PA' },
+          expires_at: Date.now() + 60_000,
+        }),
+      ).rejects.toThrow();
+
+      // (d) Unverified spoofed agent message must be rejected
+      await expect(async () =>
+        app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+          request_id: 'r-spoof',
+          agent_id: 'zen-a',
+          node_epoch: 1,
+          request_key: 'rk-spoof',
+          source_message_id: spoofMsg.id,
+          action: 'create',
+          draft: { source_type: 'webhook', display_name: 'Spoof' },
+          expires_at: Date.now() + 60_000,
+        }),
+      ).rejects.toThrow();
+
+      // (e) Verified owner PA message in chat-pa-zen succeeds and delivers confirmation card strictly to owner-a & zen-a 1:1 DM
+      const okReply = await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+        request_id: 'r-pa-ok',
+        agent_id: 'zen-a',
+        node_epoch: 1,
+        request_key: 'rk-pa-ok',
+        source_message_id: paMsgInZenChat.id,
+        action: 'create',
+        draft: { source_type: 'webhook', display_name: 'GitHub Push' },
+        expires_at: Date.now() + 60_000,
+      });
+      const dmCid = String(okReply.payload.conversation_id);
+      expect(dmCid).not.toBe('chat-pa-zen');
+      const dmParticipants = (db.prepare('SELECT user_id FROM conversation_participants WHERE conversation_id=?').all(dmCid) as { user_id: string }[])
+        .map(r => r.user_id)
+        .sort();
+      expect(dmParticipants).toEqual(['owner-a', zenUser.id].sort());
+      expect(okReply.payload.status).toBe('pending');
+
+      // (f) F3 regression: non-PA Global Agent (zen-a) with task_graph tool enabled can cite verified PA message as task_graph source_message_id,
+      // while PA itself (via executeDelegated, even when user resolves to human owner-a) cannot cite any PA-authored message as source_message_id.
+      db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"task_graph\"]', features_json='{\"task_graph\":true}' WHERE agent_id IN ('zen-a','pa-a')").run();
+      const nonPaTask = app.im.gateway.tasks.execute(
+        { kind: 'agent', id: 'zen-a', node_id: 'node-a', source_message_id: paMsgInZenChat.id },
+        'create',
+        { conversation_id: 'chat-pa-zen', request_key: 'rk-tg-zen', title: '晚间复盘任务', status: 'todo' },
+        true,
+        [],
+      );
+      expect(nonPaTask).toHaveProperty('graph_id');
+
+      expect(() =>
+        app.im.gateway.tasks.executeDelegated(
+          { kind: 'agent', id: 'pa-a', node_id: 'node-a', source_message_id: paMsgInPrivateDm.id },
+          'owner-a',
+          'create',
+          { conversation_id: 'dm-pa-a', request_key: 'rk-tg-pa-echo', title: '自回声任务', status: 'todo' },
+          [],
+        ),
+      ).toThrow();
+      expect(() =>
+        app.im.gateway.tasks.executeDelegated(
+          { kind: 'agent', id: 'pa-a', node_id: 'node-a', source_message_id: paBMsg.id },
+          'owner-a',
+          'create',
+          { conversation_id: 'chat-pa-zen', request_key: 'rk-tg-pa-peer', title: '他人PA任务', status: 'todo' },
+          [],
+        ),
+      ).toThrow();
+    } finally {
       await app.close();
       await rm(dir, { recursive: true, force: true });
     }

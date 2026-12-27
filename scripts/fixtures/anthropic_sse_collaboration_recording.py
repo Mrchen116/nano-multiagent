@@ -165,6 +165,25 @@ def _global(body: dict) -> bytes:
     return _sse_text("Revised child result delivered once to the original chat.")
 
 
+def _created_agent(body: dict) -> bytes:
+    """Read and acknowledge each actual Global inbox wake, including after restart."""
+    turn = sum(
+        "New messages are waiting in your Inbox." in text for text in _user_texts(body)
+    )
+    results = _results(body)
+    check, read, send = (f"{op}-{turn}" for op in ("check", "read", "send"))
+    if check not in results:
+        return _tool(check, "inbox", {"action": "check"})
+    target = _json_result(results, check)["sources"][0]["target"]
+    if read not in results:
+        return _tool(read, "inbox", {"action": "read", "target": target})
+    if not _json_result(results, read)["messages"]:
+        raise ValueError("empty inbox")
+    if send not in results:
+        return _tool(send, "send_message", {"target": target, "text": f"ACK-{turn}"})
+    return _sse_text("Done.")
+
+
 class Handler(RecordingHandler):
     record_path = ""
     mode = ""
@@ -184,6 +203,8 @@ class Handler(RecordingHandler):
                 response = _sse_text('{"outcome":"allow"}')
             elif not body.get("tools"):
                 response = _sse_text("<block>no</block>")
+            elif self.mode == "created":
+                response = _created_agent(body)
             else:
                 response = _global(body) if self.mode == "global" else _foreground(body)
         except (ValueError, RuntimeError, KeyError, IndexError) as error:

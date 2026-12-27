@@ -157,14 +157,115 @@ export function findMetaCspTagIndex(html: string): number {
   return -1;
 }
 
-/** Stream transform that injects the external-link bridge into HTML preview streams.
+function scanTagEnd(lower: string, startAfterTagName: number): number {
+  let quote: string | null = null;
+  let j = startAfterTagName;
+  while (j < lower.length) {
+    const ch = lower[j]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return j;
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+/** Find the earliest safe byte offset to inject the HTML preview bridge before document scripts and meta CSP.
  *
- * Skips injection on UTF-16 BOM streams to avoid corrupting encoding. When a document
- * declares `<meta http-equiv="Content-Security-Policy">`, inserts before the first such tag
- * so the bridge loads while the document's own policy governs all subsequent bytes.
+ * Precedes the first `<meta http-equiv="content-security-policy">` and the first `<script>`
+ * (whichever comes first), or falls back to `</head>`, `<body`, or the end of `<head>`/`<html>`/`<!doctype>`.
+ * Returns `-1` when scanning is still open for more head bytes; `atEof=true` resolves a final offset.
+ */
+export function findEarlyBridgeInsertIndex(html: string, atEof = false): number {
+  const lower = html.toLowerCase();
+  const len = lower.length;
+  // Preserve leading UTF-8 BOM bytes (0xEF 0xBB 0xBF decoded via latin1).
+  const bomOffset = lower.startsWith("\xef\xbb\xbf") ? 3 : 0;
+  let i = bomOffset;
+  let fallbackAfterHeadTag = -1;
+  while (i < len) {
+    const lt = lower.indexOf("<", i);
+    if (lt === -1) break;
+    if (lower.startsWith("<!--", lt)) {
+      const end = lower.indexOf("-->", lt + 4);
+      if (end === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      i = end + 3;
+      continue;
+    }
+    if (lower.startsWith("<!doctype", lt)) {
+      const gt = scanTagEnd(lower, lt + 9);
+      if (gt === -1) return atEof ? bomOffset : -1;
+      if (fallbackAfterHeadTag === -1) fallbackAfterHeadTag = gt + 1;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<html", lt) && /[\s/>]/.test(lower[lt + 5] ?? "")) {
+      const gt = scanTagEnd(lower, lt + 5);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      fallbackAfterHeadTag = gt + 1;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<head", lt) && /[\s/>]/.test(lower[lt + 5] ?? "")) {
+      const gt = scanTagEnd(lower, lt + 5);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      fallbackAfterHeadTag = gt + 1;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<script", lt) && /[\s/>]/.test(lower[lt + 7] ?? "")) {
+      return lt;
+    }
+    if (lower.startsWith("<style", lt) && /[\s/>]/.test(lower[lt + 6] ?? "")) {
+      const end = lower.indexOf("</style", lt + 6);
+      if (end === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      const gt = lower.indexOf(">", end + 7);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<title", lt) && /[\s/>]/.test(lower[lt + 6] ?? "")) {
+      const end = lower.indexOf("</title", lt + 6);
+      if (end === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      const gt = lower.indexOf(">", end + 7);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<meta", lt) && /[\s/>]/.test(lower[lt + 5] ?? "")) {
+      const gt = scanTagEnd(lower, lt + 5);
+      if (gt === -1) return atEof ? (fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset) : -1;
+      const tag = lower.slice(lt, gt + 1);
+      if (/http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy(?=[\s/>]))/.test(tag)) {
+        return lt;
+      }
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("</head", lt) && /[\s>]/.test(lower[lt + 6] ?? "")) {
+      return lt;
+    }
+    if (lower.startsWith("<body", lt) && /[\s/>]/.test(lower[lt + 5] ?? "")) {
+      return lt;
+    }
+    i = lt + 1;
+  }
+  if (!atEof) return -1;
+  return fallbackAfterHeadTag !== -1 ? fallbackAfterHeadTag : bomOffset;
+}
+
+/** Stream transform that injects the sandbox bridge into HTML preview streams.
+ *
+ * Skips injection on UTF-16 BOM streams to avoid corrupting encoding. Injects at the earliest
+ * safe head position before any `<meta http-equiv="Content-Security-Policy">` or `<script>` tag
+ * so the bridge caches native DOM prototypes before untrusted page scripts execute.
  */
 export function createHtmlPreviewBridgeTransform(): Transform {
-  let state: "scanning" | "passthrough" | "injected" | "skip_utf16" = "scanning";
+  let state: "scanning" | "injected" | "skip_utf16" = "scanning";
   let buffered: Buffer = Buffer.alloc(0);
 
   return new Transform({
@@ -188,19 +289,22 @@ export function createHtmlPreviewBridgeTransform(): Transform {
         }
       }
       const text = buffered.toString("latin1");
-      const metaIdx = findMetaCspTagIndex(text);
-      if (metaIdx !== -1) {
+      const insertIdx = findEarlyBridgeInsertIndex(text, false);
+      if (insertIdx !== -1) {
         state = "injected";
-        if (metaIdx > 0) this.push(buffered.subarray(0, metaIdx));
+        if (insertIdx > 0) this.push(buffered.subarray(0, insertIdx));
         this.push(BRIDGE_BYTES);
-        this.push(buffered.subarray(metaIdx));
+        this.push(buffered.subarray(insertIdx));
         buffered = Buffer.alloc(0);
         callback();
         return;
       }
       if (buffered.length >= HEAD_SCAN_LIMIT_BYTES) {
-        state = "passthrough";
-        this.push(buffered);
+        const fallbackIdx = findEarlyBridgeInsertIndex(text, true);
+        state = "injected";
+        if (fallbackIdx > 0) this.push(buffered.subarray(0, fallbackIdx));
+        this.push(BRIDGE_BYTES);
+        this.push(buffered.subarray(fallbackIdx));
         buffered = Buffer.alloc(0);
       }
       callback();
@@ -209,21 +313,15 @@ export function createHtmlPreviewBridgeTransform(): Transform {
       if (state === "scanning") {
         if (buffered.length > 0) {
           const text = buffered.toString("latin1");
-          const metaIdx = findMetaCspTagIndex(text);
-          if (metaIdx !== -1) {
-            if (metaIdx > 0) this.push(buffered.subarray(0, metaIdx));
-            this.push(BRIDGE_BYTES);
-            this.push(buffered.subarray(metaIdx));
-          } else {
-            this.push(buffered);
-            this.push(BRIDGE_BYTES);
-          }
+          const insertIdx = findEarlyBridgeInsertIndex(text, true);
+          if (insertIdx > 0) this.push(buffered.subarray(0, insertIdx));
+          this.push(BRIDGE_BYTES);
+          this.push(buffered.subarray(insertIdx));
           buffered = Buffer.alloc(0);
         } else {
           this.push(BRIDGE_BYTES);
         }
-      } else if (state === "passthrough") {
-        this.push(BRIDGE_BYTES);
+        state = "injected";
       }
       callback();
     },

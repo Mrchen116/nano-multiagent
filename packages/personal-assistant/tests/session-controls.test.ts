@@ -31,11 +31,66 @@ it('requires group addressing even under ALWAYS and preserves original command t
   input.message.sender_type='agent';expect(sessionControl(input,config)).toBeUndefined();
 });
 
-it('recognizes a directed stop only after the host-resolved target Agent mention',()=>{
-  const input={agent_id:'a',participants:[{type:'agent',id:'a',user_id:'agent-user',display_name:'A'}],message:{content:'<mention type="user" target_id="agent-user"/> /stop'}} as RelayInput;
+it('recognizes a directed stop only after or before the host-resolved target Agent mention and supports Feishu @Bot commands', () => {
+  const input = {
+    agent_id: 'a',
+    metadata: {},
+    participants: [{ type: 'agent', id: 'a', user_id: 'agent-user', display_name: 'A' }],
+    message: { content: '<mention type="user" target_id="agent-user"/> /stop' },
+  } as unknown as RelayInput;
   expect(controlText(input)).toBe('/stop');
-  expect(controlText({...input,message:{...input.message,pa_agent_id:'pa'}})).toBe('');
-  expect(controlText({...input,message:{...input.message,content:'<mention type="user" target_id="other"/> /stop'}})).not.toBe('/stop');
+  expect(controlText({ ...input, message: { ...input.message, content: '/stop <mention type="user" target_id="agent-user"/>' } })).toBe('/stop');
+  expect(controlText({ ...input, message: { ...input.message, pa_agent_id: 'pa' } })).toBe('');
+  expect(controlText({ ...input, message: { ...input.message, content: '<mention type="user" target_id="other"/> /stop' } })).not.toBe('/stop');
+  expect(controlText({ ...input, message: { ...input.message, content: '/stop <mention type="user" target_id="other"/>' } })).not.toBe('/stop');
+
+  const config: AgentConfiguration = {
+    agentId: 'a',
+    revision: '1',
+    workspace: '/tmp',
+    mode: 'single_thread',
+    provider: 'p',
+    model: 'm',
+    collaborationScope: 'team',
+  };
+  const feishuGroupBase = {
+    agent_id: 'a',
+    conversation_id: 'external:a:feishu:app:group:oc_1',
+    relay_task_id: 'r1',
+    idempotency_key: 'r1',
+    metadata: {
+      channel: 'feishu',
+      conversation_type: 'group',
+      mentioned_agent_ids: ['a'],
+      explicit_mentioned_agent_ids: ['a'],
+      addressed_to_agent: true,
+      bot_mentions: ['@Nano Assistant'],
+    },
+    message: {
+      id: 'r1',
+      content: '@Nano Assistant /stop',
+      sender_type: 'user',
+      sender_user_id: 'ou_1',
+      attachments: [],
+    },
+  } as unknown as RelayInput;
+
+  expect(controlText(feishuGroupBase)).toBe('/stop');
+  expect(feishuGroupBase.message.content).toBe('@Nano Assistant /stop');
+  expect(controlText({ ...feishuGroupBase, message: { ...feishuGroupBase.message, content: '/stop @Nano Assistant' } })).toBe('/stop');
+  expect(controlText({ ...feishuGroupBase, message: { ...feishuGroupBase.message, content: '@Nano Assistant /new' } })).toBe('/new');
+  const feishuCompact = { ...feishuGroupBase, message: { ...feishuGroupBase.message, content: '@Nano Assistant /compact 保留方案与 @Alice 结论' } };
+  expect(sessionControl(feishuCompact, config)).toEqual({ action: 'compact', argument: '保留方案与 @Alice 结论' });
+
+  // Prefix collision (@Nano AssistantHelper) or unmentioned plain text must NOT trigger control commands.
+  expect(controlText({ ...feishuGroupBase, message: { ...feishuGroupBase.message, content: '@Nano AssistantHelper /stop' } })).not.toBe('/stop');
+  const unmentionedFeishu = {
+    ...feishuGroupBase,
+    metadata: { channel: 'feishu', conversation_type: 'group', mentioned_agent_ids: [], explicit_mentioned_agent_ids: [], addressed_to_agent: false },
+    message: { ...feishuGroupBase.message, content: '@Nano Assistant /new' },
+  };
+  expect(controlText(unmentionedFeishu)).toBe('@Nano Assistant /new');
+  expect(sessionControl(unmentionedFeishu, config)).toBeUndefined();
 });
 
 it('drops both an ensuring command and one queued behind it when scope narrows',async()=>{

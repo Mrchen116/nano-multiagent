@@ -132,3 +132,115 @@ it('does not accept an unflushed live cut acquired during a cold read', async ()
   await expect(read()).resolves.toMatchObject({throughSeq:4});
   expect(reads).toEqual([{projectionMode:'none'}]);
 });
+
+it('serves trusted Dreaming maintenance targets and event pages without polluting catalog() or accepting foreign roots', async () => {
+  const root = SessionId('root'), other = SessionId('other'), dream = SessionId('dreaming-run-1');
+  const event = (seq: number) => ({ seq, time: seq, type: 'step/start', data: { turn: 1 } });
+  const records = new Map<string, any>([
+    [root, { revision: 'r1', sizeBytes: 10, cursor: 0, children: [], events: [event(0)] }],
+    [dream, { revision: 'd1', sizeBytes: 100, cursor: 2, events: [event(0), event(1), event(2)], header: { id: dream, parentSession: root, origin: 'subagent', createdAt: 1, version: 1, isSeeded: false } }],
+  ]);
+  const reads: string[] = [];
+  const stored = new Map<string, unknown>();
+  const ctx = {
+    nanoWorkers: { isWorker: async () => false },
+    effect: () => {},
+    storageDomain: { open: async () => ({ table: () => ({ entries: () => stored.entries(), put: async (id: string, row: unknown) => stored.set(id, row) }), close: async () => {} }) },
+    sessions: { get: () => undefined, flush: async () => true },
+    agents: { get: () => undefined },
+    sessionPersistence: { identity: Symbol(), stat: async (id: string) => records.has(id) ? { ...records.get(id) } : undefined },
+    sessionQuery: {
+      observeSession: async (id: string) => {
+        reads.push(id);
+        const row = records.get(id);
+        if (!row) throw new Error('missing');
+        return { ...row, source: 'prepared', inheritedEventCount: 0, projections: { values: { subagentCatalog: [], inbox: { 'next-turn': [], 'next-step': [] } } }, [Symbol.dispose]() {} };
+      },
+    },
+  } as unknown as Context;
+  const reader = new DescendantReader(ctx, async (reqRoot, reqChild) =>
+    reqRoot === root && reqChild === dream
+      ? { id: dream, parentId: root, label: 'Dreaming · 整合长期记忆', activity: 'inactive' }
+      : undefined,
+  );
+  await reader.ready;
+
+  // catalog() (session.work.children) must never include Dreaming maintenance sessions.
+  const children = [];
+  for await (const row of reader.catalog(root)) children.push(row);
+  expect(children).toEqual([]);
+  expect(reader.hasChild(dream)).toBe(false);
+  expect(reader.rootOf(dream)).toBeUndefined();
+
+  // Foreign root is rejected with -32004.
+  const cold = (cut: SessionObservation) => workPage({
+    afterSeq: -1, firstOwn: cut.inheritedEventCount, head: cut.cursor, eventAt: seq => cut.events[seq],
+    present: async e => e, model: () => undefined, modelVersion: 'none',
+  });
+  await expect(reader.targets(other, dream)).rejects.toThrow('trusted Work lineage');
+  await expect(reader.eventPage(other, dream, -1, false, async () => { throw Error('unexpected live'); }, cold)).rejects.toThrow('trusted Work lineage');
+
+  // Owning root reads targets and cold eventPage, then reuses cached witness without re-opening observeSession.
+  expect(await reader.targets(root, dream)).toMatchObject([{ kind: 'child', id: dream, parentId: root, mode: 'one-shot', label: 'Dreaming · 整合长期记忆', depth: 1, activity: 'inactive', hasChildren: false }]);
+  reads.length = 0;
+  expect(await reader.eventPage(root, dream, -1, false, async () => { throw Error('unexpected live'); }, cold)).toMatchObject({ durable: true, throughSeq: 2, events: [event(0), event(1), event(2)] });
+  expect(reads).toEqual([dream]);
+  expect(await reader.eventPage(root, dream, 2, false, async () => { throw Error('unexpected live'); }, cold)).toBeUndefined();
+  expect(reads).toEqual([dream]);
+
+  // Appending to the cold artifact invalidates the cached witness.
+  records.set(dream, { ...records.get(dream), revision: 'd2', sizeBytes: 120, cursor: 3, events: [...records.get(dream).events, event(3)] });
+  expect(await reader.eventPage(root, dream, 2, false, async () => { throw Error('unexpected live'); }, cut => workPage({
+    afterSeq: 2, firstOwn: cut.inheritedEventCount, head: cut.cursor, eventAt: seq => cut.events[seq],
+    present: async e => e, model: () => undefined, modelVersion: 'none',
+  }))).toMatchObject({ durable: true, throughSeq: 3, events: [event(3)] });
+  expect(reads).toEqual([dream, dream]);
+
+  // Header mismatch fails closed with -32004 even if resolver matched.
+  records.set(dream, { ...records.get(dream), revision: 'd3', header: { ...records.get(dream).header, parentSession: other } });
+  await expect(reader.targets(root, dream)).rejects.toThrow('trusted Work lineage');
+  await expect(reader.eventPage(root, dream, 3, false, async () => { throw Error('unexpected live'); }, cold)).rejects.toThrow('trusted Work lineage');
+
+  // Non-subagent origin fails closed with -32004.
+  records.set(dream, { ...records.get(dream), revision: 'd4', header: { ...records.get(dream).header, parentSession: root, origin: 'main' } });
+  await expect(reader.targets(root, dream)).rejects.toThrow('trusted Work lineage');
+  await expect(reader.eventPage(root, dream, 3, false, async () => { throw Error('unexpected live'); }, cold)).rejects.toThrow('trusted Work lineage');
+
+  // Non-zero inheritedEventCount fails closed on cold observeSession.
+  records.set(dream, { ...records.get(dream), revision: 'd5', header: { ...records.get(dream).header, parentSession: root, origin: 'subagent' } });
+  const inheritedCtx = {
+    ...ctx,
+    sessionQuery: {
+      observeSession: async (id: string) => ({ ...records.get(id), source: 'prepared', inheritedEventCount: 1, [Symbol.dispose]() {} }),
+    },
+  } as unknown as Context;
+  const inheritedReader = new DescendantReader(inheritedCtx, async (reqRoot, reqChild) =>
+    reqRoot === root && reqChild === dream
+      ? { id: dream, parentId: root, label: 'Dreaming · 整合长期记忆', activity: 'inactive' }
+      : undefined,
+  );
+  await expect(inheritedReader.eventPage(root, dream, -1, false, async () => { throw Error('unexpected live'); }, cold)).rejects.toThrow('trusted Work lineage');
+
+  // Live session with mismatched header fails closed with -32004.
+  const liveCtx = {
+    ...ctx,
+    sessions: { get: (id: string) => id === dream ? { id: dream, seq: 2, header: { parentSession: other, origin: 'subagent' }, inheritedEventCount: 0 } : undefined, flush: async () => true },
+  } as unknown as Context;
+  const liveReader = new DescendantReader(liveCtx, async (reqRoot, reqChild) =>
+    reqRoot === root && reqChild === dream
+      ? { id: dream, parentId: root, label: 'Dreaming · 整合长期记忆', activity: 'running' }
+      : undefined,
+  );
+  await expect(liveReader.targets(root, dream)).rejects.toThrow('trusted Work lineage');
+  await expect(liveReader.eventPage(root, dream, -1, false, async () => { throw Error('unexpected live'); }, cold)).rejects.toThrow('trusted Work lineage');
+
+  // forget() clears cached maintenance witness cleanly.
+  records.set(dream, { ...records.get(dream), revision: 'd2', sizeBytes: 120, cursor: 3, header: { ...records.get(dream).header, parentSession: root, origin: 'subagent' } });
+  reader.forget([dream]);
+  reads.length = 0;
+  expect(await reader.eventPage(root, dream, 3, false, async () => { throw Error('unexpected live'); }, cut => workPage({
+    afterSeq: 3, firstOwn: cut.inheritedEventCount, head: cut.cursor, eventAt: seq => cut.events[seq],
+    present: async e => e, model: () => undefined, modelVersion: 'none',
+  }))).toMatchObject({ durable: true, throughSeq: 3, events: [] });
+  expect(reads).toEqual([dream]);
+});

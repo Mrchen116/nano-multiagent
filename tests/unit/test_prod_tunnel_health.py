@@ -84,12 +84,14 @@ def configured_tunnel(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("protocol", ["quic", "http2"])
-def test_accepts_explicit_transport_but_keeps_en0_route_guard(
+def test_accepts_explicit_transport_but_keeps_physical_route_guard(
     configured_tunnel, protocol
 ):
     state, configure = configured_tunnel
     configure(protocol)
-    assert tunnel._check_path() == protocol
+    assert tunnel._check_path() == (protocol, "en0")
+    state["route"] = "en1"
+    assert tunnel._snapshot()["interface"] == "en1"
     state["route"] = "utun3"
     with pytest.raises(RuntimeError, match="en0"):
         tunnel._check_path()
@@ -141,3 +143,46 @@ def test_quic_retains_bidirectional_traffic_and_close_counter_checks(configured_
     state["zero_receive"] = True
     with pytest.raises(RuntimeError, match="bidirectional"):
         tunnel._snapshot()
+
+
+def test_rejects_split_edge_routes(configured_tunnel, monkeypatch):
+    routes = iter(["interface: en0", "interface: en1"])
+    monkeypatch.setattr(
+        tunnel.subprocess, "check_output", lambda *a, **kw: next(routes)
+    )
+    with pytest.raises(RuntimeError, match="share one interface"):
+        tunnel._check_path()
+
+
+def test_reconnects_once_per_physical_switch_and_waits_on_tun(
+    configured_tunnel, monkeypatch
+):
+    state, _ = configured_tunnel
+    changes = iter(["en0", "en1", "en1", "en0", "utun3", "utun3", "en1"])
+    events = []
+    handlers = {}
+
+    def start(_args):
+        interface = state["route"]
+        events.append(("start", interface))
+        return SimpleNamespace(pid=123, poll=lambda: None, interface=interface)
+
+    def tick(_seconds):
+        route = next(changes, None)
+        if route is None:
+            handlers[tunnel.signal.SIGTERM](None, None)
+        else:
+            state["route"] = route
+
+    monkeypatch.setattr(tunnel.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(tunnel.time, "sleep", tick)
+    monkeypatch.setattr(tunnel.subprocess, "Popen", start)
+    monkeypatch.setattr(
+        tunnel, "_stop", lambda child: events.append(("stop", child.interface))
+    )
+    tunnel._supervise()
+    assert events == [
+        (action, interface)
+        for interface in ["en0", "en1", "en0", "en1"]
+        for action in ["start", "stop"]
+    ]

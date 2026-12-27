@@ -6,6 +6,7 @@ import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
 import { desktopScopedKey, getDesktopStorageKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
+import { isLanStorageKey } from "../desktop/lan-address";
 import { DesktopServerSwitchModal } from "../desktop/desktop-server-switch-modal";
 import { useMobileViewport } from "../hooks/use-mobile-viewport";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
@@ -76,8 +77,8 @@ export function AppProviders({ children }: PropsWithChildren) {
       if (previousUserId !== null && (previousUserId !== nextUserId || disabledAccount || membershipChanged)) {
         clearAvatarBlobStore();
         queryClient.clear();
-        // Switching away from a bound LAN team must not revoke its queued sends.
-        if (!(state.preservingWorkspace && getDesktopStorageKey()?.startsWith("lan://"))) {
+        // Switching away from a LAN team must not revoke its queued sends.
+        if (!(state.preservingWorkspace && isLanStorageKey(getDesktopStorageKey()))) {
           forgetComposerUser(previousUserId);
         }
         void forgetInteractionBackground(previousUserId).catch(() => {});

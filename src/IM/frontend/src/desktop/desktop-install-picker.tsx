@@ -1,5 +1,12 @@
 import { MacInstallGuide } from "./mac-install-guide";
 import { useState } from "react";
+import {
+  describeDesktopUnavailableReason,
+  describeOriginUnavailableReason,
+  isUnixHeadlessAvailableForOs,
+  shouldGuideWindowsToDesktop,
+  type UnixTargetOs,
+} from "../features/onboarding/install-availability";
 import type { DesktopInstall, OnboardingState } from "../features/onboarding/onboarding-api";
 import { WindowsInstallPanel } from "../features/onboarding/windows-install";
 import { useTranslation } from "../i18n";
@@ -26,12 +33,14 @@ export function DesktopDualInstallPicker({
   install,
   onRecheck,
   onStartDesktopOrWindows,
+  onSelectionChange,
   renderUnixHeadless,
 }: {
   install: OnboardingState["install"];
   onRecheck(): void;
   onStartDesktopOrWindows?(opened: boolean): void;
-  renderUnixHeadless(): React.ReactNode;
+  onSelectionChange?(selection: { os: ComputerOsChoice; entry: ComputerInstallEntry }): void;
+  renderUnixHeadless(targetOs?: UnixTargetOs): React.ReactNode;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -42,8 +51,20 @@ export function DesktopDualInstallPicker({
 
   const supportsDesktop = os !== "linux";
   const activeEntry: ComputerInstallEntry = supportsDesktop ? entry : "headless";
+  const updateSelection = (nextOs: ComputerOsChoice, nextEntry: ComputerInstallEntry) => {
+    setOs(nextOs);
+    setEntry(nextEntry);
+    onSelectionChange?.({ os: nextOs, entry: nextOs === "linux" ? "headless" : nextEntry });
+  };
   const desktopMaterials: DesktopInstall | null | undefined =
     os === "macos" ? install.desktop_darwin_arm64 : os === "windows" ? install.desktop_win32_x64 : null;
+  const originUnavailableReason = describeOriginUnavailableReason(install, zh);
+  const desktopUnavailableTitle = originUnavailableReason
+    ? text("当前服务未开放安装入口", "Installer is unavailable for this service address")
+    : install.release_source === "private"
+      ? text("当前服务未提供该系统的 Desktop 安装包", "Desktop installer is not provided for this OS")
+      : text("当前服务暂未发布该系统的 Desktop 安装包", "Desktop installer is not published for this OS yet");
+  const guideWindowsToDesktop = shouldGuideWindowsToDesktop(install);
 
   const downloadLabel =
     os === "macos"
@@ -57,7 +78,7 @@ export function DesktopDualInstallPicker({
           type="button"
           aria-pressed={os === "macos"}
           onClick={() => {
-            setOs("macos");
+            updateSelection("macos", entry);
             setDesktopPhase("initial");
           }}
         >
@@ -67,7 +88,7 @@ export function DesktopDualInstallPicker({
           type="button"
           aria-pressed={os === "windows"}
           onClick={() => {
-            setOs("windows");
+            updateSelection("windows", entry);
             setDesktopPhase("initial");
           }}
         >
@@ -77,7 +98,7 @@ export function DesktopDualInstallPicker({
           type="button"
           aria-pressed={os === "linux"}
           onClick={() => {
-            setOs("linux");
+            updateSelection("linux", entry);
             setDesktopPhase("initial");
           }}
         >
@@ -91,7 +112,7 @@ export function DesktopDualInstallPicker({
             type="button"
             className="desktop-entry-card"
             aria-pressed={activeEntry === "desktop"}
-            onClick={() => setEntry("desktop")}
+            onClick={() => updateSelection(os, "desktop")}
           >
             <div>
               <span className="desktop-chip">{text("推荐 · 主力桌面工作台", "Recommended · Desktop workspace")}</span>
@@ -108,17 +129,22 @@ export function DesktopDualInstallPicker({
             type="button"
             className="desktop-entry-card"
             aria-pressed={activeEntry === "headless"}
-            onClick={() => setEntry("headless")}
+            onClick={() => updateSelection(os, "headless")}
           >
             <div>
               <span className="desktop-chip muted">{text("仅后台运行", "Background node only")}</span>
             </div>
             <strong>{text("仅装轻量后台节点", "Lightweight background node only")}</strong>
             <span className="desc">
-              {text(
-                "不在桌面打开独立客户端，仅保持本机节点在后台常驻（支持 Apple Silicon / Intel Mac 与 Windows），继续用网页或手机对话。",
-                "Run only the background node without a desktop window (supports Apple Silicon / Intel Mac & Windows) and chat on web or mobile.",
-              )}
+              {guideWindowsToDesktop
+                ? text(
+                    "不在桌面打开独立客户端，仅保持本机节点在后台常驻（适用于当前已发布的 macOS / Linux 后台节点），继续用网页或手机对话。",
+                    "Run only the background node without a desktop window (for published macOS / Linux nodes) and chat on web or mobile.",
+                  )
+                : text(
+                    "不在桌面打开独立客户端，仅保持本机节点在后台常驻（支持 Apple Silicon / Intel Mac 与 Windows），继续用网页或手机对话。",
+                    "Run only the background node without a desktop window (supports Apple Silicon / Intel Mac & Windows) and chat on web or mobile.",
+                  )}
             </span>
           </button>
         </div>
@@ -127,17 +153,14 @@ export function DesktopDualInstallPicker({
       {activeEntry === "desktop" ? (
         !desktopMaterials ? (
           <div className="desktop-action-box" role="status">
-            <h3>{text("当前服务暂未发布该系统的 Desktop 安装包", "Desktop installer is not published for this OS yet")}</h3>
-            <p>
-              {text(
-                "可切换到「仅装轻量后台节点」接入此节点，或稍后重新检查。",
-                "Switch to the lightweight background node to connect this node, or check again later.",
-              )}
-            </p>
+            <h3>{desktopUnavailableTitle}</h3>
+            <p>{describeDesktopUnavailableReason(install, os === "windows" ? "windows" : "macos", zh)}</p>
             <div className="desktop-action-row">
-              <button type="button" className="desktop-btn" onClick={() => setEntry("headless")}>
-                {text("改用轻量后台节点", "Use lightweight background node")}
-              </button>
+              {(os === "macos" ? isUnixHeadlessAvailableForOs(install, "macos") : Boolean(install.windows_x64)) && (
+                <button type="button" className="desktop-btn" onClick={() => updateSelection(os, "headless")}>
+                  {text("改用轻量后台节点", "Use lightweight background node")}
+                </button>
+              )}
               <button type="button" className="desktop-btn subtle" onClick={onRecheck}>
                 {text("重新检查", "Check again")}
               </button>
@@ -216,11 +239,13 @@ export function DesktopDualInstallPicker({
       ) : os === "windows" ? (
         <WindowsInstallPanel
           materials={install.windows_x64}
+          install={install}
+          onSwitchToDesktop={() => updateSelection(os, "desktop")}
           onStart={onStartDesktopOrWindows}
           onRecheck={onRecheck}
         />
       ) : (
-        renderUnixHeadless()
+        renderUnixHeadless(os === "macos" ? "macos" : "linux")
       )}
     </div>
   );

@@ -20,9 +20,11 @@ import { RequireAuth } from "../features/auth/require-auth";
 import { MePage } from "../features/me/me-page";
 import { PeopleDirectoryPage } from "../features/people/people-directory-page";
 import { AccountPage } from "../features/settings/account/account-page";
+import { GeneralSettingsPage } from "../features/settings/general/general-settings-page";
 import { AgentCreatePage } from "../features/settings/agents/agent-create-page";
 import { AgentProfilePage } from "../features/settings/agents/agent-profile-page";
 import { AgentsListPage } from "../features/settings/agents/agents-list-page";
+import { NodeDetailPage } from "../features/settings/nodes/node-detail-page";
 import { NodesPage } from "../features/settings/nodes/nodes-page";
 import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { RemoteAccessPage } from "../features/settings/remote-access/remote-access-page";
@@ -39,6 +41,7 @@ const ModelsPage = lazyWithChunkRecovery(() => import('../features/settings/mode
 const OnboardingPage = lazyWithChunkRecovery(() => import('../features/onboarding/onboarding-page').then(m => ({ default: m.OnboardingPage })));
 const TaskGraphsPage = lazyWithChunkRecovery(() => import('../features/tasks/task-graphs-page').then(m => ({ default: m.TaskGraphsPage })));
 const ChatWorkspacePage = lazyWithChunkRecovery(() => import('../features/chat/chat-workspace-page').then(m => ({ default: m.ChatWorkspacePage })));
+const StandaloneImageViewerPage = lazyWithChunkRecovery(() => import('../features/chat/image-viewer/standalone-image-viewer-page').then(m => ({ default: m.StandaloneImageViewerPage })));
 
 function ChatRouteError() {
   const error = useRouteError();
@@ -71,6 +74,19 @@ function SoloHiddenTeamRoute({ children }: { children: ReactElement }) {
 }
 
 export const appRoutes: RouteObject[] = [
+  // Standalone image viewer MUST stay outside DesktopRouteAttentionLayout so opening it
+  // never overwrites the main window's active `current_route` or notification suppression.
+  {
+    path: "/image-viewer",
+    element: (
+      <RequireAuth>
+        <Suspense fallback={null}>
+          <StandaloneImageViewerPage />
+        </Suspense>
+      </RequireAuth>
+    ),
+    errorElement: <AppRouteError />,
+  },
   {
     element: <DesktopRouteAttentionLayout />,
     errorElement: <AppRouteError />,
@@ -138,18 +154,23 @@ export const appRoutes: RouteObject[] = [
                 element: <NodesPage />
               },
               {
+                path: ":nodeId",
+                element: <NodeDetailPage />
+              },
+              {
                 path: ":nodeId/agents/new",
                 element: <AgentCreatePage />
               }
             ]
           },
-          { path: "usage", element: <UsagePage /> },
+          { path: "general", element: <GeneralSettingsPage /> },
+          { path: "usage", element: <SoloHiddenTeamRoute><UsagePage /></SoloHiddenTeamRoute> },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
           { path: "remote-access", element: <RemoteAccessPage /> },
           { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
           {
             path: "policies",
-            element: <PoliciesPage />
+            element: <SoloHiddenTeamRoute><PoliciesPage /></SoloHiddenTeamRoute>
           },
           {
             path: "account",

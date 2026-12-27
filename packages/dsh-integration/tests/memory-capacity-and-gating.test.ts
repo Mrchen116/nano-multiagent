@@ -50,17 +50,10 @@ export function apply(ctx) {
         const calls = [
           ['read', { file_path: stage + '/MEMORY.md' }],
           ['write', { file_path: stage + '/MEMORY.md', content: oversizedProactive }],
-          ['bash', {
-            description: 'Commit oversized proactive section to verify <= 2000 repair gate',
-            command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m oversized-proactive',
-          }],
           undefined, // Trigger host consolidationIssues repair attempt 1 of 3
+          ['read', { file_path: stage + '/MEMORY.md' }],
           ['write', { file_path: stage + '/knowledge/proactivity-policy.md', content: policyDoc }],
           ['write', { file_path: stage + '/MEMORY.md', content: validEntry }],
-          ['bash', {
-            description: 'Commit split MEMORY.md and proactivity-policy.md',
-            command: 'git add -- MEMORY.md knowledge/proactivity-policy.md && git -c user.name=Nano -c user.email=memory@localhost commit -m split-proactive-policy',
-          }],
         ];
         const call = calls[step];
         if (call) {
@@ -79,10 +72,6 @@ export function apply(ctx) {
         ['write', {
           file_path: stage + '/MEMORY.md',
           content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行；批次 #' + runNo + ' 已合入）。\\n',
-        }],
-        ['bash', {
-          description: 'Commit consolidated update',
-          command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m run-' + runNo,
         }],
       ];
       const call = calls[step];
@@ -188,7 +177,9 @@ export function apply(ctx) {
     await client.rpc.request('runtime.clock.advance', { nowMs: Date.parse('2027-03-16T03:05:00+08:00'), settle: true });
     let reviews = (await client.rpc.request('knowledge.facts', {}) as { reviews: { status: string }[] }).reviews;
     expect(reviews).toHaveLength(1);
-    expect(reviews[0]?.status).toBe('completed');
+    expect(reviews[0]?.status, JSON.stringify(reviews)).toBe('completed');
+    expect(execFileSync('git', ['log', '--format=%s'], { cwd: join(home, '.nanoassistant/memory'), encoding: 'utf8' }))
+      .toContain('Night 1 initial seed consolidated with policy split.');
     expect(await readFile(join(home, '.nanoassistant/memory/knowledge/proactivity-policy.md'), 'utf8')).toContain('晨报合并待拍板卡');
 
     // 2. Night 1 proactive_nightly receives <updated-formal-memory> AND <proactive-policy> once.

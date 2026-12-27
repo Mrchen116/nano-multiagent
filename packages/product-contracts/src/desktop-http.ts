@@ -4,7 +4,7 @@ import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
 import {
-  desktopBootPayload, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands,
+  desktopBootPayload, desktopDisplayZoomPercent, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands,
   type DesktopCloneSoloAgentInput, type DesktopImportSoloModelsInput, type DesktopImportSoloModelsResponse,
   type DesktopSoloBridgeAgentSummary, type DesktopSoloBridgeAssets, type DesktopSoloBridgeModelService,
 } from './desktop-local-wire.js';
@@ -15,7 +15,7 @@ export type {
 import {controlHttp} from './im-control-http.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
-import type { CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
+import type { CustomAcpWorkerProbeInput, CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
 import { usageHttp } from './im-usage-http.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
 import { identityHttp, type LoginInput, type PairRedeemInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
@@ -41,15 +41,115 @@ const ok = z.object({ok: z.literal(true)});
 const usagePreference = z.object({
   available:z.boolean(), receiver:z.string(), decision:z.enum(['undecided','accepted','declined']), suspended:z.boolean(),
 });
+const networkProxyMode = z.enum(['system', 'manual', 'direct']);
+const networkProxyProtocol = z.enum(['http', 'https', 'socks5']);
+const networkProxyRoute = z.enum(['direct', 'system_proxy', 'manual_proxy']);
+const networkProxyEffectiveSummary = z.object({
+  mode: networkProxyMode,
+  route: networkProxyRoute,
+  display_url: z.string().nullable(),
+});
+const networkProxyAuthRequiredSummary = z.object({
+  source: z.enum(['system', 'manual']),
+  proxy_url: z.string(),
+  realm: z.string().nullable(),
+});
+export const desktopNetworkProxySnapshot = z.object({
+  revision: z.number().int(),
+  mode: networkProxyMode,
+  manual: z.object({
+    url: z.string(),
+    username: z.string().optional(),
+    has_password: z.boolean(),
+    no_proxy: z.string(),
+  }),
+  system_observed: z.object({
+    enabled: z.boolean(),
+    http_url: z.string().nullable(),
+    https_url: z.string().nullable(),
+    socks_url: z.string().nullable(),
+    bypass_list: z.string(),
+    pac_detected: z.boolean(),
+    active_origin: z.string().nullable(),
+    saved_username: z.string().optional(),
+    has_saved_password: z.boolean(),
+  }),
+  effective: z.object({
+    route: networkProxyRoute,
+    display_url: z.string().nullable(),
+    protocol: networkProxyProtocol.nullable(),
+  }),
+  auth_required: z.object({
+    source: z.enum(['system', 'manual']),
+    proxy_url: z.string(),
+    realm: z.string().nullable(),
+    detected_at_ms: z.number().int(),
+  }).nullable(),
+});
+export type DesktopNetworkProxyMode = z.output<typeof networkProxyMode>;
+export type DesktopNetworkProxyProtocol = z.output<typeof networkProxyProtocol>;
+export type DesktopNetworkProxyEffectiveSummary = z.output<typeof networkProxyEffectiveSummary>;
+export type DesktopNetworkProxyAuthRequiredSummary = z.output<typeof networkProxyAuthRequiredSummary>;
+export type DesktopNetworkProxySnapshot = z.output<typeof desktopNetworkProxySnapshot>;
+export interface DesktopNetworkProxyUpdateInput {
+  expected_revision?: number;
+  mode: DesktopNetworkProxyMode;
+  manual?: {
+    url: string;
+    no_proxy: string;
+    username?: string;
+    password?: string;
+    clear_password?: boolean;
+  };
+  system_auth?: {
+    proxy_url: string;
+    username?: string;
+    password?: string;
+    clear_password?: boolean;
+  };
+}
+export const desktopSoloStartupPhases = z.enum([
+  'preparing_runtime',
+  'launching_im',
+  'waiting_im_ready',
+  'connecting_node',
+]);
+export type DesktopSoloStartupPhase = z.output<typeof desktopSoloStartupPhases>;
+const localNodeError = z.object({
+  code: z.string(),
+  message: z.string(),
+  config_path: z.string().optional(),
+});
+export type DesktopLocalNodeError = z.output<typeof localNodeError>;
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
-  host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
+  host_log_path: z.string(), host_log_tail: z.string().nullable().optional(),
+  solo_log_path: z.string().optional(), solo_log_tail: z.string().nullable().optional(),
+  pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
   deep_link_error: z.string().nullable(),
   workspace_mode: desktopWorkspaceModes, storage_key: z.string(), solo_available: z.boolean(),
   solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
+  solo_startup_phase: desktopSoloStartupPhases.nullable().optional(),
+  solo_startup_elapsed_ms: z.number().int().nullable().optional(),
+  solo_startup_timeout_secs: z.number().int().optional(),
   last_remote_im_origin: z.string().nullable(),
+  network_proxy_effective: networkProxyEffectiveSummary.optional(),
+  network_proxy_auth_required: networkProxyAuthRequiredSummary.nullable().optional(),
+  local_node_error: localNodeError.nullable().optional(),
+  display_zoom_percent: desktopDisplayZoomPercent.optional(),
 });
+const desktopDisplayPreferencesReply = z.object({
+  zoom_percent: desktopDisplayZoomPercent,
+  locale: z.enum(['zh', 'en']).optional(),
+});
+export type DesktopDisplayZoomAction = 'zoom_in' | 'zoom_out' | 'zoom_reset';
+export type DesktopDisplayPreferencesInput = {
+  zoom_percent?: number;
+  action?: DesktopDisplayZoomAction;
+  locale?: 'zh' | 'en';
+};
+export type DesktopDisplayPreferencesReply = z.output<typeof desktopDisplayPreferencesReply>;
 const soloNetworkStatus = z.object({
   lan_enabled: z.boolean(),
   lan_origins: z.array(z.string()),
@@ -131,6 +231,10 @@ const connect = localAdminCommands.connect.output.extend({ownership: z.literal('
 const trajectory = z.discriminatedUnion('mode', [
   z.object({mode:z.literal('remote')}), z.object({mode:z.literal('local'), ticket:z.string().min(1)}),
 ]);
+const localWorkPrepare = z.discriminatedUnion('mode', [
+  z.object({mode:z.literal('remote')}),
+  z.object({mode:z.literal('local'), ticket:z.string().min(1), node_id:z.string().min(1)}),
+]);
 
 const historyRole = z.enum(['member','visitor','observer']);
 const historyTopic = z.object({root_id:z.string(), preview:z.string(), created_at:z.string()});
@@ -170,6 +274,135 @@ const savedAttachment = z.object({
   can_open: z.boolean(), remembered: z.boolean().optional(),
 });
 
+export const desktopImageViewerSourceKind = z.enum(['chat', 'thread']);
+export const desktopImageViewerItem = z.object({
+  url: z.string().min(1),
+  file_name: z.string().min(1),
+  message_id: z.string().min(1),
+});
+export const desktopImageViewerOpenReply = z.object({
+  ok: z.literal(true),
+  viewer_id: z.string().min(1),
+});
+export const desktopImageViewerStateReply = z.object({
+  ok: z.literal(true),
+  viewer_id: z.string().min(1),
+  context_epoch: z.number().int(),
+  conversation_id: z.string().min(1),
+  source_kind: desktopImageViewerSourceKind,
+  thread_root_message_id: z.string().nullable(),
+  items: z.array(desktopImageViewerItem),
+  initial_index: z.number().int().nonnegative(),
+});
+export type DesktopImageViewerSourceKind = z.output<typeof desktopImageViewerSourceKind>;
+export type DesktopImageViewerItem = z.output<typeof desktopImageViewerItem>;
+export type DesktopImageViewerState = z.output<typeof desktopImageViewerStateReply>;
+
+export const desktopSidebarLinkOpenMode = z.enum(['sidebar', 'external']);
+export const desktopSidebarSearchEngine = z.enum(['google', 'bing', 'duckduckgo', 'baidu']);
+export const desktopSidebarPreferences = z.object({
+  link_open_mode: desktopSidebarLinkOpenMode,
+  search_engine: desktopSidebarSearchEngine,
+});
+export const desktopSidebarPersistedTab = z.object({
+  tab_id: z.string().min(1),
+  url: z.string().min(1),
+  title: z.string(),
+  favicon_url: z.string().nullable(),
+  updated_at: z.number().int(),
+});
+export const desktopSidebarConversationTabs = z.object({
+  conversation_id: z.string().min(1),
+  tabs: z.array(desktopSidebarPersistedTab),
+});
+export const desktopSidebarRecentEntry = z.object({
+  url: z.string().min(1),
+  title: z.string(),
+  host: z.string(),
+  favicon_url: z.string().nullable(),
+  last_visited_at: z.number().int(),
+});
+export const desktopSidebarAudioItem = z.object({
+  tab_id: z.string().min(1),
+  conversation_id: z.string().min(1),
+  is_playing: z.boolean(),
+  is_muted: z.boolean(),
+});
+const sidebarBootstrap = z.object({
+  context_epoch: z.number().int(),
+  preferences: desktopSidebarPreferences,
+  conversations: z.array(desktopSidebarConversationTabs),
+  recent_urls: z.array(desktopSidebarRecentEntry),
+  active_audio: z.array(desktopSidebarAudioItem),
+});
+const sidebarPreferencesReply = z.object({
+  ok: z.literal(true),
+  preferences: desktopSidebarPreferences,
+});
+const sidebarTicketReply = z.object({
+  ticket: z.string().min(1),
+});
+const sidebarBrowserOpenReply = z.object({
+  ok: z.literal(true),
+  evicted_tab_ids: z.array(z.string()),
+});
+const sidebarBrowserActionReply = z.object({
+  ok: z.literal(true),
+  zoom_percent: z.number().int().optional(),
+  muted: z.boolean().optional(),
+});
+const sidebarBrowserSnapshotReply = z.object({
+  ok: z.literal(true),
+  snapshot_seq: z.number().int(),
+  timed_out: z.boolean(),
+});
+const sidebarTerminalCreateReply = z.object({
+  session_id: z.string().min(1),
+  ticket: z.string().min(1),
+  cwd: z.string(),
+  cwd_label: z.string(),
+  shell_name: z.string(),
+});
+const sidebarTerminalStatusReply = z.object({
+  running: z.boolean(),
+  exit_code: z.number().int().nullable(),
+  has_active_child: z.boolean(),
+  active_process_name: z.string().nullable(),
+});
+
+export type DesktopSidebarLinkOpenMode = z.output<typeof desktopSidebarLinkOpenMode>;
+export type DesktopSidebarSearchEngine = z.output<typeof desktopSidebarSearchEngine>;
+export type DesktopSidebarPreferences = z.output<typeof desktopSidebarPreferences>;
+export type DesktopSidebarPersistedTab = z.output<typeof desktopSidebarPersistedTab>;
+export type DesktopSidebarConversationTabs = z.output<typeof desktopSidebarConversationTabs>;
+export type DesktopSidebarRecentEntry = z.output<typeof desktopSidebarRecentEntry>;
+export type DesktopSidebarAudioItem = z.output<typeof desktopSidebarAudioItem>;
+export type DesktopSidebarBounds = { x: number; y: number; width: number; height: number };
+export type DesktopSidebarBrowserActionKind =
+  | 'navigate'
+  | 'back'
+  | 'forward'
+  | 'reload'
+  | 'stop'
+  | 'show'
+  | 'hide'
+  | 'close'
+  | 'set_muted'
+  | 'set_zoom'
+  | 'find_start'
+  | 'find_next'
+  | 'find_prev'
+  | 'find_stop'
+  | 'open_external_scheme';
+
+export type DesktopHttpTimeout = 'probe' | 'logout' | 'usage' | 'lan' | 'fast_api' | 'sync' | 'bootstrap' | 'control_mutation';
+
+function authRoute<const P extends string, const B extends 'json' | 'optional-json'>(
+  method: 'POST', path: P, body: B, timeout: DesktopHttpTimeout,
+) {
+  return {method, path, body, timeout} as const;
+}
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -179,6 +412,9 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  displayUpdatePrefs: jsonRoute('PUT', '/desktop/v1/display/preferences', 'json', desktopDisplayPreferencesReply),
+  networkProxy: jsonRoute('GET', '/desktop/v1/network-proxy', 'none', desktopNetworkProxySnapshot),
+  updateNetworkProxy: jsonRoute('PUT', '/desktop/v1/network-proxy', 'json', desktopNetworkProxySnapshot),
   usagePreference: jsonRoute('GET', '/desktop/v1/usage/preference', 'none', usagePreference),
   setUsagePreference: jsonRoute('POST', '/desktop/v1/usage/preference', 'json', usagePreference),
   usageEvent: jsonRoute('POST', '/desktop/v1/usage/event', 'json', z.object({ok:z.boolean()})),
@@ -217,6 +453,7 @@ export const desktopHttp = {
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  openDesktopPermissions: jsonRoute('POST', '/desktop/v1/system/open-desktop-permissions', 'json', ok),
   openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
   attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', savedAttachment),
   attachmentStatus: jsonRoute('POST', '/desktop/v1/attachment/status', 'json', z.object({
@@ -230,12 +467,16 @@ export const desktopHttp = {
   } as const,
   attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
   attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
+  imageViewerOpen: jsonRoute('POST', '/desktop/v1/image-viewer/open', 'json', desktopImageViewerOpenReply),
+  imageViewerState: jsonRoute('GET', '/desktop/v1/image-viewer/state', 'none', desktopImageViewerStateReply),
+  imageViewerInvalidate: jsonRoute('POST', '/desktop/v1/image-viewer/invalidate', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localSoloAssets: jsonRoute('GET', '/desktop/v1/local-node/solo-assets', 'none', localAdminCommands['inspect-solo-assets'].output),
   localImportSoloModels: jsonRoute('POST', '/desktop/v1/local-node/import-solo-models', 'optional-json', localAdminCommands['import-solo-models'].output),
   localCloneSoloAgent: jsonRoute('POST', '/desktop/v1/local-node/clone-solo-agent', 'json', cloneSoloAgentResult),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
   localRefreshWorkers: jsonRoute('POST', '/desktop/v1/local-node/refresh-workers', 'optional-json', localAdminCommands['refresh-workers'].output),
+  localProbeAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/probe', 'json', localAdminCommands['acp-worker-probe'].output),
   localUpsertAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/upsert', 'json', localAdminCommands['acp-worker-upsert'].output),
   localDeleteAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/delete', 'json', localAdminCommands['acp-worker-delete'].output),
   localBrowser: jsonRoute('POST', '/desktop/v1/local-node/browser', 'json', localAdminCommands.browser.output),
@@ -248,12 +489,29 @@ export const desktopHttp = {
   workspaceHtmlPreview: rawRoute('GET', '/desktop/v1/workspace/html-preview', 'none'),
   trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
-  authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
-  authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
-  authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
-  authPairRedeem: route(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json'),
-  authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
-  authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
+  workPrepare: jsonRoute('POST', '/desktop/v1/work/prepare', 'json', localWorkPrepare),
+  workSocket: route('GET', '/desktop/ws/work', 'none'),
+  sidebarBootstrap: jsonRoute('GET', '/desktop/v1/sidebar/state', 'none', sidebarBootstrap),
+  sidebarUpdatePrefs: jsonRoute('PUT', '/desktop/v1/sidebar/preferences', 'json', sidebarPreferencesReply),
+  sidebarEventsPrepare: jsonRoute('POST', '/desktop/v1/sidebar/events/prepare', 'json', sidebarTicketReply),
+  sidebarEventsSocket: route('GET', '/desktop/ws/sidebar-events', 'none'),
+  sidebarBrowserOpen: jsonRoute('POST', '/desktop/v1/sidebar/browser/open', 'json', sidebarBrowserOpenReply),
+  sidebarBrowserAction: jsonRoute('POST', '/desktop/v1/sidebar/browser/action', 'json', sidebarBrowserActionReply),
+  sidebarBrowserSnapshot: jsonRoute('POST', '/desktop/v1/sidebar/browser/snapshot', 'json', sidebarBrowserSnapshotReply),
+  sidebarBrowserSnapshotBytes: rawRoute('GET', '/desktop/v1/sidebar/browser/snapshot', 'none'),
+  sidebarBrowserDownloadAction: jsonRoute('POST', '/desktop/v1/sidebar/browser/download/action', 'json', ok),
+  sidebarRecentDelete: jsonRoute('POST', '/desktop/v1/sidebar/recent/delete', 'json', ok),
+  sidebarConversationClose: jsonRoute('POST', '/desktop/v1/sidebar/conversation/close', 'json', ok),
+  sidebarTerminalCreate: jsonRoute('POST', '/desktop/v1/sidebar/terminal/create', 'json', sidebarTerminalCreateReply),
+  sidebarTerminalSocket: route('GET', '/desktop/ws/terminal', 'none'),
+  sidebarTerminalStatus: jsonRoute('GET', '/desktop/v1/sidebar/terminal/status', 'none', sidebarTerminalStatusReply),
+  sidebarTerminalClose: jsonRoute('POST', '/desktop/v1/sidebar/terminal/close', 'json', ok),
+  authLogin: authRoute(identityHttp.login.route.method, identityHttp.login.route.url, 'json', 'bootstrap'),
+  authRegister: authRoute(identityHttp.register.route.method, identityHttp.register.route.url, 'json', 'bootstrap'),
+  authSetup: authRoute(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json', 'bootstrap'),
+  authPairRedeem: authRoute(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json', 'bootstrap'),
+  authRefresh: authRoute(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json', 'fast_api'),
+  authLogout: authRoute(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json', 'logout'),
   imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
   imHttpProxy: route('ANY', '/im/*path', 'proxy'),
   staticFallback: route('GET', '<fallback>', 'none'),
@@ -263,8 +521,14 @@ export const desktopHttp = {
 export const desktopQueries = {
   bootstrap: {required:['nonce'], optional:['next','_cb']},
   localInspect: {required:[], optional:['log_query']},
+  imageViewerState: {required:['viewer'], optional:[]},
   workspaceHtmlPreview: {required:['preview_token'], optional:['bridge_nonce','bridge_parent_origin']},
   trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
+  workSocket: {required:['ticket','agent_id'], optional:[]},
+  sidebarEventsSocket: {required:['ticket'], optional:[]},
+  sidebarBrowserSnapshotBytes: {required:['tab_id','v'], optional:[]},
+  sidebarTerminalSocket: {required:['ticket','session_id'], optional:[]},
+  sidebarTerminalStatus: {required:['session_id','context_epoch'], optional:[]},
 } as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
 
 type QueryOperation = keyof typeof desktopQueries;
@@ -279,39 +543,45 @@ export function desktopQueryPath<K extends QueryOperation>(operation: K, fields:
   return query.size ? path + '?' + query : path;
 }
 
-function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(path: P, method: M) {
-  return {path, method, body: imHttpRequestBody(method, path)};
+function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(
+  path: P, method: M, timeout: NoInfer<P> extends '/im/ws/user' ? 'socket' : DesktopHttpTimeout,
+) {
+  return {path, method, body: imHttpRequestBody(method, path), timeout};
 }
 
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
-  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method),
-  health: upstream('/health', 'GET'),
-  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
-  lanIdentity: upstream(identityHttp.lanIdentity.route.url, identityHttp.lanIdentity.route.method),
-  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
-  imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
-  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method),
-  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
-  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
-  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),
-  sync: upstream('/im/v1/sync', 'GET'),
-  conversations: upstream('/im/v1/conversations', 'GET'),
-  wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
-  userSocket: upstream('/im/ws/user', 'GET'),
-  nodes: upstream('/im/v1/nodes', 'GET'),
-  createNodeAgent: upstream(controlHttp.create.route.url, controlHttp.create.route.method),
-  configureAgent: upstream(controlHttp.configure.route.url, controlHttp.configure.route.method),
-  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method),
-  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method),
-  windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET'),
-  macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET'),
+  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method, 'usage'),
+  health: upstream('/health', 'GET', 'probe'),
+  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method, 'sync'),
+  lanIdentity: upstream(identityHttp.lanIdentity.route.url, identityHttp.lanIdentity.route.method, 'lan'),
+  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method, 'fast_api'),
+  imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method, 'fast_api'),
+  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method, 'fast_api'),
+  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method, 'fast_api'),
+  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method, 'fast_api'),
+  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method, 'fast_api'),
+  sync: upstream('/im/v1/sync', 'GET', 'sync'),
+  receipts: upstream('/im/v1/message-receipts', 'POST', 'fast_api'),
+  conversations: upstream('/im/v1/conversations', 'GET', 'sync'),
+  wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST', 'fast_api'),
+  userSocket: upstream('/im/ws/user', 'GET', 'socket'),
+  nodes: upstream('/im/v1/nodes', 'GET', 'sync'),
+  createNodeAgent: upstream(controlHttp.create.route.url, controlHttp.create.route.method, 'control_mutation'),
+  // Optional post-clone heartbeat sync must not delay a successful import for another creation budget.
+  configureAgent: upstream(controlHttp.configure.route.url, controlHttp.configure.route.method, 'bootstrap'),
+  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method, 'bootstrap'),
+  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method, 'bootstrap'),
+  windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET', 'bootstrap'),
+  macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET', 'bootstrap'),
 } as const;
 
 type EmptyAction = Record<string, never>;
 type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
 interface Bodies {
+  displayUpdatePrefs: DesktopDisplayPreferencesInput;
   setUsagePreference: {enabled:boolean;receiver:string;context_epoch:number};
+  updateNetworkProxy: DesktopNetworkProxyUpdateInput;
   usageEvent: {kind:'entered'|'active'|'model_ready'|'assistant_ready'|'feedback_helpful'|'feedback_problem';context_epoch:number};
   internalDeepLink: {url?: string | null; route?: string};
   internalAttention: Attention;
@@ -329,21 +599,32 @@ interface Bodies {
   lanAcknowledge: {version: number};
   lanRetry: EmptyAction;
   lanVerify: {storage_key: string; origin: string};
-  lanCommit: {storage_key: string; ticket: string};
+  lanCommit: {storage_key: string; ticket: string; force?: boolean};
   manageWorkspaces: DesktopManageWorkspaceInput;
   updateSoloNetwork: DesktopSoloNetworkUpdateInput;
   soloDockerExport: DesktopSoloDockerExportInput;
   soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  openDesktopPermissions: {target: 'accessibility' | 'screen_recording' | 'privacy'; ensure_running?: boolean};
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
   attachmentStatus: {context_epoch: number; paths: string[]};
-  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html'};
+  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html' | 'excel'};
   attachmentCancel: {context_epoch: number; request_id: string};
   attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
+  imageViewerOpen: {
+    context_epoch: number;
+    conversation_id: string;
+    source_kind: DesktopImageViewerSourceKind;
+    thread_root_message_id?: string | null;
+    items: DesktopImageViewerItem[];
+    initial_index: number;
+  };
+  imageViewerInvalidate: {context_epoch: number; conversation_id: string};
   localImportSoloModels: DesktopImportSoloModelsInput;
   localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;
+  localProbeAcpWorker: CustomAcpWorkerProbeInput;
   localUpsertAcpWorker: CustomAcpWorkerUpsertInput & {runtime_id: CustomAcpWorkerRuntime};
   localDeleteAcpWorker: {runtime_id: CustomAcpWorkerRuntime};
   localProbeWorkers: {extra_path?: string; path?: string};
@@ -355,6 +636,17 @@ interface Bodies {
   workspaceFileMeta: {agent_id: string; path: string};
   workspaceFileRead: {agent_id: string; path: string; max_bytes?: number};
   trajectoryPrepare: {agent_id: string; session_id: string};
+  workPrepare: {agent_id: string};
+  sidebarUpdatePrefs: {link_open_mode?: DesktopSidebarLinkOpenMode; search_engine?: DesktopSidebarSearchEngine};
+  sidebarEventsPrepare: {context_epoch: number};
+  sidebarBrowserOpen: {context_epoch: number; tab_id: string; conversation_id: string; url: string; bounds: DesktopSidebarBounds};
+  sidebarBrowserAction: {context_epoch: number; tab_id: string; action: DesktopSidebarBrowserActionKind; url?: string; muted?: boolean; zoom_percent?: number; query?: string};
+  sidebarBrowserSnapshot: {context_epoch: number; tab_id: string; hide_after: boolean};
+  sidebarBrowserDownloadAction: {context_epoch: number; download_id: string; action: 'reveal' | 'cancel' | 'retry'};
+  sidebarRecentDelete: {context_epoch: number; url: string};
+  sidebarConversationClose: {context_epoch: number; conversation_id: string; reason: 'revoked' | 'closed'};
+  sidebarTerminalCreate: {context_epoch: number; tab_id: string; conversation_id: string; agent_id?: string; cols: number; rows: number};
+  sidebarTerminalClose: {context_epoch: number; session_id: string};
   authLogin: LoginInput;
   authRegister: RegisterInput;
   authSetup: SetupInput;

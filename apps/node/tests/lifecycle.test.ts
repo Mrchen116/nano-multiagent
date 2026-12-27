@@ -9,8 +9,17 @@ import { WebSocketServer } from "ws";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { manageGateway, processBirth } from "../src/lifecycle.js";
+import {
+  GATEWAY_CONFIG_MISMATCH_CODE,
+  GATEWAY_CONFIG_MISMATCH_MESSAGE,
+  GatewayConfigMismatchError,
+  inspectGatewayStateConflict,
+  manageGateway,
+  processBirth,
+} from "../src/lifecycle.js";
 import type { NodeConfigurationFile } from "../src/configuration.js";
+import {lockSentinels} from "./gateway-lock-fixture.js";
+import {backgroundCli, verifyGatewayIdentity, verifyReleaseGuard} from "./gateway-release-fixture.js";
 const exec = promisify(execFile);
 
 it("publishes the scheduled PID before runtime imports and releases it on failed initialization", async () => {
@@ -125,23 +134,53 @@ it("acknowledges a repeated Desktop bind while the same gateway is initializing"
 it("manages one real node, preserves its environment, and refuses a reused PID", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-lifecycle-"));
   const config = join(home, "config.yaml");
+  const entry = await backgroundCli();
+  const probe = join(home, "runtime-environment.cjs");
   const cli = (...args: string[]) =>
     exec(
       process.execPath,
-      [resolve("apps/node/lib/cli.js"), ...args, "--config", config],
+      [entry, ...args, "--config", config],
       { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 70000 },
     );
+  // Empty nodes intentionally use the gateway PID. Register a real DSH owner before testing child recovery.
+  const server = new WebSocketServer({host: "127.0.0.1", port: 0});
+  await new Promise<void>(resolve => server.once("listening", resolve));
+  server.on("connection", socket => socket.on("message", bytes => {
+    const {type, payload} = JSON.parse(String(bytes));
+    socket.send(JSON.stringify({type: "ack", payload: {
+      ok: true, message_type: type, request_id: payload.request_id, node_id: "lifecycle",
+      relay_request_ids: 1, work_sync_http: 1, agent_lifecycle_v1: 1, node_epoch: 1, schedule_ids: [],
+      agent_lifecycles: [{
+        agent_id: "fixture", desired: "enabled", revision: 1, disabled_through_revision: 0,
+        request_id: null, actor_user_id: null, requested_at: "2026-11-10", applied_revision: 0,
+        observed: "enabling", process_instance_id: null, confirmed_at: null, error_code: null, error_detail: null,
+      }],
+    }}));
+  }));
   let unrelated: ReturnType<typeof spawn> | undefined;
   try {
+    await mkdir(join(home, "workspace"));
+    if (process.platform === "win32") {
+      await writeFile(probe, `
+        require("node:fs").writeFileSync(require("node:path").join(__dirname, "env-" + process.pid), process.env.NANO_TEST_ENV ?? "");
+      `);
+    }
     await writeFile(
       config,
       JSON.stringify({
         node: { node_id: "lifecycle", user_id: "owner" },
-        im_service: { url: "http://127.0.0.1:9", token: "device-test" },
-        agents: [],
+        im_service: { url: `http://127.0.0.1:${(server.address() as {port: number}).port}`, token: "device-test" },
+        agents: [{
+          agent_id: "fixture", workspace_root: join(home, "workspace"), main_runtime: "dsh",
+          skills_selection_mode: "explicit_denylist", tool_allowlist: [],
+          features: {task_graph: false, intelligent_ui: false, memory_curation: false, skill_creation: false, dreaming: false},
+        }],
         gateway: {
           autostart: false,
-          environment: { NANO_TEST_ENV: "configured" },
+          environment: {
+            NANO_TEST_ENV: "configured", NANO_OWNER_CONFIG_ROOT: home,
+            ...(process.platform === "win32" ? {NODE_OPTIONS: `--require "${probe.replaceAll("\\", "/")}"`} : {}),
+          },
         },
         llm: {
           default_model: "test",
@@ -155,29 +194,43 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
         },
       }),
     );
+    if (process.platform === "win32") await verifyReleaseGuard(entry, config);
     expect((await cli("start")).stdout).toContain("Gateway started");
     let state = JSON.parse(
       await readFile(join(home, ".gateway-state.json"), "utf8"),
     );
     expect(state.ready).toBe(true);
     expect(state.runtime_pid).toBeGreaterThan(0);
-    const environment = await exec("/bin/ps", [
-      "eww",
-      "-p",
-      String(state.runtime_pid),
-      "-o",
-      "command=",
-    ]);
-    expect(environment.stdout.includes("NANO_TEST_ENV=configured")).toBe(true);
+    if (process.platform === "win32") {
+      await verifyGatewayIdentity(entry, config);
+      expect(state.runtime_pid).not.toBe(state.pid);
+      expect(await readFile(join(home, "env-" + state.runtime_pid), "utf8")).toBe("configured");
+    } else {
+      const environment = await exec("/bin/ps", [
+        "eww",
+        "-p",
+        String(state.runtime_pid),
+        "-o",
+        "command=",
+      ]);
+      expect(environment.stdout.includes("NANO_TEST_ENV=configured")).toBe(true);
+    }
     expect((await cli("status")).stdout).toContain("RUNNING");
     await expect(cli("start")).rejects.toThrow("already running");
+    const gatewayPid = state.pid;
     const oldRuntime = state.runtime_pid;
+    expect(oldRuntime).not.toBe(gatewayPid);
     process.kill(oldRuntime, "SIGKILL");
     await expect.poll(async () => JSON.parse(await readFile(join(home, ".gateway-state.json"), "utf8")).ready, {interval: 10, timeout: 3000}).toBe(false);
     await expect.poll(async () => {
       state = JSON.parse(await readFile(join(home, ".gateway-state.json"), "utf8"));
-      return state.ready && state.runtime_pid !== oldRuntime;
+      return state.ready && state.runtime_pid > 0 && state.runtime_pid !== oldRuntime && state.runtime_pid !== gatewayPid;
     }, {timeout: 15000}).toBe(true);
+    expect(state.pid).toBe(gatewayPid);
+    if (process.platform === "win32") {
+      await verifyGatewayIdentity(entry, config);
+      expect(await readFile(join(home, "env-" + state.runtime_pid), "utf8")).toBe("configured");
+    }
     expect((await cli("status")).stdout).toContain(String(state.runtime_pid));
     expect((await cli("stop")).stdout).toContain("STOPPED");
     await expect
@@ -213,6 +266,8 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
   } finally {
     unrelated?.kill();
     await cli("stop").catch(() => {});
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
 }, 90000);
@@ -294,16 +349,17 @@ it("fails fast within seconds and surfaces gateway.log reason when foreground pr
         gateway: {
           autostart: false,
           startup_timeout_seconds: 60,
-          environment: { NODE_OPTIONS: "--require /nonexistent-fastfail-fixture.cjs" },
+          environment: { NANO_OWNER_CONFIG_ROOT: home, NODE_OPTIONS: "--require /nonexistent-fastfail-fixture.cjs" },
         },
         llm: { default_model: "", providers: [] },
       }),
     );
+    const entry = await backgroundCli(join(home, "nonexistent-fastfail-fixture.cjs"));
     const startedAt = Date.now();
     await expect(
       exec(
         process.execPath,
-        [resolve("apps/node/lib/cli.js"), "start", "--config", config],
+        [entry, "start", "--config", config],
         { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 15000 },
       ),
     ).rejects.toThrow(/Gateway exited before becoming ready.*nonexistent-fastfail-fixture/);
@@ -341,26 +397,10 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       }),
     );
 
-    // 1. Start a dummy process that ignores SIGTERM so `cli stop` holds `.gateway-lifecycle.lock`.
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const { processBirth } = await import("../src/lifecycle.js");
-    const birth = await processBirth(ignorer.pid!);
-    expect(birth).toBeTruthy();
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: birth,
-        ready: true,
-      }),
-    );
-
+    const startSentinel = await lockSentinels(config);
+    // Ignore the first stop until we force-kill the holder and its controlled Gateway.
+    const stalled = await startSentinel(0);
+    ignorer = stalled.child;
     killerCli = spawn(
       process.execPath,
       [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
@@ -372,13 +412,13 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       { interval: 25, timeout: 5000 },
     ).toBe(true);
 
-    // 2. Force-kill both the lock-holding CLI and the dummy gateway, leaving `.gateway-lifecycle.lock` & `.gateway-state.json` behind.
+    await expect.poll(() => readFile(join(home, "sentinel-0.stop"), "utf8").catch(() => ""), {timeout:5000})
+      .toBe(String(stalled.pid));
+    // Leave the CLI lock and state file behind. On Windows killing the host closes the Job Object.
+    const killed = new Promise((r) => killerCli!.once("exit", r));
     killerCli.kill("SIGKILL");
     ignorer.kill("SIGKILL");
-    await Promise.all([
-      new Promise((r) => killerCli!.once("exit", r)),
-      new Promise((r) => ignorer!.once("exit", r)),
-    ]);
+    await Promise.all([killed, stalled.exited]);
 
     const t0 = Date.now();
     const statusAfterKill = await cli(5000, "status");
@@ -386,27 +426,17 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
     expect(statusAfterKill.stdout).toContain("NOT RUNNING");
 
     // 3. Verify a live lock holder is NOT prematurely stolen, and waits cleanly until released.
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 600)); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const liveBirth = await processBirth(ignorer.pid!);
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: liveBirth,
-        ready: true,
-      }),
-    );
+    const live = await startSentinel(600);
+    ignorer = live.child;
     liveHolder = spawn(
       process.execPath,
       [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
-      { env, stdio: "ignore" },
+      { env, stdio: ["ignore", "pipe", "pipe"] },
     );
+    let stdout = "", stderr = "";
+    liveHolder.stdout!.on("data", chunk => { stdout += chunk; });
+    liveHolder.stderr!.on("data", chunk => { stderr += chunk; });
+    const stopped = new Promise(resolve => liveHolder!.once("close", resolve));
     await expect.poll(
       async () =>
         (await import("node:fs")).existsSync(join(home, ".gateway-lifecycle.lock")),
@@ -415,7 +445,10 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
     const tLive = Date.now();
     const serializedStatus = await cli(10000, "status");
     expect(Date.now() - tLive).toBeGreaterThanOrEqual(350);
+    expect(await stopped, stderr).toBe(0);
+    expect(stdout).toContain("STOPPED");
     expect(serializedStatus.stdout).toContain("NOT RUNNING");
+    await live.assertStopped();
 
     // 4. Signal-exit leftover `.gateway-owner/*.json` (without lockDir) AND concurrent dead-lock reapers
     // must NEVER steal a newly acquired live lock or trigger proper-lockfile ECOMPROMISED across >1s heartbeat!
@@ -426,22 +459,8 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       join(ownerDir, ".gateway-lifecycle.lock.json"),
       JSON.stringify({ pid: 999999991, process_start: "signal-exit-residue", acquired_at: 1 }),
     );
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 1400)); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const raceBirth = await processBirth(ignorer.pid!);
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: raceBirth,
-        ready: true,
-      }),
-    );
+    const race = await startSentinel(1400);
+    ignorer = race.child;
     // Also plant a dead `.gateway-lifecycle.lock` so 4 concurrent callers race to reap + hold >1s + serialize!
     await mkdir(join(home, ".gateway-lifecycle.lock"), { recursive: true });
     const concurrentResults = await Promise.all([
@@ -451,6 +470,7 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       cli(15000, "status"),
     ]);
     expect(concurrentResults[0]!.stdout).toContain("STOPPED");
+    await race.assertStopped();
     for (const r of concurrentResults.slice(1)) {
       expect(r.stdout).toMatch(/RUNNING|NOT RUNNING/);
     }
@@ -583,14 +603,14 @@ it("authenticates through a Basic-auth HTTP CONNECT proxy with special-character
         gateway: {
           autostart: false,
           startup_timeout_seconds: 10,
-          environment: { NODE_OPTIONS: `--require ${crashPreload}` },
+          environment: { NANO_OWNER_CONFIG_ROOT: home, NODE_OPTIONS: `--require ${crashPreload}` },
         },
         llm: { default_model: "", providers: [] },
       }),
     );
     const crashErr = await exec(
       process.execPath,
-      [resolve("apps/node/lib/cli.js"), "start", "--config", crashConfig],
+      [await backgroundCli(crashPreload), "start", "--config", crashConfig],
       { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 15000 },
     ).catch(e => e);
     expect(String(crashErr.stderr || crashErr.message)).toContain("http://w00123:[redacted]@proxyhk.huawei.com:8080");
@@ -601,3 +621,138 @@ it("authenticates through a Basic-auth HTTP CONNECT proxy with special-character
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);
+
+it("self-heals stale foreign .gateway-state.json for dead or reused PIDs while refusing live foreign configs", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-state-mismatch-")));
+  const configPath = join(dir, "config.yaml");
+  const otherConfigPath = join(dir, "other", "config.yaml");
+  const stateFile = join(dir, ".gateway-state.json");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "mismatch-test", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    gateway: { autostart: false, startup_timeout_seconds: 20, environment: {NANO_OWNER_CONFIG_ROOT: dir} },
+    llm: { default_model: "", providers: [] },
+  };
+  let exitedPid = 0;
+  let foreignProc: ReturnType<typeof spawn> | undefined;
+  const stderrChunks: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+
+    // Spawn a short-lived process and wait for it to exit so we get a guaranteed-dead PID.
+    const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+    await new Promise<void>((res) => deadChild.once("exit", () => res()));
+    exitedPid = deadChild.pid!;
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: exitedPid,
+        config_path: otherConfigPath,
+        process_start: "Sat Jan  1 00:00:00 2022",
+        ready: true,
+      }),
+    );
+
+    // Read-only classification and `status` must not delete the stale state file.
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "dead_mismatch" });
+    const statusRes = await manageGateway(configPath, config, "status");
+    expect(statusRes.text).toBe("NOT RUNNING");
+    expect(JSON.parse(await readFile(stateFile, "utf8")).config_path).toBe(otherConfigPath);
+
+    // Real mutating `stop` cleans up the stale dead foreign state file and logs clearly.
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    await expect(manageGateway(configPath, config, "stop")).resolves.toMatchObject({ text: "STOPPED", success: true });
+    process.stderr.write = origWrite;
+    await expect(readFile(stateFile)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(stderrChunks.join("")).toContain("removing stale .gateway-state.json");
+
+    // Re-seed dead mismatched state and verify the real CLI `start` heals and launches the node cleanly.
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: exitedPid,
+        config_path: otherConfigPath,
+        process_start: "Sat Jan  1 00:00:00 2022",
+        ready: true,
+      }),
+    );
+    const entry = await backgroundCli();
+    const cli = (...args: string[]) =>
+      exec(
+        process.execPath,
+        [entry, ...args, "--config", configPath],
+        { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: dir }, timeout: 30000 },
+      );
+    const startRes = await cli("start");
+    expect(startRes.stdout).toContain("Gateway started");
+    expect(startRes.stderr).toContain("removing stale .gateway-state.json");
+    const healedState = JSON.parse(await readFile(stateFile, "utf8"));
+    expect(healedState.config_path).toBe(configPath);
+    expect(healedState.ready).toBe(true);
+    if (process.platform === "win32") await verifyGatewayIdentity(entry, configPath);
+    await cli("stop");
+
+    // Start an unrelated live process to test PID reuse and live foreign config protection.
+    foreignProc = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+    await new Promise<void>((res) => foreignProc!.once("spawn", () => res()));
+    const foreignBirth = await processBirth(foreignProc.pid!);
+    expect(foreignBirth).toBeTruthy();
+
+    // Case 1: Live PID with a DIFFERENT recorded birth -> original foreign process exited (PID reused).
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: foreignProc.pid,
+        config_path: otherConfigPath,
+        process_start: "different birth",
+        ready: true,
+      }),
+    );
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "dead_mismatch" });
+    await expect(manageGateway(configPath, config, "stop")).resolves.toMatchObject({ text: "STOPPED", success: true });
+    await expect(readFile(stateFile)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+
+    // Case 2: Live PID with matching birth -> active foreign node; refuse to signal and keep state file.
+    const liveForeignState = {
+      pid: foreignProc.pid,
+      config_path: otherConfigPath,
+      process_start: foreignBirth,
+      ready: true,
+    };
+    await writeFile(stateFile, JSON.stringify(liveForeignState));
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "live_mismatch" });
+    await expect(manageGateway(configPath, config, "stop")).rejects.toMatchObject({
+      name: "GatewayConfigMismatchError",
+      code: GATEWAY_CONFIG_MISMATCH_CODE,
+      message: GATEWAY_CONFIG_MISMATCH_MESSAGE,
+      stateConfigPath: otherConfigPath,
+    });
+    await expect(manageGateway(configPath, config, "start")).rejects.toBeInstanceOf(GatewayConfigMismatchError);
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+    expect(JSON.parse(await readFile(stateFile, "utf8"))).toEqual(liveForeignState);
+
+    // Case 3: Live PID with missing process_start -> fail closed, keep state file, refuse to signal.
+    const missingBirthState = {
+      pid: foreignProc.pid,
+      config_path: otherConfigPath,
+      process_start: "",
+      ready: true,
+    };
+    await writeFile(stateFile, JSON.stringify(missingBirthState));
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "live_mismatch" });
+    await expect(manageGateway(configPath, config, "start")).rejects.toBeInstanceOf(GatewayConfigMismatchError);
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+    expect(JSON.parse(await readFile(stateFile, "utf8"))).toEqual(missingBirthState);
+  } finally {
+    process.stderr.write = origWrite;
+    foreignProc?.kill();
+    await manageGateway(configPath, config, "stop").catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 45000);

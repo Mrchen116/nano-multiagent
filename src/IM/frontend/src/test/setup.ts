@@ -86,14 +86,85 @@ beforeEach(() => {
   resetComposerStores();
 });
 
-// jsdom has no Web Locks; serialize callbacks like the browser's exclusive lock.
+// jsdom has no Web Locks; implement per-name exclusive locks with standard 2-arg and 3-arg overloads.
 if (typeof window !== "undefined") {
-  let sessionLockTail: Promise<unknown> = Promise.resolve();
+  const heldLocks = new Map<string, Array<{
+    callback: (lock: { name: string } | null) => Promise<unknown> | unknown;
+    resolve: (value: unknown) => void;
+    reject: (reason?: unknown) => void;
+    cleanup?: () => void;
+  }>>();
+  const activeLocks = new Set<string>();
+
+  const pumpLock = (name: string) => {
+    if (activeLocks.has(name)) return;
+    const queue = heldLocks.get(name);
+    const next = queue?.shift();
+    if (!next) {
+      heldLocks.delete(name);
+      return;
+    }
+    next.cleanup?.();
+    activeLocks.add(name);
+    Promise.resolve()
+      .then(() => next.callback({ name }))
+      .then(
+        (value) => {
+          activeLocks.delete(name);
+          next.resolve(value);
+          pumpLock(name);
+        },
+        (error) => {
+          activeLocks.delete(name);
+          next.reject(error);
+          pumpLock(name);
+        },
+      );
+  };
+
   Object.defineProperty(window.navigator, "locks", { configurable: true, value: {
-    request(_name: string, operation: () => Promise<unknown>) {
-      const result = sessionLockTail.then(operation);
-      sessionLockTail = result.catch(() => undefined);
-      return result;
+    request(
+      name: string,
+      optionsOrCallback:
+        | { ifAvailable?: boolean; signal?: AbortSignal }
+        | ((lock: { name: string } | null) => Promise<unknown> | unknown),
+      maybeCallback?: (lock: { name: string } | null) => Promise<unknown> | unknown,
+    ) {
+      const options = typeof optionsOrCallback === "function" ? {} : (optionsOrCallback ?? {});
+      const callback = typeof optionsOrCallback === "function" ? optionsOrCallback : maybeCallback;
+      if (typeof callback !== "function") {
+        return Promise.reject(new TypeError("navigator.locks.request requires a callback"));
+      }
+      if (options.signal?.aborted) {
+        return Promise.reject(options.signal.reason ?? new DOMException("The lock request is aborted.", "AbortError"));
+      }
+      if (options.ifAvailable && activeLocks.has(name)) {
+        return Promise.resolve().then(() => callback(null));
+      }
+      return new Promise((resolve, reject) => {
+        const queue = heldLocks.get(name) ?? [];
+        heldLocks.set(name, queue);
+        const entry: {
+          callback: (lock: { name: string } | null) => Promise<unknown> | unknown;
+          resolve: (value: unknown) => void;
+          reject: (reason?: unknown) => void;
+          cleanup?: () => void;
+        } = { callback, resolve, reject };
+        if (options.signal) {
+          const onAbort = () => {
+            const idx = queue.indexOf(entry);
+            if (idx !== -1) {
+              queue.splice(idx, 1);
+              if (queue.length === 0) heldLocks.delete(name);
+              reject(options.signal?.reason ?? new DOMException("The lock request is aborted.", "AbortError"));
+            }
+          };
+          options.signal.addEventListener("abort", onAbort, { once: true });
+          entry.cleanup = () => options.signal?.removeEventListener("abort", onAbort);
+        }
+        queue.push(entry);
+        pumpLock(name);
+      });
     }
   } });
 }

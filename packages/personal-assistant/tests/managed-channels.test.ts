@@ -50,3 +50,142 @@ it('validates whole generations before changing listeners and recovers encrypted
     const db = new DatabaseSync(path); expect(JSON.stringify(db.prepare('SELECT * FROM state').all())).not.toContain('sensitive'); db.close();
   } finally { await manager.stop(); await rm(directory, { recursive: true, force: true }); }
 });
+
+it('coalesces offline channel.status bounces while preserving instance_started=true and purges SQLite state/outbox on revoke()', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nano-managed-revoke-'));
+  const key = await ChannelKey.load(join(directory, 'key'));
+  const path = join(directory, 'channels.sqlite3');
+  let ready = false;
+  let fatalMismatch = false;
+  const events: string[] = [];
+  const sentFrames: ProtocolFrame[] = [];
+  const statusCallbacks = new Map<string, (state: string) => void>();
+
+  const makeItem = (id: string): ManagedChannel => ({
+    channel_id: id,
+    agent_id: id,
+    node_id: 'node',
+    provider: 'feishu',
+    enabled: true,
+    config: { app_id: id },
+    provider_runtime: {},
+    credential_key_id: key.registration.credential_key_id,
+    credential_revision: 1,
+    channel_revision: 1,
+    provider_identity_revision: 1,
+    provider_identity_fingerprint: createHash('sha256').update(`feishu\0${id}`).digest('hex'),
+    credential_envelope: key.seal(
+      { app_secret: 'secret-val' },
+      { owner_id: 'owner', node_id: 'node', agent_id: id, channel_id: id, provider: 'feishu', credential_revision: 1 },
+    ),
+  });
+
+  const makeOptions = () => ({
+    nodeId: 'node',
+    ownerId: 'owner',
+    key,
+    hasAgent: (id: string) => id === 'a',
+    remove: (id: string) => { events.push(`remove:${id}`); },
+    onError: () => {},
+    relay: {
+      get ready() { return ready; },
+      async request(type: string, payload: Record<string, unknown>) {
+        sentFrames.push({ type, payload });
+        if (fatalMismatch) return { type: 'result', payload: { outcome: 'fatal_owner_mismatch' } };
+        return {
+          type: 'result',
+          payload: type === 'channel.reconcile.result'
+            ? { head_outcome: 'accepted', removal_token_outcomes: [] }
+            : { outcome: 'accepted' },
+        };
+      },
+    },
+    create: (item: ManagedChannel, _secret: Record<string, string>, callbacks: { status(state: string): void }) => {
+      statusCallbacks.set(item.channel_id, state => callbacks.status(state));
+      return {
+        async start() {
+          events.push(`start:${item.agent_id}`);
+          callbacks.status('ready');
+        },
+        stop() {
+          events.push(`stop:${item.agent_id}`);
+        },
+      };
+    },
+  });
+
+  let manager = new ManagedChannels(path, makeOptions());
+  try {
+    await manager.handle({
+      type: 'channel.reconcile',
+      payload: { request_id: 'r1', node_id: 'node', owner_id: 'owner', manifest_revision: 1, channels: [makeItem('a')], removals: [] },
+    });
+
+    // Simulate dozens of offline reconnect status bounces while IM is unreachable!
+    const reportStatus = statusCallbacks.get('a')!;
+    for (let i = 0; i < 20; i++) {
+      reportStatus('reconnecting');
+      reportStatus('ready');
+    }
+
+    const dbCheck = new DatabaseSync(path);
+    const queuedStatuses = dbCheck.prepare("SELECT payload FROM outbox WHERE type='channel.status'").all() as { payload: string }[];
+    const queuedReconciles = dbCheck.prepare("SELECT payload FROM outbox WHERE type='channel.reconcile.result'").all();
+    dbCheck.close();
+
+    // Coalesced down to exactly 1 status row carrying latest 'connected' state + preserved instance_started=true & status_sequence=1!
+    expect(queuedStatuses).toHaveLength(1);
+    expect(queuedReconciles).toHaveLength(1);
+    const coalescedPayload = JSON.parse(queuedStatuses[0]!.payload);
+    expect(coalescedPayload).toMatchObject({
+      channel_id: 'a',
+      connection_state: 'connected',
+      instance_started: true,
+      status_sequence: 1,
+    });
+    expect(() => checkNodeChatOperation('channel.status', coalescedPayload)).not.toThrow();
+
+    // Reconnect and flush coalesced status + reconcile receipt.
+    ready = true;
+    await manager.flush();
+    expect(sentFrames.filter(f => f.type === 'channel.status')).toHaveLength(1);
+
+    // Subsequent status update on the ALREADY-started incarnation keeps monotonic sequence > 1 with instance_started=false.
+    ready = false;
+    reportStatus('reconnecting');
+    reportStatus('ready');
+    ready = true;
+    sentFrames.length = 0;
+    await manager.flush();
+    const postStartStatuses = sentFrames.filter(f => f.type === 'channel.status');
+    expect(postStartStatuses).toHaveLength(1);
+    expect(postStartStatuses[0]!.payload).toMatchObject({
+      connection_state: 'connected',
+      instance_started: false,
+    });
+    expect(Number(postStartStatuses[0]!.payload.status_sequence)).toBeGreaterThan(1);
+
+    // Trigger fatal_owner_mismatch during flush -> revoke() stops active listeners AND wipes SQLite state & outbox!
+    fatalMismatch = true;
+    reportStatus('reconnecting');
+    await manager.flush();
+    expect(events).toContain('stop:a');
+    expect(events).toContain('remove:a');
+
+    await manager.stop();
+    events.length = 0;
+    fatalMismatch = false;
+
+    // Restarting Node after revoke() MUST NOT reload or reconnect revoked channels!
+    manager = new ManagedChannels(path, makeOptions());
+    await manager.start();
+    expect(events).toEqual([]);
+    const dbAfter = new DatabaseSync(path);
+    expect(dbAfter.prepare('SELECT * FROM state').all()).toEqual([]);
+    expect(dbAfter.prepare('SELECT * FROM outbox').all()).toEqual([]);
+    dbAfter.close();
+  } finally {
+    await manager.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

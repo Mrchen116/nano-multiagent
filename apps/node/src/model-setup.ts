@@ -129,12 +129,12 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
+  private activeAction?: SetupRequest['action'];
   private pending?: Promise<void>;
   private abort?: AbortController;
   private catalog?: Promise<CatalogEntry[]>;
   private rollback?: Rollback;
   private committing = false;
-  private catalogError = false;
   private restored?: () => void;
   private confirmation?: () => void;
   private verified?: {id:string; revision:string; models:string[]; expires:number};
@@ -161,6 +161,7 @@ export class ModelSetup {
     ) => Promise<ProbeResult | void> = probeModels,
     private readonly mainRuntimes?: {
       snapshot(): Promise<WorkerRuntimeCatalogItem[]>;
+      cachedSnapshot?(): Promise<WorkerRuntimeCatalogItem[] | undefined>;
       refresh(): Promise<WorkerRuntimeCatalogItem[]>;
     },
   ) {
@@ -171,15 +172,30 @@ export class ModelSetup {
   }
   /** An in-flight credential/provider change must finish before a process update. */
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
+  /** Whether the next ordinary launch must restore an interrupted provider change. */
+  get needsRecovery(): boolean { return !!this.rollback; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
   async handle(input: SetupRequest) {
-    // Serve static zero-DSH catalog for status / refresh_cli without ever waking a dormant DSH subprocess.
+    // Serve static zero-DSH catalog unless this action actually needs live DSH provider metadata.
     const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
-    const needsLiveDshCatalog = input.action !== 'status' && input.action !== 'refresh_cli';
+    const existingForCatalog = input.provider
+      ? this.configuration.value.llm.providers.find(provider => provider.name === input.provider)
+      : undefined;
+    const needsLiveDshCatalog = input.action === 'login'
+      || ((input.action === 'save' || input.action === 'verify_save')
+        && (existingForCatalog ? Boolean(existingForCatalog.native) : Boolean(input.source && input.source !== 'custom')));
     let catalog: CatalogEntry[] = staticCatalog;
+    let catalogError = false;
     if (needsLiveDshCatalog) {
-      this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return staticCatalog; });
-      catalog = await this.catalog;
+      const pending = this.catalog ??= this.runtime.request('model.setup.catalog', {})
+        .then(value => value as CatalogEntry[]);
+      try {
+        catalog = await pending;
+      } catch {
+        if (this.catalog === pending) this.catalog = undefined;
+        catalogError = true;
+        catalog = staticCatalog;
+      }
     }
     let error: PublicError | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
@@ -198,7 +214,7 @@ export class ModelSetup {
       } else if (input.action === 'cancel') {
         if (!this.committing && (!input.operation_id || input.operation_id === this.operation?.id)) {
           this.abort?.abort();
-          if (this.pending) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+          if (this.pending && this.activeAction === 'login') await this.runtime.request('model.setup.cancel', {}).catch(() => {});
         }
       } else if (input.action === 'discover') {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
@@ -209,7 +225,11 @@ export class ModelSetup {
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
     if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
-      mainRuntimesSnapshot = await this.mainRuntimes.snapshot().catch(() => undefined);
+      mainRuntimesSnapshot = await (
+        this.mainRuntimes.cachedSnapshot
+          ? this.mainRuntimes.cachedSnapshot()
+          : this.mainRuntimes.snapshot()
+      ).catch(() => undefined);
     }
     const llm = this.configuration.value.llm;
     return {
@@ -235,8 +255,9 @@ export class ModelSetup {
       catalog,
       ...(mainRuntimesSnapshot ? { main_runtimes: mainRuntimesSnapshot } : {}),
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
-      ...(this.catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
+      ...(catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,
+      guardrail: this.configuration.guardrailStatus(),
       workspace_base: dirname(this.configuration.defaultWorkspace('placeholder')),
       ...(this.operation ? { operation: { ...this.operation } } : {}),
       ...(error ? { error } : {}),
@@ -255,23 +276,21 @@ export class ModelSetup {
         let existingUrl: URL | undefined;
         try { existingUrl = new URL(existing.base_url); } catch { existingUrl = undefined; }
         if (existingUrl && existingUrl.origin === targetUrl.origin) {
-          const credential = await this.runtime.request('model.setup.credential', { provider: existing.name }) as Credential;
+          const credential = await this.requestRuntime('model.setup.credential', { provider: existing.name }) as Credential;
           const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
           key = existing.api_key || storedKey || undefined;
         }
       }
     }
-    if (input.protocol === 'google-generative-ai' && !key) {
-      invalid('Enter an API key for Gemini API');
-    }
     try {
-      const response = await this.runtime.request('model.setup.discover', {
+      const response = await this.requestRuntime('model.setup.discover', {
         base_url: base,
         protocol: input.protocol,
         ...(key ? { api_key: key } : {}),
       }) as { models?: DiscoveredModel[] };
       return response?.models ?? [];
     } catch (error) {
+      if (error instanceof ModelSetupError) throw error;
       if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
       throw new ModelSetupError('connection_failed', 'Could not fetch models from this service. Check the URL, protocol and API key, or add models manually.');
     }
@@ -311,7 +330,7 @@ export class ModelSetup {
       const name = previous?.name ?? (source === 'custom' ? `nano-${randomUUID()}` : source);
       const base = input.base_url?.trim();
       if (source === 'custom' && !base) invalid('Enter an API base URL');
-      const parsedUrl = base ? parseHttpBaseUrl(base) : undefined;
+      if (base) parseHttpBaseUrl(base);
       if ((source === 'custom' || input.protocol) && !SUPPORTED_PROTOCOLS.has(input.protocol as ModelProtocol)) invalid('Choose an API protocol');
       const effectiveProtocol = input.protocol as ModelProtocol | undefined;
       if (!input.models?.length) invalid('Add at least one model');
@@ -357,13 +376,6 @@ export class ModelSetup {
       });
       provider = { ...previous, name, display_name: input.display_name?.trim() || source, native: source !== 'custom', protocol: effectiveProtocol, base_url: base || undefined, models };
       if (input.api_key?.trim() || previous?.api_key) { delete provider.api_key; provider.credential_stored = true; }
-      const hasCredential = Boolean(input.api_key?.trim() || previous?.credential_stored || previous?.api_key);
-      if (effectiveProtocol === 'google-generative-ai' && !hasCredential) {
-        invalid('Enter an API key for Gemini API');
-      }
-      if (!previous && source === 'custom' && !input.api_key?.trim() && !['127.0.0.1', 'localhost', '[::1]'].includes(parsedUrl!.hostname)) {
-        invalid('Enter an API key for this service');
-      }
     }
     const providers = current.providers.filter(item => item.name !== provider.name);
     if (input.action !== 'remove') providers.splice(previous ? current.providers.indexOf(previous) : providers.length, 0, provider);
@@ -372,9 +384,10 @@ export class ModelSetup {
     this.configuration.assertModelUpdate(next, input.revision!);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.operation = operation;
+    this.activeAction = input.action;
     this.verified = undefined;
     this.abort = new AbortController();
-    this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.abort = undefined; this.committing = false; });
+    this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.activeAction = undefined; this.abort = undefined; this.committing = false; });
   }
   private applyResolvedNativeReasoning(provider: ModelProvider, resolvedModels?: ProbeResult['resolved_models']) {
     if (!provider.native) return;
@@ -410,6 +423,23 @@ export class ModelSetup {
       signal.removeEventListener('abort',cancel);
     }
   }
+  /** Translate local runtime unavailability into verifier_unavailable instead of connection_failed. */
+  private async requestRuntime(method: string, params: unknown): Promise<unknown> {
+    try {
+      return await this.runtime.request(method, params);
+    } catch (error) {
+      if (error instanceof ModelSetupError) throw error;
+      if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
+      const message = error instanceof Error ? error.message : String(error);
+      if (/DSH runtime|RPC connection|RPC input|RPC output|runtime is unavailable|runtime is recycling|runtime exited|Agent is disabled/i.test(message)) {
+        throw new ModelSetupError(
+          'verifier_unavailable',
+          'The local runtime stopped or is unavailable. Retry or check the runtime on this computer.',
+        );
+      }
+      throw error;
+    }
+  }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     let tested: string[] = [];
@@ -420,15 +450,19 @@ export class ModelSetup {
     try {
       const profiles = providerProfiles(next).providers;
       if (input.action === 'login') {
-        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
+        const result = await this.requestRuntime('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
         tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
         this.applyResolvedNativeReasoning(provider, result.resolved_models);
         await this.configuration.persistModels(next, input.revision, { apply: async () => { signal.throwIfAborted(); this.committing = true; }, rollback: async () => { await this.runtime.request('model.setup.finish', { commit: false }); } });
       } else {
-        const credential = await this.runtime.request('model.setup.credential', { provider: provider.name }) as Credential;
-        const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
+        // Brand-new custom services have a fresh random ID and no stored credential to inspect before probing.
+        const needsExistingCredential = Boolean(previous || provider.native || input.action === 'remove');
+        const credential: Credential = needsExistingCredential
+          ? await this.requestRuntime('model.setup.credential', { provider: provider.name }) as Credential
+          : { record: null };
+        const allowLocalPlaceholder = !provider.native;
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
         const saving = input.action === 'save' || input.action === 'verify_save';
         if (saving && previous && !input.api_key?.trim() && (previous.api_key || storedKey || previous.credential_stored) &&
@@ -437,9 +471,6 @@ export class ModelSetup {
         }
         const previousKey = previous?.api_key || storedKey;
         const realKey = input.api_key?.trim() || previousKey;
-        if (saving && provider.protocol === 'google-generative-ai' && !realKey) {
-          invalid('Enter an API key for Gemini API');
-        }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         if (saving) {
           if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
@@ -477,7 +508,7 @@ export class ModelSetup {
             signal.throwIfAborted();
             this.committing = true;
             this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
-            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
+            await this.requestRuntime('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -514,7 +545,10 @@ export class ModelSetup {
   /** Cancel and drain the operation before shutting down the live runtime. */
   async stop(): Promise<void> {
     this.abort?.abort();
-    if (this.pending) { await this.runtime.request('model.setup.cancel', {}).catch(() => {}); await this.pending; }
+    if (this.pending) {
+      if (this.activeAction === 'login') await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+      await this.pending;
+    }
     this.unsubscribe();
   }
 }

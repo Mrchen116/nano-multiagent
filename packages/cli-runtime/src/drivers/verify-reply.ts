@@ -56,7 +56,7 @@ export async function verifyCliReply(
     try {
       await driver?.close();
     } finally {
-      await rm(cwd, { recursive: true, force: true });
+      await rm(cwd, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
     }
   }
 }

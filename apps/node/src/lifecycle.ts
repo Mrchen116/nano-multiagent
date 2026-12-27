@@ -7,7 +7,6 @@ import {
   readFile,
   rmdir,
   writeFile,
-  rename,
   mkdir,
   rm,
   realpath,
@@ -21,12 +20,14 @@ import { createHash, randomUUID } from "node:crypto";
 import {applyLanRoute} from './lan-identity.js';
 import { setGlobalProxyFromEnv } from "node:http";
 import lockfile from "proper-lockfile";
-import { windowsHost } from "./windows-platform.js";
+import { windowsHost, windowsStopTimeoutMs } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
+import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
-import { redactUrlCredentials } from "@nano/product-contracts/desktop-local";
-import type { NodeRelease } from "@nano/product-contracts";
+import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
+import { gatewayStatePublisher, type GatewayState } from "./gateway-state-publisher.js";
+export type { GatewayState } from "./gateway-state-publisher.js";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
 // Capture the host's per-launch fence before applying any workspace environment.
@@ -40,18 +41,6 @@ function checkDesktopStart() {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const entry = fileURLToPath(new URL("./cli.js", import.meta.url));
 const root = resolve(dirname(entry), "../../..");
-export interface GatewayState {
-  pid: number;
-  config_path: string;
-  process_start: string;
-  ready: boolean;
-  runtime_pid?: number;
-  connected?: boolean;
-  entry?: string;
-  node_exec?: string;
-  desktop_managed?: boolean;
-  release?: NodeRelease;
-}
 // Cold startup after Windows logon can take over a minute on an ordinary desktop.
 export const defaultGatewayStartupSeconds = process.platform === "win32" ? 120 : 60;
 export interface GatewayTiming {
@@ -112,21 +101,104 @@ async function currentWindowsBootFileTime(): Promise<bigint> {
   });
   return windowsBootFileTime;
 }
-async function ownedState(config: string, observed?: GatewayState) {
-  const state = observed ?? await gatewayState(config);
-  if (!state) return;
-  if (state.config_path !== config)
-    throw new Error(
-      "Gateway state belongs to another config; refusing to signal it",
-    );
-  // A previous boot cannot own a live PID, even if Windows has reassigned it.
-  if (process.platform === "win32" && /^[1-9]\d*$/.test(state.process_start)) {
-    const bootFileTime = await currentWindowsBootFileTime().catch((error) => {
-      process.stderr.write(`[lifecycle] windows boot-filetime probe failed, falling back to PID birth check: ${String(error)}\n`);
-      return null;
-    });
-    if (bootFileTime !== null && BigInt(state.process_start) < bootFileTime) return;
+export const GATEWAY_CONFIG_MISMATCH_CODE = "gateway_config_mismatch";
+export const GATEWAY_CONFIG_MISMATCH_MESSAGE =
+  "Gateway state belongs to another config; refusing to signal it";
+
+/** Structured error raised when `.gateway-state.json` tracks a live (or unverifiable) process from another config. */
+export class GatewayConfigMismatchError extends Error {
+  readonly code = GATEWAY_CONFIG_MISMATCH_CODE;
+  constructor(
+    readonly stateConfigPath: string,
+    message = GATEWAY_CONFIG_MISMATCH_MESSAGE,
+  ) {
+    super(message);
+    this.name = "GatewayConfigMismatchError";
   }
+}
+
+export type GatewayStateClassification =
+  | { kind: "none" }
+  | { kind: "same_config"; state: GatewayState }
+  | { kind: "dead_mismatch"; state: GatewayState }
+  | { kind: "live_mismatch"; state: GatewayState };
+
+async function isBeforeCurrentWindowsBoot(processStart: unknown): Promise<boolean> {
+  if (
+    process.platform !== "win32" ||
+    typeof processStart !== "string" ||
+    !/^[1-9]\d*$/.test(processStart)
+  ) {
+    return false;
+  }
+  const bootFileTime = await currentWindowsBootFileTime().catch((error) => {
+    process.stderr.write(
+      `[lifecycle] windows boot-filetime probe failed, falling back to PID birth check: ${String(error)}\n`,
+    );
+    return null;
+  });
+  return bootFileTime !== null && BigInt(processStart) < bootFileTime;
+}
+
+/** Classify `.gateway-state.json` ownership and liveness without sending signals or deleting files. */
+export async function inspectGatewayStateConflict(
+  configPath: string,
+  observed?: GatewayState,
+): Promise<GatewayStateClassification> {
+  const resolvedConfig = await realpath(configPath).catch(() => resolve(configPath));
+  const state = observed ?? (await gatewayState(resolvedConfig));
+  if (!state) return { kind: "none" };
+  const resolvedStateConfig =
+    typeof state.config_path === "string" && state.config_path.length > 0
+      ? await realpath(state.config_path).catch(() => resolve(state.config_path))
+      : "";
+  if (process.platform === "win32" ? resolvedStateConfig.toLowerCase() === resolvedConfig.toLowerCase() : resolvedStateConfig === resolvedConfig) return { kind: "same_config", state };
+  if (await isBeforeCurrentWindowsBoot(state.process_start)) {
+    return { kind: "dead_mismatch", state };
+  }
+  if (
+    typeof state.pid !== "number" ||
+    !Number.isInteger(state.pid) ||
+    state.pid <= 0
+  ) {
+    return { kind: "dead_mismatch", state };
+  }
+  const birth = await processBirth(state.pid);
+  if (!birth) return { kind: "dead_mismatch", state };
+  // Missing/blank/non-string process_start on a live PID cannot prove the foreign process exited; fail closed.
+  if (
+    typeof state.process_start !== "string" ||
+    state.process_start.trim().length === 0 ||
+    birth === state.process_start
+  ) {
+    return { kind: "live_mismatch", state };
+  }
+  // Birth mismatch proves the recorded foreign process exited and the OS reused its PID.
+  return { kind: "dead_mismatch", state };
+}
+
+async function ownedState(
+  config: string,
+  observed?: GatewayState,
+  options?: { cleanupStaleMismatch?: boolean },
+) {
+  const classification = await inspectGatewayStateConflict(config, observed);
+  if (classification.kind === "none") return;
+  if (classification.kind === "dead_mismatch") {
+    if (options?.cleanupStaleMismatch) {
+      process.stderr.write(
+        `[lifecycle] removing stale .gateway-state.json for exited foreign config process (pid=${classification.state.pid}, state_config=${classification.state.config_path}, current_config=${config})\n`,
+      );
+      await rm(statePath(config), { force: true });
+    }
+    return;
+  }
+  if (classification.kind === "live_mismatch") {
+    throw new GatewayConfigMismatchError(classification.state.config_path ?? "");
+  }
+  const state = classification.state;
+  // A previous boot cannot own a live PID, even if Windows has reassigned it.
+  if (await isBeforeCurrentWindowsBoot(state.process_start)) return;
   const birth = await processBirth(state.pid);
   if (!birth) return;
   if (!state.process_start || birth !== state.process_start)
@@ -180,14 +252,18 @@ async function isProcessIdentityAlive(
     return false;
   }
   if (process.platform === "win32" && /^[1-9]\d*$/.test(processStart)) {
-    if (BigInt(processStart) < await currentWindowsBootFileTime()) {
+    const bootFileTime = await currentWindowsBootFileTime().catch(() => null);
+    if (bootFileTime !== null && BigInt(processStart) < bootFileTime) {
       return false;
     }
   }
   return (await processBirth(pid)) === processStart;
 }
 
-async function reapDeadGuardDir(guardDir: string): Promise<void> {
+async function reapDeadGuardDir(
+  guardDir: string,
+  probeAlive: (pid: unknown, processStart: unknown) => Promise<boolean> = isProcessIdentityAlive,
+): Promise<void> {
   const gStat = await stat(guardDir).catch(() => undefined);
   if (!gStat) return;
   const entries = await readdir(guardDir).catch(() => []);
@@ -199,13 +275,10 @@ async function reapDeadGuardDir(guardDir: string): Promise<void> {
   }
   for (const name of entries) {
     const markerPath = join(guardDir, name);
+    let parsed: Partial<ProcessLockOwner> | null;
     try {
       const raw = await readFile(markerPath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
-      if (await isProcessIdentityAlive(parsed.pid, parsed.process_start)) {
-        return;
-      }
-      await unlink(markerPath).catch(() => {});
+      parsed = JSON.parse(raw) as Partial<ProcessLockOwner> | null;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         const mStat = await stat(markerPath).catch(() => undefined);
@@ -213,7 +286,11 @@ async function reapDeadGuardDir(guardDir: string): Promise<void> {
           await unlink(markerPath).catch(() => {});
         }
       }
+      continue;
     }
+    const alive = await probeAlive(parsed?.pid, parsed?.process_start).catch(() => true);
+    if (alive) return;
+    await unlink(markerPath).catch(() => {});
   }
   // Non-recursive `rmdir` succeeds ONLY when zero live markers remain inside `guardDir`.
   await rmdir(guardDir).catch(() => {});
@@ -224,6 +301,7 @@ async function withLockTransitionGuard<T>(
   selfBirth: string,
   fn: () => Promise<T>,
   acquiring = false,
+  probeAlive: (pid: unknown, processStart: unknown) => Promise<boolean> = isProcessIdentityAlive,
 ): Promise<T> {
   const ownerRoot = lockOwnerDir(lockDir);
   const guardDir = lockGuardDir(lockDir);
@@ -273,7 +351,7 @@ async function withLockTransitionGuard<T>(
         }
       }
     } else {
-      await reapDeadGuardDir(guardDir);
+      await reapDeadGuardDir(guardDir, probeAlive);
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for lock transition guard ${guardDir}`);
       }
@@ -282,58 +360,81 @@ async function withLockTransitionGuard<T>(
   }
 }
 
-async function reapDeadProcessLockUnlocked(lockDir: string): Promise<boolean> {
-  const ownerPath = lockOwnerPath(lockDir);
-  let dirStat;
+async function evictStaleLockDir(lockDir: string, ownerPath: string): Promise<boolean> {
+  const staleDir = `${lockDir}.stale-${randomUUID()}`;
   try {
-    dirStat = await stat(lockDir);
+    await renameWithRetry(lockDir, staleDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      await rm(ownerPath, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+  await rm(ownerPath, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
+  await rm(staleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  return true;
+}
+
+async function reapDeadProcessLockUnlocked(
+  lockDir: string,
+  probeAlive: (pid: unknown, processStart: unknown) => Promise<boolean> = isProcessIdentityAlive,
+): Promise<boolean> {
+  const ownerPath = lockOwnerPath(lockDir);
+  try {
+    await stat(lockDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       // Clean up any leftover sidecar left behind when `signal-exit` removed `lockDir` on SIGINT/SIGTERM.
-      await rm(ownerPath, { force: true }).catch(() => {});
+      await rm(ownerPath, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
       return false;
     }
     throw error;
   }
+  let parsed: Partial<ProcessLockOwner> | null | undefined;
+  let ownerMissing = false;
   try {
     const raw = await readFile(ownerPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
-    if (await isProcessIdentityAlive(parsed.pid, parsed.process_start)) {
-      return false;
-    }
-    await rm(ownerPath, { force: true }).catch(() => {});
-    const staleDir = `${lockDir}.stale-${randomUUID()}`;
-    await rename(lockDir, staleDir).catch(() => {});
-    await rm(staleDir, { recursive: true, force: true }).catch(() => {});
-    return true;
+    parsed = JSON.parse(raw) as Partial<ProcessLockOwner> | null;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      if (Date.now() - dirStat.mtimeMs > ORPHAN_LOCK_WITHOUT_OWNER_MS) {
-        await rm(ownerPath, { force: true }).catch(() => {});
-        const staleDir = `${lockDir}.stale-${randomUUID()}`;
-        await rename(lockDir, staleDir).catch(() => {});
-        await rm(staleDir, { recursive: true, force: true }).catch(() => {});
-        return true;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      ownerMissing = true;
+    } else {
+      const freshStat = await stat(lockDir).catch(() => undefined);
+      if (freshStat && Date.now() - freshStat.mtimeMs > ORPHAN_LOCK_WITHOUT_OWNER_MS) {
+        return evictStaleLockDir(lockDir, ownerPath);
       }
       return false;
     }
   }
-  if (Date.now() - dirStat.mtimeMs <= ORPHAN_LOCK_WITHOUT_OWNER_MS) return false;
-  const staleDir = `${lockDir}.stale-${randomUUID()}`;
-  await rename(lockDir, staleDir).catch(() => {});
-  await rm(staleDir, { recursive: true, force: true }).catch(() => {});
-  return true;
+  if (!ownerMissing && parsed && typeof parsed === "object") {
+    // Treat transient liveness probe failures conservatively as alive so we never steal an active lock.
+    const alive = await probeAlive(parsed.pid, parsed.process_start).catch(() => true);
+    if (alive) return false;
+    return evictStaleLockDir(lockDir, ownerPath);
+  }
+  const freshStat = await stat(lockDir).catch(() => undefined);
+  if (!freshStat || Date.now() - freshStat.mtimeMs <= ORPHAN_LOCK_WITHOUT_OWNER_MS) return false;
+  return evictStaleLockDir(lockDir, ownerPath);
 }
 
 /** Reap a proper-lockfile directory immediately under a transition guard when its owner PID/birth is dead,
  * or when a legacy/interrupted lock directory has no owner metadata and no heartbeat.
  * Never mutates files inside `lockDir` so `proper-lockfile` mtime tracking stays intact.
  */
-export async function reapDeadProcessLock(lockDir: string): Promise<boolean> {
+export async function reapDeadProcessLock(
+  lockDir: string,
+  options?: { isAlive?: (pid: unknown, processStart: unknown) => Promise<boolean> },
+): Promise<boolean> {
   const selfBirth = await processBirth(process.pid);
   if (!selfBirth) return false;
-  return withLockTransitionGuard(lockDir, selfBirth, () =>
-    reapDeadProcessLockUnlocked(lockDir),
+  const probeAlive = options?.isAlive ?? isProcessIdentityAlive;
+  return withLockTransitionGuard(
+    lockDir,
+    selfBirth,
+    () => reapDeadProcessLockUnlocked(lockDir, probeAlive),
+    false,
+    probeAlive,
   );
 }
 
@@ -508,27 +609,18 @@ export async function claimGateway(config: string) {
     entry,
     node_exec: process.execPath,
     desktop_managed: process.env.CREWDEN_DESKTOP_MANAGED === "1",
+    ...(process.env.CREWDEN_DESKTOP_PROXY_GENERATION
+      ? { desktop_proxy_generation: process.env.CREWDEN_DESKTOP_PROXY_GENERATION }
+      : {}),
     release: await loadNodeRelease(),
   };
   checkDesktopStart();
   await atomicPrivate(statePath(config), state);
   checkDesktopStart();
-  return {
-    async ready(runtimePid: number) {
-      state.ready = true;
-      state.runtime_pid = runtimePid;
-      await atomicPrivate(statePath(config), state);
-    },
-    async connected(connected: boolean) {
-      state.connected = connected;
-      await atomicPrivate(statePath(config), state);
-    },
-    async unavailable() {
-      state.ready = false;
-      delete state.runtime_pid;
-      await atomicPrivate(statePath(config), state);
-    },
-    async close() {
+  return gatewayStatePublisher(
+    state,
+    (snapshot) => atomicPrivate(statePath(config), snapshot),
+    async () => {
       const current = await gatewayState(config);
       if (
         current?.pid === process.pid &&
@@ -537,8 +629,33 @@ export async function claimGateway(config: string) {
         await rm(statePath(config), { force: true });
       await release();
     },
-  };
+  );
 }
+/** Decide whether an `ordinary` DSH partition `onUnavailable` transition should keep the Gateway marked ready.
+ *
+ * Args:
+ *   input: Shutdown/reclamation flags, partition states, and configured provider count.
+ *
+ * Returns:
+ *   `true` when `ordinary` is being intentionally reclaimed to `dormant` (or is already unneeded while CLI runtime / zero-provider host is live); `false` on real crashes or Gateway shutdown.
+ */
+export function shouldKeepGatewayReadyOnOrdinaryUnavailable(input: {
+  stopping: boolean;
+  reclaimingDormantOrdinary: boolean;
+  ordinaryDormant: boolean;
+  hasDshAgents: boolean;
+  cliMainAvailable: boolean;
+  providerCount: number;
+}): boolean {
+  if (input.stopping) return false;
+  if (input.reclaimingDormantOrdinary || input.ordinaryDormant) return true;
+  if (input.hasDshAgents) return false;
+  return input.cliMainAvailable || input.providerCount === 0;
+}
+
+const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
+const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
+
 /** Apply configured environment and refresh clients created before config loading.
  *
  * Args:
@@ -546,7 +663,11 @@ export async function claimGateway(config: string) {
  */
 export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   const environment = config.gateway?.environment ?? {};
-  const ambientPath = process.env.PATH;
+  const ambientPath = cliSearchPath(process.env);
+  const desktopBrokerUrl =
+    process.env.CREWDEN_DESKTOP_MANAGED === "1"
+      ? process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL?.trim() || undefined
+      : undefined;
   for (const [key, value] of Object.entries(environment)) {
     if (
       !key ||
@@ -558,20 +679,76 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
       throw new Error(
         "gateway.environment requires valid string environment values",
       );
+    // Desktop host owns proxy routing via its local dynamic broker; ignore legacy proxy keys on disk.
+    if (desktopBrokerUrl && PROXY_MANAGED_KEY_SET.has(key)) continue;
     // bootstrap owns this hidden path. The running service installs it after capturing the user's value.
     if (key !== "NANO_OWNER_CONFIG_ROOT") process.env[key] = value;
   }
-  if (process.platform !== "win32") {
-    // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
-    process.env.PATH = buildServicePath({
-      configuredPath: configuredWorkerPath(environment),
-      basePath: ambientPath,
-    });
+  if (desktopBrokerUrl) {
+    process.env.NODE_USE_ENV_PROXY = "1";
+    process.env.HTTP_PROXY = desktopBrokerUrl;
+    process.env.http_proxy = desktopBrokerUrl;
+    process.env.HTTPS_PROXY = desktopBrokerUrl;
+    process.env.https_proxy = desktopBrokerUrl;
+    process.env.ALL_PROXY = desktopBrokerUrl;
+    process.env.all_proxy = desktopBrokerUrl;
+    process.env.NO_PROXY = MINIMAL_LOOPBACK_NO_PROXY;
+    process.env.no_proxy = MINIMAL_LOOPBACK_NO_PROXY;
   }
+  // Keep configured PATH highest priority while ensuring launchd/systemd/Task Scheduler Gateways see standard & user CLI dirs.
+  const pathKey = cliEnvironmentKey(process.env, "PATH");
+  process.env[pathKey] = buildServicePath({
+    configuredPath: configuredWorkerPath(environment),
+    basePath: ambientPath,
+  });
   // launchd starts Node before this config is read; assigning the flag alone
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
   if (config.im_service?.lan_im_id) applyLanRoute(config.im_service.url);
   else if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();
+}
+
+const STARTUP_LOG_AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
+const MAX_STARTUP_FAILURE_LOG_BYTES = 256 * 1024;
+
+/** Read and redact the first startup failure line appended at or after `logStartByteOffset`.
+ *
+ * Args:
+ *   logPath: Path to `gateway.log`.
+ *   logStartByteOffset: Byte offset captured before spawning the Gateway process.
+ *
+ * Returns:
+ *   Redacted single-line error summary (up to 240 chars), or `undefined` when no failure line is present.
+ */
+export async function readRecentGatewayLogFailure(
+  logPath: string,
+  logStartByteOffset: number,
+): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(logPath, "r");
+    const { size } = await handle.stat();
+    if (size <= 0) return undefined;
+    const startOffset = size >= logStartByteOffset ? Math.max(0, logStartByteOffset) : 0;
+    const byteLength = Math.min(size - startOffset, MAX_STARTUP_FAILURE_LOG_BYTES);
+    if (byteLength <= 0) return undefined;
+    const buffer = Buffer.allocUnsafe(byteLength);
+    const { bytesRead } = await handle.read(buffer, 0, byteLength, startOffset);
+    if (bytesRead <= 0) return undefined;
+    const recent = buffer.subarray(0, bytesRead).toString("utf8").trim();
+    if (!recent) return undefined;
+    const lines = recent
+      .split(/\r?\n/)
+      .map((l) => redactUrlCredentials(l.trim()).replace(STARTUP_LOG_AUTH_HEADER_SECRET_RE, "[redacted-auth]"))
+      .filter(Boolean);
+    const preferred = lines.find((l) =>
+      /^(Error|[A-Za-z]+Error|Exception|Unhandled)/i.test(l),
+    );
+    return (preferred ?? lines[0])?.slice(0, 240);
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 /** Stop a verified Desktop gateway without waiting on, stealing or writing another CLI's lease. */
 export async function stopForDesktopExit(configPath: string, deadline: number) {
@@ -586,7 +763,7 @@ export async function stopForDesktopExit(configPath: string, deadline: number) {
   while (existsSync(join(dir, ".gateway-lifecycle.lock")) && Date.now() < waitUntil)
     await delay(20);
   const observed = await gatewayState(path);
-  if (observed && (observed.config_path !== path || observed.desktop_managed === false ||
+  if (observed && ((process.platform === "win32" ? observed.config_path.toLowerCase() !== path.toLowerCase() : observed.config_path !== path) || observed.desktop_managed === false ||
       !Number.isSafeInteger(observed.pid) || observed.pid <= 1 || !observed.process_start))
     throw new Error("Refusing to stop a foreign gateway");
   if (process.platform === "win32") {
@@ -698,9 +875,9 @@ export async function manageGateway(
     }
     const stop = async () => {
       await unload(path);
-      const state = await ownedState(path);
+      const state = await ownedState(path, undefined, { cleanupStaleMismatch: true });
       if (process.platform === "win32") {
-        await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""});
+        await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""}, {timeoutMs: windowsStopTimeoutMs(grace)});
         await rm(statePath(path), { force: true });
         return;
       }
@@ -731,10 +908,21 @@ export async function manageGateway(
     };
     if (action === "stop" || action === "restart") await stop();
     if (action === "stop") return { text: "STOPPED", success: true };
-    const existing = await ownedState(path);
+    const existing = await ownedState(path, undefined, { cleanupStaleMismatch: true });
     if (existing) {
-      if (action === "ensure-started") return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
-      throw new Error("Gateway is already running");
+      const expectedGen =
+        process.env.CREWDEN_DESKTOP_MANAGED === "1"
+          ? process.env.CREWDEN_DESKTOP_PROXY_GENERATION?.trim() || undefined
+          : undefined;
+      if (action === "ensure-started") {
+        if (expectedGen && existing.desktop_proxy_generation !== expectedGen) {
+          await stop();
+        } else {
+          return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
+        }
+      } else {
+        throw new Error("Gateway is already running");
+      }
     }
     const log = join(dirname(path), "gateway.log");
     const logStartSize = await stat(log).then(
@@ -742,24 +930,7 @@ export async function manageGateway(
       () => 0,
     );
     await rm(statePath(path), { force: true });
-    const AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
-    const extractLogFailure = async () => {
-      try {
-        const raw = await readFile(log, "utf8");
-        const recent = raw.slice(Math.min(logStartSize, raw.length)).trim();
-        if (!recent) return undefined;
-        const lines = recent
-          .split(/\r?\n/)
-          .map((l) => redactUrlCredentials(l.trim()).replace(AUTH_HEADER_SECRET_RE, "[redacted-auth]"))
-          .filter(Boolean);
-        const preferred = lines.find((l) =>
-          /^(Error|[A-Za-z]+Error|Exception|Unhandled)/i.test(l),
-        );
-        return (preferred ?? lines[0])?.slice(0, 240);
-      } catch {
-        return undefined;
-      }
-    };
+    const extractLogFailure = () => readRecentGatewayLogFailure(log, logStartSize);
     // Desktop binding can acknowledge its verified process while IM observes the first heartbeat.
     // CLI starts, updates and configuration restarts still require a ready runtime.
     const waitForStartup = async (hasExited?: () => boolean) => {

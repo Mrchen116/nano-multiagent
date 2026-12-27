@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-const WINDOWS_COMMON_CONTROLS_V6_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+const WINDOWS_APP_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
     <dependentAssembly>
       <assemblyIdentity
@@ -15,6 +15,11 @@ const WINDOWS_COMMON_CONTROLS_V6_MANIFEST: &str = r#"<assembly xmlns="urn:schema
       />
     </dependentAssembly>
   </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
 </assembly>
 "#;
 
@@ -27,15 +32,15 @@ fn main() {
         // `TauriUiCoordinator` / `muda` then import `ComCtl32.dll` v6 symbols (`SetWindowSubclass`,
         // `DefSubclassProc`, `TaskDialogIndirect`) against legacy v5.82 and abort at load time
         // with `0xc0000139 (STATUS_ENTRYPOINT_NOT_FOUND)`. Omit the `.rc` manifest to avoid
-        // duplicate `RT_MANIFEST` on `[[bin]]`, and embed `Common-Controls 6.0.0.0` via `link.exe`
-        // across both `[[bin]]` and test targets.
+        // duplicate `RT_MANIFEST` on `[[bin]]`, and embed `Common-Controls 6.0.0.0` +
+        // `longPathAware` via `link.exe` across both `[[bin]]` and test targets.
         let attrs = tauri_build::Attributes::new()
             .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
         tauri_build::try_build(attrs).expect("failed to run tauri-build");
 
         let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR missing"));
         let manifest_path = out_dir.join("windows-app-manifest.xml");
-        fs::write(&manifest_path, WINDOWS_COMMON_CONTROLS_V6_MANIFEST)
+        fs::write(&manifest_path, WINDOWS_APP_MANIFEST)
             .expect("failed to write windows-app-manifest.xml");
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!(

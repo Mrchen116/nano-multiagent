@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Lock } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { useTranslation } from "../../../i18n";
 import "./skill-source-selector.css";
@@ -45,20 +45,30 @@ export function AccessFilters({kind, search, onSearch, enabledOnly, onFilter, ch
   </div>;
 }
 
-export function AccessRow({name, description, enabled, readOnly, onToggle}: {
-  name: string; description?: string; enabled: boolean | null; readOnly: boolean; onToggle(): void;
+export function AccessRow({name, description, enabled, readOnly, locked = false, lockedTag, onToggle}: {
+  name: string; description?: string; enabled: boolean | null; readOnly: boolean; locked?: boolean; lockedTag?: string; onToggle(): void;
 }) {
   const id = useId();
   const { t } = useTranslation();
   return <div className="skill-row">
     <div className="min-w-0">
-      <strong>{name}</strong>
+      <div className="skill-row-title">
+        <strong>{name}</strong>
+        {lockedTag && (
+          <span className={`skill-lock-tag${enabled === false ? " is-muted" : ""}`}>
+            <Lock size={10} aria-hidden="true" />
+            <span>{lockedTag}</span>
+          </span>
+        )}
+      </div>
       {description && <p id={id}>{description}</p>}
     </div>
     {enabled === null ? <span>{t("agents.settings.featureUnknown")}</span> : (
-      <button type="button" disabled={readOnly} data-pill-name={name} aria-label={name}
+      <button type="button" disabled={readOnly} data-pill-name={name} data-locked={locked ? "true" : undefined} aria-label={name}
         aria-describedby={description ? id : undefined} aria-pressed={enabled} onClick={onToggle} className="skill-toggle">
-        <span aria-hidden="true" />
+        <span aria-hidden="true">
+          {locked && <Lock size={9} className="skill-toggle-lock" aria-hidden="true" />}
+        </span>
       </button>
     )}
   </div>;

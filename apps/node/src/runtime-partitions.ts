@@ -10,6 +10,8 @@ export interface PartitionRuntime {
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void;
   start(): Promise<void>;
   resumeAfterDependency(needed: () => boolean): Promise<void>;
+  /** Stop the current child process cleanly while keeping the partition restartable when woken later. */
+  suspend?(): Promise<void>;
   shutdown(): Promise<void>;
 }
 export type PartitionLifecycleState = 'dormant' | 'starting' | 'available' | 'degraded';
@@ -19,6 +21,7 @@ export interface RuntimePartition {
   runtime: PartitionRuntime;
   generation: number;
   state: PartitionLifecycleState;
+  startupDependency?: Promise<void>;
 }
 interface Options {
   agents: AgentConfiguration[];
@@ -29,10 +32,13 @@ interface Options {
   retired?(agentId: string): boolean;
   recovering?(agentId:string):boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
-  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
+  configurationBusy?(): boolean;
+  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents or pending recovery need it. */
   lazyOrdinaryDsh?: () => boolean;
   /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
   beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
+  /** Optional node-level guardrail interceptor for `pa.review` targeting an agent in the `cli-main` partition. */
+  onCliMainPaReview?: (params: Record<string, unknown>) => Promise<unknown>;
 }
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
@@ -82,13 +88,25 @@ export class RuntimePartitions {
   async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
     const ordinary = this.partitions.get('ordinary');
     if (!ordinary || ordinary.state === 'dormant') return false;
-    const hasDshAgents = [...this.partitions.values()].some(
+    while (this.starting.has('ordinary')) {
+      await this.starting.get('ordinary')?.catch(() => {});
+    }
+    const current = this.partitions.get('ordinary');
+    const hasDshAgents = () => [...this.partitions.values()].some(
       p => p.key !== 'cli-main' && p.agents.length > 0,
     );
-    if (hasDshAgents) return false;
-    await ordinary.runtime.shutdown().catch(this.options.onError);
-    ordinary.state = 'dormant';
-    ordinary.generation++;
+    if (!current || current.state === 'dormant' || this.starting.has('ordinary') || hasDshAgents()) return false;
+    const stopDormant = current.runtime.suspend
+      ? () => current.runtime.suspend!()
+      : () => current.runtime.shutdown();
+    let stopped = true;
+    await stopDormant().catch(err => {
+      stopped = false;
+      this.options.onError(err);
+    });
+    if (!stopped || hasDshAgents() || this.starting.has('ordinary') || current.runtime.available) return false;
+    current.state = 'dormant';
+    current.generation++;
     return true;
   }
   availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && this.agents.get(agentId)?.runtime.available === true; }
@@ -198,6 +216,13 @@ export class RuntimePartitions {
     this.awaitingModelSnapshot.delete(partition);
   }
 
+  /** Hold lifecycle publication and initialization until the cold launch prerequisites finish. */
+  async waitForStartup(partition: RuntimePartition): Promise<void> {
+    if (!partition.startupDependency) return;
+    await partition.startupDependency;
+    delete partition.startupDependency;
+  }
+
   /** Read the shared model setup for a starting personal runtime.
    *
    * Args:
@@ -230,36 +255,61 @@ export class RuntimePartitions {
     }));
   }
 
+  /** Whether startup and recovery can proceed without any ordinary execution host. */
+  ordinaryOptional(): boolean {
+    return this.options.lazyOrdinaryDsh?.() === true &&
+      ![...this.partitions.values()].some(p => p.key !== 'cli-main' && p.agents.length > 0);
+  }
   async start(): Promise<void> {
     this.started = true;
     const ordinary = this.partitions.get('ordinary')!;
-    const hasDshAgents = [...this.partitions.values()].some(
-      p => p.key !== 'cli-main' && p.agents.length > 0,
-    );
-    const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
-    if (!keepOrdinaryDormant) {
-      await this.startPartition(ordinary);
-    } else {
-      ordinary.state = 'dormant';
-    }
+    // Reconnect must neither wake an unused host nor hide an active model test or worker.
+    const keepOrdinaryDormant = this.ordinaryOptional() && ordinary.state === 'dormant';
+    const main = keepOrdinaryDormant ? Promise.resolve() : this.starting.get('ordinary') ?? this.startPartition(ordinary);
     const cliMain = this.partitions.get('cli-main');
     if (cliMain) {
+      // Never attach Relay's CLI dependency to a concurrent targeted PA launch.
+      await main;
       await this.startPartition(cliMain);
     }
-    // One unavailable PA must not prevent unrelated Agents from starting.
-    await Promise.all(
-      [...this.partitions.values()]
-        .filter(p => p.key !== 'ordinary' && p.key !== 'cli-main')
-        .map(p => this.startPartition(p).catch(this.options.onError)),
-    );
+    const personal = [...this.partitions.values()].filter(p => p.key.startsWith('personal:') && p.agents.length);
+    await this.startPersonal(main, personal);
+  }
+  /** Wake the ordinary host for scoped maintenance even when the current Agent runs on CLI. */
+  async startOrdinary(): Promise<PartitionRuntime> {
+    const ordinary = this.partitions.get('ordinary')!;
+    await this.startPartition(ordinary);
+    return ordinary.runtime;
   }
   async startAgent(agentId: string) {
     this.started = true;
     const target = this.forAgent(agentId);
-    if (target.key !== 'cli-main') {
-      await this.startPartition(this.partitions.get('ordinary')!);
+    if (!target.key.startsWith('personal:')) return this.startPartition(target);
+    const ordinary = this.partitions.get('ordinary')!;
+    await this.startPersonal(this.starting.get('ordinary') ?? this.startPartition(ordinary), [target], true);
+  }
+
+  private async startPersonal(main: Promise<void>, targets: RuntimePartition[], targeted = false) {
+    // Ordinary onReady may itself need a PA to replay pending configuration.
+    const overlap = targets.length && this.partitions.get('ordinary')!.state === 'starting' && !this.options.configurationBusy?.();
+    const starts = targets.map(async partition => {
+      if (overlap && partition.state === 'dormant') partition.startupDependency = main;
+      else if (!partition.startupDependency) await main;
+      await this.startPartition(partition);
+    });
+    // Drain preloaded children on dependency failure. Relay isolates individual PA errors.
+    const [primary, ...personal] = await Promise.allSettled([main, ...starts]);
+    if (primary.status === 'rejected') {
+      for (const result of personal) {
+        if (result.status === 'rejected' && result.reason !== primary.reason) this.options.onError(result.reason);
+      }
+      throw primary.reason;
     }
-    await this.startPartition(target);
+    for (const result of personal) {
+      if (result.status === 'fulfilled') continue;
+      if (targeted) throw result.reason;
+      this.options.onError(result.reason);
+    }
   }
   async shutdown() {
     this.awaitingModelSnapshot.clear();
@@ -280,8 +330,15 @@ export class RuntimePartitions {
     partition.state = 'starting';
     const task = partition.runtime.start()
       .then(() => { partition.state = partition.runtime.available ? 'available' : 'degraded'; })
-      .catch(error => { partition.state = 'degraded'; throw error; })
-      .finally(() => this.starting.delete(partition.key));
+      .catch(error => {
+        partition.state = partition.key === 'ordinary' && !partition.runtime.available && this.ordinaryOptional()
+          ? 'dormant' : 'degraded';
+        throw error;
+      })
+      .finally(() => {
+        delete partition.startupDependency;
+        this.starting.delete(partition.key);
+      });
     this.starting.set(partition.key, task); return task;
   }
   private create(key: string): RuntimePartition {
@@ -408,20 +465,30 @@ export class RuntimePartitions {
     if (owner && this.options.retired?.(owner)) throw new Error('agent_deletion_requested');
     if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) throw new Error('Collection operations require a scoped runtime port');
     if (method === 'update.prepare') {
+      const allowUnavailable = value.allowUnavailablePartitions === true;
+      const forwardParams = { operationId: value.operationId };
       const prepared: RuntimePartition[] = [];
       try {
         for (const partition of this.partitions.values()) {
-          if (partition.state === 'dormant' && !partition.runtime.available) continue;
+          if (allowUnavailable) {
+            if (!partition.runtime.available) continue;
+          } else if (partition.state === 'dormant' && !partition.runtime.available) {
+            continue;
+          }
           prepared.push(partition);
-          const result = await partition.runtime.request(method, params) as {ready: boolean};
+          const result = await partition.runtime.request(method, forwardParams) as {ready: boolean};
           if (!result.ready) throw new Error('A runtime is busy');
         }
         return {ready: true};
-      } catch { await Promise.allSettled(prepared.map(p => p.runtime.request('update.release', params))); return {ready: false}; }
+      } catch { await Promise.allSettled(prepared.map(p => p.runtime.request('update.release', forwardParams))); return {ready: false}; }
     }
     if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {
       const ordinary = this.partitions.get('ordinary')!;
+      // Cancelling when ordinary is dormant or unavailable is a no-op; never wake a dormant DSH just to cancel.
+      if ((method === 'model.setup.cancel' || method === 'model.setup.cancelVerify') && (ordinary.state === 'dormant' || !ordinary.runtime.available)) {
+        return {};
+      }
       if (ordinary.state === 'dormant') {
         await this.startPartition(ordinary);
       }
@@ -466,8 +533,10 @@ export class RuntimePartitions {
       const candidate = (method === 'configuration.prepare' ? value.config : params) as AgentConfiguration;
       // Preparing a candidate must not change what a crashed child initializes from.
       partition = this.routeConfiguration(candidate);
-      // Ordinary onReady recovers the same configuration queue. Do not start it from a pending ROLE creation in that queue.
-      if (method === 'configuration.prepare' && value.initialRole !== undefined && partition.key === 'ordinary' && !partition.runtime.available)
+      if (partition.startupDependency) throw new Error('Runtime recovery pending; personal runtime waiting for ordinary');
+      // Ordinary onReady recovers the same configuration queue. Do not start it from a pending ROLE creation in that queue,
+      // except when ordinary is intentionally dormant (no crashed child or onReady recovery is pending).
+      if (method === 'configuration.prepare' && value.initialRole !== undefined && partition.key === 'ordinary' && partition.state !== 'dormant' && !partition.runtime.available)
         throw new Error('Runtime recovery pending; initial ROLE outcome may be unknown');
       if (this.started && !partition.runtime.available) await this.startPartition(partition);
     } else if (['configuration.preview', 'configuration.catalog'].includes(method) && value.config) {
@@ -503,6 +572,9 @@ export class RuntimePartitions {
         partition = this.resolve(value);
       }
     } else partition = this.resolve(value);
+    if (method === 'pa.review' && partition.key === 'cli-main' && this.options.onCliMainPaReview) {
+      return this.execution(value, async () => decode(await this.options.onCliMainPaReview!(value)));
+    }
     if (method === 'session.ensure') {
       const id = String(value.sessionId);
       const existing = this.sessions.get(id);
@@ -518,7 +590,7 @@ export class RuntimePartitions {
       if (generation !== partition.generation) throw new Error('trajectory generation_changed');
       this.observers.set(id, {partition, generation}); return result;
     }
-    const readOnly = method.startsWith('configuration.') || ['session.export', 'session.work.check', 'session.work.children', 'session.work.child', 'task.execution.state', 'knowledge.usage'].includes(method);
+    const readOnly = method.startsWith('configuration.') || ['runtime.oneshot_text', 'session.export', 'session.work.check', 'session.work.children', 'session.work.child', 'task.execution.state', 'knowledge.usage'].includes(method);
     const effectiveParams =
       method === 'session.submit' && partition.key !== 'cli-main' && this.options.beforeDshSubmit && typeof value.sessionId === 'string'
         ? this.options.beforeDshSubmit(value.sessionId, value)

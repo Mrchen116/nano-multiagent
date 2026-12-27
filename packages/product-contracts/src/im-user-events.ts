@@ -12,6 +12,16 @@ const readCounts=preference.extend({thread_root_message_id:id.optional(),thread_
 const presence = z.object({node_id:id, status:id});
 const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'agent.work.updated':z.object({agent_id:id,revision:z.int().nonnegative(),readiness_changed:z.boolean().optional()}),
+  'agent.config.updated':z.object({
+    agent_id:id,
+    display_name:z.string().optional(),
+    profile_version:z.int().optional(),
+    operation_id:id,
+    status:z.enum(['committed','rejected']),
+    changed_keys:z.array(z.string()).optional(),
+    error_code:z.string().optional(),
+    message:z.string().optional(),
+  }),
   'agent.lifecycle.changed':settingsHttp.lifecycle.response,
   'agent.event_source.status_changed':z.object({agent_id:id,source_id:id}),
   'agent.channel.status_changed':z.object({agent_id:id,channel_id:id}),
@@ -27,6 +37,7 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),
   'conversation.membership_changed':conversation,
   'conversation.updated':conversation.extend({title:id}),
+  'thread.title_updated':conversation.extend({root_message_id:id,title:id,title_source:z.enum(['manual','auto'])}),
   'conversation.execution_cleanup':conversation.extend({execution_cleanup_revision:z.int().nonnegative()}),
   'conversation.preference_updated':preference,
   'conversation.read':z.union([

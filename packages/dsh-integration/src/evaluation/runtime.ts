@@ -20,7 +20,7 @@ interface Configuration { socket: string; workspace: string; agentId: string; ow
 
 /** Mount only in the evaluation profile; production exposes none of these controls. */
 export function apply(ctx: Context, config: Configuration) {
-  const started = Date.now();
+  const started = performance.now();
   let logicalTime = config.startTime, importedSessions = 0, importedMessages = 0;
   const dreaming = ctx.nanoKnowledge.dreaming;
   if (config.stage === 'prepare') dreaming.useClock(() => logicalTime);
@@ -35,7 +35,7 @@ export function apply(ctx: Context, config: Configuration) {
     activeChildren.delete(runId); wakeIdleCheck?.();
   });
   const requests = join(config.audit, 'requests.jsonl');
-  const audit = () => ({ processId: process.pid, requests, deniedTools, importedSessions, importedMessages, usage: { ...usage, elapsedMs: Date.now() - started,
+  const audit = () => ({ processId: process.pid, requests, deniedTools, importedSessions, importedMessages, usage: { ...usage, elapsedMs: Math.round(performance.now() - started),
     inputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? inputTokens : null,
     outputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? outputTokens : null } });
   const persistAudit = () => writeFileSync(join(config.audit, 'usage.json'), JSON.stringify(audit()));
@@ -73,14 +73,14 @@ export function apply(ctx: Context, config: Configuration) {
           const path = realpathSync(resolve(config.workspace, requested));
           const inside = (base: string) => { const rel = relative(base, path); return !rel.startsWith('..') && !isAbsolute(rel); };
           if (!inside(root) && !inside(guidance)) throw new Error('Outside prepared memory and packaged guidance');
-          if (execution.name === 'glob' && typeof args.pattern === 'string' && (isAbsolute(args.pattern) || args.pattern.split('/').includes('..'))) throw new Error('Pattern escapes memory');
+          if (execution.name === 'glob' && typeof args.pattern === 'string' && (isAbsolute(args.pattern) || args.pattern.split(/[\\/]/).includes('..'))) throw new Error('Pattern escapes memory');
         } catch { reason = 'Evaluation isolation: only prepared memory and packaged guidance are readable'; }
       }
       if (reason) { deniedTools++; appendFileSync(join(config.audit, 'denied-tools.jsonl'), JSON.stringify({ name: execution.name, args, reason }) + '\n'); }
       return reason;
     });
   }
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initializeHistory', async value => initializeHistory(ctx, value as EvaluationHistory, config.workspace, config.agentId, config.rootSessionId));
     peer.handle('prepare', async value => {
       const history = value as EvaluationHistory;

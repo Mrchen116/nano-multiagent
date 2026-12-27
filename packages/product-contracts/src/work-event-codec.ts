@@ -3,7 +3,10 @@ import type {DecodedWorkEvent, ReceivedWorkFact, WorkAppendBatch, WorkJournalEve
 import {isWorkerRuntime} from './worker-runtimes.js';
 
 /** A domain error mapped by each HTTP/WS adapter, without coupling contracts to HTTP. */
-export class WorkEventError extends Error {}
+export const WORK_EVENT_ERRORS = ['invalid_event', 'invalid_scope', 'invalid_sequence', 'invalid_arguments'] as const;
+export class WorkEventError extends Error {
+  constructor(readonly code: typeof WORK_EVENT_ERRORS[number]) { super(code); }
+}
 export const workObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string';
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
@@ -35,6 +38,8 @@ export function decodeWorkEvent(value: unknown): DecodedWorkEvent {
       !['event_id', 'root_agent_id', 'session_id', 'type'].every(key => typeof value[key] === 'string' && !!value[key]) || !workObject(value.payload))
     throw new WorkEventError('invalid_sequence');
   fields(value, ['turn_id', 'observed_at'], nullable(text));
+  fields(value, ['content_sha256'], v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v));
+  fields(value, ['skeleton'], boolean);
   const known = validateWorkPayload(value.type as string, value.payload);
   return {event: value as unknown as WorkJournalEvent, fact: known ? value as unknown as ReceivedWorkFact : undefined};
 }
@@ -70,6 +75,7 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
       case 'session_linked':
         if (!['parent_session_id', 'child_session_id'].every(key => typeof p[key] === 'string' && !!p[key])) throw new WorkEventError('invalid_event');
         fields(p, ['parent_session_id', 'child_session_id', 'parent_tool_call_id', 'child_turn_id', 'workflow_run_id', 'title', 'description'], text);
+        fields(p, ['runtime'], isWorkerRuntime);
         fields(p, ['maintenance_kind'], value => value === 'dreaming');
         fields(p, ['maintenance_stage'], value => value === 'extract' || value === 'consolidate'); break;
       case 'turn_started': case 'turn_start':

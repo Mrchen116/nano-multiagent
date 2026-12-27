@@ -3,15 +3,17 @@ export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './agent-health.js';
 export * from './agent-signature.js';
+export * from './thread-title.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
 export * from './credential-requests.js';
 import type { AgentWorkerPolicy, MainAgentRuntime, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
+export * from './guardrail.js';
 export { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogEntry, type BuiltinModelCatalogModel } from './builtin-model-catalog.js';
 export interface SkillRoot {
   path: string;
-  source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
+  source: 'project' | 'agent' | 'global' | 'compat' | 'builtin' | 'workspace';
   audience?: 'root_only' | 'shared' | 'computer_use';
 }
 export interface AgentConfiguration {
@@ -30,6 +32,8 @@ export interface AgentConfiguration {
   workspace: string;
   /** Dedicated per-Agent home directory (e.g. ~/.nanoassistant/agents/<agentId>) decoupled from workspace. */
   agentHome?: string;
+  /** Node-managed shared directory for third-party ecosystem CLI tools and repositories (e.g. ~/.nanoassistant/tools). */
+  sharedToolsRoot?: string;
   mode: 'single_thread' | 'global';
   collaborationScope?: import('./collaboration.js').CollaborationScope;
   provider: string;
@@ -46,6 +50,8 @@ export interface AgentConfiguration {
   extensions?: { global?: string; agent?: string; workspace?: string };
   knowledge?: import('./knowledge.js').KnowledgeConfiguration;
   approval?: import('./approval.js').ApprovalConfiguration;
+  /** Whether the node currently provides an independent AI safety review (LLM Gate) model for this agent. */
+  guardrailEnabled?: boolean;
 }
 export interface SessionBinding {
   sessionId: string;
@@ -112,10 +118,10 @@ export interface MessageApprovalContext {
 export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
-export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
+export { DESKTOP_SHELL_PROTOCOL, headlessUnixPlatforms, isHeadlessUnixPlatform, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
   nodeUpdateTerminal, nodeUpdateCancellable,
   type OriginSecurityKind, type OriginSecurityClassification, type ParseReleaseManifestOptions,
-  type DesktopPlatform, type PlatformInstaller,
+  type DesktopPlatform, type HeadlessUnixPlatform, type PlatformInstaller,
   type MacDistribution, type ReleaseManifest, type NodeRelease, type NodeUpdateState, type NodeUpdateOperation,
   type NodeUpdateView, type NodeUpdateReport } from './node-update.js';
 export * from './desktop-local.js';
@@ -217,7 +223,8 @@ export * from './client-parity.js';
 export * from './event-sources.js';
 
 export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog.js';
-export { definitionsForRole, effectiveFeatures } from './capabilities.js';
+export { definitionsForRole, effectiveFeatures, normalizeLegacyScheduleTools } from './capabilities.js';
 export {normalizeKnowledge, DEFAULT_DREAMING_SCHEDULE, type KnowledgeConfiguration} from './knowledge.js';
+export {normalizeSkillDenylist, normalizeSkillDenylistName} from './configuration.js';
 
 export type * from './memory-evaluation.js';

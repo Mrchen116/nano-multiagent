@@ -1,8 +1,8 @@
 export type ImHttpMethod = 'GET' | 'HEAD' | 'OPTIONS' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ImHttpRequestBody = 'none' | 'json' | 'binary';
 
-/** Fastify's default maximum length for a decoded named parameter, measured in UTF-16 code units. */
-export const imHttpMaxParamLength = 100;
+/** Shared maximum length for a decoded named route parameter, measured in UTF-16 code units. */
+export const imHttpMaxParamLength = 512;
 
 export type ImHttpRequestBodies<Method extends ImHttpMethod> = {
   readonly [M in Method]: M extends 'GET' | 'HEAD' | 'OPTIONS' ? 'none' : ImHttpRequestBody;
@@ -75,6 +75,7 @@ const routes = {
   '/im/v1/agents/:agent_id/work/delegation': read,
   '/im/v1/agents/:agent_id/work/focus': read,
   '/im/v1/agents/:agent_id/work/stop': route({ POST: 'json' }),
+  '/im/v1/agents/:agent_id/work/cancel': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/work/permissions/:request_id': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/work/sessions': read,
   '/im/v1/agents/:agent_id/work/sessions/:session_id': read,
@@ -104,7 +105,7 @@ const routes = {
   '/im/v1/auth/refresh': route({ POST: 'json' }),
   '/im/v1/auth/register': route({ POST: 'json' }),
   '/im/v1/auth/setup': route({ POST: 'json' }),
-  '/im/v1/lan/identity': { ...read, requires: 'solo' },
+  '/im/v1/lan/identity': read,
   '/im/v1/auth/solo-access-policy': { ...route({ PUT: 'json' }), requires: 'solo' },
   '/im/v1/auth/solo-bootstrap': { ...route({ POST: 'json' }), requires: 'solo' },
   '/im/v1/auth/ws-ticket': route({ POST: 'json' }),
@@ -151,6 +152,7 @@ const routes = {
   '/im/v1/conversations/:conversation_id/unread-threads': read,
   '/im/v1/conversations/:conversation_id/threads/:root_id': read,
   '/im/v1/conversations/:conversation_id/threads/:root_id/follow': route({ POST: 'json' }),
+  '/im/v1/conversations/:conversation_id/threads/:root_id/title': route({ PATCH: 'json' }),
   '/im/v1/conversations/distill-prompt': route({ POST: 'json' }),
   '/im/v1/conversations/external/find-or-create': route({ POST: 'json' }),
   '/im/v1/device-binding/accept': route({ POST: 'json' }),
@@ -189,9 +191,11 @@ const routes = {
   '/im/v1/nodes/:node_id/agents': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/approval': read,
   '/im/v1/nodes/:node_id/browser': route({ POST: 'json' }),
+  '/im/v1/nodes/:node_id/desktop-control/ensure': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/capabilities': read,
   '/im/v1/nodes/:node_id/config': route({ PATCH: 'json' }),
   '/im/v1/nodes/:node_id/prompt-preview': route({ POST: 'json' }),
+  '/im/v1/nodes/:node_id/acp-workers/probe': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/acp-workers/:runtime_id': route({ PUT: 'json', DELETE: 'none' }),
   '/im/v1/nodes/:node_id/workers/refresh': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/runtime-verification': route({POST:'json'}),
@@ -228,9 +232,13 @@ const routes = {
   '/im/ws/node-trajectory': { ...read, websocket: true },
   '/im/ws/user': { ...read, websocket: true },
   '/install.sh': read,
-  '/install/candidates/:id/manifest.desktop-win32-x64.json': { ...read, requires: 'release' },
+  '/install/candidates/:id/:manifest': { ...read, requires: 'release' },
   '/install/manifest.desktop-darwin-arm64.json': read,
   '/install/manifest.desktop-win32-x64.json': read,
+  '/install/manifest.headless-darwin-arm64.json': read,
+  '/install/manifest.headless-darwin-x64.json': read,
+  '/install/manifest.headless-linux-arm64.json': read,
+  '/install/manifest.headless-linux-x64.json': read,
   '/install/manifest.json': read,
   '/install/manifest.win32-x64.json': read,
   '/install/nano-node.tgz': read,

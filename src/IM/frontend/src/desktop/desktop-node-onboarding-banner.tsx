@@ -280,13 +280,13 @@ export function DesktopNodeOnboardingBanner({
     const connectLabel = connectMutation.isPending
       ? text("正在连接…", "Connecting…")
       : connectError ? text("重试连接", "Retry connection") : inline
-        ? text("连接这台电脑", "Connect this computer")
+        ? text("连接本机节点", "Connect local node")
         : text("聊天并运行自己的助手", "Chat and run your own assistants");
     const team = user.team?.name || imOrigin;
     content = (
       <div className={cardClass} data-testid="desktop-bind-fresh">
         <h2 id="desktop-bind-title">{inline
-          ? text("在这台电脑上运行助手", "Run assistants on this computer")
+          ? text("在本机节点上运行助手", "Run assistants on this node")
           : <>{text("欢迎来到", "Welcome to ")}<bdi>{team}</bdi></>}</h2>
         <p className="desktop-bind-account">
           {inline ? <><bdi>{team}</bdi> · <bdi>@{user.username}</bdi> · {inspect.node_name}</>
@@ -295,7 +295,7 @@ export function DesktopNodeOnboardingBanner({
         {inline ? (
           <>
             <p className="desktop-bind-detail">{text(
-              "连接这台电脑，让自己的助手在这里执行任务。后台服务会在你登录电脑时自动启动。",
+              "连接本机节点，让自己的助手在这里执行任务。后台服务会在你登录系统时自动启动。",
               "Connect this computer to run tasks for your own assistants. The background service starts when you sign in to your computer.",
             )}</p>
             <button className="desktop-btn primary" type="button" disabled={connectMutation.isPending}
@@ -323,7 +323,7 @@ export function DesktopNodeOnboardingBanner({
               <span>
                 <strong id="desktop-connect-label">{connectLabel}</strong>
                 <span id="desktop-connect-detail">{text(
-                  "你可以创建自己的助手，让它在这台电脑上运行。",
+                  "你可以创建自己的助手，让它在本机节点上运行。",
                   "Create your own assistants and run them on this computer.",
                 )}</span>
               </span>
@@ -335,7 +335,7 @@ export function DesktopNodeOnboardingBanner({
         {!inline && usage.choice}
         <p className="desktop-bind-note">{inline
           ? text("连接不会迁移其他团队的助手或聊天记录。", "Connecting won’t move assistants or chats from other crews.")
-          : text("两种方式都不会迁移其他团队的助手或聊天记录。你也可以稍后在「节点管理」中连接电脑。",
+          : text("两种方式都不会迁移其他团队的助手或聊天记录。你也可以稍后在「节点」中连接本机节点。",
             "Neither option moves assistants or chats from other crews. You can connect later in Nodes.")}</p>
       </div>
     );

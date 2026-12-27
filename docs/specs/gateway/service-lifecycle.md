@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: feat-985
+> 对齐: feat-1173
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -72,7 +72,7 @@
 - **AND** 未显式配置 `PATH` 时，macOS 登录服务仍可发现系统目录及 Homebrew 常用目录中的命令
 
 #### Scenario: 持久代理配置作用于真实网络客户端
-- **GIVEN** `gateway.environment` 显式启用 `NODE_USE_ENV_PROXY=1` 并提供 HTTP/HTTPS 代理及 NO_PROXY
+- **GIVEN** 无头节点（非 Desktop 宿主托管）通过 `gateway.environment` 显式启用 `NODE_USE_ENV_PROXY=1` 并提供 HTTP/HTTPS 代理及 NO_PROXY
 - **WHEN** Gateway 应用配置后发出 HTTP、原生 fetch 或通道 WebSocket 请求
 - **THEN** 公网请求使用配置的代理，包括配置应用前已经初始化的原生客户端
 - **AND** NO_PROXY 匹配的本机/内网请求直连，工具子进程继承同一环境
@@ -160,7 +160,7 @@ Gateway 的默认本机 config、持久状态与节点共享扩展（`~/.nanoass
 - **GIVEN** `.gateway-state.json` 记录 PID、resolved config 和 process birth
 - **WHEN** 运维者执行 `stop`
 - **THEN** 每次发信号前重新核对 PID 的 live birth，不向已复用该 PID 的无关进程发信号
-- **AND** 状态缺少 birth、config 不匹配或 live birth 改变时 fail closed，不发信号并保留证据；首次跨运行时迁移先正常停止旧版本，不借旧 PID 自动采纳新身份
+- **AND** 状态缺少 birth 或同 config 下 live birth 改变时 fail closed，不发信号并保留证据；config 不匹配时先核实记录 PID 的 live birth（缺 birth 视为不可证实并 fail closed）：仍存活则不发信号并保留证据、返回结构化 `gateway_config_mismatch` 并在桌面检查与节点管理界面中提示，已退出或 PID 已复用则仅在持锁变更操作中安全清理陈旧 `.gateway-state.json`（记日志）后继续启动/接管；首次跨运行时迁移先正常停止旧版本，不借旧 PID 自动采纳新身份
 
 #### Scenario: stop 收拢活动运行后终止 Gateway
 - **GIVEN** Gateway 有活动 Agent run 或权限等待
@@ -365,15 +365,23 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - THEN 保留现有节点和数据，显示继续/恢复方法，不切换到未准备好的版本。
 
 #### Scenario: macOS 安装准备 Computer Use
-- **WHEN** 用户通过 Nano 安装入口安装带有 Computer Use Skill 的 macOS 版本
+- **WHEN** 用户通过官方在线安装入口安装带有 Computer Use Skill 的 macOS 版本
 - **THEN** 安装器准备官方 CuaDriver CLI，已有官方 CuaDriver 应用时复用
 - **AND** Agent 的 Shell 可调用该 CLI，屏幕录制与辅助功能权限仍由 macOS 管理
+- **WHEN** 用户在私有离线源模式下安装 macOS 自包含后台节点
+- **THEN** 安装器给出明确提示并跳过公网 CuaDriver 下载，不阻断节点启动与设备绑定
+
+#### Scenario: 零外网无预装运行时环境完成自包含 Unix Headless 首次安装
+- **GIVEN** 目标机器为受支持的 Unix 平台（Linux x64 / Linux arm64 / macOS arm64 / macOS x64），无公网访问权限且未预装 Node.js / pnpm，而内网 IM 私有软件源已发布该平台的自包含离线安装包
+- **WHEN** 用户执行内网 IM 提供的一键后台节点安装命令
+- **THEN** 安装器自动识别本机系统与架构，仅从内网 IM 与受信私有源下载并校验自包含运行时与应用归档，完成装配并启动向该内网 IM 的设备绑定，全程不访问任何公网地址
+- **AND** 若当前私有软件源未发布本机系统与架构的离线包，安装器清晰提示缺失平台与当前已发布平台列表并安全退出，不回退公网，也不破坏既有安装
 
 ### Requirement: 受管电脑按一次明确授权安全切换固定版本
 
 #### Scenario: 准备和切换
-- **WHEN** 用户发起该电脑更新
-- **THEN** 电脑下载并校验服务指定版本，完整准备成功且现有任务安全结束后才切换；关闭网页不取消已授权更新。
+- **WHEN** 用户发起该电脑更新（包含通过私有离线源安装的四平台自包含 Unix Headless 节点）
+- **THEN** 电脑仅从官方源或安装时持久化的受信私有发布源下载并校验服务指定版本（私有源安装的离线节点严格拒绝指向公网的未受信更新源），离线自包含节点在零外网环境下复用已缓存的同哈希运行时并完成装配验证，完整准备成功且现有任务安全结束后才切换；关闭网页不取消已授权更新。
 
 #### Scenario: 失败与数据保留
 - **WHEN** 更新失败或用户在切换前取消
@@ -468,8 +476,14 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - **THEN** 更新过程直接复用本地已有运行环境缓存，仅下载并校验发生变化的应用或桌面壳归档及版本描述元数据
 
 #### Scenario: 本机配置原子更新与启动失败回退
-- **WHEN** 本机管理入口提交代理、一级委派 Worker 框架、运行环境变量或专用自动审批模型变更
+- **WHEN** 本机管理入口提交一级委派 Worker 框架、运行环境变量、专用自动审批模型变更（以及无头节点的代理变更）
 - **THEN** 节点先完成完整配置与模型引用校验再原子写入；若需要重启且新进程未能在超时内完成初始化与运行时就绪，自动恢复更新前已验证可用的配置并重新拉起原可用实例，向调用方返回明确失败原因
+
+#### Scenario: Desktop 受管节点统一接入宿主本地动态代理并在异常重启或早起后自动对齐代次
+- **GIVEN** 节点由 Crewden Desktop 托管运行（macOS 经受管启动环境注入，Windows 经托管宿主读取本机受保护运行时代理描述文件）
+- **WHEN** Gateway 或受管更新 Worker 应用环境并发起公网 IM HTTP/WS、模型请求、自动更新、`web_fetch`/`web_search`、托管外部渠道或派生本机 CLI 子进程请求
+- **THEN** 受管节点优先采用宿主提供的本地动态代理入口并忽略遗留 `config.yaml` 中的旧托管代理键，使桌面端切换系统代理、手动代理（含 SOCKS5 与 Basic 认证）或直连模式时免重启热生效，修改非代理节点设置亦不因遗留代理键被误触发重启，且真实上游代理密码不暴露在节点或子进程环境中
+- **AND** 若桌面宿主异常退出后以新代次重启，或 Windows 登录计划任务早于桌面宿主启动，托管监督与启动路径检测到运行中节点的代理代次不匹配后自动执行一次平滑重启以重新挂接当前活跃本地代理入口
 
 ### Requirement: 节点支持零 LLM API 启动、按需懒启动 DSH 分区与安全清理外部 CLI 及混合历史 Agent
 

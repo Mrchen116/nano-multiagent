@@ -1,9 +1,13 @@
 import {workStopTarget} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
+import {guardrailStatusSchema, type GuardrailStatus} from './guardrail.js';
+export {guardrailStatusSchema, type GuardrailStatus};
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
 import {
+  customAcpWorkerProbeInputSchema,
+  customAcpWorkerProbeResultSchema,
   customAcpWorkerRuntimeSchema,
   customAcpWorkerUpsertInputSchema,
   workerRuntimeCatalogItemSchema,
@@ -43,12 +47,35 @@ const verifyResult = z.object({status:z.enum(['verified','failed','timeout','uns
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
   runtime_verification:runtimeVerification.optional(),authorization_deadline:z.number().optional(),agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
+  reason:z.enum(['applying','waiting_idle']).optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
+export const desktopPermissionState = z.enum([
+  'ready',
+  'needs_permissions',
+  'starting',
+  'start_failed',
+  'not_installed',
+  'unsupported',
+]);
+export type DesktopPermissionState = z.infer<typeof desktopPermissionState>;
+export const desktopPermissions = z.object({
+  platform:z.enum(['darwin','win32','linux','other']),
+  available:z.boolean(),
+  state:desktopPermissionState.optional(),
+  accessibility:z.boolean().optional(),
+  screen_recording:z.boolean().optional(),
+  app_name:text.optional(),
+  install_source:z.enum(['system','bundled','missing']).optional(),
+  message:text.optional(),
+});
+export type DesktopPermissions = z.infer<typeof desktopPermissions>;
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
-  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish()});
+  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish(),
+  guardrail:guardrailStatusSchema.nullish(),
+  desktop_permissions:desktopPermissions.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
@@ -121,6 +148,7 @@ const setup = z.object({revision:text.optional(),catalog_error:text.optional(),d
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+  guardrail:guardrailStatusSchema.nullish(),
   operation:z.object({id:text,phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
@@ -169,7 +197,7 @@ const fork = z.discriminatedUnion('ok',[
 const permission = z.object({ok:z.boolean(),error:text.optional()});
 const state = z.object({state:z.enum(['running','idle','offline','unknown'])});
 const proof = z.object({valid:z.boolean().optional(),checked_at:text.optional(),owner_agent_id:text.optional(),session_id:text.optional(),
-  next_check_at:text.optional(),pending_occurrence_id:text.optional(),reason_code:z.enum(['missing','inactive','expired','owner_or_session_mismatch','unavailable']).optional(),...errorText
+  rebound_from_session_id:id.optional(),next_check_at:text.optional(),pending_occurrence_id:text.optional(),reason_code:z.enum(['missing','inactive','expired','owner_or_session_mismatch','unavailable']).optional(),...errorText
 }).refine((p): p is typeof p & ({error:string} | {valid:boolean;checked_at:string}) => p.error !== undefined || p.valid !== undefined && p.checked_at !== undefined);
 function command<const Name extends string,I extends z.ZodType,O extends z.ZodType>(
   responseType:Name,input:I,result:O,invalid?:z.output<NoInfer<O>>,
@@ -196,6 +224,7 @@ export const nodeCommands = {
     z.object({
       platform_default_model:text.nullable().optional(),
       tool_approval_model:text.nullish(),
+      guardrail:guardrailStatusSchema.nullish(),
       models:z.array(z.looseObject({
         name:text,
         provider:text,
@@ -230,11 +259,23 @@ export const nodeCommands = {
     z.object({
       worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
       tool_approval_model:text.nullish(),
+      guardrail:guardrailStatusSchema.nullish(),
       ...failure,
     }).refine(
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
     ),
     {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
+  ),
+  'node.acp_workers.probe':command(
+    'node.acp_workers.probe.result',
+    customAcpWorkerProbeInputSchema,
+    z.object({
+      probe:customAcpWorkerProbeResultSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'probe' | 'error_code'> => p.probe !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker probe configuration.'},
   ),
   'node.acp_workers.upsert':command(
     'node.acp_workers.upsert.result',
@@ -271,6 +312,18 @@ export const nodeCommands = {
   'node.heartbeat.md.request':command('node.heartbeat.md',workspaceTarget,z.object({content:text})),
   'node.agent.signature.request':command('node.agent.signature',agent.extend({display_name:id,role_hash:text.regex(/^[0-9a-f]{64}$/)}),
     z.union([z.object({signature:id.max(160)}),z.object({error:z.enum(['unavailable','stale','unsafe'])})]),{error:'unavailable'}),
+  'node.thread.title.request':command('node.thread.title',agent.extend({
+    conversation_title:text.max(120).optional(),
+    conversation_type:z.enum(['direct','group']).optional(),
+    root_sender:text.max(120),
+    root_role:z.enum(['user','agent']).optional(),
+    root_text:text.max(1600),
+    reply_sender:text.max(120),
+    reply_role:z.enum(['user','agent']).optional(),
+    reply_text:text.max(1600),
+    earlier_replies:z.array(z.object({sender:text.max(120),role:z.enum(['user','agent']).optional(),text:text.max(600)})).max(4).optional(),
+    previous_title:text.max(120).optional(),
+  }),z.union([z.object({title:id.max(120),needs_refinement:z.boolean().optional()}),z.object({error:z.enum(['unavailable','stale','unsafe'])})]),{error:'unavailable'}),
   'node.agent.role.request':command('node.agent.role',agent.extend({update:role.optional()}),z.union([
     z.object({role,error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
   ]),{error:'role_unavailable'}),
@@ -278,6 +331,12 @@ export const nodeCommands = {
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),
   'node.setup.request':command('node.setup',setupInput,setup,{error_code:'setup_invalid',message:'Model setup is unavailable'}),
   'node.browser.request':command('node.browser',browserInput,browserReply,{error_code:'browser_invalid',message:'Browser pairing is unavailable'}),
+  'node.desktop_control.ensure':command(
+    'node.desktop_control.ensure.result',
+    z.object({repair:z.boolean().optional()}),
+    z.object({desktop_permissions:desktopPermissions,recovered:z.boolean()}),
+    {desktop_permissions:{platform:'other',available:false,state:'start_failed',message:'Desktop control recovery is unavailable'},recovered:false},
+  ),
   'node.wechat.setup.request':command('node.wechat.setup.result',wechatSetupInput,wechatSetupResult,{state:'failed',error_code:'setup_invalid',message:'WeChat setup is unavailable'}),
   'node.distill.prompt.request':command('node.distill.prompt',z.object({sources:z.array(z.object({conversation_id:id,source_agent_id:id,
     external_source:text.optional(),external_chat_id:text.optional()})).nonempty(),execution_agent_id:id,target_scope:z.enum(['agent','global'])}),
@@ -287,11 +346,50 @@ export const nodeCommands = {
   'agent.work.stop':command('agent.work.stop.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,target:workStopTarget,check_only:z.boolean(),
   }),z.object({status:z.enum(['stopped','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'agent.work.cancel':command('agent.work.cancel.result',agent.extend({
+    owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().nonnegative().optional(),session_id:id.optional(),turn_id:id.optional(),check_only:z.boolean().optional(),
+  }),z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'node.work.query':command(
+    'node.work.query.result',
+    z.discriminatedUnion('action',[
+      agent.extend({
+        owner_id:id,action:z.literal('view'),session_id:id.optional(),message_id:id.optional(),
+        before_turn:id.optional(),before_seq:z.int().nonnegative().optional(),
+        timeline:z.enum(['main','combined']).optional(),limit:z.int().min(1).max(100).optional(),
+        view_mode:z.enum(['full','summary']).optional(),catalog:z.enum(['inline','separate']).optional(),
+        im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({
+        owner_id:id,action:z.literal('turns'),session_id:id,before_turn:id.optional(),
+        limit:z.int().min(1).max(100).optional(),view_mode:z.enum(['full','summary']).optional(),
+        catalog:z.enum(['inline','separate']).optional(),im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('turn'),session_id:id,turn_id:id,im_seq_offset:z.int().nonnegative().optional()}),
+      agent.extend({
+        owner_id:id,action:z.literal('items'),session_id:id,turn_id:id,
+        after_seq:z.int().nonnegative().optional(),after_revision:z.int().nonnegative().optional(),
+        limit:z.int().min(1).max(200).optional(),view_mode:z.enum(['full','preview']).optional(),
+        im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('item'),session_id:id,turn_id:id,item_id:id,im_seq_offset:z.int().nonnegative().optional()}),
+      agent.extend({
+        owner_id:id,action:z.literal('focus'),session_id:id.optional(),turn_id:id.optional(),
+        message_id:id.optional(),timeline:z.enum(['main','combined']).optional(),
+        catalog:z.enum(['inline','separate']).optional(),im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('controls'),session_id:id,after_seq:z.int().nonnegative().optional(),limit:z.int().min(1).max(200).optional(),im_seq_offset:z.int().nonnegative().optional()}),
+    ]),
+    z.discriminatedUnion('ok',[
+      z.object({ok:z.literal(true),data:record}),
+      z.object({ok:z.literal(false),error:z.enum(['deleted','not_found','unauthorized','unavailable'])}),
+    ]),
+    {ok:false,error:'unavailable'},
+  ),
   'agent.work.permission':command('agent.work.permission.result',z.object({root_agent_id:id,lifecycle_revision:z.int().optional(),
     session_id:id,decision:id,reason:text}),permission,{ok:false,error:'request_ended'}),
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
-  'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
+  'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id,bound_session_id:id.optional()}),proof,{error:'Invalid task wait request'}),
   'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
   'node.credential.handoff':command(
     'node.credential.handoff.result',

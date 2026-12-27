@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-import fcntl
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
+from typing import Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+    msvcrt = None
 
 
 FRONTEND = "src/IM/frontend"
@@ -72,8 +82,46 @@ def _digest(repo: Path, paths: list[Path], context: dict) -> str:
     return digest.hexdigest()
 
 
+def _resolve_command(name: str) -> str:
+    """Resolve executable names (including `.cmd` shims on Windows) via PATH."""
+    return shutil.which(name) or name
+
+
+@contextmanager
+def _exclusive_file_lock(path: Path) -> Iterator[None]:
+    """Acquire an exclusive advisory lock across POSIX (`fcntl`) and Windows (`msvcrt`)."""
+    with path.open("a+b") as lock:
+        if os.name == "nt":
+            # Windows UCRT _LK_LOCK aborts with EDEADLK after ~10s; poll LK_NBLCK so long
+            # frontend/viewer builds serialize reliably across concurrent worktrees.
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                        raise
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _build(repo: Path, package: str, env: dict[str, str]) -> None:
-    command = ["npm", "--prefix"] if package == FRONTEND else ["pnpm", "--dir"]
+    command = (
+        [_resolve_command("npm"), "--prefix"]
+        if package == FRONTEND
+        else [_resolve_command("pnpm"), "--dir"]
+    )
     subprocess.run(
         [*command, str(repo / package), "run", "build"], cwd=repo, env=env, check=True
     )
@@ -81,7 +129,7 @@ def _build(repo: Path, package: str, env: dict[str, str]) -> None:
 
 def _read_stamp(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return None
 
@@ -104,7 +152,9 @@ def prepare_ui(repo: Path) -> None:
     """
     env = {**os.environ, "VITE_IM_API_BASE_URL": ""}
     context = {
-        "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+        "node": subprocess.check_output(
+            [_resolve_command("node"), "--version"], text=True, encoding="utf-8"
+        ).strip(),
         "env": {
             key: value
             for key, value in env.items()
@@ -116,19 +166,24 @@ def prepare_ui(repo: Path) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     common = Path(
         subprocess.check_output(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            [
+                _resolve_command("git"),
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ],
             cwd=repo,
             text=True,
+            encoding="utf-8",
         ).strip()
     )
     shared = common / "nano-e2e-ui-cache"
     shared.mkdir(parents=True, exist_ok=True)
     # Serialize preparation across worktrees, keeping only the latest build per UI.
-    with (shared / "build.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _exclusive_file_lock(shared / "build.lock"):
         # Restore the trajectory fork before checking its source fingerprint.
         subprocess.run(
-            ["node", str(repo / TRAJECTORY / "materialize-fork.mjs")],
+            [_resolve_command("node"), str(repo / TRAJECTORY / "materialize-fork.mjs")],
             cwd=repo,
             env=env,
             check=True,
@@ -167,7 +222,7 @@ def prepare_ui(repo: Path) -> None:
                     raise RuntimeError(
                         f"{name} changed during cache restore; run startup again"
                     )
-                stamp.write_text(json.dumps(stored))
+                stamp.write_text(json.dumps(stored), encoding="utf-8")
                 print(
                     f"E2E UI: restore {name} from verified repository cache", flush=True
                 )
@@ -200,8 +255,8 @@ def prepare_ui(repo: Path) -> None:
             entry.mkdir(exist_ok=True)
             (entry / "build.json").unlink(missing_ok=True)
             _copy_assets(dist, cached_dist)
-            (entry / "build.json").write_text(json.dumps(record))
-            stamp.write_text(json.dumps(record))
+            (entry / "build.json").write_text(json.dumps(record), encoding="utf-8")
+            stamp.write_text(json.dumps(record), encoding="utf-8")
 
 
 if __name__ == "__main__":

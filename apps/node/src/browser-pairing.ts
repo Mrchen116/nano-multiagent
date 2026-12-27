@@ -218,16 +218,18 @@ async function probeRunningChrome(
   try {
     let version = '';
     if (platform === 'win32') {
+      const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+      const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       version = (
         await exec(
-          'powershell.exe',
+          powershell,
           [
             '-NoProfile',
             '-NonInteractive',
             '-Command',
             '(Get-Process chrome -ErrorAction Stop | Where-Object { $_.Path -eq $env:NANO_CHROME_EXE } | Select-Object -First 1 -ExpandProperty ProductVersion)',
           ],
-          { env: { ...process.env, NANO_CHROME_EXE: executable } },
+          { env: { ...process.env, NANO_CHROME_EXE: executable }, windowsHide: true, timeout: 10_000 },
         )
       ).stdout.trim();
       if (!version) return { running: false, versionOk: false };

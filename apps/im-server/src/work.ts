@@ -1,6 +1,7 @@
+import { failWorkSync } from './work-sync-error.js';
 import {LiveWork} from './work-progress.js';
 import { taskNotice } from './task-context-access.js';
-import { agentMessageSources, paPrincipal } from './pa-principal.js';
+import { agentMessageSources, agentMessageSourcesBatch, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime, projectStickerForAgent } from '@nano/product-contracts';
@@ -28,11 +29,12 @@ import {
 } from "./context.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
 import { listAgentFollowedThreads, setAgentThreadFollow, threadRootOrFail } from "./threads.js";
-import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectChatReplyContext } from "@nano/product-contracts";
+import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectAttachmentAnnotationForAgent, projectChatReplyContext } from "@nano/product-contracts";
 import type { Connection } from './gateway.js';
 import { WorkRecords } from './work-records.js';
 import type { WorkWindow } from './work-summaries.js';
-import type { WorkCatalogFilter, WorkView } from './work-record-types.js';
+import type { WorkCatalogFilter, WorkFocus, WorkItemView, WorkItemsPage, WorkTurnView, WorkTurnsPage, WorkView } from './work-record-types.js';
+import type { NodeParams } from '@nano/product-contracts/node-rpc';
 /** Decode the wire batch before receipt checks or durable projection.
  * Args:
  *   input: Untrusted HTTP/WS body retaining the original event objects.
@@ -41,7 +43,7 @@ import type { WorkCatalogFilter, WorkView } from './work-record-types.js';
  */
 export function readWorkBatch(input: unknown) {
   try { return decodeWorkBatch(input); }
-  catch (error) { if (error instanceof WorkEventError) fail(400, error.message); throw error; }
+  catch (error) { if (error instanceof WorkEventError) failWorkSync(400, error.code); throw error; }
 }
 type WorkProgress = { journal: string; produced: number; pending: boolean; readyAgents?: Map<string, WorkReadyCut> };
 type SyncState = 'current' | 'main_only' | 'catching_up' | 'unknown';
@@ -65,9 +67,12 @@ function splitTarget(db: ImContext['db'], raw: unknown): { conversationId?: stri
 }
 
 export class Work {
+  private static readonly RING_BUFFER_PRUNE_EVENT_THRESHOLD = 64;
+  private static readonly RING_BUFFER_PRUNE_INTERVAL_MS = 30_000;
   private readonly progress = new WeakMap<Connection, WorkProgress>();
   // A cursor-only report can settle an earlier read without appending any Work event.
   private readonly waiting = new WeakMap<Connection, Map<string, SyncState>>();
+  private readonly ringBufferPruneState = new Map<string, { pendingEvents: number; lastPrunedAt: number; edgeRingBuffer: boolean }>();
 
   /** Publish newly confirmed scopes to readers of this connection's incomplete records.
    *
@@ -80,15 +85,46 @@ export class Work {
     if (this.ctx.gateway.nodes.get(connection.node_id) !== connection || !this.ctx.gateway.valid(connection)) return;
     this.progress.set(connection, report);
     this.live.sync(connection);
+    const nowMs = Date.now();
+    const notifiedRoots = new Set<string>();
     const waiting = this.waiting.get(connection);
-    if (!waiting) return;
-    for (const [root, previous] of waiting) {
-      const state = syncState(report, through, root);
-      if (state === 'current') waiting.delete(root);
-      else waiting.set(root, state);
-      if (state !== previous && (state === 'current' || state === 'main_only'))
-        this.notifyUpdated(root, connection.node_id, true);
+    if (waiting) {
+      for (const [root, previous] of waiting) {
+        const state = syncState(report, through, root);
+        if (state === 'current') waiting.delete(root);
+        else waiting.set(root, state);
+        if (state !== previous && (state === 'current' || state === 'main_only')) {
+          notifiedRoots.add(root);
+          this.notifyUpdated(root, connection.node_id, true);
+        }
+      }
     }
+    for (const root of this.records.unknownTurnRootsForNode(connection.node_id)) {
+      const state = syncState(report, through, root);
+      const closed = this.closeOrphanUnknownTurns({
+        root,
+        node: connection.node_id,
+        currentEpoch: state === 'current' ? connection.node_epoch : undefined,
+        nowMs,
+      });
+      if (closed > 0) {
+        if (connection.workEdgeRelay === true || this.ringBufferPruneState.get(root)?.edgeRingBuffer) {
+          this.pruneAgentRingBuffer(root, { pruneCompletedNonIndexEvents: true, nowMs });
+        }
+        if (!notifiedRoots.has(root)) {
+          notifiedRoots.add(root);
+          this.notifyUpdated(root, connection.node_id, true);
+        }
+      }
+    }
+  }
+
+  private closeOrphanUnknownTurns(options: Parameters<WorkRecords['closeOrphanUnknownTurns']>[0]): number {
+    const { closedTurns, changedRoots } = this.records.closeOrphanUnknownTurns(options);
+    if (closedTurns > 0) {
+      for (const root of changedRoots) this.live.refresh(root);
+    }
+    return closedTurns;
   }
 
   private recordSyncState(node: string, root: string): SyncState {
@@ -142,7 +178,355 @@ export class Work {
     const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root)!;
     return {...page, catalog: 'separate', ...this.records.linkRevisions(root), revision: this.revision(root), ...this.connection(agent.node_id, root)};
   }
+  replyAnchor(root: string, messageId: string) { return this.records.replyAnchor(root, messageId); }
+  currentSeqOffset(root: string, node: string, journalId?: string) { return this.records.currentSeqOffset(root, node, journalId); }
+  pruneAgentRingBuffer(root: string, options?: Parameters<WorkRecords['pruneAgentRingBuffer']>[1]) {
+    const result = this.records.pruneAgentRingBuffer(root, options);
+    const prev = this.ringBufferPruneState.get(root);
+    this.ringBufferPruneState.set(root, {
+      pendingEvents: 0,
+      lastPrunedAt: options?.nowMs ?? Date.now(),
+      edgeRingBuffer: prev?.edgeRingBuffer ?? false,
+    });
+    return result;
+  }
+  private shouldPruneRingBuffer(
+    root: string,
+    deltaEvents: number,
+    hasTerminal: boolean,
+    nowMs: number,
+    edgeRingBufferActive: boolean,
+  ): boolean {
+    const prev = this.ringBufferPruneState.get(root);
+    const edgeRingBuffer = edgeRingBufferActive || (prev?.edgeRingBuffer ?? false);
+    if (!edgeRingBuffer) return false;
+    const pendingEvents = (prev?.pendingEvents ?? 0) + deltaEvents;
+    const lastPrunedAt = prev?.lastPrunedAt ?? 0;
+    if (
+      hasTerminal
+      || pendingEvents >= Work.RING_BUFFER_PRUNE_EVENT_THRESHOLD
+      || (prev !== undefined && nowMs - lastPrunedAt >= Work.RING_BUFFER_PRUNE_INTERVAL_MS)
+    ) {
+      this.ringBufferPruneState.set(root, { pendingEvents, lastPrunedAt, edgeRingBuffer });
+      return true;
+    }
+    this.ringBufferPruneState.set(root, {
+      pendingEvents,
+      lastPrunedAt: prev ? lastPrunedAt : nowMs,
+      edgeRingBuffer,
+    });
+    return false;
+  }
+  slimLegacyBatch(maxAgents?: number) { return this.records.slimLegacyBatch(maxAgents); }
   revision(root: string) { return this.records.revision(root); }
+
+  private edgeRelayEnabled(): boolean {
+    return process.env.IM_WORK_EDGE_RELAY !== '0';
+  }
+
+  private ownerIdForRoot(root: string): string | null {
+    const row = one(this.db, 'SELECT owner_id FROM agent_profiles WHERE agent_id=?', root);
+    return row ? String(row.owner_id) : null;
+  }
+
+  /** Proxy a read-only `node.work.query` RPC to the target node when online and `work_edge_relay`-capable.
+   * Maps deleted->410, unauthorized->403, not_found(when current)->404; returns null on offline/timeout/unavailable to fall back to IM skeleton.
+   */
+  private async queryNodeWork(
+    targetNodeId: string,
+    root: string,
+    paramsInput: NodeParams<'node.work.query'> extends infer U
+      ? U extends unknown ? Omit<U, 'agent_id' | 'owner_id' | 'im_seq_offset'> : never
+      : never,
+    options: { failOnNotFound?: 'item' | 'turn' } = {},
+  ): Promise<Record<string, unknown> | null> {
+    if (!this.edgeRelayEnabled()) return null;
+    const conn = this.ctx.gateway.nodes.get(targetNodeId);
+    if (!conn || !this.ctx.gateway.valid(conn) || conn.workEdgeRelay !== true) return null;
+    const ownerId = this.ownerIdForRoot(root);
+    if (!ownerId) return null;
+    const progressJournal = this.progress.get(conn)?.journal;
+    const imSeqOffset = this.currentSeqOffset(root, targetNodeId, progressJournal);
+    let reply: { ok: true; data: Record<string, unknown> } | { ok: false; error: 'deleted' | 'not_found' | 'unauthorized' | 'unavailable' };
+    try {
+      reply = await this.ctx.gateway.request(targetNodeId, 'node.work.query', {
+        ...(paramsInput as NodeParams<'node.work.query'>),
+        agent_id: root,
+        owner_id: ownerId,
+        im_seq_offset: imSeqOffset,
+      });
+    } catch {
+      return null;
+    }
+    if (!reply.ok) {
+      if (reply.error === 'deleted') fail(410, 'agent_execution_deleted');
+      if (reply.error === 'unauthorized') fail(403, 'scope_not_allowed');
+      if (reply.error === 'not_found' && options.failOnNotFound && this.recordSyncState(targetNodeId, root) === 'current') {
+        fail(404, options.failOnNotFound === 'item' ? 'work_item_not_found' : 'work_turn_not_found');
+      }
+      return null;
+    }
+    return reply.data;
+  }
+
+  private enrichNodeTurn(root: string, raw: Record<string, unknown>, includeLink = true): WorkTurnView {
+    const turn = raw as unknown as WorkTurnView;
+    const scope = typeof turn.scope === 'string' && turn.scope ? turn.scope : 'global_main';
+    const items = Array.isArray(turn.items)
+      ? this.records.enrichNodeItems(root, turn.session_id, turn.turn_id, scope, turn.items, includeLink)
+      : [];
+    return { ...turn, scope, items };
+  }
+
+  async itemOnline(root: string, sessionId: string, turnId: string, itemId: string): Promise<WorkItemView> {
+    const registered = this.session(root, sessionId);
+    const data = await this.queryNodeWork(
+      registered.node_id,
+      root,
+      { action: 'item', session_id: sessionId, turn_id: turnId, item_id: itemId },
+      { failOnNotFound: 'item' },
+    );
+    if (data && typeof data.item_id === 'string') {
+      return this.records.enrichNodeItem(root, sessionId, turnId, registered.scope, data as unknown as WorkItemView, true);
+    }
+    const fallback = this.item(root, sessionId, turnId, itemId);
+    const offline = !this.ctx.gateway.isOnline(registered.node_id);
+    return offline || fallback.offline_detail_omitted ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
+
+  async itemsOnline(
+    root: string,
+    sessionId: string,
+    turnId: string,
+    after = 0,
+    limit = 100,
+    afterRevision?: number,
+    watermarked = false,
+    preview = false,
+  ): Promise<WorkItemsPage> {
+    const registered = this.session(root, sessionId);
+    const data = await this.queryNodeWork(registered.node_id, root, {
+      action: 'items',
+      session_id: sessionId,
+      turn_id: turnId,
+      ...(afterRevision !== undefined ? { after_revision: afterRevision } : after > 0 ? { after_seq: after } : {}),
+      limit,
+      view_mode: preview ? 'preview' : 'full',
+    });
+    if (data && Array.isArray(data.items)) {
+      const items = this.records.enrichNodeItems(
+        root,
+        sessionId,
+        turnId,
+        registered.scope,
+        data.items as WorkItemView[],
+        watermarked || afterRevision !== undefined,
+      );
+      const revision = typeof data.revision === 'number' ? data.revision : undefined;
+      return {
+        ...(watermarked || afterRevision !== undefined ? { revision: revision ?? 0 } : {}),
+        items,
+        next_cursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
+        detail_source: 'node',
+      };
+    }
+    const fallback = this.items(root, sessionId, turnId, after, limit, afterRevision, watermarked, preview);
+    const offline = !this.ctx.gateway.isOnline(registered.node_id);
+    return offline || fallback.items.some(i => i.offline_detail_omitted) ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
+
+  async controlsOnline(root: string, sessionId: string, after = 0, limit = 20): Promise<WorkItemsPage> {
+    const registered = this.session(root, sessionId);
+    const data = await this.queryNodeWork(registered.node_id, root, {
+      action: 'controls',
+      session_id: sessionId,
+      ...(after > 0 ? { after_seq: after } : {}),
+      limit,
+    });
+    if (data && Array.isArray(data.items)) {
+      const items = this.records.enrichNodeItems(
+        root,
+        sessionId,
+        '',
+        registered.scope,
+        data.items as WorkItemView[],
+        false,
+      );
+      return {
+        items,
+        next_cursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
+        detail_source: 'node',
+      };
+    }
+    const fallback = this.items(root, sessionId, '', after, limit);
+    return !this.ctx.gateway.isOnline(registered.node_id) ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
+
+  async executionFocusOnline(root: string, sessionId: string, turnId: string): Promise<WorkFocus> {
+    const registered = this.session(root, sessionId);
+    const data = await this.queryNodeWork(
+      registered.node_id,
+      root,
+      { action: 'turn', session_id: sessionId, turn_id: turnId },
+      { failOnNotFound: 'turn' },
+    );
+    if (data && data.turn && typeof data.turn === 'object') {
+      return {
+        turn: this.enrichNodeTurn(root, data.turn as Record<string, unknown>, true),
+        newer_turn_id: typeof data.newer_turn_id === 'string' ? data.newer_turn_id : null,
+        older_turn_id: typeof data.older_turn_id === 'string' ? data.older_turn_id : null,
+        detail_source: 'node',
+      };
+    }
+    const fallback = this.executionFocus(root, sessionId, turnId);
+    return !this.ctx.gateway.isOnline(registered.node_id) ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
+
+  async focusOnline(root: string, messageId: string, separate = false): Promise<WorkFocus | null> {
+    const anchor = this.replyAnchor(root, messageId);
+    const agentNode = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)?.node_id as string | undefined;
+    const targetNodeId = anchor?.node_id ?? agentNode;
+    if (targetNodeId) {
+      const data = await this.queryNodeWork(targetNodeId, root, {
+        action: 'focus',
+        message_id: messageId,
+        ...(anchor ? { session_id: anchor.session_id, turn_id: anchor.turn_id } : {}),
+        catalog: separate ? 'separate' : 'inline',
+      });
+      if (data && data.focus && typeof data.focus === 'object') {
+        const focusObj = data.focus as Record<string, unknown>;
+        if (focusObj.turn && typeof focusObj.turn === 'object') {
+          return {
+            turn: this.enrichNodeTurn(root, focusObj.turn as Record<string, unknown>, true),
+            newer_turn_id: typeof focusObj.newer_turn_id === 'string' ? focusObj.newer_turn_id : null,
+            older_turn_id: typeof focusObj.older_turn_id === 'string' ? focusObj.older_turn_id : null,
+            detail_source: 'node',
+          };
+        }
+      }
+    }
+    const fallback = this.focus(root, messageId, separate);
+    return fallback && targetNodeId && !this.ctx.gateway.isOnline(targetNodeId) ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
+
+  async turnsOnline(
+    root: string,
+    sessionId: string,
+    before?: string,
+    limit = 20,
+    summary = false,
+    separate = false,
+    owner = false,
+  ) {
+    const registered = this.session(root, sessionId);
+    const data = await this.queryNodeWork(registered.node_id, root, {
+      action: 'turns',
+      session_id: sessionId,
+      ...(before ? { before_turn: before } : {}),
+      limit,
+      view_mode: summary ? 'summary' : 'full',
+      catalog: separate ? 'separate' : 'inline',
+    });
+    if (data && Array.isArray(data.turns)) {
+      const progress = this.live.read(root, owner);
+      const turns = (data.turns as Record<string, unknown>[]).map(t => this.enrichNodeTurn(root, t, true));
+      const control_items = separate
+        ? []
+        : Array.isArray(data.control_items)
+          ? this.records.enrichNodeItems(root, sessionId, '', registered.scope, data.control_items as WorkItemView[], false)
+          : [];
+      // If an online node does not carry an IM-historical session (e.g. uploaded historical journal or rebuilt disk), fall back to IM rows.
+      if (!before && turns.length === 0 && control_items.length === 0) {
+        const imFallback = this.turns(root, sessionId, before, limit, summary, separate, owner);
+        if (imFallback.turns.length > 0 || imFallback.control_items.length > 0) return imFallback;
+      }
+      const page: WorkTurnsPage & { progress?: unknown } = {
+        turns,
+        control_items,
+        next_cursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
+        next_turn_id: typeof data.next_turn_id === 'string' ? data.next_turn_id : null,
+        detail_source: 'node',
+        ...(progress?.session_id === sessionId && { progress }),
+      };
+      if (!separate) return page;
+      const agent = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!;
+      return {
+        ...page,
+        catalog: 'separate' as const,
+        ...this.records.linkRevisions(root),
+        revision: this.revision(root),
+        ...this.connection(agent.node_id, root),
+      };
+    }
+    const fallback = this.turns(root, sessionId, before, limit, summary, separate, owner);
+    return !this.ctx.gateway.isOnline(registered.node_id) ? { ...fallback, detail_source: 'im_skeleton' as const } : fallback;
+  }
+
+  async viewOnline(
+    root: string,
+    before?: string,
+    limit = 20,
+    summary = false,
+    messageId?: string,
+    separate = false,
+    combinedBefore?: number,
+    isOwner = false,
+  ): Promise<WorkView> {
+    const mainId = this.records.mainSessionId(root);
+    const mainSession = mainId ? this.session(root, mainId) : undefined;
+    const anchor = messageId ? this.replyAnchor(root, messageId) : null;
+    const agent = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root);
+    // Always route `view` to the node owning `mainId` (never `anchor.node_id` after pa_restore migration).
+    const targetNodeId = mainSession?.node_id ?? (agent?.node_id as string | undefined);
+    if (targetNodeId) {
+      const data = await this.queryNodeWork(targetNodeId, root, {
+        action: 'view',
+        ...(mainId ? { session_id: mainId } : {}),
+        ...(messageId ? { message_id: messageId } : {}),
+        ...(before ? { before_turn: before } : {}),
+        ...(combinedBefore !== undefined && combinedBefore < Number.MAX_SAFE_INTEGER ? { before_seq: combinedBefore } : {}),
+        timeline: combinedBefore !== undefined ? 'combined' : 'main',
+        limit,
+        view_mode: summary ? 'summary' : 'full',
+        catalog: separate ? 'separate' : 'inline',
+      });
+      if (data && Array.isArray(data.turns)) {
+        // Overlay IM-authoritative connection, sync, health, lifecycle, progress, runtime, and execution catalog metadata.
+        const imBase = this.view(root, undefined, 1, true, messageId, separate, combinedBefore !== undefined ? Number.MAX_SAFE_INTEGER : undefined, isOwner);
+        const turns = (data.turns as Record<string, unknown>[]).map(t => this.enrichNodeTurn(root, t, true));
+        const resolvedMainId = typeof data.main_session_id === 'string' ? data.main_session_id : imBase.main_session_id;
+        const control_items = separate
+          ? []
+          : Array.isArray(data.control_items) && resolvedMainId
+            ? this.records.enrichNodeItems(root, resolvedMainId, '', 'global_main', data.control_items as WorkItemView[], false)
+            : imBase.control_items;
+        // Fall back to IM when the online node has no local turns for an IM-retained session.
+        if (!before && combinedBefore === undefined && turns.length === 0 && control_items.length === 0 && imBase.turns.length > 0) {
+          return this.view(root, before, limit, summary, messageId, separate, combinedBefore, isOwner);
+        }
+        const nodeFocus = data.focus && typeof data.focus === 'object'
+          ? (data.focus as { session_id: string; turn_id: string })
+          : anchor ? { session_id: anchor.session_id, turn_id: anchor.turn_id } : imBase.focus;
+        const nodeUsage = data.latest_main_usage && typeof data.latest_main_usage === 'object'
+          ? (data.latest_main_usage as WorkView['latest_main_usage'])
+          : imBase.latest_main_usage;
+        return {
+          ...imBase,
+          main_session_id: resolvedMainId,
+          turns,
+          control_items,
+          next_cursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
+          next_turn_id: typeof data.next_turn_id === 'string' ? data.next_turn_id : null,
+          ...(combinedBefore !== undefined ? { next_turn_seq: typeof data.next_turn_seq === 'number' ? data.next_turn_seq : null } : {}),
+          ...(messageId ? { focus: nodeFocus ?? null } : {}),
+          latest_main_usage: nodeUsage,
+          detail_source: 'node',
+        };
+      }
+    }
+    const fallback = this.view(root, before, limit, summary, messageId, separate, combinedBefore, isOwner);
+    return targetNodeId && !this.ctx.gateway.isOnline(targetNodeId) ? { ...fallback, detail_source: 'im_skeleton' } : fallback;
+  }
   executionFocus(root: string, session: string, turn: string) { return this.records.executionFocus(root, session, turn); }
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false, connection?: Connection): WorkAppendAck {
@@ -150,10 +534,27 @@ export class Work {
     // HTTP also carries the live journal. Only the same authenticated
     // registration can establish a lower bound for live observations.
     const liveSince = connection && this.ctx.gateway.nodes.get(node) === connection ? connection.connectedAt : undefined;
-    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince);
+    const edgeRelay = connection?.workEdgeRelay === true;
+    const {ack, appliedRoots, appliedCountsByRoot, terminalRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince, edgeRelay);
     for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
     for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
+    const edgeRingBufferActive = edgeRelay || batch.events.some(event => event.skeleton === true);
+    const nowMs = Date.now();
     for (const root of appliedRoots) {
+      // Run IM ring-buffer pruning strictly AFTER usageFacts.work() for edge-relay/skeleton agents,
+      // coalesced per root so mid-turn delta batches do not trigger a full prune on every append().
+      // Legacy non-work_edge_relay nodes keep full IM history until upgraded (handled by background slimming if opted in).
+      if (
+        this.shouldPruneRingBuffer(
+          root,
+          appliedCountsByRoot.get(root) ?? 0,
+          terminalRoots.has(root),
+          nowMs,
+          edgeRingBufferActive,
+        )
+      ) {
+        this.pruneAgentRingBuffer(root, { pruneCompletedNonIndexEvents: true, nowMs });
+      }
       this.live.refresh(root);
       this.notifyUpdated(root, node);
     }
@@ -180,8 +581,22 @@ export class Work {
     };
   }
   view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number, isOwner = false): WorkView {
+    const agentRow = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root);
+    let precomputedNode: string | undefined;
+    let precomputedState: SyncState | undefined;
+    if (agentRow?.node_id) {
+      precomputedNode = String(agentRow.node_id);
+      precomputedState = this.recordSyncState(precomputedNode, root);
+      const conn = this.ctx.gateway.nodes.get(precomputedNode);
+      const closed = this.closeOrphanUnknownTurns({
+        root,
+        node: precomputedNode,
+        currentEpoch: precomputedState === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
+      });
+      if (closed > 0) this.notifyUpdated(root, precomputedNode, true);
+    }
     const {node_id, ...view} = this.records.view(root, before, limit, summary, messageId, separate, combinedBefore);
-    const connection = this.connection(node_id, root);
+    const connection = this.connection(node_id, root, node_id === precomputedNode ? precomputedState : undefined);
     const signals = readAgentStatusSignals(this.db, root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     return {...view, ...connection, progress:this.live.read(root,isOwner),
@@ -196,6 +611,13 @@ export class Work {
     const state = this.recordSyncState(node, root);
     const connection = this.connection(node, root, state);
     const online = connection.node_connection_state === 'online';
+    const conn = this.ctx.gateway.nodes.get(node);
+    const closed = this.closeOrphanUnknownTurns({
+      root,
+      node,
+      currentEpoch: online && state === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
+    });
+    if (closed > 0) this.notifyUpdated(root, node, true);
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     const signals = readAgentStatusSignals(this.db, root);
@@ -608,9 +1030,61 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof agentMessageSources>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
-      const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
-      const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
+    const conversationById = new Map<string, Row>();
+    const loadConversations = (cids: Iterable<string>) => {
+      const missing: string[] = [];
+      for (const cid of cids) {
+        if (!conversationById.has(cid)) missing.push(cid);
+      }
+      if (!missing.length) return;
+      for (const row of all(
+        this.db,
+        'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))',
+        JSON.stringify([...new Set(missing)]),
+      )) {
+        conversationById.set(String(row.id), row);
+      }
+    };
+    let listedTitlesById: Map<string, string> | undefined;
+    const conversationTitleById = new Map<string, string>();
+    if (target) conversationTitleById.set(String(target.id), String(target.title));
+    const titleForConversation = (cid: string): string => {
+      if (target) return target.title;
+      const cached = conversationTitleById.get(cid);
+      if (cached !== undefined) return cached;
+      if (!listedTitlesById) {
+        listedTitlesById = new Map(conversations().map((chat: Row) => [String(chat.id), String(chat.title)]));
+      }
+      const listed = listedTitlesById.get(cid);
+      const resolved = listed ?? s.conversation(cid, viewerFor(cid), readerId).title;
+      conversationTitleById.set(cid, resolved);
+      return resolved;
+    };
+    const ownerCanReadByConv = new Map<string, boolean>();
+    const ownerCanRead = (cid: string): boolean => {
+      const cached = ownerCanReadByConv.get(cid);
+      if (cached !== undefined) return cached;
+      const allowed = !!conversationAccess(this.db, cid, personal!.owner_user_id);
+      ownerCanReadByConv.set(cid, allowed);
+      return allowed;
+    };
+    const resolvePersonalFacts = personal ? this.ctx.personal!.createQuerySourceFactsResolver(personal) : undefined;
+    const personalPolicyRevision = personal && !memory ? this.ctx.personal!.policy(personal.binding_id).revision : undefined;
+    const paSourceReads = personal && !memory ? new Map<string, string>() : undefined;
+    const projectItem = (
+      m: ReturnType<typeof agentMessageSources>,
+      content: Row | undefined,
+      partIndex: number,
+      partCount: number,
+      snippetTruncated = false,
+      precomputedPersonalFacts?: { is_owner: boolean; conversation_type: string; delivery: 'participant' | 'observer' },
+    ) => {
+      let messageConversation = conversationById.get(m.conversation_id);
+      if (!messageConversation) {
+        messageConversation = one(this.db, "SELECT * FROM conversations WHERE id=?", m.conversation_id)!;
+        conversationById.set(m.conversation_id, messageConversation);
+      }
+      const personalFacts = precomputedPersonalFacts ?? (resolvePersonalFacts ? resolvePersonalFacts(m, messageConversation) : undefined);
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
       const messageTarget = m.thread_root_message_id ? `${m.conversation_id}:${m.thread_root_message_id}` : m.conversation_id;
       const sourceUrlQuery = m.thread_root_message_id
@@ -641,16 +1115,16 @@ export class Work {
           channel: messageConversation.external_source ?? "web",
           conversation_id: m.conversation_id,
           target: messageTarget,
-          name: target?.title ?? conversations().find((chat: Row) => chat.id === m.conversation_id)?.title ?? s.conversation(m.conversation_id, viewerFor(m.conversation_id),readerId).title,
+          name: titleForConversation(m.conversation_id),
           ...(personalFacts?{conversation_type:personalFacts.conversation_type,delivery:personalFacts.delivery}:{}),
-          ...(personal ? {owner_can_read: !!conversationAccess(this.db, m.conversation_id, personal.owner_user_id)} : {}),
+          ...(personal ? {owner_can_read: ownerCanRead(m.conversation_id)} : {}),
           url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?${sourceUrlQuery}`,
         },
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
         ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
         ...(m.reply_to ? {reply_to:projectChatReplyContext(m.reply_to)} : {}),
-        ...(m.attachment_annotation ? {attachment_annotation:m.attachment_annotation} : {}),
-        ...(m.attachment_annotations?.length ? {attachment_annotations:m.attachment_annotations} : {}),
+        ...(m.attachment_annotation ? {attachment_annotation:projectAttachmentAnnotationForAgent(m.attachment_annotation)} : {}),
+        ...(m.attachment_annotations?.length ? {attachment_annotations:m.attachment_annotations.map(item => projectAttachmentAnnotationForAgent(item))} : {}),
         ...(!m.thread_root_message_id && m.thread && m.thread.reply_count > 0
           ? { thread: { target: `${m.conversation_id}:${m.id}`, reply_count: m.thread.reply_count, latest_at: m.thread.latest_at } }
           : {}),
@@ -662,6 +1136,20 @@ export class Work {
         complete_message: !snippetTruncated && partCount === 1,
         ...(snippetTruncated ? { snippet_truncated: true } : {}),
       };
+    };
+    const hydratedById = new Map<string, ReturnType<typeof agentMessageSources>>();
+    const ensureHydrated = (startOffset: number, count: number) => {
+      const batchIds: string[] = [];
+      for (let i = startOffset; i < ids.length && batchIds.length < count; i++) {
+        const candidateId = ids[i]!;
+        if (available.has(candidateId) && !hydratedById.has(candidateId)) {
+          batchIds.push(candidateId);
+        }
+      }
+      if (!batchIds.length) return;
+      const enriched = agentMessageSourcesBatch(this.db, s.records.messagesByIds(batchIds));
+      for (const msg of enriched) hydratedById.set(msg.id, msg);
+      loadConversations(enriched.map(msg => msg.conversation_id));
     };
     let offset = cursor?.offset ?? 0,
       part = cursor?.part ?? 0,
@@ -675,8 +1163,15 @@ export class Work {
         part = 0;
         continue;
       }
-      const m = agentMessageSources(this.db, s.message(id));
-      if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
+      if (!hydratedById.has(id)) {
+        ensureHydrated(offset, limit - page.length);
+      }
+      const m = hydratedById.get(id)!;
+      if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length && !m.attachment_annotations?.length) {
+        offset++;
+        part = 0;
+        continue;
+      }
       const parts: Row[] = [];
       let snippetTruncated = false;
       if (taskNotice(m)) {
@@ -698,7 +1193,13 @@ export class Work {
           ...a,
         })),
       );
-      // A UI-only message needs one result row for its interactive payload.
+      let messageConversation = conversationById.get(m.conversation_id);
+      if (!messageConversation) {
+        messageConversation = one(this.db, "SELECT * FROM conversations WHERE id=?", m.conversation_id)!;
+        conversationById.set(m.conversation_id, messageConversation);
+      }
+      const personalFacts = resolvePersonalFacts ? resolvePersonalFacts(m, messageConversation) : undefined;
+      // Structured-only messages still need a result row for their payload.
       const partCount = Math.max(1, parts.length);
       while (part < partCount && page.length < limit) {
         const content = parts[part],
@@ -706,13 +1207,26 @@ export class Work {
         if (cost > budget || (content?.type === "image" && images >= 4)) break;
         budget -= cost;
         if (content?.type === "image") images++;
-        if(personal && !memory) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(personal.binding_id,m.id,m.conversation_id,this.ctx.personal!.policy(personal.binding_id).revision);
-        page.push(projectItem(m, content, part, partCount, snippetTruncated));
+        if (paSourceReads) paSourceReads.set(m.id, m.conversation_id);
+        page.push(projectItem(m, content, part, partCount, snippetTruncated, personalFacts));
         part++;
       }
       if (part < partCount) break;
       offset++;
       part = 0;
+    }
+    if (paSourceReads && paSourceReads.size > 0) {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO pa_source_reads(binding_id,message_id,conversation_id,policy_revision)
+           SELECT ?, json_extract(value,'$.message_id'), json_extract(value,'$.conversation_id'), ?
+           FROM json_each(?)`,
+        )
+        .run(
+          personal!.binding_id,
+          personalPolicyRevision!,
+          JSON.stringify([...paSourceReads.entries()].map(([message_id, conversation_id]) => ({ message_id, conversation_id }))),
+        );
     }
     let threadRootProjection: Row | undefined;
     if (p.action === "read" && effectiveThreadRoot && !p.cursor && !p.before_message_id && !p.around_message_id && !p.message_id) {
@@ -742,6 +1256,25 @@ export class Work {
 export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   const db = ctx.db,
     w = ctx.gateway.work;
+  // Gently slim legacy bloated work tables in small batches; cancel immediately on server close.
+  let slimTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    try {
+      const processed = w.slimLegacyBatch(10);
+      if (processed === 0 && slimTimer) {
+        clearInterval(slimTimer);
+        slimTimer = null;
+      }
+    } catch {
+      // Best-effort background maintenance; never fail requests.
+    }
+  }, 60_000);
+  slimTimer.unref();
+  app.addHook('onClose', async () => {
+    if (slimTimer) {
+      clearInterval(slimTimer);
+      slimTimer = null;
+    }
+  });
   function profile(req: any, owner = false) {
     const user = ctx.identity.authenticateRequest(req),
       id = params(req).agent_id;
@@ -767,7 +1300,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     rejectDeletedExecution(ctx, ctx.identity.authenticateRequest(req), id, session ? 'session' : 'agent', session ?? id);
     return profile(req).agent_id;
   }
-  app.route({ ...workHttp.view.route, handler: (req) => {
+  app.route({ ...workHttp.view.route, handler: async (req) => {
     const q = query(req, workHttp.view.route), agentId = params(req).agent_id;
     const viewer = ctx.identity.authenticateRequest(req);
     rejectDeletedExecution(ctx, viewer, agentId, q.message_id ? 'message' : 'agent', q.message_id ?? agentId);
@@ -775,7 +1308,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     const combined = q.timeline === 'combined';
     if (q.timeline !== undefined && (!combined || q.catalog !== 'separate' || q.before_turn !== undefined)) fail(400, 'invalid_arguments');
     const before = combined ? integer(q.before_seq, Number.MAX_SAFE_INTEGER) : undefined;
-    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before, viewer.owner_id === p.owner_id));
+    return workHttp.view.response.parse(await w.viewOnline(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before, viewer.owner_id === p.owner_id));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
     const q = query(req, workHttp.activity.route), agentId = params(req).agent_id;
@@ -799,12 +1332,12 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     const node = one(db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!.node_id;
     return workHttp.delegation.response.parse(w.delegation(root, node, window, new Date(time).toISOString(), q.after_session ?? '', boundedLimit(q.limit, 24, 24)));
   } });
-  app.route({ ...workHttp.focus.route, handler: (req) => {
+  app.route({ ...workHttp.focus.route, handler: async (req) => {
     const messageId = query(req, workHttp.focus.route).message_id, agentId = params(req).agent_id;
     const user = ctx.identity.authenticateRequest(req);
     if (typeof messageId !== "string" || !messageId) fail(400, "invalid_arguments");
     rejectDeletedExecution(ctx, user, agentId, 'message', messageId);
-    return workHttp.focus.response.parse({focus: w.focus(profile(req).agent_id, messageId, query(req, workHttp.focus.route).catalog === 'separate')});
+    return workHttp.focus.response.parse({focus: await w.focusOnline(profile(req).agent_id, messageId, query(req, workHttp.focus.route).catalog === 'separate')});
   } });
   app.route({ ...workHttp.catalog.route, handler: (req) => {
     const q = query(req, workHttp.catalog.route), root = readable(req);
@@ -819,31 +1352,31 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     const id = params(req).session_id;
     return workHttp.session.response.parse(w.session(readable(req, id), id));
   } });
-  app.route({ ...workHttp.turns.route, handler: (req) => {
+  app.route({ ...workHttp.turns.route, handler: async (req) => {
     const id = params(req).session_id, q = query(req, workHttp.turns.route);
     const root=readable(req,id);
     const owner=ctx.identity.authenticateRequest(req).owner_id===profile(req).owner_id;
-    return workHttp.turns.response.parse(w.turns(root, id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate',owner));
+    return workHttp.turns.response.parse(await w.turnsOnline(root, id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate',owner));
   } });
-  app.route({ ...workHttp.turn.route, handler: req => {
+  app.route({ ...workHttp.turn.route, handler: async req => {
     const {session_id, turn_id} = params(req);
-    return workHttp.turn.response.parse(w.executionFocus(readable(req, session_id), session_id, turn_id));
+    return workHttp.turn.response.parse(await w.executionFocusOnline(readable(req, session_id), session_id, turn_id));
   } });
-  app.route({ ...workHttp.controls.route, handler: (req) => {
+  app.route({ ...workHttp.controls.route, handler: async (req) => {
     const id = params(req).session_id, q = query(req, workHttp.controls.route);
-    return workHttp.controls.response.parse(w.items(readable(req, id), id, '', integer(q.after_seq, 0), boundedLimit(q.limit, 20, 100)));
+    return workHttp.controls.response.parse(await w.controlsOnline(readable(req, id), id, integer(q.after_seq, 0), boundedLimit(q.limit, 20, 100)));
   } });
-  app.route({ ...workHttp.items.route, handler: (req) => {
+  app.route({ ...workHttp.items.route, handler: async (req) => {
     const p = params(req), q = query(req, workHttp.items.route);
     const preview = q.view === 'preview';
     const watermarked = preview || q.catalog === 'separate';
-    return workHttp.items.response.parse(w.items(readable(req, p.session_id), p.session_id, p.turn_id, integer(q.after_seq, 0),
+    return workHttp.items.response.parse(await w.itemsOnline(readable(req, p.session_id), p.session_id, p.turn_id, integer(q.after_seq, 0),
       boundedLimit(q.limit, watermarked ? 20 : 100, preview ? 20 : 200),
       q.after_revision === undefined ? undefined : integer(q.after_revision, 0), watermarked, preview));
   } });
-  app.route({ ...workHttp.item.route, handler: (req) => {
+  app.route({ ...workHttp.item.route, handler: async (req) => {
     const p = params(req);
-    return workHttp.item.response.parse(w.item(readable(req, p.session_id), p.session_id, p.turn_id, p.item_id));
+    return workHttp.item.response.parse(await w.itemOnline(readable(req, p.session_id), p.session_id, p.turn_id, p.item_id));
   } });
   app.route({ ...workHttp.stop.route, handler: async req => {
     const agent=profile(req,true), actor=ctx.identity.authenticateRequest(req);
@@ -879,6 +1412,44 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
       agent_id,owner_id,operation_id,target,lifecycle_revision:state.revision,check_only:!!previous,
     }).catch(()=>({status:'pending' as const}));
     const result=workHttp.stop.response.parse(reply);
+    if(result.status!=='pending')db.prepare('UPDATE agent_work_stops SET result_json=? WHERE operation_id=? AND result_json IS NULL')
+      .run(JSON.stringify(result),operation_id);
+    return result;
+  } });
+  app.route({ ...workHttp.cancel.route, handler: async req => {
+    const agent=profile(req,true), actor=ctx.identity.authenticateRequest(req);
+    const input=workHttp.cancel.bodySchema.safeParse(body(req));
+    if(!input.success)fail(400,'invalid_arguments');
+    const {operation_id,session_id,turn_id}=input.data;
+    const {agent_id,node_id,owner_id}=agent;
+    const state=lifecycle(db,agent_id);
+    const connection=ctx.gateway.nodes.get(node_id);
+    const online=state.desired==='enabled'&&connection&&connection.owner_id===owner_id&&ctx.gateway.valid(connection);
+    const previous=one(db,'SELECT * FROM agent_work_stops WHERE operation_id=?',operation_id);
+    let targetEpoch=connection?.node_epoch??0;
+    let targetRevision=state.revision;
+    if(previous) {
+      const prevTarget=JSON.parse(previous.target_json);
+      if(previous.actor_user_id!==actor.id||previous.agent_id!==agent_id||previous.node_id!==node_id||
+          previous.owner_id!==owner_id||prevTarget.kind!=='active_turn'||
+          prevTarget.session_id!==(session_id??null)||prevTarget.turn_id!==(turn_id??null))fail(409,'operation_id_reused');
+      if(previous.result_json)return workHttp.cancel.response.parse(JSON.parse(previous.result_json));
+      if(!online||state.revision!==previous.lifecycle_revision||connection.node_epoch!==prevTarget.node_epoch)
+        return {status:'pending' as const};
+      targetEpoch=prevTarget.node_epoch;
+      targetRevision=previous.lifecycle_revision;
+    } else {
+      if(!online)return {status:'stale' as const};
+      const target={kind:'active_turn' as const,node_epoch:connection.node_epoch,session_id:session_id??null,turn_id:turn_id??null};
+      db.prepare(`INSERT INTO agent_work_stops(operation_id,agent_id,actor_user_id,owner_id,node_id,lifecycle_revision,target_json,confirmed_at,result_json)
+        VALUES(?,?,?,?,?,?,?,?,NULL)`).run(operation_id,agent_id,actor.id,owner_id,node_id,state.revision,JSON.stringify(target),now());
+    }
+    // A lost response can only be queried by operation ID. Never re-dispatch a cancellation.
+    const reply=await ctx.gateway.request(node_id,'agent.work.cancel',{
+      agent_id,owner_id,operation_id,lifecycle_revision:targetRevision,node_epoch:targetEpoch,check_only:!!previous,
+      ...(session_id?{session_id}:{}),...(turn_id?{turn_id}:{}),
+    }).catch(()=>({status:'pending' as const}));
+    const result=workHttp.cancel.response.parse(reply);
     if(result.status!=='pending')db.prepare('UPDATE agent_work_stops SET result_json=? WHERE operation_id=? AND result_json IS NULL')
       .run(JSON.stringify(result),operation_id);
     return result;

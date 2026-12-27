@@ -18,6 +18,7 @@ import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
 import { body, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
+import { captureDynamicGroupTitles } from "./conversation-name.js";
 import {
   IdentityError,
   bearer,
@@ -99,29 +100,47 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     `${nonceCookieName}=${value}; Max-Age=${age}; Path=/im/v1/auth/oauth; HttpOnly; SameSite=Lax${shouldUseSecureCookie(request) ? "; Secure" : ""}`;
   const effectivePublicOrigin = () => (ctx.soloMode ? soloShareOrigin(ctx.db) : null) ?? ctx.publicUrl;
 
-  // Only an exact, currently published LAN origin may identify this Solo database.
+  const isCanonicalRfc1918Host = (host: string): boolean => {
+    const parts = host.split(':');
+    if (parts.length > 2) return false;
+    const [ip, portStr] = parts;
+    if (!ip || !isRfc1918Ipv4(ip)) return false;
+    if (portStr === undefined) return true;
+    if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+    return Number(portStr) <= 65535;
+  };
+
+  // Return this database's persistent LAN IM ID when reached over an allowed RFC1918 HTTP Host.
+  // Solo mode requires LAN sharing to be enabled and the exact origin published; standalone IM
+  // requires non-public HTTP mode and a canonical RFC1918 IPv4 Host header.
   const lanIdentity = (request: FastifyRequest) => {
-    if (!ctx.soloMode || !ctx.soloAllowLan) return;
     const host = request.headers.host ?? '';
-    if (!isRfc1918Ipv4(host.split(':')[0]!)) return;
-    const allowed = ctx.db.prepare(`SELECT 1 FROM solo_team_hosting, json_each(allowed_origins_json)
-      WHERE singleton=1 AND json_each.value=?`).get('http://' + host);
-    if (!allowed) return;
+    if (!isCanonicalRfc1918Host(host)) return;
+    if (ctx.soloMode) {
+      if (!ctx.soloAllowLan) return;
+      const allowed = ctx.db.prepare(`SELECT 1 FROM solo_team_hosting, json_each(allowed_origins_json)
+        WHERE singleton=1 AND json_each.value=?`).get('http://' + host);
+      if (!allowed) return;
+    } else {
+      if (process.env.IM_PUBLIC_MODE === "1" || isHttps) return;
+      const forwardedProto = String(request.headers["x-forwarded-proto"] ?? "");
+      if (forwardedProto.split(",").some((part) => part.trim().toLowerCase() === "https")) return;
+      const forwarded = String(request.headers["forwarded"] ?? "");
+      if (/(?:^|[;,\s])proto\s*=\s*"?https"?(?=$|[;,\s])/i.test(forwarded)) return;
+    }
     const read = () => ctx.db.prepare('SELECT lan_im_id FROM solo_lan_identity WHERE singleton=1').get();
     return identityHttp.lanIdentity.response.parse(read() ?? identity.transaction(() => {
       ctx.db.prepare('INSERT OR IGNORE INTO solo_lan_identity VALUES(1,?)').run(randomUUID());
       return read();
     }));
   };
-  if (ctx.soloMode) {
-    app.route({
-      ...identityHttp.lanIdentity.route,
-      handler(request, reply) {
-        reply.header('Cache-Control', 'no-store');
-        return lanIdentity(request) ?? reply.code(404).send({detail:'LAN sharing unavailable'});
-      },
-    });
-  }
+  app.route({
+    ...identityHttp.lanIdentity.route,
+    handler(request, reply) {
+      reply.header('Cache-Control', 'no-store');
+      return lanIdentity(request) ?? reply.code(404).send({detail:'LAN sharing unavailable'});
+    },
+  });
 
   const respond = (
     operation:
@@ -135,7 +154,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     reply: FastifyReply,
   ) => {
     reply.header("Cache-Control", "no-store");
-    const binding = operation === identityHttp.login || operation === identityHttp.register ? lanIdentity(request) : undefined;
+    const binding =
+      operation === identityHttp.login ||
+      operation === identityHttp.register ||
+      operation === identityHttp.setup ||
+      operation === identityHttp.refresh
+        ? lanIdentity(request)
+        : undefined;
     if (!browser(request)) return operation.session.program.parse({...pair, ...binding});
     const session = pair.refresh_token.split(".").length === 3
       ? identity.refreshBrowser(pair.refresh_token)
@@ -888,6 +913,9 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.authenticateRequest(request);
       const session = identity.accessSession(bearer(request));
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
+      // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients
+      // enter steady cooldown via HTTP 429 instead of seeing an opaque WS 1006 close.
+      identity.rateLimit(`ws:source:${source(request)}`, 30, 60, false);
       return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
     },
   });
@@ -923,6 +951,8 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const signature = payload.signature === undefined ? user.signature : payload.signature || null;
       const publishContacts = signature !== user.signature
         ? captureContactChanges(ctx, {memberId:user.id}) : undefined;
+      const publishDynamicTitles = displayName !== user.display_name
+        ? captureDynamicGroupTitles(ctx, { userId: user.id }) : undefined;
       identity.run(
         `UPDATE users SET display_name=?,default_entry_node_id=CASE WHEN ? THEN default_entry_node_id ELSE ? END,
           locale=?,signature=? WHERE id=?`,
@@ -930,7 +960,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       );
       publishContacts?.();
       const updated = identity.user(user.id)!;
-      if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
+      if (displayName !== user.display_name) {
+        broadcastUserProfileUpdated(ctx, updated);
+        publishDynamicTitles?.();
+      }
       return formatAccountProfile(updated);
     },
   });
@@ -984,8 +1017,53 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         return identityHttp.invitePreview.response.parse({ valid: false, team_name });
       }
       const creator = identity.get("SELECT display_name FROM users WHERE id=?", creatorId);
+      const requestedAgent = input.agent?.trim();
+      let agent: { agent_id: string; display_name: string; signature?: string; avatar_variant?: number | null } | undefined;
+      if (requestedAgent) {
+        const candidate = identity.get(
+          `SELECT p.agent_id, p.display_name, s.signature, p.avatar_variant, p.owner_id
+           FROM agent_profiles p
+           LEFT JOIN agent_signatures s ON s.agent_id = p.agent_id AND s.owner_id = p.owner_id
+           LEFT JOIN agent_lifecycle l ON l.agent_id = p.agent_id
+           LEFT JOIN personal_agent_bindings b ON b.agent_id = p.agent_id
+           WHERE p.agent_id = ?
+             AND p.is_stale = 0
+             AND p.space_id = 'company:default'
+             AND COALESCE(p.collaboration_scope, 'team') = 'team'
+             AND COALESCE(l.desired, 'enabled') = 'enabled'
+             AND b.agent_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id = p.agent_id)
+           LIMIT 1`,
+          requestedAgent,
+        );
+        if (candidate?.agent_id && candidate.owner_id) {
+          const owner = identity.get(
+            `SELECT membership_status FROM users
+             WHERE owner_id = ?
+               AND username NOT LIKE 'agent:%'
+               AND username NOT LIKE 'shadow:%'
+               AND username != 'system'
+             ORDER BY rowid LIMIT 1`,
+            candidate.owner_id,
+          );
+          if (owner?.membership_status === 'active') {
+            const signature = typeof candidate.signature === 'string' && candidate.signature.trim()
+              ? candidate.signature.trim()
+              : undefined;
+            agent = {
+              agent_id: String(candidate.agent_id),
+              display_name: String(candidate.display_name || candidate.agent_id),
+              ...(signature ? { signature } : {}),
+              avatar_variant: typeof candidate.avatar_variant === 'number' ? candidate.avatar_variant : null,
+            };
+          }
+        }
+      }
       return identityHttp.invitePreview.response.parse({
-        valid: true, team_name, inviter_display_name: creator?.display_name?.trim() || undefined,
+        valid: true,
+        team_name,
+        inviter_display_name: creator?.display_name?.trim() || undefined,
+        ...(agent ? { agent } : {}),
       });
     },
   });

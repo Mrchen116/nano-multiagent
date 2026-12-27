@@ -118,6 +118,43 @@ async function registeredMain(f: Awaited<ReturnType<typeof start>>) {
   return device;
 }
 
+it('admits same-origin LAN chat and authorized trajectory without spending the ticket on rejected origins', async () => {
+  const f = await start(), device = await registeredMain(f);
+  const port = new URL(f.base).port, host = `192.168.1.50:${port}`;
+  const base = f.base.replace('http:', 'ws:');
+  const lan = { origin: `http://${host}`, headers: { Host: host } };
+  const ticket = await f.http('POST', '/im/v1/auth/ws-ticket', {}, f.tokens.bob);
+  expect(ticket.status).toBe(200);
+  const chat = new WebSocket(`${base}/im/ws/user?ticket=${ticket.body.ticket}`, lan);
+  cleanups.push(() => chat.terminate());
+  expect(await new Frames(chat).next()).toMatchObject({ event_type: 'stream.ready' });
+
+  const grant = await f.http('POST', '/im/v1/agents/global/trajectory/prepare', { session_id: 'prepared-main' }, f.tokens.bob);
+  expect(grant.status).toBe(200);
+  const prepare = await device.frames.next(frame => frame.type === 'trajectory.prepare');
+  const url = `${base}/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`;
+  const reject = async (origin?: string, Host = host) => {
+    const socket = new WebSocket(url, { origin, headers: { Host } });
+    cleanups.push(() => socket.terminate());
+    expect((await once(socket, 'close'))[0], origin).toBe(1008);
+  };
+  await reject();
+  await reject(`http://192.168.1.51:${port}`);
+  await reject('http://192.168.1.50:81');
+  await reject(`https://${host}`);
+  await reject(`http://team.example:${port}`, `team.example:${port}`);
+
+  const node = new WebSocket(`${base}/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);
+  cleanups.push(() => node.terminate());
+  await once(node, 'open');
+  const observerId = prepare.payload.scope.observerId;
+  node.send(JSON.stringify({ type: 'ready', observerId, version: '0.2.2-rc.5' }));
+  const browser = new WebSocket(url, lan);
+  cleanups.push(() => browser.terminate());
+  expect(await new Frames(browser).next()).toMatchObject({ type: 'ready', observerId });
+  await reject(lan.origin);
+});
+
 it.each([false,true])('pairs an authorized prepared reader without repeating node preparation, nodeFirst=%s', async nodeFirst => {
   const f = await start(), device = await registeredMain(f);
   const grant = await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'prepared-main'},f.tokens.bob);

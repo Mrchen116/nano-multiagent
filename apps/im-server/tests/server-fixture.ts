@@ -1,3 +1,4 @@
+import { seedDatabaseFile } from './helpers/database-file.js';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ export function temporaryDirectory(prefix: string) {
 export async function createServerFixture(publicUrl = 'http://localhost') {
   const dir = temporaryDirectory('im-server-fixture-');
   const app = await createServer({
-    dbPath: join(dir, 'im.db'), publicUrl, jwtSecret: 'im-server-fixture-test-secret',
+    dbPath: seedDatabaseFile(join(dir, 'im.db')), publicUrl, jwtSecret: 'im-server-fixture-test-secret',
   }) as FastifyInstance & { im: ImContext };
   onTestFinished(() => app.close());
 

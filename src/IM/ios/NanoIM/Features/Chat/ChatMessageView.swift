@@ -218,8 +218,9 @@ struct ChatMessageView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
         } else if message.isSystemMessage {
-            Text(ChatText.display(message.content, participants: participants))
+            Text(ChatText.systemNoticeAttributedText(message.content, participants: participants, baseURL: client.baseURL))
                 .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .tint(NanoTheme.accent)
                 .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
@@ -232,6 +233,7 @@ struct ChatMessageView: View {
                 } else {
                     messageContent
                 }
+                updateWaitNotice
                 if hasMetadata { metadata }
             }.frame(maxWidth: .infinity, alignment: .leading)
         } else { bubble }
@@ -295,8 +297,7 @@ struct ChatMessageView: View {
     private static let operatorURL = URL(string: "nano-action:task-operator")!
 
     private var taskNoticeText: AttributedString {
-        let text = ChatText.display(message.content, participants: participants)
-        var notice = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace), baseURL: client.baseURL)) ?? AttributedString(text)
+        var notice = ChatText.systemNoticeAttributedText(message.content, participants: participants, baseURL: client.baseURL)
         guard openCard != nil, let actorID = message.system_notice?["actor"]["id"].stringValue else { return notice }
         let name: String
         if let snapshot = message.system_notice?["actor_display_name"].stringValue {
@@ -331,6 +332,7 @@ struct ChatMessageView: View {
                 } else {
                     bubbleMessageContent
                 }
+                updateWaitNotice
                 if hasMetadata { metadata }
             }
             if !mine { Spacer(minLength: 14) }
@@ -468,7 +470,7 @@ struct ChatMessageView: View {
                     let rasterAttachments = message.attachments.filter(\.isRenderableRasterImage)
                     let otherAttachments = message.attachments.filter { !$0.isRenderableRasterImage }
                     if !rasterAttachments.isEmpty {
-                        ChatConfirmedPhotoGrid(client: client, attachments: rasterAttachments)
+                        ChatConfirmedPhotoGrid(client: client, chat: chat, attachments: rasterAttachments)
                             .textSelection(.disabled)
                     }
                     ForEach(otherAttachments.indices, id: \.self) { index in
@@ -531,16 +533,34 @@ struct ChatMessageView: View {
                 .foregroundStyle(NanoTheme.ink).textSelection(.enabled)
                 .overlay(alignment: .bottomTrailing) {
                     if !receipts.isEmpty {
-                        MessageReceiptButton(cached: receipts, client: client, conversationID: message.conversation_id, messageID: message.id)
-                            .padding(.bottom, 4)
+                        MessageReceiptButton(
+                            cached: receipts,
+                            client: client,
+                            conversationID: message.conversation_id,
+                            messageID: message.id,
+                            receiptRevision: chat.threadRevision
+                        )
+                        .padding(.bottom, 4)
                     }
                 }
                 .fullScreenCover(isPresented: Binding(get: { previewLocalImage != nil }, set: { if !$0 { previewLocalImage = nil } })) {
                     if let previewLocalImage {
                         ImagePreview(image: previewLocalImage)
+                            .onAppear { chat.activeMediaCoverCount += 1 }
+                            .onDisappear { chat.activeMediaCoverCount = max(0, chat.activeMediaCoverCount - 1) }
                     }
                 }
     }
+    @ViewBuilder private var updateWaitNotice: some View {
+        if let wait = message.update_wait {
+            Text(wait.notice)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("message.updateWait")
+        }
+    }
+
     private var hasMetadata: Bool {
         if suppressDeliveryMetadata { return false }
         return (usesNativeTextSelectionMenu && contextMenuActions != nil)
@@ -601,19 +621,35 @@ struct ChatMessageView: View {
     }
 }
 
+enum MessageReceiptResolution {
+    /// Returns the authoritative server recipient list once fetched, falling back to `cached`
+    /// only before the popover fetch completes so removed members never linger and newly added
+    /// recipients are never dropped.
+    static func resolve(cached: [MessageReceipt], fetched: [MessageReceipt]?) -> [MessageReceipt] {
+        fetched ?? cached
+    }
+}
+
 private struct MessageReceiptButton: View {
+    private struct FetchKey: Equatable {
+        let revision: Int
+        let cachedSignature: [String]
+    }
+
     let cached: [MessageReceipt]
     let client: IMClient
     let conversationID: String
     let messageID: String
+    let receiptRevision: Int
     @State private var showDetails = false
-    @State private var fetched: [String: MessageReceipt] = [:]
+    @State private var fetched: [MessageReceipt]?
+
+    private var cachedSignature: [String] {
+        cached.map { "\($0.id):\($0.status.rawValue):\($0.display_name)" }
+    }
 
     private var receipts: [MessageReceipt] {
-        cached.map { receipt in
-            guard let current = fetched[receipt.id], current.status.order >= receipt.status.order else { return receipt }
-            return current
-        }
+        MessageReceiptResolution.resolve(cached: cached, fetched: fetched)
     }
 
     private var status: MessageReceipt.Status {
@@ -630,6 +666,9 @@ private struct MessageReceiptButton: View {
         .accessibilityLabel(status.title)
         .accessibilityHint(L("轻点查看消息回执", "Tap to view message receipts"))
         .accessibilityIdentifier("message.receipt")
+        .onChange(of: showDetails) { _, open in
+            if !open { fetched = nil }
+        }
         .popover(isPresented: $showDetails) {
             Group {
                 if receipts.count > 5 {
@@ -641,14 +680,14 @@ private struct MessageReceiptButton: View {
             .foregroundStyle(NanoTheme.ink)
             .frame(width: 252)
             .presentationCompactAdaptation(.popover)
-            .task {
+            .task(id: FetchKey(revision: receiptRevision, cachedSignature: cachedSignature)) {
                 struct Detail: Decodable, Sendable, IMHTTPReply {
                     static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
                     let message: ChatMessage
                 }
                 let detail: Detail? = try? await client.get("/im/v1/conversations/\(conversationID.pathComponent)/messages/\(messageID.pathComponent)")
                 guard !Task.isCancelled, let detail else { return }
-                fetched = Dictionary(uniqueKeysWithValues: (detail.message.receipts ?? []).map { ($0.id, $0) })
+                fetched = detail.message.receipts ?? []
             }
         }
     }
@@ -1103,8 +1142,16 @@ struct ChatEventSourceProposalCard: View {
     let proposal: ChatEventSourceProposal
     let readOnly: Bool
     let refreshed: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var busy = false
     @State private var error: String?
+
+    static func settingsURL(for agentID: String, origin: URL) -> URL? {
+        InAppIMLinkResolver.resolveOpenURL(
+            "/settings/agents/\(agentID.pathComponent)?view=events",
+            origin: origin
+        )
+    }
 
     private var actionTitle: String {
         switch proposal.action {
@@ -1169,6 +1216,16 @@ struct ChatEventSourceProposalCard: View {
                     .buttonStyle(.crewdenDestructive)
                     .disabled(busy)
                 }
+            } else if proposal.status == "confirmed",
+                      let url = Self.settingsURL(for: proposal.agent_id, origin: client.baseURL) {
+                Button {
+                    openURL(url)
+                } label: {
+                    Text(L("前往事件源设置页查看 →", "View in Event Sources →"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.accent)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
@@ -1197,6 +1254,7 @@ struct ChatEventSourceProposalCard: View {
 /// Shared single-image and 2-column grid layout for confirmed raster image attachments.
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
+    let chat: ChatStore
     let attachments: [ChatAttachment]
     @Environment(\.localMediaImageStore) private var localMediaStore
     @State private var galleryIndex: Int?
@@ -1249,6 +1307,8 @@ private struct ChatConfirmedPhotoGrid: View {
                         return ImageGalleryItem(id: "\(idx)-\(att.url)", image: placeholder, fetchOriginal: fetch)
                     }
                     ImageGalleryPreview(items: galleryItems, initialIndex: startIndex)
+                        .onAppear { chat.activeMediaCoverCount += 1 }
+                        .onDisappear { chat.activeMediaCoverCount = max(0, chat.activeMediaCoverCount - 1) }
                 }
             }
         }

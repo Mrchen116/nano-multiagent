@@ -31,12 +31,7 @@ def test_heartbeat_bubbles_actionable_message(
     client.send_message(conversation, "EVENTS-READY")
     initial = client.wait_for_agent_reply_with(conversation, "READY", timeout=30)
     config = client.get_agent_config(agent)
-    workspace = next(
-        row["workspace_root"]
-        for row in client.list_agents()
-        if row["agent_id"] == agent
-    )
-    heartbeat = Path(workspace) / ".nanoassistant" / "HEARTBEAT.md"
+    heartbeat = stub_llm_stack.agent_home(agent) / "HEARTBEAT.md"
     heartbeat.parent.mkdir(parents=True, exist_ok=True)
     heartbeat.write_text("EVENTS-HEARTBEAT-FIRED\n")
     try:
@@ -53,7 +48,7 @@ def test_heartbeat_bubbles_actionable_message(
             for request in records
             if "EVENTS-HEARTBEAT-FIRED" in json.dumps(request["messages"])
         )
-        assert "Read .nanoassistant/HEARTBEAT.md" in json.dumps(wake["messages"])
+        assert f"Read {heartbeat}" in json.dumps(wake["messages"])
         assert (
             len(
                 [

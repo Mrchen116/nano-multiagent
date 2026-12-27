@@ -9,20 +9,36 @@ const ALWAYS_BANNED_CLI_EXECUTABLES = new Set([
   'sudo',
   'su',
   'doas',
+  'mshta',
+  'mshta.exe',
+]);
+
+/** Windows cmd.exe shells whose `/c` and `/k` switches (including glued forms) execute arbitrary inline commands. */
+const CMD_EXECUTABLES = new Set([
+  'cmd',
+  'cmd.exe',
+  'cmd.bat',
+  'cmd.cmd',
 ]);
 
 /** Bare shells and general-purpose interpreters that MUST NOT be bound without a concrete fixed script path as `args_prefix[0]`. */
 const INTERPRETER_EXECUTABLES = new Set([
   'bash',
+  'bash.exe',
   'sh',
+  'sh.exe',
   'zsh',
+  'zsh.exe',
   'fish',
+  'fish.exe',
   'dash',
+  'dash.exe',
   'ksh',
   'csh',
   'tcsh',
   'cmd',
   'cmd.exe',
+  'cmd.bat',
   'powershell',
   'powershell.exe',
   'pwsh',
@@ -31,13 +47,26 @@ const INTERPRETER_EXECUTABLES = new Set([
   'python.exe',
   'python3',
   'python3.exe',
+  'pythonw',
+  'pythonw.exe',
+  'py',
+  'py.exe',
   'node',
   'node.exe',
   'deno',
+  'deno.exe',
   'bun',
+  'bun.exe',
   'ruby',
+  'ruby.exe',
   'perl',
+  'perl.exe',
   'php',
+  'php.exe',
+  'wscript',
+  'wscript.exe',
+  'cscript',
+  'cscript.exe',
   'osascript',
 ]);
 
@@ -58,8 +87,6 @@ const INLINE_EXEC_FLAGS = new Set([
   '-command',
   '-encodedcommand',
   '-enc',
-  '/c',
-  '/k',
 ]);
 
 /** Flag prefixes (including `=` or glued short forms like `--eval=...`, `--import=...`, `-e...`, `-c...`) forbidden in interpreter `args_prefix`. */
@@ -79,8 +106,11 @@ const INLINE_EXEC_PREFIXES = [
   '-r',
 ];
 
-function isForbiddenInterpreterFlag(arg: string): boolean {
+function isForbiddenInterpreterFlag(arg: string, base: string): boolean {
   const lower = arg.trim().toLowerCase();
+  if (CMD_EXECUTABLES.has(base) && (lower.startsWith('/c') || lower.startsWith('/k'))) {
+    return true;
+  }
   if (INLINE_EXEC_FLAGS.has(lower)) return true;
   for (const prefix of INLINE_EXEC_PREFIXES) {
     if (lower.startsWith(prefix) && lower.length > prefix.length) return true;
@@ -132,17 +162,36 @@ export function assertSafeCliBinding(binding: Extract<CredentialTargetBinding, {
       );
     }
     for (const arg of prefix) {
-      if (isForbiddenInterpreterFlag(arg)) {
+      if (isForbiddenInterpreterFlag(arg, base)) {
         throw new Error(`Refusing inline-execution or preload flag "${arg}" in CLI binding for "${base}".`);
       }
     }
     const firstArg = prefix[0]!.trim();
-    if (!firstArg || firstArg.startsWith('-') || firstArg.startsWith('/c') || firstArg.startsWith('/k')) {
+    const firstLower = firstArg.toLowerCase();
+    const isCmdSwitch = CMD_EXECUTABLES.has(base) && firstLower.startsWith('/');
+    if (!firstArg || firstLower.startsWith('-') || isCmdSwitch || isForbiddenInterpreterFlag(firstArg, base)) {
       throw new Error(
         `CLI binding for interpreter "${base}" must lock a concrete non-flag script path as args_prefix[0].`,
       );
     }
   }
+}
+
+const LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX = '/builtin-skills/personal/nano-pa-ecosystem/scripts/ctrip-query.mjs';
+const CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX = '/builtin-skills/root/nano-ecosystem/scripts/ctrip-query.mjs';
+
+function isMigratedBuiltinCtripScriptMatch(boundArg: string, actualArg: string): boolean {
+  const boundNorm = boundArg.replace(/\\/g, '/');
+  const actualNorm = actualArg.replace(/\\/g, '/');
+  const caseInsensitive = process.platform === 'win32' || /^[A-Za-z]:\//.test(boundNorm) || /^[A-Za-z]:\//.test(actualNorm);
+  const cmpBound = caseInsensitive ? boundNorm.toLowerCase() : boundNorm;
+  const cmpActual = caseInsensitive ? actualNorm.toLowerCase() : actualNorm;
+  if (!cmpBound.endsWith(LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX) || !cmpActual.endsWith(CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX)) {
+    return false;
+  }
+  const boundOwnerRoot = cmpBound.slice(0, -LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX.length);
+  const actualOwnerRoot = cmpActual.slice(0, -CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX.length);
+  return boundOwnerRoot.length > 0 && boundOwnerRoot === actualOwnerRoot;
 }
 
 /**
@@ -168,12 +217,15 @@ export function assertCliInvocationMatchesBinding(
   if (args.length < prefix.length) {
     throw new Error('CLI invocation arguments do not include the required bound args_prefix.');
   }
+  const base = executableBasename(command);
   for (let i = 0; i < prefix.length; i++) {
     if (args[i] !== prefix[i]) {
+      if (i === 0 && (base === 'node' || base === 'node.exe') && isMigratedBuiltinCtripScriptMatch(prefix[i]!, args[i]!)) {
+        continue;
+      }
       throw new Error(`CLI argument[${i}] does not match bound args_prefix.`);
     }
   }
-  const base = executableBasename(command);
   if (INTERPRETER_EXECUTABLES.has(base)) {
     for (const arg of args.slice(prefix.length)) {
       if (arg.includes('\0')) throw new Error('CLI arguments must not contain NUL bytes.');

@@ -1,6 +1,6 @@
 import { channelHttp, controlHttp, settingsSections, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WireAgentConfig, type ConfigurationDisplay,
-  type AgentPlugins, type CronJobSummary, type SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
-export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
+  type AgentPlugins, type CronJobSummary, type SkillsUsageResponse, type DesktopPermissions, type PendingConfigOperation, type GuardrailStatus } from "@nano/product-contracts/im-control-http";
+export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse, DesktopPermissions, PendingConfigOperation, GuardrailStatus } from "@nano/product-contracts/im-control-http";
 import type { AgentHealthSummary } from "@nano/product-contracts";
 import type { AgentProfileSummary } from "@nano/product-contracts/configuration";
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
@@ -147,11 +147,13 @@ export interface CapabilitySnapshot {
   model_options: ModelOption[];
   platform_default_model: string | null;
   tool_approval_model?: string | null;
+  guardrail?: GuardrailStatus | null;
   default_workspace_template?: string | null;
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
   worker_runtimes?: WorkerRuntimeCatalogItem[];
   main_runtimes?: WorkerRuntimeCatalogItem[];
+  desktop_permissions?: DesktopPermissions | null;
 }
 
 export interface NodeCapabilities extends CapabilitySnapshot {}
@@ -256,7 +258,7 @@ export interface AgentDetailState {
   ready: boolean;
   liveCapabilities: boolean;
   liveModelsReady: boolean;
-  pendingOperation: { operation_id: string; status: string } | null;
+  pendingOperation: PendingConfigOperation | null;
 }
 
 /** A successful observation is readable after disconnect, but never authorizes writes. */
@@ -353,6 +355,7 @@ interface AgentCapabilitiesWire {
   // feat-379-M3: feature toggle projection from FEATURE_REGISTRY
   features?: AgentFeature[];
   worker_runtimes?: WorkerRuntimeCatalogItem[];
+  desktop_permissions?: DesktopPermissions | null;
 }
 
 interface NodeCapabilitiesWire {
@@ -471,6 +474,8 @@ function toCapabilitySnapshot(
     fixed_tools: raw.fixed_tools ?? [],
     worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
     ...("main_runtimes" in raw && Array.isArray(raw.main_runtimes) ? { main_runtimes: raw.main_runtimes } : {}),
+    ...("guardrail" in raw && raw.guardrail !== undefined ? { guardrail: raw.guardrail as GuardrailStatus | null } : {}),
+    ...("desktop_permissions" in raw && raw.desktop_permissions ? { desktop_permissions: raw.desktop_permissions } : {}),
   };
 }
 
@@ -484,6 +489,10 @@ export class AgentConfigRequestError extends Error {
   code: string | null;
   agentId: string | null;
   blocks: CapabilityBlock[];
+  operationId: string | null;
+  changedKeys: string[];
+  reason: "applying" | "waiting_idle" | null;
+  startedAt: string | null;
 
   constructor(input: {
     status: number;
@@ -493,6 +502,10 @@ export class AgentConfigRequestError extends Error {
     code?: string | null;
     agentId?: string | null;
     blocks?: CapabilityBlock[];
+    operationId?: string | null;
+    changedKeys?: string[];
+    reason?: "applying" | "waiting_idle" | null;
+    startedAt?: string | null;
   }) {
     super(`${input.method} ${input.path} failed: ${input.status} (${input.detail})`);
     this.name = "AgentConfigRequestError";
@@ -501,6 +514,10 @@ export class AgentConfigRequestError extends Error {
     this.code = input.code ?? null;
     this.agentId = input.agentId ?? null;
     this.blocks = input.blocks ?? [];
+    this.operationId = input.operationId ?? null;
+    this.changedKeys = input.changedKeys ?? [];
+    this.reason = input.reason ?? null;
+    this.startedAt = input.startedAt ?? null;
   }
 }
 
@@ -528,7 +545,7 @@ async function requestJson<T>(request: {path: string; init: RequestInit; decode(
   const response = await authFetch(path, signal ? {...init,signal} : init);
   if (!response.ok) {
     const method = init?.method ?? "GET";
-    const { detail, code, agentId, blocks } = await readHttpError(response);
+    const { detail, code, agentId, blocks, operationId, changedKeys, reason, startedAt } = await readHttpError(response);
     throw new AgentConfigRequestError({
       status: response.status,
       detail,
@@ -537,6 +554,10 @@ async function requestJson<T>(request: {path: string; init: RequestInit; decode(
       code,
       agentId,
       blocks,
+      operationId,
+      changedKeys,
+      reason,
+      startedAt,
     });
   }
   return request.decode(response.status === 204 ? undefined : await response.json());
@@ -630,11 +651,28 @@ export function refreshNodeWorkers(nodeId:string) {
   return requestJson(controlHttp.refreshWorkers.request({params:{node_id:nodeId},body:{}}));
 }
 
+/** Ensure the bundled or system macOS desktop control component is running on an online node. */
+export function ensureNodeDesktopControl(nodeId: string, repair = true) {
+  return requestJson(controlHttp.ensureDesktopControl.request({ params: { node_id: nodeId }, body: { repair } }));
+}
+
 /** Hot-update node-level runtime policy through the connected Node. */
 export function updateNodeRuntimeSettings(
   nodeId:string, payload:Parameters<typeof controlHttp.updateRuntimeSettings.request>[0]['body'],
 ) {
   return requestJson(controlHttp.updateRuntimeSettings.request({params:{node_id:nodeId},body:payload}));
+}
+
+/** Run a read-only dry-run probe for a local custom ACP worker on a connected Node. */
+export function probeNodeAcpWorker(
+  nodeId: string,
+  payload: Parameters<typeof controlHttp.probeAcpWorker.request>[0]['body'],
+  signal?: AbortSignal,
+) {
+  return requestJson(
+    controlHttp.probeAcpWorker.request({ params: { node_id: nodeId }, body: payload }),
+    signal,
+  );
 }
 
 /** Create or update one local custom ACP worker runtime on a connected Node. */
@@ -663,8 +701,13 @@ export async function createNodeAgent(nodeId: string, next: NodeAgentCreateReque
  * Args:
  *   signal: Cancels reads superseded by a connection change.
  */
-export async function getAgentDetailState(agentId: string, signal?: AbortSignal, view: boolean | "saved" | "models" = false): Promise<AgentDetailState> {
-  const result = await requestJson(controlHttp.settings.request(agentId,view), signal);
+export async function getAgentDetailState(
+  agentId: string,
+  signal?: AbortSignal,
+  view: boolean | "saved" | "models" = false,
+  refresh = false,
+): Promise<AgentDetailState> {
+  const result = await requestJson(controlHttp.settings.request(agentId, view, refresh), signal);
   const config = normalizeAgentConfigResponse(result.config);
   const display = result.display.data;
   const liveModels = result.live_models ?? null;
@@ -682,6 +725,9 @@ export async function getAgentDetailState(agentId: string, signal?: AbortSignal,
         ...(liveModels?.tool_approval_model !== undefined ? { tool_approval_model: liveModels.tool_approval_model } : {}),
         ...(liveModels?.worker_runtimes ? { worker_runtimes: liveModels.worker_runtimes } : {}),
         ...(liveModels?.main_runtimes ? { main_runtimes: liveModels.main_runtimes } : {}),
+        ...((liveModels?.guardrail ?? display?.guardrail) !== undefined
+          ? { guardrail: liveModels?.guardrail ?? display?.guardrail ?? null }
+          : {}),
         tools: display?.tools ?? config.tool_allowlist.map(name => ({name, description: ""})),
         skills: display?.skills.map(skill => ({...skill,description:skill.description ?? ""})) ?? config.skills.map(name => ({name, description: ""})),
         features: display?.features.map(feature => ({...feature, label_i18n:feature.label_i18n ?? "", help_i18n:feature.help_i18n ?? "", default_on: feature.enabled ?? false, available: false, requires: {features: [], tools: [], skills: []}})) ??

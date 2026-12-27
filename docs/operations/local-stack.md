@@ -17,7 +17,7 @@ docker run -d \
 ```
 
 - **首次初始化管理员**：全新空库（尚无真人账号且未初始化组织）首次访问 `/`、`/login` 或 `/register` 时自动进入一次性 `/setup` 页面创建管理员并登录，完成后永久关闭；也可提前执行 `pnpm im init-admin` 跳过该向导。
-- **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端下载与连接入口；公网暴露须使用 HTTPS 反向代理。
+- **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端与 Unix 后台节点（`/install.sh`）下载与连接入口；公网暴露须使用 HTTPS 反向代理，公网明文 HTTP 始终拒绝开放任何安装入口。
 - **官方下载清单回退**：未配置 `IM_NODE_RELEASE_DIR` 与 `IM_RELEASE_BASE_URL` 时，IM 默认非阻塞同步官方 GitHub Release 清单并经 `parseReleaseManifest` 校验，离线环境优雅降级且可设 `IM_OFFICIAL_RELEASE_FALLBACK=0` 关闭；配置本地目录时本地清单始终优先。新装优先使用同版 Release 附带的 `docker-compose.yml`。官方桌面迁移包与该文件均固定同一镜像摘要。若用[源码模板](../../docker-compose.yml)或未绑定镜像的自建包，请先导出 `CREWDEN_IM_IMAGE`，该变量也可显式覆盖默认值。
 
 ### 使用统计（可选）
@@ -93,6 +93,39 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 
 首次使用私有源时从 IM 安装这个私有包；若电脑已有只信任官方源的通用包，先覆盖安装一次私有包。`desktop-defaults.json` 随安装器提供稳定信任根，后续 `vX.Y.Z/` 或源码候选 `node-<40 位 SHA>/` 都使用这个根。公网或官方域名使用 HTTPS；私网明文 HTTP 需要受支持的私网 IP 或 `.local` 主机和 `IM_ALLOW_PRIVATE_HTTP=1`。使用独立静态服务器的内网也可将下载目录指向其静态根，使用实际镜像基址运行同一发布命令，并以 IM_PUBLIC_URL 或 --im-url 指定运行中 IM 的地址。
 
+#### 在内网 IM 上按需发布 Unix Headless Node 离线包（可选平台子集）
+
+纯离线或私有源内网部署支持按需单独构建并发布四平台自包含 Unix Headless Node（`headless-linux-x64`、`headless-linux-arm64`、`headless-darwin-arm64`、`headless-darwin-x64`），可只构建和发布团队实际使用的子集（例如仅 Windows Desktop + `headless-linux-x64`，不构建也不发布 macOS）。
+
+在匹配目标系统与架构的构建机（或对应架构容器）完成 `pnpm install --frozen-lockfile && pnpm build` 后，按需执行单个平台的离线构建：
+
+```bash
+python3 scripts/build-headless-archives.py \
+  --platform headless-linux-x64 \
+  --version 2.3.0 \
+  --base-url http://192.168.1.10:8011/downloads/ \
+  --versioned-release-base \
+  --out-dir dist/headless-release
+```
+
+将产物目录传至运行中的 IM 主机（或静态源主机），使用统一私有发布器发布所选平台（同一版本目录可分批追加不同平台，也可用 `--unpublish` 单独撤回某一平台而不影响其他平台）：
+
+```bash
+python3 scripts/publish-private-release.py \
+  --source /srv/crewden/incoming/headless-release \
+  --download-dir /srv/crewden/downloads \
+  --manifest-dir /srv/crewden/manifests \
+  --base-url http://192.168.1.10:8011/downloads/ \
+  --im-url http://192.168.1.10:8011
+
+# 仅撤回某一平台（不影响其余已发布平台）：
+python3 scripts/publish-private-release.py \
+  --unpublish headless-darwin-arm64 \
+  --manifest-dir /srv/crewden/manifests
+```
+
+目标内网机器无需预装 Node.js / pnpm 且无需外网访问，直接执行内网 IM 页面展示的 `curl ... /install.sh` 命令即可完成自动架构识别、完整性校验、绑定上线及后续从同一受信私有源的离线热更新。
+
 ## 发布首次安装包
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。
@@ -103,7 +136,11 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 
 安装包工作流用 skopeo 匿名读取官方 GHCR 版本索引，逐个核对 Linux amd64 和 arm64 配置中的版本、源码仓库和提交。缺失或不匹配时停止，检查镜像可见性、版本和实际构建提交。两端桌面归档与发行 Compose 固定相同索引摘要，Release 说明列出该引用。正式验证须从发行物核对摘要并完成全新安装与导出启动，PR 的本地镜像仅验证容器行为。
 
+镜像校验通过后，Node 候选与平台构建并行执行。发布作业只使用本次运行中通过测试的 Node 工件，按候选作业输出的 ID 下载，复核安装包和候选清单的 SHA-256。仅重跑发布作业时继续使用原工件。如果工件过期、缺失或校验失败，先核对原始失败，再重跑 node-candidate 及其下游。不得手动替换包或跳过验证。
+
 选择已通过 CI 的完整源码 SHA，在 [Publish Node installer](../../.github/workflows/node-release.yml) 工作流中显式填写 `commit` 与 `version`。版本采用 `X.Y.Z`（例如 `0.2.0`，不含 `v` 前缀）；版本未确定时先确认，不用 SHA 代替、不自动递增。工作流构建并测试固定源码，再发布标题 `Nano Node vX.Y.Z`、tag `vX.Y.Z` 及资产 `nano-node.tgz`。支持 Windows 的源码还会构建 `Crewden-Setup-x64.exe`、`windows-x64.json`、`windows-runtime-x64.zip` 和 `windows-app-x64.zip`。源码 SHA 保留在 Release 说明和清单的 `source_commit`，清单 `version` 为版本号。同一版本不能覆盖；现有 `node-<SHA>` Release 不改名、不删除，仍可由旧清单安装。
+
+从 develop 手动发布同一 SHA 时，开启 `/Users/Shared/nano-ios-live/release-enabled` 的 Mini 会优先等待正在执行的 PR 结束。发布构建进程在 Mini 的操作员 SSH 会话里启动，重启后运行 `ssh mini 'cd /Users/Shared/nano-ios-live && nohup /usr/bin/python3 -IB release_worker.py </dev/null >release-session.log 2>&1 &'`。调度器通过本机用户专用套接字只传任务编号。进程离线、两分钟内未接单或机器资源不足则使用云端。接单后在 NanoCI 独立临时目录编译和打包，用未发布的草稿 `release-<run>-<attempt>-staging` 传输，按资产 ID 和 SHA-256 校验。macOS 15 对同一 DMG 做启动与生命周期验证。编译、测试或校验失败均阻止发布。确认工件已上传后可删除该次传输草稿。签名、公证和发布权限留在原工作流。单独获准同步 latest 时，选择安装包工作流的 `promote_latest`，在匿名校验后复制同一镜像摘要。
 
 桌面发行须显式选择 `usage_distribution`。选择 `disabled` 不携带统计配置。选择 `enabled` 前，在 GitHub Actions 仓库变量配置 `CREWDEN_USAGE_RECEIVER_URL`（规范化 HTTPS 地址、小写主机、无默认端口、路径为 `/im/v1/usage/ingest`）与 `CREWDEN_USAGE_WRITE_TOKEN`（与接收 IM 一致的 1–512 位可打印非空白 ASCII）。该写入值随包公开，严禁复用业务凭据。Mac 与 Windows 官方渠道均为 `official`。PR 构建只用测试域名与测试值，单独手动候选默认关闭。
 

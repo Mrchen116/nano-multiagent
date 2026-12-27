@@ -16,9 +16,11 @@ import {
 } from '@nano/product-contracts';
 import { lifecycle } from './agent-lifecycle.js';
 import { requireSettingsNodeOnline } from './agent-settings.js';
+import { canAgentAccessConversation } from './collaboration.js';
 import { all, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import type { EventSourceService } from './event-sources.js';
 import { agentAvailable, canAccessSpace, ownerAccount } from './identity.js';
+import { paPrincipal } from './pa-principal.js';
 
 const FORBIDDEN_CREDENTIAL_KEYS = new Set([
   'secret',
@@ -158,7 +160,7 @@ export class EventSourceProposals {
     ) {
       fail(409, 'proposal_owner_chat_unavailable');
     }
-    return { profile, cid, owner, sender };
+    return { profile, cid, owner, sender, binding };
   }
 
   private toView(row: Row): ChatEventSourceProposal {
@@ -217,7 +219,7 @@ export class EventSourceProposals {
 
     const { db, messaging } = this.ctx;
     const result = transaction(db, () => {
-      const { profile, cid, owner, sender } = this.destination(input.agent_id, conn.node_id, conn.node_epoch, true);
+      const { profile, cid, owner, sender, binding } = this.destination(input.agent_id, conn.node_id, conn.node_epoch, true);
       if (lifecycle(db, input.agent_id).desired !== 'enabled') fail(409, 'agent_lifecycle_revoked');
 
       const previous = one(db, 'SELECT * FROM event_source_proposals WHERE agent_id=? AND request_key=?', input.agent_id, input.request_key);
@@ -233,7 +235,8 @@ export class EventSourceProposals {
         };
       }
 
-      // Verify provenance: source_message_id must be authored directly by the owner user (excluding PA-represented messages).
+      // Verify provenance: source_message_id must reside in a same-space conversation that the target Agent participates in and can receive,
+      // authored directly by the owner user (excluding send_user_message delegation) or—for non-PA Global Agents—by the owner's verified PA.
       const sourceMsg = one(
         db,
         `SELECT m.id, m.sender_user_id, m.sender_type, m.conversation_id, c.space_id
@@ -241,11 +244,30 @@ export class EventSourceProposals {
          WHERE m.id=?`,
         input.source_message_id,
       );
-      const isPaRepresented = Boolean(
+      const sourceConv = sourceMsg ? one(db, 'SELECT * FROM conversations WHERE id=?', sourceMsg.conversation_id) : undefined;
+      const isPaDelegatedAsOwner = Boolean(
         one(db, 'SELECT 1 FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL', input.source_message_id),
       );
-      if (!sourceMsg || sourceMsg.sender_type !== 'user' || sourceMsg.sender_user_id !== owner || isPaRepresented) {
-        fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送的消息触发。' });
+      const isParticipantAndAccessible = Boolean(
+        sourceMsg
+        && sourceConv
+        && one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', sourceMsg.conversation_id, sender)
+        && (binding
+          ? Boolean(this.ctx.personal?.sourceAllowed(binding, String(sourceMsg.conversation_id), 'read'))
+          : canAgentAccessConversation(db, profile, sourceConv)),
+      );
+      const isDirectOwnerMessage = Boolean(
+        sourceMsg && sourceMsg.sender_type === 'user' && sourceMsg.sender_user_id === owner && !isPaDelegatedAsOwner,
+      );
+      const isVerifiedOwnerPaMessage = Boolean(
+        !binding
+        && sourceMsg
+        && sourceMsg.sender_type === 'agent'
+        && !isPaDelegatedAsOwner
+        && paPrincipal(db, String(sourceMsg.conversation_id), String(sourceMsg.id))?.id === owner,
+      );
+      if (!sourceMsg || !isParticipantAndAccessible || (!isDirectOwnerMessage && !isVerifiedOwnerPaMessage)) {
+        fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送，或由主人的 PA 在该助手参与的会话中转达。' });
       }
       if (sourceMsg.space_id !== profile.space_id) {
         fail(403, 'proposal_space_mismatch');

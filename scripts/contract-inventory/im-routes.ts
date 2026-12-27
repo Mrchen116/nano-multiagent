@@ -80,7 +80,8 @@ export async function inventoryImRoutes(requests: readonly ImRequest[] = []) {
       try {
         opening = createServer({
           publicUrl: 'http://127.0.0.1',
-          dbPath: join(directory, profile + '.sqlite'),
+          // Route registration needs an isolated schema per profile, without persisting five empty databases.
+          dbPath: ':memory:',
           uploadDir: join(directory, 'uploads'),
           downloadDir: flags.downloads ? directory : '',
           releaseBaseUrl: flags.release ? 'https://publisher.invalid' : '',

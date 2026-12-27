@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { builtinSkillsRoot } from '@nano/personal-assistant';
 import type { EvaluationLimits } from '@nano/product-contracts';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import type { Context } from '@deepseek-ai/cordis';
 import { expect, it, onTestFinished } from 'vitest';
-import { connectEvaluationControl } from '../lib/evaluation/control.js';
+import { evaluationEndpoint, connectEvaluationControl } from '../lib/evaluation/control.js';
 import { apply as applyEvaluation } from '../lib/evaluation/dolphinbench-runtime.js';
 import { createNanoProduct } from '../../../evals/memory/nano-product.js';
 import { NanoDolphinBenchController } from '../lib/evaluation.js';
@@ -325,13 +326,14 @@ it('rolls back partial MCP registration and shares mount, replacement and dispos
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const { scriptPath, callsLogPath } = await createMockMcpServerScript(dir);
   const app = { command: process.execPath, args: [scriptPath], env: { MOCK_MCP_LOG: callsLogPath } };
-  const socket = join(dir, 'control');
+  const endpoint = evaluationEndpoint(dir);
   const registered = new Set<string>();
   let fail = true;
   const disposers: Array<() => unknown> = [];
   const stop = async () => { await Promise.all(disposers.splice(0).map(dispose => dispose())); };
   onTestFinished(stop);
-  applyEvaluation({
+  if (endpoint.token) process.env.NANO_EVAL_PIPE_TOKEN = endpoint.token;
+  await applyEvaluation({
     on() {}, effect: (start: () => () => unknown) => disposers.push(start()), nanoKnowledge: { dreaming: {} },
     tools: { guard() {}, register(tool: { name: string }) {
       if (fail && tool.name === 'place_coffee_order') throw Error('registration failed');
@@ -340,11 +342,19 @@ it('rolls back partial MCP registration and shares mount, replacement and dispos
       return () => registered.delete(tool.name);
     } },
   } as unknown as Context, {
-    socket, workspace: dir, audit: dir, builtinSkillsRoot: dir, stage: 'test', agentId: 'agent', ownerId: 'owner',
+    socket: endpoint.path, workspace: dir, audit: dir, builtinSkillsRoot: dir, stage: 'test', agentId: 'agent', ownerId: 'owner',
     rootSessionId: 'root', conversationId: 'chat', limits: testLimits, startTime: 0, allowConversationSearch: false, saveRawRequests: false,
   });
-  const first = await connectEvaluationControl(socket, 5000);
-  const second = await connectEvaluationControl(socket, 5000);
+  if (endpoint.token) {
+    expect(process.env.NANO_EVAL_PIPE_TOKEN).toBeUndefined();
+    const stranger = createConnection(endpoint.path);
+    const closed = once(stranger, 'close');
+    stranger.write('x'.repeat(endpoint.token.length));
+    await closed;
+    expect(registered.size).toBe(0);
+  }
+  const first = await connectEvaluationControl(endpoint, 5000);
+  const second = await connectEvaluationControl(endpoint, 5000);
   const pids = async () => (await readFile(callsLogPath + '.pids', 'utf8')).trim().split('\n').map(Number);
   const exited = (pid: number) => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
   const rejected = { ...app, env: { ...app.env, MOCK_REJECT_HANDSHAKE: '1' } };

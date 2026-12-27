@@ -5,7 +5,17 @@ import { existsSync, readdirSync } from 'node:fs';
 import { cp, lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SessionBinding } from '../index.js';
+import { RuntimeClient } from '../client.js';
+import type { EvaluationEndpoint } from './control.js';
 import type { RpcPeer } from '../rpc.js';
+
+/** Pass a one-use pipe credential to the child, never to archived profile patches or later inspectors. */
+export function startEvaluationClient(endpoint: EvaluationEndpoint, options: ConstructorParameters<typeof RuntimeClient>[0]) {
+  if (!endpoint.token) return new RuntimeClient(options);
+  const env: NodeJS.ProcessEnv = {...options.env, NANO_EVAL_PIPE_TOKEN: endpoint.token};
+  try { return new RuntimeClient({...options, env}); }
+  finally { delete env.NANO_EVAL_PIPE_TOKEN; }
+}
 
 export interface EvaluationIdentity {
   nodeId: string;
@@ -95,7 +105,7 @@ export async function copyPreparedMemory(sourceWorkspace: string, targetWorkspac
   };
   await check(source);
   await mkdir(join(targetWorkspace, '.nanoassistant/maintenance'), { recursive: true });
-  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: path => !path.split('/').includes('.git') });
+  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: path => !path.split(/[\\/]/).includes('.git') });
   const metadata = join(sourceWorkspace, '.nanoassistant/maintenance/documents.json');
   if (documents === 'required' || existsSync(metadata)) {
     await cp(metadata, join(targetWorkspace, '.nanoassistant/maintenance/documents.json'));

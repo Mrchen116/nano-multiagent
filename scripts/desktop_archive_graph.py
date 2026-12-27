@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 # Drop these edges only from the CLI's alternate profiles. Another importer still retains them.
@@ -57,13 +58,14 @@ def digest_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def tracked_release_assets(root: Path):
+def tracked_release_assets(root: Path, *, include_im_assets: bool = True):
     assets = [
-        "apps/im-server/assets",
         "packages/dsh-integration/assets",
         "packages/dsh-integration/cordis.patch.yml",
         "packages/personal-assistant/assets",
     ]
+    if include_im_assets:
+        assets.insert(0, "apps/im-server/assets")
     paths = (
         subprocess.check_output(["git", "ls-files", "-z", "--", *assets], cwd=root)
         .decode("utf-8")
@@ -77,7 +79,12 @@ def file_metadata(path: Path):
 
 
 def write_split_manifest(
-    path: Path, descriptor: Path, platform: str, base: str, release, installer
+    path: Path,
+    descriptor: Path,
+    platform: str,
+    base: str,
+    release,
+    installer=None,
 ):
     """Write the common public pointer for a published split archive descriptor."""
     manifest = {
@@ -88,7 +95,7 @@ def write_split_manifest(
         "pnpm_version": "11.7.0",
         **file_metadata(descriptor),
         "download_url": base + descriptor.name,
-        "installer": installer,
+        **({"installer": installer} if installer is not None else {}),
     }
     path.write_bytes(encoded(manifest))
     return manifest
@@ -106,6 +113,23 @@ def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
     return tuple(tokens)
 
 
+def windows_extended_path(path: Path | str, *, is_windows: bool | None = None) -> str:
+    """Return a Windows `\\\\?\\` extended-length path on NT so paths >260 chars stay accessible."""
+    raw = os.fspath(path)
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if not is_windows or raw.startswith("\\\\?\\"):
+        return raw
+    normalized = os.path.abspath(raw) if os.name == "nt" else raw.replace("/", "\\")
+    if normalized.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + normalized[2:]
+    return "\\\\?\\" + normalized
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def collect_files(source: Path, prefix: str, foreign_parts: set[str]):
     symbols = (
         ".pdb",
@@ -120,14 +144,17 @@ def collect_files(source: Path, prefix: str, foreign_parts: set[str]):
         ".cts.map",
         ".css.map",
     )
-    for directory, dirs, entries in os.walk(source):
+    walk_root = Path(windows_extended_path(source))
+    for directory, dirs, entries in os.walk(walk_root, onerror=_raise_walk_error):
         dirs[:] = [d for d in dirs if d != ".bin"]
         for name in entries:
             path = Path(directory) / name
-            relative = path.relative_to(source)
+            relative = path.relative_to(walk_root)
             if any(part in foreign_parts for part in relative.parts):
                 continue
-            if path.is_file() and not name.lower().endswith(symbols):
+            # Use os.stat directly so unreadable or >MAX_PATH entries fail loudly instead of silently returning False.
+            mode = os.stat(path).st_mode
+            if stat.S_ISREG(mode) and not name.lower().endswith(symbols):
                 yield f"{prefix}/{relative.as_posix()}", path
 
 
@@ -150,13 +177,23 @@ def store_path(package: Path, store: Path) -> str:
     return "p/" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-def build_graph(root: Path, store: Path, foreign_parts: set[str]):
+def build_graph(
+    root: Path,
+    store: Path,
+    foreign_parts: set[str],
+    *,
+    roots: list[Path] | None = None,
+):
     """Collect app files, runtime files and package labels for the Node workspace."""
     app, runtime, local_links, external_links, groups = {}, {}, {}, {}, {}
     visited = set()
     store_candidates: dict[str, list[tuple[str, str]]] = {}
     dsh_web_prefixes: list[str] = []
-    pending = [root / "apps/node", root / "apps/im-server"]
+    pending = (
+        list(roots)
+        if roots is not None
+        else [root / "apps/node", root / "apps/im-server"]
+    )
     while pending:
         package = pending.pop().resolve()
         if package in visited:
@@ -187,7 +224,9 @@ def build_graph(root: Path, store: Path, foreign_parts: set[str]):
         else:
             prefix = package.relative_to(root).as_posix()
             app[f"{prefix}/package.json"] = package / "package.json"
-            app.update(collect_files(package / "lib", f"{prefix}/lib", foreign_parts))
+            lib_dir = package / "lib"
+            if lib_dir.is_dir():
+                app.update(collect_files(lib_dir, f"{prefix}/lib", foreign_parts))
             for name in info.get("dependencies", {}):
                 target = (package / "node_modules" / name).resolve(strict=True)
                 local_links[f"{prefix}/node_modules/{name}"] = (

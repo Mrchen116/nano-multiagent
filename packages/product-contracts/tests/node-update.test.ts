@@ -182,4 +182,70 @@ it('accepts self-hosted release_base_url only when explicitly trusted and within
       allowPrivateHttpReleaseBase: true,
     }),
   ).toEqual(selfHostedWinDesktop);
+
+  // requireTrustedReleaseBase blocks silent fallback to official GitHub releases.
+  expect(
+    parseReleaseManifest(release, {
+      trustedReleaseBaseUrls: ['http://10.24.8.15:9000/releases'],
+      allowPrivateHttpReleaseBase: true,
+      requireTrustedReleaseBase: true,
+    }),
+  ).toBeNull();
+});
+
+it('validates all four self-contained headless Unix manifests and enforces private source constraints', () => {
+  const privateRoot = 'http://10.24.8.15:8011/downloads';
+  const privateBase = `${privateRoot}/v1.2.3/`;
+  const opts = {
+    trustedReleaseBaseUrls: [privateRoot],
+    allowPrivateHttpReleaseBase: true,
+    requireTrustedReleaseBase: true,
+  };
+  for (const platform of [
+    'headless-linux-x64',
+    'headless-linux-arm64',
+    'headless-darwin-arm64',
+    'headless-darwin-x64',
+  ] as const) {
+    const pkg = `${platform}.json`;
+    const manifest = {
+      version: '1.2.3',
+      source_commit: 'a'.repeat(40),
+      sha256: 'b'.repeat(64),
+      size: 1024,
+      node_major: 24,
+      pnpm_version: '11.7.0',
+      updater_protocol: 1,
+      data_epoch: 1,
+      platform,
+      package: pkg,
+      release_base_url: privateBase,
+      download_url: privateBase + pkg,
+    };
+    expect(parseReleaseManifest(manifest, opts)).toEqual(manifest);
+    // Reject desktop-only fields on headless manifests.
+    expect(parseReleaseManifest({ ...manifest, shell_protocol: 1 }, opts)).toBeNull();
+    expect(
+      parseReleaseManifest(
+        {
+          ...manifest,
+          installer: { download_url: privateBase + 'x.dmg', size: 100, sha256: 'c'.repeat(64) },
+        },
+        opts,
+      ),
+    ).toBeNull();
+    // Reject omitted release_base_url when requireTrustedReleaseBase is enabled.
+    const officialManifest = {
+      ...manifest,
+      release_base_url: undefined,
+      download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/${pkg}`,
+    };
+    expect(parseReleaseManifest(officialManifest, opts)).toBeNull();
+    // Official GitHub URL still parses when requireTrustedReleaseBase is not set.
+    expect(parseReleaseManifest(officialManifest)).toEqual({
+      ...manifest,
+      release_base_url: undefined,
+      download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/${pkg}`,
+    });
+  }
 });

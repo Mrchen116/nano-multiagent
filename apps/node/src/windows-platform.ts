@@ -9,6 +9,19 @@ const exec = promisify(execFile);
 const standardHost = fileURLToPath(new URL('./GatewayHost.exe', import.meta.url));
 const desktopHost = fileURLToPath(new URL('./DesktopGatewayHost.exe', import.meta.url));
 
+/** Compute the Windows host `stop` exec timeout from configured shutdown grace seconds.
+ *
+ * Args:
+ *   graceSeconds: Configured `gateway.shutdown_grace_seconds` value.
+ *
+ * Returns:
+ *   Bounded timeout in milliseconds covering pipe connect (5s), grace wait, Job drain (5s), and Task Scheduler release (10s).
+ */
+export function windowsStopTimeoutMs(graceSeconds: number): number {
+  const graceMs = Number.isFinite(graceSeconds) && graceSeconds > 0 ? Math.ceil(graceSeconds * 1000) : 15_000;
+  return Math.max(30_000, graceMs + 25_000);
+}
+
 /** Bounded CLI timeouts for non-interactive Windows host adapter commands (`0` disables timeout for dialogs/daemons). */
 export function windowsHostTimeoutMs(name: WindowsHostCommand): number {
   switch (name) {

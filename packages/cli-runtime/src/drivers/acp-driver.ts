@@ -1,78 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { cliSearchPath, mergeCliEnvironment } from './cli-environment.js';
 import { isDeepStrictEqual } from 'node:util';
-import type { ResolvedAcpWorkerLaunchConfig, WorkerModelOption, WorkUsage } from '@nano/product-contracts';
 import { CliProcess, acknowledged } from './cli-process.js';
-import { hostedWorkerMcp, identifyHostedAcpTool, type WorkerMcpLaunch, type WorkerPermissionHandler } from './worker-permissions.js';
+import { hostedWorkerMcp, identifyHostedAcpTool, type HostedMcpServerSpec } from './worker-permissions.js';
 import { isNativeSubagentToolName } from './auth-probe.js';
+import {
+  ACP_PERMISSION_WAIT_MAX_RETRIES,
+  ACP_PERMISSION_WAIT_RETRY_DELAYS_MS,
+  ANTIGRAVITY_STARTUP_MAX_ATTEMPTS,
+  ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS,
+  AntigravityDegradedStartupError,
+  assertAcpModeSupported,
+  buildAcpMcpServers,
+  buildAcpTurnUsage,
+  extractAcpConfigOptions,
+  extractUpdatedAcpModel,
+  formatAcpUnexpectedExitError,
+  formatAntigravityMissingModeError,
+  formatDetails,
+  insertDeferredPromptOrdered,
+  isAcpPermissionWaitPromptError,
+  mergeTrackedAcpToolUpdate,
+  normalizeAcpAuthError,
+  normalizeAcpToolName,
+  sanitizeAcpToolOutput,
+  sleepWithSignal,
+  type AcpSessionSetup,
+  type AcpTurnStats,
+  type DeferredAcpPrompt,
+  type TrackedAcpTool,
+} from './acp-driver-helpers.js';
 import type { CliEndState, CliWorkerOptions, TurnEvents } from './drivers.js';
 
 const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
-const ACP_MAX_TOOL_TEXT = 16_000;
 
 const tokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-function formatDetails(subject: string, fields: Record<string, unknown>) {
-  return `${subject} ${JSON.stringify(Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null)))}`;
-}
-
-function normalizeAcpToolName(title?: string, kind?: string) {
-  const trimmed = title?.trim();
-  if (trimmed) {
-    return (
-      trimmed
-        .replace(/^Run(?:ning)?\s+/i, '')
-        .replace(/\?$/, '')
-        .trim() || trimmed
-    );
-  }
-  return typeof kind === 'string' && kind.trim() ? kind.trim() : undefined;
-}
-
-function sanitizeAcpToolOutput(value: unknown, redact?: (text: string) => string): unknown {
-  if (typeof value === 'string') {
-    if (/^data:image\//i.test(value)) return '[image omitted]';
-    const clean = redact ? redact(value) : value;
-    return clean.length > ACP_MAX_TOOL_TEXT ? `${clean.slice(0, ACP_MAX_TOOL_TEXT)}…` : clean;
-  }
-  if (Array.isArray(value)) return value.map(item => sanitizeAcpToolOutput(item, redact));
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    if (record.type === 'content' && record.content !== undefined) {
-      return sanitizeAcpToolOutput(record.content, redact);
-    }
-    if (record.type === 'image') return { type: 'image', omitted: true };
-    return Object.fromEntries(
-      Object.entries(record).map(([key, item]) => [
-        key,
-        key === 'data' && typeof record.mimeType === 'string' && record.mimeType.startsWith('image/')
-          ? '[image omitted]'
-          : sanitizeAcpToolOutput(item, redact),
-      ]),
-    );
-  }
-  return value;
-}
-
-function normalizeAcpAuthError(error: unknown, displayName: string, isAntigravity: boolean, redact?: (text: string) => string): Error {
-  const code = (error as { code?: unknown } | null)?.code;
-  const rawMessage = error instanceof Error ? error.message : String(error);
-  const message = redact ? redact(rawMessage) : rawMessage;
-  if (
-    code === -32000 ||
-    /No browser is available here|not logged in|not signed in|sign in|unauthorized|authentication required|invalid api key/i.test(
-      message,
-    )
-  ) {
-    return new Error(
-      isAntigravity
-        ? `Antigravity CLI is not signed in on this machine: ${message}`
-        : `${displayName} is not signed in or authentication failed on this node (complete login in the node terminal or verify custom env): ${message}`,
-    );
-  }
-  return error instanceof Error && message === rawMessage ? error : new Error(message);
-}
 
 interface AcpPromptResult {
   stopReason?: string;
@@ -81,15 +44,6 @@ interface AcpPromptResult {
     outputTokens?: unknown;
     cachedReadTokens?: unknown;
   };
-}
-
-interface TrackedAcpTool {
-  name: string;
-  explicitName?: string;
-  title?: string;
-  kind?: string;
-  rawInput?: Record<string, unknown>;
-  locations?: { path?: string }[];
 }
 
 export interface AcpV1DriverParams {
@@ -112,6 +66,35 @@ export interface AcpV1DriverParams {
 
 /** Shared ACP v1 stdio JSON-RPC worker runtime used by built-in Antigravity and local custom `acp:<slug>` engines. */
 export async function runAcpV1Worker(params: AcpV1DriverParams) {
+  const hosted = hostedWorkerMcp(
+    params.options.mcp,
+    params.options.computer,
+    params.options.plugins,
+    params.options.thread,
+    params.options.hostMcp,
+  );
+  const maxAttempts = params.isAntigravity && params.mode ? ANTIGRAVITY_STARTUP_MAX_ATTEMPTS : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    params.options.signal?.throwIfAborted();
+    try {
+      return await startAcpV1Attempt(params, hosted);
+    } catch (error) {
+      if (!(error instanceof AntigravityDegradedStartupError)) {
+        throw error;
+      }
+      if (attempt >= maxAttempts) {
+        throw formatAntigravityMissingModeError(params.mode!, error.availableModes, attempt);
+      }
+      const delayMs = ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS[
+        Math.min(attempt - 1, ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS.length - 1)
+      ]!;
+      await sleepWithSignal(delayMs, params.options.signal);
+    }
+  }
+  throw new Error(`${params.displayName} startup failed unexpectedly`);
+}
+
+async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpServerSpec[]) {
   const {
     options,
     executable,
@@ -125,13 +108,6 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     redact,
   } = params;
 
-  const hosted = hostedWorkerMcp(
-    options.mcp,
-    options.computer,
-    options.plugins,
-    options.thread,
-    options.hostMcp,
-  );
   const proc = new CliProcess(executable, args, options.cwd, {
     signal: options.signal,
     onActivity: options.onActivity,
@@ -153,6 +129,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
 
   let sessionId = options.sessionId ?? '';
   let nextId = 0;
+  let nextPromptSeq = 0;
   let msgSeq = 0;
   let model: string | undefined;
   let supportsAppend = false;
@@ -160,13 +137,105 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   let stopping = false;
   let inFlightPrompts = 0;
   let assistantDraft = '';
+  let thoughtDraft = '';
   let lastAssistantText = '';
   const trackedTools = new Map<string, TrackedAcpTool>();
   const settledToolIds = new Set<string>();
+  const pendingPermissionIds = new Set<string | number>();
+  const deferredPrompts: DeferredAcpPrompt[] = [];
+  let deferredFlushTimer: NodeJS.Timeout | undefined;
+  let flushingDeferred = false;
 
-  const freshStats = () => ({
-    contextUsed: undefined as number | undefined,
-    contextWindow: undefined as number | undefined,
+  const clearDeferredPrompts = () => {
+    deferredPrompts.length = 0;
+    if (deferredFlushTimer) {
+      clearTimeout(deferredFlushTimer);
+      deferredFlushTimer = undefined;
+    }
+  };
+
+  const hasFlushableDeferred = () => {
+    const head = deferredPrompts[0];
+    return Boolean(head && !head.parked);
+  };
+
+  const unparkDeferredPrompts = () => {
+    for (const item of deferredPrompts) {
+      item.parked = false;
+      item.waitRetries = 0;
+    }
+  };
+
+  const scheduleDeferredFlush = (delayMs: number) => {
+    if (stopping || proc.ended || pendingPermissionIds.size > 0 || !hasFlushableDeferred()) return;
+    if (deferredFlushTimer) {
+      clearTimeout(deferredFlushTimer);
+      deferredFlushTimer = undefined;
+    }
+    if (delayMs <= 0) {
+      void flushDeferredPrompts();
+      return;
+    }
+    deferredFlushTimer = setTimeout(() => {
+      deferredFlushTimer = undefined;
+      void flushDeferredPrompts();
+    }, delayMs);
+    deferredFlushTimer.unref();
+  };
+
+  async function dispatchPrompt(entry: { seq: number; turnId: string; wireText: string; waitRetries: number }): Promise<void> {
+    const rpcId = ++nextId;
+    inFlightPrompts++;
+    try {
+      const { response } = await proc.sendRequest<AcpPromptResult>(rpcId, {
+        jsonrpc: '2.0',
+        id: rpcId,
+        method: 'session/prompt',
+        params: { sessionId, prompt: [{ type: 'text', text: entry.wireText }] },
+      });
+      void response.then(
+        (result) => settlePrompt(entry.turnId, rpcId, { result }),
+        (error) =>
+          settlePrompt(entry.turnId, rpcId, {
+            error,
+            interrupted: stopping,
+            retryContext: { seq: entry.seq, wireText: entry.wireText, waitRetries: entry.waitRetries },
+          }),
+      );
+    } catch (error) {
+      settlePrompt(entry.turnId, rpcId, { error, interrupted: false });
+      throw error;
+    }
+  }
+
+  async function flushDeferredPrompts(): Promise<void> {
+    if (flushingDeferred) return;
+    flushingDeferred = true;
+    try {
+      while (!stopping && !proc.ended && pendingPermissionIds.size === 0 && hasFlushableDeferred()) {
+        const next = deferredPrompts[0]!;
+        if (events.active !== next.turnId) {
+          deferredPrompts.shift();
+          continue;
+        }
+        deferredPrompts.shift();
+        try {
+          await dispatchPrompt(next);
+        } catch {
+          break;
+        }
+      }
+    } finally {
+      flushingDeferred = false;
+      if (!stopping && !proc.ended && pendingPermissionIds.size === 0 && hasFlushableDeferred() && !deferredFlushTimer) {
+        void flushDeferredPrompts();
+      }
+    }
+  }
+
+  const freshStats = (): AcpTurnStats => ({
+    contextUsed: undefined,
+    contextWindow: undefined,
     totalInput: 0,
     totalOutput: 0,
     totalCacheRead: 0,
@@ -174,13 +243,25 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     allPromptsReportedTokens: true,
     allPromptsReportedCache: true,
     highestSettledId: 0,
-    outcome: undefined as { state: CliEndState; stopReason?: string; error?: string } | undefined,
+    outcome: undefined,
   });
   let stats = freshStats();
 
   const cleanText = (text: string) => (redact ? redact(text) : text);
 
+  const flushThought = () => {
+    if (!thoughtDraft || options.verification) {
+      thoughtDraft = '';
+      return;
+    }
+    const safe = cleanText(thoughtDraft).trim();
+    thoughtDraft = '';
+    if (!safe) return;
+    events.details.message(`thought:${++msgSeq}`, 'assistant', '', safe);
+  };
+
   const flushAssistant = () => {
+    flushThought();
     if (!assistantDraft) return;
     const safe = cleanText(assistantDraft);
     lastAssistantText = safe;
@@ -200,28 +281,48 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     trackedTools.clear();
   };
 
-  const buildTurnUsage = (): WorkUsage | null => {
-    const out: WorkUsage = {};
-    if (stats.contextUsed !== undefined) out.context_used = stats.contextUsed;
-    if (stats.contextWindow !== undefined) out.context_window = stats.contextWindow;
-    if (inFlightPrompts === 0 && stats.settledPrompts > 0 && stats.allPromptsReportedTokens) {
-      out.output = stats.totalOutput;
-      out.total_tokens = stats.totalInput + stats.totalOutput;
-      if (stats.allPromptsReportedCache) {
-        out.cache_read_tokens = stats.totalCacheRead;
-        out.cache_total_input_tokens = stats.totalInput;
-      }
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  };
+  const buildTurnUsage = () => buildAcpTurnUsage(stats, inFlightPrompts);
 
   function settlePrompt(
     turnId: string,
     rpcId: number,
-    reply: { result?: AcpPromptResult } | { error: unknown; interrupted: boolean },
+    reply:
+      | { result?: AcpPromptResult }
+      | { error: unknown; interrupted: boolean; retryContext?: { seq: number; wireText: string; waitRetries: number } },
   ) {
     inFlightPrompts = Math.max(0, inFlightPrompts - 1);
     if (events.active !== turnId) return;
+    if (
+      'error' in reply &&
+      !reply.interrupted &&
+      !stopping &&
+      !proc.ended &&
+      reply.retryContext &&
+      isAcpPermissionWaitPromptError(reply.error)
+    ) {
+      const stillHasRunningPrompt = inFlightPrompts > 0;
+      const canRetryNow = reply.retryContext.waitRetries < ACP_PERMISSION_WAIT_MAX_RETRIES;
+      if (stillHasRunningPrompt || pendingPermissionIds.size > 0 || canRetryNow) {
+        const parked = stillHasRunningPrompt && !canRetryNow && pendingPermissionIds.size === 0;
+        insertDeferredPromptOrdered(deferredPrompts, {
+          seq: reply.retryContext.seq,
+          turnId,
+          wireText: reply.retryContext.wireText,
+          waitRetries:
+            stillHasRunningPrompt && pendingPermissionIds.size > 0
+              ? reply.retryContext.waitRetries
+              : reply.retryContext.waitRetries + 1,
+          parked,
+        });
+        if (pendingPermissionIds.size === 0 && !parked && canRetryNow) {
+          const delayMs = ACP_PERMISSION_WAIT_RETRY_DELAYS_MS[
+            Math.min(reply.retryContext.waitRetries, ACP_PERMISSION_WAIT_RETRY_DELAYS_MS.length - 1)
+          ]!;
+          scheduleDeferredFlush(delayMs);
+        }
+        return;
+      }
+    }
     stats.settledPrompts++;
     const usage = 'error' in reply ? undefined : reply.result?.usage;
     if (usage && tokenCount(usage.inputTokens) && tokenCount(usage.outputTokens)) {
@@ -252,6 +353,16 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       }
     }
     if (inFlightPrompts > 0) return;
+    if (!stopping && !proc.ended && deferredPrompts.length > 0) {
+      // No prompt is still running in the CLI; release any orphaned permission wait without closing events.permissions.open.
+      for (const pid of [...pendingPermissionIds]) {
+        events.permissions.cancel(pid);
+        pendingPermissionIds.delete(pid);
+      }
+      unparkDeferredPrompts();
+      scheduleDeferredFlush(0);
+      return;
+    }
     flushAssistant();
     const outcome = stats.outcome;
     const state: CliEndState = stopping ? 'interrupted' : (outcome?.state ?? 'completed');
@@ -266,6 +377,8 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   }
 
   function endSessionTurn(state: CliEndState, text: string) {
+    clearDeferredPrompts();
+    pendingPermissionIds.clear();
     if (!events.active) return;
     settleOpenTools(state);
     events.end(events.active, state, cleanText(text), buildTurnUsage());
@@ -282,11 +395,15 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   };
 
   proc.onExit = (error) => {
+    clearDeferredPrompts();
+    pendingPermissionIds.clear();
     flushAssistant();
     if (events.active) {
       endSessionTurn(
         stopping ? 'interrupted' : 'failed',
-        normalizeAcpAuthError(error, displayName, isAntigravity, redact).message,
+        stopping
+          ? normalizeAcpAuthError(error, displayName, isAntigravity, redact).message
+          : formatAcpUnexpectedExitError(error, displayName, isAntigravity, redact).message,
       );
     }
   };
@@ -318,9 +435,12 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         };
         const allow = optionId('allow_once');
         const reject = optionId('reject_once');
-        const reply = (selectedId?: string) => {
+        const reply = (selectedId?: string): Promise<void> => {
           const outcome = selectedId ? { outcome: 'selected', optionId: selectedId } : { outcome: 'cancelled' };
-          if (!proc.ended) void proc.write({ jsonrpc: '2.0', id, result: { outcome } }).catch(console.error);
+          if (!proc.ended) {
+            return proc.write({ jsonrpc: '2.0', id, result: { outcome } }).catch(console.error);
+          }
+          return Promise.resolve();
         };
         const call = rawCall.toolCallId;
         if (
@@ -415,6 +535,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
           report(false, 'Missing target or tool arguments.');
           return;
         }
+        pendingPermissionIds.add(id);
         events.permissions.request(
           id,
           call,
@@ -424,8 +545,15 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
             summary,
           },
           (decision) => {
-            reply(decision.allow ? allow : reject);
+            const writePromise = reply(decision.allow ? allow : reject);
             if (!decision.allow || decision.report) report(decision.allow, decision.reason);
+            void writePromise.finally(() => {
+              pendingPermissionIds.delete(id);
+              if (!stopping && !proc.ended && pendingPermissionIds.size === 0 && deferredPrompts.length > 0) {
+                unparkDeferredPrompts();
+                scheduleDeferredFlush(0);
+              }
+            });
           },
         );
         return;
@@ -442,21 +570,28 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     const upd = msgParams?.update;
     if (!upd || typeof upd !== 'object') return;
     if (upd.sessionUpdate === 'config_option_update') {
-      const updatedModel =
-        upd.id === 'model' && typeof upd.currentValue === 'string'
-          ? upd.currentValue
-          : Array.isArray(upd.configOptions)
-            ? upd.configOptions.find((entry: { id?: string; currentValue?: unknown }) => entry?.id === 'model')
-                ?.currentValue
-            : undefined;
-      if (typeof updatedModel === 'string' && updatedModel) {
+      const updatedModel = extractUpdatedAcpModel(upd);
+      if (updatedModel) {
         model = updatedModel;
         events.details.model = model;
       }
     }
     if (!events.active) return;
     switch (upd.sessionUpdate) {
+      case 'agent_thought_chunk': {
+        // Capture ACP reasoning strictly for normal Work observability (never verification or chat replyText), matching T3 Code.
+        if (options.verification) break;
+        const chunk = upd.content?.text;
+        if (typeof chunk === 'string' && chunk.length > 0) {
+          thoughtDraft += chunk;
+          if (options.streamPartial !== false) {
+            options.onReasoningDelta?.(events.active, cleanText(chunk));
+          }
+        }
+        break;
+      }
       case 'agent_message_chunk': {
+        flushThought();
         const chunk = upd.content?.text;
         if (typeof chunk === 'string' && chunk.length > 0) {
           assistantDraft += chunk;
@@ -472,39 +607,16 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         if (!callId || settledToolIds.has(callId)) break;
         flushAssistant();
         const prev = trackedTools.get(callId);
-        const name =
-          prev?.name ??
-          (typeof upd.name === 'string' && upd.name ? upd.name : undefined) ??
-          (typeof upd.toolName === 'string' && upd.toolName ? upd.toolName : undefined) ??
-          normalizeAcpToolName(upd.title, upd.kind) ??
-          'tool';
-        const rawInput =
-          upd.rawInput !== undefined && typeof upd.rawInput === 'object' && upd.rawInput !== null
-            ? { ...prev?.rawInput, ...upd.rawInput }
-            : prev?.rawInput;
-        const entry: TrackedAcpTool = {
-          name,
-          explicitName: upd.name ?? upd.toolName ?? prev?.explicitName,
-          title: typeof upd.title === 'string' ? upd.title : prev?.title,
-          kind: typeof upd.kind === 'string' ? upd.kind : prev?.kind,
-          rawInput,
-          locations: Array.isArray(upd.locations) ? upd.locations : prev?.locations,
-        };
-        if (
-          (upd.rawInput && !isDeepStrictEqual(prev?.rawInput, rawInput)) ||
-          ((upd.name || upd.toolName) && (upd.name ?? upd.toolName) !== prev?.explicitName) ||
-          (upd.kind && upd.kind !== prev?.kind) ||
-          (upd.title && upd.title !== prev?.title) ||
-          (upd.locations && !isDeepStrictEqual(prev?.locations, upd.locations))
-        ) {
-          events.permissions.cancelCall(callId);
-        }
+        const { entry, changed } = mergeTrackedAcpToolUpdate(prev, upd, isDeepStrictEqual);
+        if (changed) events.permissions.cancelCall(callId);
         trackedTools.set(callId, entry);
-        const safeInput = rawInput ? (sanitizeAcpToolOutput(rawInput, redact) as Record<string, unknown>) : undefined;
-        if (!prev) events.details.toolStart(callId, name, safeInput);
+        const safeInput = entry.rawInput
+          ? (sanitizeAcpToolOutput(entry.rawInput, redact) as Record<string, unknown>)
+          : undefined;
+        if (!prev) events.details.toolStart(callId, entry.name, safeInput);
         if (upd.status === 'completed' || upd.status === 'failed' || upd.status === 'cancelled') {
           const rawOut = upd.content !== undefined ? upd.content : upd.rawOutput;
-          events.details.toolEnd(callId, name, sanitizeAcpToolOutput(rawOut, redact), upd.status !== 'completed', {
+          events.details.toolEnd(callId, entry.name, sanitizeAcpToolOutput(rawOut, redact), upd.status !== 'completed', {
             reason: upd.status === 'cancelled' ? 'interrupted' : undefined,
             args: safeInput,
           });
@@ -539,23 +651,11 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     });
     supportsAppend =
       isAntigravity && initialized?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-    const mcpServers = hosted
-      .filter(({ launch }) => Boolean(launch))
-      .map(({ server: name, launch }) => ({
-        name,
-        command: launch.command,
-        args: launch.args,
-        env: Object.entries(launch.env).map(([envName, value]) => ({ name: envName, value })),
-      }));
+    const mcpServers = buildAcpMcpServers(hosted);
     const meta = supportsAppend
       ? { _meta: { antigravity: { systemPrompt: { append: options.instructions } } } }
       : {};
-    type SessionSetup = {
-      sessionId?: string;
-      modes?: { currentModeId?: string; availableModes?: { id?: string }[] };
-      configOptions?: { id?: string; category?: string; currentValue?: unknown; options?: unknown[] }[];
-    };
-    let setup: SessionSetup;
+    let setup: AcpSessionSetup;
     if (options.sessionId) {
       const restore = { sessionId: options.sessionId, cwd: options.cwd, mcpServers, ...meta };
       const capabilities = initialized?.agentCapabilities;
@@ -563,10 +663,10 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         ...(capabilities?.sessionCapabilities?.resume ? ['session/resume'] : []),
         ...(capabilities?.loadSession ? ['session/load'] : []),
       ];
-      let restored: SessionSetup | undefined;
+      let restored: AcpSessionSetup | undefined;
       for (const method of methods) {
         try {
-          const loaded = await request<SessionSetup>(method, restore);
+          const loaded = await request<AcpSessionSetup>(method, restore);
           if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded))
             throw new Error(`${displayName} returned a malformed ${method} response`);
           // ACP restore responses omit the ID. Keep any explicit echo for the identity check below.
@@ -580,7 +680,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       if (!restored) throw new Error(`${displayName} does not support session/resume or session/load`);
       setup = restored;
     } else {
-      setup = await request<SessionSetup>('session/new', {
+      setup = await request<AcpSessionSetup>('session/new', {
         cwd: options.cwd,
         mcpServers,
         ...meta,
@@ -591,72 +691,14 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       throw new Error(`${displayName} returned a different or empty session id`);
     sessionId = setup.sessionId;
     if (mode) {
-      const availableModes = setup.modes?.availableModes;
-      if (isAntigravity) {
-        if (!availableModes?.some((entry) => entry?.id === mode)) {
-          throw new Error(`Antigravity CLI does not offer ${mode} permission mode`);
-        }
-      } else if (Array.isArray(availableModes) && !availableModes.some((entry) => entry?.id === mode)) {
-        const listed = availableModes.map((entry) => entry?.id).filter(Boolean).join(', ');
-        throw new Error(
-          `${displayName} does not support configured mode "${mode}"${listed ? ` (available: ${listed})` : ''}`,
-        );
-      }
+      assertAcpModeSupported(setup, mode, isAntigravity, displayName);
       await request('session/set_mode', { sessionId, modeId: mode });
     }
-    const modelConfigOption = setup.configOptions?.find(
-      (entry) => entry?.id === 'model' || entry?.category === 'model',
+    const { modelConfigOption, effortConfigOption, selectedModel, observedModels } = extractAcpConfigOptions(
+      setup.configOptions,
     );
-    const effortConfigOption = setup.configOptions?.find(
-      (entry) =>
-        entry?.id === 'thought_level' || entry?.category === 'thought_level' || entry?.id === 'reasoning_effort',
-    );
-    const observedEfforts: string[] = [];
-    if (effortConfigOption && Array.isArray(effortConfigOption.options)) {
-      const flattenEfforts = (entries: unknown[]) => {
-        for (const item of entries) {
-          if (!item || typeof item !== 'object') continue;
-          const rec = item as Record<string, unknown>;
-          if (Array.isArray(rec.options)) {
-            flattenEfforts(rec.options);
-            continue;
-          }
-          if (typeof rec.value === 'string' && rec.value.trim()) observedEfforts.push(rec.value.trim());
-        }
-      };
-      flattenEfforts(effortConfigOption.options);
-    }
-    const observedDefaultEffort =
-      typeof effortConfigOption?.currentValue === 'string' && effortConfigOption.currentValue.trim()
-        ? effortConfigOption.currentValue.trim()
-        : undefined;
-    const selectedModel = modelConfigOption?.currentValue;
-    if (modelConfigOption && Array.isArray(modelConfigOption.options)) {
-      const observed: WorkerModelOption[] = [];
-      const flatten = (entries: unknown[]) => {
-        for (const item of entries) {
-          if (!item || typeof item !== 'object') continue;
-          const rec = item as Record<string, unknown>;
-          if (Array.isArray(rec.options)) {
-            flatten(rec.options);
-            continue;
-          }
-          const id = typeof rec.value === 'string' ? rec.value.trim() : '';
-          if (!id) continue;
-          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
-          observed.push({
-            id,
-            ...(name && name !== id ? { display_name: name } : {}),
-            ...(id === selectedModel ? { is_default: true } : {}),
-            ...(observedEfforts.length > 0 ? { reasoning_efforts: [...new Set(observedEfforts)] } : {}),
-            ...(observedDefaultEffort ? { default_reasoning_effort: observedDefaultEffort } : {}),
-          });
-        }
-      };
-      flatten(modelConfigOption.options);
-      if (observed.length > 0) {
-        options.onModelsObserved?.(observed, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
-      }
+    if (observedModels.length > 0) {
+      options.onModelsObserved?.(observedModels, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
     }
     let modelSwitched = false;
     if (options.model) {
@@ -699,37 +741,37 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
           : text;
       const startsTurn = !events.active;
       if (startsTurn) {
+        clearDeferredPrompts();
+        pendingPermissionIds.clear();
         stats = freshStats();
         inFlightPrompts = 0;
         assistantDraft = '';
+        thoughtDraft = '';
         lastAssistantText = '';
         trackedTools.clear();
         events.begin(messageId, model);
       }
       const turnId = events.active!;
       events.details.message(messageId, 'user', cleanText(text));
-      const rpcId = ++nextId;
-      inFlightPrompts++;
-      try {
-        const { response } = await proc.sendRequest<AcpPromptResult>(rpcId, {
-          jsonrpc: '2.0',
-          id: rpcId,
-          method: 'session/prompt',
-          params: { sessionId, prompt: [{ type: 'text', text: wireText }] },
-        });
-        void response.then(
-          (result) => settlePrompt(turnId, rpcId, { result }),
-          (error) => settlePrompt(turnId, rpcId, { error, interrupted: stopping }),
-        );
-      } catch (error) {
-        settlePrompt(turnId, rpcId, { error, interrupted: false });
-        throw error;
+      const seq = ++nextPromptSeq;
+      if (pendingPermissionIds.size > 0 || flushingDeferred || deferredPrompts.length > 0 || deferredFlushTimer !== undefined) {
+        insertDeferredPromptOrdered(deferredPrompts, { seq, turnId, wireText, waitRetries: 0, parked: false });
+        return startsTurn ? turnId : undefined;
       }
+      await dispatchPrompt({ seq, turnId, wireText, waitRetries: 0 });
       return startsTurn ? turnId : undefined;
     },
     async stop() {
+      clearDeferredPrompts();
+      pendingPermissionIds.clear();
       events.permissions.stop();
       if (!events.active) {
+        await events.finished;
+        return;
+      }
+      if (inFlightPrompts === 0) {
+        flushAssistant();
+        endSessionTurn('interrupted', `${displayName} turn interrupted`);
         await events.finished;
         return;
       }
@@ -743,6 +785,8 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       }
     },
     async close() {
+      clearDeferredPrompts();
+      pendingPermissionIds.clear();
       events.permissions.stop();
       await proc.close();
       endSessionTurn('interrupted', 'Worker session closed');

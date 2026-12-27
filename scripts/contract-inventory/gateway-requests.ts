@@ -53,7 +53,12 @@ export function recordGatewayRequest(node:ts.StringLiteralLike, add:Emit) {
   if (ts.isCallExpression(p)) {
     const callee=p.expression.getText();
     const personal=(callee==='this.request' && file.endsWith('/personal-assistant.ts') || callee.endsWith('.personal.request')) && p.arguments[1]===node;
-    const relay=(/(?:^|\.)relay\.request$/.test(callee) || callee==='this.enqueue' &&
+    // A formatted request chain can contain newlines or comments between relay and request.
+    const receiver = ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === 'request'
+      ? p.expression.expression : undefined;
+    const onRelay = receiver && (ts.isIdentifier(receiver) && receiver.text === 'relay' ||
+      ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'relay');
+    const relay=(onRelay || callee==='this.enqueue' &&
         /\/(?:event-sources|managed-channels)\.ts$/.test(file)) && p.arguments[0]===node;
     if (!personal && !relay) return;
     args=p.arguments[personal?2:1];

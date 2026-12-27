@@ -1,7 +1,14 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import {
+  cliEnvironmentKey,
+  mergeCliEnvironment,
+  resolveWorkerExecutable,
+  spawnWindowsSafe,
+  terminateRuntimeTree,
+} from '@nano/cli-runtime';
+import type { ChildProcess } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import type { ManagedEventSourceItem } from '@nano/product-contracts';
 import { localPluginLineSchema } from '@nano/product-contracts';
 import type { EmittedSourceEvent, EventSourceRuntime, EventSourceStatusUpdate } from '@nano/personal-assistant';
@@ -24,24 +31,21 @@ export interface LocalEventPluginRuntimeOptions {
   backoffMs?: number[];
   stopTimeoutMs?: number;
   stabilityPromoteMs?: number;
+  /** Optional platform override for deterministic unit testing. */
+  platform?: NodeJS.Platform;
+  /** Optional process-tree terminator override for deterministic unit testing. */
+  terminateTree?: (pid: number, timeoutMs?: number) => Promise<void>;
 }
 
-function expandHome(value: string): string {
+function expandHome(value: string, platform: NodeJS.Platform = process.platform): string {
   if (value === '~') return homedir();
-  if (value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'))) return join(homedir(), value.slice(2));
+  if (value.startsWith('~/') || (platform === 'win32' && value.startsWith('~\\'))) return join(homedir(), value.slice(2));
   return value;
 }
 
-function killProcessTree(child: ChildProcess, force: boolean): void {
+function signalPosixProcessGroup(child: ChildProcess, force: boolean): void {
   const pid = child.pid;
   if (!pid) return;
-  if (process.platform === 'win32') {
-    const args = force ? ['/PID', String(pid), '/T', '/F'] : ['/PID', String(pid), '/T'];
-    execFile('taskkill', args, () => {
-      try { child.kill(force ? 'SIGKILL' : 'SIGTERM'); } catch { /* ignore */ }
-    });
-    return;
-  }
   const signal = force ? 'SIGKILL' : 'SIGTERM';
   try {
     process.kill(-pid, signal);
@@ -50,12 +54,51 @@ function killProcessTree(child: ChildProcess, force: boolean): void {
   }
 }
 
+/** Resolve the environment and executable path for a local event-source plugin spawn.
+ *
+ * Args:
+ *   input: Raw command, base environment, secrets, and event-source metadata.
+ *
+ * Returns:
+ *   Case-insensitively merged environment and resolved executable path (supporting Windows `.cmd`/`.bat` shims).
+ */
+export async function prepareEventPluginSpawn(input: {
+  rawCommand: string;
+  baseEnv?: NodeJS.ProcessEnv;
+  secret?: Record<string, string>;
+  sourceId: string;
+  agentId: string;
+  stateDir: string;
+  platform?: NodeJS.Platform;
+}): Promise<{ command: string; env: NodeJS.ProcessEnv }> {
+  const platform = input.platform ?? process.platform;
+  const command = expandHome(input.rawCommand, platform);
+  const env = mergeCliEnvironment(
+    input.baseEnv ?? process.env,
+    {
+      ...(input.secret ?? {}),
+      NANO_EVENT_SOURCE_ID: input.sourceId,
+      NANO_AGENT_ID: input.agentId,
+      NANO_EVENT_STATE_DIR: input.stateDir,
+    },
+    platform,
+  );
+  if (platform === 'win32') {
+    const rawSearchPath = env[cliEnvironmentKey(env, 'PATH', 'win32')] ?? '';
+    const searchPath = rawSearchPath.split(';').join(delimiter);
+    const resolved = await resolveWorkerExecutable(command, searchPath, 'win32');
+    return { command: resolved ?? command, env };
+  }
+  return { command, env };
+}
+
 /**
  * Supervises a local external event source plugin subprocess on the Node host.
  *
- * Uses structured command/args/cwd execution with `shell: false`, parses bounded
- * NDJSON events from stdout, restarts crashed plugins with exponential backoff,
- * and tears down the full process group on stop.
+ * Uses structured command/args/cwd execution with `shell: false` and `windowsHide: true`,
+ * resolves Windows `.cmd`/`.bat` shims safely without shell injection, parses bounded
+ * NDJSON events from stdout, restarts crashed plugins with exponential backoff, and
+ * tears down the full process tree on stop.
  */
 export class LocalEventPluginRuntime implements EventSourceRuntime {
   private child: ChildProcess | undefined;
@@ -63,6 +106,7 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   private stabilityTimer: ReturnType<typeof setTimeout> | undefined;
   private promotedRunning = false;
   private stopped = false;
+  private spawnGeneration = 0;
   private attempt = 0;
   private startedAt = 0;
   private stderrTail = '';
@@ -72,17 +116,21 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   private readonly backoffMs: number[];
   private readonly stopTimeoutMs: number;
   private readonly stabilityPromoteMs: number;
+  private readonly platform: NodeJS.Platform;
+  private readonly terminateTree: (pid: number, timeoutMs?: number) => Promise<void>;
 
   constructor(private readonly options: LocalEventPluginRuntimeOptions) {
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
     this.stabilityPromoteMs = options.stabilityPromoteMs ?? 3_000;
+    this.platform = options.platform ?? process.platform;
+    this.terminateTree = options.terminateTree ?? terminateRuntimeTree;
   }
 
   async start(): Promise<void> {
     this.stopped = false;
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
-    this.spawnChild();
+    await this.spawnChild();
   }
 
   async retry(): Promise<void> {
@@ -90,11 +138,12 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     this.stopped = false;
     this.attempt = 0;
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
-    this.spawnChild();
+    await this.spawnChild();
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.spawnGeneration++;
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
     await this.stopChildOnly();
@@ -102,6 +151,7 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   }
 
   private async stopChildOnly(): Promise<void> {
+    this.spawnGeneration++;
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
     clearTimeout(this.stabilityTimer);
@@ -115,14 +165,35 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
       this.exitPromise = undefined;
       return;
     }
-    killProcessTree(child, false);
+
+    if (this.platform === 'win32') {
+      if (child.pid) {
+        await this.terminateTree(child.pid, this.stopTimeoutMs).catch(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        });
+      }
+      if (child.exitCode === null && child.signalCode === null) {
+        await Promise.race([
+          pendingExit,
+          new Promise<void>(resolve => {
+            const t = setTimeout(resolve, 1_000);
+            t.unref();
+          }),
+        ]);
+      }
+      this.child = undefined;
+      this.exitPromise = undefined;
+      return;
+    }
+
+    signalPosixProcessGroup(child, false);
     let escalated: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       pendingExit,
       new Promise<void>(resolve => {
         escalated = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) {
-            killProcessTree(child, true);
+            signalPosixProcessGroup(child, true);
           }
           resolve();
         }, this.stopTimeoutMs);
@@ -143,37 +214,40 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     this.exitPromise = undefined;
   }
 
-  private spawnChild(): void {
+  private async spawnChild(): Promise<void> {
     if (this.stopped) return;
+    const generation = ++this.spawnGeneration;
     const { source } = this.options;
     const rawCommand = typeof source.config.command === 'string' ? source.config.command.trim() : '';
     if (!rawCommand) {
       this.options.onStatus({ state: 'error', code: 'invalid_config', message: 'Missing local_plugin command' });
       return;
     }
-    const command = expandHome(rawCommand);
     const args = Array.isArray(source.config.args) ? source.config.args.map(String) : [];
     const cwd = typeof source.config.cwd === 'string' && source.config.cwd.trim()
-      ? expandHome(source.config.cwd.trim())
+      ? expandHome(source.config.cwd.trim(), this.platform)
       : this.options.stateDir;
 
     this.stderrTail = '';
     this.startedAt = Date.now();
-    const env: NodeJS.ProcessEnv = {
-      ...(this.options.baseEnv ?? process.env),
-      ...(this.options.secret ?? {}),
-      NANO_EVENT_SOURCE_ID: source.source_id,
-      NANO_AGENT_ID: source.agent_id,
-      NANO_EVENT_STATE_DIR: this.options.stateDir,
-    };
+    const prepared = await prepareEventPluginSpawn({
+      rawCommand,
+      baseEnv: this.options.baseEnv,
+      secret: this.options.secret,
+      sourceId: source.source_id,
+      agentId: source.agent_id,
+      stateDir: this.options.stateDir,
+      platform: this.platform,
+    });
+    if (this.stopped || generation !== this.spawnGeneration) return;
 
     let child: ChildProcess;
     try {
-      child = spawn(command, args, {
+      child = spawnWindowsSafe(prepared.command, args, {
         cwd,
-        env,
-        shell: false,
-        detached: process.platform !== 'win32',
+        env: prepared.env,
+        detached: this.platform !== 'win32',
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -337,7 +411,7 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
       this.restartTimer = undefined;
-      this.spawnChild();
+      void this.spawnChild();
     }, delay);
     this.restartTimer.unref();
   }

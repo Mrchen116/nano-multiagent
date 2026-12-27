@@ -86,9 +86,12 @@ describe("Desktop update capsule", () => {
     await user.click(within(readyCard).getByRole("button", { name: "看看更新了什么 ▾" }));
     expect(within(readyCard).getByText("桌面端秒级无感换新")).toBeInTheDocument();
 
-    // Opening UserMenu suppresses the floating capsule card so popovers never overlap
+    // Opening UserMenu suppresses the floating capsule card so popovers never overlap,
+    // while UserMenu itself stays slim without a duplicated update box or avatar dot.
     await user.click(screen.getByRole("button", { name: "You" }));
-    expect(screen.getByTestId("user-menu-update-box")).toBeInTheDocument();
+    expect(screen.getByTestId("user-menu-settings")).toBeInTheDocument();
+    expect(screen.queryByTestId("user-menu-update-box")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("user-menu-update-dot")).not.toBeInTheDocument();
     expect(screen.queryByTestId("desktop-capsule-ready")).not.toBeInTheDocument();
 
     // Closing UserMenu restores the capsule card

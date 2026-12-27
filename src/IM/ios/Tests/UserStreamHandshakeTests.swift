@@ -32,11 +32,11 @@ extension ChatLocalFirstTests {
         socket.enqueue(.string(#"{"op":"event","event_type":"contacts.changed","data":{},"contact_delta":{"upserts":[{"kind":"agent","user_id":"u1","agent_id":"a","display_name":"New"}],"removed_user_ids":[]}}"#))
         let first = try await iterator.next()
         await store.consume(try XCTUnwrap(first))
-        XCTAssertEqual(store.agentContacts["a"]?.display_name, "New")
+        XCTAssertEqual(store.directory.agentContacts["a"]?.display_name, "New")
         socket.enqueue(.string(#"{"op":"event","event_type":"contacts.changed","data":{}}"#))
         let second = try await iterator.next()
         await store.consume(try XCTUnwrap(second))
-        XCTAssertTrue(store.agentContacts.isEmpty)
+        XCTAssertTrue(store.directory.agentContacts.isEmpty)
         await stream.stop()
         store.resetProjection()
         try await store.repository?.close()
@@ -123,6 +123,68 @@ extension ChatLocalFirstTests {
         connect.cancel(); await stream.stop(); await connect.value
         fixture.resetProjection(); try await fixture.repository?.close()
     }
+
+    func testStreamReadyConfirmsReadinessImmediatelyWithoutYieldingReadyFrame() async throws {
+        let (fixture, _) = try await makeStore()
+        let socket = ReadDrivenHandshakeSocket(autoPong: false)
+        socket.enqueue(.string(#"{"op":"event","event_type":"stream.ready","data":{}}"#))
+        socket.enqueue(.string(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"c","event_id":21}}"#))
+        let stream = UserStream(client: fixture.client, makeSocket: { _ in socket })
+        let events = try await stream.connect(after: 20)
+        XCTAssertFalse(socket.isCancelled, "stream.ready winning the readiness race must not cancel the live socket")
+        var iterator = events.makeAsyncIterator()
+        let first = try await iterator.next()
+        XCTAssertEqual(first?.event_type, "conversation.membership_changed")
+        XCTAssertEqual(first?.event_id, 21)
+        await stream.stop()
+        fixture.resetProjection(); try await fixture.repository?.close()
+    }
+
+    func testImmediateBusyCloseAbortsHandshakeWithClassifiedAPIError() async throws {
+        let (fixture, _) = try await makeStore()
+        let busyError = APIError(status: 503, detail: "Real-time stream temporarily busy", retryAfter: 30)
+        let socket = ReadDrivenHandshakeSocket(autoPong: false, classifyFailure: { _ in busyError })
+        socket.failReceive(URLError(.networkConnectionLost))
+        let stream = UserStream(client: fixture.client, makeSocket: { _ in socket })
+        do {
+            _ = try await stream.connect(after: 0)
+            XCTFail("Immediate busy close must fail handshake instead of waiting for timeout or marking online")
+        } catch let api as APIError {
+            XCTAssertEqual(api.status, 503)
+            XCTAssertEqual(api.retryAfter, 30)
+        }
+        XCTAssertTrue(socket.isCancelled)
+        await stream.stop()
+        fixture.resetProjection(); try await fixture.repository?.close()
+    }
+
+    func testClassifyUserStreamFailureMapsHttp429And503AndClose1013() throws {
+        let url = URL(string: "https://im.example/im/ws/user")!
+        let resp429 = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "18"])!
+        let err429 = classifyUserStreamFailure(URLError(.badServerResponse), response: resp429, closeCodeRawValue: 0) as? APIError
+        XCTAssertEqual(err429?.status, 429)
+        XCTAssertEqual(err429?.retryAfter, 18)
+
+        let resp503 = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
+        let err503 = classifyUserStreamFailure(URLError(.badServerResponse), response: resp503, closeCodeRawValue: 0) as? APIError
+        XCTAssertEqual(err503?.status, 503)
+        XCTAssertEqual(err503?.retryAfter, 30)
+
+        let err1013 = classifyUserStreamFailure(URLError(.networkConnectionLost), response: nil, closeCodeRawValue: 1013) as? APIError
+        XCTAssertEqual(err1013?.status, 503)
+        XCTAssertEqual(err1013?.retryAfter, 30)
+
+        let err4009 = classifyUserStreamFailure(URLError(.networkConnectionLost), response: nil, closeCodeRawValue: 4009) as? APIError
+        XCTAssertEqual(err4009?.status, 409)
+        XCTAssertEqual(err4009?.retryAfter, 30)
+        XCTAssertEqual(err4009?.code, "stream_replaced")
+
+        XCTAssertEqual(UserStreamCloseCode.allCases.map(\.rawValue).sorted(), [1001, 1003, 1008, 1009, 1013, 4009])
+        for code in [1000, 1001, 1003, 1008, 1009, 4999] {
+            let passthrough = classifyUserStreamFailure(URLError(.timedOut), response: nil, closeCodeRawValue: code)
+            XCTAssertEqual((passthrough as? URLError)?.code, .timedOut)
+        }
+    }
 }
 
 /// Models a transport whose pong cannot be delivered before receive registration.
@@ -132,16 +194,18 @@ private final class ReadDrivenHandshakeSocket: UserStreamSocket, @unchecked Send
     private let autoPong: Bool
     private let onPing: @Sendable () -> Void
     private let onReceive: @Sendable () -> Void
+    private let failureClassifier: @Sendable (Error) -> Error
     private var pong: (@Sendable (Error?) -> Void)?
     private var receiver: CheckedContinuation<URLSessionWebSocketTask.Message, Error>?
-    private var queued: URLSessionWebSocketTask.Message?
+    private var queued: [Result<URLSessionWebSocketTask.Message, Error>] = []
     private var registered = false
     private var cancelled = false
     private var frame: String?
     private var didAutoPong = false
 
-    init(autoPong: Bool, onPing: @escaping @Sendable () -> Void = {}, onReceive: @escaping @Sendable () -> Void = {}) {
-        self.autoPong = autoPong; self.onPing = onPing; self.onReceive = onReceive
+    init(autoPong: Bool, onPing: @escaping @Sendable () -> Void = {}, onReceive: @escaping @Sendable () -> Void = {},
+         classifyFailure: @escaping @Sendable (Error) -> Error = { $0 }) {
+        self.autoPong = autoPong; self.onPing = onPing; self.onReceive = onReceive; self.failureClassifier = classifyFailure
     }
     var receiveRegistered: Bool { lock.withLock { registered } }
     var isCancelled: Bool { lock.withLock { cancelled } }
@@ -155,7 +219,10 @@ private final class ReadDrivenHandshakeSocket: UserStreamSocket, @unchecked Send
             self.lock.withLock { self.pong = callback }
             self.onPing()
             self.deliverAutomaticPongIfReady()
-        }, cancel: { self.cancel() })
+        }, cancel: {})
+    }
+    func classifyFailure(_ error: Error) -> Error {
+        failureClassifier(error)
     }
     func receive() async throws -> URLSessionWebSocketTask.Message {
         try await withCheckedThrowingContinuation { continuation in
@@ -163,7 +230,7 @@ private final class ReadDrivenHandshakeSocket: UserStreamSocket, @unchecked Send
                 let first = !registered
                 registered = true
                 if cancelled { continuation.resume(throwing: CancellationError()) }
-                else if let queued { self.queued = nil; continuation.resume(returning: queued) }
+                else if !queued.isEmpty { continuation.resume(with: queued.removeFirst()) }
                 else { receiver = continuation }
                 return first
             }
@@ -174,10 +241,18 @@ private final class ReadDrivenHandshakeSocket: UserStreamSocket, @unchecked Send
     func enqueue(_ message: URLSessionWebSocketTask.Message) {
         let pending = lock.withLock {
             let pending = receiver; receiver = nil
-            if pending == nil { queued = message }
+            if pending == nil { queued.append(.success(message)) }
             return pending
         }
         pending?.resume(returning: message)
+    }
+    func failReceive(_ error: Error) {
+        let pending = lock.withLock {
+            let pending = receiver; receiver = nil
+            if pending == nil { queued.append(.failure(error)) }
+            return pending
+        }
+        pending?.resume(throwing: error)
     }
     func deliverPong(_ error: Error? = nil) {
         let callback = lock.withLock { pong }

@@ -16,7 +16,7 @@ export function DesktopClientUpdateCard() {
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { manualInstall, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, installing, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
 
   let badgeClass = "online";
@@ -118,7 +118,7 @@ export function DesktopClientUpdateCard() {
       snap.phase === "switching"
         ? text(`正在切换至 v${targetVer}…`, `Switching to v${targetVer}…`)
         : text("⏳ 等待任务收尾后换新", "⏳ Waiting for tasks to finish");
-    description = text(
+    description = installing ? text("正在安装客户端…", "Installing the desktop app…") : text(
       `本机助手任务完成后将自动平滑升至 v${targetVer}，不会强行中断正在执行的工作。`,
       `Crewden will switch to v${targetVer} automatically once active tasks finish.`,
     );
@@ -168,7 +168,7 @@ export function DesktopClientUpdateCard() {
   } else if (snap.phase === "failed") {
     badgeClass = "warn";
     badgeText = text("更新未完成 · 原版本正常可用", "Update paused · Current version active");
-    description = localizeUpdaterError(snap.error_code, zh);
+    description = localizeUpdaterError(snap, zh);
     cta = (
       <button {...actions.retry} className="desktop-btn primary" data-testid="desktop-client-retry-btn">
         {text("重试更新", "Retry update")}

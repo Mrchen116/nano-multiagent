@@ -397,6 +397,9 @@ importers:
       '@deepseek-ai/dsh-tool-executor-ptc':
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(884e1dda117344fd2ca238cfba00bde7)
+      '@deepseek-ai/dsh-tool-pwsh':
+        specifier: 0.2.2-rc.5
+        version: 0.2.2-rc.5(dc76571aa32aa161463f95cabaf08c52)
       '@deepseek-ai/dsh-tool-skill':
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(501598db45b4da02e221424689a1bfbd)

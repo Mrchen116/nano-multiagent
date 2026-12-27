@@ -1,0 +1,1833 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crewden · Solo → Team 邀请与分享入口 Prototype</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Segoe UI", sans-serif;
+      background: #141418;
+      color: #221e30;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* =====================================================================
+       Outer Prototype Review Chrome (Dark top bar + Orange demo controls)
+       Strictly separated from the product canvas below.
+       ===================================================================== */
+    .review-header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: #18181f;
+      border-bottom: 1px solid #2b2b36;
+      color: #e4e4ec;
+      font-size: 12px;
+    }
+    .review-bar {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 9px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+    }
+    .review-cluster {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .review-divider {
+      width: 1px;
+      height: 16px;
+      background: #323240;
+      margin: 0 3px;
+    }
+    .review-group-label {
+      color: #9393a8;
+      font-size: 11.5px;
+      font-weight: 500;
+      margin-right: 2px;
+    }
+    .nav-btn {
+      border: 1px solid #353545;
+      background: #23232e;
+      color: #d6d6e2;
+      padding: 4px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .nav-btn:hover { background: #2c2c3a; color: #fff; }
+    .nav-btn.active {
+      background: #f4f4f8;
+      border-color: #f4f4f8;
+      color: #16161c;
+      font-weight: 600;
+    }
+    .demo-btn {
+      border: 1px solid rgba(249, 115, 22, 0.45);
+      background: rgba(249, 115, 22, 0.12);
+      color: #fdba74;
+      padding: 4px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .demo-btn:hover { background: rgba(249, 115, 22, 0.22); }
+    .demo-btn.active {
+      background: #ea580c;
+      border-color: #f97316;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .legend-row {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 6px 20px 8px;
+      border-top: 1px solid #23232d;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      font-size: 11.5px;
+      color: #9e9eb2;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-swatch-base {
+      width: 12px; height: 12px; border-radius: 3px;
+      background: #f7f5fc; border: 1px solid #6b6b7e;
+    }
+    .legend-swatch-change {
+      width: 12px; height: 12px; border-radius: 3px;
+      border: 2px dashed #f97316;
+    }
+    .legend-swatch-demo {
+      width: 12px; height: 12px; border-radius: 3px;
+      background: #ea580c;
+    }
+
+    .decisions-panel {
+      max-width: 1240px;
+      margin: 10px auto 0;
+      padding: 0 20px;
+    }
+    .decisions-box {
+      background: #1c1c24;
+      border: 1px solid #2c2c38;
+      border-radius: 10px;
+      padding: 10px 14px;
+      color: #d8d8e4;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    .decisions-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 18px;
+      margin-top: 6px;
+    }
+    @media (max-width: 820px) { .decisions-grid { grid-template-columns: 1fr; } }
+    .decision-item b { color: #ffffff; }
+    .decision-meta {
+      margin-top: 7px;
+      padding-top: 6px;
+      border-top: 1px solid #292935;
+      color: #9898ad;
+      font-size: 11px;
+    }
+
+    /* Zero-shift diff highlight (uses outline only) */
+    .show-changes [data-change] {
+      outline: 2px dashed #f97316 !important;
+      outline-offset: 2px !important;
+    }
+
+    /* =====================================================================
+       Product Canvas: Faithful Crewden Desktop Shell & Design System
+       ===================================================================== */
+    .stage {
+      max-width: 1240px;
+      margin: 10px auto 24px;
+      padding: 0 20px;
+    }
+    .app-window {
+      width: 100%;
+      height: 624px;
+      background: #ffffff;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .mac-bar {
+      height: 28px;
+      background: #f7f5fc;
+      border-bottom: 1px solid #ebe6f4;
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .mac-dot { width: 10px; height: 10px; border-radius: 50%; }
+    .mac-title {
+      margin: 0 auto;
+      font-size: 11.5px;
+      color: #7c7592;
+      font-weight: 500;
+    }
+
+    .im-shell {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      background: #ffffff;
+      position: relative;
+    }
+    .im-shell-rail {
+      width: 88px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      padding: 16px 10px 14px;
+      background: #f7f5fc;
+      border-right: 1px solid #e9e4f2;
+      z-index: 20;
+    }
+    .im-brand {
+      width: 48px; height: 48px;
+      border-radius: 17px 17px 17px 5px;
+      background: #fff2b2; color: #6b43d8;
+      display: grid; place-items: center; flex-shrink: 0;
+    }
+    .desktop-rail-workspace-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      width: 78px;
+      min-height: 28px;
+      padding: 3px 6px;
+      border-radius: 999px;
+      border: 1px solid rgba(107, 67, 216, 0.18);
+      background: #ffffff;
+      color: #2b2738;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(36, 28, 53, 0.05);
+    }
+    .desktop-rail-workspace-pill:hover { border-color: #6b43d8; background: #faf7ff; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #2f9e66; flex-shrink: 0; }
+    .pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .im-shell-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 100%;
+      flex: 1;
+      margin-top: 4px;
+    }
+    .rail-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 58px;
+      padding: 7px 2px;
+      border-radius: 14px;
+      border: 0;
+      background: transparent;
+      color: #6d6682;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+    }
+    .rail-item:hover { background: rgba(255, 255, 255, 0.55); color: #2b2738; }
+    .rail-item.active {
+      background: #ffffff;
+      color: #6b43d8;
+      box-shadow: 0 2px 4px rgba(41, 53, 47, 0.05);
+    }
+    .rail-item.is-static { cursor: default; }
+    .rail-item.is-static:hover { background: transparent; color: #6d6682; }
+
+    .rail-footer {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+    }
+    .rail-subtle-action {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      width: 64px;
+      padding: 7px 4px;
+      border-radius: 12px;
+      border: 0;
+      background: transparent;
+      color: #6d6682;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .rail-subtle-action:hover { background: rgba(255, 255, 255, 0.75); color: #2b2738; }
+
+    .avatar-btn {
+      width: 40px; height: 40px; border-radius: 999px;
+      border: 0; background: #bfe3f2; color: #1f4d61;
+      font-size: 15px; font-weight: 700; cursor: pointer;
+      display: grid; place-items: center;
+    }
+
+    .pane-list {
+      width: 272px;
+      flex-shrink: 0;
+      border-right: 1px solid #ede9f5;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+    }
+    .pane-list-header {
+      height: 56px;
+      padding: 0 14px 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #f2eff8;
+    }
+    .pane-list-header h2 { margin: 0; font-size: 16px; font-weight: 700; color: #221e30; }
+    .icon-btn {
+      width: 32px; height: 32px; border-radius: 9px;
+      border: 1px solid transparent; background: transparent;
+      color: #5b5470; display: grid; place-items: center; cursor: pointer;
+    }
+    .icon-btn:hover { background: #f4f1fa; color: #221e30; }
+
+    .conv-list {
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .conv-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 10px;
+      border-radius: 10px;
+      border: 0;
+      background: transparent;
+      width: 100%;
+      text-align: left;
+      cursor: pointer;
+    }
+    .conv-row:hover { background: #f6f4fb; }
+    .conv-row.active { background: #f0ebf9; }
+    .avatar-sq {
+      width: 38px; height: 38px; border-radius: 11px;
+      display: grid; place-items: center;
+      font-weight: 700; font-size: 14px; flex-shrink: 0;
+    }
+
+    .chat-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+    }
+    .chat-header {
+      height: 56px;
+      padding: 0 22px;
+      border-bottom: 1px solid #ede9f5;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      background: #fbfafc;
+    }
+    .msg-user {
+      align-self: flex-end;
+      max-width: 68%;
+      background: #6b43d8;
+      color: #ffffff;
+      padding: 10px 14px;
+      border-radius: 14px 14px 4px 14px;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+    .msg-agent {
+      align-self: flex-start;
+      max-width: 74%;
+      background: #ffffff;
+      border: 1px solid #eae6f3;
+      color: #262235;
+      padding: 12px 15px;
+      border-radius: 4px 14px 14px 14px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      white-space: pre-line;
+    }
+    .chat-composer {
+      padding: 12px 22px 14px;
+      border-top: 1px solid #ede9f5;
+      background: #ffffff;
+    }
+    .composer-box {
+      border: 1px solid #e2dceb;
+      border-radius: 12px;
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #9b94ad;
+      font-size: 13px;
+    }
+
+    .btn {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 9px;
+      padding: 8px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid transparent;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: #6b43d8; color: #ffffff; }
+    .btn-primary:hover:not(:disabled) { background: #5a34c2; }
+    .btn-secondary { background: #ffffff; color: #2b2738; border-color: #dcd6e8; }
+    .btn-secondary:hover:not(:disabled) { background: #f7f5fc; border-color: #c8bfe0; }
+    .btn-link {
+      background: transparent; border: 0; padding: 0;
+      color: #6b43d8; font: inherit; font-size: 12.5px; font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-link:hover { text-decoration: underline; }
+    .seg-group {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      background: #f2eff8;
+      border: 1px solid #e6e0f2;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: 0;
+      background: transparent;
+      color: #6b6480;
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .seg-btn:hover { color: #221e30; }
+    .seg-btn.active {
+      background: #ffffff;
+      color: #221e30;
+      box-shadow: 0 1px 3px rgba(34, 28, 54, 0.1);
+    }
+
+    .popover {
+      position: absolute;
+      background: #ffffff;
+      border: 1px solid #e5e0ef;
+      border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(34, 28, 54, 0.14);
+      padding: 5px;
+      z-index: 40;
+    }
+    .popover-item {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font: inherit;
+      font-size: 13px;
+      color: #262235;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .popover-item:hover { background: #f5f2fb; }
+    .popover-sep { height: 1px; background: #eeeaf6; margin: 4px 6px; }
+
+    .modal-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(24, 20, 38, 0.36);
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .modal {
+      width: 100%;
+      max-width: 488px;
+      max-height: 92%;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #e6e1f0;
+      border-radius: 16px;
+      box-shadow: 0 20px 54px rgba(24, 20, 38, 0.22);
+      padding: 18px 20px;
+    }
+    .modal-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-head h3 { margin: 0; font-size: 16.5px; font-weight: 700; color: #221e30; }
+    .field-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #453f59;
+      margin-bottom: 6px;
+    }
+    .text-input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid #dcd6e8;
+      font: inherit;
+      font-size: 13.5px;
+      color: #221e30;
+      background: #ffffff;
+      outline: none;
+    }
+    .text-input:focus { border-color: #6b43d8; }
+
+    .row-check {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid #ebe6f4;
+      background: #ffffff;
+      cursor: pointer;
+    }
+    .row-check:hover { background: #faf9fd; }
+    .row-check.checked { border-color: #cfc1f5; background: #faf8ff; }
+    .row-check.is-already-public {
+      cursor: default;
+      background: #fafbfc;
+      border-color: #ece9f3;
+    }
+
+    .error-banner {
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .tag-muted {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f3f1f8;
+      color: #6d6682;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .tag-project {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #3f4ea8;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tag-green {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e9f7ef;
+      color: #1f6f4a;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tag-upgrade {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f3edff;
+      color: #5c35c7;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .toast {
+      position: absolute;
+      top: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #241f36;
+      color: #ffffff;
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      z-index: 70;
+      pointer-events: none;
+    }
+    .widen-notice {
+      margin-top: 7px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #854d0e;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .danger-link {
+      background: transparent; border: 0; padding: 0;
+      color: #b91c1c; font: inherit; font-size: 12px; font-weight: 500;
+      cursor: pointer;
+    }
+    .danger-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    const SCOPE_LABEL = {
+      owner_only: "私有",
+      project: "项目级",
+      team: "团队公开"
+    };
+
+    const initialData = () => ({
+      // Review chrome controls
+      scene: "solo_workspace", // "solo_workspace" | "remote_slim" | "invitee_landing"
+      showChanges: true,
+      decisionsExpanded: true,
+
+      // Demo-only condition controls (orange bar)
+      networkState: "tailscale_ready", // "tailscale_ready" | "lan_only" | "already_enabled"
+      agentRoster: "with_digital", // "with_digital" | "pa_only"
+      simulateNextError: false,
+      inviteeLinkType: "agent", // "agent" | "team"
+
+      // Product state
+      teamEnabled: false,
+      activeNetwork: null, // null | "tailscale" | "lan"
+      savedTeamName: "陈哲杰的小团队",
+      teamName: "陈哲杰的小团队",
+      inviteCode: "crw_8f2a9c",
+      confirmCloseInvite: false,
+      inviteOriginTailscale: "https://jmacbook-air.tailbf614e.ts.net",
+      inviteOriginLan: "http://192.168.1.42:18012",
+      members: [
+        { id: "m1", name: "陈哲杰", role: "所有者", avatar: "哲", bg: "#bfe3f2", fg: "#1f4d61" }
+      ],
+      agents: [
+        {
+          id: "pa",
+          name: "宝宝",
+          role: "个人助手",
+          isPersonal: true,
+          scope: "owner_only",
+          avatar: "宝",
+          bg: "#fde4cf",
+          fg: "#7a3e10",
+          desc: "你的个人助手，默认仅自己可见。",
+          preview: "明天上午 10 点产品评审的纪要草稿已准备好。",
+          time: "16:08",
+          messages: [
+            { from: "agent", text: "明天上午 10 点产品评审的纪要草稿已经准备好了，需要我先发给你过一遍吗？" }
+          ]
+        },
+        {
+          id: "code-reviewer",
+          name: "代码审查官",
+          role: "数字员工",
+          isPersonal: false,
+          scope: "owner_only",
+          avatar: "审",
+          bg: "#e7e0fb",
+          fg: "#4e28b5",
+          desc: "专注 PR 架构审查、并发边界与安全风险排查。",
+          preview: "刚审完 PR #967，有 2 处竞态条件建议先修。",
+          time: "15:42",
+          messages: [
+            { from: "user", text: "帮我看下这个 WebSocket 重连逻辑会不会漏消息？" },
+            { from: "agent", text: "检查完毕，有 2 个问题：\n1. 重连未带 last_seq 游标，弱网切换时会丢失增量事件；\n2. 退避定时器在切换账号时未清理，可能留下旧连接。\n\n最小修复补丁已列在下方。" }
+          ]
+        },
+        {
+          id: "release-bot",
+          name: "项目发布官",
+          role: "数字员工",
+          isPersonal: false,
+          scope: "owner_only",
+          avatar: "发",
+          bg: "#dbe7ff",
+          fg: "#284696",
+          desc: "负责核心项目发版检查、变更汇总与值守提醒。",
+          preview: "v2.15.0 预发布清单已完成 8/8 项核验。",
+          time: "14:10",
+          messages: [
+            { from: "agent", text: "v2.15.0 预发布清单已完成 8/8 项核验，随时可以切流。" }
+          ]
+        },
+        {
+          id: "weekly-report",
+          name: "周报助手",
+          role: "数字员工",
+          isPersonal: false,
+          scope: "owner_only",
+          avatar: "周",
+          bg: "#d9f2e6",
+          fg: "#1d6342",
+          desc: "自动汇总提交记录与任务进展，生成结构化周报。",
+          preview: "本周 4 项交付已整理完毕，可随时导出。",
+          time: "昨天",
+          messages: [
+            { from: "agent", text: "本周 4 项交付已整理完毕，需要按对内研发版还是对外同步版输出？" }
+          ]
+        }
+      ],
+
+      // Product UI state
+      activeTab: "chat",
+      activeConvId: "code-reviewer",
+      selectedAgentId: "code-reviewer",
+      openMenu: null,
+      modal: null, // null | "workspace" | "invite"
+      inviteContextAgentId: null,
+      upgradeToTeamIds: [], // upgrade-only checkboxes: unchecking keeps original scope untouched!
+      inviteBusy: false,
+      inviteBusyText: "",
+      inviteError: null,
+      showNetworkPicker: false,
+      preferredNetwork: "tailscale",
+      showRemoteAlternatives: false,
+      showQr: false,
+      copiedLabel: null,
+
+      // Scene 3: Invitee state
+      inviteeJoined: false,
+      inviteeName: "林小雨",
+      inviteeMessages: [],
+
+      toast: null
+    });
+
+    let S = initialData();
+    let toastTimer = null;
+
+    function visibleAgents() {
+      return S.agentRoster === "pa_only" ? S.agents.filter(a => a.isPersonal) : S.agents;
+    }
+
+    function notify(msg) {
+      S.toast = msg;
+      render();
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { S.toast = null; render(); }, 2200);
+    }
+
+    function resetAll() {
+      const keepChanges = S.showChanges;
+      const keepDecisions = S.decisionsExpanded;
+      S = initialData();
+      S.showChanges = keepChanges;
+      S.decisionsExpanded = keepDecisions;
+      render();
+    }
+
+    function applyNetworkCondition(cond) {
+      S.networkState = cond;
+      S.inviteError = null;
+      S.showNetworkPicker = false;
+      S.showRemoteAlternatives = false;
+      S.showQr = false;
+      S.upgradeToTeamIds = [];
+      if (cond === "tailscale_ready") {
+        S.teamEnabled = false;
+        S.activeNetwork = null;
+        S.preferredNetwork = "tailscale";
+        S.members = [S.members[0]];
+        S.agents.forEach(a => { if (!a.isPersonal) a.scope = "owner_only"; });
+        if (S.activeTab === "people") S.activeTab = "chat";
+      } else if (cond === "lan_only") {
+        S.teamEnabled = false;
+        S.activeNetwork = null;
+        S.preferredNetwork = "lan";
+        S.members = [S.members[0]];
+        S.agents.forEach(a => { if (!a.isPersonal) a.scope = "owner_only"; });
+        if (S.activeTab === "people") S.activeTab = "chat";
+      } else if (cond === "already_enabled") {
+        S.teamEnabled = true;
+        S.activeNetwork = "tailscale";
+        S.preferredNetwork = "tailscale";
+        S.agents.find(a => a.id === "code-reviewer").scope = "owner_only";
+        S.agents.find(a => a.id === "release-bot").scope = "project";
+        S.agents.find(a => a.id === "weekly-report").scope = "team";
+        if (S.members.length === 1) {
+          S.members.push({ id: "m2", name: "林小雨", role: "成员", avatar: "雨", bg: "#fadbe8", fg: "#7c2249" });
+        }
+      } else if (cond === "enabled_network_off") {
+        S.teamEnabled = true;
+        S.activeNetwork = null;
+        S.preferredNetwork = "tailscale";
+        S.agents.find(a => a.id === "code-reviewer").scope = "owner_only";
+        S.agents.find(a => a.id === "release-bot").scope = "project";
+        S.agents.find(a => a.id === "weekly-report").scope = "team";
+        if (S.members.length === 1) {
+          S.members.push({ id: "m2", name: "林小雨", role: "成员", avatar: "雨", bg: "#fadbe8", fg: "#7c2249" });
+        }
+      }
+      S.confirmCloseInvite = false;
+      render();
+    }
+
+    function setAgentRoster(mode) {
+      S.agentRoster = mode;
+      if (mode === "pa_only") {
+        S.activeConvId = "pa";
+        S.selectedAgentId = "pa";
+        S.inviteContextAgentId = null;
+        S.upgradeToTeamIds = [];
+      } else {
+        S.activeConvId = "code-reviewer";
+        S.selectedAgentId = "code-reviewer";
+      }
+      render();
+    }
+
+    function openInvite(agentId = null) {
+      S.openMenu = null;
+      S.modal = "invite";
+      S.inviteContextAgentId = agentId;
+      S.inviteError = null;
+      S.inviteBusy = false;
+      S.showQr = false;
+      S.showNetworkPicker = false;
+      S.showRemoteAlternatives = false;
+      S.copiedLabel = null;
+      S.confirmCloseInvite = false;
+      S.teamName = S.savedTeamName;
+      // Only pre-check a specific agent when opened from that agent's "分享给同事"
+      // (or on first Solo invite, leave unchecked or pre-check only if explicitly contextual so user stays in control).
+      if (agentId) {
+        const target = S.agents.find(a => a.id === agentId);
+        S.upgradeToTeamIds = target && !target.isPersonal && target.scope !== "team" ? [agentId] : [];
+      } else {
+        S.upgradeToTeamIds = [];
+      }
+      render();
+    }
+
+    function toggleUpgradeSelection(agentId) {
+      if (S.upgradeToTeamIds.includes(agentId)) {
+        S.upgradeToTeamIds = S.upgradeToTeamIds.filter(id => id !== agentId);
+      } else {
+        S.upgradeToTeamIds = [...S.upgradeToTeamIds, agentId];
+      }
+      render();
+    }
+
+    function applyUpgradesInModal() {
+      if (S.upgradeToTeamIds.length === 0) return;
+      S.agents.forEach(a => {
+        if (!a.isPersonal && S.upgradeToTeamIds.includes(a.id)) {
+          a.scope = "team";
+        }
+      });
+      const count = S.upgradeToTeamIds.length;
+      S.upgradeToTeamIds = [];
+      notify(`已将 ${count} 个数字员工设为团队公开`);
+      render();
+    }
+
+    function currentInviteLink() {
+      const origin = (S.activeNetwork === "lan" || (S.networkState === "lan_only" && S.activeNetwork !== "tailscale"))
+        ? S.inviteOriginLan
+        : S.inviteOriginTailscale;
+      const base = `${origin}/register?invite=${S.inviteCode}`;
+      return S.inviteContextAgentId ? `${base}&agent=${S.inviteContextAgentId}` : base;
+    }
+
+    function currentInviteMessage() {
+      const link = currentInviteLink();
+      const ctxAgent = S.agents.find(a => a.id === S.inviteContextAgentId);
+      if (ctxAgent) {
+        return `邀请你加入「${S.teamName}」，一起使用「${ctxAgent.name}」：\n${link}`;
+      }
+      const publicNames = visibleAgents()
+        .filter(a => !a.isPersonal && (a.scope === "team" || S.upgradeToTeamIds.includes(a.id)))
+        .map(a => a.name);
+      if (publicNames.length > 0) {
+        return `邀请你加入「${S.teamName}」（已开放：${publicNames.join("、")}）：\n${link}`;
+      }
+      return `邀请你加入「${S.teamName}」：\n${link}`;
+    }
+
+    function writeClipboardSafe(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    function submitOneClickEnable(forceMode = null) {
+      const mode = forceMode || (S.networkState === "lan_only" ? "lan" : S.preferredNetwork);
+      S.inviteError = null;
+      S.inviteBusy = true;
+      S.inviteBusyText = mode === "tailscale"
+        ? "正在开启 Tailscale HTTPS 与小团队…"
+        : "正在开启局域网访问与小团队…";
+      render();
+
+      setTimeout(() => {
+        if (S.simulateNextError) {
+          S.inviteBusy = false;
+          S.inviteBusyText = "";
+          S.simulateNextError = false;
+          S.inviteError = mode === "tailscale"
+            ? "开启 Tailscale HTTPS 超时，请检查本机 Tailscale 登录状态后重试。"
+            : "开启局域网监听失败，请检查防火墙设置后重试。";
+          render();
+          return;
+        }
+        S.inviteBusy = false;
+        S.inviteBusyText = "";
+        S.teamEnabled = true;
+        S.activeNetwork = mode;
+        S.networkState = "already_enabled";
+        S.savedTeamName = S.teamName.trim() || S.savedTeamName;
+        S.teamName = S.savedTeamName;
+        S.agents.forEach(a => {
+          if (!a.isPersonal && S.upgradeToTeamIds.includes(a.id)) {
+            a.scope = "team";
+          }
+        });
+        S.upgradeToTeamIds = [];
+        S.copiedLabel = "info";
+        writeClipboardSafe(currentInviteMessage());
+        notify("已开启并复制邀请信息");
+        render();
+      }, 460);
+    }
+
+    function copyInviteInfo() {
+      const teamNameDirty = S.teamName.trim() && S.teamName.trim() !== S.savedTeamName;
+      const needsPersist = teamNameDirty || S.upgradeToTeamIds.length > 0;
+      if (needsPersist && S.simulateNextError) {
+        S.simulateNextError = false;
+        S.inviteError = "保存团队名称或助手权限失败，请重试。";
+        render();
+        return;
+      }
+      S.inviteError = null;
+      if (teamNameDirty) {
+        S.savedTeamName = S.teamName.trim();
+        S.teamName = S.savedTeamName;
+      }
+      if (S.teamEnabled && S.upgradeToTeamIds.length > 0) {
+        S.agents.forEach(a => {
+          if (!a.isPersonal && S.upgradeToTeamIds.includes(a.id)) a.scope = "team";
+        });
+        S.upgradeToTeamIds = [];
+      }
+      writeClipboardSafe(currentInviteMessage());
+      S.copiedLabel = "info";
+      notify(needsPersist ? "已保存并复制邀请信息" : "已复制邀请信息");
+      render();
+    }
+
+    function rotateInviteCode() {
+      S.confirmCloseInvite = false;
+      S.inviteError = null;
+      const nextSuffix = Math.random().toString(36).slice(2, 8);
+      S.inviteCode = `crw_${nextSuffix}`;
+      S.copiedLabel = null;
+      notify("已重新生成邀请链接，旧链接已失效");
+      render();
+    }
+
+    function disableTeamInvite() {
+      S.confirmCloseInvite = false;
+      S.teamEnabled = false;
+      S.networkState = "tailscale_ready";
+      S.copiedLabel = null;
+      S.showQr = false;
+      notify("已关闭新成员邀请，现有成员与群聊不受影响");
+      render();
+    }
+
+    function submitInviteeJoin() {
+      const agent = S.inviteeLinkType === "agent" ? S.agents[1] : null;
+      S.inviteeJoined = true;
+      S.inviteeMessages = agent
+        ? [{ from: "agent", text: `你好，我是「${agent.name}」。${agent.desc}\n直接发一段代码或问题给我即可开始。` }]
+        : [{ from: "agent", text: `欢迎加入「${S.teamName}」，可以从左侧选择团队已开放的数字员工开始对话。` }];
+      render();
+    }
+
+    const I = {
+      brand: `<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.5 1.3 4.8 3.4 6.3L4 21l4.1-1.3c1.2.4 2.5.6 3.9.6 5.5 0 10-3.8 10-8.5S17.5 3 12 3zm-3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>`,
+      chat: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>`,
+      people: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      tasks: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m9 12 2 2 4-4"/></svg>`,
+      agents: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6.5v11L12 22l8-4.5v-11L12 2z"/><circle cx="12" cy="12" r="3"/></svg>`,
+      invite: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
+      plus: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+      x: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+      globe: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+      settings: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`
+    };
+
+    function qrSvg() {
+      const pts = [
+        [0,0],[1,0],[2,0],[3,0],[4,0],[6,0],[8,0],[10,0],[11,0],[12,0],[13,0],[14,0],
+        [0,1],[4,1],[7,1],[10,1],[14,1],[0,2],[2,2],[4,2],[6,2],[8,2],[10,2],[12,2],[14,2],
+        [0,3],[4,3],[6,3],[9,3],[10,3],[14,3],[0,4],[1,4],[2,4],[3,4],[4,4],[7,4],[8,4],[10,4],[11,4],[12,4],[13,4],[14,4],
+        [6,5],[9,5],[12,5],[0,6],[2,6],[4,6],[5,6],[7,6],[8,6],[11,6],[13,6],[14,6],
+        [1,7],[3,7],[6,7],[8,7],[10,7],[12,7],[0,8],[2,8],[5,8],[6,8],[9,8],[11,8],[14,8],
+        [6,9],[7,9],[10,9],[13,9],[0,10],[1,10],[2,10],[3,10],[4,10],[6,10],[8,10],[9,10],[11,10],[12,10],[14,10],
+        [0,11],[4,11],[7,11],[10,11],[13,11],[0,12],[2,12],[4,12],[6,12],[8,12],[11,12],[12,12],[14,12],
+        [0,13],[4,13],[7,13],[9,13],[13,13],[0,14],[1,14],[2,14],[3,14],[4,14],[6,14],[8,14],[10,14],[12,14],[14,14]
+      ];
+      return `<svg width="92" height="92" viewBox="0 0 15 15" style="background:#fff;padding:6px;border-radius:8px;border:1px solid #e6e1f0;flex-shrink:0;">
+        ${pts.map(([x,y]) => `<rect x="${x}" y="${y}" width="0.92" height="0.92" rx="0.16" fill="#221e30"/>`).join("")}
+      </svg>`;
+    }
+
+    function scopeBadgeHtml(scope) {
+      if (scope === "team") return `<span class="tag-green">已团队公开</span>`;
+      if (scope === "project") return `<span class="tag-project">当前：项目级</span>`;
+      return `<span class="tag-muted">当前：私有</span>`;
+    }
+
+    // =========================================================================
+    // Review Header & Explicit Decisions (Outside Product Canvas)
+    // =========================================================================
+    function renderReviewHeader() {
+      return `
+        <header class="review-header">
+          <div class="review-bar">
+            <div class="review-cluster">
+              <span class="review-group-label">场景导航</span>
+              <button class="nav-btn ${S.scene === "solo_workspace" ? "active" : ""}" onclick="S.scene='solo_workspace'; S.modal=null; render();">
+                ① Solo 工作台与邀请弹窗
+              </button>
+              <button class="nav-btn ${S.scene === "remote_slim" ? "active" : ""}" onclick="S.scene='remote_slim'; S.modal=null; render();">
+                ② 瘦身后多设备设置页
+              </button>
+              <button class="nav-btn ${S.scene === "invitee_landing" ? "active" : ""}" onclick="S.scene='invitee_landing'; S.inviteeJoined=false; render();">
+                ③ 被邀请人落地页
+              </button>
+            </div>
+
+            <div class="review-cluster">
+              <span class="review-group-label" style="color:#fb923c;">仅演示</span>
+              ${S.scene === "solo_workspace" ? `
+                <button class="demo-btn ${S.networkState === "tailscale_ready" ? "active" : ""}" onclick="applyNetworkCondition('tailscale_ready')">
+                  Tailscale 就绪
+                </button>
+                <button class="demo-btn ${S.networkState === "lan_only" ? "active" : ""}" onclick="applyNetworkCondition('lan_only')">
+                  仅局域网
+                </button>
+                <button class="demo-btn ${S.networkState === "already_enabled" ? "active" : ""}" onclick="applyNetworkCondition('already_enabled')">
+                  已开团（含三态）
+                </button>
+                <button class="demo-btn ${S.networkState === "enabled_network_off" ? "active" : ""}" onclick="applyNetworkCondition('enabled_network_off')">
+                  已开团但断网
+                </button>
+                <span class="review-divider"></span>
+                <button class="demo-btn ${S.agentRoster === "with_digital" ? "active" : ""}" onclick="setAgentRoster('with_digital')">
+                  含数字员工
+                </button>
+                <button class="demo-btn ${S.agentRoster === "pa_only" ? "active" : ""}" onclick="setAgentRoster('pa_only')">
+                  仅 PA（0 数字员工）
+                </button>
+                <span class="review-divider"></span>
+                <button class="demo-btn ${S.simulateNextError ? "active" : ""}" onclick="S.simulateNextError=!S.simulateNextError; render();">
+                  ${S.simulateNextError ? "已设：下次失败" : "模拟下次失败"}
+                </button>
+              ` : S.scene === "invitee_landing" ? `
+                <button class="demo-btn ${S.inviteeLinkType === "agent" ? "active" : ""}" onclick="S.inviteeLinkType='agent'; S.inviteeJoined=false; render();">
+                  带目标助手 (?agent=...)
+                </button>
+                <button class="demo-btn ${S.inviteeLinkType === "team" ? "active" : ""}" onclick="S.inviteeLinkType='team'; S.inviteeJoined=false; render();">
+                  通用团队链接
+                </button>
+              ` : `
+                <button class="demo-btn ${S.teamEnabled ? "active" : ""}" onclick="applyNetworkCondition(S.teamEnabled ? 'tailscale_ready' : 'already_enabled')">
+                  切换：${S.teamEnabled ? "已开启小团队" : "未开启小团队"}
+                </button>
+              `}
+              <span class="review-divider"></span>
+              <button class="demo-btn ${S.showChanges ? "active" : ""}" onclick="S.showChanges=!S.showChanges; render();">
+                标出本次新增：${S.showChanges ? "开" : "关"}
+              </button>
+              <button class="demo-btn" onclick="resetAll()">重置</button>
+            </div>
+          </div>
+
+          <div class="legend-row">
+            <div class="review-cluster" style="gap:16px;">
+              <span class="legend-item"><span class="legend-swatch-base"></span>现有界面背景</span>
+              <span class="legend-item"><span class="legend-swatch-change"></span>本次新增或修改（关闭标注后零残留、不挤动布局）</span>
+              <span class="legend-item"><span class="legend-swatch-demo"></span>仅演示控制（不属于产品界面）</span>
+            </div>
+            <button style="border:0;background:transparent;color:#c2c2d4;cursor:pointer;font-size:11.5px;" onclick="S.decisionsExpanded=!S.decisionsExpanded; render();">
+              ${S.decisionsExpanded ? "收起判断清单 ▴" : "展开本原型要判断的 4 个决定 ▾"}
+            </button>
+          </div>
+        </header>
+
+        ${S.decisionsExpanded ? `
+          <section class="decisions-panel">
+            <div class="decisions-box">
+              <div style="font-weight:700;color:#ffffff;">本原型用于判断的 4 个设计决定</div>
+              <div class="decisions-grid">
+                <div class="decision-item"><b>1. 入口克制与生命周期：</b>聊天列表、消息流与对话顶栏零干扰；Solo 仅在左上角团队切换器与左栏底部静默灰色「邀请」图标提供入口，开团后原生「同事」Tab 接棒、底部「邀请」自动收起。</div>
+                <div class="decision-item"><b>2. 兼容现有三态权限（只升不降）：</b>弹窗明确标注「设为团队公开（加入即可直接对话）」与每名数字员工的真实当前权限（私有 / 项目级 / 已团队公开）；勾选＝升级团队公开，不勾＝保持原权限不动（绝不降级项目级）；PA 排除在列表外，0 数字员工时整块隐藏。</div>
+                <div class="decision-item"><b>3. 一步开启与多设备页收口：</b>Tailscale 就绪或局域网环境下点 1 次即完成开启并出链接（失败可原位重试保留输入）；原多设备页回归网络、手机节点与 7×24 Docker 导出。</div>
+                <div class="decision-item"><b>4. 场景化分享与落地闭环：</b>仅在普通数字员工配置页「协作可见范围」旁提供「分享给同事」（生成带 ?agent= 链接）；同事注册前看到团队与助手简介，加入后直达对话。</div>
+              </div>
+              <div class="decision-meta">
+                <b>范围与模拟说明：</b>聊天发送区、「任务」Tab、多设备页配对按钮为静态背景；网络耗时、失败报错与复制为本地模拟；移动端与 iOS 原生页不在本原型范围内。
+              </div>
+            </div>
+          </section>
+        ` : ""}
+      `;
+    }
+
+    // =========================================================================
+    // Scene 1: Solo / Team Workspace
+    // =========================================================================
+    function renderRail() {
+      const workspaceLabel = S.teamEnabled ? S.savedTeamName : "本机团队";
+      return `
+        <aside class="im-shell-rail">
+          <div class="im-brand" aria-label="Crewden">${I.brand}</div>
+
+          <button class="desktop-rail-workspace-pill" data-change="workspace-pill"
+            onclick="S.openMenu=null; S.modal='workspace'; render();"
+            title="切换团队或邀请同事">
+            <span class="status-dot"></span>
+            <span class="pill-label">${workspaceLabel}</span>
+            <span style="font-size:9px;color:#7c7592;">▾</span>
+          </button>
+
+          <nav class="im-shell-tabs">
+            <button class="rail-item ${S.activeTab === "chat" ? "active" : ""}" onclick="S.activeTab='chat'; S.openMenu=null; render();">
+              ${I.chat}<span>聊天</span>
+            </button>
+            ${S.teamEnabled ? `
+              <button class="rail-item ${S.activeTab === "people" ? "active" : ""}" onclick="S.activeTab='people'; S.openMenu=null; render();">
+                ${I.people}<span>同事</span>
+              </button>
+            ` : ""}
+            <button class="rail-item is-static">
+              ${I.tasks}<span>任务</span>
+            </button>
+            <button class="rail-item ${S.activeTab === "agents" ? "active" : ""}" onclick="S.activeTab='agents'; S.openMenu=null; render();">
+              ${I.agents}<span>智能体</span>
+            </button>
+          </nav>
+
+          <div class="rail-footer">
+            ${!S.teamEnabled ? `
+              <button class="rail-subtle-action" data-change="rail-invite" onclick="openInvite(null)" title="邀请同事">
+                ${I.invite}
+                <span>邀请</span>
+              </button>
+            ` : ""}
+
+            <div style="position:relative;">
+              <button class="avatar-btn" onclick="S.openMenu = S.openMenu==='user' ? null : 'user'; render();" title="账号与设置">哲</button>
+              ${S.openMenu === "user" ? `
+                <div class="popover" style="bottom:0;left:54px;width:220px;">
+                  <div style="padding:10px 10px;background:#fff7dc;border-radius:9px;margin-bottom:4px;">
+                    <div style="font-weight:700;font-size:13.5px;">陈哲杰</div>
+                    <div style="font-size:11.5px;color:#6d6682;margin-top:2px;">${S.teamEnabled ? `${S.teamName} · ${S.members.length} 人` : "本机团队"}</div>
+                  </div>
+                  <button class="popover-item" onclick="S.openMenu=null; S.scene='remote_slim'; render();">
+                    ${I.settings}<span>多设备与远程连接</span>
+                  </button>
+                  <button class="popover-item" onclick="S.openMenu=null; S.modal='workspace'; render();">
+                    ${I.globe}<span>切换 / 加入团队</span>
+                  </button>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        </aside>
+      `;
+    }
+
+    function renderChatPane() {
+      const list = visibleAgents();
+      const conv = list.find(a => a.id === S.activeConvId) || list[0];
+      return `
+        <div style="display:flex;flex:1;min-width:0;min-height:0;">
+          <section class="pane-list">
+            <div class="pane-list-header" style="position:relative;">
+              <h2>聊天</h2>
+              <button class="icon-btn" onclick="S.openMenu = S.openMenu==='plus' ? null : 'plus'; render();" title="新建会话">
+                ${I.plus}
+              </button>
+              ${S.openMenu === "plus" ? `
+                <div class="popover" style="top:50px;right:12px;width:196px;">
+                  <button class="popover-item" onclick="S.openMenu=null; notify('新建群聊');">
+                    ${I.people}<span>新建群聊</span>
+                  </button>
+                  <div class="popover-sep"></div>
+                  <button class="popover-item" data-change="plus-invite" onclick="openInvite(null)">
+                    ${I.invite}<span>邀请同事</span>
+                  </button>
+                  <button class="popover-item" onclick="S.openMenu=null; S.modal='workspace'; render();">
+                    ${I.globe}<span>加入其他团队</span>
+                  </button>
+                </div>
+              ` : ""}
+            </div>
+
+            <div class="conv-list">
+              ${list.map(a => `
+                <button class="conv-row ${conv.id === a.id ? "active" : ""}" onclick="S.activeConvId='${a.id}'; S.openMenu=null; render();">
+                  <div class="avatar-sq" style="background:${a.bg};color:${a.fg};">${a.avatar}</div>
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                      <span style="font-size:13.5px;font-weight:600;color:#221e30;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</span>
+                      <span style="font-size:11px;color:#9790a8;">${a.time}</span>
+                    </div>
+                    <div style="font-size:12px;color:#78718c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;">${a.preview}</div>
+                  </div>
+                </button>
+              `).join("")}
+            </div>
+          </section>
+
+          <section class="chat-main">
+            <header class="chat-header">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="avatar-sq" style="width:34px;height:34px;border-radius:10px;background:${conv.bg};color:${conv.fg};font-size:13.5px;">${conv.avatar}</div>
+                <div style="display:flex;align-items:center;gap:7px;">
+                  <span style="font-size:14.5px;font-weight:700;">${conv.name}</span>
+                  <span class="tag-muted">${conv.role}</span>
+                  ${!conv.isPersonal && conv.scope === "team" ? `<span class="tag-green">团队公开</span>` : ""}
+                  ${!conv.isPersonal && conv.scope === "project" ? `<span class="tag-project">项目级</span>` : ""}
+                </div>
+              </div>
+            </header>
+
+            <div class="chat-messages">
+              ${conv.messages.map(m => m.from === "user"
+                ? `<div class="msg-user">${m.text}</div>`
+                : `<div class="msg-agent">${m.text}</div>`).join("")}
+            </div>
+
+            <div class="chat-composer">
+              <div class="composer-box">
+                <span>给 ${conv.name} 发消息…</span>
+                <button class="btn btn-secondary" style="padding:5px 12px;font-size:12px;" disabled>发送</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    function renderPeoplePane() {
+      return `
+        <div style="flex:1;padding:28px 36px;background:#fbfafc;overflow-y:auto;">
+          <div style="max-width:680px;margin:0 auto;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
+              <div>
+                <h2 style="margin:0;font-size:18px;font-weight:700;">同事</h2>
+                <div style="font-size:12.5px;color:#6d6682;margin-top:3px;">${S.teamName} · ${S.members.length} 位成员</div>
+              </div>
+              <button class="btn btn-primary" data-change="people-invite-btn" onclick="openInvite(null)">邀请同事</button>
+            </div>
+            <div style="background:#ffffff;border:1px solid #eae6f3;border-radius:12px;overflow:hidden;">
+              ${S.members.map((m, i) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;${i>0 ? "border-top:1px solid #f1eef8;" : ""}">
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <div class="avatar-sq" style="width:36px;height:36px;background:${m.bg};color:${m.fg};">${m.avatar}</div>
+                    <div>
+                      <div style="font-size:13.5px;font-weight:600;">${m.name}</div>
+                      <div style="font-size:12px;color:#78718c;">${m.role}</div>
+                    </div>
+                  </div>
+                  <span class="tag-green">在线</span>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAgentsPane() {
+      const list = visibleAgents();
+      const a = list.find(x => x.id === S.selectedAgentId) || list[0];
+      return `
+        <div style="display:flex;flex:1;min-width:0;min-height:0;">
+          <section class="pane-list">
+            <div class="pane-list-header"><h2>智能体</h2></div>
+            <div class="conv-list">
+              ${list.map(item => `
+                <button class="conv-row ${a.id === item.id ? "active" : ""}" onclick="S.selectedAgentId='${item.id}'; render();">
+                  <div class="avatar-sq" style="background:${item.bg};color:${item.fg};">${item.avatar}</div>
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-size:13.5px;font-weight:600;color:#221e30;">${item.name}</div>
+                    <div style="font-size:11.5px;color:#78718c;margin-top:2px;">
+                      ${item.role} · ${SCOPE_LABEL[item.scope]}
+                    </div>
+                  </div>
+                </button>
+              `).join("")}
+            </div>
+          </section>
+
+          <section style="flex:1;padding:28px 34px;background:#fbfafc;overflow-y:auto;">
+            <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #eae6f3;border-radius:14px;padding:22px;">
+              <div style="display:flex;align-items:center;gap:12px;padding-bottom:18px;border-bottom:1px solid #f1eef8;">
+                <div class="avatar-sq" style="width:46px;height:46px;border-radius:13px;background:${a.bg};color:${a.fg};font-size:17px;">${a.avatar}</div>
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <h2 style="margin:0;font-size:17px;font-weight:700;">${a.name}</h2>
+                    <span class="tag-muted">${a.role}</span>
+                  </div>
+                  <div style="font-size:12.5px;color:#6d6682;margin-top:3px;">${a.desc}</div>
+                </div>
+              </div>
+
+              <div style="margin-top:18px;display:flex;align-items:center;justify-content:space-between;gap:16px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:600;color:#221e30;">协作可见范围</div>
+                  <div style="font-size:12px;color:#78718c;margin-top:3px;">
+                    ${a.isPersonal
+                      ? "个人助手支持「私有」与「团队公开」两档，默认仅自己可见。"
+                      : a.scope === "team"
+                        ? "团队成员可在通讯录看到并与该助手对话。"
+                        : a.scope === "project"
+                          ? "仅与该助手共处同一私密群的同事可见并协作。"
+                          : "当前仅自己可见。"}
+                  </div>
+                </div>
+
+                ${!a.isPersonal ? `
+                  <div data-change="agent-share-entry" style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                    ${scopeBadgeHtml(a.scope)}
+                    <button class="btn btn-secondary" style="padding:6px 12px;font-size:12.5px;" onclick="openInvite('${a.id}')">
+                      ${a.scope === "team" ? "获取分享链接" : "分享给同事"}
+                    </button>
+                  </div>
+                ` : `<span class="tag-muted">${SCOPE_LABEL[a.scope]}</span>`}
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // Modals: Workspace Switcher & 1-Click Invite Modal (3-state honest!)
+    // =========================================================================
+    function renderWorkspaceModal() {
+      return `
+        <div class="modal-mask" onclick="if(event.target===this){ S.modal=null; render(); }">
+          <div class="modal" style="max-width:410px;">
+            <div class="modal-head" style="margin-bottom:14px;">
+              <h3>切换团队</h3>
+              <button class="icon-btn" onclick="S.modal=null; render();">${I.x}</button>
+            </div>
+
+            <div style="padding:11px 13px;border-radius:11px;background:#f7f4fd;border:1px solid #d9cef5;display:flex;align-items:center;justify-content:space-between;">
+              <div>
+                <div style="font-size:13.5px;font-weight:700;">${S.teamEnabled ? S.teamName : "本机团队"}</div>
+                <div style="font-size:12px;color:#6d6682;margin-top:2px;">${S.teamEnabled ? `当前使用 · ${S.members.length} 位成员` : "当前使用 · 仅自己"}</div>
+              </div>
+              <span style="font-size:11.5px;color:#6b43d8;font-weight:600;">当前</span>
+            </div>
+
+            <div style="margin-top:12px;border-top:1px solid #f0ecf7;padding-top:10px;display:flex;flex-direction:column;gap:4px;">
+              <button class="popover-item" data-change="workspace-invite-action" style="padding:10px 11px;" onclick="openInvite(null)">
+                <span style="color:#6b43d8;">${I.invite}</span>
+                <div style="flex:1;">
+                  <div style="font-size:13.5px;font-weight:600;color:#221e30;">${S.teamEnabled ? "邀请同事加入当前团队" : "邀请同事，开启小团队"}</div>
+                  <div style="font-size:11.5px;color:#78718c;margin-top:1px;">无需自建服务器，生成链接即可让同事加入</div>
+                </div>
+              </button>
+              <button class="popover-item" style="padding:10px 11px;" onclick="S.modal=null; notify('打开加入团队地址输入');">
+                <span style="color:#5b5470;">${I.globe}</span>
+                <div style="flex:1;">
+                  <div style="font-size:13.5px;font-weight:600;color:#221e30;">加入其他团队</div>
+                  <div style="font-size:11.5px;color:#78718c;margin-top:1px;">粘贴收到的邀请链接或输入团队地址</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderInviteModal() {
+      const ctxAgent = S.agents.find(a => a.id === S.inviteContextAgentId);
+      const digitalEmployees = visibleAgents().filter(a => !a.isPersonal);
+      const hasTailscale = S.networkState !== "lan_only";
+      const hasActiveOrigin = Boolean(S.activeNetwork);
+      const inviteReady = S.teamEnabled && hasActiveOrigin;
+      const inviteMessage = currentInviteMessage();
+      const pendingUpgrades = S.upgradeToTeamIds.length;
+      const teamNameDirty = Boolean(S.teamName.trim() && S.teamName.trim() !== S.savedTeamName);
+      const hasPrivateWiden = S.agents.some(a => !a.isPersonal && a.scope === "owner_only" && S.upgradeToTeamIds.includes(a.id));
+
+      return `
+        <div class="modal-mask" onclick="if(event.target===this && !S.inviteBusy){ S.modal=null; render(); }">
+          <div class="modal" data-change="invite-modal">
+            <div class="modal-head">
+              <div>
+                <h3>${ctxAgent ? `分享「${ctxAgent.name}」给同事` : "邀请同事"}</h3>
+                <p style="margin:4px 0 0;font-size:12.5px;color:#6d6682;line-height:1.45;">
+                  ${ctxAgent
+                    ? "同事加入后将直接打开与该助手的对话。你的私人聊天与个人助手「宝宝」默认仅自己可见。"
+                    : "生成链接邀请同事加入当前空间。你的私人聊天与个人助手「宝宝」默认仅自己可见。"}
+                </p>
+              </div>
+              <button class="icon-btn" ${S.inviteBusy ? "disabled" : ""} onclick="S.modal=null; render();">${I.x}</button>
+            </div>
+
+            <div style="margin-top:12px;">
+              <label class="field-label" style="margin-bottom:5px;">团队名称</label>
+              <input class="text-input" type="text" value="${S.teamName}"
+                ${S.inviteBusy ? "disabled" : ""}
+                oninput="S.teamName = this.value; S.copiedLabel = null;"
+                onblur="render()" />
+            </div>
+
+            ${digitalEmployees.length > 0 ? `
+              <div style="margin-top:12px;" data-change="upgrade-scope-section">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;gap:8px;">
+                  <span class="field-label" style="margin:0;">设为团队公开（同事加入即可直接使用）</span>
+                  <span style="font-size:11.5px;color:#8a839c;flex-shrink:0;">未勾选保持原权限不动</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;">
+                  ${digitalEmployees.map(a => {
+                    const alreadyTeam = a.scope === "team";
+                    const willUpgrade = !alreadyTeam && S.upgradeToTeamIds.includes(a.id);
+                    if (alreadyTeam) {
+                      return `
+                        <div class="row-check is-already-public">
+                          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                            <div class="avatar-sq" style="width:30px;height:30px;border-radius:8px;background:${a.bg};color:${a.fg};font-size:12.5px;">${a.avatar}</div>
+                            <div style="min-width:0;">
+                              <div style="font-size:13px;font-weight:600;color:#221e30;">${a.name}</div>
+                              <div style="font-size:11.5px;color:#78718c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.desc}</div>
+                            </div>
+                          </div>
+                          <span class="tag-green">已团队公开</span>
+                        </div>
+                      `;
+                    }
+                    return `
+                      <label class="row-check ${willUpgrade ? "checked" : ""}">
+                        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                          <div class="avatar-sq" style="width:30px;height:30px;border-radius:8px;background:${a.bg};color:${a.fg};font-size:12.5px;">${a.avatar}</div>
+                          <div style="min-width:0;">
+                            <div style="font-size:13px;font-weight:600;color:#221e30;">${a.name}</div>
+                            <div style="font-size:11.5px;color:#78718c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.desc}</div>
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                          ${willUpgrade
+                            ? `<span class="tag-upgrade">${SCOPE_LABEL[a.scope]} → 团队公开</span>`
+                            : scopeBadgeHtml(a.scope)}
+                          <input type="checkbox" ${willUpgrade ? "checked" : ""} ${S.inviteBusy ? "disabled" : ""}
+                            style="accent-color:#6b43d8;width:16px;height:16px;"
+                            onchange="toggleUpgradeSelection('${a.id}')" />
+                        </div>
+                      </label>
+                    `;
+                  }).join("")}
+                </div>
+                ${hasPrivateWiden ? `
+                  <div class="widen-notice">
+                    设为团队公开后，所选私有助手的记忆、工作区与工作记录将对团队成员可见；你的私人聊天与个人助手仍仅自己可见。
+                  </div>
+                ` : ""}
+                <div style="margin-top:5px;font-size:11.5px;color:#8a839c;">
+                  如需收紧权限或设为项目级，请前往对应智能体配置页调整。
+                </div>
+              </div>
+            ` : ""}
+
+            <div style="margin-top:13px;padding-top:13px;border-top:1px solid #f0ecf7;">
+              ${S.inviteError ? `
+                <div class="error-banner" style="margin-bottom:10px;">
+                  <span>${S.inviteError}</span>
+                  <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px;flex-shrink:0;" onclick="${inviteReady ? "copyInviteInfo()" : "submitOneClickEnable()"}">重试</button>
+                </div>
+              ` : ""}
+
+              ${inviteReady ? `
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-size:12px;color:#1f6f4a;font-weight:600;">
+                    ${S.activeNetwork === "lan" ? "局域网邀请已启用" : "Tailscale HTTPS 邀请已启用"}
+                  </span>
+                  <button class="btn-link" style="font-size:12px;" onclick="S.showQr=!S.showQr; render();">
+                    ${S.showQr ? "隐藏二维码" : "显示二维码"}
+                  </button>
+                </div>
+
+                <div style="padding:10px 12px;border-radius:10px;border:1px solid #e4def2;background:#faf9fd;font-size:12.5px;color:#2c2640;line-height:1.55;white-space:pre-line;word-break:break-all;user-select:text;">${inviteMessage}</div>
+
+                ${S.showQr ? `
+                  <div style="margin-top:10px;display:flex;align-items:center;gap:12px;padding:10px;border-radius:10px;background:#faf9fd;border:1px solid #ece7f5;">
+                    ${qrSvg()}
+                    <div style="font-size:12px;color:#6d6682;line-height:1.5;">
+                      面对面扫码即可加入「${S.teamName}」${ctxAgent ? `并打开「${ctxAgent.name}」` : ""}。
+                    </div>
+                  </div>
+                ` : ""}
+
+                <div style="margin-top:10px;">
+                  <button class="btn btn-primary" style="width:100%;padding:10px 14px;" onclick="copyInviteInfo()">
+                    ${I.copy}<span>${(pendingUpgrades > 0 || teamNameDirty) ? "保存并复制邀请信息" : (S.copiedLabel === "info" ? "已复制邀请信息 ✓" : "复制邀请信息")}</span>
+                  </button>
+                </div>
+
+                <div data-change="invite-lifecycle-controls" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;">
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <button class="btn-link" style="font-size:12px;color:#5a536e;font-weight:500;" onclick="rotateInviteCode()">重新生成链接</button>
+                    ${S.confirmCloseInvite ? `
+                      <span style="color:#b91c1c;font-size:11.5px;">确认关闭？</span>
+                      <button class="danger-link" style="font-weight:700;" onclick="disableTeamInvite()">确认</button>
+                      <button class="btn-link" style="font-size:11.5px;color:#6d6682;font-weight:500;" onclick="S.confirmCloseInvite=false; render();">取消</button>
+                    ` : `
+                      <button class="danger-link" onclick="S.confirmCloseInvite=true; render();">关闭邀请</button>
+                    `}
+                  </div>
+                  <button class="btn-link" style="color:#6d6682;font-weight:500;font-size:12px;flex-shrink:0;" onclick="S.modal=null; S.scene='remote_slim'; render();">
+                    网络与多设备 →
+                  </button>
+                </div>
+              ` : hasTailscale ? `
+                ${S.teamEnabled && !hasActiveOrigin ? `
+                  <div style="margin-bottom:8px;font-size:12px;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:7px 10px;">
+                    小团队邀请已开启，但对外连接入口当前已关闭。选择连接方式后即可重新生成可用邀请链接。
+                  </div>
+                ` : ""}
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+                  <span style="font-size:12.5px;font-weight:600;color:#453f59;">连接方式</span>
+                  <div class="seg-group" role="radiogroup" aria-label="连接方式">
+                    <button type="button" class="seg-btn ${S.preferredNetwork === "tailscale" ? "active" : ""}"
+                      ${S.inviteBusy ? "disabled" : ""}
+                      onclick="S.preferredNetwork='tailscale'; render();">Tailscale 跨网</button>
+                    <button type="button" class="seg-btn ${S.preferredNetwork === "lan" ? "active" : ""}"
+                      ${S.inviteBusy ? "disabled" : ""}
+                      onclick="S.preferredNetwork='lan'; render();">局域网</button>
+                  </div>
+                </div>
+                <button class="btn btn-primary" style="width:100%;padding:10px 14px;" ${S.inviteBusy ? "disabled" : ""} onclick="submitOneClickEnable()">
+                  ${S.inviteBusy ? S.inviteBusyText : (S.teamEnabled && !hasActiveOrigin ? "开启网络并复制邀请信息" : (pendingUpgrades > 0 ? "设为团队公开并复制邀请信息" : "开启并复制邀请信息"))}
+                </button>
+              ` : `
+                <div style="margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#5a536e;">
+                    <span><b style="color:#453f59;font-weight:600;">连接方式</b>　局域网（同一内网直连）</span>
+                    <button class="btn-link" style="font-size:12px;" onclick="S.showRemoteAlternatives=!S.showRemoteAlternatives; render();">
+                      ${S.showRemoteAlternatives ? "收起" : "需要跨网访问？"}
+                    </button>
+                  </div>
+                  ${S.showRemoteAlternatives ? `
+                    <div style="margin-top:8px;padding:9px 11px;border-radius:10px;background:#faf9fd;border:1px solid #ebe6f4;font-size:12px;color:#554e6b;display:grid;gap:5px;">
+                      <div>• 安装免费 <b>Tailscale</b>，即可免服务器跨网直连。</div>
+                      <div>• 或前往 <button class="btn-link" style="font-size:12px;" onclick="S.modal=null; S.scene='remote_slim'; render();">多设备与远程连接</button> 导出 7×24 Docker 迁移包。</div>
+                    </div>
+                  ` : ""}
+                </div>
+                <button class="btn btn-primary" style="width:100%;padding:10px 14px;" ${S.inviteBusy ? "disabled" : ""} onclick="submitOneClickEnable('lan')">
+                  ${S.inviteBusy ? S.inviteBusyText : (pendingUpgrades > 0 ? "设为团队公开并复制局域网邀请信息" : "开启并复制局域网邀请信息")}
+                </button>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // Scene 2: Slimmed-down Remote Access Settings Page
+    // =========================================================================
+    function renderRemoteSlimScene() {
+      return `
+        <div class="im-shell">
+          ${renderRail()}
+          <div style="flex:1;overflow-y:auto;padding:26px 34px;background:#fbfafc;">
+            <div style="max-width:720px;margin:0 auto;">
+              <h1 style="margin:0 0 6px;font-size:21px;font-weight:700;color:#221e30;">多设备与远程连接</h1>
+              <p style="margin:0 0 18px;font-size:13px;color:#6d6682;">管理对外连接方式、绑定你的手机与其他节点，或导出 7×24 服务器迁移包。</p>
+
+              <div data-change="remote-team-strip" style="background:#ffffff;border:1px solid #e9e4f2;border-radius:12px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+                <div>
+                  <div style="font-size:14px;font-weight:600;color:#221e30;">小团队邀请 · ${S.teamEnabled ? "已开启" : "未开启"}</div>
+                  <div style="font-size:12px;color:#78718c;margin-top:2px;">${S.teamEnabled ? `${S.teamName}（${S.members.length} 位成员）` : "通过左上角团队切换器或此入口快速生成邀请链接。"}</div>
+                </div>
+                <button class="btn btn-secondary" onclick="S.scene='solo_workspace'; openInvite(null);">管理邀请</button>
+              </div>
+
+              <div style="background:#ffffff;border:1px solid #e9e4f2;border-radius:12px;padding:16px;margin-bottom:14px;">
+                <div style="font-size:14px;font-weight:700;margin-bottom:10px;">对外访问入口</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                  <div style="border:1px solid #ece7f5;border-radius:10px;padding:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <span style="font-size:13px;font-weight:600;">Tailscale HTTPS</span>
+                      <span class="${S.activeNetwork==='tailscale' ? 'tag-green' : 'tag-muted'}">${S.activeNetwork==='tailscale' ? '已开启' : '已就绪'}</span>
+                    </div>
+                    <div style="font-size:12px;color:#78718c;margin-top:5px;">外网直连，手机出门在外也能连回本机。</div>
+                  </div>
+                  <div style="border:1px solid #ece7f5;border-radius:10px;padding:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <span style="font-size:13px;font-weight:600;">局域网访问</span>
+                      <span class="${S.activeNetwork==='lan' ? 'tag-green' : 'tag-muted'}">${S.activeNetwork==='lan' ? '已开启' : '未开启'}</span>
+                    </div>
+                    <div style="font-size:12px;color:#78718c;margin-top:5px;">适合同一局域网下的手机、电脑或节点直连。</div>
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+                <div style="background:#ffffff;border:1px solid #e9e4f2;border-radius:12px;padding:16px;">
+                  <div style="font-size:14px;font-weight:700;">我的手机与其他节点</div>
+                  <p style="font-size:12px;color:#78718c;margin:6px 0 12px;">生成一次性配对二维码，将你的手机或第二台电脑接入当前节点。</p>
+                  <div style="display:flex;gap:8px;">
+                    <button class="btn btn-secondary" style="font-size:12px;padding:6px 10px;" disabled>+ 添加手机</button>
+                    <button class="btn btn-secondary" style="font-size:12px;padding:6px 10px;" disabled>+ 添加节点</button>
+                  </div>
+                </div>
+                <div style="background:#ffffff;border:1px solid #e9e4f2;border-radius:12px;padding:16px;">
+                  <div style="font-size:14px;font-weight:700;">迁移到 7×24 服务器</div>
+                  <p style="font-size:12px;color:#78718c;margin:6px 0 12px;">多人长期使用时，导出包含数据与助手的 Docker 迁移包。</p>
+                  <button class="btn btn-secondary" style="font-size:12px;padding:6px 10px;" disabled>导出 Docker 包</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // Scene 3: Invitee Landing -> Direct-to-Agent Chat
+    // =========================================================================
+    function renderInviteeScene() {
+      const targetAgent = S.inviteeLinkType === "agent" ? S.agents[1] : null;
+      if (!S.inviteeJoined) {
+        return `
+          <div style="flex:1;background:#fbfafc;display:flex;align-items:center;justify-content:center;padding:24px;">
+            <div style="width:100%;max-width:420px;background:#ffffff;border:1px solid #e7e2f2;border-radius:16px;padding:26px;box-shadow:0 12px 36px rgba(34,28,54,0.06);">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
+                <div class="im-brand" style="width:36px;height:36px;border-radius:12px 12px 12px 4px;">${I.brand}</div>
+                <div>
+                  <div style="font-size:12px;color:#6d6682;">陈哲杰邀请你加入</div>
+                  <div style="font-size:17px;font-weight:700;color:#221e30;">${S.teamName}</div>
+                </div>
+              </div>
+
+              ${targetAgent ? `
+                <div data-change="invitee-agent-context" style="padding:12px;border-radius:11px;background:#faf8ff;border:1px solid #e5dcf7;display:flex;align-items:center;gap:10px;margin-bottom:18px;">
+                  <div class="avatar-sq" style="width:38px;height:38px;background:${targetAgent.bg};color:${targetAgent.fg};">${targetAgent.avatar}</div>
+                  <div style="min-width:0;">
+                    <div style="font-size:13.5px;font-weight:700;color:#221e30;">${targetAgent.name}</div>
+                    <div style="font-size:12px;color:#6d6682;margin-top:2px;">${targetAgent.desc}</div>
+                  </div>
+                </div>
+              ` : ""}
+
+              <div style="display:grid;gap:12px;">
+                <div>
+                  <label class="field-label">昵称</label>
+                  <input class="text-input" type="text" value="${S.inviteeName}" oninput="S.inviteeName=this.value;" />
+                </div>
+                <div>
+                  <label class="field-label">设置密码</label>
+                  <input class="text-input" type="password" value="demo123456" />
+                </div>
+              </div>
+
+              <button class="btn btn-primary" style="width:100%;margin-top:18px;padding:10px;" onclick="submitInviteeJoin()">
+                ${targetAgent ? `加入并打开「${targetAgent.name}」` : `加入「${S.teamName}」`}
+              </button>
+
+              <div style="margin-top:12px;text-align:center;font-size:11.5px;color:#8a839c;">
+                持邀请链接可直接加入，无需等待审批。
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const agent = targetAgent || S.agents[1];
+      return `
+        <div class="im-shell">
+          <aside class="im-shell-rail">
+            <div class="im-brand">${I.brand}</div>
+            <div class="desktop-rail-workspace-pill" style="cursor:default;">
+              <span class="status-dot"></span>
+              <span class="pill-label">${S.teamName}</span>
+            </div>
+            <nav class="im-shell-tabs">
+              <button class="rail-item active">${I.chat}<span>聊天</span></button>
+              <button class="rail-item is-static">${I.people}<span>同事</span></button>
+            </nav>
+            <div class="avatar-btn" style="background:#fadbe8;color:#7c2249;cursor:default;">${(S.inviteeName || "雨").slice(-1)}</div>
+          </aside>
+
+          <section class="pane-list">
+            <div class="pane-list-header"><h2>聊天</h2></div>
+            <div class="conv-list">
+              <div class="conv-row active" style="cursor:default;">
+                <div class="avatar-sq" style="background:${agent.bg};color:${agent.fg};">${agent.avatar}</div>
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:13.5px;font-weight:600;">${agent.name}</div>
+                  <div style="font-size:11.5px;color:#78718c;">数字员工</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="chat-main" data-change="invitee-direct-chat">
+            <header class="chat-header">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="avatar-sq" style="width:34px;height:34px;border-radius:10px;background:${agent.bg};color:${agent.fg};">${agent.avatar}</div>
+                <div>
+                  <div style="font-size:14.5px;font-weight:700;">${agent.name}</div>
+                  <div style="font-size:11.5px;color:#6d6682;">${S.teamName} · 在线</div>
+                </div>
+              </div>
+            </header>
+            <div class="chat-messages">
+              ${S.inviteeMessages.map(m => `<div class="msg-agent">${m.text}</div>`).join("")}
+            </div>
+            <div class="chat-composer">
+              <div class="composer-box">
+                <span>给 ${agent.name} 发第一条消息…</span>
+                <button class="btn btn-secondary" style="padding:5px 12px;font-size:12px;" disabled>发送</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    function render() {
+      const app = document.getElementById("app");
+      let windowContent = "";
+      let windowTitle = `Crewden Desktop · ${S.teamEnabled ? S.teamName : "本机团队"}`;
+
+      if (S.scene === "solo_workspace") {
+        let body = "";
+        if (S.activeTab === "chat") body = renderChatPane();
+        else if (S.activeTab === "people") body = renderPeoplePane();
+        else if (S.activeTab === "agents") body = renderAgentsPane();
+
+        windowContent = `
+          <div class="im-shell">
+            ${renderRail()}
+            ${body}
+            ${S.modal === "workspace" ? renderWorkspaceModal() : ""}
+            ${S.modal === "invite" ? renderInviteModal() : ""}
+          </div>
+        `;
+      } else if (S.scene === "remote_slim") {
+        windowTitle = "Crewden Desktop · 设置 / 多设备与远程连接";
+        windowContent = renderRemoteSlimScene();
+      } else {
+        windowTitle = S.inviteeJoined
+          ? `Crewden · ${S.savedTeamName}（${S.inviteeName}）`
+          : `${S.inviteOriginTailscale}/register?invite=${S.inviteCode}${S.inviteeLinkType === "agent" ? "&agent=code-reviewer" : ""}`;
+        windowContent = renderInviteeScene();
+      }
+
+      app.innerHTML = `
+        <div class="${S.showChanges ? "show-changes" : ""}">
+          ${renderReviewHeader()}
+          <main class="stage">
+            <div class="app-window">
+              <div class="mac-bar">
+                <span class="mac-dot" style="background:#ff5f57;"></span>
+                <span class="mac-dot" style="background:#febc2e;"></span>
+                <span class="mac-dot" style="background:#28c840;"></span>
+                <span class="mac-title">${windowTitle}</span>
+              </div>
+              ${windowContent}
+              ${S.toast ? `<div class="toast">${S.toast}</div>` : ""}
+            </div>
+          </main>
+        </div>
+      `;
+    }
+
+    render();
+  </script>
+</body>
+</html>

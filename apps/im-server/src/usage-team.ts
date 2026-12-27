@@ -12,14 +12,15 @@ const today=(offset=0)=>new Date(Date.now()-offset*86400000).toISOString().slice
 export class TeamUsage {
  private paused=false;
  private readonly db:DatabaseSync;
- constructor(private store:UsageStore,private source:string){
+ constructor(private store:UsageStore,private source?:string){
   this.db=store.db;
   this.db.exec(`CREATE TABLE IF NOT EXISTS team_grant(singleton INTEGER PRIMARY KEY,receiver TEXT,baseline TEXT);
    CREATE TABLE IF NOT EXISTS team_activity(owner TEXT PRIMARY KEY,day TEXT)`);
   const base=this.baseline();
-  if(!base||!store.state(base.owner).enabled)this.clear();
+  if(!this.hasSource||!base||!store.state(base.owner).enabled)this.clear();
   else if(base.installation)this.paused=true;
  }
+ private get hasSource():boolean {return Boolean(this.source&&this.source!==':memory:');}
  private baseline():Baseline|undefined {
   const row=this.db.prepare('SELECT baseline FROM team_grant WHERE receiver=?').get(this.store.receiver);
   return row?JSON.parse(String(row.baseline)):undefined;
@@ -32,12 +33,14 @@ export class TeamUsage {
  }
  suspend(){this.paused=true;}
  resume(){this.paused=false;}
- state(owner:string){return {team_enabled:!this.paused&&this.baseline()?.owner===owner,team_suspended:this.paused};}
+ state(owner:string){return {team_enabled:this.hasSource&&!this.paused&&this.baseline()?.owner===owner,team_suspended:this.hasSource&&this.paused};}
  consent(owner:string,enabled:boolean,installation?:string){
-  if(!enabled)this.clear();
-  else if(!this.store.receiver)throw new Error('receiver_unavailable');
-  else if(this.baseline()?.owner!==owner){
-   const db=new DatabaseSync(this.source,{readOnly:true});
+  if(!enabled){this.clear();return;}
+  if(!this.store.receiver)throw new Error('receiver_unavailable');
+  // Without a file-backed source DB, team sampling cannot run; never record a synthetic enabled grant.
+  if(!this.hasSource){this.clear();return;}
+  if(this.baseline()?.owner!==owner){
+   const db=new DatabaseSync(this.source!,{readOnly:true,timeout:5000});
    try{
     const row=db.prepare(`SELECT count(*) AS initial,
       (SELECT coalesce(max(id),0) FROM company_member_events) AS event,
@@ -50,13 +53,13 @@ export class TeamUsage {
   else if(installation)this.save({...this.baseline()!,installation});
  }
  active(owner:string){
-  if(!this.paused&&this.baseline())this.db.prepare('INSERT OR REPLACE INTO team_activity VALUES(?,?)').run(owner,today());
+  if(this.hasSource&&!this.paused&&this.baseline())this.db.prepare('INSERT OR REPLACE INTO team_activity VALUES(?,?)').run(owner,today());
  }
  forget(owner:string){this.db.prepare('DELETE FROM team_activity WHERE owner=?').run(owner);}
  sample():Team|undefined {
-  if(this.paused)return;
+  if(this.paused||!this.hasSource)return;
   const base=this.baseline();if(!base)return;
-  const db=new DatabaseSync(this.source,{readOnly:true});
+  const db=new DatabaseSync(this.source!,{readOnly:true,timeout:5000});
   try{
    db.exec('BEGIN');
    const owner=db.prepare("SELECT owner_id FROM company_initialization JOIN users ON admin_id=users.id WHERE membership_status='active'").get();

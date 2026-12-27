@@ -45,7 +45,7 @@ struct InteractiveCardView: View {
             if runtime.busy { ProgressView(runtime.composing ? L("正在采用…", "Preparing draft…") : L("正在发送…", "Sending…")) }
             else if runtime.submitted && !runtime.hasPending { Text(L("请求已发送，Agent 将在聊天中回复。", "Request sent. The Agent will reply in the conversation.")).font(.caption).foregroundStyle(NanoTheme.accent) }
             if let draftOwner, let draftFailure, draftOwner.conflict,
-               runtime.chat.isGroupConversation(runtime.message.conversation_id) {
+               runtime.chat.inbox.isGroupConversation(runtime.message.conversation_id) {
                 DraftFailureNotice(runtime: draftOwner, failure: draftFailure)
             } else if let error = runtime.error {
                 ErrorNotice(message: error)

@@ -132,8 +132,8 @@ describe("nodes page — node.status_changed WS subscription", () => {
     const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
     await userEvent.click(screen.getByRole("button", { name: "View node-a details" }));
     await userEvent.click(screen.getByRole("button", { name: "Rename" }));
-    await userEvent.clear(screen.getByLabelText("Computer name"));
-    await userEvent.type(screen.getByLabelText("Computer name"), "Unsaved name");
+    await userEvent.clear(screen.getByLabelText("Node name"));
+    await userEvent.type(screen.getByLabelText("Node name"), "Unsaved name");
 
     await act(async () => {
       ws.emit("node.status_changed", {
@@ -148,7 +148,7 @@ describe("nodes page — node.status_changed WS subscription", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId("node-status-pill-node-a").every(el => el.textContent?.includes("offline"))).toBe(true);
     });
-    expect(screen.getByLabelText("Computer name")).toHaveValue("Unsaved name");
+    expect(screen.getByLabelText("Node name")).toHaveValue("Unsaved name");
     expect(screen.getByRole("button", { name: "Save name" })).toBeDisabled();
     await userEvent.click(screen.getByText("Connection diagnostics"));
     expect(screen.getByTestId("node-last-error-node-a")).toHaveTextContent("heartbeat timeout");

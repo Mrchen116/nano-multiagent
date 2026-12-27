@@ -42,14 +42,17 @@ export const credentialResumeSchema = z.discriminatedUnion('status', [
   }),
 ]);
 export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
+const representedPrincipalSchema = z.object({ id, name: text });
 const source = z.object({
-  kind: z.enum(['human','system']), actorId: id, channel: id, messageId: id,
-  lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
+  kind: z.enum(['human','represented','system']), actorId: id, channel: id, messageId: id,
+  lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), trackReceipt: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
   taskSignals: z.array(z.object({messageId:id,human:bool})).optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
-  sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
+  sender: dataObject.optional(), represents: representedPrincipalSchema.optional(), representedAccountId: id.optional(),
+  pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
   credentialResume: credentialResumeSchema.optional(),
+  schedule: z.object({ id, scheduledAt: id, trigger: z.enum(['timed','manual']) }).optional(),
 });
 const snapshot = z.object({revision: id, allowed: ids, excluded: ids});
 const receipt = z.object({operationId: id, path: text, beforeHash: text.nullable(), afterHash: text.nullable(),
@@ -117,6 +120,9 @@ const methods = {
   }), ok),
   'runtime.approval.reviewer.updated': rpc(input({
     reviewer: z.object({ provider: id, model: id }).nullable(),
+  }), ok),
+  'runtime.guardrail.updated': rpc(input({
+    enabled: bool,
   }), ok),
   'runtime.clock.advance': rpc(
     input({nowMs: z.number().int().nonnegative(), settle: bool.optional(), clockOnly: bool.optional()}),

@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { UserNotificationKind, UserStreamNotificationHint } from '@nano/product-contracts';
+import {
+  deriveRootFallbackTitle,
+  type MessageSticker,
+  type UserNotificationKind,
+  type UserStreamNotificationHint,
+} from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import type { Row } from './context.js';
 import { all, one } from './context.js';
@@ -125,6 +130,9 @@ interface BatchSnapshot {
   externalOwnerByConv: Map<string, string | undefined>;
   messages: Map<string, PrefetchedMessageRow>;
   threadDeliveries: Map<string, Set<string>>;
+  storedThreadTitles: Map<string, string>;
+  threadRoots: Map<string, Row>;
+  viewerLocales: Map<string, 'zh' | 'en'>;
 }
 
 const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
@@ -179,17 +187,25 @@ function prefetchBatchSnapshot(
     externalOwnerByConv: new Map(),
     messages: new Map(),
     threadDeliveries: new Map(),
+    storedThreadTitles: new Map(),
+    threadRoots: new Map(),
+    viewerLocales: new Map(),
   };
   if (!userIds.length || !frames.length) return snapshot;
 
   const convIds = new Set<string>();
   const msgIds = new Set<string>();
+  const threadRootIds = new Set<string>();
   for (const frame of frames) {
     if (!isNotificationCandidateEventType(frame.event_type)) continue;
     const cid = extractConversationId(frame);
     if (cid) convIds.add(cid);
     const mid = extractMessageId(frame);
     if (mid) msgIds.add(mid);
+    const frameData = frame.data as Record<string, unknown> | undefined;
+    if (typeof frameData?.thread_root_message_id === 'string' && frameData.thread_root_message_id) {
+      threadRootIds.add(frameData.thread_root_message_id);
+    }
   }
 
   const userJson = JSON.stringify(userIds);
@@ -217,7 +233,10 @@ function prefetchBatchSnapshot(
     for (const row of msgRows) {
       snapshot.messages.set(row.id, row);
       if (row.conversation_id) convIds.add(row.conversation_id);
-      if (row.thread_root_id) needThreadDeliveries.push(row.id);
+      if (row.thread_root_id) {
+        needThreadDeliveries.push(row.id);
+        threadRootIds.add(row.thread_root_id);
+      }
     }
     if (needThreadDeliveries.length > 0) {
       for (const td of all(
@@ -290,6 +309,45 @@ function prefetchBatchSnapshot(
     }
   }
 
+  if (threadRootIds.size > 0) {
+    const rootsJson = JSON.stringify([...threadRootIds]);
+    for (const row of all(
+      db,
+      `SELECT conversation_id, root_message_id, title, source, status
+       FROM thread_titles
+       WHERE root_message_id IN (SELECT value FROM json_each(?))`,
+      rootsJson,
+    )) {
+      const title = typeof row.title === 'string' ? row.title.trim() : '';
+      if (!title) continue;
+      if (
+        row.source === 'manual' ||
+        (row.source === 'auto' && (row.status === 'ready' || row.status === 'provisional' || row.status === 'pending'))
+      ) {
+        snapshot.storedThreadTitles.set(`${row.conversation_id}\0${row.root_message_id}`, title);
+      }
+    }
+    for (const root of all(
+      db,
+      `SELECT m.id, m.conversation_id, m.content, m.attachments_json, m.sticker_json, m.attachment_annotation_json,
+              i.message_id AS interactive_id
+       FROM messages m
+       LEFT JOIN message_interactive i ON i.message_id=m.id
+       WHERE m.id IN (SELECT value FROM json_each(?))`,
+      rootsJson,
+    )) {
+      snapshot.threadRoots.set(String(root.id), root);
+    }
+    for (const u of all(
+      db,
+      'SELECT id, locale FROM users WHERE id IN (SELECT value FROM json_each(?))',
+      userJson,
+    )) {
+      const loc = typeof u.locale === 'string' && u.locale.trim().toLowerCase().startsWith('en') ? 'en' : 'zh';
+      snapshot.viewerLocales.set(String(u.id), loc);
+    }
+  }
+
   return snapshot;
 }
 
@@ -331,6 +389,39 @@ function projectSingleHint(
     undefined;
   const tracksThread = Boolean(threadRoot && conv && !conv.external_source);
   const targetRoute = cid ? buildConversationRoute(cid, tracksThread ? threadRoot : undefined) : '/chat';
+  let threadTitle: string | undefined;
+  if (tracksThread && threadRoot) {
+    threadTitle = snapshot.storedThreadTitles.get(`${cid}\0${threadRoot}`);
+    if (!threadTitle) {
+      const rootRow = snapshot.threadRoots.get(threadRoot);
+      if (rootRow) {
+        const mentionNames = new Map<string, string>();
+        for (const member of members) {
+          mentionNames.set(String(member.id), String(member.display_name || member.id));
+        }
+        const safeJson = <T,>(raw: unknown): T | undefined => {
+          if (typeof raw !== 'string' || !raw) return undefined;
+          try { return JSON.parse(raw) as T; } catch { return undefined; }
+        };
+        const rawAnnotation = safeJson<unknown>(rootRow.attachment_annotation_json);
+        const derived = deriveRootFallbackTitle({
+          content: typeof rootRow.content === 'string' ? rootRow.content : '',
+          attachments: safeJson(rootRow.attachments_json),
+          sticker: safeJson<MessageSticker>(rootRow.sticker_json) ?? null,
+          interactive: rootRow.interactive_id ? true : undefined,
+          attachment_annotation: !Array.isArray(rawAnnotation) && rawAnnotation && typeof rawAnnotation === 'object'
+            ? (rawAnnotation as { file_name?: string | null; comment?: string | null })
+            : undefined,
+          attachment_annotations: Array.isArray(rawAnnotation)
+            ? (rawAnnotation as Array<{ file_name?: string | null; comment?: string | null }>)
+            : undefined,
+          mentionNames,
+          locale: snapshot.viewerLocales.get(viewerId) ?? 'zh',
+        });
+        if (derived) threadTitle = derived;
+      }
+    }
+  }
 
   const rawContent =
     typeof data.content === 'string' ? data.content : (storedMsg?.content ?? '');
@@ -375,6 +466,7 @@ function projectSingleHint(
     ...(convTitle ? { conversation_title: convTitle } : {}),
     conversation_unread: conversationUnread,
     ...(tracksThread ? { thread_root_message_id: threadRoot } : {}),
+    ...(tracksThread && threadTitle ? { thread_title: threadTitle } : {}),
     ...(senderName ? { sender_name: senderName } : {}),
     target_route: targetRoute,
   };

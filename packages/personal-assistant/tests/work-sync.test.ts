@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createServer, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -16,10 +16,10 @@ const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const json = (response: ServerResponse, data: unknown) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(data)); };
 const event = (index: number, text = 'small'): WorkDraft => ({ event_id: `event-${index}`, root_agent_id: 'root', session_id: 'session', type: 'recording_degraded', payload: { text } });
 
-async function fixture(handler: (call: Call, response: ServerResponse) => void | Promise<void>, options: { available?: () => boolean } = {}) {
+async function fixture(handler: (call: Call, response: ServerResponse) => void | Promise<void>, options: { available?: () => boolean; edgeRelay?: () => boolean; boundPayloads?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'work-uploader-')), path = join(dir, 'inbox.db');
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const inbox = new InboxStore(path); cleanups.push(() => inbox.close());
+  const inbox = new InboxStore(path, undefined, { boundPayloads: options.boundPayloads ?? false }); cleanups.push(() => inbox.close());
   const calls: Call[] = [], errors: unknown[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -32,7 +32,7 @@ async function fixture(handler: (call: Call, response: ServerResponse) => void |
   cleanups.push(() => new Promise<void>((resolve, reject) => { server.closeAllConnections(); server.close(error => error ? reject(error) : resolve()); }));
   const address = server.address() as { port: number };
   const make = () => new WorkSync({ nodeId: 'node', inbox, url: `http://127.0.0.1:${address.port}`, credentials: () => 'persistent-runtime-secret',
-    available: options.available, onError: error => errors.push(error) });
+    available: options.available, edgeRelay: options.edgeRelay, onError: error => errors.push(error) });
   const sync = make(); cleanups.push(() => sync.stop());
   return { inbox, sync, make, calls, errors, path };
 }
@@ -103,6 +103,9 @@ test('cursor corruption or a missing local interval pauses without skipping sour
   for (let index = 1; index <= 3; index++) f.inbox.append(event(index));
   f.sync.start();
   await expect.poll(() => f.errors.length).toBe(1);
+  expect(f.sync.diagnostic).toBe('paused');
+  f.sync.signal();
+  expect(f.sync.diagnostic).toBe('paused');
   expect(String(f.errors[0])).toContain('invalid_cursor'); expect(f.inbox.throughSeq).toBe(0);
   await f.sync.stop(); cursor = 1;
   const database = new DatabaseSync(f.path); database.prepare('DELETE FROM journal WHERE seq=2').run(); database.close();
@@ -144,12 +147,26 @@ test('all parts durable before a center crash still finalize on restart',async()
 });
 test('a busy center Retry-After remains a minimum even during the first jittered retry',async()=>{
  const times:number[]=[];
+ let available=true;
  const f=await fixture((_call,response)=>{
   times.push(Date.now());
   if(times.length===1){response.statusCode=429;response.setHeader('retry-after','2');json(response,{detail:'work_sync_busy'});}
   else json(response,{through_seq:0,expected_seq:1});
- });
- f.sync.start();await expect.poll(()=>f.calls.length,{timeout:5000}).toBe(2);
+ }, {available:()=>available});
+ const clock = vi.spyOn(performance,'now').mockReturnValue(50);
+ try {
+  f.sync.start();await expect.poll(()=>f.errors.length).toBe(1);
+  clock.mockReturnValue(10_049);
+  expect(f.sync.diagnostic).toBeUndefined();
+  clock.mockReturnValue(10_050);f.sync.signal();
+  expect(f.sync.diagnostic).toBe('retrying');
+  available=false; f.sync.signal();
+  expect(f.sync.diagnostic).toBe('waiting');
+  available=true;
+  expect(f.sync.diagnostic).toBe('retrying');
+  await expect.poll(()=>f.calls.length,{timeout:5000}).toBe(2);
+  await expect.poll(()=>f.sync.diagnostic).toBeUndefined();
+ } finally {clock.mockRestore();}
  expect(times[1]!-times[0]!).toBeGreaterThanOrEqual(2000);expect(f.errors).toHaveLength(1);
 });
 
@@ -227,3 +244,391 @@ test('only settled execution scopes are announced while local Work remains pendi
   f.inbox.workPending('unbound', true);
   expect(ready()).toEqual({});
 });
+
+test('write side rejects malformed drafts in append and appendAfterWork before persistence', async () => {
+  const f = await fixture((_call, response) => json(response, { through_seq: 0, expected_seq: 1 }));
+  const badRegistration = {
+    event_id: 'undefined:registered',
+    root_agent_id: 'root',
+    session_id: undefined as unknown as string,
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  } as WorkDraft;
+  expect(() => f.inbox.append(badRegistration)).toThrow('invalid_sequence');
+  expect(() => f.inbox.append({ ...event(1), session_id: '' })).toThrow('invalid_sequence');
+  expect(() => f.inbox.append({
+    event_id: 'bad-number',
+    root_agent_id: 'root',
+    session_id: 'session',
+    type: 'tool_end',
+    payload: { tool_name: 'read', duration_ms: Number.NaN },
+  })).toThrow('invalid_event');
+  // Deferred waiting facts must fail fast instead of poisoning later recordWork() transactions.
+  expect(() => f.inbox.appendAfterWork(badRegistration, 5)).toThrow('invalid_sequence');
+  expect(f.inbox.journalSeq).toBe(0);
+});
+
+test('quarantines a corrupt historical journal row and rolls over so peer agents keep syncing', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      expect(call.body.from_seq).toBe(remote + 1);
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({
+    event_id: 'main:registered',
+    root_agent_id: 'root',
+    session_id: 'main',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  });
+  f.inbox.append({
+    event_id: 'peer-main:registered',
+    root_agent_id: 'peer',
+    session_id: 'peer-main',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'peer' },
+  });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq).toBe(2);
+  await f.sync.stop();
+
+  const oldJournalId = f.inbox.journalId;
+  const corruptBody = JSON.stringify({
+    seq: 3,
+    event_id: 'undefined:registered',
+    root_agent_id: 'root',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  });
+  const raw = new DatabaseSync(f.path);
+  raw.prepare('INSERT INTO journal VALUES(3,?,?)').run('undefined:registered', corruptBody);
+  raw.close();
+  f.inbox.append({ ...event(4, 'peer-work'), root_agent_id: 'peer', session_id: 'peer-main' });
+  f.inbox.append({ ...event(5, 'root-work'), root_agent_id: 'root', session_id: 'main' });
+
+  const recovered = f.make();
+  cleanups.push(() => recovered.stop());
+  recovered.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-5')).toBe(true);
+  expect(f.inbox.journalId).not.toBe(oldJournalId);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.map(ev => ev.event_id)).toEqual(expect.arrayContaining(['event-4', 'event-5']));
+  expect(delivered.some(ev => ev.event_id === 'undefined:registered')).toBe(false);
+  expect(f.inbox.quarantinedCount).toBe(f.inbox.quarantinedJournalEvents().length);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({
+      journal_id: oldJournalId,
+      seq: 3,
+      event_id: 'undefined:registered',
+      raw_event: corruptBody,
+    }),
+  ]);
+  expect(f.errors.some(err => String(err).includes('seq=3') && String(err).includes('undefined:registered'))).toBe(true);
+});
+
+test('isolates a single server-rejected 400 event in a batch without stalling other agents', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      if (call.body.events.some((ev: any) => ev.event_id === 'event-2')) {
+        response.statusCode = 400;
+        json(response, { detail: 'invalid_event' });
+        return;
+      }
+      expect(call.body.from_seq).toBe(remote + 1);
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'before'), root_agent_id: 'peer' });
+  f.inbox.append({ ...event(2, 'bad-on-server'), root_agent_id: 'root' });
+  f.inbox.append({ ...event(3, 'after'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-3')).toBe(true);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-3']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ seq: 2, event_id: 'event-2', reason: 'invalid_event' }),
+  ]);
+});
+
+test('retries a transient 403 scope_not_allowed and delivers without quarantining', async () => {
+  let remote = 0;
+  let postAttempts = 0;
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    if (call.method === 'POST') {
+      postAttempts++;
+      if (postAttempts === 1) {
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'just-created'), root_agent_id: 'new-agent' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 5000 }).toBe(1);
+  expect(postAttempts).toBe(2);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+  expect(f.errors.some(err => String(err).includes('WARN work_sync_forbidden_retry') && String(err).includes('status=403'))).toBe(true);
+});
+
+test('binary-shrinks and quarantines a persistent 403 poison event in a mixed batch so peer agents sync immediately', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const postEvents: string[][] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      postEvents.push(call.body.events.map((ev: any) => ev.event_id));
+      if (call.body.events.some((ev: any) => ev.event_id === 'event-2')) {
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      expect(call.body.from_seq).toBe(remote + 1);
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'peer-before'), root_agent_id: 'peer' });
+  f.inbox.append({ ...event(2, 'forbidden-poison'), root_agent_id: 'ghost' });
+  f.inbox.append({ ...event(3, 'peer-after-1'), root_agent_id: 'peer' });
+  f.inbox.append({ ...event(4, 'peer-after-2'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-4'), { timeout: 15000 }).toBe(true);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-3', 'event-4']);
+  // 1 initial + 3 grace retries on the full batch before binary shrink isolates event-2.
+  expect(postEvents.slice(0, 4)).toEqual([
+    ['event-1', 'event-2', 'event-3', 'event-4'],
+    ['event-1', 'event-2', 'event-3', 'event-4'],
+    ['event-1', 'event-2', 'event-3', 'event-4'],
+    ['event-1', 'event-2', 'event-3', 'event-4'],
+  ]);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ seq: 2, event_id: 'event-2', reason: 'scope_not_allowed' }),
+  ]);
+  expect(f.errors.some(err => String(err).includes('WARN work_sync_forbidden_quarantined') && String(err).includes('seq=2') && String(err).includes('event-2'))).toBe(true);
+}, 15000);
+
+test('does not re-seed a permanently 403-rejected session_registered across journal rollover', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      if (call.body.events.some((ev: any) => ev.root_agent_id === 'ghost')) {
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  const ghostReg: WorkDraft = {
+    event_id: 'ghost-main:registered',
+    root_agent_id: 'ghost',
+    session_id: 'ghost-main',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'ghost' },
+  };
+  f.inbox.append(ghostReg);
+  // Ensure node_work_sessions holds the ghost registration before rollover so the test proves it is not re-seeded.
+  const raw = new DatabaseSync(f.path);
+  raw.prepare('INSERT OR REPLACE INTO node_work_sessions(session_id,root_agent_id,scope,payload,updated_at) VALUES(?,?,?,?,?)')
+    .run('ghost-main', 'ghost', 'global_main', JSON.stringify({ scope: 'global_main', title: 'ghost' }), '2026-01-01T00:00:00.000Z');
+  raw.close();
+  f.inbox.append({ ...event(2, 'peer-work'), root_agent_id: 'peer', session_id: 'peer-main' });
+  f.sync.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-2'), { timeout: 15000 }).toBe(true);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.some(ev => ev.root_agent_id === 'ghost')).toBe(false);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ event_id: 'ghost-main:registered', reason: 'scope_not_allowed' }),
+  ]);
+}, 15000);
+
+test('delivers a transient 403 event without quarantining if it heals during lone-suspect confirmation', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  let badAttempts = 0;
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      if (call.body.events.some((ev: any) => ev.event_id === 'event-2')) {
+        badAttempts++;
+        if (badAttempts <= 4) {
+          response.statusCode = 403;
+          json(response, { detail: 'scope_not_allowed' });
+          return;
+        }
+      }
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'peer-before'), root_agent_id: 'peer' });
+  f.inbox.append({ ...event(2, 'slow-create'), root_agent_id: 'new-agent' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 15000 }).toBe(2);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-2']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+}, 15000);
+
+test('does not quarantine local events on non-event-level 403 errors', async () => {
+  let postAttempts = 0;
+  const f = await fixture((call, response) => {
+    if (call.method === 'POST') {
+      postAttempts++;
+      if (postAttempts <= 4) {
+        response.statusCode = 403;
+        json(response, { detail: 'node_not_registered' });
+        return;
+      }
+      json(response, { through_seq: call.body.events.at(-1).seq, expected_seq: call.body.events.at(-1).seq + 1 });
+      return;
+    }
+    json(response, { through_seq: 0, expected_seq: 1 });
+  });
+  f.inbox.append({ ...event(1, 'healthy'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => postAttempts, { timeout: 25000 }).toBe(4);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 30000 }).toBe(1);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+}, 40000);
+
+test('gives a newly appended transient 403 event its own grace retries after the batch head heals', async () => {
+  let remote = 0;
+  let event1Fails = 0;
+  let event2Fails = 0;
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    if (call.method === 'POST') {
+      const ids = call.body.events.map((ev: any) => ev.event_id);
+      if (ids.includes('event-1') && event1Fails < 3) {
+        event1Fails++;
+        if (event1Fails === 3) {
+          // Append event-2 during the final grace retry window of event-1 while event-1 heals.
+          f.inbox.append({ ...event(2, 'brand-new-agent'), root_agent_id: 'new-agent-b' });
+        }
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      if (ids.includes('event-2') && event2Fails < 2) {
+        event2Fails++;
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'slow-agent-a'), root_agent_id: 'new-agent-a' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 15000 }).toBe(2);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-2']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+  expect(event2Fails).toBe(2);
+}, 20000);
+
+test('does not quarantine local events when GET cursor returns 403', async () => {
+  let getAttempts = 0;
+  let remote = 0;
+  const f = await fixture((call, response) => {
+    if (call.method === 'GET') {
+      getAttempts++;
+      if (getAttempts <= 2) {
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+    }
+    if (call.method === 'POST') remote = call.body.events.at(-1).seq;
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'healthy'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 10000 }).toBe(1);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+}, 15000);
+
+test('quarantines a persistently 403-rejected chunked event after grace retries and delivers peer events', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  let putRejects = 0;
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'PUT') {
+      const part = Number(call.path.split('/').at(-1));
+      if (part === call.body.total_parts - 1) {
+        putRejects++;
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      json(response, {
+        through_seq: remote,
+        expected_seq: remote + 1,
+        pending_event: {
+          seq: Number(call.path.split('/').at(-3)),
+          event_id: call.body.event_id,
+          sha256: call.body.sha256,
+          total_parts: call.body.total_parts,
+          received_parts: Array.from({ length: part + 1 }, (_, i) => i),
+        },
+      });
+      return;
+    }
+    if (call.method === 'POST') {
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'x'.repeat(40 * 1024)), root_agent_id: 'ghost' });
+  f.inbox.append({ ...event(2, 'peer-after-chunked'), root_agent_id: 'peer' });
+  f.sync.start();
+  // The server observes the POST before the client commits its acknowledgement.
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-2') && f.inbox.throughSeq === f.inbox.journalSeq, { timeout: 15000 }).toBe(true);
+  expect(delivered.some(ev => ev.event_id === 'event-2')).toBe(true);
+  expect(putRejects).toBe(4);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ seq: 1, event_id: 'event-1', reason: 'scope_not_allowed' }),
+  ]);
+}, 15000);

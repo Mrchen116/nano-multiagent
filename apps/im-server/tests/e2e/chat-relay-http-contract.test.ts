@@ -47,7 +47,7 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     expect(await read(chatRelayHttp.follow.request({params,body:{following:true}}))).toEqual({following:true});
     await read(chatRequest('createMessage',{params:{conversation_id:room.id},body:{sender:{type:'user',id:'bob'},content:'Thread reply',thread_root_message_id:root.id,attachments:[],timezone:'UTC'}}),center.tokens.bob);
     const unread=chatRelayHttp.unreadThreads.request({params:{conversation_id:room.id}});
-    expect((await read(unread)).unread_threads).toEqual([{root_message_id:root.id,unread_count:1,root_created_at:root.created_at,latest_reply_at:expect.any(String)}]);
+    expect((await read(unread)).unread_threads).toEqual([{root_message_id:root.id,unread_count:1,root_created_at:root.created_at,latest_reply_at:expect.any(String),thread_title:'Wire message'}]);
     const page=await read(chatRequest('listMessages',{params:{conversation_id:room.id},query:{}}));
     expect(page.unread_threads?.[0].root_message_id).toBe(root.id);
     expect(page.items[0]).toMatchObject({message:{id:root.id,thread:{unread_count:1}}});

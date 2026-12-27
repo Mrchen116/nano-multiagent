@@ -9,7 +9,7 @@ import type { NanoWorkflowEngine } from "./engine.js";
 import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
 import type { AgentConfiguration } from "../index.js";
 import type { WorkflowRecord } from "./state.js";
-import { isHumanSource } from "../input-source.js";
+import { isHumanSource, isPrincipalSource } from "../input-source.js";
 
 /** Keep replay/accounting identities in storage, outside model-facing run results. */
 function presentRun(record: WorkflowRecord) {
@@ -38,22 +38,23 @@ export function registerWorkflowTool(
   ) => AgentConfiguration,
 ) {
   const instructions =
-    "Only launch a Workflow when the human explicitly requests multi-agent orchestration or an application reminder confirms Ultracode is on. A trusted human +500k or +2m sets the shared parent/child output-token target for this logical turn. Run JavaScript orchestration in the background. Provide meta {name,description} and script (top-level await and return), or name/scriptPath, or resumeFromRunId. Primitives: await agent(prompt,{label?,phase?,provider?,model?,reasoningEffort?,schema?}); await parallel([()=>agent(...)]); await pipeline(items,...stages), stages get (previous,item,index) and advance independently; await phase(title); await log(text); await workflow(nameOrPath,args) allows one nesting level; await budget.spent()/remaining() (null means unlimited). Omit reasoningEffort to inherit the parent selection; never invent an unsupported effort. Child failure returns null; inspect action read calls[].error for its diagnostic before retrying. Host/cap errors fail the workflow. parallel preserves input order. A Workflow child cannot launch agents or workflows. Max 8 concurrent and 1000 total agents, 4096 items per combinator. Returns runId immediately; use action read/control to inspect, pause/resume/stop or restart_child/stop_child by ordinal. Resume of a terminal run creates a new run and reuses its matching completed prefix; completed side effects are not undone. Saving definitions uses action save with project/personal scope.";
+    "Launch ONLY on explicit human orchestration request or active Ultracode (+500k/+2m sets output-token target). Runs background JS via meta{name,description}+script (top-level await/return), name/scriptPath, or resumeFromRunId. API: agent(prompt,{label?,phase?,provider?,model?,reasoningEffort?,schema?}), parallel([()=>...]) (ordered), pipeline(items,...stages) ((prev,item,idx)), phase(title), log(text), workflow(nameOrPath,args) (1 nesting max), budget.spent()/remaining(). Omit reasoningEffort to inherit; never invent unsupported values. Child failure returns null (see read calls[].error); host/cap errors fail workflow; children cannot launch agents/workflows. Max 8 concurrent, 1000 total, 4096 items. resumeFromRunId starts new run reusing completed prefix without undoing side effects.";
   ctx.on("agent/pre-step", async ({ agent, messages }, next) => {
     const decision = await next();
     if (decision.kind === "reject" || !ctx.tools.get("workflow", agent))
       return decision;
+    const isPersonal = Boolean(configuration(agent)?.personal);
     const inputs = [
       ...messages
-        .filter((message) => isHumanSource(message.source))
+        .filter((message) => (isPersonal ? isHumanSource(message.source) : isPrincipalSource(message.source)))
         .map((message) => ({
           id: message.id as string,
-          text: (isHumanSource(message.source) ? message.source.directHumanText : undefined) ?? message.content
+          text: (isPrincipalSource(message.source) ? message.source.directHumanText : undefined) ?? message.content
             .filter((block) => block.type === "text")
             .map((block) => block.text)
             .join("\n"),
         })),
-      ...ctx.nanoApproval.sources.humanInputs(agent),
+      ...ctx.nanoApproval.sources.humanInputs(agent, { personal: isPersonal }),
     ];
     const seen = new Set(
       agent.session
@@ -121,13 +122,8 @@ export function registerWorkflowTool(
         name: { type: "string" },
         meta: {
           type: "object",
-          properties: {
-            name: { type: "string" },
-            description: { type: "string" },
-            whenToUse: { type: "string" },
-          },
-          required: ["name", "description"],
           additionalProperties: true,
+          description: "{name,description,whenToUse?}",
         },
         args: {},
         resumeFromRunId: { type: "string" },
@@ -136,7 +132,7 @@ export function registerWorkflowTool(
           type: "string",
           enum: ["pause", "resume", "stop", "restart_child", "stop_child"],
         },
-        ordinal: { type: "integer", minimum: 1 },
+        ordinal: { type: "integer" },
         scope: { type: "string", enum: ["project", "personal"] },
       },
       additionalProperties: false,
@@ -210,7 +206,7 @@ export function registerWorkflowTool(
       if (ctx.nanoModels.ultracode(agent))
         return "Ultracode is on: use Workflow for every substantive task and optimize for exhaustive correctness. Solo work is appropriate for conversational turns and trivial edits. This standing opt-in does not grant child tools additional permissions.";
       return ctx.nanoApproval.sources
-        .humanText(agent)
+        .humanText(agent, { personal: Boolean(configuration(agent)?.personal) })
         .toLowerCase()
         .includes("ultracode")
         ? "The human included ultracode in the current input, opting this turn into multi-agent orchestration. Use the workflow tool to fulfill the request."

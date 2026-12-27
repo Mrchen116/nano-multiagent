@@ -1024,45 +1024,56 @@ export class Identity {
   }
   private issuePair(
     user: User,
-    sid?: string,
-    oldJti?: string,
     meta?: { deviceLabel?: string | null; pairedViaCodeId?: string | null },
   ) {
     const current = now(),
       exp = current + this.refreshTtl,
-      jti = randomBytes(24).toString("hex");
-    if (sid) {
-      if (
-        this.run(
-          "UPDATE auth_sessions SET refresh_hash=?,expires_at=?,last_seen_at=? WHERE session_id=? AND refresh_hash=? AND revoked=0 AND expires_at>? AND epoch=(SELECT auth_epoch FROM users WHERE id=auth_sessions.user_id)",
-          digest(jti),
-          exp,
-          current,
-          sid,
-          digest(oldJti!),
-          current,
-        ).changes !== 1
-      )
-        throw new IdentityError(401, "refresh token already used");
-    } else {
+      jti = randomBytes(24).toString("hex"),
       sid = secret(24);
+    this.run(
+      "DELETE FROM auth_sessions WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE expires_at<=? LIMIT 100)",
+      current,
+    );
+    this.run(
+      "INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,expires_at,device_label,paired_via_code_id,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)",
+      sid,
+      user.id,
+      user.auth_epoch,
+      digest(jti),
+      exp,
+      meta?.deviceLabel ?? null,
+      meta?.pairedViaCodeId ?? null,
+      current,
+      current,
+    );
+    const common = { sub: user.id, sid, epoch: user.auth_epoch, iat: current };
+    return {
+      access_token: this.issueAccess(user, sid),
+      refresh_token: this.sign({ ...common, type: "refresh", exp, jti }),
+      user: this.publicUser(user),
+    };
+  }
+  /**
+   * Extend a program client session in place without invalidating its refresh credential.
+   *
+   * Keeping the same `sid` and `jti` makes refresh retries idempotent after dropped responses,
+   * timeouts, or process crashes, while logout, suspension, password changes, and device
+   * revocation still immediately invalidate every issued refresh JWT for the session.
+   */
+  private extendProgramSession(user: User, sid: string, jti: string) {
+    const current = now(),
+      exp = current + this.refreshTtl;
+    if (
       this.run(
-        "DELETE FROM auth_sessions WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE expires_at<=? LIMIT 100)",
-        current,
-      );
-      this.run(
-        "INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,expires_at,device_label,paired_via_code_id,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        sid,
-        user.id,
-        user.auth_epoch,
-        digest(jti),
+        "UPDATE auth_sessions SET expires_at=?,last_seen_at=? WHERE session_id=? AND refresh_hash=? AND revoked=0 AND browser_session=0 AND expires_at>? AND epoch=(SELECT auth_epoch FROM users WHERE id=auth_sessions.user_id)",
         exp,
-        meta?.deviceLabel ?? null,
-        meta?.pairedViaCodeId ?? null,
         current,
+        sid,
+        digest(jti),
         current,
-      );
-    }
+      ).changes !== 1
+    )
+      throw new IdentityError(401, "session revoked or expired");
     const common = { sub: user.id, sid, epoch: user.auth_epoch, iat: current };
     return {
       access_token: this.issueAccess(user, sid),
@@ -1126,7 +1137,7 @@ export class Identity {
   }
   refresh(token: string) {
     const p = this.decode(token, "refresh");
-    return this.issuePair(this.user(p.sub)!, p.sid, p.jti);
+    return this.extendProgramSession(this.user(p.sub)!, p.sid, p.jti);
   }
   /** Verify an HTML navigation without consuming the shared browser refresh token. */
   browserSession(token: string) {
@@ -2435,7 +2446,7 @@ export class Identity {
         (input.device_name ?? "").trim().slice(0, 128) ||
         String(row.label ?? "").trim() ||
         summarizeDeviceUserAgent(userAgent, row.kind === "node");
-      const pair = this.issuePair(owner, undefined, undefined, {
+      const pair = this.issuePair(owner, {
         deviceLabel,
         pairedViaCodeId: String(row.id),
       });

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import select
+import queue
 import signal
 import subprocess
 import sys
@@ -81,7 +81,133 @@ def resolve_approval_reviewer_model(explicit: str, base_url: str) -> str:
     return "codexOAuth:gpt-6-luna"
 
 
-class NodeWorkerClient:
+class _WindowsWorkerJob:
+    """Keep a handle to this worker's descendants even after the leader exits."""
+
+    def __init__(self, proc: subprocess.Popen[str]) -> None:
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.restype = ctypes.c_void_p
+        self._kernel = kernel
+        self._handle = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+        if not self._handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not kernel.AssignProcessToJobObject(
+            self._handle, ctypes.c_void_p(int(proc._handle))
+        ):
+            error = ctypes.get_last_error()
+            kernel.CloseHandle(self._handle)
+            raise ctypes.WinError(error)
+
+    def close(self) -> None:
+        import ctypes
+
+        try:
+            if not self._kernel.TerminateJobObject(self._handle, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            self._kernel.CloseHandle(self._handle)
+
+
+class WorkerProcess:
+    """Local TypeScript worker with bounded line reads on both pipes and POSIX fds."""
+
+    def __init__(
+        self, service_script: Path, cwd: Path, *, env: dict[str, str] | None = None
+    ) -> None:
+        # Do not launch pnpm.cmd via a shell. Resolve tsx from this checkout.
+        command = ["pnpm", "exec", "tsx"]
+        if os.name == "nt":
+            # Block before tsx or the service can spawn children outside our job.
+            gate = "import {readSync} from 'node:fs';if(!readSync(0,Buffer.alloc(1),0,1,null))process.exit(1)"
+            command = [
+                "node",
+                "--import",
+                "data:text/javascript," + gate,
+                "--import",
+                "tsx",
+            ]
+        self._proc = subprocess.Popen(
+            [*command, str(service_script)],
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            encoding="utf-8",
+            bufsize=1,
+            start_new_session=os.name != "nt",
+        )
+        self._finished = False
+        if os.name == "nt":
+            try:
+                self._job = _WindowsWorkerJob(self._proc)
+                assert self._proc.stdin is not None
+                self._proc.stdin.write("1")
+                self._proc.stdin.flush()
+            except BaseException:
+                self._proc.kill()
+                self._proc.wait()
+                if hasattr(self, "_job"):
+                    self._job.close()
+                raise
+        # select on Windows cannot wait on anonymous pipes. A single reader also
+        # bounds a partial line and keeps shutdown from racing a second readline.
+        self._lines: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self._reader = threading.Thread(target=self._read_lines, daemon=True)
+        self._reader.start()
+
+    def _read_lines(self) -> None:
+        assert self._proc.stdout is not None
+        try:
+            for line in self._proc.stdout:
+                self._lines.put(line)
+        finally:
+            self._lines.put("")
+
+    def _readline(self, timeout_s: float | None) -> str:
+        try:
+            return self._lines.get(timeout=timeout_s)
+        except queue.Empty as error:
+            raise TimeoutError("Worker reply timed out") from error
+
+    def _finish(self, grace: float) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        proc = self._proc
+        if proc.stdin is not None and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            if os.name != "nt":
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=3)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    pass
+        finally:
+            # The leader can exit before its child. Keep using the group created
+            # at launch, never try to rediscover ownership from a dead PID.
+            if os.name == "nt":
+                self._job.close()
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            proc.wait(timeout=3)
+        self._reader.join(timeout=2)
+        if proc.stdout is not None and not self._reader.is_alive():
+            proc.stdout.close()
+
+
+class NodeWorkerClient(WorkerProcess):
     """Thread-safe stdio JSON-lines RPC client for a TypeScript evaluation worker."""
 
     def __init__(
@@ -91,17 +217,8 @@ class NodeWorkerClient:
         *,
         worker_name: str = "EvalWorker",
     ) -> None:
+        super().__init__(service_script, cwd)
         self._worker_name = worker_name
-        self._proc = subprocess.Popen(
-            ["pnpm", "exec", "tsx", str(service_script)],
-            cwd=str(cwd),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
         self._lock = threading.Lock()
         self._closed = False
 
@@ -126,13 +243,12 @@ class NodeWorkerClient:
             assert self._proc.stdin is not None and self._proc.stdout is not None
             self._proc.stdin.write(line + "\n")
             self._proc.stdin.flush()
-            if timeout_s is not None:
-                ready, _, _ = select.select([self._proc.stdout], [], [], timeout_s)
-                if not ready:
-                    raise TimeoutError(
-                        f"{self._worker_name} timed out waiting for {op}"
-                    )
-            resp_line = self._proc.stdout.readline()
+            try:
+                resp_line = self._readline(timeout_s)
+            except TimeoutError as error:
+                raise TimeoutError(
+                    f"{self._worker_name} timed out waiting for {op}"
+                ) from error
         if not resp_line:
             raise RuntimeError(f"{self._worker_name} exited unexpectedly")
         resp = json.loads(resp_line)
@@ -150,41 +266,11 @@ class NodeWorkerClient:
         try:
             if (
                 self._proc.poll() is None
-                and self._proc.stdin is not None
+                and self._proc.stdin
                 and not self._proc.stdin.closed
             ):
-                try:
-                    self.request("shutdown", {}, timeout_s=2.0)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    self._proc.stdin.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            if self._proc.poll() is None:
-                try:
-                    self._proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-            if self._proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                except Exception:  # noqa: BLE001
-                    self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    except Exception:  # noqa: BLE001
-                        self._proc.kill()
+                self.request("shutdown", {}, timeout_s=2.0)
+        except (OSError, RuntimeError, ValueError):
+            pass
         finally:
-            try:
-                if self._proc.stdout is not None:
-                    self._proc.stdout.close()
-            except Exception:  # noqa: BLE001
-                pass
+            self._finish(2)

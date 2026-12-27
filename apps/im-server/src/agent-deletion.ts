@@ -72,6 +72,8 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   db.prepare('DELETE FROM agent_work_stops WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM agent_work_sessions WHERE root_agent_id=?').run(id);
   db.prepare('DELETE FROM agent_work_events WHERE root_agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_work_revisions WHERE root_agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_work_journal_offsets WHERE root_agent_id=?').run(id);
   db.prepare("DELETE FROM agent_work_query_snapshots WHERE json_extract(data,'$.agent')=?").run(id);
   db.prepare('DELETE FROM agent_config_operations WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM agent_settings_snapshots WHERE agent_id=?').run(id);

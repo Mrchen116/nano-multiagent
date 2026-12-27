@@ -152,6 +152,20 @@ describe("custom ACP v1 main runtime frontend UX", () => {
       main_runtimes: savedCustom ? [unreadyCodex, READY_CUSTOM_ACP] : [unreadyCodex],
     }) as never);
 
+    vi.spyOn(agentApi, "probeNodeAcpWorker").mockResolvedValue({
+      node_id: "node-1",
+      probe: {
+        outcome: "ready",
+        available: true,
+        resolved_path: "/usr/local/bin/my-acp",
+        detail: "已检测到 · /usr/local/bin/my-acp",
+        default_model: "my-acp-pro",
+        models: [{ id: "my-acp-pro", is_default: true }],
+        available_modes: [],
+        default_mode: null,
+        checked_at: "2026-12-26T00:00:00Z",
+      },
+    } as never);
     const upsertSpy = vi.spyOn(agentApi, "upsertNodeAcpWorker").mockImplementation(async () => {
       savedCustom = true;
       return {
@@ -176,8 +190,11 @@ describe("custom ACP v1 main runtime frontend UX", () => {
 
     await screen.findByTestId("custom-acp-worker-modal");
     fireEvent.change(document.getElementById("acp-worker-display-name")!, { target: { value: "My Local ACP" } });
+    fireEvent.click(screen.getByTestId("acp-toggle-slug-btn"));
     fireEvent.change(document.getElementById("acp-worker-slug")!, { target: { value: "my-acp" } });
     fireEvent.change(document.getElementById("acp-worker-command")!, { target: { value: "/usr/local/bin/my-acp" } });
+    fireEvent.click(screen.getByTestId("acp-probe-connect-btn"));
+    await screen.findByTestId("acp-probe-receipt");
     fireEvent.click(screen.getByTestId("acp-modal-submit"));
 
     await waitFor(() => {

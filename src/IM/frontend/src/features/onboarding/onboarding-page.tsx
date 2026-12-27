@@ -21,7 +21,20 @@ import {
 } from '@nano/product-contracts/worker-runtimes';
 import { connectDesktopLocalNode, importDesktopSoloModels } from '../../desktop/desktop-api';
 import { desktopScopedKey, isDesktopClient, isDesktopSoloMode } from '../../desktop/desktop-context';
-import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
+import {
+  DesktopDualInstallPicker,
+  detectSuggestedOs,
+  hasDesktopInstallAwareness,
+  type ComputerInstallEntry,
+  type ComputerOsChoice,
+} from '../../desktop/desktop-install-picker';
+import {
+  describeUnixUnavailableReason,
+  formatHeadlessPlatforms,
+  isUnixHeadlessAvailableForOs,
+  publishedHeadlessPlatformsForOs,
+  type UnixTargetOs,
+} from './install-availability';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
 import { useDesktopSoloBridgeAssets } from '../../desktop/solo-to-team-bridge-dialog';
 import { DesktopWorkspaceSwitchDialog } from '../../desktop/desktop-workspace-switch-dialog';
@@ -30,15 +43,17 @@ import { useIsMobile } from '../../hooks/use-is-mobile';
 import { OnboardingWelcome } from './onboarding-welcome';
 import { ProductHeader } from '../home/product-header';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
+import { copyText } from '../../clipboard';
 import { useAuthStore } from '../auth/auth-store';
 import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { updateAccount } from '../settings/im-settings-api';
 import { ModelProxyDialog } from '../settings/models/model-proxy-dialog';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
-import { upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
+import { probeNodeAcpWorker, upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
 import { CustomAcpWorkerModal } from '../settings/nodes/custom-acp-worker-modal';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
+import { formatNodeOptionLabel, selectPreferredNode } from './node-option-label';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
 import './onboarding.css';
 
@@ -64,11 +79,19 @@ export function OnboardingPage() {
   const phoneHandoff = isMobile && suggestedPlatform() !== 'windows';
   const [platform, setPlatform] = useState(suggestedPlatform);
   const [windowsOpened, setWindowsOpened] = useState(false);
+  const [pickerSelection, setPickerSelection] = useState<{ os: ComputerOsChoice; entry: ComputerInstallEntry }>(() => ({
+    os: detectSuggestedOs(),
+    entry: 'desktop',
+  }));
   const targetKey = bindingTargetKey(user.id);
   const [bindingTarget, setBindingTarget] = useState(() => localStorage.getItem(targetKey));
+  const [explicitBindingTarget, setExplicitBindingTarget] = useState(false);
   useEffect(() => {
     const onBinding = (event: StorageEvent) => {
-      if (event.key === targetKey) setBindingTarget(event.newValue);
+      if (event.key === targetKey) {
+        setBindingTarget(event.newValue);
+        setExplicitBindingTarget(event.newValue !== null);
+      }
     };
     window.addEventListener('storage', onBinding);
     return () => window.removeEventListener('storage', onBinding);
@@ -95,6 +118,7 @@ export function OnboardingPage() {
         localStorage.setItem(targetKey, connected.node_id);
         setNodeId(connected.node_id);
         setBindingTarget(connected.node_id);
+        setExplicitBindingTarget(true);
       }
       await importDesktopSoloModels({ providers: readySoloServices.map(s => s.provider_name) });
       await Promise.all([
@@ -103,6 +127,7 @@ export function OnboardingPage() {
         cache.invalidateQueries({ queryKey: ['onboarding', user.id] }),
         cache.invalidateQueries({ queryKey: ['desktop', 'solo-bridge-assets'] }),
       ]);
+      setStep2Tab('api');
       modelConnected();
     } catch (err) {
       setSoloImportError(err instanceof Error ? err.message : text('导入本机团队模型服务失败', 'Could not import models from local crew'));
@@ -140,6 +165,12 @@ export function OnboardingPage() {
   const [editingModel, setEditingModel] = useState(false);
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
   const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
+  const [addingGuardrailApi, setAddingGuardrailApi] = useState(false);
+  const [preservedCli, setPreservedCli] = useState<{
+    runtime: Exclude<MainAgentRuntime, 'dsh'>;
+    model: string;
+    effort: string;
+  } | null>(null);
   const [cliRuntime, setCliRuntime] = useState<Exclude<MainAgentRuntime, 'dsh'> | null>(
     draft.mainRuntime && isExternalCliMainRuntime(draft.mainRuntime) ? draft.mainRuntime : null,
   );
@@ -157,9 +188,18 @@ export function OnboardingPage() {
   const [acpModalError, setAcpModalError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
-  const selectedId = cliProxy?.nodeId ?? reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
-  const node = state.data?.nodes.find(n => n.node_id === selectedId)
-    ?? (!cliProxy && bindingTarget === null && !reconnectId ? state.data?.nodes.find(n => n.status === 'online') ?? state.data?.nodes[0] : undefined);
+  const nodes = state.data?.nodes ?? [];
+  const explicitSelectedId = cliProxy?.nodeId
+    ?? reconnectId
+    ?? (editingModel && nodeId ? nodeId : null)
+    ?? (explicitBindingTarget ? bindingTarget : null)
+    ?? personal.data?.binding?.node_id;
+  const awaitingNewBinding = bindingTarget === '' && !cliProxy && !reconnectId;
+  const node = awaitingNewBinding
+    ? undefined
+    : explicitSelectedId
+      ? nodes.find(n => n.node_id === explicitSelectedId)
+      : selectPreferredNode(nodes, bindingTarget || nodeId || null);
   const currentNodeId = node?.node_id;
   const modelNode = useRef(draft.nodeId);
   useEffect(() => {
@@ -174,6 +214,7 @@ export function OnboardingPage() {
     if (!reconnectId || currentNodeId !== reconnectId) return;
     localStorage.setItem(targetKey, reconnectId);
     setBindingTarget(reconnectId);
+    setExplicitBindingTarget(true);
     setSearchParams(params => { params.delete('node'); return params; }, { replace: true });
   }, [reconnectId, currentNodeId, targetKey, setSearchParams]);
   const setup = useQuery({ queryKey: ['node-setup', user.id, currentNodeId], queryFn: () => setupNode(currentNodeId!, { action: 'status' }), enabled: !!currentNodeId && node?.status === 'online', refetchInterval: 2000, retry: false });
@@ -214,7 +255,7 @@ export function OnboardingPage() {
     onSuccess: async (result, { runtimeId }) => {
       setCliFailure(null);
       setAcpModalError(null);
-      setAcpModalOpen(false);
+      setEditingAcp((prev) => (prev?.runtime === runtimeId ? result.catalog_item : prev));
       const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);
       if (refreshed) {
         cache.setQueryData(['node-setup', user.id, currentNodeId], refreshed);
@@ -291,7 +332,16 @@ export function OnboardingPage() {
   const suggestedStep = soloMode
     ? (existingAgent ? 3 : configured ? 2 : 1)
     : (node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1);
-  useEffect(() => { if (currentNodeId && !nodeId) setNodeId(currentNodeId); }, [currentNodeId, nodeId]);
+  useEffect(() => {
+    if (!currentNodeId || editingModel) return;
+    if (!nodeId || (!explicitBindingTarget && !cliProxy && !reconnectId && !personal.data?.binding?.node_id && nodeId !== currentNodeId)) {
+      setNodeId(currentNodeId);
+    }
+    if (!explicitBindingTarget && bindingTarget && bindingTarget !== currentNodeId) {
+      localStorage.setItem(targetKey, currentNodeId);
+      setBindingTarget(currentNodeId);
+    }
+  }, [currentNodeId, editingModel, nodeId, explicitBindingTarget, cliProxy, reconnectId, personal.data?.binding?.node_id, bindingTarget, targetKey]);
   useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';
@@ -388,6 +438,36 @@ export function OnboardingPage() {
   function modelConnected(id?:string) {
     setSetupReceipt(id && currentNodeId ? {nodeId:currentNodeId,id} : undefined);
     usage.milestone('model_ready')();
+    if (addingGuardrailApi && preservedCli) {
+      setStep2Tab('cli');
+      setCliRuntime(preservedCli.runtime);
+      setCliModel(preservedCli.model);
+      setCliEffort(preservedCli.effort);
+      setAddingGuardrailApi(false);
+      setPreservedCli(null);
+      setEditingModel(false);
+      void cache.invalidateQueries({ queryKey: ['node-setup', user.id, currentNodeId] });
+    }
+    setViewStep(2);
+  }
+  function startAddGuardrailApi() {
+    const rt = (cliRuntime ?? selectedCliEntry?.runtime) as Exclude<MainAgentRuntime, 'dsh'> | undefined;
+    if (!rt) return;
+    setPreservedCli({ runtime: rt, model: cliModel, effort: cliEffort });
+    setAddingGuardrailApi(true);
+    setStep2Tab('api');
+    setViewStep(1);
+  }
+  function cancelAddGuardrailApi() {
+    if (preservedCli) {
+      setStep2Tab('cli');
+      setCliRuntime(preservedCli.runtime);
+      setCliModel(preservedCli.model);
+      setCliEffort(preservedCli.effort);
+    }
+    setAddingGuardrailApi(false);
+    setPreservedCli(null);
+    setEditingModel(false);
     setViewStep(2);
   }
   const submitted = create.variables;
@@ -437,8 +517,9 @@ export function OnboardingPage() {
     ) : '';
   async function copy() {
     if (!install?.available) return;
-    try { await navigator.clipboard.writeText(installMethod === 'manual' ? install.command : installPrompt); setCopied(true); setCopyError(false); }
-    catch { setCopied(false); setCopyError(true); }
+    const ok = await copyText(installMethod === 'manual' ? install.command : installPrompt);
+    setCopied(ok);
+    setCopyError(!ok);
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
@@ -533,7 +614,7 @@ export function OnboardingPage() {
           {personal.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认个人助手状态，已填写的内容会保留。', 'We couldn’t check your personal assistant. Your input is preserved.')}</p><button className="onboarding-link" onClick={() => void personal.refetch()}>{text('重新检查助手状态', 'Retry assistant status')}</button></div>}
           {step === 0 && <><span className="onboarding-card-eyebrow">{text('第一步 · 工作环境', 'Your node')}</span><h2>{text('连接你的工作节点', 'Connect your node')}</h2><p className="onboarding-sub">{text('安装并启动 Crewden 节点，让助手可以执行任务、处理文件。', 'Install and start a Crewden node where your assistant will run tasks and work with files.')}</p>
 
-            {phoneHandoff && <div className="onboarding-handoff"><strong>{text('正在用手机？到电脑上继续', 'On your phone? Continue on a computer')}</strong><p>{text('在工作电脑上打开此链接，登录同一账号即可接着设置。', 'Open this link on your work computer and sign in to the same account to continue.')}</p><div><input aria-label={text('电脑端设置链接', 'Computer setup link')} value={setupLink} readOnly /><button className="onboarding-secondary" onClick={async () => { try { await navigator.clipboard.writeText(setupLink); setLinkCopied(true); setLinkCopyError(false); } catch { setLinkCopyError(true); } }}>{linkCopied ? text('已复制', 'Copied') : text('复制链接', 'Copy link')}</button></div>{linkCopyError && <p role="alert">{text('请选中上方链接手动复制。', 'Select and copy the link above.')}</p>}</div>}
+            {phoneHandoff && <div className="onboarding-handoff"><strong>{text('正在用手机？到电脑上继续', 'On your phone? Continue on a computer')}</strong><p>{text('在工作电脑上打开此链接，登录同一账号即可接着设置。', 'Open this link on your work computer and sign in to the same account to continue.')}</p><div><input aria-label={text('电脑端设置链接', 'Computer setup link')} value={setupLink} readOnly /><button className="onboarding-secondary" onClick={async () => { const ok = await copyText(setupLink); setLinkCopied(ok); setLinkCopyError(!ok); }}>{linkCopied ? text('已复制', 'Copied') : text('复制链接', 'Copy link')}</button></div>{linkCopyError && <p role="alert">{text('请选中上方链接手动复制。', 'Select and copy the link above.')}</p>}</div>}
             {phoneHandoff && <button className="onboarding-install-toggle" aria-expanded={installExpanded} onClick={() => setInstallExpanded(!installExpanded)}>{text('查看电脑上的安装步骤', 'View computer installation steps')} <span aria-hidden="true">{installExpanded ? '−' : '+'}</span></button>}
             {(!phoneHandoff || installExpanded) && <div className="onboarding-install-content">
             {isDesktopClient() ? (
@@ -543,6 +624,7 @@ export function OnboardingPage() {
                   localStorage.setItem(targetKey, connectedId);
                   setNodeId(connectedId);
                   setBindingTarget(connectedId);
+                  setExplicitBindingTarget(true);
                   void state.refetch();
                 }}
               />
@@ -551,17 +633,28 @@ export function OnboardingPage() {
                 install={install}
                 onRecheck={() => void state.refetch()}
                 onStartDesktopOrWindows={awaitWindowsBinding}
-                renderUnixHeadless={() => (
+                onSelectionChange={setPickerSelection}
+                renderUnixHeadless={(targetOs: UnixTargetOs = 'any') => {
+                  const unixAvailable = isUnixHeadlessAvailableForOs(install, targetOs);
+                  const supportedPlatforms = publishedHeadlessPlatformsForOs(install, targetOs);
+                  return (
                   <>
-                    {install.available && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
-                    {install.available ? <>
+                    {unixAvailable && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
+                    {unixAvailable ? <>
+                      {install.headless_unix && supportedPlatforms.length > 0 && (
+                        <p className="onboarding-platforms">
+                          {text('当前支持：', 'Supported: ')}
+                          {formatHeadlessPlatforms(supportedPlatforms, zh)}
+                        </p>
+                      )}
                       <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>
                       <div className="onboarding-instructions"><div className="onboarding-command-header"><span aria-hidden="true"><i /><i /><i /></span>{installMethod === 'manual' ? text('终端命令', 'Terminal command') : text('给本地 Agent 的说明', 'Instructions for your local agent')}</div>{installMethod === 'manual' ? <code>{install.command}</code> : <details open={copyError || undefined}><summary>{text('查看完整安装说明', 'View installation instructions')}</summary><code>{installPrompt}</code></details>}</div>
                       <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到节点上继续', 'Copied. Continue on your node.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
                       {copyError && error(text('无法自动复制，请选中上方内容手动复制。', 'Clipboard is unavailable. Select and copy the text above.'))}
-                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供节点安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a node installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
+                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{describeUnixUnavailableReason(install, targetOs, zh)}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
                   </>
-                )}
+                  );
+                }}
               />
             ) : (
               <>
@@ -591,15 +684,45 @@ export function OnboardingPage() {
                 localStorage.setItem(targetKey, selected);
                 setNodeId(selected);
                 setBindingTarget(selected);
+                setExplicitBindingTarget(true);
               }}>
                 {!currentNodeId && <option value="" disabled>{text('选择节点', 'Choose node')}</option>}
-                {state.data.nodes.map(n => <option key={n.node_id} value={n.node_id}>{n.alias || n.node_name}</option>)}
+                {state.data.nodes.map(n => <option key={n.node_id} value={n.node_id}>{formatNodeOptionLabel(n, state.data!.nodes, t)}</option>)}
               </select>
             </label>}
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
-            {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
+            {(() => {
+              const effectiveEntry = pickerSelection.os === 'linux' ? 'headless' : pickerSelection.entry;
+              const showingUnixCommand = dualDesktopAware && install
+                ? effectiveEntry === 'headless' && pickerSelection.os !== 'windows' && isUnixHeadlessAvailableForOs(install, pickerSelection.os === 'macos' ? 'macos' : 'linux')
+                : !windows && Boolean(install?.available);
+              const showingDesktopDownload = dualDesktopAware && install
+                ? effectiveEntry === 'desktop' && Boolean(pickerSelection.os === 'macos' ? install.desktop_darwin_arm64 : pickerSelection.os === 'windows' ? install.desktop_win32_x64 : null)
+                : false;
+              if (node?.status === 'online' || !node) return null;
+              if (showingUnixCommand) {
+                return <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>;
+              }
+              if (showingDesktopDownload) {
+                return <p className="onboarding-detail">{text('在该电脑打开 Crewden Desktop 即可恢复连接。已有身份、配置和文件会保留。', 'Open Crewden Desktop on that computer to reconnect. Your identity, settings, and files are preserved.')}</p>;
+              }
+              return null;
+            })()}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('可使用本机已登录的 CLI（免配 API），或配置你自己的 LLM API 服务商。', 'Run directly on a signed-in local CLI without an API key, or connect your own LLM API provider.')}</p>
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{addingGuardrailApi ? text('配置轻量模型 API 开启安全把关', 'Add a lightweight model API for safety review') : text('给助手接通一个模型', 'Connect a model')}</h2>{!addingGuardrailApi && <p className="onboarding-sub">{text('本机工具（如 Codex / Claude Code）和模型 API 可以同时配、互不冲突：任选一种就能直接开始，之后也可以随时补充另一种。', 'Local tools (like Codex / Claude Code) and model APIs work together—pick either to start, and add the other anytime.')}</p>}
+            {addingGuardrailApi && (
+              <div className="desktop-server-callout" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }} data-testid="onboarding-guardrail-api-banner">
+                <span>
+                  {text(
+                    `完成后会自动回到创建页，继续使用「${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}」，并开启 AI 隐私与安全把关。`,
+                    `Once saved, you’ll return to setup with "${cliRuntimeName(preservedCli?.runtime ?? 'codex', mainRuntimes.find(m => m.runtime === preservedCli?.runtime))}" selected and AI safety review enabled.`,
+                  )}
+                </span>
+                <button type="button" className="onboarding-link" data-testid="onboarding-guardrail-cancel-btn" onClick={cancelAddGuardrailApi}>
+                  {text('取消并返回创建页', 'Cancel & return')}
+                </button>
+              </div>
+            )}
             {canReuseSoloModels && (
               <div className="desktop-server-callout" style={{ marginBottom: 16 }} data-testid="onboarding-solo-models-banner">
                 <strong>{text('检测到本机团队已配置模型服务（无需重新填写 API Key）', 'Model services found in your local crew (no need to re-enter API keys)')}</strong>
@@ -619,7 +742,7 @@ export function OnboardingPage() {
               </div>
             )}
             {!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' && !cliProxy ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
-            <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
+            {!addingGuardrailApi && <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
               <button
                 type="button"
                 role="tab"
@@ -640,7 +763,7 @@ export function OnboardingPage() {
               >
                 {text('配置 LLM API 服务商', 'Configure LLM API')}
               </button>
-            </div>
+            </div>}
             {activeStep2Tab === 'cli' ? (
               <div className="onboarding-cli-panel" data-testid="onboarding-cli-panel">
                 {node && cliProxy?.phase === 'open' && <ModelProxyDialog
@@ -649,10 +772,11 @@ export function OnboardingPage() {
                   onClose={() => setCliProxy(null)}
                   restoreFocus={() => cliProxyTrigger.current?.focus()}
                   onSaved={() => {
-                    setCliProxy({nodeId:node.node_id, phase:'waiting', savedAt:Date.now()});
-                    if (node.status === 'online') void setup.refetch();
-                    void cache.invalidateQueries({queryKey:['desktop','local-node',user.id]});
-                    void cache.invalidateQueries({queryKey:['onboarding',user.id]});
+                    // Desktop network proxy hot-applies without restarting the local node; immediately re-probe local CLIs.
+                    setCliProxy({ nodeId: node.node_id, phase: 'checking' });
+                    checkCli(node.node_id);
+                    void cache.invalidateQueries({ queryKey: ['desktop', 'network-proxy'] });
+                    void cache.invalidateQueries({ queryKey: ['desktop', 'local-node', user.id] });
                   }}
                 />}
                 <div className="onboarding-cli-header">
@@ -887,7 +1011,16 @@ export function OnboardingPage() {
                   <p className="onboarding-scope-help">{scope === 'owner_only'
                     ? text('对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。', 'Hidden from teammates and never messages externally; still silently observes allowed chats.')
                     : text('团队同事可见并可发起协作；创建后随时可在设置中调整。', 'Visible to teammates for collaboration; change anytime in settings.')}</p>
-                  <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope={scope === 'owner_only'} />
+                  <PersonalAgentPrivacyNote
+                    onboarding
+                    runtime={effectiveMainRuntime}
+                    privateScope={scope === 'owner_only'}
+                    soloMode={isSoloPersonalOnly}
+                    guardrail={setup.data?.guardrail}
+                    nodeId={currentNodeId}
+                    onConfigureGuardrailApi={effectiveMainRuntime !== 'dsh' && !setup.data?.guardrail?.enabled ? startAddGuardrailApi : undefined}
+                    onSwitchToPrivate={!create.isPending ? () => setScope('owner_only') : undefined}
+                  />
                 </div>
               )}
             </div>
@@ -902,7 +1035,6 @@ export function OnboardingPage() {
               </span>
             </div>
             <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={working}/>
-            {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {!create.error && modelReady && <RuntimeFeedback check={check} intent="create"
@@ -918,7 +1050,10 @@ export function OnboardingPage() {
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           {step === 3 && personal.data?.creation && <PersonalAgentPrivacyNote onboarding
             runtime={retryRuntime ?? (step2CanContinue ? effectiveMainRuntime : undefined)}
-            privateScope={isSoloPersonalOnly || (existingAgent?.collaboration_scope ?? personal.data.creation.collaboration_scope ?? scope) === 'owner_only'} />}
+            privateScope={isSoloPersonalOnly || (existingAgent?.collaboration_scope ?? personal.data.creation.collaboration_scope ?? scope) === 'owner_only'}
+            soloMode={isSoloPersonalOnly}
+            guardrail={setup.data?.guardrail}
+            nodeId={currentNodeId} />}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && (showStep1Footer || usage.choice) && <div className="onboarding-footer onboarding-create-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{usage.choice}{step1RightAction}</div>}
@@ -942,8 +1077,10 @@ export function OnboardingPage() {
             setAcpModalError(null);
           }
         }}
+        onProbe={async (payload, signal) => (await probeNodeAcpWorker(currentNodeId, payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          await saveAcpWorker.mutateAsync({ runtimeId, payload });
+          const res = await saveAcpWorker.mutateAsync({ runtimeId, payload });
+          return res.catalog_item;
         }}
       />
     )}

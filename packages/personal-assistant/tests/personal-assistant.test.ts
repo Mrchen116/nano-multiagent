@@ -192,15 +192,21 @@ it('freezes interactive content and sending identity into one publication identi
   await expect(f.pa.send(f.config,f.binding,{...f.call,args:{target:'c_owner',text:'Your draft',interactive:{...interactive,source:'changed'}}})).rejects.toThrow('identity conflict');
  }finally{f.inbox.close();f.store.close();}
 });
-it('returns private tasks to the ordinary task command, and reviews full shared task operations',async()=>{
+it('returns private tasks to the ordinary task command, short-circuits server-confirmed pure-owner-private tasks without LLM review, and reviews full shared task operations',async()=>{
  const f=fixture('allow');const original=f.relay.request;
  const task={action:'create',arguments:{conversation_id:'c_owner',title:'Demo',nodes:[]}};
  try {
   f.relay.request=async(type,payload)=>type==='pa.action.prepare'?{type:type+'.result',payload:{ok:true,result:{owner_private:true}}}:original(type,payload);
   expect(await f.pa.task(f.config,f.call,task)).toBeUndefined();expect(f.reviews).toHaveLength(0);
+  // Bound Feishu/WeChat owner DM and owner_only internal chat tasks return state='confirmed' directly from pa.action.prepare.
+  f.relay.request=async(type,payload)=>type==='pa.action.prepare'?{type:type+'.result',payload:{ok:true,result:{state:'confirmed',conversation_id:'c_feishu_owner',result:{graph_id:'g_feishu',revision:1}}}}:original(type,payload);
+  expect(await f.pa.task(f.config,f.call,{...task,arguments:{...task.arguments,conversation_id:'c_feishu_owner'}})).toEqual({ok:true,result:{graph_id:'g_feishu',revision:1}});
+  expect(f.reviews).toHaveLength(0);
+  expect(f.calls.some(c=>c.type==='pa.action.review-result'||c.type==='pa.action.commit')).toBe(false);
   f.relay.request=original;
   expect(await f.pa.task(f.config,f.call,{...task,arguments:{...task.arguments,conversation_id:'c_peer'}})).toMatchObject({ok:true});
   expect(f.calls.find(c=>c.type==='pa.action.prepare')!.payload).toMatchObject({task:{action:'create',arguments:{title:'Demo',conversation_id:'c_peer'}}});
+  expect(f.reviews).toHaveLength(1);
  }finally{f.inbox.close();f.store.close();}
 });
 

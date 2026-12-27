@@ -5,7 +5,7 @@ import {wkHandler} from '../../packages/product-contracts/src/window-bridge.js';
 import {desktopBootGlobal, rustAdminCommands, rustBridgeMethods} from './desktop-local.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { desktopRustCalls } from './desktop-http.js';
+import { desktopRustCalls, desktopTimeoutErrors } from './desktop-http.js';
 import type { SourceFinding } from './source.js';
 
 type RecordSite = (index: number, boundary: string, role: SourceFinding['role'], operation: string, symbol: string) => void;
@@ -174,7 +174,7 @@ function discoverRust(doc: Document, add: RecordSite) {
     const fallback = call[1] === 'fallback';
     const path = fallback ? '<fallback>' : literal(args[0]) ?? dynamic(args[0]);
     const handlers = fallback ? args[0] : args[1] ?? '';
-    const methods = [...handlers.matchAll(/(?:^|\.)\s*(get|post|put|patch|delete|head|options|any)\s*\(\s*(\w+)?/g)];
+    const methods = [...handlers.matchAll(/(?:^|\.)\s*(get|post|put|patch|delete|head|options|any)\s*\(\s*(?:[\w:]+::)?(\w+)?/g)];
     if (!methods.length) add(call.index, 'desktop-http', 'provider', dynamic(handlers) + ' ' + path, call[1]);
     for (const method of methods) add(call.index, 'desktop-http', 'provider', method[1].toUpperCase() + ' ' + path, method[2] ?? call[1]);
   }
@@ -289,7 +289,7 @@ function discoverScript(source: string, file: string, add: RecordSite) {
           if (method === 'GET') method = 'POST';
           i++;
         } else if (word === '-I' || word === '--head') method = 'HEAD';
-        else if (['-o', '--output', '-H', '--header', '--proto', '--proto-redir', '--retry', '-u', '--user', '--max-time'].includes(word)) i++;
+        else if (['-o', '--output', '-H', '--header', '--proto', '--proto-redir', '--retry', '-u', '--user', '--max-time', '--max-redirs'].includes(word)) i++;
         else if (!word.startsWith('-') && !target) target = word;
       }
     }
@@ -310,8 +310,15 @@ export function discoverNative(root: string, files: readonly string[]): SourceFi
     const add: RecordSite = (index, boundary, role, operation, symbol) => {
       rows.push({ file, line: raw.slice(0, index).split('\n').length, boundary, role, operation, symbol });
     };
-    if (file.endsWith('.rs')) discoverRust(languageSource(raw, true), add);
-    else if (file.endsWith('.swift')) discoverSwift(languageSource(raw, false), add);
+    if (file.endsWith('.rs')) {
+      const doc = languageSource(raw, true);
+      discoverRust(doc, add);
+      if (file.startsWith('apps/desktop/src/')) {
+        for (const error of desktopTimeoutErrors(file, doc.syntax)) {
+          add(error.index, 'desktop-timeout-error', 'consumer', error.message, 'reqwest');
+        }
+      }
+    } else if (file.endsWith('.swift')) discoverSwift(languageSource(raw, false), add);
     else discoverScript(raw, file, add);
   }
   return rows;

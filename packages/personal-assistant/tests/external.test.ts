@@ -322,3 +322,211 @@ it('uses the final chat trigger even if a shared shadow placeholder opened on th
     expect(sent).toEqual(['web-first']);
   } finally {await external.stop();store.close();}
 });
+
+it('isolates failing mirrorInput rows in flush(), settles deterministic 4xx rejections without faking mirror IDs, and preserves transient retries', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const errors: unknown[] = [];
+  const mirroredMessages: string[] = [];
+  let failTransient = true;
+  let deadCalls = 0;
+
+  const external = createExternalChannels(':memory:', {
+    nodeId: 'node',
+    store,
+    relay: {
+      ready: true,
+      async request(_type, payload) {
+        if (payload.kind === 'turn_start') return { type: 'ack', payload: { message_id: 'im_out_1' } };
+        return { type: 'ack', payload: {} };
+      },
+    },
+    im: async (path, options) => {
+      if (path.endsWith('find-or-create')) {
+        const body = JSON.parse(String(options?.body));
+        return { id: `shadow_${body.external_chat_id}` };
+      }
+      const body = JSON.parse(String(options?.body));
+      if (body.content === 'bad-415') {
+        deadCalls++;
+        throw new Error('IM request failed (415): Unsupported media payload');
+      }
+      if (body.content === 'transient-503' && failTransient) {
+        throw new Error('IM request failed (503): Upstream unavailable');
+      }
+      mirroredMessages.push(body.content);
+      return { id: `mirror_${body.content}` };
+    },
+    receive: async () => {},
+    onError: err => { errors.push(err); },
+  });
+
+  external.add('a', channelConnection({ config: { appId: 'app', botOpenId: 'bot', ownerOpenId: 'owner' }, send: async () => 'sent' }));
+  try {
+    await external.receive('a', { messageId: 'm_bad', chatId: 'c1', senderId: 'u1', isGroup: false, mentioned: false, time: '1000', parts: [{ type: 'text', text: 'bad-415' }] });
+    await external.receive('a', { messageId: 'm_trans', chatId: 'c2', senderId: 'u2', isGroup: false, mentioned: false, time: '1001', parts: [{ type: 'text', text: 'transient-503' }] });
+    await external.receive('a', { messageId: 'm_good', chatId: 'c3', senderId: 'u3', isGroup: false, mentioned: false, time: '1002', parts: [{ type: 'text', text: 'good-ok' }] });
+    // Transient 503 still surfaces via recover()/flush() rejection without head-of-line blocking m_good!
+    await expect(external.recover()).rejects.toThrow('503');
+
+    // Neither 415 nor 503 blocked m_good!
+    expect(mirroredMessages).toEqual(['good-ok']);
+    expect(deadCalls).toBe(1);
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+
+    // Deterministic 415 must NOT fabricate a fake mirror ID in task_graph.command, and must NOT retry on subsequent recover().
+    const badTask = await external.request('task_graph.command', {
+      agent_id: 'a',
+      request_id: 'req_1',
+      action: 'create',
+      source_message_id: 'external:a:app:m_bad',
+      args: {},
+    });
+    expect(badTask.payload).toMatchObject({ ok: false, error: { code: 'source_unavailable' } });
+
+    failTransient = false;
+    await external.recover();
+    expect(deadCalls).toBe(1);
+    expect(mirroredMessages).toEqual(['good-ok', 'transient-503']);
+  } finally {
+    await external.stop();
+    store.close();
+  }
+});
+
+it('preserves Feishu inline data:image/ text-image order on platform while staging/pruning shadow blobs, localizes approval cards, and recognizes Feishu @Bot commands', async () => {
+  const { parseFeishuMessage } = await import('@nano/channels');
+  const { controlText } = await import('../src/attention.js');
+  const samplePngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const store = new NodeStore(':memory:', 'owner');
+  const admitted: RelayInput[] = [];
+  const feishuSends: { text: string; card?: Record<string, unknown>; images?: { data: Buffer; mediaType: string }[] }[] = [];
+  const cardUpdates: Record<string, unknown>[] = [];
+  const shadowCompleted: Record<string, unknown>[] = [];
+  let imImageUploads = 0;
+
+  const external = createExternalChannels(':memory:', {
+    nodeId: 'node',
+    store,
+    relay: {
+      ready: true,
+      async request(_type, payload) {
+        if (payload.kind === 'turn_start') return { type: 'ack', payload: { message_id: 'im_bubble_1' } };
+        if (payload.kind === 'message_completed') shadowCompleted.push(payload);
+        return { type: 'ack', payload: {} };
+      },
+    },
+    im: async path => {
+      if (path.endsWith('find-or-create')) return { id: 'shadow_feishu_grp' };
+      if (path.includes('/images?')) {
+        imImageUploads++;
+        return { url: `/im/v1/conversations/shadow_feishu_grp/images/img_${imImageUploads}`, content_type: 'image/png', file_name: 'inline-1.png' };
+      }
+      if (path.startsWith('/im/v1/uploads')) {
+        return { url: '/im/v1/conversations/shadow_feishu_grp/attachments/in_1', content_type: 'image/png', file_name: 'in.png' };
+      }
+      return { id: 'shadow_msg' };
+    },
+    receive: async input => { admitted.push(input); },
+    permission: async () => {},
+  });
+
+  external.add('a', channelConnection({
+    config: { appId: 'app', botOpenId: 'ou_bot', ownerOpenId: 'ou_owner' },
+    image: async () => ({ data: Buffer.from(samplePngBase64, 'base64'), mediaType: 'image/png' }),
+    send: async (_chatId, text, _op, card, images) => {
+      feishuSends.push({ text, card, images });
+      return `om_${feishuSends.length}`;
+    },
+    updateCard: async (_msgId, card) => { cardUpdates.push(card); },
+  }));
+
+  const state = (external as unknown as { state: ExternalStore }).state;
+  const imageSpy = vi.spyOn(state, 'image');
+
+  try {
+    // 1. Feishu group @Bot /stop via parseFeishuMessage preserves original text and resolves controlText() === '/stop'
+    const parsedStop = parseFeishuMessage({
+      sender: { sender_type: 'user', sender_id: { open_id: 'ou_owner' } },
+      message: {
+        message_id: 'm_grp_img',
+        chat_id: 'oc_grp',
+        chat_type: 'group',
+        message_type: 'post',
+        create_time: '1000',
+        mentions: [{ key: '@_user_1', name: 'Nano Bot', id: { open_id: 'ou_bot' } }],
+        content: JSON.stringify({
+          zh_cn: { content: [[{ tag: 'text', text: '@_user_1 /compact 保留进展' }, { tag: 'img', image_key: 'img_in_1' }]] },
+        }),
+      },
+    }, 'ou_bot')!;
+    await external.receive('a', parsedStop);
+    await external.recover();
+
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]!.message.content).toBe('@Nano Bot /compact 保留进展');
+    expect(controlText(admitted[0]!)).toBe('/compact 保留进展');
+    // Inbound image was loaded once to upload to IM shadow, not re-read during admitInput metadata check.
+    expect(imageSpy).toHaveBeenCalledTimes(1);
+    // Settled inbound external:<agent>:* staging BLOB is released after IM mirroring (unified with refactor-1057) while preserving lightweight metadata mapping.
+    expect(state.imageMeta('external:a:app:m_grp_img:img_in_1', 'a')).toMatchObject({ mediaType: 'image/png', blobReleased: true });
+
+    // 2. Feishu inline data:image/ reply preserves inline markdown for Feishu post (no split standalone images) and prunes external:out:% once mirrored!
+    const turn = await external.request('node.streaming_delta', {
+      kind: 'turn_start',
+      agent_id: 'a',
+      conversation_id: admitted[0]!.conversation_id,
+      idempotency_key: 'turn_inline_feishu',
+      external_reply: admitted[0]!.metadata.external_reply,
+    });
+    const outId = String(turn.payload.message_id);
+
+    await external.request('node.streaming_delta', {
+      kind: 'permission_request',
+      message_id: outId,
+      run_id: 'run_1',
+      permission_request: { request_id: 'req_loc_1', tool_name: 'bash', reason: 'test' },
+    });
+    const cardResp = await external.card('a', {
+      operator: { open_id: 'ou_owner' },
+      context: { open_message_id: 'om_1' },
+      action: { value: { request_id: 'req_loc_1', decision: 'allow_once' } },
+    }) as { card: { data: Record<string, unknown> } };
+    expect(JSON.stringify(cardResp.card.data)).toContain('审批已结束：已允许');
+    expect(JSON.stringify(cardResp.card.data)).not.toContain('allow_once');
+
+    await external.request('node.streaming_delta', {
+      kind: 'permission_resolved',
+      message_id: outId,
+      request_id: 'req_loc_1',
+      decision: 'deny',
+    });
+    expect(JSON.stringify(cardUpdates.at(-1))).toContain('审批已结束：已拒绝');
+    expect(JSON.stringify(cardUpdates.at(-1))).not.toContain('deny');
+
+    const inlineMarkdown = `第一段分析\n\n![趋势图](data:image/png;base64,${samplePngBase64})\n\n第二段结论`;
+    await external.request('node.streaming_delta', {
+      kind: 'message_completed',
+      message_id: outId,
+      final_content: inlineMarkdown,
+      delivery_status: 'completed',
+    });
+    await external.recover();
+
+    const finalFeishuSend = feishuSends.at(-1)!;
+    expect(finalFeishuSend.text).toBe(inlineMarkdown);
+    expect(finalFeishuSend.images).toBeUndefined();
+
+    // Shadow IM received cleaned text + uploaded attachment, and outbound external:out:% staging BLOB was deleted!
+    expect(imImageUploads).toBe(1);
+    expect(shadowCompleted.at(-1)).toMatchObject({
+      final_content: '第一段分析\n\n第二段结论',
+      attachments: [{ url: '/im/v1/conversations/shadow_feishu_grp/images/img_1', content_type: 'image/png', file_name: 'inline-1.png' }],
+    });
+    expect(state.imageMeta('external:out:turn_inline_feishu:inline:0', 'a')).toBeUndefined();
+  } finally {
+    imageSpy.mockRestore();
+    await external.stop();
+    store.close();
+  }
+});

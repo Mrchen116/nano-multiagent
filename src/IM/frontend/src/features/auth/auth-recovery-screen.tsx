@@ -43,7 +43,7 @@ export function AuthRecoveryScreen({
       subtitle={subtitle ?? t("auth.feedback.recoverySubtitle")}
       footer={null}
     >
-      <DesktopServerBar />
+      <DesktopServerBar showProxyAction />
       <div className="crew-account-recovery" data-testid="auth-recovery-screen">
         <AuthAlert>{message ?? t("auth.feedback.serviceUnavailable")}</AuthAlert>
         <button type="button" className="im-auth-submit" onClick={onRetry}>

@@ -3,7 +3,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ComputerBackend, ComputerContent, PreparedAction } from './backend.js';
-import { cuaDriver, desktopStatus, verifyDesktopApp } from './desktop-status.js';
+import {
+  desktopStatus,
+  ensureDesktopDriverRunning,
+  resolveCuaDriverApp,
+  verifyDesktopApp,
+} from './desktop-status.js';
 import { openMcp } from './mcp.js';
 
 const appId = z
@@ -77,9 +82,18 @@ export class DesktopBackend implements ComputerBackend {
     if (this.stopped) throw new Error('Desktop task has ended.');
     if (!this.connection) {
       this.connection = (async () => {
-        const status = await desktopStatus(signal);
-        if (!status.available) throw new Error(status.message);
-        return openMcp(cuaDriver, ['mcp']);
+        let status = await desktopStatus(signal);
+        if (!status.available && status.platform === 'darwin') {
+          ({ status } = await ensureDesktopDriverRunning(signal));
+        }
+        if (!status.available) {
+          throw new Error(status.message ?? 'Desktop control component is unavailable on this Mac.');
+        }
+        const resolved = resolveCuaDriverApp();
+        if (!resolved.binaryPath) {
+          throw new Error('Desktop control component is unavailable on this Mac.');
+        }
+        return openMcp(resolved.binaryPath, ['mcp']);
       })().catch((error) => {
         this.connection = undefined;
         throw error;
@@ -95,7 +109,7 @@ export class DesktopBackend implements ComputerBackend {
     const client = await this.client(signal);
     const permissions = await client.callStructured('check_permissions', { prompt: false }, signal);
     if (permissions.accessibility !== true)
-      throw new Error('Accessibility permission is required. Check CuaDriver.app permissions on the node.');
+      throw new Error('Accessibility permission is required. Enable Accessibility for Cua Driver in System Settings on this Mac.');
     const states = apps.parse(await client.callStructured('list_apps', {}, signal)).apps;
     const running = states.filter((entry) => entry.bundle_id === app && entry.running && entry.pid > 0);
     if (running.length !== 1)
@@ -157,7 +171,14 @@ export class DesktopBackend implements ComputerBackend {
       return {
         access: 'observe',
         evidence: action,
-        run: async (signal) => text(action === 'status' ? await desktopStatus(signal) : descriptions),
+        run: async (signal) => {
+          if (action !== 'status') return text(descriptions);
+          let status = await desktopStatus(signal);
+          if (!status.available && status.platform === 'darwin') {
+            ({ status } = await ensureDesktopDriverRunning(signal));
+          }
+          return text(status);
+        },
       };
     }
     if (action === 'read_clipboard') {

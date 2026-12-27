@@ -21,10 +21,11 @@ export function TeamInviteForm({ redeem }: { redeem?: (code: string) => Promise<
   async function proceed(parsed: ReturnType<typeof parseTeamInviteInput>) {
     setBusy(true);setError(null);
     try {
+      const agentSuffix = parsed.agentId ? `&agent=${encodeURIComponent(parsed.agentId)}` : "";
       if (redeem) await redeem(parsed.code);
-      else if (isDesktopClient() && parsed.crossOrigin) await joinDesktopInvite(parsed.origin, parsed.code);
+      else if (isDesktopClient() && parsed.crossOrigin) await joinDesktopInvite(parsed.origin, parsed.code, parsed.agentId);
       else if (parsed.crossOrigin) window.location.assign(parsed.url);
-      else navigate(`/register?invite=${encodeURIComponent(parsed.code)}`);
+      else navigate(`/register?invite=${encodeURIComponent(parsed.code)}${agentSuffix}`);
     } catch (err) {
       setError(err instanceof AuthApiError && ["invite_invalid", "invite_code_invalid"].includes(err.code ?? "") ? "teamJoin.invalidInvite" : "teamJoin.tryAgain");
     } finally { setBusy(false); }

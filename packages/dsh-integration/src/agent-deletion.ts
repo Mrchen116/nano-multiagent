@@ -106,6 +106,27 @@ export class SessionDeletion {
   retired(agentId: string): boolean { return this.owners.has(agentId); }
   retiredRevision(agentId: string): number | undefined { return this.owners.get(agentId)?.revision; }
 
+  /** Distinguish never-opened Node bindings from persisted native roots without retiring an Agent. */
+  async history(agentId: string, bindings: SessionBinding[]): Promise<string[]> {
+    const directories = await this.locate(bindings.map(binding => safeId.parse(binding.sessionId)));
+    const roots: string[] = [];
+    for (const binding of bindings) {
+      const id = binding.sessionId;
+      if (binding.agentId !== agentId) throw new Error('Conflicting Agent ownership');
+      const header = (await this.storage.stat(SessionId(id)))?.header;
+      const directory = directories.get(id);
+      if (!header) {
+        if (this.ctx.sessions.get(SessionId(id)) || (directory && (await this.artifacts(directory)).length))
+          throw new Error('Unverified historical session artifacts');
+        continue;
+      }
+      if (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd)
+        throw new Error('Historical session identity conflicts with binding');
+      roots.push(id);
+    }
+    return roots;
+  }
+
   /** Record the ownership of otherwise independent reviewer logs before creation. */
   async rememberReviewer(parent: string, child: string): Promise<void> {
     await (await this.state).table('reviewers').put(child, parent);
@@ -180,7 +201,8 @@ export class SessionDeletion {
       safeId.parse(id);
       const binding = bindings.get(id), header = headers.get(id);
       const otherOwner = header?.agentPreset && foreignPreset(header.agentPreset);
-      if ((binding && binding.agentId !== agentId) || (otherOwner && otherOwner !== agentId))
+      if ((binding && binding.agentId !== agentId) || (otherOwner && otherOwner !== agentId) ||
+        (header?.agentPreset?.startsWith('nano:') && !ownsPreset(header.agentPreset)))
         throw new Error(`Conflicting Agent ownership for session ${id}`);
       if (binding && header && (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd))
         throw new Error(`Persisted session identity conflicts with binding: ${id}`);

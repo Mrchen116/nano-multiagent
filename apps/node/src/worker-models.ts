@@ -6,12 +6,20 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
+  MAX_CUSTOM_ACP_MODES,
+  MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
   cliWorkerRuntimes,
   compareWorkerRuntimes,
   isCustomAcpWorkerRuntime,
+  normalizeCustomAcpWorkerProbe,
   normalizeNodeWorkerRuntimes,
+  type AcpDraftProbeOutcome,
+  type AcpProbeOutcomeKind,
   type CliAuthStatus,
   type CliUnreadyReason,
+  type CustomAcpModeOption,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type DesktopWorkerProbeItem,
   type RegisteredDshModelDescriptor,
@@ -22,6 +30,7 @@ import {
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
 import {
+  cliSearchPath,
   mergeCliEnvironment, resolveWorkerExecutable,
   DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
   probeCliAuthStatus,
@@ -29,7 +38,7 @@ import {
   type CliAuthProbeOutcome,
 } from '@nano/cli-runtime';
 import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
-import { configuredWorkerPath } from './service-path.js';
+import { buildServicePath, configuredWorkerPath } from './service-path.js';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -38,13 +47,7 @@ export const DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS = 8_000;
 // ACP session creation includes cold engine startup, not just a model-list RPC.
 export const DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS = 30_000;
 
-export type AcpProbeOutcomeKind =
-  | 'ready'
-  | 'no_models'
-  | 'not_found'
-  | 'auth_required'
-  | 'handshake_failed'
-  | 'timeout';
+export type { AcpProbeOutcomeKind };
 
 export interface CachedWorkerModelEntry {
   resolved_path: string | null;
@@ -54,6 +57,8 @@ export interface CachedWorkerModelEntry {
   config_fingerprint?: string;
   probe_outcome?: AcpProbeOutcomeKind;
   probe_detail?: string;
+  available_modes?: CustomAcpModeOption[];
+  default_mode?: string | null;
 }
 
 export interface WorkerModelsCacheFile {
@@ -71,6 +76,8 @@ export interface AcpModelProbeOutcome {
   default_model: string | null;
   models: WorkerModelOption[];
   detail?: string;
+  available_modes?: CustomAcpModeOption[];
+  default_mode?: string | null;
 }
 
 export type ExternalCliRuntime = Exclude<WorkerRuntime, 'dsh'>;
@@ -139,6 +146,33 @@ function cleanReasoningEfforts(raw: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function cleanModeOptions(raw: readonly unknown[], secretValues?: readonly string[]): CustomAcpModeOption[] {
+  const seen = new Set<string>();
+  const out: CustomAcpModeOption[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_CUSTOM_ACP_MODES) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!rawId || rawId.length > 80 || seen.has(rawId)) continue;
+    seen.add(rawId);
+    const rawName = typeof rec.name === 'string' ? rec.name.replace(/\s+/g, ' ').trim() : '';
+    const safeName = rawName && secretValues?.length ? scrubProbeText(rawName, secretValues) : rawName;
+    const clippedName = safeName.length > 120 ? `${safeName.slice(0, 119)}…` : safeName;
+    const rawDesc = typeof rec.description === 'string' ? rec.description.replace(/\s+/g, ' ').trim() : '';
+    const safeDesc = rawDesc && secretValues?.length ? scrubProbeText(rawDesc, secretValues) : rawDesc;
+    const clippedDesc = safeDesc.length > MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS
+      ? `${safeDesc.slice(0, MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS - 1)}…`
+      : safeDesc;
+    out.push({
+      id: rawId,
+      ...(clippedName && clippedName !== rawId ? { name: clippedName } : {}),
+      ...(clippedDesc ? { description: clippedDesc } : {}),
+    });
+  }
+  return out;
+}
+
 function cleanModelOptions(raw: readonly WorkerModelOption[]): WorkerModelOption[] {
   const seen = new Set<string>();
   const out: WorkerModelOption[] = [];
@@ -189,6 +223,15 @@ export async function readWorkerModelsCache(ownerRoot: string): Promise<WorkerMo
           typeof entry.probe_outcome === 'string' && VALID_ACP_PROBE_OUTCOMES.has(entry.probe_outcome as AcpProbeOutcomeKind)
             ? (entry.probe_outcome as AcpProbeOutcomeKind)
             : undefined;
+        const availableModes = Array.isArray(entry.available_modes)
+          ? cleanModeOptions(entry.available_modes)
+          : undefined;
+        const defaultMode =
+          typeof entry.default_mode === 'string' && entry.default_mode.trim()
+            ? entry.default_mode.trim()
+            : entry.default_mode === null
+              ? null
+              : undefined;
         runtimes[rt] = {
           resolved_path: typeof entry.resolved_path === 'string' ? entry.resolved_path : null,
           default_model: typeof entry.default_model === 'string' && entry.default_model.trim() ? entry.default_model.trim() : null,
@@ -197,6 +240,8 @@ export async function readWorkerModelsCache(ownerRoot: string): Promise<WorkerMo
           ...(typeof entry.config_fingerprint === 'string' && entry.config_fingerprint ? { config_fingerprint: entry.config_fingerprint } : {}),
           ...(probeOutcome ? { probe_outcome: probeOutcome } : {}),
           ...(typeof entry.probe_detail === 'string' && entry.probe_detail.trim() ? { probe_detail: entry.probe_detail.trim() } : {}),
+          ...(availableModes && availableModes.length > 0 ? { available_modes: availableModes } : {}),
+          ...(defaultMode !== undefined ? { default_mode: defaultMode } : {}),
         };
       }
       return { version: 1, runtimes };
@@ -600,10 +645,14 @@ function scrubProbeText(raw: string, secretValues?: readonly string[]): string {
   return text.length > 260 ? `${text.slice(0, 259)}…` : text;
 }
 
-function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
+function extractAcpV1ModelsAndModes(
+  setup: Record<string, unknown>,
+  secretValues?: readonly string[],
+): {
   defaultModel: string | null;
   models: WorkerModelOption[];
-  availableModes: string[];
+  availableModes: CustomAcpModeOption[];
+  defaultMode: string | null;
 } {
   const configOptions = Array.isArray(setup.configOptions) ? setup.configOptions : [];
   const modelConfig = configOptions.find(item => {
@@ -622,7 +671,7 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
     return rec.id === 'mode' || rec.category === 'mode';
   }) as Record<string, unknown> | undefined;
 
-  const availableModes = new Set<string>();
+  const modeById = new Map<string, { id: string; name?: string; description?: string }>();
   const collectModeOptions = (items: unknown[]) => {
     for (const entry of items) {
       if (!entry || typeof entry !== 'object') continue;
@@ -632,14 +681,33 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
         continue;
       }
       const value = typeof rec.value === 'string' ? rec.value.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
-      if (value) availableModes.add(value);
+      if (!value) continue;
+      const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+      const description = typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined;
+      const existing = modeById.get(value);
+      if (!existing) {
+        modeById.set(value, { id: value, ...(name ? { name } : {}), ...(description ? { description } : {}) });
+      } else {
+        if (!existing.name && name) existing.name = name;
+        if (!existing.description && description) existing.description = description;
+      }
     }
   };
-  if (modeConfig && Array.isArray(modeConfig.options)) collectModeOptions(modeConfig.options);
+  let defaultMode: string | null = null;
   if (setup.modes && typeof setup.modes === 'object') {
     const modesBlock = setup.modes as Record<string, unknown>;
+    if (typeof modesBlock.currentModeId === 'string' && modesBlock.currentModeId.trim()) {
+      defaultMode = modesBlock.currentModeId.trim();
+    }
     if (Array.isArray(modesBlock.availableModes)) collectModeOptions(modesBlock.availableModes);
   }
+  if (modeConfig) {
+    if (!defaultMode && typeof modeConfig.currentValue === 'string' && modeConfig.currentValue.trim()) {
+      defaultMode = modeConfig.currentValue.trim();
+    }
+    if (Array.isArray(modeConfig.options)) collectModeOptions(modeConfig.options);
+  }
+  const availableModes = cleanModeOptions([...modeById.values()], secretValues);
 
   const effortValues: string[] = [];
   if (effortConfig && Array.isArray(effortConfig.options)) {
@@ -713,7 +781,8 @@ function extractAcpV1ModelsAndModes(setup: Record<string, unknown>): {
   return {
     defaultModel: defaultModel ?? models[0]?.id ?? null,
     models,
-    availableModes: [...availableModes],
+    availableModes,
+    defaultMode,
   };
 }
 
@@ -749,7 +818,19 @@ export async function probeAcpV1Models(
         })));
       };
 
-      const proc = spawnForProbe(executable, args, probeDir, env, options?.signal);
+      let proc: ChildProcess;
+      try {
+        proc = spawnForProbe(executable, args, probeDir, env, options?.signal);
+      } catch (error) {
+        settled = true;
+        resolvePromise({
+          outcome: 'handshake_failed',
+          default_model: null,
+          models: [],
+          detail: scrubProbeText(error instanceof Error ? error.message : String(error), options?.secretValues ?? []),
+        });
+        return;
+      }
       const pending = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (err: Error & { code?: number }) => void }>();
       let nextId = 1;
 
@@ -833,17 +914,20 @@ export async function probeAcpV1Models(
           }
           phase = 'session/new';
           const setup = await request('session/new', { cwd: probeDir, mcpServers: [] });
-          const extracted = extractAcpV1ModelsAndModes(setup);
+          const extracted = extractAcpV1ModelsAndModes(setup, options?.secretValues);
+          const modeIds = extracted.availableModes.map(mode => mode.id);
           if (
             options?.mode &&
-            extracted.availableModes.length > 0 &&
-            !extracted.availableModes.includes(options.mode)
+            modeIds.length > 0 &&
+            !modeIds.includes(options.mode)
           ) {
             finish({
               outcome: 'handshake_failed',
               default_model: null,
               models: [],
-              detail: `配置的模式 "${options.mode}" 不受支持（可选：${extracted.availableModes.join(', ')}）`,
+              detail: `配置的模式 "${options.mode}" 不受支持（可选：${modeIds.join(', ')}）`,
+              available_modes: extracted.availableModes,
+              default_mode: extracted.defaultMode,
             });
             return;
           }
@@ -852,6 +936,8 @@ export async function probeAcpV1Models(
               outcome: 'ready',
               default_model: extracted.defaultModel,
               models: extracted.models,
+              available_modes: extracted.availableModes,
+              default_mode: extracted.defaultMode,
             });
             return;
           }
@@ -860,6 +946,8 @@ export async function probeAcpV1Models(
             default_model: null,
             models: [],
             detail: 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型',
+            available_modes: extracted.availableModes,
+            default_mode: extracted.defaultMode,
           });
         } catch (error) {
           if (timedOut) return;
@@ -1103,6 +1191,14 @@ export function buildWorkerRuntimeCatalog(
     let readyForMain = false;
     let unreadyReason: CliUnreadyReason | null = null;
     let authCheckedAt: string | null = null;
+    const cachedAvailableModes =
+      cacheValid && cached?.available_modes && cached.available_modes.length > 0
+        ? cached.available_modes
+        : undefined;
+    const cachedDefaultMode =
+      cacheValid && cached && (cachedAvailableModes || cached.default_mode)
+        ? (cached.default_mode ?? null)
+        : undefined;
 
     if (!executableFound) {
       available = false;
@@ -1181,6 +1277,8 @@ export function buildWorkerRuntimeCatalog(
         args: [...stored.args],
         ...(stored.mode ? { mode: stored.mode } : {}),
         env_keys: envKeys,
+        ...(cachedAvailableModes ? { available_modes: cachedAvailableModes } : {}),
+        ...(cachedDefaultMode !== undefined ? { default_mode: cachedDefaultMode } : {}),
       },
     });
   }
@@ -1196,9 +1294,12 @@ export class WorkerModelCatalogManager {
   private readonly authCache = new Map<ExternalCliRuntime, { outcome: CliAuthProbeOutcome; checkedAtMs: number; resolvedPath: string }>();
   private readonly authGeneration = new Map<ExternalCliRuntime, number>();
   private readonly authInFlight = new Map<ExternalCliRuntime, Promise<void>>();
-  private readonly inFlight = new Map<ExternalCliRuntime, Promise<void>>();
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly customGeneration = new Map<ExternalCliRuntime, number>();
   private writeChain: Promise<void> = Promise.resolve();
   private lastProbes: DesktopWorkerProbeItem[] = [];
+  private probesInFlight?: Promise<DesktopWorkerProbeItem[]>;
+  private coldWarmInFlight?: Promise<void>;
   private onAuthChangedCallback?: () => void;
 
   constructor(
@@ -1219,6 +1320,12 @@ export class WorkerModelCatalogManager {
   private bumpAuthGeneration(runtime: ExternalCliRuntime): number {
     const next = (this.authGeneration.get(runtime) ?? 0) + 1;
     this.authGeneration.set(runtime, next);
+    return next;
+  }
+
+  private bumpCustomGeneration(runtime: ExternalCliRuntime): number {
+    const next = (this.customGeneration.get(runtime) ?? 0) + 1;
+    this.customGeneration.set(runtime, next);
     return next;
   }
 
@@ -1363,22 +1470,96 @@ export class WorkerModelCatalogManager {
     return map.get(runtime)?.auth_status ?? 'unknown';
   }
 
+  private resolveInitialProbes(): Promise<DesktopWorkerProbeItem[]> {
+    if (this.lastProbes.length > 0) return Promise.resolve(this.lastProbes);
+    if (!this.probesInFlight) {
+      const run = this.probeExecutables()
+        .then(result => {
+          if (this.lastProbes.length === 0) this.lastProbes = result;
+          return this.lastProbes;
+        })
+        .finally(() => {
+          if (this.probesInFlight === run) this.probesInFlight = undefined;
+        });
+      this.probesInFlight = run;
+    }
+    return this.probesInFlight;
+  }
+
+  private hasWarmAuthCache(probes: readonly DesktopWorkerProbeItem[]): boolean {
+    for (const runtime of cliWorkerRuntimes) {
+      const probe = probes.find(item => item.runtime === runtime);
+      if (!probe?.available || !probe.resolved_path) continue;
+      const existing = this.authCache.get(runtime);
+      if (!existing || existing.resolvedPath !== probe.resolved_path) return false;
+    }
+    return true;
+  }
+
+  private startColdWarmup(): void {
+    if (this.coldWarmInFlight || this.deps.signal?.aborted) return;
+    const warm = this.snapshot()
+      .then(items => {
+        if (this.deps.signal?.aborted) return;
+        if (items.some(item => item.runtime !== 'dsh' && item.auth_status !== 'unknown')) {
+          this.onAuthChangedCallback?.();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.coldWarmInFlight === warm) this.coldWarmInFlight = undefined;
+      });
+    this.coldWarmInFlight = warm;
+  }
+
+  /** Return cached worker runtimes without blocking on cold executable or auth probes.
+   *
+   * Triggers a single-flight background warmup when executable probes or initial
+   * auth checks have not completed yet, and returns `undefined` so callers avoid
+   * presenting synthetic `auth_probe_failed` states during cold boot.
+   */
+  async cachedSnapshot(): Promise<WorkerRuntimeCatalogItem[] | undefined> {
+    if (this.lastProbes.length === 0 || !this.hasWarmAuthCache(this.lastProbes)) {
+      this.startColdWarmup();
+      return undefined;
+    }
+    await this.ensureLoaded();
+    const acpLaunches = await this.loadAcpLaunches();
+    // Re-check after awaiting I/O so concurrent refresh/removeRuntime cannot push us onto a blocking probe.
+    const probes = this.lastProbes;
+    if (probes.length === 0 || !this.hasWarmAuthCache(probes)) {
+      this.startColdWarmup();
+      return undefined;
+    }
+    const authStates = await this.ensureAuthProbed(probes, false, { allowStaleWhileRevalidate: true });
+    return buildWorkerRuntimeCatalog(this.nodeConfig(), probes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
+  }
+
   /** Fast catalog snapshot using SWR (<=60s) zero-token auth check + disk/memory model cache. */
   async snapshot(probes?: DesktopWorkerProbeItem[]): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
-      probes ? Promise.resolve(probes) : (this.lastProbes.length ? Promise.resolve(this.lastProbes) : this.probeExecutables()),
+      probes ? Promise.resolve(probes) : this.resolveInitialProbes(),
       this.loadAcpLaunches(),
     ]);
-    this.lastProbes = resolvedProbes;
+    if (probes) this.lastProbes = probes;
     const authStates = await this.ensureAuthProbed(resolvedProbes, false, { allowStaleWhileRevalidate: true });
-    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
+    return buildWorkerRuntimeCatalog(
+      this.nodeConfig(),
+      resolvedProbes,
+      this.cache,
+      this.fresh,
+      this.failed,
+      await this.loadAcpLaunches(),
+      authStates,
+    );
   }
 
   /** Drop cached probe state when a custom ACP worker is removed from the node. */
   async removeRuntime(runtime: ExternalCliRuntime): Promise<void> {
     await this.ensureLoaded();
     this.bumpAuthGeneration(runtime);
+    this.bumpCustomGeneration(runtime);
     this.fresh.delete(runtime);
     this.failed.delete(runtime);
     this.authCache.delete(runtime);
@@ -1396,12 +1577,21 @@ export class WorkerModelCatalogManager {
     options?: { forceAuth?: boolean },
   ): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
-    const [resolvedProbes, acpLaunches] = await Promise.all([
+    const [initialProbes, initialLaunches] = await Promise.all([
       probes ? Promise.resolve(probes) : this.probeExecutables(),
       this.loadAcpLaunches(),
     ]);
+    this.lastProbes = initialProbes;
+    const authStates = await this.ensureAuthProbed(initialProbes, options?.forceAuth ?? true);
+    // Re-read custom ACP configs after potentially slow executable/auth probes so a superseded
+    // refresh never spawns or commits stale config A over a newer config B.
+    const acpLaunches = await this.loadAcpLaunches();
+    const customConfigChanged = !probes && acpLaunches.some(launch => {
+      const prev = initialLaunches.find(item => item.id === launch.id);
+      return !prev || acpWorkerConfigFingerprint(prev) !== acpWorkerConfigFingerprint(launch);
+    });
+    const resolvedProbes = customConfigChanged ? await this.probeExecutables() : initialProbes;
     this.lastProbes = resolvedProbes;
-    const authStates = await this.ensureAuthProbed(resolvedProbes, options?.forceAuth ?? true);
     const probeFn = this.deps.probeCli ?? ((rt, exe, e, t) => probeExternalCliModels(rt, exe, e, t, this.deps.signal));
     const probeCustomFn = this.deps.probeCustomAcp;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS;
@@ -1454,9 +1644,17 @@ export class WorkerModelCatalogManager {
         const runtime = launch.id;
         const probe = resolvedProbes.find(item => item.runtime === runtime);
         const fingerprint = acpWorkerConfigFingerprint(launch);
+        const startGeneration = this.customGeneration.get(runtime) ?? 0;
+        const isCurrentConfig = async () => {
+          if ((this.customGeneration.get(runtime) ?? 0) !== startGeneration) return false;
+          const latest = await this.loadAcpLaunches();
+          const current = latest.find(item => item.id === runtime);
+          return Boolean(current && acpWorkerConfigFingerprint(current) === fingerprint);
+        };
         const privatePath = configuredWorkerPath(launch.env);
         const executable = privatePath === undefined ? probe?.resolved_path : await resolveWorkerExecutable(launch.command, privatePath);
         if (!probe?.available || !executable) {
+          if (!(await isCurrentConfig())) return;
           this.cache.runtimes[runtime] = {
             resolved_path: null,
             default_model: null,
@@ -1471,7 +1669,8 @@ export class WorkerModelCatalogManager {
           await this.persist();
           return;
         }
-        const existing = this.inFlight.get(runtime);
+        const flightKey = `${runtime}\0${fingerprint}`;
+        const existing = this.inFlight.get(flightKey);
         if (existing) {
           await existing;
           return;
@@ -1494,8 +1693,17 @@ export class WorkerModelCatalogManager {
                 signal: this.deps.signal,
                 secretValues,
                 mode: launch.mode ?? undefined,
-              });
+              }).catch(
+                (error): AcpModelProbeOutcome => ({
+                  outcome: 'handshake_failed',
+                  default_model: null,
+                  models: [],
+                  detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
+                }),
+              );
           if (this.deps.signal?.aborted) return;
+          if (!(await isCurrentConfig())) return;
+          const cleanedModes = outcome.available_modes ? cleanModeOptions(outcome.available_modes, secretValues) : [];
           this.cache.runtimes[runtime] = {
             resolved_path: probe.resolved_path,
             default_model: outcome.default_model,
@@ -1504,6 +1712,8 @@ export class WorkerModelCatalogManager {
             config_fingerprint: fingerprint,
             probe_outcome: outcome.outcome,
             ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, secretValues) } : {}),
+            ...(cleanedModes.length > 0 ? { available_modes: cleanedModes } : {}),
+            ...(cleanedModes.length > 0 || outcome.default_mode ? { default_mode: outcome.default_mode ?? null } : {}),
           };
           if (outcome.outcome === 'ready') {
             this.fresh.add(runtime);
@@ -1518,14 +1728,22 @@ export class WorkerModelCatalogManager {
           }
           await this.persist();
         })().finally(() => {
-          if (this.inFlight.get(runtime) === run) this.inFlight.delete(runtime);
+          if (this.inFlight.get(flightKey) === run) this.inFlight.delete(flightKey);
         });
-        this.inFlight.set(runtime, run);
+        this.inFlight.set(flightKey, run);
         await run;
       }),
     ]);
 
-    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
+    return buildWorkerRuntimeCatalog(
+      this.nodeConfig(),
+      resolvedProbes,
+      this.cache,
+      this.fresh,
+      this.failed,
+      await this.loadAcpLaunches(),
+      authStates,
+    );
   }
 
   /** Merge models observed during a live worker handshake into the node-owned cache. */
@@ -1534,6 +1752,7 @@ export class WorkerModelCatalogManager {
     models: readonly WorkerModelOption[],
     defaultModel: string | null,
     resolvedPath?: string | null,
+    observedFingerprint?: string,
   ): Promise<boolean> {
     await this.ensureLoaded();
     const cleaned = cleanModelOptions(models);
@@ -1543,8 +1762,19 @@ export class WorkerModelCatalogManager {
     if (isCustomAcpWorkerRuntime(runtime)) {
       const launches = await this.loadAcpLaunches();
       const matched = launches.find(item => item.id === runtime);
-      if (matched) configFingerprint = acpWorkerConfigFingerprint(matched);
+      if (!matched) return false;
+      const currentFingerprint = acpWorkerConfigFingerprint(matched);
+      // Fence custom ACP observations by launch config fingerprint so late handshakes from a
+      // superseded configuration can never stamp the new config ready or overwrite its models.
+      if (!observedFingerprint || observedFingerprint !== currentFingerprint) return false;
+      configFingerprint = currentFingerprint;
     }
+    const preserveModes = Boolean(
+      isCustomAcpWorkerRuntime(runtime) &&
+      previous &&
+      configFingerprint &&
+      previous.config_fingerprint === configFingerprint,
+    );
     const nextEntry: CachedWorkerModelEntry = {
       resolved_path: resolvedPath ?? previous?.resolved_path ?? this.lastProbes.find(item => item.runtime === runtime)?.resolved_path ?? null,
       default_model: defaultModel ?? previous?.default_model ?? cleaned[0]!.id,
@@ -1552,6 +1782,8 @@ export class WorkerModelCatalogManager {
       checked_at: (this.deps.now ?? (() => new Date()))().toISOString(),
       ...(configFingerprint ? { config_fingerprint: configFingerprint } : {}),
       ...(isCustomAcpWorkerRuntime(runtime) ? { probe_outcome: 'ready' as const } : {}),
+      ...(preserveModes && previous?.available_modes?.length ? { available_modes: previous.available_modes } : {}),
+      ...(preserveModes && previous?.default_mode !== undefined ? { default_mode: previous.default_mode } : {}),
     };
     const changed =
       !previous ||
@@ -1564,4 +1796,160 @@ export class WorkerModelCatalogManager {
     if (changed) await this.persist();
     return changed;
   }
+
+  /** Record a scrubbed non-ready probe cache entry for a draft custom ACP engine saved with `skip_probe: true`. */
+  async recordDraftProbe(
+    runtime: CustomAcpWorkerRuntime,
+    launch: ResolvedAcpWorkerLaunchConfig,
+    options?: {
+      outcome?: AcpDraftProbeOutcome;
+      detail?: string;
+    },
+  ): Promise<WorkerRuntimeCatalogItem[]> {
+    await this.ensureLoaded();
+    this.bumpCustomGeneration(runtime);
+    const probes = await this.probeExecutables();
+    this.lastProbes = probes;
+    const probe = probes.find(item => item.runtime === runtime);
+    const fingerprint = acpWorkerConfigFingerprint(launch);
+    const privatePath = configuredWorkerPath(launch.env);
+    const executable = privatePath === undefined ? probe?.resolved_path : await resolveWorkerExecutable(launch.command, privatePath);
+    const secretValues = Object.values(launch.env);
+    if (privatePath !== undefined) {
+      if (executable) secretValues.push(executable);
+      secretValues.push(...privatePath.split(delimiter));
+    }
+    const outcome: AcpDraftProbeOutcome = options?.outcome ?? 'handshake_failed';
+    const defaultDetail =
+      outcome === 'auth_required'
+        ? '尚未完成登录认证（已暂存配置，完成登录后请刷新模型或重新探测）'
+        : outcome === 'timeout'
+          ? '此前连接探测超时（已暂存配置，请检查引擎状态后重新探测）'
+          : outcome === 'not_found'
+            ? `未找到命令 ${launch.command}（已暂存配置）`
+            : '尚未完成连接探测（已暂存配置，请重新探测后再启用）';
+    const detail = scrubProbeText(options?.detail?.trim() || defaultDetail, secretValues);
+    const now = this.deps.now ?? (() => new Date());
+    this.cache.runtimes[runtime] = {
+      resolved_path: probe?.resolved_path ?? null,
+      default_model: null,
+      models: [],
+      checked_at: now().toISOString(),
+      config_fingerprint: fingerprint,
+      probe_outcome: outcome,
+      probe_detail: detail,
+    };
+    this.fresh.delete(runtime);
+    this.failed.add(runtime);
+    await this.persist();
+    return this.snapshot(probes);
+  }
+}
+
+/** Run a read-only zero-token ACP v1 probe without modifying node config, secrets, or disk cache. */
+export async function probeAcpWorkerDraft(options: {
+  input: CustomAcpWorkerProbeInput;
+  existingLaunches?: readonly ResolvedAcpWorkerLaunchConfig[];
+  workerPath?: string;
+  baseEnv: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  now?: () => Date;
+  probeCustomAcp?: WorkerModelProberDeps['probeCustomAcp'];
+}): Promise<CustomAcpWorkerProbeResult> {
+  let normalized: CustomAcpWorkerProbeInput;
+  try {
+    normalized = normalizeCustomAcpWorkerProbe(options.input);
+  } catch (error) {
+    throw Object.assign(
+      new Error(error instanceof Error ? error.message : 'Invalid custom ACP worker probe configuration'),
+      { error_code: 'invalid_acp_worker' },
+    );
+  }
+  const matched = normalized.runtime_id
+    ? options.existingLaunches?.find(item => item.id === normalized.runtime_id)
+    : undefined;
+  const mergedWorkerEnv: Record<string, string> = { ...(matched?.env ?? {}) };
+  for (const update of normalized.env_updates ?? []) {
+    if (update.value === null) {
+      delete mergedWorkerEnv[update.key];
+    } else {
+      mergedWorkerEnv[update.key] = update.value;
+    }
+  }
+  const now = options.now ?? (() => new Date());
+  const privatePath = configuredWorkerPath(mergedWorkerEnv);
+  const explicitEmptyPath = options.workerPath !== undefined && options.workerPath.trim() === '';
+  const defaultSearchPath = explicitEmptyPath
+    ? ''
+    : buildServicePath({
+        configuredPath: options.workerPath,
+        basePath: cliSearchPath(options.baseEnv),
+      });
+  const executable = await resolveWorkerExecutable(normalized.command, privatePath ?? defaultSearchPath);
+  const publicResolvedPath = executable && privatePath !== undefined ? normalized.command : executable;
+  if (!executable) {
+    return {
+      outcome: 'not_found',
+      available: false,
+      resolved_path: null,
+      detail: `未找到命令 ${normalized.command}`,
+      default_model: null,
+      models: [],
+      available_modes: [],
+      default_mode: null,
+      checked_at: now().toISOString(),
+    };
+  }
+  const mergedEnv = mergeCliEnvironment(options.baseEnv, mergedWorkerEnv);
+  const secretValues = Object.values(mergedWorkerEnv);
+  if (privatePath !== undefined) secretValues.push(executable, ...privatePath.split(delimiter));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS;
+  const ephemeralLaunch: ResolvedAcpWorkerLaunchConfig = {
+    id: normalized.runtime_id ?? 'acp:probe',
+    display_name: matched?.display_name ?? normalized.command,
+    command: normalized.command,
+    args: [...normalized.args],
+    ...(normalized.mode ? { mode: normalized.mode } : {}),
+    env: mergedWorkerEnv,
+  };
+  const outcome = options.probeCustomAcp
+    ? await options.probeCustomAcp(ephemeralLaunch, executable, mergedEnv, timeoutMs).catch(
+        (error): AcpModelProbeOutcome => ({
+          outcome: 'handshake_failed',
+          default_model: null,
+          models: [],
+          detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
+        }),
+      )
+    : await probeAcpV1Models(executable, normalized.args, mergedEnv, timeoutMs, {
+        signal: options.signal,
+        secretValues,
+        mode: normalized.mode ?? undefined,
+      }).catch(
+        (error): AcpModelProbeOutcome => ({
+          outcome: 'handshake_failed',
+          default_model: null,
+          models: [],
+          detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
+        }),
+      );
+  const available = outcome.outcome === 'ready' || outcome.outcome === 'no_models';
+  const defaultDetail =
+    outcome.outcome === 'ready'
+      ? `已检测到 · ${publicResolvedPath ?? normalized.command}`
+      : outcome.outcome === 'no_models'
+        ? 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型'
+        : 'ACP v1 探测失败';
+  return {
+    outcome: outcome.outcome,
+    available,
+    resolved_path: publicResolvedPath,
+    detail: outcome.detail ? scrubProbeText(outcome.detail, secretValues) : defaultDetail,
+    default_model: outcome.default_model ?? null,
+    models: cleanModelOptions(outcome.models),
+    available_modes: cleanModeOptions(outcome.available_modes ?? [], secretValues),
+    default_mode: outcome.default_mode ?? null,
+    checked_at: now().toISOString(),
+  };
 }

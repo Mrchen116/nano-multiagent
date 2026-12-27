@@ -1,5 +1,12 @@
 /** Native declarations for the owner's four existing single-item social readers. */
-import { spawn } from "node:child_process";
+import {
+  cliSearchPath,
+  mergeCliEnvironment,
+  resolveWorkerExecutable,
+  sameCanonicalPath,
+  spawnWindowsSafe,
+  terminateRuntimeTree,
+} from "@nano/cli-runtime";
 import { stat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -93,11 +100,18 @@ async function run(
   signal: AbortSignal,
 ): Promise<string> {
   signal.throwIfAborted();
-  const child = spawn(command, args, {
+  const childEnv = mergeCliEnvironment(process.env, { CI: "1" });
+  const resolvedCommand =
+    process.platform === "win32"
+      ? (await resolveWorkerExecutable(command, cliSearchPath(childEnv), "win32")) ?? command
+      : command;
+  signal.throwIfAborted();
+  const child = spawnWindowsSafe(resolvedCommand, args, {
     cwd,
-    env: { ...process.env, CI: "1" },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
+    windowsHide: true,
   });
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -105,9 +119,14 @@ async function run(
   let failure: ReaderError | undefined;
   const kill = () => {
     if (!child.pid) return;
+    if (process.platform === "win32") {
+      void terminateRuntimeTree(child.pid).catch(() => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      });
+      return;
+    }
     try {
-      if (process.platform === "win32") child.kill("SIGKILL");
-      else process.kill(-child.pid, "SIGKILL");
+      process.kill(-child.pid, "SIGKILL");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
@@ -122,8 +141,8 @@ async function run(
       kill();
     } else target.push(chunk);
   };
-  child.stdout.on("data", (chunk) => take(stdout, chunk));
-  child.stderr.on("data", (chunk) => take(stderr, chunk));
+  child.stdout?.on("data", (chunk: Buffer) => take(stdout, chunk));
+  child.stderr?.on("data", (chunk: Buffer) => take(stderr, chunk));
   signal.addEventListener("abort", kill, { once: true });
   const timer = setTimeout(() => {
     failure = new ReaderError("timeout", "The single-item operation timed out");
@@ -329,7 +348,7 @@ export function apply(ctx: Context, config: Config = {}) {
             );
             if (
               typeof file.path !== "string" ||
-              (await realpath(file.path)) !== expected
+              !sameCanonicalPath(await realpath(file.path), expected)
             )
               fail("invalid_output", "Unexpected download file path");
             const info = await stat(expected);

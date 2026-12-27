@@ -68,5 +68,6 @@ nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`a
 | codex-cli | `codex` | coding agent core，与 Claude Code 对照 |
 | dsh-superagent-prototype | `dsh-superagent-prototype` | Global Agent 内部派工的设计参考 |
 | Raft | `raft-source` | Agent 内部委派与工作区协作 |
+| Orca | `orca` | Agent IDE、多 Agent 编排、Chat/终端切换、远程执行、移动端伴侣与 Bot 协作 |
 
 参考项目是调研材料，不是本仓 current 契约；结论必须回到本仓代码、[SPEC.md](SPEC.md) 和 [docs/specs/](docs/specs/README.md) 核实。完整用途、基线记录规则和其他研究入口见 [docs/research/upstreams.md](docs/research/upstreams.md)。

@@ -31,3 +31,42 @@ it.each([
   const result = await run('python3', ['-c', program, 'evals/' + name], { cwd: root, timeout: 45_000 });
   expect(result.stdout.trim()).toBe('done');
 }, 50_000);
+
+it.each(['stalled', 'exit-on-close'])('bounds a partial reply and reaps the worker tree (%s)', async mode => {
+  const program = [
+    'import json, sys, tempfile',
+    'from pathlib import Path',
+    'from evals.eval_common import NodeWorkerClient',
+    'with tempfile.TemporaryDirectory(prefix="worker 空格 ") as tmp:',
+    '    script = Path(tmp) / "silent.mjs"',
+    '    script.write_text(sys.argv[1], encoding="utf-8")',
+    '    client = NodeWorkerClient(script, Path.cwd())',
+    '    try:',
+    '        ids = client.request("identify", {"text": "测试"}, timeout_s=10)',
+    '        try: client.request("partial", {}, timeout_s=0.15)',
+    '        except TimeoutError: pass',
+    '        else: raise AssertionError("expected a bounded read")',
+    '    finally: client.close()',
+    '    assert client._proc.poll() is not None',
+    '    print(json.dumps(ids))',
+  ].join('\n');
+  const worker = `
+    import {spawn} from 'node:child_process';
+    import {createInterface} from 'node:readline';
+    const child = spawn(process.execPath,['-e','setTimeout(()=>process.exit(),30000)'],{stdio:'ignore'});
+    createInterface({input:process.stdin}).on('line', line => {
+      const req = JSON.parse(line);
+      if (req.op === 'identify' && req.payload.text === '测试') {
+        console.log(JSON.stringify({id:req.id,ok:true,result:{pid:process.pid,child:child.pid}}));
+      } else if (req.op === 'shutdown' && '${mode}' === 'exit-on-close') process.exit(17);
+      else process.stdout.write('{');
+    });
+    setInterval(()=>{},1000);
+  `;
+  const result = await run('python3', ['-c', program, worker], { cwd: root, timeout: 30_000 });
+  const {pid, child} = JSON.parse(result.stdout);
+  for (const id of [pid, child]) await expect.poll(() => {
+    try { process.kill(id, 0); return 'live'; }
+    catch (error) { return (error as NodeJS.ErrnoException).code; }
+  }, {timeout: 3000}).toBe('ESRCH');
+}, 35_000);

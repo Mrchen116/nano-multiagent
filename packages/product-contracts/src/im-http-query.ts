@@ -25,7 +25,7 @@ type Operations = { [P in ImHttpRouteTemplate]: `${(typeof imHttpRoutes)[P]['met
 
 export const imHttpQueries = {
   'GET /im/v1/usage/summary': fields([], ['days','channel','version','platform']),
-  'GET /im/v1/auth/invite-preview': fields(['code'], []),
+  'GET /im/v1/auth/invite-preview': fields(['code'], ['agent']),
   'GET /im/v1/company/members': fields([], ['cursor', 'status']),
   'GET /im/v1/people': fields([], ['q', 'cursor']),
   'GET /im/v1/contacts': fields([], ['q', 'kind', 'cursor']),
@@ -57,7 +57,7 @@ export const imHttpQueries = {
   'GET /im/v1/nodes': fields([], ['include']),
   'GET /im/v1/nodes/:node_id/approval': {...fields(['workspace_root'], []), missingStatus:422},
   'GET /im/v1/agents/:agent_id/config': fields([], ['source']),
-  'GET /im/v1/agents/:agent_id/settings': fields([], ['view']),
+  'GET /im/v1/agents/:agent_id/settings': fields([], ['view','refresh']),
   'DELETE /im/v1/agents/:agent_id/channels/:channel_id': fields(['channel_revision'], []),
   [`GET ${work}`]: fields([], ['view','timeline','catalog','before_seq','before_turn','message_id','limit']),
   [`GET ${work}/activity`]: fields([], ['after_session','limit']),

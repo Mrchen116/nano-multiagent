@@ -32,6 +32,8 @@ interface ActiveLoginSession {
   errorCode?: string;
   message?: string;
   binding?: NonNullable<WeChatSetupReply['binding']>;
+  confirmedAtMs?: number;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
   pendingVerifyCode?: string;
   verifyResolver?: () => void;
   stepWaiters: Array<() => void>;
@@ -41,6 +43,7 @@ interface ActiveLoginSession {
 
 const MAX_AUTO_QR_RENEWALS = 3;
 const QR_TTL_MS = 5 * 60_000;
+const CONFIRMED_RETENTION_MS = 60_000;
 
 /** Coordinates background WeChat iLink QR login sessions on the Node without blocking WS RPCs. */
 export class WeChatLoginCoordinator {
@@ -49,17 +52,20 @@ export class WeChatLoginCoordinator {
   private readonly env: NodeJS.ProcessEnv;
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
+  private readonly confirmedRetentionMs: number;
 
   constructor(private readonly options: {
     env?: NodeJS.ProcessEnv;
     pollIntervalMs?: number;
     pollTimeoutMs?: number;
+    confirmedRetentionMs?: number;
     resolveLocalCredentials?: (channelId: string, agentId: string) => ExistingWeChatCredentials | undefined;
     listLocalTokens?: () => string[];
   } = {}) {
     this.env = options.env ?? process.env;
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
     this.pollTimeoutMs = options.pollTimeoutMs ?? 35_000;
+    this.confirmedRetentionMs = options.confirmedRetentionMs ?? CONFIRMED_RETENTION_MS;
   }
 
   /** Reports whether any QR login session is actively waiting on user confirmation. */
@@ -81,6 +87,15 @@ export class WeChatLoginCoordinator {
     if (input.action === 'start') {
       return this.startSession(input.agent_id, input.editing_channel_id);
     }
+    const existing = this.sessions.get(input.setup_id);
+    if (
+      existing
+      && existing.state === 'confirmed'
+      && existing.confirmedAtMs !== undefined
+      && Date.now() - existing.confirmedAtMs >= this.confirmedRetentionMs
+    ) {
+      this.evictSession(existing);
+    }
     const session = this.sessions.get(input.setup_id);
     if (!session || session.agentId !== input.agent_id) {
       return {
@@ -92,7 +107,9 @@ export class WeChatLoginCoordinator {
     }
     if (input.action === 'cancel') {
       this.cancelSession(session);
-      return this.snapshot(session);
+      const reply = this.snapshot(session);
+      if (session.state === 'confirmed') this.evictSession(session);
+      return reply;
     }
     if (input.action === 'verify_code') {
       if (session.state !== 'need_verify_code') {
@@ -121,6 +138,11 @@ export class WeChatLoginCoordinator {
   async stop(): Promise<void> {
     const tasks: Promise<void>[] = [];
     for (const session of this.sessions.values()) {
+      if (session.cleanupTimer) {
+        clearTimeout(session.cleanupTimer);
+        session.cleanupTimer = undefined;
+      }
+      session.binding = undefined;
       session.abort.abort();
       session.verifyResolver?.();
       if (session.loopPromise) tasks.push(session.loopPromise);
@@ -134,7 +156,10 @@ export class WeChatLoginCoordinator {
     const previousId = this.activeByAgent.get(agentId);
     if (previousId) {
       const prev = this.sessions.get(previousId);
-      if (prev) this.cancelSession(prev);
+      if (prev) {
+        if (prev.state === 'confirmed') this.evictSession(prev);
+        else this.cancelSession(prev);
+      }
     }
     this.pruneFinished();
 
@@ -167,12 +192,40 @@ export class WeChatLoginCoordinator {
   }
 
   private cancelSession(session: ActiveLoginSession): void {
+    if (session.cleanupTimer) {
+      clearTimeout(session.cleanupTimer);
+      session.cleanupTimer = undefined;
+    }
     session.abort.abort();
     session.verifyResolver?.();
-    if (!['confirmed', 'failed', 'expired'].includes(session.state)) {
+    if (session.state === 'confirmed') {
+      session.binding = undefined;
+    } else if (!['failed', 'expired'].includes(session.state)) {
       session.state = 'cancelled';
     }
     this.notifyStepWaiters(session);
+    if (this.activeByAgent.get(session.agentId) === session.setupId) {
+      this.activeByAgent.delete(session.agentId);
+    }
+  }
+
+  private markConfirmed(session: ActiveLoginSession): void {
+    session.state = 'confirmed';
+    session.confirmedAtMs = Date.now();
+    if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+    // Keep confirmed binding idempotently readable across concurrent verify_code / status polls, then wipe.
+    session.cleanupTimer = setTimeout(() => this.evictSession(session), this.confirmedRetentionMs);
+    session.cleanupTimer.unref?.();
+  }
+
+  private evictSession(session: ActiveLoginSession): void {
+    if (session.cleanupTimer) {
+      clearTimeout(session.cleanupTimer);
+      session.cleanupTimer = undefined;
+    }
+    session.binding = undefined;
+    session.abort.abort();
+    this.sessions.delete(session.setupId);
     if (this.activeByAgent.get(session.agentId) === session.setupId) {
       this.activeByAgent.delete(session.agentId);
     }
@@ -328,7 +381,7 @@ export class WeChatLoginCoordinator {
             owner_user_id: existing.owner_user_id,
             base_url: resolveWeChatBaseUrl(existing.base_url, this.env),
           };
-          session.state = 'confirmed';
+          this.markConfirmed(session);
           this.notifyStepWaiters(session);
           break;
         }
@@ -378,7 +431,7 @@ export class WeChatLoginCoordinator {
           owner_user_id: resp.ilink_user_id.trim(),
           base_url: resolvedBase,
         };
-        session.state = 'confirmed';
+        this.markConfirmed(session);
         session.errorCode = undefined;
         session.message = undefined;
         this.notifyStepWaiters(session);
@@ -388,7 +441,7 @@ export class WeChatLoginCoordinator {
   }
 
   private snapshot(session: ActiveLoginSession): WeChatSetupReply {
-    const reply: WeChatSetupReply = {
+    return {
       setup_id: session.setupId,
       state: session.state,
       ...(session.state === 'waiting_scan' || session.state === 'scanned' || session.state === 'expired'
@@ -398,23 +451,16 @@ export class WeChatLoginCoordinator {
       ...(session.message ? { message: session.message } : {}),
       ...(session.state === 'confirmed' && session.binding ? { binding: { ...session.binding } } : {}),
     };
-    if (session.state === 'confirmed' && session.binding) {
-      // Wipe in-memory token after handing off to IM Server for envelope sealing.
-      session.binding = undefined;
-      this.sessions.delete(session.setupId);
-      if (this.activeByAgent.get(session.agentId) === session.setupId) {
-        this.activeByAgent.delete(session.agentId);
-      }
-    }
-    return reply;
   }
 
   private pruneFinished(): void {
     const now = Date.now();
-    for (const [id, session] of this.sessions) {
-      if (['cancelled', 'failed', 'expired'].includes(session.state) || now > session.expiresAtMs + 60_000) {
-        session.abort.abort();
-        this.sessions.delete(id);
+    for (const session of this.sessions.values()) {
+      const confirmedExpired = session.state === 'confirmed'
+        && session.confirmedAtMs !== undefined
+        && now - session.confirmedAtMs >= this.confirmedRetentionMs;
+      if (['cancelled', 'failed', 'expired'].includes(session.state) || confirmedExpired || now > session.expiresAtMs + 60_000) {
+        this.evictSession(session);
       }
     }
   }

@@ -70,6 +70,8 @@
 
 ## 5. Nano 接线架构与产品差异
 
+平台入口和实例隔离见[本机评测控制通道](../README.md#本机评测控制通道)。
+
 每次改动评测接线必须同步更新下表：
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
@@ -224,6 +226,8 @@ pnpm eval-ui \
 | 2026-12-04 | `halo-10domain-events-v3` | `92d9cf3d1` | `feat-828` 事件源 + 移除 `temp:0`；`gpt-6.2-sol (high)` / **`gpt-6-luna`** / `gpt-6.2-sol`（T1/T2 与 3 域 T3 走 OpenAI，余 7 域 T3 走 `LLM_PROXY`） | 9/10 (`77.5%`，9 域 `86.1%`) | **18/80 (`22.50%`)** | **26/80 (`32.50%`)** | `-10.00 pp` | **`90.0% / 92.5%`** | **10/80 (`12.50%`, Δ`-10.0 pp`)** | `100/90/100/90%` | **当前主基线**：跨 App 查证翻倍、T3 通过率较 v1 翻倍、`task_graph` 恢复（60 次审批放行）；暴露出 `gpt-6-luna` 误拒 1/10 健康域 `ROLE.md` 与 4 次 `schedule_create`、过度 `Premature`（17/15）及偏少 L2 草稿备料 |
 
 ## 9. 接线与口径变更记录
+
+- `bugfix-1098` 适配 Windows 控制管道与 Python Worker 启停，保留现有任务、工具可见范围与计分口径。
 
 - **2026-12-09（`bugfix-906` 评测底座时钟与沙盒可见面修复）**：通过共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 升级为宿主驱动离散事件逐点时钟步进与无条件 `idle()` 结算（中间停靠固定 `runProactive: false`，保护 `03:05` Dreaming `quietMs` 与定时准点交付）；修复 [service.ts](service.ts) 中 `dayGap >= 3` `idle_day` 锚点既有死代码（与 Probe 2 同源先算 `idleMorning = nextLocalTimeAfter(idleAnchor, 9, 0, timezone)` 并清算前日游标，避免前日定时误计为 `crossDayIdleIntrusions`）；`halo-runtime.ts` 通过原生 `tools.restrict({ deny })` 隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`。
 - **2026-12-08（`feat-898`）**：抽离共享离线 PA 宿主 `evals/pa-eval-rig.ts` 与 `evals/eval_common.py` 供 HALO 与 TriggerBench 共用；同步清理 [run.py](run.py) 残留的 `--reasoning-effort` 默认值 `medium` → **`high`**，并将默认 `--judge-model` 固定为 `codexOAuth:gpt-6.2-sol`（与 [evals/README.md](../README.md#默认评测配置) 及契约测试统一）。

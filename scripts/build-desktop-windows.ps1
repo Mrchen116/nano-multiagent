@@ -60,18 +60,27 @@ if ($VersionedReleaseBase -or !(Test-Path 'src\IM\frontend\dist\index.html')) {
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $ref = @(
     '/nologo', '/platform:x64', '/optimize+', '/codepage:65001',
+    '/win32manifest:packaging\windows-host\long-path.manifest',
     '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll',
     '/r:Microsoft.CSharp.dll', '/r:System.Management.dll'
 )
 Checked $csc ($ref + @('/target:winexe', "/out:$build\DesktopGatewayHost.exe", 'packaging\desktop\windows\DesktopGatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
+Copy-Item 'packaging\desktop\windows\DesktopGatewayHost.exe.config' "$build\DesktopGatewayHost.exe.config" -Force
 Copy-Item "$build\DesktopGatewayHost.exe" 'apps\node\lib\DesktopGatewayHost.exe' -Force
+Copy-Item "$build\DesktopGatewayHost.exe.config" 'apps\node\lib\DesktopGatewayHost.exe.config' -Force
+$jobRunnerRef = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:exe', '/r:System.Web.Extensions.dll')
+New-Item -ItemType Directory -Force 'packages\cli-runtime\lib' | Out-Null
+Checked $csc ($jobRunnerRef + @("/out:$build\WindowsJobRunner.exe", 'packaging\windows-host\WindowsJobRunner.cs'))
+Copy-Item "$build\WindowsJobRunner.exe" 'packages\cli-runtime\lib\WindowsJobRunner.exe' -Force
 
 if (!$SkipHostTests) {
     if (Test-Path 'packaging\windows-host\GatewayHost.cs') {
         New-Item -ItemType Directory -Force 'dist\windows-build' | Out-Null
         Checked $csc ($ref + @('/target:winexe', '/out:dist\windows-build\GatewayHost.exe', 'packaging\windows-host\GatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
+        Copy-Item 'packaging\windows-host\GatewayHost.exe.config' 'dist\windows-build\GatewayHost.exe.config' -Force
     }
     Checked 'node' @('--test', 'apps/node/tests/desktop-windows-host.test.mjs')
+    Checked 'node' @('--test', 'tests/integration/windows-job-runner.test.mjs')
     Checked 'cargo' @('test', '--manifest-path', 'apps/desktop/Cargo.toml')
 }
 
@@ -140,7 +149,7 @@ if (Test-Path (Join-Path $seedDir 'desktop-defaults.json')) {
 
 $installerHash = (Get-FileHash -Algorithm SHA256 $finalExe).Hash.ToLowerInvariant()
 $installerSize = (Get-Item $finalExe).Length
-$manifestObj = Get-Content -Raw (Join-Path $seedDir 'manifest.desktop-win32-x64.json') | ConvertFrom-Json
+$manifestObj = Get-Content -Raw -Encoding UTF8 (Join-Path $seedDir 'manifest.desktop-win32-x64.json') | ConvertFrom-Json
 $manifestObj.installer.sha256 = $installerHash
 $manifestObj.installer.size = $installerSize
 $manifestJson = ($manifestObj | ConvertTo-Json -Depth 6) + "`n"

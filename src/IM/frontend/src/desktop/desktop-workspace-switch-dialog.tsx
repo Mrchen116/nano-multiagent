@@ -1,8 +1,10 @@
 import { LanEntry } from "./desktop-lan";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, Ellipsis, Laptop, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Ellipsis, Laptop, Plus, Trash2, UserPlus, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { colorForAgentSeed, foregroundForAvatar } from "../features/chat/components/avatar";
+import { isImeComposing } from "../features/chat/ime-guard";
+import { openSoloTeamInviteDialog } from "../features/team-invite/solo-team-invite-store";
 import { useTranslation } from "../i18n";
 import {
   applyDesktopWorkspaceSwitchContext,
@@ -21,12 +23,15 @@ import {
   isDesktopSoloAvailable,
   isDesktopSoloMode,
 } from "./desktop-context";
+import { useSoloWorkspaceState } from "./solo-mode";
 import { joinDesktopInvite, parseTeamInviteInput, type TeamInviteTarget } from "./team-invite";
 import "./desktop.css";
 
 export interface DesktopWorkspaceSwitchDialogProps {
   open: boolean;
   onClose: () => void;
+  /** `"switch"` keeps the workspace list + Solo invite entry visible even without saved remotes. */
+  initialMode?: "switch" | "join";
 }
 
 function selectOfficialOrigin({ currentTarget }: { currentTarget: HTMLInputElement }) {
@@ -37,6 +42,7 @@ function selectOfficialOrigin({ currentTarget }: { currentTarget: HTMLInputEleme
 export function DesktopWorkspaceSwitchDialog({
   open,
   onClose,
+  initialMode = "join",
 }: DesktopWorkspaceSwitchDialogProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -44,6 +50,8 @@ export function DesktopWorkspaceSwitchDialog({
 
   const soloMode = isDesktopSoloMode();
   const soloAvailable = isDesktopSoloAvailable();
+  const { isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
+  const showSoloInviteOption = isSoloOwnerSession;
   const currentOrigin = getDesktopImOrigin() ?? "";
   const initialOrigin = soloMode ? getDesktopLastRemoteImOrigin() ?? OFFICIAL_IM_ORIGIN : currentOrigin;
 
@@ -59,14 +67,16 @@ export function DesktopWorkspaceSwitchDialog({
       const snap = await getDesktopWorkspaces();
       setItems(snap.items);
       const hasRemotes = snap.items.some((w) => w.mode === "remote");
-      if (!hasRemotes) {
+      if (!hasRemotes && !(initialMode === "switch" && showSoloInviteOption)) {
         setShowAddForm(true);
       }
     } catch {
       setItems([]);
-      setShowAddForm(true);
+      if (!(initialMode === "switch" && showSoloInviteOption)) {
+        setShowAddForm(true);
+      }
     }
-  }, []);
+  }, [initialMode, showSoloInviteOption]);
 
   useEffect(() => {
     if (!open) return;
@@ -81,11 +91,12 @@ export function DesktopWorkspaceSwitchDialog({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key !== "Escape" || busy) return;
       setError(null);
       if (options?.confirmRemove) setOptions({ key: options.key });
       else if (options) setOptions(null);
-      else if (showAddForm && items.some(item => item.mode === "remote")) setShowAddForm(false);
+      else if (showAddForm && (items.some(item => item.mode === "remote") || (initialMode === "switch" && showSoloInviteOption))) setShowAddForm(false);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
@@ -121,7 +132,7 @@ export function DesktopWorkspaceSwitchDialog({
   async function confirmInvite(invite: TeamInviteTarget) {
     setBusy(true);
     setError(null);
-    try { await joinDesktopInvite(invite.origin, invite.code); onClose(); }
+    try { await joinDesktopInvite(invite.origin, invite.code, invite.agentId); onClose(); }
     catch (err) {
       setError(err instanceof Error ? err.message : text("无法加入该团队", "Could not join this team"));
       setBusy(false);
@@ -230,7 +241,8 @@ export function DesktopWorkspaceSwitchDialog({
   const selected = items.find(item => item.storage_key === options?.key);
   const removing = selected && !selected.is_active && selected.mode === "remote" && options?.confirmRemove;
   const adding = showAddForm && !selected;
-  const showBack = selected || (adding && hasSavedRemotes);
+  const canReturnFromAdd = hasSavedRemotes || (initialMode === "switch" && showSoloInviteOption);
+  const showBack = selected || (adding && canReturnFromAdd);
   const title = removing
     ? text("从这台电脑移除团队？", "Remove crew from this computer?")
     : selected ? text("团队选项", "Crew options")
@@ -393,7 +405,25 @@ export function DesktopWorkspaceSwitchDialog({
           </div>
         )}
 
-        {!selected && hasSavedRemotes && !adding && (
+        {!selected && !adding && showSoloInviteOption && (
+          <button
+            type="button"
+            className="desktop-workspace-add"
+            data-testid="desktop-workspace-invite-teammates"
+            disabled={busy}
+            onClick={() => {
+              onClose();
+              openSoloTeamInviteDialog();
+            }}
+          >
+            <UserPlus size={19} aria-hidden="true" />
+            {isSoloPersonalOnly
+              ? text("邀请同事，开启小团队", "Invite teammates")
+              : text("邀请同事加入当前团队", "Invite teammates")}
+          </button>
+        )}
+
+        {!selected && (hasSavedRemotes || (initialMode === "switch" && showSoloInviteOption)) && !adding && (
           <button type="button" className="desktop-workspace-add" data-testid="desktop-toggle-add-team"
             disabled={busy} onClick={() => {
               setError(null);
@@ -401,7 +431,7 @@ export function DesktopWorkspaceSwitchDialog({
               if (!soloMode && draft === currentOrigin) setDraft("");
             }}>
             <Plus size={19} aria-hidden="true" />
-            {text("加入新团队", "Join new team")}
+            {hasSavedRemotes ? text("加入新团队", "Join new team") : text("加入其他团队", "Join another team")}
           </button>
         )}
 
@@ -428,6 +458,7 @@ export function DesktopWorkspaceSwitchDialog({
                 placeholder={text("粘贴邀请链接或输入团队地址", "Paste an invite link or enter a crew address")}
                 disabled={busy}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void handleConnectRemote();
@@ -469,7 +500,7 @@ export function DesktopWorkspaceSwitchDialog({
 
         {adding && (
           <div className="desktop-action-row desktop-modal-sticky-footer" style={{ justifyContent: "flex-end" }}>
-            <button type="button" className="desktop-btn" disabled={busy} onClick={hasSavedRemotes ? back : onClose}>
+            <button type="button" className="desktop-btn" disabled={busy} onClick={canReturnFromAdd ? back : onClose}>
               {text("取消", "Cancel")}
             </button>
             <button

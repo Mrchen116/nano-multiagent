@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { terminateRuntimeTree } from '@nano/cli-runtime';
 import { prepareModelProbeProfile, RpcError, RuntimeClient, type RpcDiagnosticData } from '@nano/dsh-integration/client';
 import { ModelSetupError, type ModelSetupErrorCode } from './model-types.js';
 
@@ -133,9 +134,16 @@ export async function probeModels(
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
     try {
-      if (client) { client.process.kill('SIGKILL'); await client.exited.catch(() => {}); }
+      if (client) {
+        if (client.process.pid) {
+          await terminateRuntimeTree(client.process.pid).catch(() => { client!.process.kill('SIGKILL'); });
+        } else {
+          client.process.kill('SIGKILL');
+        }
+        await client.exited.catch(() => {});
+      }
     } finally {
-      if (home) await rm(home, { recursive: true, force: true });
+      if (home) await rm(home, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
     }
   }
 }

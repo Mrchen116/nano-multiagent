@@ -8,7 +8,7 @@ import type { AgentConfiguration } from './index.js';
  */
 export const CAPABILITY_SENSITIVE_FIELDS = new Set<string>([
   'agentId', 'features', 'toolAllowlist', 'skillSelection', 'skillRoots',
-  'workspace', 'agentHome', 'extensions', 'knowledge', 'executionMode', 'mode', 'personal',
+  'workspace', 'agentHome', 'sharedToolsRoot', 'extensions', 'knowledge', 'executionMode', 'mode', 'personal',
 ]);
 export const LIGHTWEIGHT_CONFIGURATION_FIELDS = new Set<string>([
   'displayName', 'revision', 'provider', 'model', 'reasoningEffort', 'maxTokens', 'modelFallbacks',

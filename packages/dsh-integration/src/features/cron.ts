@@ -78,7 +78,7 @@ export interface Config { agentId: string }
 export const scheduleRealm = (agentId: string) => Symbol.for(`nano-schedule:${agentId}`);
 export const scheduleOwnerRealm = (agentId: string) => Symbol.for(`nano-schedule-owner:${agentId}`);
 
-const MANAGEMENT_AUTHORIZATION = "Only create or modify scheduled tasks at the user's explicit request or within a confirmed ROLE.md / proactive check-in rule; prior explicit user authorization for the running scheduled task remains valid.";
+const MANAGEMENT_AUTHORIZATION = 'Only create or modify scheduled tasks when requested or authorized under the source authority rules, or within a confirmed ROLE.md / proactive check-in rule; prior authorization for the running scheduled task remains valid.';
 
 const CREATE_DESCRIPTION =
   'Create a scheduled task delivered to this main Session. At each occurrence of rrule, prompt is delivered to this main Session '

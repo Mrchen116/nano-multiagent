@@ -6,7 +6,12 @@ import type { Readable, Writable } from 'node:stream';
 type RpcStreams = [input: Readable, output: Writable, onFailure?: (error: Error, source: RpcFailureSource) => void];
 interface HandlerOptions {pull?: string; beforeInput?: () => void}
 type Handler = (params: unknown) => unknown | Promise<unknown>;
-interface Pending { resolve(value: unknown): void; reject(error: Error): void }
+interface Pending { resolve(value: unknown): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout> }
+/** Optional per-request controls for `RpcPeer.request`. */
+export interface RpcRequestOptions {
+  /** Reject the request if no response arrives within this duration in milliseconds. */
+  timeoutMs?: number;
+}
 interface Frame { value: unknown; resolve(): void; reject(error: Error): void; key?: string }
 export type RpcFailureSource = 'input_closed' | 'input_error' | 'output_closed' | 'output_error' | 'protocol';
 const queueLimit = 256;
@@ -88,19 +93,36 @@ export class RpcPeer {
   }
 
   /** Send once; callers must query durable operation identity after uncertain loss. */
-  request<M extends string>(method: M, params: PrivateWireInput<NoInfer<M>>): Promise<unknown> {
+  request<M extends string>(method: M, params: PrivateWireInput<NoInfer<M>>, options?: RpcRequestOptions): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('RPC connection closed'));
     const id = this.nextId++;
+    const timeoutMs = options?.timeoutMs;
     return new Promise((resolve, reject) => {
       if (this.carrier && !knownWireMethod(this.carrier, method)) throw new RpcError(-32601, 'Unknown '+this.carrier+' method: '+method);
-      this.pending.set(id, {resolve: value => {
-        try {
-          if (this.carrier) validateWireValue(this.carrier, method, 'result', params, value);
-          resolve(value);
-        } catch (error) { reject(new RpcError(-32603, (error as Error).message)); }
-      }, reject});
+      const entry: Pending = {
+        resolve: value => {
+          if (entry.timer) clearTimeout(entry.timer);
+          try {
+            if (this.carrier) validateWireValue(this.carrier, method, 'result', params, value);
+            resolve(value);
+          } catch (error) { reject(new RpcError(-32603, (error as Error).message)); }
+        },
+        reject: error => {
+          if (entry.timer) clearTimeout(entry.timer);
+          reject(error);
+        },
+      };
+      if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          if (!this.pending.delete(id)) return;
+          reject(new RpcError(-32001, `RPC request timed out after ${timeoutMs}ms: ${method}`));
+        }, timeoutMs);
+        entry.timer.unref?.();
+      }
+      this.pending.set(id, entry);
       void this.send({ jsonrpc: '2.0', id, method, params }).catch(error => {
-        this.pending.delete(id); reject(error);
+        if (!this.pending.delete(id)) return;
+        entry.reject(error as Error);
       });
     });
   }

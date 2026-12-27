@@ -109,11 +109,12 @@ export function getAuthConfig(): Promise<AuthConfig> {
  *
  * Args:
  *   code: Invitation supplied by the team link.
+ *   agent: Optional target digital employee ID carried by a contextual share link.
  * Returns:
- *   Whether it is valid and the public team name.
+ *   Whether it is valid, the public team name, and optional public agent summary.
  */
-export function previewInvite(code: string) {
-  return sendSession(identityRequests.invitePreview(code));
+export function previewInvite(code: string, agent?: string) {
+  return sendSession(identityRequests.invitePreview(code, agent));
 }
 
 /** Redeem an invitation for the signed-in pending or rejected account.

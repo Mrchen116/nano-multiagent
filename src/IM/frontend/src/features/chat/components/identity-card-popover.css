@@ -100,7 +100,7 @@
   background: transparent;
   color: var(--im-text);
   font: inherit;
-  font-size: 0.72rem;
+  font-size: 13px;
   font-weight: 600;
   line-height: inherit;
   cursor: pointer;
@@ -130,7 +130,7 @@
 }
 
 .chat-thread-byline .chat-sender-mention-btn {
-  font-size: 0.8rem;
+  font-size: 13px;
 }
 
 .chat-system-actor-chip {
@@ -449,13 +449,21 @@
   padding: 5px 0;
 }
 
-.chat-identity-card-children li a {
+.chat-identity-card-children li a,
+.chat-identity-card-session-btn {
   color: var(--im-accent);
   overflow-wrap: anywhere;
   text-decoration: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.chat-identity-card-children li a:hover {
+.chat-identity-card-children li a:hover,
+.chat-identity-card-session-btn:hover {
   text-decoration: underline;
 }
 

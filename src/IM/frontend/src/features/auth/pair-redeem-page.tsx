@@ -85,8 +85,8 @@ export function PairRedeemPage() {
         if (err.code === "pairing_code_consumed") {
           setErrorMessage(
             text(
-              "该一次性配对码已被使用，请在主电脑的「多设备与团队邀请」中重新生成。",
-              "This one-time pairing code has already been used. Generate a new one on your host computer.",
+              "该一次性配对码已被使用，请在主电脑的「多设备与远程连接」中重新生成。",
+              "This one-time pairing code has already been used. Generate a new one under Multi-device & remote on your host computer.",
             ),
           );
         } else if (err.code === "pairing_code_expired" || err.status === 410) {

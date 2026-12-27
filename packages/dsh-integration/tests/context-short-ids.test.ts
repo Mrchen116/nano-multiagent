@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
+// Windows cold starts dominate this multi-boot case. Keep each wire and receipt deadline unchanged.
 it('uses visible short IDs to recover original tool text after native reset and process restart', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-short-ids-'));
   let client: RuntimeClient | undefined;
@@ -85,4 +86,4 @@ export function apply(ctx){
     expect(JSON.parse(secondWindowOriginal.content[0]!.text!)).toMatchObject({item_id:'1',window_id:restoredWindow,role:'user',content:'RESTORE'});
   } catch(error) {throw new Error(`${String(error)}\n${logs}`,{cause:error});}
   finally {if(client)await client.shutdown().catch(()=>{});await rm(home,{recursive:true,force:true});}
-},30000);
+}, process.platform === 'win32' ? 45_000 : 30_000);

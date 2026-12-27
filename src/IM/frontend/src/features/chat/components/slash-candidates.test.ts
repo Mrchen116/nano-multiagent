@@ -4,6 +4,7 @@ import type { AgentAllowlistOption } from "../../settings/agents/im-agent-config
 import {
   buildSlashCommands,
   buildSlashSkills,
+  filterSlashCandidates,
   matchSlashTrigger,
   resolveEnabledSkills,
 } from "./slash-candidates";
@@ -207,4 +208,45 @@ it("deduplicates member-visible skills by opaque key without publishing filesyst
   expect(out).toHaveLength(2);
   expect(out.map(row => row.fromAgents)).toEqual([["A", "C"], ["B"]]);
   expect(out.every(row => row.location === null)).toBe(true);
+});
+
+describe("filterSlashCandidates allowNewCommand gating", () => {
+  const builtInDescriptions = {
+    stop: "Stop current work",
+    new: "Start a new session",
+    compact: "Compact context",
+  };
+
+  it("includes /new by default when allowNewCommand is omitted", () => {
+    const out = filterSlashCandidates({
+      skills: [],
+      query: "",
+      skillMode: false,
+      isGroup: false,
+      builtInDescriptions,
+    });
+    expect(out.map(item => item.name)).toEqual(["stop", "new", "compact"]);
+  });
+
+  it("excludes /new when allowNewCommand is false while preserving /stop, /compact, and skills", () => {
+    const out = filterSlashCandidates({
+      skills: [{ kind: "skill", name: "pr-review", description: "Review PRs", location: "/a", fromAgents: ["PA"] }],
+      query: "",
+      skillMode: false,
+      isGroup: false,
+      builtInDescriptions,
+      allowNewCommand: false,
+    });
+    expect(out.map(item => item.name)).toEqual(["stop", "compact", "pr-review"]);
+    expect(
+      filterSlashCandidates({
+        skills: [],
+        query: "new",
+        skillMode: false,
+        isGroup: false,
+        builtInDescriptions,
+        allowNewCommand: false,
+      }),
+    ).toEqual([]);
+  });
 });

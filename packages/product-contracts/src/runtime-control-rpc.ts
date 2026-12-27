@@ -26,7 +26,7 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
 const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
-const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
+const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),sharedToolsRoot:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:workerRuntimeSchema.optional(),workerRuntimes:z.array(workerRuntimeSchema).optional(),
   executionMode:z.enum(['native','super']).optional(),workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),
@@ -34,10 +34,11 @@ const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerR
   personal:z.object({bindingId:id,ownerId:id,conversationId:id,epoch:count}).optional(),systemPrompt:text.optional(),
   workflow:z.object({outputTokenTarget:count.optional(),sizeGuideline:text.optional()}).optional(),
   collaborationScope:z.enum(COLLABORATION_SCOPES).optional(),knowledge:knowledge.optional(),approval:approval.optional(),
+  guardrailEnabled:bool.optional(),
   freshDefaultWorkspace:z.literal(true).optional(),modelRouteFrozen:bool.optional(),pinnedWorkerModel:bool.optional(),
   executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),agent:text.optional(),workspace:text.optional()}).optional(),
 });
-const boundSession = z.object({...identity,cwd:id,revision:id});
+const boundSession = z.object({...identity,ownerRef:id.optional(),cwd:id,revision:id});
 const named = z.object({name:id});
 const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
@@ -92,6 +93,7 @@ export const hostControl = {
   'configuration.catalog':rpc(catalogInput,catalog),
   'configuration.preview':rpc(inspectionInput,preview),
   'configuration.signature':rpc(input({...agent,revision:id,system:id,data:id}),z.object({text})),
+  'runtime.oneshot_text':rpc(input({...agent,revision:id,system:id,data:id,timeoutMs:count.optional()}),z.object({text})),
   'configuration.role':rpc(input({...agent,workspace:id.optional(),agentHome:id.optional(),update:z.object({content:text,version:text.nullable()}).optional()}),
     z.union([z.object({content:text,version:text.nullable()}),z.object({error:id})])),
   'configuration.usage':rpc(input(agent),z.object({checked_at:text,active_schedules:count,busy:z.array(changed)})),
@@ -103,15 +105,35 @@ export const hostControl = {
   'plugins.manage':rpc(input({...agent,action:z.enum(['list_bundles','set_bundle','remove_bundle']),target:id.optional(),enabled:bool.optional()}),
     z.object({entries:z.array(named)})),
   'knowledge.usage':rpc(input(agent),z.object({skills:z.array(named),health:dataObject})),
+  'knowledge.dreaming.handoff.export':rpc(input(agent),z.object({
+    snapshot:z.object({
+      lastSuccessAutomatic:z.number().optional(),
+      lastCompletedCycle:text.optional(),
+      lastConsolidatedCycle:text.optional(),
+      integratedTaskContextIds:ids.optional(),
+      proactivitySignalsMd:text.nullable().optional(),
+    }).nullable(),
+  })),
+  'knowledge.dreaming.handoff.import':rpc(input({
+    ...agent,
+    snapshot:z.object({
+      lastSuccessAutomatic:z.number().optional(),
+      lastCompletedCycle:text.optional(),
+      lastConsolidatedCycle:text.optional(),
+      integratedTaskContextIds:ids.optional(),
+      proactivitySignalsMd:text.nullable().optional(),
+    }),
+  }),z.object({merged:bool})),
   'workflow.read':rpc(workflowRead,z.array(workflowRun)),
   'workflow.control':rpc(workflowRead.extend({runId:id,action:z.enum(['pause','resume','stop','restart_child','stop_child']),ordinal:count.optional()}),z.union([workflowRun,z.object({runId:id})])),
   'workflow.catalog':rpc(input(session),z.array(named)),
   'task.execution.state':rpc(input(agent),z.object({state:id})),
   'pa.evidence':rpc(input({...agent,...session}),z.object({sessionId:id,rootSessionId:id,messages:z.array(dataObject),system:text,contexts:text,ancestors:z.array(dataObject)})),
   'schedule.deleted.notify':rpc(input({...agent,...session,inputId:id,content:z.array(part)}),z.object({durable:z.literal(true)})),
+  'agent.deletion.history':rpc(input({...agent,bindings:z.array(boundSession)}),z.object({sessionIds:ids})),
   'agent.deletion.plan':rpc(input({...agent,revision:count,knownSessionIds:ids.optional()}),deletionPlan),
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
-  'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
+  'agent.disable':rpc(input({...agent,revision:count,historicalBindings:z.array(boundSession).optional()}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
   'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),restart:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text,interruptedTurn:z.object({turn:count,channel:id}).optional()})),
   'configuration.features':rpc(dataObject,z.never()),
@@ -164,6 +186,60 @@ export const hostControl = {
   }),z.object({
     status:z.enum(['cleared','superseded_by_newer_credential']),
     unmounted_servers:ids.optional(),
+  })),
+  'guardrail.review.input':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    ownerId:id,
+    displayName:text.optional(),
+    evidence:dataObject,
+  }),z.object({
+    decision:z.enum(['allow','deny','needs_owner','unavailable']),
+    reason:text,
+    error_code:z.enum(['context_overflow']).optional(),
+    incident:z.object({reason:text}).optional(),
+    decisions:z.array(z.object({
+      id,
+      decision:z.enum(['allow','deny','needs_owner','unavailable']),
+      reason:text,
+      incident:z.object({reason:text}).optional(),
+    })).optional(),
+  })),
+  'guardrail.review.disclosure':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    agentHome:id,
+    workspace:id,
+    ownerId:id,
+    displayName:text.optional(),
+    roleAgreement:text.optional(),
+    historyRows:z.array(dataObject),
+    retainedInstructions:z.array(z.object({source:text,text})),
+    retainedIncomplete:bool.optional(),
+    evidence:dataObject,
+  }),z.object({
+    decision:z.enum(['allow','deny','needs_owner','unavailable']),
+    reason:text,
+    error_code:z.enum(['context_overflow']).optional(),
+    incident:z.object({reason:text}).optional(),
+  })),
+  'guardrail.review.computer_use':rpc(input({
+    reviewer:z.object({provider:id,model:id}),
+    ...agent,
+    ownerId:id,
+    personal:bool,
+    roleAgreement:text.optional(),
+    retainedInstructions:z.array(z.object({source:text,text})),
+    retainedIncomplete:bool.optional(),
+    action:z.object({
+      surface:z.enum(['browser','desktop']),
+      action:id,
+      input:dataObject,
+      host_observation:text,
+    }),
+  }),z.object({
+    decision:z.enum(['allow','deny','unavailable']),
+    reason:text,
   })),
 };
 

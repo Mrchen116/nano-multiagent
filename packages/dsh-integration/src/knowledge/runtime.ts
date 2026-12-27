@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpath } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { relative, resolve, join } from 'node:path';
+import { isAbsolute, relative, resolve, join } from 'node:path';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
@@ -32,7 +32,7 @@ import { KnowledgeFiles, type MemoryChange, type SkillChange } from './files.js'
 import { knowledgeDomain, type KnowledgeDomain, type KnowledgeFact, type KnowledgeKind, type KnowledgeReview } from './state.js';
 import { Dreaming } from './dreaming.js';
 import { DocumentMemory } from './document-memory.js';
-import { roleLimit } from './role-document.js';
+import { roleLimit, sameCanonicalPath } from './role-document.js';
 import { ReviewFiles } from './review-files.js';
 import { reviewReadings } from './review-readings.js';
 import { withKnowledgeRun } from '../trajectory-runs.js';
@@ -98,7 +98,7 @@ export class KnowledgeRuntime extends Service {
           const target = join(frozen.work.batch.root, frozen.work.batch.name, 'SKILL.md');
           if (exec.name === 'read') {
             if (typeof args.file_path !== 'string') return 'F4 may only read its bound target.';
-            try { if (realpathSync(resolve(agent.session.header.cwd!, args.file_path)) !== target) return 'F4 may only read its bound target.'; }
+            try { if (!sameCanonicalPath(realpathSync(resolve(agent.session.header.cwd!, args.file_path)), target)) return 'F4 may only read its bound target.'; }
             catch { return 'F4 target is no longer readable.'; }
           }
           if (exec.name === 'skill') return 'Use read on the bound original SKILL.md for F4.';
@@ -275,7 +275,7 @@ export class KnowledgeRuntime extends Service {
     let isBuiltin = false;
     for (const candidate of config.skillRoots ?? []) {
       const path = relative(await realpath(candidate.path).catch(() => candidate.path), location);
-      if (path && !path.startsWith('..') && !path.startsWith('/')) { root = candidate.path; isBuiltin = candidate.source === 'builtin'; break; }
+      if (path && !path.startsWith('..') && !isAbsolute(path)) { root = candidate.path; isBuiltin = candidate.source === 'builtin'; break; }
     }
     if (!root) return;
     const result = await this.files(agent).use(root, name, config.agentId, agent.id, callId, skill.path);
@@ -337,7 +337,7 @@ export class KnowledgeRuntime extends Service {
     if (work.kinds.some(k => !tools.includes(k === 'memory' ? 'memory' : 'skill_manage')) || (batch || work.kinds.includes('memory')) && !tools.includes('read')) return;
     await state.table('reviews').put(id, record);
     const prompt = await policyAsset(`../knowledge/${batch ? 'skill-batch' : kind}.txt`); signal.throwIfAborted();
-    const context = { ...(work.kinds.includes('memory') ? { memoryPaths: work.reads.memoryPaths } : {}), ...(batch ? { target: { ...batch, path: join(batch.root, batch.name, 'SKILL.md'), scope: await realpath(batch.root) === await realpath(this.files(agent).skillRoot).catch(() => this.files(agent).skillRoot) ? 'agent' : 'global' }, evidence } : {}) };
+    const context = { ...(work.kinds.includes('memory') ? { memoryPaths: work.reads.memoryPaths } : {}), ...(batch ? { target: { ...batch, path: join(batch.root, batch.name, 'SKILL.md'), scope: sameCanonicalPath(await realpath(batch.root), await realpath(this.files(agent).skillRoot).catch(() => this.files(agent).skillRoot)) ? 'agent' : 'global' }, evidence } : {}) };
     const system = agent.session.deriveMessages().findLast(message => message.role === 'system' && message.content.length > 0);
     const frozen = { id, work, parent: agent, parentId: agent.id, system: system?.content.filter(block => block.type === 'text').map(block => block.text).join('') ?? '', tools: schema, allow: tools };
     if (!this.host.subagents.getProvider('fork')) throw new Error('Knowledge maintenance requires the native fork provider');
@@ -431,12 +431,12 @@ export class KnowledgeRuntime extends Service {
     const histories: { sessionId: string; events: unknown[] }[] = []; let total = 0;
     for (const id of ids) {
       const owner = this.options.bindings.get(id);
-      if (!owner || owner.agentId !== binding.agentId || owner.ownerId !== binding.ownerId || resolve(owner.cwd) !== resolve(binding.cwd)) continue;
+      if (!owner || owner.agentId !== binding.agentId || owner.ownerId !== binding.ownerId || !sameCanonicalPath(resolve(owner.cwd), resolve(binding.cwd))) continue;
       const live = this.host.agents.get(SessionId(id));
       if (live && (live.status !== 'idle' || live.inbox.nextTurn.length || live.inbox.nextStep.length)) continue;
       try {
         using observation = await this.host.sessionQuery.observeSession(SessionId(id));
-        if (resolve(observation.header.cwd ?? '') !== resolve(binding.cwd)) continue;
+        if (!sameCanonicalPath(resolve(observation.header.cwd ?? ''), resolve(binding.cwd))) continue;
         const own = observation.events.slice(observation.inheritedEventCount);
         const pending: Record<string, unknown[]> = { 'next-turn': [], 'next-step': [] };
         for (const event of own) if (event.type === 'agent/inbox/spliced') pending[event.data.target]!.splice(event.data.start, event.data.removedCount ?? 0, ...event.data.inserted);

@@ -1,6 +1,6 @@
 import { retryReason, useProgressConfirmed, useWaitDuration, waitWorkLink } from "../../agent-wait";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, ChevronDown, LoaderCircle, MessageSquare, Settings, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, LoaderCircle, MessageSquare, PanelRightOpen, Settings, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useInRouterContext } from "react-router-dom";
@@ -14,6 +14,8 @@ import {
   workReads,
   workRequest,
 } from "../../settings/agents/agent-work-api";
+import type { WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import type { Actor } from "../chat-types";
 import type { Contact } from "../contacts-api";
 import { Avatar, AvatarIdentities, actorAvatarId, type AvatarStatus } from "./avatar";
@@ -375,11 +377,21 @@ function IdentityCardWorkSection({
   nodeName,
   fallbackRuntimeState,
   onReadyState,
+  onOpenWorkSession,
 }: {
   agentId: string;
   nodeName?: string | null;
   fallbackRuntimeState?: "running" | "idle" | "offline" | "unknown";
   onReadyState?(link: string | undefined): void;
+  onOpenWorkSession?(
+    sessionId: string,
+    fullHref: string,
+    meta?: {
+      sessionTitle?: string | null;
+      sessionRuntime?: WorkerRuntime;
+      sessionRuntimeDisplayName?: string | null;
+    },
+  ): void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -388,6 +400,7 @@ function IdentityCardWorkSection({
   const activity = useQuery({
     queryKey: ["chat-work-activity", agentId],
     queryFn: ({ signal }) => workRequest(workReads.activity(agentId), signal),
+    refetchOnMount: "always",
     refetchInterval: 15_000,
     retry: false,
   });
@@ -470,10 +483,10 @@ function IdentityCardWorkSection({
         ? (zh ? "运行异常" : "Degraded")
         : label(mainStatus);
   const progressConfirmed = useProgressConfirmed(activity);
-  const progress = progressConfirmed && online && mainStatus === "running" && activityDisplayStatus === "online" && !activity.isError
+  const progress = progressConfirmed && online && mainStatus === "running" && (activityDisplayStatus === "online" || activityDisplayStatus === "degraded") && !activity.isError
     ? data.progress : undefined;
   const retry = progress?.phase === "retrying" ? progress.retry : undefined;
-  const waiting = retry || progress?.quiet;
+  const waiting = retry || (activityDisplayStatus === "online" && progress?.quiet);
   const duration = useWaitDuration(retry ? retry.started_ms : progress?.quiet ? progress.since_ms : undefined, progress?.server_ms);
   const reason = retryReason(retry?.reason);
   const link = data ? waitWorkLink(agentId, waiting ? progress : undefined) : undefined;
@@ -537,7 +550,7 @@ function IdentityCardWorkSection({
               {retry ? (reason ? reason + (zh ? "，" : ". ") : "") + (zh ? `已等待 ${duration}` : `Waiting for ${duration}`)
                 : zh ? `${duration}未收到新进展` : `No new progress for ${duration}`}
             </p>}
-            {online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
+            {activityDisplayStatus === "online" && online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
               <p className="chat-identity-card-tool">
                 <span>{label("latestTool")}</span> <code>{data.latest_tool.name}</code> {data.latest_tool.label}
                 <small>{label(data.latest_tool.status || "unknown")}</small>
@@ -569,7 +582,25 @@ function IdentityCardWorkSection({
                 {rows.map((session) => (
                   <li key={session.session_id}>
                     <div>
-                      {inRouter ? (
+                      {onOpenWorkSession && hasSessionRecords(session) ? (
+                        <button
+                          type="button"
+                          className="chat-identity-card-session-btn"
+                          onClick={() =>
+                            onOpenWorkSession(
+                              session.session_id,
+                              `${profile}?view=work&work_session=${encodeURIComponent(session.session_id)}`,
+                              {
+                                sessionTitle: session.title ?? null,
+                                sessionRuntime: session.runtime,
+                                sessionRuntimeDisplayName: session.runtime_display_name ?? null,
+                              },
+                            )
+                          }
+                        >
+                          {session.title || session.session_id}
+                        </button>
+                      ) : inRouter ? (
                         <Link
                           to={
                             hasSessionRecords(session)
@@ -627,6 +658,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const cardRef = useRef<HTMLDivElement>(null);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmError, setDmError] = useState(false);
@@ -723,11 +755,36 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
     return t("chat.identityCard.agentRole");
   }
 
-  const showWorkLink = inRouter && subject.showWork && subject.agentId && workLink;
+  const showWorkLink = Boolean(subject.showWork && subject.agentId && workLink && (inRouter || artifactWorkspace));
   const showAccountLink = Boolean(inRouter && subject.isSelf);
   const showDmButton = Boolean(subject.canMessage && onMessage && subject.contact);
   const hasFooter = showDmButton || showWorkLink || showAccountLink;
   const isUnavailableReadOnly = !subject.isSelf && !subject.contact && !subject.showWork && !subject.lifecycleDisabled;
+
+  const openWorkInSidebar = (
+    sessionId?: string,
+    fullHref?: string,
+    sessionMeta?: {
+      sessionTitle?: string | null;
+      sessionRuntime?: WorkerRuntime;
+      sessionRuntimeDisplayName?: string | null;
+    },
+  ) => {
+    if (!artifactWorkspace || !subject.agentId) return;
+    artifactWorkspace.openAgentWork({
+      agentId: subject.agentId,
+      agentName: subject.displayName,
+      ...(sessionId ? { sessionId } : {}),
+      ...(sessionId && sessionMeta?.sessionTitle !== undefined ? { sessionTitle: sessionMeta.sessionTitle } : {}),
+      ...(sessionId && sessionMeta?.sessionRuntime !== undefined ? { sessionRuntime: sessionMeta.sessionRuntime } : {}),
+      ...(sessionId && sessionMeta?.sessionRuntimeDisplayName !== undefined
+        ? { sessionRuntimeDisplayName: sessionMeta.sessionRuntimeDisplayName }
+        : {}),
+      workHref: fullHref ?? workLink ?? `/settings/agents/${encodeURIComponent(subject.agentId)}?view=work`,
+      canManage: subject.canConfigure,
+    });
+    onClose();
+  };
 
   return createPortal(
     <AvatarIdentities actors={[subject.avatarActor]} source="names">
@@ -812,6 +869,9 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
             nodeName={subject.nodeName}
             fallbackRuntimeState={anchor.fallbackRuntimeState}
             onReadyState={setWorkLink}
+            onOpenWorkSession={
+              artifactWorkspace ? (sessionId, href, meta) => openWorkInSidebar(sessionId, href, meta) : undefined
+            }
           />
         )}
 
@@ -834,16 +894,27 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
                 {dmBusy ? t("chat.identityCard.openingChat") : t("chat.personPopover.message")}
               </button>
             )}
-            {showWorkLink && (
-              <Link
-                className="chat-identity-card-btn"
-                to={showWorkLink}
-                onClick={onClose}
-              >
-                {t("chat.identityCard.workRecords")}
-                <ArrowUpRight size={15} aria-hidden="true" />
-              </Link>
-            )}
+            {showWorkLink &&
+              (artifactWorkspace ? (
+                <button
+                  type="button"
+                  className="chat-identity-card-btn"
+                  data-testid="identity-card-open-work-sidebar"
+                  onClick={() => openWorkInSidebar()}
+                >
+                  {t("chat.identityCard.workRecords")}
+                  <PanelRightOpen size={15} aria-hidden="true" />
+                </button>
+              ) : (
+                <Link
+                  className="chat-identity-card-btn"
+                  to={workLink!}
+                  onClick={onClose}
+                >
+                  {t("chat.identityCard.workRecords")}
+                  <ArrowUpRight size={15} aria-hidden="true" />
+                </Link>
+              ))}
             {showAccountLink && (
               <Link className="chat-identity-card-btn" to="/settings/account" onClick={onClose}>
                 {t("chat.actorCard.openAccount")}

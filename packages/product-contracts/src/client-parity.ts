@@ -10,6 +10,17 @@ import { COLLABORATION_SCOPES } from './collaboration.js';
 import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from './task-graphs.js';
 import { workerModelProbeStatuses, workerRuntimes } from './worker-runtimes.js';
 
+/** Close frames emitted by /im/ws/user. Other peers may send additional codes. */
+export const USER_STREAM_CLOSE_CODES = {
+  goingAway: 1001,
+  unsupportedData: 1003,
+  policyViolation: 1008,
+  messageTooBig: 1009,
+  tryAgainLater: 1013,
+  replaced: 4009,
+} as const;
+export type UserStreamCloseCode = typeof USER_STREAM_CLOSE_CODES[keyof typeof USER_STREAM_CLOSE_CODES];
+
 export const USER_NOTIFICATION_KINDS = [
   'human_message',
   'mention',
@@ -96,6 +107,7 @@ export interface UserStreamNotificationHint {
   conversation_title?: string;
   conversation_unread?: number;
   thread_root_message_id?: string;
+  thread_title?: string;
   agent_id?: string;
   sender_name?: string;
   preview_text?: string;
@@ -312,4 +324,68 @@ export function timelineDividerMessageIds(
     prevDayKey = dayKey;
   }
   return result;
+}
+
+export interface UnnamedGroupMemberName {
+  id?: string | null;
+  user_id?: string | null;
+  display_name?: string | null;
+  username?: string | null;
+}
+
+export const UNNAMED_GROUP_TITLE_MAX_MEMBERS = 3;
+export const UNNAMED_GROUP_TITLE_SEPARATOR = '、';
+export const UNNAMED_GROUP_TITLE_TRUNCATION_SUFFIX = '等';
+export const DEFAULT_UNNAMED_GROUP_TITLE_FALLBACK = '群聊';
+
+/** Format the canonical dynamic title for an unnamed internal group across server, Web, and iOS.
+ *
+ * Places the creator first when present, preserves remaining member order, joins up to three
+ * resolved names with "、", and appends "等" when four or more members exist.
+ *
+ * Args:
+ *   members: Ordered member records or pre-resolved display names.
+ *   options: Optional creator ID to pin first and fallback title when no resolvable name exists.
+ * Returns:
+ *   Canonical unnamed group title string.
+ */
+export function formatUnnamedGroupTitle(
+  members: readonly (string | UnnamedGroupMemberName)[],
+  options?: { creatorId?: string | null; fallback?: string },
+): string {
+  const ordered = [...members];
+  const creatorId = typeof options?.creatorId === 'string' ? options.creatorId.trim() : '';
+  if (creatorId) {
+    const creatorIndex = ordered.findIndex(
+      member =>
+        typeof member !== 'string'
+        && (member.user_id === creatorId || member.id === creatorId),
+    );
+    if (creatorIndex > 0) {
+      const [creator] = ordered.splice(creatorIndex, 1);
+      if (creator !== undefined) ordered.unshift(creator);
+    }
+  }
+
+  const names: string[] = [];
+  for (const member of ordered) {
+    const label = typeof member === 'string'
+      ? member.trim()
+      : (
+          member.display_name?.trim()
+          || member.username?.trim()
+          || member.id?.trim()
+          || member.user_id?.trim()
+          || ''
+        );
+    if (label) names.push(label);
+  }
+
+  if (names.length === 0) {
+    return options?.fallback ?? DEFAULT_UNNAMED_GROUP_TITLE_FALLBACK;
+  }
+  if (names.length <= UNNAMED_GROUP_TITLE_MAX_MEMBERS) {
+    return names.join(UNNAMED_GROUP_TITLE_SEPARATOR);
+  }
+  return `${names.slice(0, UNNAMED_GROUP_TITLE_MAX_MEMBERS).join(UNNAMED_GROUP_TITLE_SEPARATOR)}${UNNAMED_GROUP_TITLE_TRUNCATION_SUFFIX}`;
 }

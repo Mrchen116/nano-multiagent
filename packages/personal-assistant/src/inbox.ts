@@ -8,8 +8,10 @@ import { writeTransaction } from './sqlite.js';
 import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
-import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
-import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
+import type { AgentFailureCategory, AgentHealthSummary, WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
+import { boundWorkEventForStorage } from '@nano/product-contracts/work-payload-bounds';
+import { NodeWorkStore, type NodeWorkPruneStats } from './node-work-store.js';
+import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectAttachmentAnnotationForAgent, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
 interface Entry { seq: number; agent_id: string; target: string; payload: string; attention: number; consumed: number }
@@ -30,19 +32,45 @@ export const MAX_INBOX_READ_CHARS = 8_000;
 export const MAX_INBOX_READ_IMAGES = 4;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
+/** Raised when a persisted journal row cannot be decoded as a valid WorkJournalEvent. */
+export class WorkJournalCorruptError extends Error {
+  constructor(
+    readonly seq: number,
+    readonly eventId: string,
+    readonly reason: string,
+    options?: { cause?: unknown },
+  ) {
+    super(`work_sync_invalid_journal_event seq=${seq} event_id=${eventId}: ${reason}`, options);
+    this.name = 'WorkJournalCorruptError';
+  }
+}
+
+/** Diagnostic record preserved when a corrupt journal row is quarantined during WorkSync recovery. */
+export interface QuarantinedWorkJournalEntry {
+  journal_id: string;
+  seq: number;
+  event_id: string;
+  raw_event: string;
+  reason: string;
+  quarantined_at: string;
+}
+
 /** Durable cross-chat inbox; a read does not itself advance consumption. */
 export class InboxStore {
-  readonly journalId: string;
+  journalId: string;
   readonly reviews: InboxReviews;
+  readonly workStore: NodeWorkStore;
   // A restart must re-confirm the main execution before exposing partial readiness.
   private readonly childOnlyRecovery = new Set<string>();
   private readonly db: DatabaseSync;
   private toolReferences?: ToolReferences;
   private clockNow: () => number;
-  constructor(path: string, clockNow: () => number = () => Date.now()) {
+  private readonly boundPayloads: boolean;
+  constructor(path: string, clockNow: () => number = () => Date.now(), options?: { boundPayloads?: boolean }) {
     this.clockNow = clockNow;
+    this.boundPayloads = options?.boundPayloads ?? true;
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
       CREATE INDEX IF NOT EXISTS inbox_topics ON inbox(agent_id,target) WHERE json_extract(payload,'$.metadata.thread_root_message_id') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS inbox_blocking_target ON inbox(agent_id,target) WHERE consumed=0 AND attention=1;
@@ -51,7 +79,7 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,data TEXT);
       CREATE TABLE IF NOT EXISTS reads(session_id TEXT,call_id TEXT,fragments TEXT,body TEXT,digest TEXT,PRIMARY KEY(session_id,call_id));
       CREATE TABLE IF NOT EXISTS computer_clipboard_claims(owner TEXT,message TEXT,PRIMARY KEY(owner,message));
-      CREATE TABLE IF NOT EXISTS query_reads(session_id TEXT,call_id TEXT,fragments TEXT,digest TEXT,PRIMARY KEY(session_id,call_id));
+      CREATE TABLE IF NOT EXISTS query_reads(session_id TEXT,call_id TEXT,fragments TEXT,digest TEXT,body TEXT,PRIMARY KEY(session_id,call_id));
       CREATE TABLE IF NOT EXISTS wakes(agent_id TEXT PRIMARY KEY,watermark INTEGER);
       CREATE TABLE IF NOT EXISTS inbox_notifications(session_id TEXT,input_id TEXT,agent_id TEXT,seqs TEXT,summary TEXT,delivered INTEGER DEFAULT 0,PRIMARY KEY(session_id,input_id));
       CREATE TABLE IF NOT EXISTS inbox_schedule(ord INTEGER PRIMARY KEY,seq INTEGER UNIQUE NOT NULL,agent_id TEXT NOT NULL,due_at INTEGER NOT NULL,notified INTEGER NOT NULL DEFAULT 0);
@@ -62,6 +90,15 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS scope_cancelled(agent_id TEXT,message_id TEXT,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE,event TEXT);
       CREATE INDEX IF NOT EXISTS journal_root_agent ON journal(json_extract(event,'$.root_agent_id'));
+      CREATE TABLE IF NOT EXISTS work_journal_quarantine(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        journal_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_id TEXT NOT NULL,
+        raw_event TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        quarantined_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS inbox_deleted_agents(agent_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS inbox_deleted_sessions(session_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS work_checkpoints(session_id TEXT PRIMARY KEY,root_session_id TEXT NOT NULL,checkpoint TEXT NOT NULL);
@@ -82,6 +119,9 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS inbox_dispatches(seq INTEGER PRIMARY KEY,session_id TEXT NOT NULL,input_id TEXT NOT NULL,relay_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS inbox_dispatches_session ON inbox_dispatches(session_id,input_id);
     `);
+    const queryReadColumns = (this.db.prepare('PRAGMA table_info(query_reads)').all() as {name:string}[]).map(c => c.name);
+    if (!queryReadColumns.includes('body'))
+      this.db.exec('ALTER TABLE query_reads ADD COLUMN body TEXT');
     const relayReceiptColumns = (this.db.prepare('PRAGMA table_info(relay_receipts)').all() as {name:string}[]).map(c => c.name);
     if (!relayReceiptColumns.includes('read_pending'))
       this.db.exec('ALTER TABLE relay_receipts ADD COLUMN read_pending INTEGER NOT NULL DEFAULT 0');
@@ -98,6 +138,7 @@ export class InboxStore {
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
+    this.workStore = new NodeWorkStore(this.db, () => this.clockNow());
   }
   /** Switch the clock used by Inbox scheduling and review backoff queries. */
   useClock(clockNow: () => number): void {
@@ -281,7 +322,9 @@ export class InboxStore {
         AND json_extract(event,'$.payload.runtime') IS NOT NULL
         AND json_extract(event,'$.payload.runtime') != 'dsh'`)
       .all(agentId, workRedactedType, agentId, agentId);
-    return rows.flatMap(({ id }) => typeof id === 'string' && id ? [id] : []);
+    const ids = new Set<string>(rows.flatMap(({ id }) => (typeof id === 'string' && id ? [id] : [])));
+    for (const id of this.workStore.deletionSessionIds(agentId)) ids.add(id);
+    return [...ids];
   }
 
   /** Remove private Inbox data after the center has recorded every redaction receipt.
@@ -320,7 +363,30 @@ export class InboxStore {
       this.db.prepare(`UPDATE journal SET event=json_object('seq',seq,'event_id',event_id,'root_agent_id',?,
         'session_id','redacted','type',?,'payload',json('{}')) WHERE json_extract(event,'$.root_agent_id')=?
         AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, agentId, workRedactedType);
+      this.db.prepare(`DELETE FROM work_journal_quarantine
+        WHERE json_valid(raw_event)=1 AND json_extract(raw_event,'$.root_agent_id')=?`).run(agentId);
+      this.workStore.purgeAgent(agentId, sessionIds);
     });
+  }
+
+  private readonly journalListeners = new Set<(event: WorkJournalEvent) => void>();
+  private readonly healthListeners = new Set<(agentId: string, health: AgentHealthSummary) => void>();
+
+  /** Read-only check whether an Agent has been marked permanently deleted in local Inbox state. */
+  isDeletedAgent(agentId: string): boolean {
+    return this.deletedAgent(agentId);
+  }
+
+  /** Subscribe to newly appended WorkJournalEvent rows (notified on next microtask after commit). */
+  onJournalAppended(listener: (event: WorkJournalEvent) => void): () => void {
+    this.journalListeners.add(listener);
+    return () => { this.journalListeners.delete(listener); };
+  }
+
+  /** Subscribe to substantive persisted Agent runtime health transitions. */
+  onHealthChanged(listener: (agentId: string, health: AgentHealthSummary) => void): () => void {
+    this.healthListeners.add(listener);
+    return () => { this.healthListeners.delete(listener); };
   }
 
   private deletedAgent(agentId: string): boolean {
@@ -493,6 +559,37 @@ export class InboxStore {
       this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
     });
   }
+  /**
+   * Advance delegated-thread relay receipts after the Worker's model genuinely consumed the messages.
+   *
+   * Advances `accepted -> sent` (`confirmed=0`) and `read_pending: 0 -> 1` (strictly guarding
+   * `read_pending = 0` so already-confirmed `read_pending = 2` never regresses).
+   *
+   * Args:
+   *   agentId: Owner Agent ID.
+   *   messageIds: Canonical IM message IDs proven consumed by the Worker model.
+   */
+  markDelegatedDeliveredAndRead(agentId: string, messageIds: readonly string[]): void {
+    if (this.deletedAgent(agentId) || !messageIds.length) return;
+    const unique = [...new Set(messageIds.filter(id => typeof id === 'string' && id.length > 0))];
+    if (!unique.length) return;
+    const encoded = JSON.stringify(unique);
+    writeTransaction(this.db, () => {
+      this.db.prepare(`
+        UPDATE relay_receipts
+        SET status='sent', confirmed=0
+        WHERE agent_id=? AND message_id IN (SELECT value FROM json_each(?))
+          AND confirmed>=0 AND status='accepted'
+      `).run(agentId, encoded);
+      this.db.prepare(`
+        UPDATE relay_receipts
+        SET read_pending=1
+        WHERE agent_id=? AND message_id IN (SELECT value FROM json_each(?))
+          AND confirmed>=0 AND status!='skipped'
+          AND read_pending=0 AND json_extract(input,'$.metadata.agent_receipt')=1
+      `).run(agentId, encoded);
+    });
+  }
   /** Check whether an Agent currently has any unconsumed Inbox messages for one exact canonical target. */
   hasUnreadTarget(agentId: string, target: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM inbox WHERE agent_id=? AND target=? AND consumed=0 LIMIT 1').get(agentId, target);
@@ -512,14 +609,104 @@ export class InboxStore {
         ...(row.meta ? { meta: JSON.parse(row.meta) as Record<string, unknown> } : {}),
       }));
   }
-  /** Persist latest Agent runtime health report for reliable delivery across reconnects. */
-  saveHealthReport(agentId: string, payload: Record<string, unknown>): void {
-    if (this.deletedAgent(agentId)) return;
-    this.db.prepare(`
+  /** Project a raw persisted health outbox payload into the canonical AgentHealthSummary shape. */
+  private projectStoredHealth(payload: Record<string, unknown>): AgentHealthSummary {
+    if (payload.state !== 'degraded') return { state: 'healthy' };
+    const category = typeof payload.failure_category === 'string'
+      ? (payload.failure_category as AgentFailureCategory)
+      : 'execution_failed';
+    return {
+      state: 'degraded',
+      failure_category: category,
+      failed_model: typeof payload.failed_model === 'string' && payload.failed_model.trim() ? payload.failed_model.trim() : null,
+      last_failure_at: typeof payload.occurred_at === 'string' && payload.occurred_at.trim() ? payload.occurred_at.trim() : null,
+      last_failure_turn_id: typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id.trim() : null,
+      detail: typeof payload.detail === 'string' && payload.detail.trim() ? payload.detail.trim() : null,
+    };
+  }
+
+  /** Read persisted runtime health for one Agent from the single node SSOT, or null if never recorded. */
+  readAgentHealth(agentId: string): AgentHealthSummary | null {
+    const row = this.db.prepare('SELECT payload FROM agent_health_outbox WHERE agent_id=?').get(agentId) as
+      | { payload: string }
+      | undefined;
+    if (!row) return null;
+    try {
+      return this.projectStoredHealth(JSON.parse(row.payload) as Record<string, unknown>);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Derived predicate: true iff this Agent is persisted as CLI auth/rate-limit degraded and should pause background wakes. */
+  isCliPausedDegraded(agentId: string): boolean {
+    const health = this.readAgentHealth(agentId);
+    return health?.state === 'degraded'
+      && (health.failure_category === 'cli_auth_required' || health.failure_category === 'cli_rate_limited');
+  }
+
+  /** Persist latest Agent runtime health report for reliable delivery across reconnects.
+   *
+   * Deduplicates unchanged already-confirmed `healthy -> healthy` writes while preserving
+   * one cold-start `null -> healthy` flush and notifying `onHealthChanged` only on substantive transitions.
+   */
+  saveHealthReport(agentId: string, payload: Record<string, unknown>): { changed: boolean; queued: boolean } {
+    if (this.deletedAgent(agentId)) return { changed: false, queued: false };
+    const rawOccurredAt = payload.occurred_at;
+    const occurredAt = typeof rawOccurredAt === 'string' && !Number.isNaN(Date.parse(rawOccurredAt))
+      ? rawOccurredAt
+      : typeof rawOccurredAt === 'number' && Number.isFinite(rawOccurredAt)
+        ? new Date(rawOccurredAt).toISOString()
+        : new Date(this.clockNow()).toISOString();
+    const normalizedPayload: Record<string, unknown> = { ...payload, occurred_at: occurredAt };
+    const nextSummary = this.projectStoredHealth(normalizedPayload);
+
+    const existingRow = this.db
+      .prepare('SELECT payload, confirmed FROM agent_health_outbox WHERE agent_id=?')
+      .get(agentId) as { payload: string; confirmed: number } | undefined;
+    const previousSummary = existingRow
+      ? (() => {
+          try {
+            return this.projectStoredHealth(JSON.parse(existingRow.payload) as Record<string, unknown>);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+
+    if (previousSummary?.state === 'healthy' && existingRow?.confirmed === 1 && nextSummary.state === 'healthy') {
+      return { changed: false, queued: false };
+    }
+
+    const write = this.db.prepare(`
       INSERT INTO agent_health_outbox(agent_id,payload,updated_at,confirmed) VALUES(?,?,?,0)
       ON CONFLICT(agent_id) DO UPDATE SET payload=excluded.payload,updated_at=max(updated_at+1,excluded.updated_at),confirmed=0
         WHERE coalesce(json_extract(excluded.payload,'$.occurred_at')>=json_extract(agent_health_outbox.payload,'$.occurred_at'),1)
-    `).run(agentId, JSON.stringify(payload), this.clockNow());
+    `).run(agentId, JSON.stringify(normalizedPayload), this.clockNow());
+
+    if (Number(write.changes ?? 0) === 0) {
+      return { changed: false, queued: false };
+    }
+
+    const substantiveChange = !previousSummary
+      ? nextSummary.state === 'degraded'
+      : previousSummary.state !== nextSummary.state
+        || previousSummary.failure_category !== nextSummary.failure_category
+        || previousSummary.failed_model !== nextSummary.failed_model
+        || previousSummary.last_failure_turn_id !== nextSummary.last_failure_turn_id
+        || previousSummary.detail !== nextSummary.detail;
+
+    if (substantiveChange) {
+      for (const listener of this.healthListeners) {
+        try {
+          listener(agentId, nextSummary);
+        } catch {
+          // Observer errors must never abort durable health persistence.
+        }
+      }
+    }
+
+    return { changed: substantiveChange, queued: true };
   }
   /** Read unconfirmed Agent health reports queued for IM delivery. */
   pendingHealthReports(): { agent_id: string; payload: Record<string, unknown>; updated_at: number }[] {
@@ -1177,8 +1364,8 @@ export class InboxStore {
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
-        ...(input.message.attachment_annotation ? { attachment_annotation: input.message.attachment_annotation } : {}),
-        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations } : {}),
+        ...(input.message.attachment_annotation ? { attachment_annotation: projectAttachmentAnnotationForAgent(input.message.attachment_annotation) } : {}),
+        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations.map(item => projectAttachmentAnnotationForAgent(item)) } : {}),
         ...(failureNotice ? { system_notice: failureNotice } : {}),
         ...(inlineEmojis.length ? { emojis: inlineEmojis } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
@@ -1365,12 +1552,30 @@ export class InboxStore {
     return this.db.prepare('INSERT OR IGNORE INTO computer_clipboard_claims VALUES(?,?)').run(owner,id).changes === 1;
   }
 
-  prepareRead(session: string, call: string, content: { type: string; text?: string }[]): void {
+  prepareRead(session: string, call: string, content: { type: string; text?: string }[], redacted = false): void {
     const row = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
-    if (!row || content[0]?.text !== row.body || content.filter(part => part.type === 'image').length !== this.imageReferences(session, call).length) throw new Error('Incomplete prepared inbox content');
-    // A mixed page may retain only some of its images when the scope narrows.
-    const digest=content.length>1?JSON.stringify(content.map(block=>hash(JSON.stringify(block)))):hash(JSON.stringify(content));
-    this.db.prepare('INSERT INTO read_content VALUES(?,?,?) ON CONFLICT(session_id,call_id) DO UPDATE SET digest=excluded.digest').run(session,call,digest);
+    if (row) {
+      const text = content[0]?.type === 'text' ? content[0].text : undefined;
+      const textValid = redacted
+        ? typeof text === 'string' && text.length > 0 && matchesRedactedMessageIds(row.body, text, 'id')
+        : text === row.body;
+      if (!textValid || content.filter(part => part.type === 'image').length !== this.imageReferences(session, call).length) {
+        throw new Error('Incomplete prepared inbox content');
+      }
+      // A mixed page may retain only some of its images when the scope narrows.
+      const digest = content.length > 1 ? JSON.stringify(content.map(block => hash(JSON.stringify(block)))) : hash(JSON.stringify(content));
+      this.db.prepare('INSERT INTO read_content VALUES(?,?,?) ON CONFLICT(session_id,call_id) DO UPDATE SET digest=excluded.digest').run(session, call, digest);
+      return;
+    }
+    if (redacted) {
+      const queryRow = this.db.prepare('SELECT body FROM query_reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string | null } | undefined;
+      const text = content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
+      if (queryRow?.body && typeof text === 'string' && text.length > 0 && matchesRedactedMessageIds(queryRow.body, text, 'message_id')) {
+        this.db.prepare('UPDATE query_reads SET digest=? WHERE session_id=? AND call_id=?').run(hash(text), session, call);
+        return;
+      }
+    }
+    throw new Error('Incomplete prepared inbox content');
   }
   /** Carry recent, already consumed chat text and confirmed public replies across a root change. */
   architectureHandoff(agent: string, session: string): string {
@@ -1450,8 +1655,9 @@ export class InboxStore {
       selected.push({ seq: row.seq, part: 0 });
     }
     if (!selected.length) return;
-    const digest = hash(JSON.stringify(projectedResult));
-    this.db.prepare('INSERT OR REPLACE INTO query_reads VALUES(?,?,?,?)').run(session, call, JSON.stringify(selected), digest);
+    const body = JSON.stringify(projectedResult);
+    const digest = hash(body);
+    this.db.prepare('INSERT OR REPLACE INTO query_reads(session_id,call_id,fragments,digest,body) VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(selected), digest, body);
   }
 
   /** Return canonical source refs committed by a read_messages call, if any. */
@@ -1612,20 +1818,49 @@ export class InboxStore {
   }
   /** Keep delivery facts behind their native Work position so they cannot create a newer turn first. */
   appendAfterWork(event: WorkDraft, seq?: number): void {
-    if (this.deletedAgent(event.root_agent_id)) return;
+    if (typeof event.root_agent_id === 'string' && event.root_agent_id && this.deletedAgent(event.root_agent_id)) return;
+    const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
+    // Validate the exact serialized envelope before any SQLite query or deferred insert so malformed drafts fail fast.
+    decodeWorkEvent(JSON.parse(JSON.stringify({ ...bounded, seq: 1 })));
     if (seq === undefined || (this.workCut(event.session_id)?.throughSeq ?? -1) >= seq) this.append(event);
     else this.db.prepare('INSERT OR IGNORE INTO work_waiting_facts VALUES(?,?,?,?)').run(event.session_id, seq, event.event_id, JSON.stringify(event));
   }
-  append(event: WorkDraft): void {
-    if (this.deletedAgent(event.root_agent_id)) return;
-    if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id)) return;
-    const seq = (this.db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM journal').get() as { seq: number }).seq;
-    const body = JSON.stringify({ ...event, seq });
-    decodeWorkEvent(JSON.parse(body));
-    this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
+  /** Return whether an event_id has already been persisted in journal or durable work dedup. */
+  hasWorkEvent(eventId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(eventId)
+        || this.workStore.hasDedupEvent(eventId),
+    );
   }
-  /** Follow explicit main-session switches. A journal ACK alone does not prove the center made a session current. */
+  append(event: WorkDraft): void {
+    let appendedEvent: WorkJournalEvent | null = null;
+    writeTransaction(this.db, () => {
+      if (typeof event.root_agent_id === 'string' && event.root_agent_id && this.deletedAgent(event.root_agent_id)) return;
+      if (typeof event.event_id === 'string' && event.event_id && this.hasWorkEvent(event.event_id)) return;
+      const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
+      const seq = this.journalSeq + 1;
+      const body = JSON.stringify({ ...bounded, seq });
+      const decoded = decodeWorkEvent(JSON.parse(body));
+      this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
+      this.db
+        .prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=max(CAST(metadata.value AS INTEGER),CAST(excluded.value AS INTEGER))')
+        .run('journal_seq', String(seq));
+      this.workStore.project(decoded, this.workStore.nextProjectionSeq(seq));
+      appendedEvent = decoded.event;
+    });
+    if (appendedEvent && this.journalListeners.size > 0) {
+      const emitted = appendedEvent;
+      queueMicrotask(() => {
+        for (const listener of this.journalListeners) {
+          try { listener(emitted); } catch { /* Observer errors must never disrupt journal writes. */ }
+        }
+      });
+    }
+  }
+  /** Follow explicit main-session switches. Backed by permanent node_work_sessions + journal. */
   runtimePredecessors(sessionId: string): string[] {
+    const fromStore = this.workStore.runtimePredecessors(sessionId);
+    if (fromStore.length > 0) return fromStore;
     const result: string[] = [];
     const registration = this.db.prepare("SELECT json_extract(event,'$.payload.supersedes_session_id') predecessor FROM journal WHERE event_id=?");
     for (let id = sessionId; ; ) {
@@ -1637,18 +1872,251 @@ export class InboxStore {
     return result;
   }
   journal(after: number, limit = 100): WorkJournalEvent[] {
-    const rows = this.db.prepare('SELECT seq,event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit);
+    const rows = this.db.prepare('SELECT seq,event_id,event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit);
     return rows.map(row => {
+      const seq = Number(row.seq);
+      const eventId = String(row.event_id ?? '');
       try {
-        return decodeWorkEvent(JSON.parse(String(row.event))).event;
+        const decoded = decodeWorkEvent(JSON.parse(String(row.event))).event;
+        if (decoded.seq !== seq) throw new Error(`seq mismatch: expected ${seq}, got ${decoded.seq}`);
+        return decoded;
       } catch (cause) {
-        throw new Error(`work_sync_invalid_journal_event seq=${row.seq}: ${String(cause)}`, { cause });
+        const reason = cause instanceof Error ? cause.message : String(cause);
+        throw new WorkJournalCorruptError(seq, eventId, reason, { cause });
       }
     });
   }
-  get journalSeq(): number {return Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as {seq:number}).seq);}
+  /** Read durable WorkJournalEvents for a single root Agent using the `journal_root_agent` index. */
+  agentJournal(rootAgentId: string, options: { afterSeq?: number; limit?: number; tail?: boolean } = {}): WorkJournalEvent[] {
+    if (this.deletedAgent(rootAgentId)) return [];
+    const limit = Math.max(1, Math.min(options.limit ?? 2000, 10_000));
+    const rows = options.tail
+      ? this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=? AND json_extract(event,'$.type')!=?
+           ORDER BY seq DESC LIMIT ?`,
+        ).all(rootAgentId, workRedactedType, limit).reverse()
+      : this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=? AND json_extract(event,'$.type')!=? AND seq>?
+           ORDER BY seq ASC LIMIT ?`,
+        ).all(rootAgentId, workRedactedType, options.afterSeq ?? 0, limit);
+    const events: WorkJournalEvent[] = [];
+    for (const row of rows) {
+      try {
+        events.push(decodeWorkEvent(JSON.parse(String(row.event))).event);
+      } catch {
+        // Skip malformed legacy records in read-only local projection.
+      }
+    }
+    return events;
+  }
+  /** Read durable session metadata events (`session_registered` / `session_linked` / `worker_state`) for one root Agent regardless of tail window depth. */
+  agentSessionMetaJournal(rootAgentId: string): WorkJournalEvent[] {
+    if (this.deletedAgent(rootAgentId)) return [];
+    const rows = this.db.prepare(
+      `SELECT seq,event FROM journal
+       WHERE json_extract(event,'$.root_agent_id')=?
+         AND json_extract(event,'$.type') IN ('session_registered','session_linked','worker_state')
+       ORDER BY seq ASC`,
+    ).all(rootAgentId);
+    const events: WorkJournalEvent[] = [];
+    for (const row of rows) {
+      try {
+        events.push(decodeWorkEvent(JSON.parse(String(row.event))).event);
+      } catch {
+        // Skip malformed legacy records in read-only local projection.
+      }
+    }
+    return events;
+  }
+  /** Read durable WorkJournalEvents scoped to a single session of a root Agent (supports pagination & item lookup beyond global tail windows). */
+  sessionJournal(rootAgentId: string, sessionId: string, options: { limit?: number; beforeSeq?: number } = {}): WorkJournalEvent[] {
+    if (this.deletedAgent(rootAgentId)) return [];
+    const limit = Math.max(1, Math.min(options.limit ?? 10_000, 50_000));
+    const rows = options.beforeSeq !== undefined
+      ? this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=?
+             AND json_extract(event,'$.session_id')=?
+             AND json_extract(event,'$.type')!=?
+             AND seq<?
+           ORDER BY seq DESC LIMIT ?`,
+        ).all(rootAgentId, sessionId, workRedactedType, options.beforeSeq, limit).reverse()
+      : this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=?
+             AND json_extract(event,'$.session_id')=?
+             AND json_extract(event,'$.type')!=?
+           ORDER BY seq DESC LIMIT ?`,
+        ).all(rootAgentId, sessionId, workRedactedType, limit).reverse();
+    const events: WorkJournalEvent[] = [];
+    for (const row of rows) {
+      try {
+        events.push(decodeWorkEvent(JSON.parse(String(row.event))).event);
+      } catch {
+        // Skip malformed legacy records in read-only local projection.
+      }
+    }
+    return events;
+  }
+  get journalSeq(): number {
+    const rawMax = Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as { seq: number }).seq);
+    const metaMax = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal_seq') as { value: string } | undefined)?.value ?? 0);
+    return Math.max(rawMax, metaMax);
+  }
+  get journalFloor(): number {
+    return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal_floor') as { value: string } | undefined)?.value ?? 0);
+  }
   get throughSeq(): number { return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('through') as { value: string } | undefined)?.value ?? 0); }
   acknowledge(seq: number): void { this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', String(seq)); }
+  /** Enforce per-agent projection quotas (500 turns / 25 MiB) and 3-day acked raw journal pruning. */
+  pruneWorkStorage(options?: Parameters<NodeWorkStore['prune']>[1]): NodeWorkPruneStats {
+    return writeTransaction(this.db, () => this.workStore.prune(this.throughSeq, options));
+  }
+  /**
+   * Recover cleanly when a restored IM center's cursor falls behind our pruned journal_floor:
+   * mints a fresh journal_id & transport seq starting at 1 while preserving monotonic node_work_* local_seq.
+   */
+  rolloverJournal(): string {
+    return writeTransaction(this.db, () => this.rolloverJournalLocked([]));
+  }
+  /**
+   * Quarantine corrupt or server-rejected unacknowledged journal rows into `work_journal_quarantine`
+   * and roll over to a fresh journal_id carrying over all remaining valid unacknowledged events.
+   *
+   * Args:
+   *   throughSeq: Highest sequence already confirmed by IM on the current journal.
+   *   rejectedReasons: Optional map of seq -> rejection reason for rows rejected by IM.
+   * Returns:
+   *   Quarantined entries, active journal ID after recovery, and count of retained unacknowledged events.
+   */
+  quarantineCorruptJournal(
+    throughSeq: number,
+    rejectedReasons?: ReadonlyMap<number, string>,
+  ): { quarantined: QuarantinedWorkJournalEntry[]; journalId: string; retainedCount: number } {
+    return writeTransaction(this.db, () => {
+      const rows = this.db
+        .prepare('SELECT seq,event_id,event FROM journal WHERE seq>? ORDER BY seq ASC')
+        .all(throughSeq) as { seq: number; event_id: string | null; event: string }[];
+      const quarantined: QuarantinedWorkJournalEntry[] = [];
+      const valid: WorkJournalEvent[] = [];
+      const quarantinedAt = new Date(this.clockNow()).toISOString();
+      const insertQuarantine = this.db.prepare(
+        'INSERT INTO work_journal_quarantine(journal_id,seq,event_id,raw_event,reason,quarantined_at) VALUES(?,?,?,?,?,?)',
+      );
+      for (const row of rows) {
+        const seq = Number(row.seq);
+        const eventId = String(row.event_id ?? '');
+        const rawEvent = String(row.event ?? '');
+        const explicitReason = rejectedReasons?.get(seq);
+        if (explicitReason) {
+          const entry: QuarantinedWorkJournalEntry = {
+            journal_id: this.journalId, seq, event_id: eventId, raw_event: rawEvent, reason: explicitReason, quarantined_at: quarantinedAt,
+          };
+          insertQuarantine.run(entry.journal_id, entry.seq, entry.event_id, entry.raw_event, entry.reason, entry.quarantined_at);
+          quarantined.push(entry);
+          continue;
+        }
+        try {
+          const decoded = decodeWorkEvent(JSON.parse(rawEvent)).event;
+          if (decoded.seq !== seq) throw new Error(`seq mismatch: expected ${seq}, got ${decoded.seq}`);
+          if (decoded.type === workRedactedType || this.deletedAgent(decoded.root_agent_id)) continue;
+          valid.push(decoded);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          const entry: QuarantinedWorkJournalEntry = {
+            journal_id: this.journalId, seq, event_id: eventId, raw_event: rawEvent, reason, quarantined_at: quarantinedAt,
+          };
+          insertQuarantine.run(entry.journal_id, entry.seq, entry.event_id, entry.raw_event, entry.reason, entry.quarantined_at);
+          quarantined.push(entry);
+        }
+      }
+      if (!quarantined.length) return { quarantined: [], journalId: this.journalId, retainedCount: valid.length };
+      const journalId = this.rolloverJournalLocked(valid);
+      return { quarantined, journalId, retainedCount: valid.length };
+    });
+  }
+  /** Count retained quarantines without reading private event bodies. */
+  get quarantinedCount(): number {
+    return Number(this.db.prepare('SELECT COUNT(*) AS n FROM work_journal_quarantine').get()!.n);
+  }
+
+  /** Read quarantined journal rows for diagnostics and audit tests. */
+  quarantinedJournalEvents(): QuarantinedWorkJournalEntry[] {
+    return this.db
+      .prepare('SELECT journal_id,seq,event_id,raw_event,reason,quarantined_at FROM work_journal_quarantine ORDER BY id ASC')
+      .all() as unknown as QuarantinedWorkJournalEntry[];
+  }
+  private rolloverJournalLocked(carryOver: readonly WorkJournalEvent[]): string {
+    const nextJournalId = randomUUID();
+    this.db.prepare('DELETE FROM journal').run();
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal', nextJournalId);
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', '0');
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
+    // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
+    const forbiddenSessions = new Set(
+      (this.db.prepare(
+        `SELECT json_extract(raw_event,'$.root_agent_id') root_agent_id, json_extract(raw_event,'$.session_id') session_id
+         FROM work_journal_quarantine
+         WHERE reason='scope_not_allowed' AND json_valid(raw_event)=1 AND json_extract(raw_event,'$.type')='session_registered'`,
+      ).all() as { root_agent_id: string | null; session_id: string | null }[])
+        .filter(row => typeof row.root_agent_id === 'string' && typeof row.session_id === 'string')
+        .map(row => JSON.stringify([row.root_agent_id, row.session_id])),
+    );
+    const sessions = this.workStore.allRegisteredSessions();
+    let seq = 0;
+    const insertJournal = this.db.prepare('INSERT INTO journal VALUES(?,?,?)');
+    for (const s of sessions) {
+      if (this.deletedAgent(s.root_agent_id)) continue;
+      // Avoid re-seeding a registration that IM already rejected permanently with 403 scope_not_allowed.
+      if (forbiddenSessions.has(JSON.stringify([s.root_agent_id, s.session_id]))) continue;
+      if (!['global_main', 'subagent', 'workflow', 'cron'].includes(s.scope)) continue;
+      let payload: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(s.payload);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        payload = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const nextSeq = seq + 1;
+      const ev: WorkJournalEvent = {
+        seq: nextSeq,
+        event_id: `${s.session_id}:registered:${nextJournalId.slice(0, 8)}`,
+        root_agent_id: s.root_agent_id,
+        session_id: s.session_id,
+        type: 'session_registered',
+        observed_at: s.updated_at,
+        payload: { ...payload, scope: s.scope },
+      };
+      try {
+        const body = JSON.stringify(ev);
+        decodeWorkEvent(JSON.parse(body));
+        insertJournal.run(nextSeq, ev.event_id, body);
+        seq = nextSeq;
+      } catch {
+        // Never poison a fresh journal with corrupted historical session metadata.
+      }
+    }
+    for (const ev of carryOver) {
+      if (ev.type === workRedactedType || this.deletedAgent(ev.root_agent_id)) continue;
+      const nextSeq = seq + 1;
+      const renumbered: WorkJournalEvent = { ...ev, seq: nextSeq };
+      const body = JSON.stringify(renumbered);
+      decodeWorkEvent(JSON.parse(body));
+      insertJournal.run(nextSeq, renumbered.event_id, body);
+      seq = nextSeq;
+    }
+    if (seq > 0) {
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', String(seq));
+    }
+    const projSeq = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('projection_seq') as { value: string } | undefined)?.value ?? 0);
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projection_seq_base', String(Math.max(0, projSeq - seq)));
+    this.journalId = nextJournalId;
+    return nextJournalId;
+  }
   publication(id: string): { target: string; body: string; state: string; result: string | null; source: string | null } | undefined { return this.db.prepare('SELECT target,body,state,result,source FROM publications WHERE id=?').get(id) as { target: string; body: string; state: string; result: string | null; source: string | null } | undefined; }
   /** Read uncertain sends owned by this execution session without replaying them. */
   /** Find the current incident attempt, preserving uncertain delivery across wording changes. */
@@ -1670,4 +2138,25 @@ export class InboxStore {
     });
   }
   close(): void { this.db.close(); }
+}
+
+function matchesRedactedMessageIds(expectedJson: string, actualJson: string, idField: 'id' | 'message_id'): boolean {
+  try {
+    const expected = JSON.parse(expectedJson) as { target?: unknown; messages?: unknown };
+    const actual = JSON.parse(actualJson) as { target?: unknown; messages?: unknown };
+    if (!expected || typeof expected !== 'object' || !actual || typeof actual !== 'object') return false;
+    if (expected.target !== undefined && actual.target !== expected.target) return false;
+    if (!Array.isArray(expected.messages) || !Array.isArray(actual.messages)) return false;
+    if (expected.messages.length !== actual.messages.length) return false;
+    for (let i = 0; i < expected.messages.length; i++) {
+      const expItem = expected.messages[i] as Record<string, unknown> | null | undefined;
+      const actItem = actual.messages[i] as Record<string, unknown> | null | undefined;
+      if (!expItem || !actItem || typeof expItem[idField] !== 'string' || expItem[idField] !== actItem[idField]) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

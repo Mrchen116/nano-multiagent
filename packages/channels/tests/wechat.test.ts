@@ -2,9 +2,12 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { leaveLegacyState, expectPrivateState } from './wechat-permissions.js';
+import * as permissions from '../src/wechat/state-permissions.js';
 import {
   WeChatConnection,
+  isWeChatChannelRevokedOnDisk,
   WeChatLoginCoordinator,
   assertWeChatAllowedUrl,
   chunkWeChatText,
@@ -150,7 +153,9 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     expect(started.state).toBe('waiting_scan');
     expect(started.qr_svg).toContain('<svg');
 
-    await new Promise(r => setTimeout(r, 90));
+    await expect.poll(async () => (
+      await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: started.setup_id! })
+    ).state).toBe('need_verify_code');
     const needPin = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: started.setup_id! });
     expect(needPin.state).toBe('need_verify_code');
     expect(needPin.error_code).toBeUndefined();
@@ -180,33 +185,34 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     // 2. Reject SSRF redirect_host
     statusQueue.push({ status: 'scaned_but_redirect', redirect_host: 'evil.attacker.invalid' });
     const ssrf = await coordinator.handle({ action: 'start', agent_id: 'agent-1' });
-    await new Promise(r => setTimeout(r, 50));
-    const ssrfStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: ssrf.setup_id! });
-    expect(ssrfStatus.state).toBe('failed');
-    expect(ssrfStatus.error_code).toBe('invalid_redirect_host');
+    const status = (setup_id: string) => coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id });
+    await expect.poll(() => status(ssrf.setup_id!)).toMatchObject({ state: 'failed', error_code: 'invalid_redirect_host' });
 
     // 3. binded_redirect with valid local token reuses credentials; with revoked token restarts QR with empty local_token_list
     statusQueue.push({ status: 'binded_redirect' });
     const rebindValid = await coordinator.handle({ action: 'start', agent_id: 'agent-1', editing_channel_id: 'ch_valid' });
-    await new Promise(r => setTimeout(r, 50));
-    const rebindValidStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: rebindValid.setup_id! });
-    expect(rebindValidStatus.state).toBe('confirmed');
-    expect(rebindValidStatus.binding?.bot_token).toBe('reused_tok');
+    await expect.poll(() => status(rebindValid.setup_id!)).toMatchObject({
+      state: 'confirmed', binding: { bot_token: 'reused_tok' },
+    });
 
     statusQueue.push({ status: 'binded_redirect' }, { status: 'wait' });
+    const beforeRebind = qrCalls;
     const rebindRevoked = await coordinator.handle({ action: 'start', agent_id: 'agent-1', editing_channel_id: 'ch_revoked' });
-    await new Promise(r => setTimeout(r, 60));
-    const rebindRevokedStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: rebindRevoked.setup_id! });
+    // waiting_scan is also the initial state. Observe the second QR and its first poll before cancelling.
+    await expect.poll(() => statusQueue.length).toBe(0);
+    expect(qrCalls - beforeRebind).toBe(2);
+    const rebindRevokedStatus = await status(rebindRevoked.setup_id!);
     expect(rebindRevokedStatus.state).toBe('waiting_scan');
     expect(JSON.parse(lastQrBody).local_token_list).toEqual([]);
     await coordinator.handle({ action: 'cancel', agent_id: 'agent-1', setup_id: rebindRevoked.setup_id! });
 
     // 4. Auto-renew expired up to 3 times, then surface expired
     statusQueue.push({ status: 'expired' }, { status: 'expired' }, { status: 'expired' }, { status: 'expired' });
+    const beforeExpiry = qrCalls;
     const exp = await coordinator.handle({ action: 'start', agent_id: 'agent-1' });
-    await new Promise(r => setTimeout(r, 120));
-    const expStatus = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: exp.setup_id! });
-    expect(expStatus.state).toBe('expired');
+    await expect.poll(async () => (await status(exp.setup_id!)).state).toBe('expired');
+    expect(qrCalls - beforeExpiry).toBe(4); // initial QR and exactly three renewals
+    expect(statusQueue).toHaveLength(0);
   } finally {
     await coordinator.stop();
     await twin.close();
@@ -227,17 +233,15 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     if (url === '/ilink/bot/getupdates') {
       activePolls++;
       maxConcurrentPolls = Math.max(maxConcurrentPolls, activePolls);
-      const done = () => { if (activePolls > 0) activePolls--; };
-      req.on('close', done);
+      // The request body finishes before a long poll ends. Count the response lifetime.
+      res.once('close', () => { activePolls--; });
       if (queuedUpdates.length > 0) {
         const next = queuedUpdates.shift()!;
-        done();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(next));
         return;
       }
       releasePoll = payload => {
-        done();
         if (!res.writableEnded) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
@@ -322,10 +326,23 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     onError: () => {},
   });
 
+  const dbPath = join(stateDir, 'ch_wx_1.sqlite3');
   const first = makeConn(1);
+  const second = makeConn(1);
   try {
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1')).toBe(false);
+    await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const denied = vi.spyOn(permissions, 'prepareWeChatState').mockRejectedValueOnce(new Error('ACL denied'));
+    try {
+      await expect(first.start()).rejects.toThrow('ACL denied');
+      await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(maxConcurrentPolls).toBe(0);
+    } finally {
+      denied.mockRestore();
+    }
+    await rm(stateDir, { recursive: true });
     await first.start();
-    await new Promise(r => setTimeout(r, 80));
+    await vi.waitFor(() => expect(releasePoll).toBeDefined());
 
     // Stranger got rate-limited once and never entered received
     expect(received).toHaveLength(1);
@@ -333,9 +350,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(received[0]?.parts).toEqual([{ type: 'text', text: '你好助手' }]);
     expect(sentMessages.filter(m => m.to === 'stranger_wxid')).toHaveLength(1);
 
-    // File permissions on state SQLite are 0600
-    const dbStat = await stat(join(stateDir, 'ch_wx_1.sqlite3'));
-    expect(dbStat.mode & 0o777).toBe(0o600);
+    await expectPrivateState(dbPath);
 
     // Typing indicator lifecycle: start -> renew -> cancel
     await first.setTyping('owner_wxid', true);
@@ -350,30 +365,112 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(sentMessages.at(-1)).toEqual({ to: 'owner_wxid', text: '收到，**主人**！' });
 
     // Stop first poller while getupdates is hanging, then start second: maxConcurrentPolls stays 1!
+    expect(activePolls).toBe(1);
     await first.stop();
-    expect(activePolls).toBe(0);
+    await vi.waitFor(() => expect(activePolls).toBe(0));
 
-    const second = makeConn(1);
+    // Reopening a legacy file must remove explicit grants as well as inherited ones.
+    await leaveLegacyState(dbPath);
+    await expect(expectPrivateState(dbPath)).rejects.toThrow('unexpected access');
+    const previousPoll = releasePoll;
     await second.start();
-    await new Promise(r => setTimeout(r, 40));
+    await vi.waitFor(() => expect(releasePoll).not.toBe(previousPoll));
+    await expectPrivateState(dbPath);
     expect(maxConcurrentPolls).toBe(1);
 
     // Trigger -14 token revocation: stops immediately without looping
     releasePoll?.({ ret: -14, errcode: -14, errmsg: 'session timeout' });
-    await new Promise(r => setTimeout(r, 60));
-    expect(activePolls).toBe(0);
-    expect(statuses).toContainEqual(expect.objectContaining({
+    await vi.waitFor(() => expect(statuses).toContainEqual(expect.objectContaining({
       state: 'failed',
       code: 'wechat_token_revoked',
-    }));
+    })));
+    expect(activePolls).toBe(0);
     await second.stop();
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1', 1)).toBe(true);
 
     // purgeWeChatChannelState deletes sqlite3 + wal/shm
     await purgeWeChatChannelState(stateDir, 'ch_wx_1');
-    await expect(stat(join(stateDir, 'ch_wx_1.sqlite3'))).rejects.toThrow();
+    for (const suffix of ['', '-wal', '-shm']) {
+      await expect(stat(dbPath + suffix)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   } finally {
     await first.stop();
+    await second.stop();
     await twin.close();
     await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('retains confirmed WeChat binding across concurrent verify_code and status polls until the grace window expires', async () => {
+  const statusQueue: Record<string, unknown>[] = [];
+  let onConfirmDispatched: (() => void) | undefined;
+  const twin = await startMockILinkServer((req, _body, res) => {
+    const url = req.url ?? '';
+    if (url.startsWith('/ilink/bot/get_bot_qrcode')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ qrcode: 'qr_race', qrcode_img_content: 'https://weixin.qq.com/x/qr_race' }));
+      return;
+    }
+    if (url.startsWith('/ilink/bot/get_qrcode_status')) {
+      const next = statusQueue.shift() ?? { status: 'wait' };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(next));
+      if (next.status === 'confirmed') onConfirmDispatched?.();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const coordinator = new WeChatLoginCoordinator({
+    env: { NANO_WECHAT_E2E_BASE_URL: twin.url },
+    pollIntervalMs: 10,
+    pollTimeoutMs: 500,
+    confirmedRetentionMs: 150,
+  });
+
+  try {
+    statusQueue.push({ status: 'need_verifycode' });
+    const started = await coordinator.handle({ action: 'start', agent_id: 'agent-race' });
+    await expect.poll(async () => (
+      await coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! })
+    ).state).toBe('need_verify_code');
+    expect(coordinator.busy).toBe(true);
+
+    statusQueue.push({
+      status: 'confirmed',
+      bot_token: 'tok_idempotent',
+      ilink_bot_id: 'bot_idempotent',
+      ilink_user_id: 'wxid_idempotent',
+      baseurl: twin.url,
+    });
+
+    const confirmSent = new Promise<void>(resolve => { onConfirmDispatched = resolve; });
+    const verifyPromise = coordinator.handle({ action: 'verify_code', agent_id: 'agent-race', setup_id: started.setup_id!, code: '123456' });
+    await confirmSent;
+    const verifyReply = await verifyPromise;
+    const [pollReply1, pollReply2] = await Promise.all([
+      coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! }),
+      coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! }),
+    ]);
+
+    const expectedBinding = {
+      bot_token: 'tok_idempotent',
+      bot_id: 'bot_idempotent',
+      owner_user_id: 'wxid_idempotent',
+      base_url: twin.url,
+    };
+    expect(verifyReply).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(pollReply1).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(pollReply2).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(coordinator.busy).toBe(false);
+
+    // Once grace window expires, binding is wiped and setup returns setup_not_found.
+    await new Promise(r => setTimeout(r, 180));
+    const afterExpiry = await coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! });
+    expect(afterExpiry).toMatchObject({ state: 'failed', error_code: 'setup_not_found' });
+  } finally {
+    await coordinator.stop();
+    await twin.close();
   }
 });

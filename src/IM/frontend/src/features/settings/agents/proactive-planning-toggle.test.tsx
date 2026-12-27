@@ -231,8 +231,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await userEvent.click(proactiveCheckbox);
     await waitFor(() => expect(proactiveCheckbox).not.toBeChecked());
     expect(taskGraphCheckbox).toBeChecked();
-
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull();
     await waitFor(() => expect(updateCalls).toHaveLength(1));
     expect(updateCalls[0]!.payload.features).toMatchObject({
       task_graph: true,
