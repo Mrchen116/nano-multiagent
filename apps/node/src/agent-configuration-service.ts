@@ -564,8 +564,17 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         if (prevRuntime === 'dsh') {
           hostScheduler.importLegacyDshSchedules(next.agentId);
         }
-        const primary = rotated.find((r) => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
-        if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        if (next.mode === 'global') {
+          const primary = rotated.find((r) => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
+          if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        } else {
+          for (const { oldBinding, newBinding, retiredResetSessionIds } of rotated) {
+            hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, oldBinding.sessionId);
+            for (const resetSessionId of retiredResetSessionIds) {
+              hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, resetSessionId);
+            }
+          }
+        }
       }
       const applied = (await runtime.request('configuration.apply', {
         ...next,

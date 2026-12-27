@@ -516,13 +516,13 @@ export class NodeStore {
     agentId: string,
     revision: string,
     nextSessionId: () => string = () => randomUUID(),
-  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> {
+  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> {
     const active = (
       this.db
         .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%'")
         .all(agentId) as { binding: string }[]
     ).map(row => JSON.parse(row.binding) as SessionBinding);
-    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> = [];
+    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> = [];
     if (active.length === 0) return rotated;
     writeTransaction(this.db, () => {
       for (const oldBinding of active) {
@@ -541,13 +541,31 @@ export class NodeStore {
           JSON.stringify(retiredBinding),
           oldBinding.sessionId,
         );
+        // Also retire `/new`-reset sessions that still retained this conversationId for old-engine schedules.
+        const retainedResets = (
+          this.db
+            .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id LIKE 'history:%' AND json_extract(binding,'$.conversationId')=?")
+            .all(agentId, oldBinding.conversationId) as { binding: string }[]
+        ).map(row => JSON.parse(row.binding) as SessionBinding);
+        const retiredResetSessionIds: string[] = [];
+        for (const resetBinding of retainedResets) {
+          const retiredReset: SessionBinding = {
+            ...resetBinding,
+            conversationId: `history:${resetBinding.sessionId}`,
+          };
+          this.db.prepare('UPDATE sessions SET binding=? WHERE session_id=?').run(
+            JSON.stringify(retiredReset),
+            resetBinding.sessionId,
+          );
+          retiredResetSessionIds.push(resetBinding.sessionId);
+        }
         this.bind(newBinding);
         this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(
           newBinding.sessionId,
           agentId,
           oldBinding.sessionId,
         );
-        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
+        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding, retiredResetSessionIds });
       }
     });
     return rotated;
@@ -861,8 +879,13 @@ export class NodeStore {
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    // HostScheduler wakes arrive over session.submit. Native reminders already have kind=schedule.
-    const origin = source?.kind === 'schedule' ? 'schedule' : source?.kind === 'nano-system' ? source.channel : undefined;
+    // HostScheduler wakes arrive over session.submit; CLI echoes system/schedule while DSH publishes native schedule events.
+    const origin =
+      source?.kind === 'schedule' || (source?.kind === 'system' && source.channel === 'schedule')
+        ? 'schedule'
+        : source?.kind === 'nano-system'
+          ? source.channel
+          : undefined;
     if (!source || (origin !== 'schedule' && origin !== 'heartbeat' && origin !== 'external_event')) return;
     const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp

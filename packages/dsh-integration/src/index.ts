@@ -114,7 +114,7 @@ export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' 
 type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
-    schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; triggerKind?: 'manual' };
+    schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; scheduledAt?: string; triggerKind?: 'manual' };
     'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; trackReceipt?: boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
   }
 }
@@ -2040,7 +2040,20 @@ export default class NanoRuntime {
         const task=catalog.find(t=>t.id===scheduleId);
         if(task&&task.sessionId!==sessionId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
         const agent=await this.agent(sessionId);await this.flush(agent);
-        const pending=scheduleEvidence(agent.session.snapshotEvents()).find(item=>item.scheduleId===scheduleId&&item.trigger==='timed'&&item.pending&&item.consumedSeq===undefined);
+        const events=agent.session.snapshotEvents();
+        let activeTurn:number|undefined;
+        if (agent.status === 'running') {
+          for (const event of events) {
+            if (event.type === 'turn/start') activeTurn = event.data.turn;
+            else if (event.type === 'turn/end' && event.data.turn === activeTurn) activeTurn = undefined;
+          }
+        }
+        const pending=scheduleEvidence(events).find(item=>
+          item.scheduleId===scheduleId && item.trigger==='timed' && (
+            (item.pending && item.consumedSeq===undefined) ||
+            (activeTurn!==undefined && item.turn===activeTurn && item.terminal===undefined)
+          ),
+        );
         if(pending)return {valid:true,checked_at,owner_agent_id:agentId,session_id:sessionId,next_check_at:pending.scheduledAt,pending_occurrence_id:pending.messageId};
         const reason_code=!task?'missing':task.status!=='active'?'inactive':!(Date.parse(task.scheduledAt)>nowMs)?'expired':undefined;
         return {valid:!reason_code,checked_at,owner_agent_id:agentId,session_id:sessionId,next_check_at:task?.scheduledAt,...(reason_code?{reason_code}:{})};
@@ -2433,8 +2446,18 @@ export default class NanoRuntime {
       this.lifecycle.assertEnabled(agentId);
       if (this.lifecycle.current(agentId).revision !== revision) throw new Error('stale_lifecycle');
       const source = {...input.source, admittedAt:this.clockNow(), lifecycle_revision: input.source.lifecycle_revision ?? input.lifecycle_revision ?? revision};
-      const mappedSource =
-        input.source.kind === 'human'
+      // Host reminders must follow native schedule approval, evidence and reply routing.
+      const schedule = source.kind === 'system' && source.channel === 'schedule' ? source.schedule : undefined;
+      const mappedSource = schedule
+        ? {
+            kind: 'schedule' as const,
+            scheduleId: schedule.id,
+            scheduledAt: schedule.scheduledAt,
+            ...(schedule.trigger === 'manual' ? { triggerKind: 'manual' as const } : {}),
+            lifecycle_revision: source.lifecycle_revision,
+            admittedAt: source.admittedAt,
+          }
+        : input.source.kind === 'human'
           ? { ...source, kind: 'user' as const }
           : input.source.kind === 'represented'
             ? { ...source, kind: 'nano-represented' as const }

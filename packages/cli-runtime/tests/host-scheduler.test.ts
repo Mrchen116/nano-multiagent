@@ -8,6 +8,7 @@ import {
   localPartsToUtcMs,
   nextOccurrenceForRecord,
   type HostScheduleRecord,
+  type HostSchedulerOptions,
   type ScheduleTriggerPayload,
 } from '../src/index.js';
 
@@ -191,5 +192,130 @@ describe('HostScheduler CRUD, logical clock, coalescing, health pause, and legac
     } finally {
       scheduler.stop();
     }
+  });
+});
+
+describe('HostScheduler delivery races', () => {
+  const hourly = { title: 'Check', prompt: 'Original', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=HOURLY' };
+  const due = Date.parse('2026-07-01T09:00:00.000Z');
+  const hour = 3_600_000;
+  let scheduler: HostScheduler;
+
+  function setup(deliver: HostSchedulerOptions['deliver']) {
+    const home = makeTempDir('nano-sched-race-');
+    scheduler = new HostScheduler({ resolveAgentHome: () => home, listAgentIds: () => ['agent'], deliver });
+    scheduler.useClock(() => due - hour);
+  }
+
+  afterEach(() => scheduler.stop());
+
+  it('leaves no receipt on refusal and retries a timed occurrence with its original ID', async () => {
+    const attempts: ScheduleTriggerPayload[] = [];
+    let accepted = false;
+    setup(async payload => {
+      attempts.push(payload);
+      return { accepted };
+    });
+    const task = await scheduler.create('agent', 'chat', { ...hourly, rrule: hourly.rrule + ';COUNT=1' });
+    expect(await scheduler.triggerNow('agent', 'chat', task.id)).toMatchObject({ triggered: false });
+    expect(await scheduler.tickDue(due)).toBe(0);
+    expect(await scheduler.view('agent', 'chat', task.id)).toEqual(task);
+    expect(scheduler.evidence('agent', 'chat')).toEqual([]);
+    accepted = true;
+    expect(await scheduler.tickDue(due + 1000)).toBe(1);
+    expect(attempts[2].messageId).toBe(attempts[1].messageId);
+    expect(await scheduler.view('agent', 'chat', task.id)).toMatchObject({ status: 'ended' });
+  });
+
+  it.each(['busy', 'unknown'])('pins a %s occurrence through restart and a later recurrence', async reason => {
+    const home = makeTempDir('nano-sched-retry-');
+    const attempts: ScheduleTriggerPayload[] = [];
+    function open() {
+      scheduler = new HostScheduler({
+        resolveAgentHome: () => home, listAgentIds: () => ['agent'],
+        deliver: async payload => {
+          attempts.push(payload);
+          if (attempts.length === 1 && reason === 'unknown') throw new Error('connection lost');
+          return { accepted: attempts.length > 1 };
+        },
+      });
+      scheduler.useClock(() => due - hour);
+    }
+    open();
+    const task = await scheduler.create('agent', 'chat', hourly);
+    expect(await scheduler.tickDue(due)).toBe(0);
+    scheduler.stop();
+    open();
+    expect(await scheduler.tickDue(due + hour)).toBe(1);
+    expect(attempts[1].messageId).toBe(attempts[0].messageId);
+    expect(await scheduler.tickDue(due + hour)).toBe(1);
+    expect(attempts[2].scheduledAt).toBe(new Date(due + hour).toISOString());
+    expect(await scheduler.tickDue(due + hour)).toBe(0);
+    expect(scheduler.evidence('agent', 'chat')).toHaveLength(2);
+  });
+
+  it.each(['timed', 'manual'])('never restores a schedule deleted during %s delivery', async trigger => {
+    const delivery = Promise.withResolvers<{ accepted: boolean }>();
+    setup(() => delivery.promise);
+    const { id } = await scheduler.create('agent', 'chat', hourly);
+    const pending = trigger === 'timed' ? scheduler.tickDue(due) : scheduler.triggerNow('agent', 'chat', id);
+    expect(await scheduler.delete('agent', 'chat', id)).toMatchObject({ deleted: true });
+    delivery.resolve({ accepted: true });
+    expect(await pending).toEqual(trigger === 'timed' ? 1 : expect.objectContaining({ triggered: true }));
+    expect(scheduler.jobs('agent')).toEqual([]);
+    expect(await scheduler.tickDue(due + hour)).toBe(0);
+  });
+
+  it('rechecks the rest of a due batch when an earlier delivery pauses another schedule', async () => {
+    const ids: string[] = [];
+    setup(async payload => {
+      const other = ids.find(id => id !== payload.scheduleId)!;
+      await scheduler.edit('agent', 'chat', { id: other, action: 'update', active: false });
+      return { accepted: true };
+    });
+    ids.push((await scheduler.create('agent', 'chat', hourly)).id);
+    ids.push((await scheduler.create('agent', 'chat', hourly)).id);
+    expect(await scheduler.tickDue(due)).toBe(1);
+    expect(scheduler.jobs('agent').map(job => job.status)).toEqual(['active', 'paused']);
+  });
+
+  it('advances the accepted occurrence while keeping edited content, session binding and both receipts', async () => {
+    const timed = Promise.withResolvers<{ accepted: boolean; targetSessionId: string }>();
+    setup(async payload => payload.trigger === 'timed' ? timed.promise : { accepted: true });
+    const { id } = await scheduler.create('agent', 'chat', hourly);
+    const other = await scheduler.create('agent', 'other', hourly);
+    await scheduler.edit('agent', 'other', { id: other.id, action: 'update', active: false });
+    scheduler.useClock(() => due);
+    const pending = scheduler.tickDue(due);
+    await scheduler.edit('agent', 'chat', { id, action: 'update', prompt: 'Edited' });
+    scheduler.rebindAgentSessions('agent', 'new', 'chat');
+    await scheduler.triggerNow('agent', 'new', id);
+    timed.resolve({ accepted: true, targetSessionId: 'chat' });
+    expect(await pending).toBe(1);
+    expect(await scheduler.tickDue(due)).toBe(0);
+    expect(await scheduler.view('agent', 'other', other.id)).toMatchObject({ status: 'paused' });
+    expect(await scheduler.view('agent', 'new', id)).toMatchObject({
+      prompt: 'Edited', scheduledAt: '2026-07-01T10:00:00.000Z', lastDelivery: { targetSessionId: 'chat' },
+    });
+    expect(scheduler.history('agent', 'new', id)).toMatchObject({ records: [{ prompt: 'Edited' }, { prompt: 'Original' }] });
+  });
+
+  it.each([
+    { trigger: 'timed', active: true },
+    { trigger: 'timed', active: false },
+    { trigger: 'manual', active: false },
+  ])('preserves a reschedule during $trigger delivery (active=$active)', async ({ trigger, active }) => {
+    const delivery = Promise.withResolvers<{ accepted: boolean }>();
+    setup(() => delivery.promise);
+    const { id } = await scheduler.create('agent', 'chat', hourly);
+    scheduler.useClock(() => due);
+    const pending = trigger === 'timed' ? scheduler.tickDue(due) : scheduler.triggerNow('agent', 'chat', id);
+    await scheduler.edit('agent', 'chat', { id, action: 'update', active, rrule: 'DTSTART:20260701T120000Z\nRRULE:FREQ=DAILY' });
+    delivery.resolve({ accepted: true });
+    await pending;
+    expect(await scheduler.view('agent', 'chat', id)).toMatchObject({
+      status: active ? 'active' : 'paused', scheduledAt: '2026-07-01T12:00:00.000Z', lastDelivery: { targetSessionId: 'chat' },
+    });
+    expect(await scheduler.tickDue(due + 3 * hour)).toBe(active ? 1 : 0);
   });
 });
