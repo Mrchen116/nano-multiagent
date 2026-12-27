@@ -14,7 +14,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         await transport.setRemote("thu", updatedAt: t3)
         await transport.setStatus(409)
         try await edit(runtime, "fri")
-        chat.drafts["chat"] = "keep the question"
+        chat.composer.drafts["chat"] = "keep the question"
         await chat.send("chat")
         let posts = await transport.posts, events = await transport.events
         XCTAssertEqual(posts.count, 1)
@@ -30,14 +30,14 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let (runtime, transport) = try await fixture()
         await transport.gateNextSave(timestamp: t1)
         try await edit(runtime, "thu")
-        runtime.chat.drafts["chat"] = "original question"
+        runtime.chat.composer.drafts["chat"] = "original question"
         let send = Task { await runtime.chat.send("chat") }
         let started = await transport.waitForGatedSave(); XCTAssertTrue(started)
-        runtime.chat.drafts["chat"] = "new draft typed while saving"
+        runtime.chat.composer.drafts["chat"] = "new draft typed while saving"
         await transport.releaseSave(); await send.value
         let posts = await transport.posts
         XCTAssertEqual(posts.first?["content"], .string("original question"))
-        XCTAssertEqual(runtime.chat.drafts["chat"], "new draft typed while saving")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "new draft typed while saving")
         runtime.chat.resetProjection()
     }
 
@@ -47,11 +47,11 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         await transport.setStatus(409)
         await transport.setReadStatus(503)
         try await edit(runtime, "fri")
-        runtime.chat.drafts["chat"] = "keep the message"
+        runtime.chat.composer.drafts["chat"] = "keep the message"
         await runtime.chat.send("chat")
         XCTAssertEqual(runtime.state["$slot"], .string("fri"))
         // 0ms optimistic send releases composer while retaining the retryable bubble.
-        XCTAssertEqual(runtime.chat.drafts["chat"], "")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "")
         XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.draft.content, "keep the message")
         XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.state, .failedRetryable)
         XCTAssertNotNil(runtime.chat.errors["chat"])
@@ -72,12 +72,12 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let (runtime, transport) = try await fixture()
         await transport.setStatus(503)
         try await edit(runtime, "fri")
-        runtime.chat.drafts["chat"] = "unrelated follow-up"
+        runtime.chat.composer.drafts["chat"] = "unrelated follow-up"
         await runtime.chat.send("chat")
         let blocked = await transport.posts
         XCTAssertTrue(blocked.isEmpty)
         XCTAssertEqual(runtime.chat.interactionDrafts.failure("chat")?.reason, .transient)
-        XCTAssertEqual(runtime.chat.drafts["chat"], "")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "")
         XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.draft.content, "unrelated follow-up")
         XCTAssertEqual(runtime.state["$slot"], .string("fri"))
         await transport.setStatus(200)
@@ -191,7 +191,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
             runtime.chat.selectedID = "other"
             await runtime.chat.interactionDrafts.awaitPendingDiscard("chat")
             runtime.chat.selectedID = "chat"
-            runtime.chat.drafts["chat"] = "still send"
+            runtime.chat.composer.drafts["chat"] = "still send"
             await runtime.chat.send("chat")
             let posts = await transport.posts
             XCTAssertEqual(posts.count, 1)
@@ -223,7 +223,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
     func testClearingStoreFencesWaitingComposerAndLateDraftAcknowledgementsWithoutRecreatingPrivateState() async throws {
         let (runtime, transport) = try await fixture(); await transport.gateNextSave(timestamp: t2)
         try await edit(runtime, "thu")
-        runtime.chat.drafts["chat"] = "old question awaiting card save"
+        runtime.chat.composer.drafts["chat"] = "old question awaiting card save"
         let save = Task { await runtime.chat.send("chat") }
         let started = await transport.waitForGatedSave(); XCTAssertTrue(started)
         runtime.chat.resetProjection()
@@ -236,10 +236,10 @@ final class InteractionDraftLifecycleTests: XCTestCase {
 
     func testGroupDraftFailureCannotBlockOrAttachToAnOrdinaryMessage() async throws {
         let (runtime, transport) = try await fixture()
-        runtime.chat.conversations[0].type = "group"
+        runtime.chat.inbox.editFirstConversation { $0.type = "group" }
         await transport.setStatus(503)
         try await edit(runtime, "fri"); _ = await runtime.flush()
-        runtime.chat.drafts["chat"] = "public text only"
+        runtime.chat.composer.drafts["chat"] = "public text only"
         await runtime.chat.send("chat")
         let posts = await transport.posts
         XCTAssertEqual(posts.count, 1)
@@ -307,7 +307,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let session = Session(baseURL: URL(string: "https://draft.example.test")!, transport: wrap?(transport) ?? transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
         _ = try await session.login(username: "viewer", password: "test")
         let client = IMClient(baseURL: session.baseURL, session: session), chat = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
-        await chat.loadConversations(); chat.selectedID = "chat"
+        await chat.conversationUpdates.loadConversations(); chat.selectedID = "chat"
         var message = try JSONDecoder().decode(ChatMessage.self, from: transport.message)
         message.id = "card"
         message.interactive = MessageInteractive(format: "openui", catalog_version: "nano-iui-1", source: "$slot = \"wed\"\nroot = Text($slot)")

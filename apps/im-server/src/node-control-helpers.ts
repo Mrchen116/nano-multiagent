@@ -1,26 +1,59 @@
 import {
+  MAX_CUSTOM_ACP_MODES,
+  MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
   compareWorkerRuntimes,
+  customAcpWorkerProbeResultSchema,
   isCustomAcpWorkerRuntime,
   isWorkerRuntime,
+  normalizeCustomAcpWorkerProbe,
   normalizeCustomAcpWorkerUpsert,
   normalizeNodeWorkerRuntimes,
+  type CustomAcpModeOption,
   type CustomAcpWorkerMetadata,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type WorkerModelOption,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
-import type { NodeInput } from '@nano/product-contracts/node-rpc';
+import type { DesktopPermissions, NodeInput } from '@nano/product-contracts/node-rpc';
 import { fail, type ImContext } from './context.js';
 import { requireOwnedNode } from './agent-creation.js';
 import { settingsConnection } from './agent-settings.js';
 import { catalogReads } from './catalog-reads.js';
-import { CLI_PROBE_REQUEST_TIMEOUT_MS } from './node-rpc.js';
+import { CLI_PROBE_REQUEST_TIMEOUT_MS, NODE_CONTROL_MUTATION_TIMEOUT_MS } from './node-rpc.js';
 import { isRecord } from './node-rpc-values.js';
 
 export type NormalizedWorkerRuntimeItem = WorkerRuntimeCatalogItem & {
   source: 'builtin' | 'custom_acp';
 };
+
+function normalizeCustomAcpModeOptions(raw: unknown): CustomAcpModeOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: CustomAcpModeOption[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_CUSTOM_ACP_MODES) break;
+    if (!isRecord(item) || typeof item.id !== 'string') continue;
+    const id = item.id.trim();
+    if (!id || id.length > 80 || seen.has(id)) continue;
+    seen.add(id);
+    const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+    const name = rawName && rawName !== id ? (rawName.length > 120 ? `${rawName.slice(0, 119)}…` : rawName) : undefined;
+    const rawDesc = typeof item.description === 'string' ? item.description.trim() : '';
+    const description = rawDesc
+      ? rawDesc.length > MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS
+        ? `${rawDesc.slice(0, MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS - 1)}…`
+        : rawDesc
+      : undefined;
+    out.push({
+      id,
+      ...(name ? { name } : {}),
+      ...(description ? { description } : {}),
+    });
+  }
+  return out;
+}
 
 /** Normalize one node worker runtime catalog entry, ensuring `source` is explicit and ACP metadata exposes `env_keys` only.
  *
@@ -48,11 +81,18 @@ export function normalizeNodeWorkerRuntimeItem(raw: unknown): NormalizedWorkerRu
       ? raw.acp.env_keys.filter((item): item is string => typeof item === 'string')
       : [];
     const mode = raw.acp.mode === null || typeof raw.acp.mode === 'string' ? raw.acp.mode : undefined;
+    const availableModes = normalizeCustomAcpModeOptions(raw.acp.available_modes);
+    const defaultMode =
+      raw.acp.default_mode === null || (typeof raw.acp.default_mode === 'string' && raw.acp.default_mode.trim())
+        ? (raw.acp.default_mode === null ? null : raw.acp.default_mode.trim())
+        : undefined;
     acp = {
       command: raw.acp.command,
       args,
       ...(mode !== undefined ? { mode } : {}),
       env_keys: envKeys,
+      ...(availableModes && availableModes.length > 0 ? { available_modes: availableModes } : {}),
+      ...(defaultMode !== undefined ? { default_mode: defaultMode } : {}),
     };
   }
 
@@ -177,7 +217,13 @@ export async function refreshNodeWorkers(
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
     };
   } catch (error) {
-    if (controller.signal.aborted) {
+    if (isRecord(error) && error.code === 'node_offline') {
+      if (options?.structuredErrors) {
+        fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+      }
+      fail(503, 'target_node_id is not connected');
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
       if (options?.structuredErrors) {
         fail(504, { code: 'worker_refresh_timeout', message: 'Worker refresh timed out' });
       }
@@ -199,6 +245,7 @@ export async function updateNodeRuntimeSettings(
   node_id: string;
   worker_runtimes: NormalizedWorkerRuntimeItem[];
   tool_approval_model: string | null;
+  guardrail?: import('@nano/product-contracts').GuardrailStatus | null;
 }> {
   requireOwnedNode(ctx, nodeId, ownerId);
   if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
@@ -242,7 +289,7 @@ export async function updateNodeRuntimeSettings(
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Node runtime settings update timed out'), { statusCode: 504 })),
-    15_000,
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
   );
   try {
     const response = await ctx.gateway.request(nodeId, 'node.runtime_settings.update', payload, controller.signal);
@@ -261,9 +308,77 @@ export async function updateNodeRuntimeSettings(
       node_id: nodeId,
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
       tool_approval_model: response.tool_approval_model ?? null,
+      ...(response.guardrail !== undefined ? { guardrail: response.guardrail } : {}),
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'runtime_settings_timeout', message: 'Node runtime settings update timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'runtime_settings_timeout', message: 'Node runtime settings update timed out' });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Run a read-only dry-run probe for a custom ACP worker on an owned online node without persisting config. */
+export async function probeNodeAcpWorker(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  raw: unknown,
+): Promise<{ node_id: string; probe: CustomAcpWorkerProbeResult }> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  let normalized: ReturnType<typeof normalizeCustomAcpWorkerProbe>;
+  try {
+    normalized = normalizeCustomAcpWorkerProbe(raw);
+  } catch (error) {
+    fail(422, {
+      code: 'invalid_acp_worker',
+      message: error instanceof Error ? error.message : 'Invalid custom ACP worker probe configuration',
+    });
+  }
+  const payload: NodeInput<'node.acp_workers.probe'> = normalized;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Custom ACP worker probe timed out'), { statusCode: 504 })),
+    CLI_PROBE_REQUEST_TIMEOUT_MS,
+  );
+  try {
+    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.probe', payload, controller.signal);
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    if ('error_code' in response && response.error_code && !response.probe) {
+      const code = response.error_code;
+      const message = response.message || 'Failed to probe custom ACP worker';
+      if (code === 'invalid_acp_worker') fail(422, { code, message });
+      if (code === 'node_updating') fail(409, { code, message });
+      fail(502, { code, message });
+    }
+    const rawProbe = response.probe;
+    if (!isRecord(rawProbe)) {
+      fail(502, { code: 'invalid_acp_worker_probe_response', message: 'Node returned an invalid custom ACP probe result' });
+    }
+    const parsed = customAcpWorkerProbeResultSchema.safeParse({
+      ...rawProbe,
+      available_modes: normalizeCustomAcpModeOptions(rawProbe.available_modes) ?? [],
+    });
+    if (!parsed.success) {
+      fail(502, { code: 'invalid_acp_worker_probe_response', message: 'Node returned an invalid custom ACP probe result' });
+    }
+    return { node_id: nodeId, probe: parsed.data };
+  } catch (error) {
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'acp_worker_probe_timeout', message: 'Custom ACP worker probe timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -326,7 +441,12 @@ export async function upsertNodeAcpWorker(
       catalog_item: catalogItem,
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker save timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker save timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -354,7 +474,7 @@ export async function deleteNodeAcpWorker(
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker delete timed out'), { statusCode: 504 })),
-    15_000,
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
   );
   try {
     const response = await ctx.gateway.request(nodeId, 'node.acp_workers.delete', { runtime_id: runtimeId }, controller.signal);
@@ -375,7 +495,61 @@ export async function deleteNodeAcpWorker(
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Ensure the macOS desktop control component is running on an owned online node and invalidate its catalog cache. */
+export async function ensureNodeDesktopControl(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  raw?: unknown,
+): Promise<{
+  node_id: string;
+  desktop_permissions: DesktopPermissions;
+  recovered: boolean;
+}> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  const repair = isRecord(raw) && typeof raw.repair === 'boolean' ? raw.repair : true;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Desktop control recovery timed out'), { statusCode: 504 })),
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
+  );
+  try {
+    const response = await ctx.gateway.request(
+      nodeId,
+      'node.desktop_control.ensure',
+      { repair },
+      controller.signal,
+    );
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    catalogReads(ctx).invalidateNode(nodeId);
+    return {
+      node_id: nodeId,
+      desktop_permissions: response.desktop_permissions,
+      recovered: response.recovered === true,
+    };
+  } catch (error) {
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'desktop_control_timeout', message: 'Desktop control recovery timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);

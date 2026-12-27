@@ -192,7 +192,7 @@ final class ChatConnectionRecoveryUITests: XCTestCase {
     private func shortTailLeaves(_ root: any XCUIElementSnapshot, marker: String) -> [any XCUIElementSnapshot] {
         let children = root.children.flatMap { shortTailLeaves($0, marker: marker) }
         if !children.isEmpty { return children }
-        return root.elementType == .staticText && root.label.contains(marker) ? [root] : []
+        return (root.elementType == .staticText || root.elementType == .textView) && root.label.contains(marker) ? [root] : []
     }
 
     private func requireShortChats(_ sample: ShortSnapshot, baseline: ShortSnapshot) throws {
@@ -226,11 +226,11 @@ final class ChatConnectionRecoveryUITests: XCTestCase {
     private func historyAnchor() throws -> XCUIElement {
         let viewport = driver.viewport
         let marker = #"(H763-(?!300)[0-9]{3} · .*|引用块 (?!300)[0-9]{3}：.*|fixture_763_(?!300)[0-9]{3})"#
-        let candidates = driver.app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", marker))
+        let candidates = NativeChatFixture.messageLabels(in: driver.app).matching(NSPredicate(format: "label MATCHES %@", marker))
         for element in candidates.allElementsBoundByIndex {
             guard let snapshot = try? element.snapshot(), !snapshot.frame.isEmpty,
                   viewport.contains(snapshot.frame) else { continue }
-            return driver.app.staticTexts.matching(NSPredicate(format: "label == %@", snapshot.label)).firstMatch
+            return NativeChatFixture.messageLabels(in: driver.app).matching(NSPredicate(format: "label == %@", snapshot.label)).firstMatch
         }
         driver.capture("long-outage-no-history-anchor", tree: true)
         throw NSError(domain: "ChatConnectionRecovery", code: 1,

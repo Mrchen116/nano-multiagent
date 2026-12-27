@@ -39,6 +39,10 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   if (tables.has("pa_source_events")) {
     addColumn("pa_source_events", "dedupe_key", "TEXT");
   }
+  if (tables.has("agent_work_events")) {
+    addColumn("agent_work_events", "canonical_seq", "INTEGER");
+    addColumn("agent_work_events", "identity_sha256", "TEXT");
+  }
   db.exec("DROP TRIGGER IF EXISTS personal_observation_event; DROP TRIGGER IF EXISTS personal_membership_revoked; DROP VIEW IF EXISTS owner_direct_agent_messages");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
 
@@ -255,7 +259,6 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       `);
     });
     migrate("agent-worker-policy-v1", () => {
-      addColumn("agent_profiles", "execution_mode", "TEXT NOT NULL DEFAULT 'super'");
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
     migrate("agent-main-runtime-v1", () => {
@@ -325,6 +328,11 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       const wasOpen = Boolean(firstHuman) && !soloMode && (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
       db.prepare('INSERT INTO team_settings(singleton,name,public_application_enabled,updated_at) VALUES(1,NULL,?,?)')
         .run(wasOpen ? 1 : 0, new Date().toISOString());
+    });
+    // Backfill execution_mode under its own immutable migration version for DBs
+    // that had already recorded agent-worker-policy-v1 before execution_mode existed.
+    migrate("agent-execution-mode-v1", () => {
+      addColumn("agent_profiles", "execution_mode", "TEXT NOT NULL DEFAULT 'super'");
     });
     db.exec("COMMIT");
   } catch (error) {

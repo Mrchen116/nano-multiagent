@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "../i18n";
+import { copyText as copyTextToClipboard } from "../clipboard";
 
 type CopyAttempt = { key: string; value: string; status: "pending" | "copied" | "failed" };
 
@@ -11,12 +12,8 @@ export function useClipboardWrite() {
   async function copyText(key: string, value: string) {
     const request: CopyAttempt = { key, value, status: "pending" };
     setAttempt(request);
-    try {
-      await navigator.clipboard.writeText(value);
-      setAttempt(current => current === request ? { ...request, status: "copied" } : current);
-    } catch {
-      setAttempt(current => current === request ? { ...request, status: "failed" } : current);
-    }
+    const copied = await copyTextToClipboard(value);
+    setAttempt(current => current === request ? { ...request, status: copied ? "copied" : "failed" } : current);
   }
 
   useEffect(() => {

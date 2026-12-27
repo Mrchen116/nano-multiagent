@@ -13,6 +13,13 @@ export function computerVersion(node: NodeSettingsProfile) {
   return version && /^[a-f0-9]{40}$/.test(version) ? version.slice(0, 8) : version || '—';
 }
 
+/** Format a concise version label with a `v` prefix only for semver-like numeric versions. */
+export function formatVersionBadge(version: string | undefined, zh: boolean): string | null {
+  if (!version || version === '—') return null;
+  if (version === 'source') return zh ? '源码' : 'source';
+  return /^\d/.test(version) ? `v${version}` : version;
+}
+
 /** Keep the list's last connection time brief; details show the exact timestamp. */
 export function lastSeenTime(timestamp: string, language: string) {
   const minutes = Math.max(0, Math.floor((Date.now() - new Date(timestamp).getTime()) / 60000));

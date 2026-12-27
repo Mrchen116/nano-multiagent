@@ -1,6 +1,7 @@
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MemoryConsolidationRole } from './memory-documents.js';
+import { sameCanonicalPath } from './role-document.js';
 
 /** Host-maintained on-demand Markdown catalog at the formal memory root. */
 export const MEMORY_INDEX_FILENAME = '_index.md';
@@ -173,11 +174,12 @@ function catalogDirectoriesForRole(role: MemoryConsolidationRole): readonly { di
 }
 
 async function collectCatalogMarkdown(root: string, topDirs: readonly string[]): Promise<string[]> {
+  const realRoot = await realpath(root).catch(() => root);
   const results: string[] = [];
   const walk = async (directory: string) => {
     let entries;
     try {
-      entries = await readdir(join(root, directory), { withFileTypes: true });
+      entries = await readdir(join(realRoot, directory), { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
@@ -186,11 +188,11 @@ async function collectCatalogMarkdown(root: string, topDirs: readonly string[]):
       if (item.name.startsWith('.')) continue;
       const rel = `${directory}/${item.name}`;
       if (rel === SIGNALS_PATH) continue;
-      const abs = join(root, rel);
+      const abs = join(realRoot, rel);
       if (item.isDirectory()) {
         await walk(rel);
       } else if (item.isFile() && rel.endsWith('.md')) {
-        const isReal = await realpath(abs).then(real => real === abs, () => false);
+        const isReal = await realpath(abs).then(real => sameCanonicalPath(real, abs), () => false);
         if (isReal) results.push(rel);
       }
     }

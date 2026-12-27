@@ -1,5 +1,6 @@
 import { renameWithRetry } from './platform-io.js';
-import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
+import { sameCanonicalPath } from '@nano/cli-runtime';
+import {definitionsForRole, normalizeLegacyScheduleTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import { readFile, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,6 +10,7 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
+import { resolveEffectiveGuardrailReviewer, resolveGuardrailStatus } from './guardrail-service.js';
 import type {
   AgentConfiguration,
   AgentWorkerPolicy,
@@ -16,6 +18,7 @@ import type {
   AgentWorkspaceWitness,
   CustomAcpWorkerRuntime,
   CustomAcpWorkerUpsertInput,
+  GuardrailStatus,
   MainAgentRuntime,
   ResolvedAcpWorkerLaunchConfig,
   WorkerRuntime,
@@ -92,20 +95,7 @@ export async function writeAcpWorkerSecrets(ownerRoot: string, secrets: AcpWorke
 }
 
 /** Compute a deterministic SHA-256 fingerprint for a resolved ACP worker launch configuration. */
-export function acpWorkerConfigFingerprint(launch: ResolvedAcpWorkerLaunchConfig): string {
-  const sortedEnv = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        id: launch.id,
-        command: launch.command,
-        args: launch.args,
-        mode: launch.mode ?? null,
-        env: sortedEnv,
-      }),
-    )
-    .digest('hex');
-}
+export { acpWorkerConfigFingerprint } from '@nano/cli-runtime';
 
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
@@ -141,7 +131,15 @@ export class NodeConfiguration {
   }
   private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
-    const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;const config=new NodeConfiguration(path,value);
+    const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;
+    if (!value.llm || typeof value.llm !== 'object') {
+      value.llm = { default_model: '', providers: [] };
+    } else {
+      if (typeof value.llm.default_model !== 'string') value.llm.default_model = '';
+      if (!Array.isArray(value.llm.providers)) value.llm.providers = [];
+    }
+    if (!Array.isArray(value.agents)) value.agents = [];
+    const config=new NodeConfiguration(path,value);
     const allowedCustom = config.allowedCustomRuntimeIds(value);
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
@@ -150,8 +148,16 @@ export class NodeConfiguration {
         throw new Error(`Unmigrated skills_selection_mode (${String(agent.skills_selection_mode)}) for agent ${agent.agent_id} in ${path}; run refactor-881 one-time migration`);
       }
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
-      if (!deletions.has(agent.agent_id)) await mkdir(agent.workspace_root,{recursive:true});
+      if (!deletions.has(agent.agent_id)) {
+        await mkdir(agent.workspace_root,{recursive:true});
+        await mkdir(config.agentSkillsDir(agent.agent_id),{recursive:true});
+      }
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
+      if (Array.isArray(agent.tool_allowlist)) {
+        agent.tool_allowlist = normalizeLegacyScheduleTools(
+          agent.tool_allowlist.filter((item): item is string => typeof item === 'string'),
+        );
+      }
       // Strip retired feature keys without synthesizing dreaming:true into canonical config;
       // runtime() defaults dreaming to true so fingerprints remain symmetric with IM mirrors.
       agent.features=canonicalAgentConfiguration(agent).features;
@@ -266,6 +272,14 @@ export class NodeConfiguration {
   agentHome(agentId: string): string {
     return resolve(this.ownerRoot, 'agents', agentId);
   }
+  /** Resolve the Agent-private skills root (`~/.nanoassistant/agents/<agentId>/skills`). */
+  agentSkillsDir(agentId: string): string {
+    return resolve(this.agentHome(agentId), 'skills');
+  }
+  /** Resolve the node-managed shared ecosystem tools directory (`~/.nanoassistant/tools`). */
+  sharedToolsRoot(): string {
+    return resolve(this.ownerRoot, 'tools');
+  }
   /** Resolve the node-managed read-only builtin skills root (`~/.nanoassistant/builtin-skills`). */
   builtinSkillsRoot(): string {
     return resolve(this.ownerRoot, 'builtin-skills');
@@ -290,7 +304,17 @@ export class NodeConfiguration {
     if (!this.policies.has(key)) this.policies.set(key, readApproval(this.ownerRoot));
     return { ...this.policies.get(key)! };
   }
-  private sharedSkillRoots(personal = false): NonNullable<AgentConfiguration['skillRoots']> {
+  /** Authoritative node-level independent AI safety review (LLM Gate) status. */
+  guardrailStatus(): GuardrailStatus {
+    return resolveGuardrailStatus(this.value.llm);
+  }
+
+  /** Effective `{ provider, model }` route for node-level LLM Gate reviews, or null when zero APIs exist. */
+  effectiveGuardrailReviewer(): { provider: string; model: string } | null {
+    return resolveEffectiveGuardrailReviewer(this.value.llm);
+  }
+
+  private sharedSkillRoots(personal = false, workMode: 'global' | 'single_thread' = 'global'): NonNullable<AgentConfiguration['skillRoots']> {
     const builtinRoot = this.builtinSkillsRoot();
     return [
       { path: join(homedir(), '.agents', 'skills'), source: 'global', audience: 'shared' },
@@ -298,6 +322,7 @@ export class NodeConfiguration {
       { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
       { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
       { path: join(builtinRoot, 'computer'), source: 'builtin', audience: 'computer_use' },
+      ...(workMode === 'single_thread' ? [{ path: join(builtinRoot, 'single-thread'), source: 'builtin' as const, audience: 'shared' as const }] : []),
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'root_only' as const }] : []),
     ];
   }
@@ -306,6 +331,9 @@ export class NodeConfiguration {
     const mainRuntime: MainAgentRuntime = canonical.main_runtime ?? 'dsh';
     const workspace = agent.workspace_root!;
     const agentHome = this.agentHome(agent.agent_id);
+    const agentSkillsDir = this.agentSkillsDir(agent.agent_id);
+    const sharedToolsRoot = this.sharedToolsRoot();
+    const resolvedWorkMode: 'global' | 'single_thread' = (agent.work_mode as AgentConfiguration['mode']) === 'global' ? 'global' : 'single_thread';
     const enabledRuntimes = this.enabledWorkerRuntimes();
     const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? defaultWorkerRuntimeFor(enabledRuntimes);
 
@@ -321,6 +349,7 @@ export class NodeConfiguration {
       return {
         agentId: agent.agent_id,
         agentHome,
+        sharedToolsRoot,
         mainRuntime,
         ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
         workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
@@ -328,7 +357,7 @@ export class NodeConfiguration {
         executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy,
         displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id),
         workspace: agent.workspace_root!,
-        mode: (agent.work_mode as AgentConfiguration['mode']) || 'single_thread',
+        mode: resolvedWorkMode,
         executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
         ...(canonical.personal_agent ? { personal: canonical.personal_agent } : {}),
         revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }),
@@ -340,14 +369,16 @@ export class NodeConfiguration {
         collaborationScope: canonical.collaboration_scope,
         workflow: { sizeGuideline: String(this.value.agents.find(item => item.agent_id === agent.agent_id)?.workflow_size_guideline ?? 'medium') },
         approval: { ...this.inheritedApproval(workspace), enabled: false },
+        guardrailEnabled: this.guardrailStatus().enabled,
         knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
         toolAllowlist: agent.tool_allowlist === undefined ? undefined : canonical.tool_allowlist,
         extensions: { global: join(this.ownerRoot, 'plugins', 'plugins.json'), agent: join(agentHome, 'plugins', 'plugins.json') },
         skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
         skillRoots: [
           { path: join(agent.workspace_root!, '.agents', 'skills'), source: 'project', audience: 'shared' },
+          { path: agentSkillsDir, source: 'agent', audience: 'shared' },
           ...['.claude', '.codex'].map(dir => ({ path: join(agent.workspace_root!, dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
-          ...this.sharedSkillRoots(Boolean(canonical.personal_agent)),
+          ...this.sharedSkillRoots(Boolean(canonical.personal_agent), resolvedWorkMode),
         ],
       };
     }
@@ -375,7 +406,7 @@ export class NodeConfiguration {
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
-    return { agentId: agent.agent_id, agentHome, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
+    return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
@@ -389,14 +420,15 @@ export class NodeConfiguration {
       }),
       features: {dreaming:true,...canonical.features}, collaborationScope: canonical.collaboration_scope,
       workflow: {sizeGuideline: String(this.value.agents.find(item=>item.agent_id===agent.agent_id)?.workflow_size_guideline ?? 'medium')},
-      approval, knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
+      approval, guardrailEnabled: true, knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
       toolAllowlist: agent.tool_allowlist === undefined ? undefined : canonical.tool_allowlist,
       extensions: { global: join(this.ownerRoot, 'plugins', 'plugins.json'), agent: join(agentHome, 'plugins', 'plugins.json') },
       skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
       skillRoots: [
         { path: join(agent.workspace_root!, '.agents', 'skills'), source: 'project', audience: 'shared' },
+        { path: agentSkillsDir, source: 'agent', audience: 'shared' },
         ...['.claude', '.codex'].map(dir => ({ path: join(agent.workspace_root!, dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
-        ...this.sharedSkillRoots(Boolean(canonical.personal_agent)),
+        ...this.sharedSkillRoots(Boolean(canonical.personal_agent), resolvedWorkMode),
       ],
     };
   }
@@ -535,7 +567,7 @@ export class NodeConfiguration {
     if (candidate.personal_agent && (candidate.personal_agent.ownerId !== this.value.node.user_id || candidate.work_mode !== 'global')) throw new Error('Personal Agent must belong to this node owner and use global mode');
     if (previous && previous.work_mode !== candidate.work_mode) throw new Error('Work mode is immutable');
     const workspace = candidate.workspace_root || previous?.workspace_root || this.defaultWorkspace(candidate.agent_id);
-    if (previous?.work_mode === 'global' && resolve(workspace) !== resolve(previous.workspace_root!)) throw new Error('Global Agent workspace is immutable');
+    if (previous?.work_mode === 'global' && !sameCanonicalPath(resolve(workspace), resolve(previous.workspace_root!))) throw new Error('Global Agent workspace is immutable');
     const legacy = this.runtime({...candidate, workspace_root:workspace}).knowledge?.memoryMode === 'legacy';
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
     const invalid = validateCapabilities(candidate, {features: definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode, mainRuntime).filter(feature => feature.key !== 'dreaming' || !legacy)});
@@ -607,14 +639,16 @@ export class NodeConfiguration {
   private async exclusiveWorkspace(agentId:string,pending:CanonicalAgentConfiguration[]):Promise<AgentWorkspaceWitness|undefined> {
     const agent = this.value.agents.find(item=>item.agent_id===agentId);
     const created = agent?.workspace_deletion_identity as AgentWorkspaceWitness | undefined;
-    if (!created || !agent || !created.witness || await realpath(agent.workspace_root).catch(()=>undefined)!==created.path) return;
+    const realWorkspace = agent ? await realpath(agent.workspace_root).catch(()=>undefined) : undefined;
+    if (!created || !agent || !created.witness || !realWorkspace || !sameCanonicalPath(realWorkspace, created.path)) return;
     const current = await workspaceIdentity(created.path);
     if (current?.witness!==created.witness) return;
     const other = [...this.value.agents,...pending].filter(item=>item.agent_id!==agentId).map(item=>item.workspace_root);
     other.push(
-      ...this.sharedSkillRoots(true).map(root=>root.path),
+      ...this.sharedSkillRoots(true, 'single_thread').map(root=>root.path),
       join(this.ownerRoot,'agents'),
       join(this.ownerRoot,'builtin-skills'),
+      join(this.ownerRoot,'tools'),
       join(this.ownerRoot,'skills'),
       join(this.ownerRoot,'plugins'),
       join(this.ownerRoot,'plugins.json'),
@@ -669,10 +703,10 @@ export class NodeConfiguration {
       const entry = await lstat(stash).catch(error => { if (error.code === 'ENOENT') return; throw error; });
       if (entry) {
         if ((await workspaceIdentity(stash))?.witness !== workspace.witness) throw new Error('Unexpected workspace cleanup directory');
-        await rm(stash, {recursive:true, force:true});
+        await rm(stash, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
       }
     }
-    await rm(homeStash, { recursive: true, force: true });
+    await rm(homeStash, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 
   /** A persistent version also fences key-only edits and survives node restarts. */
@@ -698,7 +732,9 @@ export class NodeConfiguration {
       return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
-    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) throw new ModelSetupError('in_use', 'This model is used for tool approvals. Change the node approval model before removing it.');
+    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) {
+      throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');
+    }
   }
   /** Commit a verified model edit in the same queue as Agent writes.
    *
@@ -710,11 +746,16 @@ export class NodeConfiguration {
   persistModels(llm: ModelConfiguration, revision = this.modelRevision, effect?: {apply(): Promise<void>; rollback(): Promise<void>}): Promise<void> {
     const task = this.persistence.then(async () => {
       this.assertModelUpdate(llm, revision);
-      // Preserve authoritative tool_approval_model from the serialized queue so concurrent runtime-settings edits are never clobbered by an older pre-probe draft.
+      // Preserve authoritative tool_approval_model from the serialized queue when still registered;
+      // clear it automatically when removing the very last LLM API on the computer.
       const nextRevision = randomUUID();
       const next: ModelConfiguration = { ...llm, revision: nextRevision };
-      if (this.value.llm.tool_approval_model) next.tool_approval_model = this.value.llm.tool_approval_model;
-      else delete next.tool_approval_model;
+      const nextModelNames = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
+      if (this.value.llm.tool_approval_model && nextModelNames.has(this.value.llm.tool_approval_model)) {
+        next.tool_approval_model = this.value.llm.tool_approval_model;
+      } else {
+        delete next.tool_approval_model;
+      }
       try {
         await effect?.apply();
         await this.writeFile({ ...this.value, llm: next });
@@ -1084,6 +1125,7 @@ export class NodeConfiguration {
     else if (previous?.workspace_root!==agent.workspace_root) delete agent.workspace_deletion_identity;
     const agents = this.value.agents.filter(item => item.agent_id !== candidate.agent_id).concat(agent);
     await mkdir(agent.workspace_root, { recursive: true });
+    await mkdir(this.agentSkillsDir(agent.agent_id), { recursive: true });
     await this.writeFile({ ...this.value, agents });
     this.value.agents = agents;
   }
@@ -1095,7 +1137,8 @@ export class NodeConfiguration {
 
 async function workspaceIdentity(path:string):Promise<AgentWorkspaceWitness|undefined> {
   const entry=await lstat(path,{bigint:true}).catch(error=>{if(error.code==='ENOENT')return undefined;throw error;});
-  if (!entry?.isDirectory() || await realpath(path)!==path) return;
+  const real = entry?.isDirectory() ? await realpath(path).catch(()=>undefined) : undefined;
+  if (!entry?.isDirectory() || !real || !sameCanonicalPath(real, path)) return;
   return {path,witness:`${entry.dev}:${entry.ino}:${entry.birthtimeNs}`};
 }
 

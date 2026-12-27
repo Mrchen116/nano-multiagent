@@ -1,4 +1,5 @@
-import { mkdtemp, writeFile, readFile, rm, realpath } from "node:fs/promises";
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtemp, readFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -10,9 +11,9 @@ it("preserves the four existing fixed-command contracts and rejects invalid URLs
   const home = await mkdtemp(join(tmpdir(), "nano-social-"));
   const tools = new Map<string, ToolDefinition>();
   try {
-    const executable = join(home, "reader");
-    await writeFile(
-      executable,
+    const script = join(home, "reader");
+    const executable = writeCliFixture(
+      script,
       `#!${process.execPath}
 const fs = require('node:fs'); const args = process.argv.slice(2); fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
 if(args[0] === 'twitter') console.log(JSON.stringify([{id: '123', author: 'Owner', url: 'https://x.com/Owner/status/123', text: 'single X post', created_at: 'today'}]));
@@ -20,7 +21,6 @@ else if(args[0] === 'xiaohongshu') console.log(JSON.stringify([{field: 'title', 
 else if(args[0] === 'download') { fs.writeFileSync('123.mp4', 'fixture'); console.log(JSON.stringify({ok: true, download: {path: process.cwd() + '/123.mp4', size_bytes: 7, sha256: 'a'.repeat(64)}})); }
 else console.log(JSON.stringify({ok: true, work: {id: '123', canonical_url: args[1], author: {nickname: 'reader'}, media: {type: 'video', available: true}, text: 'video body'}}));
 `,
-      { mode: 0o755 },
     );
     apply(
       {
@@ -98,10 +98,9 @@ else console.log(JSON.stringify({ok: true, work: {id: '123', canonical_url: args
     expect(
       await execute("read_x_post", "https://x.com/Owner/status/456"),
     ).toMatchObject({ ok: false, error: { code: "item_mismatch" } });
-    await writeFile(
-      executable,
+    writeCliFixture(
+      script,
       `#!${process.execPath}\nrequire('node:fs').writeFileSync('reader.pid', String(process.pid)); setInterval(() => {}, 1000);\n`,
-      { mode: 0o755 },
     );
     const abort = new AbortController();
     const pending = execute(

@@ -1,6 +1,6 @@
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { desktopScopedKey } from "../../desktop/desktop-context";
-import { confirmMessageDelivery } from "./delivery-receipts";
+import { confirmMessageDelivery, confirmMessageDeliveryIds } from "./delivery-receipts";
 import { authFetch, authFetchJson } from "../../features/auth/auth-fetch";
 import { ensureFreshSession } from "../../features/auth/auth-session";
 import { accountEnabled, useAuthStore } from "../../features/auth/auth-store";
@@ -11,6 +11,7 @@ import {
   type UserStreamSocket,
   type UserStreamSubscriber
 } from "./user-stream-runtime";
+import { createBrowserTabCoordinationProvider } from "./tab-coordinator";
 
 export type { UserStreamEvent, UserStreamSubscriber };
 export type { UserStreamConnectionStatus, UserStreamSync } from "./user-stream-runtime";
@@ -23,6 +24,12 @@ async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
   if (response.status === 429) {
     const seconds = Number(response.headers.get("Retry-After"));
     throw new UserStreamCooldownError(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
+  }
+  if (response.status === 503) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      throw new UserStreamCooldownError(seconds);
+    }
   }
   if (!response.ok) throw new Error("Real-time session unavailable");
   const {ticket} = op.decode(await response.json());
@@ -50,10 +57,14 @@ const runtime = createUserStreamRuntime({
   },
   writeCursor: (userId, cursor) => window.sessionStorage.setItem(desktopScopedKey(`${CURSOR_PREFIX}${userId}`), String(cursor)),
   sync: async () => {
+    const viewer = useAuthStore.getState().user?.id;
     const op = chatRelayHttp.syncCursor.request({query:{view:"cursor"}});
     const result = op.decode(await authFetchJson(op.path,op.init));
     if (!Number.isFinite(result.max_event_id) || result.max_event_id < 0) {
       throw new Error("GET /im/v1/sync returned an invalid max_event_id");
+    }
+    if (viewer && useAuthStore.getState().user?.id === viewer) {
+      confirmMessageDeliveryIds(result.pending_receipt_message_ids);
     }
     return { maxEventId: result.max_event_id, contactsRevision: result.contacts_revision, executionCleanupRevisions: result.execution_cleanup_revisions };
   },
@@ -62,7 +73,8 @@ const runtime = createUserStreamRuntime({
     // Company suspension revokes this session even when the personal account remains usable.
     useAuthStore.getState().clear();
   },
-  resolveUrl: resolveUserStreamUrl
+  resolveUrl: resolveUserStreamUrl,
+  tabCoordination: createBrowserTabCoordinationProvider((userId) => desktopScopedKey(`im:user_stream:${userId}`)),
 });
 
 export function subscribeUserStream(subscriber: UserStreamSubscriber): () => void {

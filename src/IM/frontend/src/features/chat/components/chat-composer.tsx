@@ -236,6 +236,10 @@ export interface ChatComposerProps {
   mentionCandidates: MentionCandidate[];
   slashSkills?: SlashSkillCandidate[];
   slashCommands?: SlashCommandCandidate[];
+  /** Known `single_thread` agent IDs; when omitted, `/new` remains enabled for standalone callers. */
+  singleThreadAgentIds?: ReadonlySet<string>;
+  /** Active non-deleted agent IDs participating in this conversation. */
+  conversationAgentIds?: readonly string[];
   renderReplyPreview(reply: ReplyReference): ReactNode;
   onDraftPatch(patch: Partial<ComposerSnapshot>): void;
   onAddFiles(files: File[]): void;
@@ -276,6 +280,8 @@ export function ChatComposer({
   mentionCandidates,
   slashSkills = [],
   slashCommands = [],
+  singleThreadAgentIds,
+  conversationAgentIds = [],
   renderReplyPreview,
   onDraftPatch,
   onAddFiles,
@@ -384,13 +390,21 @@ export function ChatComposer({
       resolvedTaskLinks,
     ],
   );
+  const allowNewCommand = useMemo(() => {
+    if (!singleThreadAgentIds) return true;
+    if (rawSlashMatch && rawSlashMatch.leadingAgentIds.length > 0) {
+      return rawSlashMatch.leadingAgentIds.some((id) => singleThreadAgentIds.has(id));
+    }
+    if (rawSlashMatch?.hasLeadingMention) return false;
+    return conversationAgentIds.some((id) => singleThreadAgentIds.has(id));
+  }, [singleThreadAgentIds, rawSlashMatch, conversationAgentIds]);
   const directControlCommand = Boolean(
     rawSlashMatch &&
       !rawSlashMatch.skillMode &&
       rawSlashMatch.end === draft.trimEnd().length &&
       currentSelection.start === draft.trimEnd().length &&
       (rawSlashMatch.prefix === "stop" ||
-        rawSlashMatch.prefix === "new" ||
+        (rawSlashMatch.prefix === "new" && allowNewCommand) ||
         rawSlashMatch.prefix === "compact"),
   );
   const slashMatch = directControlCommand ? null : rawSlashMatch;
@@ -409,9 +423,10 @@ export function ChatComposer({
               compact: t("chat.slash.compactDesc"),
             },
             leadingAgentId: slashMatch.leadingAgentId,
+            allowNewCommand,
           })
         : [],
-    [slashMatch, slashSkills, slashCommands, isGroup, t],
+    [slashMatch, slashSkills, slashCommands, isGroup, allowNewCommand, t],
   );
   const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
@@ -1103,11 +1118,12 @@ export function ChatComposer({
       pasteComposerFiles(event, onAddFiles);
       return;
     }
-    const pastedText =
+    const rawPastedText =
       typeof event.clipboardData?.getData === "function"
         ? (event.clipboardData.getData("text/plain") ?? "")
         : "";
-    if (!pastedText) return;
+    if (!rawPastedText) return;
+    const pastedText = rawPastedText.replace(/\r\n?/g, "\n");
     const el = event.currentTarget;
     const selStart = el.selectionStart ?? currentSelection.start;
     const selEnd = el.selectionEnd ?? currentSelection.end;
@@ -1244,21 +1260,23 @@ export function ChatComposer({
             </div>
           )}
           <div className="chat-pane-composer-row">
-            <ComposerAttachmentButton onAdd={onAddFiles} disabled={disabled} />
-            <button
-              ref={emojiTriggerRef}
-              type="button"
-              className={`chat-composer-emoji-btn${emojiOpen ? " chat-composer-emoji-btn--active" : ""}`}
-              title={t("chat.emoji.buttonLabel")}
-              aria-label={t("chat.emoji.buttonLabel")}
-              aria-expanded={emojiOpen}
-              aria-haspopup="dialog"
-              data-testid="composer-emoji-trigger"
-              disabled={disabled}
-              onClick={() => setEmojiOpen((prev) => !prev)}
-            >
-              <Smile size={18} aria-hidden="true" />
-            </button>
+            <div className="chat-composer-leading-actions">
+              <ComposerAttachmentButton onAdd={onAddFiles} disabled={disabled} />
+              <button
+                ref={emojiTriggerRef}
+                type="button"
+                className={`chat-composer-emoji-btn${emojiOpen ? " chat-composer-emoji-btn--active" : ""}`}
+                title={t("chat.emoji.buttonLabel")}
+                aria-label={t("chat.emoji.buttonLabel")}
+                aria-expanded={emojiOpen}
+                aria-haspopup="dialog"
+                data-testid="composer-emoji-trigger"
+                disabled={disabled}
+                onClick={() => setEmojiOpen((prev) => !prev)}
+              >
+                <Smile size={18} aria-hidden="true" />
+              </button>
+            </div>
             <EmojiPicker
               open={emojiOpen && !disabled}
               isMobile={isMobile}
@@ -1290,6 +1308,7 @@ export function ChatComposer({
                 isGroup={isGroup}
                 isMobile={isMobile}
                 leadingAgentId={slashMatch.leadingAgentId}
+                allowNewCommand={allowNewCommand}
                 ownerInputRef={inputRef}
                 onSelect={handleSlashSelect}
                 onClose={() => onDraftPatch({ slashDismissed: true })}

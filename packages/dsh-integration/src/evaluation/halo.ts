@@ -1,9 +1,11 @@
-import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
+import { evaluationEndpoint, closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
+import { resolveWindowsSystemRoot } from '@nano/cli-runtime';
 import {
   approvalDefaults,
   type AgentConfiguration as ProductConfiguration,
@@ -11,9 +13,11 @@ import {
   type SessionBinding,
 } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../client.js';
+import { WINDOWS_RM_RETRY_OPTIONS } from '../fs-retry.js';
+import { terminateRuntimeTree } from '../runtime-health.js';
 import type { HaloAppServerSpec, HaloRuntimeStage } from './halo-runtime.js';
 import {
-  denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct,
+  denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct, startEvaluationClient,
   type EvaluationProductCallbacks, type EvaluationProductInput,
 } from './product-host.js';
 
@@ -227,7 +231,13 @@ export class NanoHaloEvaluationController {
     const shutdownAll = () => {
       for (const client of this.active) {
         try {
-          client.process.kill('SIGTERM');
+          const pid = client.process.pid;
+          if (process.platform === 'win32' && pid) {
+            const taskkill = win32.join(resolveWindowsSystemRoot(), 'System32', 'taskkill.exe');
+            spawnSync(taskkill, ['/pid', String(pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+          } else {
+            client.process.kill('SIGTERM');
+          }
         } catch { /* ignore */ }
       }
     };
@@ -271,16 +281,15 @@ export class NanoHaloEvaluationController {
     await rm(join(home, 'runtime.json'), { force: true });
 
     const socketDir = await mkdtemp(join(tmpdir(), 'nhalo-'));
-    const socketPath = join(socketDir, 'control');
-    const runtimePluginPath = new URL('./halo-runtime.js', import.meta.url).pathname;
+    const endpoint = evaluationEndpoint(socketDir);
     await prepareProfile(home, [
       ...this.options.providerPatch,
       {
         insert: [{
           id: 'nano-halo-evaluation',
-          name: runtimePluginPath,
+          name: '@nano/dsh-integration/evaluation/halo-runtime',
           config: {
-            socket: socketPath,
+            socket: endpoint.path,
             workspace,
             agentId: params.identity.agentId,
             ownerId: params.identity.ownerId,
@@ -368,7 +377,7 @@ export class NanoHaloEvaluationController {
       cwd: workspace,
     };
 
-    const client = new RuntimeClient({ home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
+    const client = startEvaluationClient(endpoint, { home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
     const { deliveries, deliver } = evaluationDeliveries(dir, 2);
     const product = this.options.createProduct({
       configuration,
@@ -398,8 +407,15 @@ export class NanoHaloEvaluationController {
     const shutdown = async () => {
       if (control) { try { closeEvaluationControl(control); } catch { /* ignore */ } }
       try { await product.close(); } catch { /* ignore */ }
-      try { await client.shutdown(); } catch { /* ignore */ }
-      await rm(socketDir, { recursive: true, force: true }).catch(() => {});
+      try {
+        await client.shutdown();
+      } catch {
+        const pid = client.process.pid;
+        if (process.platform === 'win32' && pid) {
+          await terminateRuntimeTree(pid).catch(() => {});
+        }
+      }
+      await rm(socketDir, WINDOWS_RM_RETRY_OPTIONS).catch(() => {});
     };
     try {
       await client.rpc.request('initialize', {
@@ -410,7 +426,7 @@ export class NanoHaloEvaluationController {
       });
       await client.rpc.request('runtime.timezone', { timezone: this.options.timeZone });
 
-      control = await connectEvaluationControl(socketPath, 8000);
+      control = await connectEvaluationControl(endpoint, 8000);
       const { peer } = control;
 
       const sandbox: ActiveHaloSandbox = {

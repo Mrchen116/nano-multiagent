@@ -166,6 +166,9 @@ extension IMClient {
     func refreshNodeWorkers(nodeID: String) async throws -> NodeWorkersRefreshResponse {
         try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/workers/refresh", body: EmptyResponse())
     }
+    func ensureNodeDesktopControl(nodeID: String, repair: Bool = true) async throws -> DesktopControlEnsureResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/desktop-control/ensure", body: DesktopControlEnsureRequest(repair: repair))
+    }
     func updateNodeRuntimeSettings(nodeID: String, draft: NodeRuntimeSettingsDraft) async throws -> NodeRuntimeSettingsResponse {
         try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/runtime-settings", method: "PATCH", body: draft)
     }

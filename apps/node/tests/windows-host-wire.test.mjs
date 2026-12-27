@@ -134,3 +134,40 @@ test('Windows DSH dispatch restores mixed-case names overwritten during startup'
     await rm(home, {recursive:true,force:true});
   }
 });
+
+test('local diagnostics stay on the matching owner, node and process over the real local pipe', async () => {
+  const {LocalNodeBridge} = await import('../lib/local-bridge.js');
+  const {connect} = await import('node:net');
+  const {createInterface} = await import('node:readline');
+  const root = await mkdtemp(join(tmpdir(), 'hd-'));
+  const bridge = new LocalNodeBridge({
+    configPath: join(root, 'config.yaml'), nodeId:'air', ownerId:()=> 'alice',
+    nodeEpoch:()=> 1, ready:()=>true, connected:()=>true, bindings:()=>[],runtime:{},
+    diagnostics:()=>({pid:process.pid,relay:'rejected',quarantined:2,inspections:[],debug:'private'}),
+  });
+  const read = async patch => {
+    const socket = connect(bridge.address);
+    const lines = createInterface({input:socket});
+    try {
+      socket.write(JSON.stringify({method:'local.diagnostics',id:'d',ownerId:'alice',nodeId:'air',pid:process.pid,...patch})+'\n');
+      for await(const line of lines) return JSON.parse(line);
+      throw Error('missing diagnostic response');
+    } finally {
+      lines.close();
+      socket.destroy();
+    }
+  };
+  try {
+    await bridge.start();
+    assert.deepEqual(await read({}), {ok:true,id:'d',result:{pid:process.pid,relay:'rejected',quarantined:2,inspections:[]}});
+    for(const patch of [{ownerId:'bob'},{nodeId:'other'},{pid:process.pid+1}]) {
+      const denied = await read(patch);
+      assert.equal(denied.ok,false);
+      assert.equal(denied.result,undefined);
+    }
+    assert.equal((await read({method:'local.ping'})).result.diagnostics,undefined);
+  } finally {
+    await bridge.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

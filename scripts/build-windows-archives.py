@@ -13,10 +13,12 @@ from pathlib import Path
 # Direct execution and file-based imports both need the helper next to this script.
 if __package__ == "scripts":
     from . import desktop_archive_graph as graph
+    from . import private_git_bundle as private_git
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import desktop_archive_graph as graph
+        import private_git_bundle as private_git
     finally:
         sys.path.pop(0)
 
@@ -92,28 +94,65 @@ def archive(name, entries, groups=None):
     return {"name": name, "size": path.stat().st_size, "sha256": digest(path)}
 
 
+def attach_windows_helpers(app, build_dir=BUILD):
+    """Verify and attach compiled Windows host and CLI job-runner helper executables."""
+    gateway_host = build_dir / "GatewayHost.exe"
+    if not gateway_host.is_file():
+        raise RuntimeError(
+            f"Missing compiled Windows gateway host at {gateway_host}; "
+            "compile packaging/windows-host/GatewayHost.cs before building Windows archives"
+        )
+    job_runner = build_dir / "WindowsJobRunner.exe"
+    if not job_runner.is_file():
+        raise RuntimeError(
+            f"Missing compiled Windows job runner at {job_runner}; "
+            "compile packaging/windows-host/WindowsJobRunner.cs before building Windows archives"
+        )
+    app["apps/node/lib/GatewayHost.exe"] = gateway_host
+    app["packages/cli-runtime/lib/WindowsJobRunner.exe"] = job_runner
+
+
+def attach_windows_private_git(
+    runtime: dict[str, object],
+    cache_dir: Path | None = None,
+    *,
+    explicit_dir: Path | None = None,
+) -> None:
+    """Attach minimal local-only Windows private Git (`git/git.exe` + runtime DLLs) to runtime."""
+    resolved_cache = cache_dir or (ROOT / ".cache/desktop-archives")
+    runtime.update(
+        private_git.ensure_windows_private_git(
+            resolved_cache,
+            explicit_dir=explicit_dir,
+        )
+    )
+
+
 def main():
     commit = normalize_commit_sha(os.environ.get("SOURCE_COMMIT", ""), ROOT)
     version = os.environ.get("RELEASE_VERSION") or commit
     metadata = {"source_commit": commit, "updater_protocol": 1, "data_epoch": 1}
+    release_meta = {**metadata, "bundled_private_git": True}
     OUT.mkdir(parents=True, exist_ok=True)
     app, runtime, groups = build_graph()
     app.update(graph.tracked_release_assets(ROOT))
     app.update(
         {
             "package.json": ROOT / "package.json",
-            ".nano-release.json": encoded(metadata),
+            ".nano-release.json": encoded(release_meta),
             "connection-name.cjs": ROOT / "packaging/windows/connection-name.cjs",
             "Crewden.exe": BUILD / "Crewden.exe",
             "Crewden.exe.config": BUILD / "Crewden.exe.config",
-            "apps/node/lib/GatewayHost.exe": BUILD / "GatewayHost.exe",
+            "apps/node/lib/GatewayHost.exe.config": BUILD / "GatewayHost.exe.config",
         }
     )
+    attach_windows_helpers(app, BUILD)
     if "apps/node/lib/cli.js" not in app:
         raise ValueError("Build the Node workspace before creating archives")
     runtime["node.exe"] = Path(sys.argv[1])
     runtime["NODE-LICENSE"] = Path(sys.argv[2])
     runtime["layout.mjs"] = ROOT / "packaging/windows/layout.mjs"
+    attach_windows_private_git(runtime)
     runtime.update(files(BUILD / "pnpm/package", "tooling/node_modules/pnpm"))
     if "tooling/node_modules/pnpm/bin/pnpm.cjs" not in runtime:
         raise ValueError("Expected the locked pnpm distribution")

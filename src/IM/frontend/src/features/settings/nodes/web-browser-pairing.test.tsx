@@ -227,9 +227,13 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
     finish(Response.json({ownership:"managed_online",node_id:"mac-1",node_name:"Mac-1",owner_id:"user-1",
       desktop_managed:true,running:true,ready:true,connected:true,autostart:true,worker_runtime:"dsh",proxy:{enabled:false,url:"",no_proxy:""},tool_approval_model:null,workers:[],registered_models:[],environment:[],agents:[],logs:[],
       browser:{supported:true,state:"not_paired",chrome_installed:true,chrome_running:true,chrome_version_ok:true,extension_installed:false,selected_profile:"Default",profiles:[{profile:"Default",extension_installed:false}]}}));
-    await screen.findByTestId("desktop-browser-strip");
-    if (multiple) expect(screen.queryByTestId("desktop-browser-setup")).toBeNull();
-    else expect(await screen.findByTestId("desktop-browser-setup")).toBeVisible();
+    if (multiple) {
+      await screen.findByTestId("nodes-local-row");
+      expect(screen.queryByTestId("desktop-browser-setup")).toBeNull();
+    } else {
+      await screen.findByTestId("desktop-browser-strip");
+      expect(await screen.findByTestId("desktop-browser-setup")).toBeVisible();
+    }
     expect(remote).not.toHaveBeenCalled();
   });
 

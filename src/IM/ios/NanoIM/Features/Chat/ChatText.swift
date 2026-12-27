@@ -9,11 +9,19 @@ struct ChatBanner: Identifiable, Equatable {
     let destination: Destination
     var kind: UserNotificationKindContract?
     var fallbackTitle: String?
+    var threadTitle: String?
 
-    init(conversationID: String, threadRootID: String? = nil, kind: UserNotificationKindContract? = nil, fallbackTitle: String? = nil) {
+    init(
+        conversationID: String,
+        threadRootID: String? = nil,
+        kind: UserNotificationKindContract? = nil,
+        fallbackTitle: String? = nil,
+        threadTitle: String? = nil
+    ) {
         self.destination = .conversation(id: conversationID, threadRootID: threadRootID)
         self.kind = kind
         self.fallbackTitle = fallbackTitle
+        self.threadTitle = threadTitle
     }
 
     var conversationID: String? {
@@ -42,6 +50,132 @@ struct ChatBanner: Identifiable, Equatable {
 
 /// Keeps readable composer mentions separate from the relay's stable member identity.
 enum ChatText {
+    static let threadTitleManualMaxLength = 60
+    static let threadTitleFallbackMaxLength = 48
+
+    /// Validate and normalize a user-entered manual thread title (1–60 single-line graphemes).
+    static func validateManualThreadTitle(_ raw: String) -> String? {
+        let disallowed = CharacterSet.newlines.union(.controlCharacters)
+        if raw.unicodeScalars.contains(where: { disallowed.contains($0) || $0.value == 0x2028 || $0.value == 0x2029 }) {
+            return nil
+        }
+        let normalized = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !normalized.isEmpty, normalized.count <= threadTitleManualMaxLength else { return nil }
+        return normalized
+    }
+
+    private static func truncateThreadTitle(_ text: String, maxChars: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxChars else { return trimmed }
+        guard maxChars > 1 else { return "…" }
+        return String(trimmed.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    private static func cleanThreadMarkdownLine(_ rawLine: String) -> String {
+        var line = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return "" }
+        if line.range(of: #"^(?:`{3,}|~{3,})"#, options: .regularExpression) != nil { return "" }
+        if line.range(of: #"^(?:[-*_]\s*){3,}$"#, options: .regularExpression) != nil { return "" }
+        let stripPatterns = [
+            (#"^(?:>\s*)+"#, ""),
+            (#"^#{1,6}\s+"#, ""),
+            (#"^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)"#, ""),
+            (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
+            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
+            (#"`([^`]+)`"#, "$1"),
+            (#"(\*\*|\*|~~)(.+?)\1"#, "$2"),
+            (#"(?<![A-Za-z0-9])(__|_)(.+?)\1(?![A-Za-z0-9])"#, "$2"),
+            (#"[*~`]+"#, " "),
+        ]
+        for (pattern, template) in stripPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                line = regex.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: template)
+            }
+        }
+        return line.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Derive a 0ms single-line fallback title from a thread root message matching the shared TS contract.
+    static func deriveRootFallbackTitle(root: ChatMessage, participants: [ActorRef]) -> String {
+        let trimmed = root.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let resolved = display(root.content, participants: participants)
+            let rawLines = resolved.components(separatedBy: .newlines)
+            var firstLine = ""
+            for rawLine in rawLines {
+                let cleaned = cleanThreadMarkdownLine(rawLine)
+                if !cleaned.isEmpty {
+                    firstLine = cleaned
+                    break
+                }
+            }
+            if !firstLine.isEmpty {
+                var stripped = firstLine
+                if let regex = try? NSRegularExpression(pattern: #"^(?:@[^\s@，,：:；;。!?！？]+[\s,，:：]*)+"#) {
+                    let candidate = regex.stringByReplacingMatches(in: firstLine, range: NSRange(firstLine.startIndex..., in: firstLine), withTemplate: "")
+                    let cleanedCandidate = cleanThreadMarkdownLine(candidate)
+                    if !cleanedCandidate.isEmpty { stripped = cleanedCandidate }
+                }
+                if let urlRegex = try? NSRegularExpression(pattern: #"https?://\S+"#, options: [.caseInsensitive]) {
+                    let withoutUrls = urlRegex
+                        .stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
+                        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                    if withoutUrls.count >= 4 { stripped = withoutUrls }
+                }
+                let fillerPatterns = [
+                    #"^(?:can|could|would)\s+you(?:\s+please)?\s+"#,
+                    #"^please(?:\s+|$)"#,
+                    #"^i\s+(?:want|need)\s+(?:you\s+)?to\s+"#,
+                    #"^help\s+me(?:\s+to)?\s+"#,
+                    #"^help\s+"#,
+                    #"^let'?s\s+"#,
+                    #"^we\s+need\s+to\s+"#,
+                    #"^(?:请帮我|麻烦帮我|能不能帮我|可以帮我|帮我看看|帮我看下|帮我查下|帮我|麻烦看看|麻烦看下|麻烦|请问)\s*"#,
+                ]
+                var defilled = stripped
+                for _ in 0..<2 {
+                    let before = defilled
+                    for pattern in fillerPatterns {
+                        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                            defilled = regex
+                                .stringByReplacingMatches(in: defilled, range: NSRange(defilled.startIndex..., in: defilled), withTemplate: "")
+                                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                        }
+                    }
+                    if defilled == before { break }
+                }
+                if defilled.count >= 4 { stripped = defilled }
+                return truncateThreadTitle(stripped, maxChars: threadTitleFallbackMaxLength)
+            }
+        }
+
+        if let firstBatch = root.attachment_annotations?.first {
+            let firstComment = cleanThreadMarkdownLine(firstBatch.comment.components(separatedBy: .newlines).first ?? "")
+            if !firstComment.isEmpty { return truncateThreadTitle(firstComment, maxChars: threadTitleFallbackMaxLength) }
+            let fileName = firstBatch.file_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fileName.isEmpty { return truncateThreadTitle("re: \(fileName)", maxChars: threadTitleFallbackMaxLength) }
+        }
+        if let sticker = root.sticker {
+            let label = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            if !label.isEmpty { return truncateThreadTitle(label, maxChars: threadTitleFallbackMaxLength) }
+        }
+        if root.interactive != nil {
+            return L("[交互卡片]", "[Interactive card]")
+        }
+        if !root.attachments.isEmpty {
+            let allImages = root.attachments.allSatisfy { $0.isRenderableRasterImage }
+            if allImages { return L("[图片]", "[Image]") }
+            let allVideos = root.attachments.allSatisfy { ChatAttachment.canonicalVideoMime(fileName: $0.file_name ?? "", contentType: $0.content_type) != nil }
+            if allVideos { return L("[视频]", "[Video]") }
+            if let fileName = root.attachments.compactMap({ $0.file_name?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) {
+                return truncateThreadTitle(fileName, maxChars: threadTitleFallbackMaxLength)
+            }
+            return L("[文件]", "[File]")
+        }
+        return ""
+    }
+
     static func command(_ name: String, agentID: String?) -> String {
         (agentID.map { "@\($0) " } ?? "") + "/\(name) "
     }
@@ -89,15 +223,9 @@ enum ChatText {
         return result
     }
 
-    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping task/web markdown links (including truncated tails).
+    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping in-app/web markdown links (including truncated tails).
     static func plainPreview(_ text: String, participants: [ActorRef]) -> String {
-        var result = display(text, participants: participants)
-        if let completeLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)"#) {
-            result = completeLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
-        }
-        if let truncatedLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$"#) {
-            result = truncatedLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
-        }
+        var result = InAppIMLinkScanner.unwrapPreviewMarkdownLinks(display(text, participants: participants))
         if let truncatedMention = try? NSRegularExpression(pattern: #"<mention\b[^>]*$"#) {
             result = truncatedMention.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
@@ -107,6 +235,27 @@ enum ChatText {
         return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
             MessageReferenceParser.formatPreviewText(result)
         )
+    }
+
+    /// Parses inline Markdown links inside system notices against the connected IM origin, dropping unsafe schemes.
+    static func systemNoticeAttributedText(_ text: String, participants: [ActorRef], baseURL: URL) -> AttributedString {
+        let rendered = display(text, participants: participants)
+        guard var attributed = try? AttributedString(
+            markdown: rendered,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
+            baseURL: baseURL
+        ) else {
+            return AttributedString(rendered)
+        }
+        let allowedSchemes: Set<String> = ["http", "https", "mailto", "tel"]
+        for run in attributed.runs {
+            guard let url = run.link else { continue }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if !allowedSchemes.contains(scheme) {
+                attributed[run.range].link = nil
+            }
+        }
+        return attributed
     }
 
     struct Completion: Equatable {

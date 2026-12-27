@@ -1,9 +1,11 @@
 import net from 'node:net';
-import { localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
+import { type HostDiagnostics, localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import {
   encodeTrajectoryValue,
+  type CustomAcpWorkerProbeInput,
+  type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
   type CustomAcpWorkerUpsertInput,
   type SessionBinding,
@@ -11,10 +13,29 @@ import {
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
+import type { WorkItem, WorkTurnPage, WorkView } from '@nano/product-contracts/im-work-http';
 import { localNodeBridgeEndpoint } from './platform-io.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
 
+const toJsonValue = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+
 export { localNodeBridgeEndpoint };
+
+export interface LocalBridgeWorkProvider {
+  check(agentId: string, ownerId: string): { available: boolean; node_id: string; main_session_id?: string | null };
+  snapshot(agentId: string, ownerId: string): WorkView | null;
+  turns(
+    agentId: string,
+    ownerId: string,
+    params: { sessionId: string; beforeTurn?: string; beforeSeq?: number; limit?: number },
+  ): WorkTurnPage | null;
+  item(
+    agentId: string,
+    ownerId: string,
+    params: { sessionId: string; turnId: string; itemId: string },
+  ): WorkItem | null;
+  subscribe(observerId: string, agentId: string, send: (event: unknown) => void): () => void;
+}
 
 export interface LocalNodeBridgeOptions {
   configPath: string;
@@ -27,13 +48,14 @@ export interface LocalNodeBridgeOptions {
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
   holdLanMove?: () => Promise<(() => void) | undefined>;
+  diagnostics?: () => HostDiagnostics;
   workerSnapshot?: () => Promise<WorkerRuntimeCatalogItem[]>;
   refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
   updateHolding?: () => boolean;
   updateRuntimeSettings?: (patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
-  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
+  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null; guardrail?: import('@nano/product-contracts').GuardrailStatus | null }>;
   importModels?: (input: {
     providers: unknown[];
     credentials: unknown;
@@ -48,6 +70,9 @@ export interface LocalNodeBridgeOptions {
     target_agent_id: string;
     custom_knowledge: unknown;
   }) => Promise<{ synced: boolean }>;
+  probeAcpWorker?: (
+    input: CustomAcpWorkerProbeInput,
+  ) => Promise<CustomAcpWorkerProbeResult>;
   upsertAcpWorker?: (
     runtimeId: CustomAcpWorkerRuntime,
     input: CustomAcpWorkerUpsertInput,
@@ -55,6 +80,7 @@ export interface LocalNodeBridgeOptions {
   deleteAcpWorker?: (
     runtimeId: CustomAcpWorkerRuntime,
   ) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[] }>;
+  work?: LocalBridgeWorkProvider;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -108,6 +134,7 @@ export class LocalNodeBridge {
   private handleConnection(socket: net.Socket): void {
     this.connections.add(socket);
     const activeObservers = new Set<string>();
+    const activeWorkObservers = new Map<string, { agentId: string; ownerId: string; unsubscribe: () => void }>();
     let writeChain = Promise.resolve();
     const sendFrame = (frame: unknown): Promise<void> => {
       writeChain = writeChain.then(
@@ -135,7 +162,7 @@ export class LocalNodeBridge {
     rl.on('error', () => socket.destroy());
     rl.on('line', line => {
       if (!line.trim()) return;
-      void this.dispatchLine(line, socket, activeObservers, sendFrame, sendChunked).catch(error => {
+      void this.dispatchLine(line, socket, activeObservers, activeWorkObservers, sendFrame, sendChunked).catch(error => {
         void sendFrame(localBridgeReply('transportError', {
           type: 'bridge_error',
           message: error instanceof Error ? error.message : String(error),
@@ -150,6 +177,10 @@ export class LocalNodeBridge {
         void this.options.runtime.request('trajectory.close', { observerId }).catch(() => {});
       }
       activeObservers.clear();
+      for (const entry of activeWorkObservers.values()) {
+        try { entry.unsubscribe(); } catch { /* ignore */ }
+      }
+      activeWorkObservers.clear();
     };
     socket.once('close', cleanup);
     socket.on('error', () => {});
@@ -159,6 +190,7 @@ export class LocalNodeBridge {
     line: string,
     socket: net.Socket,
     activeObservers: Set<string>,
+    activeWorkObservers: Map<string, { agentId: string; ownerId: string; unsubscribe: () => void }>,
     sendFrame: (frame: unknown) => Promise<void>,
     sendChunked: (frame: unknown) => Promise<void>,
   ): Promise<void> {
@@ -173,10 +205,23 @@ export class LocalNodeBridge {
     }
     const msg = parsed.data;
     if (msg.method === localBridgeRequests.holdLanMove.shape.method.value) {
-      const release = msg.ownerId === this.options.ownerId() && !this.options.activeTasks?.()
-        ? await this.options.holdLanMove?.() : undefined;
+      if (msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'foreign_owner', message:'Local node belongs to another owner'}));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_updating', message:'Node update is currently in progress'}));
+        return;
+      }
+      const activeTasks = this.options.activeTasks?.() ?? 0;
+      if (activeTasks > 0) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_busy', message:`Node has ${activeTasks} active task(s)`}));
+        return;
+      }
+      const release = await this.options.holdLanMove?.();
       if (!release) {
-        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_busy', message:'Node is not idle'}));
+        const code = this.options.updateHolding?.() ? 'node_updating' : 'node_busy';
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code, message:code === 'node_updating' ? 'Node update is currently in progress' : 'Node is not idle'}));
         return;
       }
       // The host keeps this connection open through stop. Disconnect releases a cancelled move.
@@ -199,6 +244,16 @@ export class LocalNodeBridge {
           active_tasks: this.options.activeTasks?.() ?? 0,
         },
       }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.diagnostics.shape.method.value) {
+      if (msg.ownerId !== this.options.ownerId() || msg.nodeId !== this.options.nodeId ||
+          msg.pid !== process.pid || !this.options.diagnostics) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'unavailable', message:'Diagnostics unavailable'}));
+        return;
+      }
+      await sendFrame(localBridgeReply('diagnostics', {id:rpcId, ok:true, result:this.options.diagnostics()}));
       return;
     }
 
@@ -350,6 +405,39 @@ export class LocalNodeBridge {
       return;
     }
 
+    if (msg.method === localBridgeRequests.probeAcpWorker.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (!this.options.probeAcpWorker) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Custom ACP worker probe is unavailable on this node' }));
+        return;
+      }
+      try {
+        const probe = await this.options.probeAcpWorker({
+          runtime_id: msg.runtime_id,
+          command: msg.command,
+          args: msg.args,
+          mode: msg.mode,
+          env_updates: msg.env_updates,
+        });
+        await sendFrame(localBridgeReply('probeAcpWorker', { id: rpcId, ok: true, result: { probe } }));
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'acp_worker_probe_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
     if (msg.method === localBridgeRequests.upsertAcpWorker.shape.method.value) {
       if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
@@ -371,6 +459,9 @@ export class LocalNodeBridge {
           mode: msg.mode,
           env_updates: msg.env_updates,
           enable: msg.enable,
+          skip_probe: msg.skip_probe,
+          draft_probe_outcome: msg.draft_probe_outcome,
+          draft_probe_detail: msg.draft_probe_detail,
         });
         await sendFrame(localBridgeReply('upsertAcpWorker', { id: rpcId, ok: true, result }));
       } catch (error) {
@@ -591,6 +682,104 @@ export class LocalNodeBridge {
       const {observerId} = msg;
       if (observerId && activeObservers.delete(observerId)) {
         await this.options.runtime.request('trajectory.close', { observerId }).catch(() => {});
+      }
+      await sendFrame(localBridgeReply('closed', { id: rpcId, ok: true }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.workCheck.shape.method.value) {
+      if (msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      const result = this.options.work
+        ? this.options.work.check(msg.agentId, msg.ownerId)
+        : { available: false, node_id: this.options.nodeId, main_session_id: null };
+      await sendFrame(localBridgeReply('workCheck', { id: rpcId, type: 'work_check', ok: true, result }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.workPrepare.shape.method.value) {
+      const { observerId, agentId, ownerId } = msg;
+      if (ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (!this.options.work) {
+        await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, code: 'unsupported', message: 'Local work stream is unavailable on this node' }));
+        return;
+      }
+      const check = this.options.work.check(agentId, ownerId);
+      const snapshot = check.available ? this.options.work.snapshot(agentId, ownerId) : null;
+      if (!check.available || !snapshot) {
+        await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, code: 'not_found', message: '该助手工作记录在当前本机节点不可访问' }));
+        return;
+      }
+      const previous = activeWorkObservers.get(observerId);
+      if (previous) {
+        previous.unsubscribe();
+        activeWorkObservers.delete(observerId);
+      }
+      const unsubscribe = this.options.work.subscribe(observerId, agentId, event => {
+        void sendChunked(localBridgeReply('workEvent', { type: 'work_event', observerId, event: toJsonValue(event) }));
+      });
+      activeWorkObservers.set(observerId, { agentId, ownerId, unsubscribe });
+      await sendChunked(localBridgeReply('workReady', { type: 'work_ready', observerId, snapshot: toJsonValue(snapshot) }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.workRequest.shape.method.value) {
+      const { observerId, requestId, action, sessionId, turnId, itemId, beforeTurn, beforeSeq, limit } = msg;
+      const entry = activeWorkObservers.get(observerId);
+      if (!entry || !this.options.work) {
+        await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'invalid_observer', message: 'Work observer not active' }));
+        return;
+      }
+      try {
+        if (action === 'turns') {
+          if (!sessionId) {
+            await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'invalid_params', message: 'sessionId is required' }));
+            return;
+          }
+          const value = this.options.work.turns(entry.agentId, entry.ownerId, { sessionId, beforeTurn, beforeSeq, limit });
+          if (!value) {
+            await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'not_found', message: '未找到对应执行记录' }));
+            return;
+          }
+          await sendChunked(localBridgeReply('workResult', { type: 'work_result', observerId, requestId, value: toJsonValue(value) }));
+          return;
+        }
+        if (action === 'item') {
+          if (!sessionId || !turnId || !itemId) {
+            await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'invalid_params', message: 'sessionId, turnId, and itemId are required' }));
+            return;
+          }
+          const value = this.options.work.item(entry.agentId, entry.ownerId, { sessionId, turnId, itemId });
+          if (!value) {
+            await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'not_found', message: '未找到对应条目详情' }));
+            return;
+          }
+          await sendChunked(localBridgeReply('workResult', { type: 'work_result', observerId, requestId, value: toJsonValue(value) }));
+          return;
+        }
+      } catch (error) {
+        await sendFrame(localBridgeReply('workError', {
+          type: 'work_error',
+          observerId,
+          requestId,
+          code: 'work_read_failed',
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.workClose.shape.method.value) {
+      const { observerId } = msg;
+      const entry = activeWorkObservers.get(observerId);
+      if (entry) {
+        entry.unsubscribe();
+        activeWorkObservers.delete(observerId);
       }
       await sendFrame(localBridgeReply('closed', { id: rpcId, ok: true }));
       return;

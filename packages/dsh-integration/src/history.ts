@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
+import { renameWithRetry } from "./fs-retry.js";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { SessionController } from "@deepseek-ai/dsh-api-session-controller";
 import { SessionId, SessionLogOffset, type Session } from "@deepseek-ai/dsh-session";
@@ -306,7 +307,7 @@ export class NativeHistory {
     const body = [{ type: "nano-dsh-history", version: 1, header }, ...events]
       .map(value => JSON.stringify(value)).join("\n") + "\n";
     await writeFile(`${path}.tmp`, body);
-    await rename(`${path}.tmp`, path);
+    await renameWithRetry(`${path}.tmp`, path);
   }
   private async writeLive(session: Session) {
     // flush may await while the next turn appends. Keep the export inside the

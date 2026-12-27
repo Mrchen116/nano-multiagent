@@ -123,7 +123,7 @@ async function refresh(paths: string[]) {
 }
 
 /** Resolve once per preview. Early clicks can precede the card's batched status response. */
-export async function readDownloadedPreview(url: string, kind: "text" | "pdf" | "html", signal: AbortSignal) {
+export async function readDownloadedPreview(url: string, kind: "text" | "pdf" | "html" | "excel", signal: AbortSignal) {
   const path = new URL(url).pathname;
   const find = () => useDownloads.getState().tasks.find(t => t.path === path);
   const epoch = generation;

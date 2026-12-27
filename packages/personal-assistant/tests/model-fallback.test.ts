@@ -236,3 +236,38 @@ it.each(['modelCheck', 'stop', 'cancel'] as const)('handles buffered text before
     expect(frames.filter(frame=>frame.kind==='message_delta').map(frame=>frame.delta_text)).toEqual(action==='cancel'?[]:['正文']);
   } finally { await product.stop(); store.close(); vi.useRealTimers(); }
 });
+
+it('returns published:false for subagent and global sessions without throwing or reconciling', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  let runtimeCalls = 0;
+  let relayCalls = 0;
+  const globalBinding = store.bind({
+    agentId: 'g',
+    sessionId: 'global-root',
+    conversationId: 'global:g',
+    ownerId: 'owner',
+    revision: '1',
+    cwd: '/tmp',
+  });
+  const product = createSingleThread({
+    nodeId: 'n',
+    store,
+    agents: [{ agentId: 'g', revision: '1', mode: 'global', provider: 'p', model: 'm', workspace: '/tmp' }],
+    runtime: {
+      onNotification: () => () => {},
+      async request() { runtimeCalls++; return { events: [] }; },
+    },
+    relay: {
+      async request() { relayCalls++; return { type: 'ack', payload: {} }; },
+    },
+  });
+  try {
+    expect(await product.modelCheck({ sessionId: 'subagent-unknown-session', turn: 1 })).toEqual({ published: false });
+    expect(await product.modelCheck({ sessionId: globalBinding.sessionId, turn: 1 })).toEqual({ published: false });
+    expect(runtimeCalls).toBe(0);
+    expect(relayCalls).toBe(0);
+  } finally {
+    await product.stop();
+    store.close();
+  }
+});

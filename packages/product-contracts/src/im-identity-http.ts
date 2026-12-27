@@ -262,11 +262,23 @@ const createInviteBody = z.object({
   expires_in_hours: z.number().int().positive().max(24 * 365).nullable().optional(),
 });
 
+export const invitePreviewAgent = z.object({
+  agent_id: z.string(),
+  display_name: z.string(),
+  signature: z.string().nullable().optional(),
+  avatar_variant: z.number().int().min(0).max(23).nullable().optional(),
+});
+export type InvitePreviewAgent = z.output<typeof invitePreviewAgent>;
+
 /** Bind Fastify registrations, request inputs and successful response decoders to identity operations. */
 export const identityHttp = {
   teamSettings: {route: route('/im/v1/team/settings','GET'), response: teamSettings},
   updateTeamSettings: {route: route('/im/v1/team/settings','PUT'), body: z.object({name: textField(1, 128).optional(), public_application_enabled: z.boolean().optional()}), response: teamSettings},
-  invitePreview: {route: route('/im/v1/auth/invite-preview','GET'), query: z.object({code:z.string().max(128)}), response:z.object({valid:z.boolean(),team_name:z.string(),inviter_display_name:z.string().optional()})},
+  invitePreview: {
+    route: route('/im/v1/auth/invite-preview','GET'),
+    query: z.object({code:z.string().max(128),agent:z.string().max(128).optional()}),
+    response: z.object({valid:z.boolean(),team_name:z.string(),inviter_display_name:z.string().optional(),agent:invitePreviewAgent.optional()}),
+  },
   redeemInvite: {route: route('/im/v1/team/redeem-invite','POST'), body:z.object({code:textField(1,128)}), response:identityUser},
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
@@ -343,7 +355,11 @@ function request<T>(endpoint: {url: string; method: string}, response: z.ZodType
 export const identityRequests = {
   teamSettings() { const op=identityHttp.teamSettings; return request(op.route,op.response); },
   updateTeamSettings(input: z.input<typeof identityHttp.updateTeamSettings.body>) { const op=identityHttp.updateTeamSettings; return request(op.route,op.response,{body:op.body.parse(input)}); },
-  invitePreview(code:string) { const op=identityHttp.invitePreview; return request(op.route,op.response,{path:imRequestPath(op.route.url,op.route.method,{query:{code}})}); },
+  invitePreview(code:string, agent?:string) {
+    const op=identityHttp.invitePreview;
+    const trimmedAgent = agent?.trim();
+    return request(op.route,op.response,{path:imRequestPath(op.route.url,op.route.method,{query:{code,...(trimmedAgent ? {agent:trimmedAgent} : {})}})});
+  },
   redeemInvite(code:string) { const op=identityHttp.redeemInvite; return request(op.route,op.response,{body:{code}}); },
   config() {
     const op = identityHttp.config;

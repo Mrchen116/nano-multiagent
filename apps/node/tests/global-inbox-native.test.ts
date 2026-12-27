@@ -421,7 +421,12 @@ it('resumes a paged native child after runtime loss and pairs the complete tool 
     const rows=inbox.journal(0,1000).filter(row=>row.session_id===childId);
     expect(rows.filter(row=>row.type==='tool_start')).toHaveLength(1);
     expect(rows.filter(row=>row.type==='tool_end')).toHaveLength(1);
-    expect(rows.find(row=>row.type==='tool_end')?.payload).toMatchObject({tool_name:'work_probe',presentation:{detail:{native_view:{detail:'z'.repeat(1100000)}}}});
+    expect(rows.find(row=>row.type==='tool_end')?.payload).toMatchObject({
+      tool_name:'work_probe',
+      truncated:true,
+      original_bytes:1100000,
+      presentation:{detail:{native_view:{detail:'z'.repeat(32*1024)}}},
+    });
     expect(rows.filter(row=>row.type==='turn_end')).toHaveLength(1);
     expect(inbox.workOpenEvents(childId!)).toEqual([]);
     expect(inbox.workProcessingPending).toBe(false);

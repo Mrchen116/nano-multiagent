@@ -21,8 +21,10 @@ import {
 } from '@nano/product-contracts';
 import { SecretRedactionCore } from './redaction-core.js';
 import { assertCliInvocationMatchesBinding, assertTargetBindingAndMountSpec, formatTargetDisplay } from './target-binding.js';
+import { cliEnvironmentKey, mergeCliEnvironment } from '../drivers/cli-environment.js';
 import { spawnWindowsSafe } from '../drivers/cli-process.js';
 import { terminateRuntimeTree } from '../drivers/process-tree.js';
+import { resolveWorkerExecutable } from '../drivers/worker-executable.js';
 
 const MAX_CLI_FIELD_LENGTH = 8192;
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
@@ -223,21 +225,36 @@ function ensurePrivateDir(dir: string): void {
 
 function writePrivateAtomic(path: string, data: Buffer | string): void {
   const tmp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, data, { mode: 0o600 });
-  if (process.platform !== 'win32') {
-    try {
-      chmodSync(tmp, 0o600);
-    } catch {
-      // Ignore chmod failure on restricted mounts.
+  try {
+    writeFileSync(tmp, data, { mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(tmp, 0o600);
+      } catch {
+        // Ignore chmod failure on restricted mounts.
+      }
     }
-  }
-  renameSync(tmp, path);
-  if (process.platform !== 'win32') {
-    try {
-      chmodSync(path, 0o600);
-    } catch {
-      // Ignore.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (process.platform !== 'win32' || attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(code)) {
+          throw error;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * 2 ** attempt);
+      }
     }
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(path, 0o600);
+      } catch {
+        // Ignore.
+      }
+    }
+  } finally {
+    try { rmSync(tmp, { force: true }); } catch { /* Best-effort secret temp cleanup. */ }
   }
 }
 
@@ -847,7 +864,7 @@ export class HostCredentialVault {
     const cwd = input.cwd && input.cwd.trim() ? (isAbsolute(input.cwd) ? input.cwd : resolve(process.cwd(), input.cwd)) : process.cwd();
     const timeoutMs = Math.max(1_000, Math.min(MAX_CLI_TIMEOUT_MS, Math.trunc(input.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS)));
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    const envOverrides: NodeJS.ProcessEnv = {};
     let effectiveArgs = [...input.args];
     let tempDir: string | undefined;
     let tempFile: string | undefined;
@@ -860,7 +877,7 @@ export class HostCredentialVault {
         }
         const fieldEntries = Object.entries(slot.values);
         if (declared.length === 1 && fieldEntries.length === 1) {
-          childEnv[declared[0]!] = fieldEntries[0]![1];
+          envOverrides[declared[0]!] = fieldEntries[0]![1];
         } else {
           for (const envName of declared) {
             const matched =
@@ -870,7 +887,7 @@ export class HostCredentialVault {
             if (matched === undefined) {
               throw new Error(`Missing credential field value for declared env variable "${envName}".`);
             }
-            childEnv[envName] = matched;
+            envOverrides[envName] = matched;
           }
         }
       } else {
@@ -883,13 +900,16 @@ export class HostCredentialVault {
         tempFile = join(tempDir, 'credential');
         await writeFile(tempFile, serializeCredentialFilePayload(slot.values), { encoding: 'utf8', mode: 0o600 });
         if (process.platform !== 'win32') await chmod(tempFile, 0o600);
-        childEnv.NANO_CREDENTIAL_FILE = tempFile;
+        envOverrides.NANO_CREDENTIAL_FILE = tempFile;
         const placeholder = `\${credential_file:${input.slotId}}`;
         effectiveArgs = effectiveArgs.map(arg => (arg.includes(placeholder) ? arg.split(placeholder).join(tempFile!) : arg));
       }
 
+      const childEnv = buildControlledCliEnvironment(process.env, envOverrides);
+      const executable = await resolveControlledCliExecutable(input.command, childEnv);
+
       return await new Promise<HostControlledCliResult>((resolveResult, rejectResult) => {
-        const proc = spawnWindowsSafe(input.command, effectiveArgs, {
+        const proc = spawnWindowsSafe(executable, effectiveArgs, {
           cwd,
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -904,14 +924,15 @@ export class HostCredentialVault {
         const stderrChunks: Buffer[] = [];
         let timedOut = false;
 
+        let treeKill: Promise<void> | undefined;
         const onAbort = () => {
-          if (proc.pid) void terminateRuntimeTree(proc.pid).catch(() => {});
+          if (proc.pid && !treeKill) treeKill = terminateRuntimeTree(proc.pid).catch(() => {});
         };
         input.signal?.addEventListener('abort', onAbort, { once: true });
 
         const timer = setTimeout(() => {
           timedOut = true;
-          if (proc.pid) void terminateRuntimeTree(proc.pid).catch(() => {});
+          if (proc.pid && !treeKill) treeKill = terminateRuntimeTree(proc.pid).catch(() => {});
         }, timeoutMs);
         timer.unref();
 
@@ -955,25 +976,29 @@ export class HostCredentialVault {
         proc.once('close', (code, sig) => {
           clearTimeout(timer);
           input.signal?.removeEventListener('abort', onAbort);
-          const sanitize = (raw: string) => {
-            if (!raw) return '';
-            if (raw.includes('\0')) return `[binary output omitted: ${Buffer.byteLength(raw, 'utf8')} bytes]`;
-            return this.redaction.redactText(raw);
+          const finalize = () => {
+            const sanitize = (raw: string) => {
+              if (!raw) return '';
+              if (raw.includes('\0')) return `[binary output omitted: ${Buffer.byteLength(raw, 'utf8')} bytes]`;
+              return this.redaction.redactText(raw);
+            };
+            resolveResult({
+              exit_code: code,
+              signal: sig,
+              timed_out: timedOut,
+              stdout: sanitize(Buffer.concat(stdoutChunks).toString('utf8')),
+              stderr: sanitize(Buffer.concat(stderrChunks).toString('utf8')),
+              truncated,
+            });
           };
-          resolveResult({
-            exit_code: code,
-            signal: sig,
-            timed_out: timedOut,
-            stdout: sanitize(Buffer.concat(stdoutChunks).toString('utf8')),
-            stderr: sanitize(Buffer.concat(stderrChunks).toString('utf8')),
-            truncated,
-          });
+          if (treeKill) void treeKill.finally(finalize);
+          else finalize();
         });
       });
     } finally {
-      if (tempFile) await rm(tempFile, { force: true }).catch(() => {});
+      if (tempFile) await rm(tempFile, { force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
       if (tempDir) {
-        await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        await rm(tempDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
         this.activeTempDirs.delete(tempDir);
       }
     }
@@ -982,4 +1007,45 @@ export class HostCredentialVault {
   close(): void {
     this.db.close();
   }
+}
+
+/**
+ * Build a normalized child environment for controlled CLI execution without duplicate
+ * case-variant keys on Windows.
+ *
+ * Args:
+ *   baseEnv: Ambient host environment.
+ *   overrides: Injected credential or file variables.
+ *   platform: Target OS platform.
+ * Returns:
+ *   Merged environment dictionary preserving target OS key casing semantics.
+ */
+export function buildControlledCliEnvironment(
+  baseEnv: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const normalizedBase = platform === 'win32' ? mergeCliEnvironment({}, baseEnv, 'win32') : { ...baseEnv };
+  return mergeCliEnvironment(normalizedBase, overrides, platform);
+}
+
+/**
+ * Resolve a validated controlled CLI command to its concrete Windows `.exe`/`.cmd`/`.bat`
+ * entry point before invoking `spawnWindowsSafe`.
+ *
+ * Args:
+ *   command: Validated CLI command name or path.
+ *   env: Effective child environment carrying `PATH`/`Path`.
+ *   platform: Target OS platform.
+ * Returns:
+ *   Resolved executable path when found on Windows, or original `command`.
+ */
+export async function resolveControlledCliExecutable(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string> {
+  if (platform !== 'win32') return command;
+  const searchPath = env[cliEnvironmentKey(env, 'PATH', 'win32')] ?? '';
+  return (await resolveWorkerExecutable(command, searchPath, 'win32')) ?? command;
 }

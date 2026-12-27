@@ -1,9 +1,10 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 const fetch = vi.hoisted(() => vi.fn());
 vi.mock("../auth/auth-fetch", () => ({ authFetch: fetch }));
+import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { BindConfirmPage } from "./bind-confirm-page";
 import { bindingTargetKey } from "../onboarding/binding-target";
 import { TEST_AUTH_USER } from "../../test/render-router";
@@ -32,4 +33,35 @@ describe("local device acceptance", () => {
     await screen.findByRole("link",{name:"Continue model and assistant setup"});
     expect(localStorage.getItem(bindingTargetKey(TEST_AUTH_USER.id))).toBe("confirmed-device");
   });
+  it("uses team copy on remote team, local crew copy on solo instance, and private space copy on transfer", async () => {
+    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"remote-node",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})});
+    const remoteRender = page("/bind/confirm#token=remote");
+    expect(await screen.findByText(/This node will connect to your team/i)).toBeInTheDocument();
+    expect(screen.queryByText(/local crew/i)).not.toBeInTheDocument();
+    remoteRender.unmount();
+
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:18011",
+      contextEpoch: 1,
+      platform: "darwin-arm64",
+      workspaceMode: "solo",
+      storageKey: "solo-local",
+      soloAvailable: true,
+      soloStartupState: "ready",
+    });
+    try {
+      fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"solo-node",node_name:"Solo Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})});
+      const soloRender = page("/bind/confirm#token=solo");
+      expect(await screen.findByText(/This node will connect to your local crew/i)).toBeInTheDocument();
+      soloRender.unmount();
+    } finally {
+      setDesktopBootContextForTest(undefined);
+    }
+
+    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"remote-node",node_name:"Work Mac",is_transfer:true,history_transferred:true,agents:[],state:"awaiting_account"})});
+    const transferRender = page("/bind/confirm#token=transfer");
+    expect(await screen.findByText(/recipient’s private space/i)).toBeInTheDocument();
+    transferRender.unmount();
+  });
 });
+afterEach(() => setDesktopBootContextForTest(undefined));

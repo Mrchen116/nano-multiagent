@@ -1,12 +1,12 @@
 import {z} from 'zod';
-import {customAcpWorkerUpsertInputSchema, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {customAcpWorkerProbeInputSchema, customAcpWorkerProbeResultSchema, customAcpWorkerUpsertInputSchema, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
 import {imJsonOperation} from './im-json-operation.js';
 import {nodeCommands} from './node-rpc.js';
 import {scheduleActions} from './runtime-rpc-schedule.js';
-import {approvalView, catalog, createProfile, nodeInfo, profile, settings, settingsRead, summaries, updateProfile} from './im-control-catalog.js';
+import {approvalView, catalog, createProfile, guardrailStatusSchema, nodeInfo, profile, settings, settingsRead, summaries, updateProfile} from './im-control-catalog.js';
 
 export {channelHttp, channelForm, wechatInput, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WeChatChannelSetupInput, type WeChatChannelSetupResponse} from './im-channel-http.js';
-export {type WireAgentConfig, type ConfigurationDisplay, type WireLiveModels} from './im-control-catalog.js';
+export {guardrailStatusSchema, type GuardrailStatus, type WireAgentConfig, type ConfigurationDisplay, type WireLiveModels, type DesktopPermissions, type DesktopPermissionState, type PendingConfigOperation} from './im-control-catalog.js';
 const text = z.string();
 const strings = z.array(text);
 const rpc = nodeCommands;
@@ -50,8 +50,21 @@ export const controlHttp = {
     return creationNodes.request({query:{include:'creation_capabilities'}});
   }},
   refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers,empty),
-  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
+  ensureDesktopControl:imJsonOperation(
+    `${node}/desktop-control/ensure`,
+    'POST',
+    z.object({
+      node_id:text,
+      desktop_permissions:rpc['node.desktop_control.ensure'].result.shape.desktop_permissions,
+      recovered:z.boolean(),
+    }),
+    rpc['node.desktop_control.ensure'].input,
+  ),
+  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable(),guardrail:guardrailStatusSchema.nullish()}),
     rpc['node.runtime_settings.update'].input),
+  probeAcpWorker:imJsonOperation(`${node}/acp-workers/probe`,'POST',
+    z.object({node_id:text,probe:customAcpWorkerProbeResultSchema}),
+    customAcpWorkerProbeInputSchema),
   upsertAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id`,'PUT',
     refreshedWorkers.extend({catalog_item:workerRuntimeCatalogItemSchema}),
     customAcpWorkerUpsertInputSchema),
@@ -63,9 +76,12 @@ export const controlHttp = {
   }},
   configure:imJsonOperation(`${agent}/config`,'PATCH',profile,updateProfile),
   create:imJsonOperation(`${node}/agents`,'POST',profile,createProfile),
-  settings:{...settingsOperation, request(agentId:string, view?:boolean | 'saved' | 'models') {
+  settings:{...settingsOperation, request(agentId:string, view?:boolean | 'saved' | 'models', refresh?:boolean) {
     const resolved = view === true ? 'saved' : view === false || view === undefined ? undefined : view;
-    return settingsOperation.request({params:{agent_id:agentId},query:resolved ? {view:resolved} : undefined});
+    const query: Record<string, string> = {};
+    if (resolved) query.view = resolved;
+    if (refresh) query.refresh = '1';
+    return settingsOperation.request({params:{agent_id:agentId},query:Object.keys(query).length ? query : undefined});
   }},
   nodeApproval:{...approvalOperation, request(nodeId:string, workspaceRoot:string) {
     return approvalOperation.request({params:{node_id:nodeId},query:{workspace_root:workspaceRoot}});

@@ -1,1166 +1,65 @@
-use crate::host_server::desktop_http;
-use crate::config::{sha256_hex, DesktopPaths, StoredSessionEntry};
-use crate::generated_contracts::{
-    UserNotificationKindContract, UserStreamNotificationHint, WireEnum,
+//! Shared resident stream, cursor recovery and notification deduplication.
+
+mod classification;
+#[path = "delivery_receipts.rs"]
+mod delivery_receipts;
+mod dismiss;
+mod ui;
+mod unread;
+
+pub use classification::{
+    classify_from_notification_hint, classify_user_stream_event,
+    classify_user_stream_event_localized, classify_user_stream_event_with_senders,
+    parse_frame_notification_hint, unwrap_user_stream_frame, DesktopNotificationRecord,
 };
-use futures_util::{SinkExt, StreamExt};
+use classification::{
+    has_interactive_card, is_thread_audience_allowed, is_viewing_notification_target,
+    non_empty_str, normalize_user_id,
+};
+pub use ui::{DesktopUiBridge, NoopUiBridge, WindowAttentionState};
+pub(crate) use unread::apply_hint_conversation_unread;
+use unread::receipt_badge_update;
+pub use unread::{compute_conversation_row_unread, compute_unread_badge_total, NotificationCenterState};
+
+mod delivery;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_notify;
+#[cfg(any(target_os = "windows", test))]
+mod toast;
+#[cfg(target_os = "windows")]
+mod windows_notify;
+
+pub use delivery::ActiveDaemonSession;
+pub(crate) use delivery::{clear_stale_notifications, delivered_notification_summaries};
+use delivery::{deliver_os_notification, dismiss_notifications, matches_notification_scope};
+use dismiss::{
+    dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,
+    dismiss_filter_for_sync_items, extract_permission_request_id,
+    permission_dismiss_filters_for_event, record_permission_request, DismissFilter,
+    PendingPermissionIndex,
+};
+
+mod reads;
+mod retry;
+use reads::{refresh_stream_credentials, stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
 #[cfg(test)]
-use serde::Deserialize;
+pub(crate) use reads::stream_credentials as stream_credentials_for_test;
+#[cfg(test)]
+use retry::backoff_base_delay;
+use retry::{
+    send_ws_text_bounded, StreamRetry, WsLivenessConfig, DEFAULT_429_COOLDOWN, WS_1013_COOLDOWN,
+};
+
+use crate::host_server::desktop_http;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesktopNotificationRecord {
-    pub kind: String,
-    pub title: String,
-    pub body: String,
-    pub target_route: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct WindowAttentionState {
-    pub window_visible: bool,
-    pub visible_and_focused: bool,
-    pub has_unsaved_form: bool,
-    pub current_route: String,
-}
-
-pub trait DesktopUiBridge: Send + Sync {
-    fn login_autostart_changed(&self, _enabled: bool) {}
-    fn updater_state_changed(&self, _phase: &str, _target_version: Option<&str>, _auto_update: bool) {}
-    fn set_unsaved_form(&self, _dirty: bool) {}
-    fn set_window_visibility(&self, _visible: bool) {}
-    fn window_attention(&self) -> WindowAttentionState;
-    fn update_current_route(&self, route: &str) -> Option<String>;
-    fn update_unread_badge(&self, total_unread: u64);
-    fn activate_route(&self, target_route: &str);
-    fn clear_session_navigation(&self) {}
-    fn focus_window(&self) {}
-    fn notify_host_context_updated(&self) {}
-    fn reload_webview(&self, target_route: Option<&str>);
-    fn set_locale(&self, _locale: &str) {}
-}
-
-#[derive(Default)]
-pub struct NoopUiBridge {
-    pub badge_count: Mutex<u64>,
-    pub activated_routes: Mutex<Vec<String>>,
-    pub focus_count: Mutex<u64>,
-    pub context_update_count: Mutex<u64>,
-    pub attention: RwLock<WindowAttentionState>,
-    pub pending_route: Mutex<Option<String>>,
-}
-
-impl NoopUiBridge {
-    pub fn with_window_visible(window_visible: bool) -> Self {
-        let bridge = Self::default();
-        bridge.attention.write().unwrap().window_visible = window_visible;
-        bridge
-    }
-}
-
-impl DesktopUiBridge for NoopUiBridge {
-    fn window_attention(&self) -> WindowAttentionState {
-        self.attention.read().unwrap().clone()
-    }
-
-    fn set_unsaved_form(&self, dirty: bool) {
-        self.attention.write().unwrap().has_unsaved_form = dirty;
-    }
-
-    fn set_window_visibility(&self, visible: bool) {
-        let mut attn = self.attention.write().unwrap();
-        attn.window_visible = visible;
-        if !visible {
-            attn.visible_and_focused = false;
-        }
-    }
-
-    fn update_current_route(&self, route: &str) -> Option<String> {
-        if let Some(target) = self.pending_route.lock().unwrap().take() {
-            if target != route {
-                self.attention.write().unwrap().current_route = target.clone();
-                return Some(target);
-            }
-        }
-        self.attention.write().unwrap().current_route = route.to_string();
-        None
-    }
-
-    fn update_unread_badge(&self, total_unread: u64) {
-        *self.badge_count.lock().unwrap() = total_unread;
-    }
-
-    fn activate_route(&self, target_route: &str) {
-        *self.pending_route.lock().unwrap() = Some(target_route.to_string());
-        self.attention.write().unwrap().current_route = target_route.to_string();
-        self.activated_routes
-            .lock()
-            .unwrap()
-            .push(target_route.to_string());
-    }
-
-    fn clear_session_navigation(&self) {
-        self.pending_route.lock().unwrap().take();
-        self.attention.write().unwrap().current_route.clear();
-    }
-
-    fn focus_window(&self) {
-        *self.focus_count.lock().unwrap() += 1;
-    }
-
-    fn notify_host_context_updated(&self) {
-        *self.context_update_count.lock().unwrap() += 1;
-    }
-
-    fn reload_webview(&self, _target_route: Option<&str>) {}
-}
-
-#[derive(Debug, Clone)]
-pub struct ActiveDaemonSession {
-    pub storage_key: String,
-    pub im_origin: String,
-    pub session: StoredSessionEntry,
-}
-
-impl ActiveDaemonSession {
-    pub(crate) fn same_principal(&self, other: &Self) -> bool {
-        self.storage_key == other.storage_key && self.session.user_id == other.session.user_id
-    }
-
-    pub(crate) fn notification_link(&self, route: &str) -> url::Url {
-        let mut link = url::Url::parse("crewden-desktop://open").unwrap();
-        link.query_pairs_mut()
-            .append_pair("notification_scope", &self.notification_scope())
-            .append_pair("route", route);
-        link
-    }
-
-    pub(crate) fn notification_scope(&self) -> String {
-        sha256_hex(format!("{}\0{}", self.storage_key, self.session.user_id).as_bytes())
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct ConvSummaryEntry {
-    unread: u64,
-    muted: bool,
-    observer: bool,
-    title: String,
-}
-
-pub struct NotificationCenterState {
-    unread_total: Mutex<u64>,
-    conversations: Mutex<HashMap<String, ConvSummaryEntry>>,
-    ws_connected: AtomicBool,
-}
-
-impl Default for NotificationCenterState {
-    fn default() -> Self {
-        Self {
-            unread_total: Mutex::new(0),
-            conversations: Mutex::new(HashMap::new()),
-            ws_connected: AtomicBool::new(false),
-        }
-    }
-}
-
-pub(crate) fn apply_hint_conversation_unread(
-    center: &NotificationCenterState,
-    ui: &dyn DesktopUiBridge,
-    attention: &WindowAttentionState,
-    payload: &Value,
-    hint: &UserStreamNotificationHint,
-) {
-    let cid = non_empty_str(&payload["conversation_id"])
-        .or(hint.conversation_id.as_deref())
-        .unwrap_or("");
-    if cid.is_empty() {
-        return;
-    }
-    let focused_here =
-        attention.visible_and_focused && is_viewing_conversation_route(&attention.current_route, cid);
-    if !focused_here {
-        if let Some(unread) = hint.conversation_unread {
-            center.upsert_conversation(
-                &json!({
-                    "conversation_id": cid,
-                    "unread_count": unread,
-                    "is_muted": hint.is_muted,
-                    "title": hint.conversation_title.as_deref().unwrap_or(""),
-                }),
-                ui,
-            );
-        }
-    }
-}
-
-impl NotificationCenterState {
-    pub fn set_unread(&self, total: u64) {
-        *self.unread_total.lock().unwrap() = total;
-    }
-
-    pub fn unread(&self) -> u64 {
-        *self.unread_total.lock().unwrap()
-    }
-
-    pub fn set_ws_connected(&self, connected: bool) {
-        self.ws_connected.store(connected, Ordering::SeqCst);
-    }
-
-    pub fn is_ws_connected(&self) -> bool {
-        self.ws_connected.load(Ordering::SeqCst)
-    }
-
-    pub fn clear_conversations(&self, ui: &dyn DesktopUiBridge) {
-        self.conversations.lock().unwrap().clear();
-        self.set_unread(0);
-        ui.update_unread_badge(0);
-    }
-
-    pub fn replace_conversations(&self, items: &[Value], ui: &dyn DesktopUiBridge) {
-        let mut next: HashMap<String, ConvSummaryEntry> = HashMap::with_capacity(items.len());
-        for item in items {
-            if let Some(cid) = item["id"].as_str() {
-                let muted = item["is_muted"].as_bool().unwrap_or(false);
-                let observer = item["is_observer"].as_bool().unwrap_or(false);
-                let row_unread = compute_conversation_row_unread(
-                    item["unread_count"].as_i64(),
-                    item["local_unseen"].as_bool().unwrap_or(false),
-                );
-                let title = item["title"].as_str().unwrap_or("").to_string();
-                next.insert(
-                    cid.to_string(),
-                    ConvSummaryEntry {
-                        unread: if muted || observer { 0 } else { row_unread },
-                        muted,
-                        observer,
-                        title,
-                    },
-                );
-            }
-        }
-        let total: u64 = next.values().map(|c| c.unread).sum();
-        *self.conversations.lock().unwrap() = next;
-        self.set_unread(total);
-        ui.update_unread_badge(total);
-    }
-
-    pub fn upsert_conversation(&self, item: &Value, ui: &dyn DesktopUiBridge) {
-        let Some(cid) = item["id"]
-            .as_str()
-            .or_else(|| item["conversation_id"].as_str())
-        else {
-            return;
-        };
-        let total: u64 = {
-            let mut guard = self.conversations.lock().unwrap();
-            let entry = guard.entry(cid.to_string()).or_default();
-            if let Some(muted) = item["is_muted"].as_bool() {
-                entry.muted = muted;
-                if muted {
-                    entry.unread = 0;
-                }
-            }
-            if let Some(observer) = item["is_observer"].as_bool() {
-                entry.observer = observer;
-                if observer {
-                    entry.unread = 0;
-                }
-            }
-            if let Some(unread) = item["unread_count"].as_u64() {
-                entry.unread = if entry.muted || entry.observer { 0 } else { unread };
-            }
-            if let Some(title) = item["title"].as_str() {
-                if !title.is_empty() {
-                    entry.title = title.to_string();
-                }
-            }
-            guard.values().map(|c| c.unread).sum()
-        };
-        self.set_unread(total);
-        ui.update_unread_badge(total);
-    }
-
-    pub fn on_message_created(
-        &self,
-        cid: &str,
-        is_self: bool,
-        explicit_unread: Option<u64>,
-        ui: &dyn DesktopUiBridge,
-    ) {
-        if cid.is_empty() || is_self {
-            return;
-        }
-        let total_opt = {
-            let mut guard = self.conversations.lock().unwrap();
-            let entry = guard.entry(cid.to_string()).or_default();
-            if entry.muted || entry.observer {
-                None
-            } else {
-                entry.unread = explicit_unread.unwrap_or_else(|| entry.unread.saturating_add(1));
-                Some(guard.values().map(|c| c.unread).sum::<u64>())
-            }
-        };
-        if let Some(total) = total_opt {
-            self.set_unread(total);
-            ui.update_unread_badge(total);
-        }
-    }
-
-    pub fn snapshot_maps(&self) -> (HashMap<String, bool>, HashMap<String, String>) {
-        let guard = self.conversations.lock().unwrap();
-        let mut muted = HashMap::with_capacity(guard.len());
-        let mut titles = HashMap::with_capacity(guard.len());
-        for (cid, entry) in guard.iter() {
-            muted.insert(cid.clone(), entry.muted);
-            if !entry.title.is_empty() {
-                titles.insert(cid.clone(), entry.title.clone());
-            }
-        }
-        (muted, titles)
-    }
-}
-
-pub fn compute_conversation_row_unread(unread_count: Option<i64>, local_unseen: bool) -> u64 {
-    let base = unread_count.filter(|v| *v > 0).map(|v| v as u64).unwrap_or(0);
-    if local_unseen {
-        base.max(1)
-    } else {
-        base
-    }
-}
-
-pub fn compute_unread_badge_total(items: &[Value]) -> u64 {
-    items
-        .iter()
-        .filter(|item| {
-            !item["is_muted"].as_bool().unwrap_or(false)
-                && !item["is_observer"].as_bool().unwrap_or(false)
-        })
-        .map(|item| {
-            compute_conversation_row_unread(
-                item["unread_count"].as_i64(),
-                item["local_unseen"].as_bool().unwrap_or(false),
-            )
-        })
-        .sum()
-}
-
-pub fn parse_frame_notification_hint(frame: &Value) -> Option<UserStreamNotificationHint> {
-    let raw = frame.get("notification_hint")?;
-    serde_json::from_value(raw.clone()).ok()
-}
-
-fn resolve_hint_message_body(hint: &UserStreamNotificationHint, en: bool, fallback: &str) -> String {
-    if let Some(preview) = hint.preview_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return preview.chars().take(90).collect();
-    }
-    if hint.has_interactive_card == Some(true) {
-        return if en {
-            "[Interactive card]".to_string()
-        } else {
-            "[交互卡片]".to_string()
-        };
-    }
-    if let Some(att) = hint.attachment_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return att.to_string();
-    }
-    fallback.to_string()
-}
-
-/// Pure classifier driven by server-projected `notification_hint` with exhaustive contract matching.
-pub fn classify_from_notification_hint(
-    hint: &UserStreamNotificationHint,
-    muted_conversations: &HashMap<String, bool>,
-    conv_titles: &HashMap<String, String>,
-    attention: &WindowAttentionState,
-    locale: &str,
-) -> Option<DesktopNotificationRecord> {
-    if !hint.eligible || hint.replayed == Some(true) {
-        return None;
-    }
-    let Some(WireEnum::Known(kind)) = hint.kind.as_ref() else {
-        return None;
-    };
-    let cid = hint.conversation_id.as_deref().unwrap_or("");
-    let is_muted = muted_conversations.get(cid).copied().unwrap_or(hint.is_muted);
-    if is_muted && !hint.mentions_viewer {
-        return None;
-    }
-
-    if attention.visible_and_focused
-        && !cid.is_empty()
-        && is_viewing_conversation_route(&attention.current_route, cid)
-    {
-        return None;
-    }
-
-    let en = locale.trim().to_ascii_lowercase().starts_with("en");
-    let sender = hint
-        .sender_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| conv_titles.get(cid).map(String::as_str))
-        .or_else(|| hint.conversation_title.as_deref().filter(|s| !s.is_empty()));
-
-    let (title, body) = match *kind {
-        UserNotificationKindContract::HumanMessage => {
-            let s = sender.unwrap_or(if en { "New message" } else { "新消息" });
-            let b = resolve_hint_message_body(
-                hint,
-                en,
-                if en {
-                    "Sent a new message"
-                } else {
-                    "发来一条新消息"
-                },
-            );
-            (s.to_string(), b)
-        }
-        UserNotificationKindContract::Mention => {
-            let s = sender.unwrap_or(if en { "New message" } else { "新消息" });
-            let b = resolve_hint_message_body(
-                hint,
-                en,
-                if en {
-                    "Mentioned you"
-                } else {
-                    "在会话中 @提及了你"
-                },
-            );
-            let t = if en {
-                format!("{} mentioned you", s)
-            } else {
-                format!("{} 在会话中 @提及了你", s)
-            };
-            (t, b)
-        }
-        UserNotificationKindContract::MessageCompleted => {
-            let s = sender.unwrap_or(if en { "Assistant" } else { "助手" });
-            let fallback = if hint.has_interactive_card == Some(true) {
-                if en {
-                    "[Interactive card]"
-                } else {
-                    "[交互卡片]"
-                }
-            } else if en {
-                "Reply completed"
-            } else {
-                "已完成本轮回复"
-            };
-            let b = resolve_hint_message_body(hint, en, fallback);
-            let t = if en {
-                format!("{} · Reply ready", s)
-            } else {
-                format!("{} · 回复完成", s)
-            };
-            (t, b)
-        }
-        UserNotificationKindContract::ChatPermission => {
-            let tool = hint
-                .tool_name
-                .as_deref()
-                .unwrap_or(if en { "tool action" } else { "工具执行" });
-            let t = if en {
-                "Tool approval requested".to_string()
-            } else {
-                "工具权限待确认".to_string()
-            };
-            let b = hint
-                .preview_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(90).collect())
-                .unwrap_or_else(|| {
-                    if en {
-                        format!("Conversation requested approval for {}", tool)
-                    } else {
-                        format!("会话请求授权执行 {}", tool)
-                    }
-                });
-            (t, b)
-        }
-    };
-
-    Some(DesktopNotificationRecord {
-        kind: kind.as_str().to_string(),
-        title,
-        body,
-        target_route: hint.target_route.clone(),
-    })
-}
-
-fn strip_mention_xml(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(start) = rest.find("<mention") {
-        out.push_str(&rest[..start]);
-        if let Some(end) = rest[start..].find("/>") {
-            out.push_str("@提及 ");
-            rest = &rest[start + end + 2..];
-        } else {
-            out.push_str(&rest[start..]);
-            return out;
-        }
-    }
-    out.push_str(rest);
-    out.trim().to_string()
-}
-
-fn mentions_user(content: &str, self_user_id: &str) -> bool {
-    if self_user_id.is_empty() {
-        return false;
-    }
-    let needle_double = format!("target_id=\"{}\"", self_user_id);
-    let needle_single = format!("target_id='{}'", self_user_id);
-    content.contains("<mention")
-        && (content.contains(&needle_double) || content.contains(&needle_single))
-}
-
-/// Unwrap canonical `/im/ws/user` frame `{ op: "event", event_type, event_id?, conversation_id?, data: { ... } }`
-/// (or direct test envelopes with `payload` / flat fields) into `(event_type, normalized_payload, event_id)`.
-pub fn unwrap_user_stream_frame(frame: &Value) -> Option<(String, Value, Option<u64>)> {
-    let event_type = frame["event_type"]
-        .as_str()
-        .or_else(|| frame["type"].as_str())
-        .unwrap_or("")
-        .to_string();
-    if event_type.is_empty() {
-        return None;
-    }
-    let raw_body = frame
-        .get("data")
-        .or_else(|| frame.get("payload"))
-        .unwrap_or(frame);
-    let mut body = raw_body.clone();
-    if let Some(obj) = body.as_object_mut() {
-        if !obj.contains_key("conversation_id") {
-            if let Some(cid) = frame["conversation_id"].as_str() {
-                obj.insert("conversation_id".to_string(), json!(cid));
-            }
-        }
-    }
-    let event_id = frame["event_id"]
-        .as_u64()
-        .or_else(|| body["event_id"].as_u64())
-        .filter(|id| *id > 0);
-    Some((event_type, body, event_id))
-}
-
-fn non_empty_str<'a>(val: &'a Value) -> Option<&'a str> {
-    val.as_str().map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn normalize_user_id(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    trimmed.strip_prefix("user:").unwrap_or(trimmed)
-}
-
-fn is_thread_audience_allowed(payload: &Value, self_user_id: &str) -> bool {
-    let Some(_thread_root) = non_empty_str(&payload["thread_root_message_id"]) else {
-        return true;
-    };
-    let Some(notify_ids) = payload["thread_notify_user_ids"].as_array() else {
-        return true;
-    };
-    let target = normalize_user_id(self_user_id);
-    if target.is_empty() {
-        return false;
-    }
-    notify_ids
-        .iter()
-        .filter_map(|v| v.as_str())
-        .any(|uid| normalize_user_id(uid) == target)
-}
-
-fn is_viewing_conversation_route(current_route: &str, cid: &str) -> bool {
-    if cid.is_empty() {
-        return false;
-    }
-    let base = format!("/chat/{}", cid);
-    if current_route == base {
-        return true;
-    }
-    let Some(rest) = current_route.strip_prefix(&base) else {
-        return false;
-    };
-    rest.starts_with('?') || rest.starts_with('#') || rest.starts_with('/')
-}
-
-fn build_conversation_target_route(cid: &str, thread_root_id: Option<&str>) -> String {
-    let mut base = format!("/chat/{}", cid);
-    if let Some(root) = thread_root_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer.append_pair("thread", root);
-        base.push('?');
-        base.push_str(&serializer.finish());
-    }
-    base
-}
-
-fn has_interactive_card(payload: &Value) -> bool {
-    non_empty_str(&payload["interactive"]["source"]).is_some()
-        || payload["has_interactive_card"].as_bool().unwrap_or(false)
-}
-
-fn extract_attachment_preview(payload: &Value, en: bool) -> Option<String> {
-    if let Some(name) = non_empty_str(&payload["file_name"]) {
-        return Some(name.to_string());
-    }
-    if let Some(arr) = payload["attachments"].as_array() {
-        if let Some(first_name) = arr.first().and_then(|item| non_empty_str(&item["file_name"])) {
-            return Some(first_name.to_string());
-        }
-        if !arr.is_empty() {
-            return Some(if en {
-                "Attachment".to_string()
-            } else {
-                "[附件]".to_string()
-            });
-        }
-    }
-    None
-}
-
-/// Pure classifier for `/im/ws/user` canonical events covering the 4 required Desktop notification types.
-pub fn classify_user_stream_event(
-    event_type: &str,
-    payload: &Value,
-    self_user_id: &str,
-    muted_conversations: &HashMap<String, bool>,
-    conv_titles: &HashMap<String, String>,
-    attention: &WindowAttentionState,
-) -> Option<DesktopNotificationRecord> {
-    classify_user_stream_event_with_senders(
-        event_type,
-        payload,
-        self_user_id,
-        muted_conversations,
-        conv_titles,
-        &HashMap::new(),
-        attention,
-    )
-}
-
-pub fn classify_user_stream_event_with_senders(
-    event_type: &str,
-    payload: &Value,
-    self_user_id: &str,
-    muted_conversations: &HashMap<String, bool>,
-    conv_titles: &HashMap<String, String>,
-    pending_agent_senders: &HashMap<String, String>,
-    attention: &WindowAttentionState,
-) -> Option<DesktopNotificationRecord> {
-    classify_user_stream_event_localized(
-        event_type,
-        payload,
-        self_user_id,
-        muted_conversations,
-        conv_titles,
-        pending_agent_senders,
-        attention,
-        "zh",
-    )
-}
-
-pub fn classify_user_stream_event_localized(
-    event_type: &str,
-    payload: &Value,
-    self_user_id: &str,
-    muted_conversations: &HashMap<String, bool>,
-    conv_titles: &HashMap<String, String>,
-    pending_agent_senders: &HashMap<String, String>,
-    attention: &WindowAttentionState,
-    locale: &str,
-) -> Option<DesktopNotificationRecord> {
-    let en = locale.trim().to_ascii_lowercase().starts_with("en");
-    match event_type {
-        "message.completed" => {
-            if payload["delivery_status"].as_str() == Some("failed") {
-                return None;
-            }
-            if payload["sender_type"].as_str() == Some("user") {
-                return None;
-            }
-            if let Some(uid) = non_empty_str(&payload["sender_user_id"]) {
-                if normalize_user_id(uid) == normalize_user_id(self_user_id) {
-                    return None;
-                }
-            }
-            if !is_thread_audience_allowed(payload, self_user_id) {
-                return None;
-            }
-            let cid = payload["conversation_id"].as_str().unwrap_or("");
-            if cid.is_empty() || muted_conversations.get(cid).copied().unwrap_or(false) {
-                return None;
-            }
-            if attention.visible_and_focused
-                && is_viewing_conversation_route(&attention.current_route, cid)
-            {
-                return None;
-            }
-            let thread_root = non_empty_str(&payload["thread_root_message_id"]);
-            let target_route = build_conversation_target_route(cid, thread_root);
-            let msg_id = payload["message_id"].as_str().unwrap_or("");
-            let sender = non_empty_str(&payload["sender"]["display_name"])
-                .or_else(|| non_empty_str(&payload["sender_display_name"]))
-                .or_else(|| non_empty_str(&payload["sender_name"]))
-                .or_else(|| pending_agent_senders.get(msg_id).map(String::as_str))
-                .or_else(|| conv_titles.get(cid).map(String::as_str))
-                .unwrap_or(if en { "Assistant" } else { "助手" });
-            let fallback_done = if has_interactive_card(payload) {
-                if en { "[Interactive card]" } else { "[交互卡片]" }
-            } else if en {
-                "Reply completed"
-            } else {
-                "已完成本轮回复"
-            };
-            let raw_content = payload["content"].as_str().unwrap_or("");
-            let preview = strip_mention_xml(raw_content);
-            let body: String = preview.chars().take(90).collect();
-            let resolved_body = if !body.is_empty() {
-                body
-            } else if has_interactive_card(payload) {
-                fallback_done.to_string()
-            } else if let Some(att) = extract_attachment_preview(payload, en) {
-                att
-            } else {
-                fallback_done.to_string()
-            };
-            Some(DesktopNotificationRecord {
-                kind: "message_completed".to_string(),
-                title: if en {
-                    format!("{} · Reply ready", sender)
-                } else {
-                    format!("{} · 回复完成", sender)
-                },
-                body: resolved_body,
-                target_route,
-            })
-        }
-        "message.created" => {
-            let cid = payload["conversation_id"].as_str().unwrap_or("");
-            if cid.is_empty() || !is_thread_audience_allowed(payload, self_user_id) {
-                return None;
-            }
-            let sender_type = non_empty_str(&payload["sender_type"])
-                .or_else(|| non_empty_str(&payload["sender"]["type"]))
-                .unwrap_or("");
-            // Explicit card publications (`publishAgent`) emit a terminal `message.created`
-            // with `delivery_status == "completed"` and no follow-up `message.completed`.
-            if sender_type == "agent"
-                && payload["delivery_status"].as_str() == Some("completed")
-                && has_interactive_card(payload)
-            {
-                return classify_user_stream_event_localized(
-                    "message.completed",
-                    payload,
-                    self_user_id,
-                    muted_conversations,
-                    conv_titles,
-                    pending_agent_senders,
-                    attention,
-                    locale,
-                );
-            }
-            let sender_user_id = non_empty_str(&payload["sender_user_id"])
-                .or_else(|| non_empty_str(&payload["sender"]["id"]))
-                .unwrap_or("");
-            if sender_type != "user"
-                || sender_user_id.is_empty()
-                || normalize_user_id(sender_user_id) == normalize_user_id(self_user_id)
-            {
-                return None;
-            }
-            let content = payload["content"].as_str().unwrap_or("");
-            let is_mention = mentions_user(content, self_user_id);
-            if !is_mention && muted_conversations.get(cid).copied().unwrap_or(false) {
-                return None;
-            }
-            if attention.visible_and_focused
-                && is_viewing_conversation_route(&attention.current_route, cid)
-            {
-                return None;
-            }
-            let thread_root = non_empty_str(&payload["thread_root_message_id"]);
-            let target_route = build_conversation_target_route(cid, thread_root);
-            let sender_name = non_empty_str(&payload["sender_display_name"])
-                .or_else(|| non_empty_str(&payload["sender"]["display_name"]))
-                .or_else(|| non_empty_str(&payload["sender_name"]))
-                .or_else(|| conv_titles.get(cid).map(String::as_str))
-                .unwrap_or(if en { "New message" } else { "新消息" });
-            let clean = strip_mention_xml(content);
-            let body: String = clean.chars().take(90).collect();
-            let resolved_body = if !body.is_empty() {
-                body
-            } else if has_interactive_card(payload) {
-                if en {
-                    "[Interactive card]".to_string()
-                } else {
-                    "[交互卡片]".to_string()
-                }
-            } else if let Some(att) = extract_attachment_preview(payload, en) {
-                att
-            } else if en {
-                "Sent a new message".to_string()
-            } else {
-                "发来一条新消息".to_string()
-            };
-            Some(DesktopNotificationRecord {
-                kind: if is_mention {
-                    "mention".to_string()
-                } else {
-                    "human_message".to_string()
-                },
-                title: if is_mention {
-                    if en {
-                        format!("{} mentioned you", sender_name)
-                    } else {
-                        format!("{} 在会话中 @提及了你", sender_name)
-                    }
-                } else {
-                    sender_name.to_string()
-                },
-                body: resolved_body,
-                target_route,
-            })
-        }
-        "permission.request" => {
-            let req_obj = payload.get("permission_request").unwrap_or(payload);
-            let status = req_obj["status"]
-                .as_str()
-                .or_else(|| payload["status"].as_str())
-                .unwrap_or("pending");
-            if status != "pending" || !is_thread_audience_allowed(payload, self_user_id) {
-                return None;
-            }
-            let cid = payload["conversation_id"]
-                .as_str()
-                .or_else(|| req_obj["conversation_id"].as_str())
-                .unwrap_or("");
-            if cid.is_empty() || muted_conversations.get(cid).copied().unwrap_or(false) {
-                return None;
-            }
-            if attention.visible_and_focused
-                && is_viewing_conversation_route(&attention.current_route, cid)
-            {
-                return None;
-            }
-            let thread_root = non_empty_str(&payload["thread_root_message_id"])
-                .or_else(|| non_empty_str(&req_obj["thread_root_message_id"]));
-            let target_route = build_conversation_target_route(cid, thread_root);
-            let tool = non_empty_str(&req_obj["tool_name"])
-                .or_else(|| non_empty_str(&req_obj["tool"]))
-                .or_else(|| non_empty_str(&payload["tool_name"]))
-                .or_else(|| non_empty_str(&payload["tool"]))
-                .unwrap_or(if en { "tool action" } else { "工具执行" });
-            Some(DesktopNotificationRecord {
-                kind: "chat_permission".to_string(),
-                title: if en {
-                    "Tool approval requested".to_string()
-                } else {
-                    "工具权限待确认".to_string()
-                },
-                body: if en {
-                    format!("Conversation requested approval for {}", tool)
-                } else {
-                    format!("会话请求授权执行 {}", tool)
-                },
-                target_route,
-            })
-        }
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) mod macos_notify {
-    #![allow(deprecated)]
-    use crate::host_server::{handle_deep_link_url, HostSharedState};
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, ProtocolObject};
-    use objc2::{define_class, msg_send, sel, ClassType};
-    use objc2_app_kit::{NSApplicationDidFinishLaunchingNotification, NSApplicationLaunchUserNotificationKey};
-    use objc2_foundation::{
-        NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSUserNotification,
-        NSUserNotificationCenter, NSUserNotificationCenterDelegate,
-    };
-    use std::sync::{OnceLock, RwLock, Weak};
-
-    static HOST: OnceLock<RwLock<Weak<HostSharedState>>> = OnceLock::new();
-    static MAC_DELEGATE_INIT: OnceLock<()> = OnceLock::new();
-
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[name = "CrewdenDesktopNotificationDelegate"]
-        struct CrewdenNotificationDelegate;
-
-        impl CrewdenNotificationDelegate {
-            // AppKit supplies cold clicks in the launch notification before regular activations.
-            #[unsafe(method(applicationLaunched:))]
-            fn application_launched(&self, launch: &NSNotification) {
-                if let Some(info) = launch.userInfo() {
-                    if let Some(value) = info.objectForKey(unsafe { NSApplicationLaunchUserNotificationKey }) {
-                        if let Some(notification) = value.downcast_ref::<NSUserNotification>() {
-                            activate(notification);
-                        }
-                    }
-                }
-            }
-        }
-
-        unsafe impl NSObjectProtocol for CrewdenNotificationDelegate {}
-
-        unsafe impl NSUserNotificationCenterDelegate for CrewdenNotificationDelegate {
-            #[unsafe(method(userNotificationCenter:didActivateNotification:))]
-            fn did_activate(
-                &self,
-                center: &NSUserNotificationCenter,
-                notification: &NSUserNotification,
-            ) {
-                activate(notification);
-                center.removeDeliveredNotification(notification);
-            }
-        }
-    );
-
-    impl CrewdenNotificationDelegate {
-        fn new() -> Retained<Self> {
-            unsafe { msg_send![Self::class(), new] }
-        }
-    }
-
-    fn notification_link(notification: &NSUserNotification) -> Option<String> {
-        let value = notification.userInfo()?.objectForKey(&NSString::from_str("notification_link"))?;
-        Some(value.downcast_ref::<NSString>()?.to_string())
-    }
-
-    fn activate(notification: &NSUserNotification) {
-        if let (Some(link), Some(host)) = (
-            notification_link(notification),
-            HOST.get().and_then(|h| h.read().unwrap().upgrade()),
-        ) {
-            handle_deep_link_url(&host, &link);
-        }
-    }
-
-    pub fn clear_stale(scope: Option<&str>) {
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
-            return;
-        }
-        let center = NSUserNotificationCenter::defaultUserNotificationCenter();
-        if scope.is_none() {
-            center.removeAllDeliveredNotifications();
-            return;
-        }
-        let delivered = center.deliveredNotifications();
-        for i in 0..delivered.count() {
-            let notification = delivered.objectAtIndex(i);
-            if !super::matches_notification_scope(notification_link(&notification).as_deref(), scope) {
-                center.removeDeliveredNotification(&notification);
-            }
-        }
-    }
-
-    pub fn install_click_handler(host: Weak<HostSharedState>) {
-        // Never swizzle NSBundle: only post native Notification Center banners when running inside
-        // a real `.app` bundle (where CFBundleIdentifier is `work.crewden.desktop`).
-        let main_bundle = NSBundle::mainBundle();
-        if main_bundle.bundleIdentifier().is_none() {
-            return;
-        }
-        *HOST.get_or_init(RwLock::default).write().unwrap() = host;
-        MAC_DELEGATE_INIT.get_or_init(|| {
-            let delegate = CrewdenNotificationDelegate::new();
-            unsafe {
-                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                    &delegate, sel!(applicationLaunched:), Some(NSApplicationDidFinishLaunchingNotification), None,
-                );
-            }
-            let proto = ProtocolObject::from_retained(delegate);
-            let center = NSUserNotificationCenter::defaultUserNotificationCenter();
-            unsafe {
-                center.setDelegate(Some(&proto));
-            }
-            // Intentionally leak the singleton delegate so unretained NSUserNotificationCenter.delegate stays valid for process lifetime.
-            std::mem::forget(proto);
-        });
-    }
-
-    pub fn send_native_notification(title: &str, body: &str, link: &str) {
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
-            return;
-        }
-        let notif = NSUserNotification::new();
-        let ns_title = NSString::from_str(title);
-        let ns_body = NSString::from_str(body);
-        let key_route = NSString::from_str("notification_link");
-        let val_route = NSString::from_str(link);
-        notif.setTitle(Some(&ns_title));
-        notif.setInformativeText(Some(&ns_body));
-        let val_any: Retained<AnyObject> = Retained::into_super(Retained::into_super(val_route));
-        let dict = NSDictionary::from_retained_objects(&[&*key_route], &[val_any]);
-        unsafe {
-            notif.setUserInfo(Some(&dict));
-        }
-        NSUserNotificationCenter::defaultUserNotificationCenter().deliverNotification(&notif);
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod windows_notify {
-    use crate::config::DesktopPaths;
-    use std::sync::OnceLock;
-    use windows::core::HSTRING;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    pub const WINDOWS_AUMID: &str = "work.crewden.desktop";
-    const TOAST_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
-    static AUMID_REGISTERED: OnceLock<()> = OnceLock::new();
-
-    fn xml_escape(input: &str) -> String {
-        let mut out = String::with_capacity(input.len() + 16);
-        for ch in input.chars() {
-            match ch {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\'' => out.push_str("&apos;"),
-                _ => out.push(ch),
-            }
-        }
-        out
-    }
-
-    fn ensure_windows_aumid_and_protocol(paths: &DesktopPaths) {
-        if paths.is_isolated_autostart() {
-            return;
-        }
-        AUMID_REGISTERED.get_or_init(|| {
-            let icon_path = paths.desktop_home.join("crewden-toast-icon.png");
-            let _ = std::fs::create_dir_all(&paths.desktop_home);
-            let _ = std::fs::write(&icon_path, TOAST_ICON_PNG);
-
-            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-            if let Ok((aumid_key, _)) =
-                hkcu.create_subkey(format!(r"Software\Classes\AppUserModelId\{}", WINDOWS_AUMID))
-            {
-                let _ = aumid_key.set_value("DisplayName", &"Crewden");
-                let _ = aumid_key.set_value("IconBackgroundColor", &"0");
-                let _ = aumid_key.set_value("IconUri", &icon_path.to_string_lossy().to_string());
-            }
-            if let Ok(exe) = std::env::current_exe() {
-                if let Ok((proto_key, _)) = hkcu.create_subkey(r"Software\Classes\crewden-desktop") {
-                    let _ = proto_key.set_value("", &"URL:Crewden Desktop");
-                    let _ = proto_key.set_value("URL Protocol", &"");
-                }
-                if let Ok((cmd_key, _)) =
-                    hkcu.create_subkey(r"Software\Classes\crewden-desktop\shell\open\command")
-                {
-                    let cmd = format!("\"{}\" \"%1\"", exe.display());
-                    let _ = cmd_key.set_value("", &cmd);
-                }
-            }
-        });
-    }
-
-    pub fn clear_stale(scope: Option<&str>) -> windows::core::Result<()> {
-        let id = HSTRING::from(WINDOWS_AUMID);
-        let history = ToastNotificationManager::History()?;
-        if scope.is_some() {
-            let delivered = history.GetHistoryWithId(&id)?;
-            let mut stale = false;
-            for i in 0..delivered.Size()? {
-                let toast = delivered.GetAt(i)?;
-                let link = toast.Content()?.DocumentElement()?.GetAttribute(&HSTRING::from("launch"))?;
-                if !super::matches_notification_scope(Some(&link.to_string_lossy()), scope) {
-                    stale = true;
-                    break;
-                }
-            }
-            if !stale {
-                return Ok(());
-            }
-        }
-        // Legacy toasts have no tag. Windows can only withdraw them by clearing this app's history.
-        history.ClearWithId(&id)
-    }
-
-    pub fn send_native_toast(paths: &DesktopPaths, title: &str, body: &str, link: &str) -> bool {
-        ensure_windows_aumid_and_protocol(paths);
-        let xml_str = format!(
-            "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text id=\"1\">{}</text><text id=\"2\">{}</text></binding></visual></toast>",
-            xml_escape(link),
-            xml_escape(title),
-            xml_escape(body),
-        );
-        let Ok(doc) = XmlDocument::new() else {
-            return false;
-        };
-        if doc.LoadXml(&HSTRING::from(xml_str)).is_err() {
-            return false;
-        }
-        let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
-            return false;
-        };
-        if let Ok(notifier) =
-            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_AUMID))
-        {
-            return notifier.Show(&toast).is_ok();
-        }
-        false
-    }
-}
-
-fn matches_notification_scope(link: Option<&str>, expected: Option<&str>) -> bool {
-    link.and_then(|raw| crate::config::parse_notification_link(raw).ok().flatten())
-        .is_some_and(|(scope, _)| Some(scope.as_str()) == expected)
-}
-
-pub(crate) fn clear_stale_notifications(paths: &DesktopPaths, current: Option<&ActiveDaemonSession>) {
-    // Isolated hosts must not modify the installed application's Notification Center.
-    if paths.is_isolated_autostart() {
-        return;
-    }
-    let scope = current.map(ActiveDaemonSession::notification_scope);
-    #[cfg(target_os = "macos")]
-    macos_notify::clear_stale(scope.as_deref());
-    #[cfg(target_os = "windows")]
-    if let Err(e) = windows_notify::clear_stale(scope.as_deref()) {
-        crate::config::append_host_log(Some(paths), "WARN", &format!("Could not clear desktop toast history: {e}"));
-    }
-}
-
-fn deliver_os_notification(
-    host: &crate::host_server::HostSharedState,
-    active: &ActiveDaemonSession,
-    item: &DesktopNotificationRecord,
-) {
-    if std::env::var("CREWDEN_SUPPRESS_OS_NOTIFICATIONS").as_deref() == Ok("1") {
-        return;
-    }
-    host.with_notification_session(active, || {
-        let link = active.notification_link(&item.target_route);
-        #[cfg(target_os = "macos")]
-        macos_notify::send_native_notification(&item.title, &item.body, link.as_str());
-        #[cfg(target_os = "windows")]
-        windows_notify::send_native_toast(&host.paths, &item.title, &item.body, link.as_str());
-    });
-}
 
 struct SessionCursorTracker {
     storage_key: String,
@@ -1170,113 +69,20 @@ struct SessionCursorTracker {
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
     join_requests: JoinRequestTracker,
+    pending_permissions: PendingPermissionIndex,
 }
 
-#[derive(Default)]
-struct JoinRequestTracker {
-    initialized: bool,
-    seen_ids: HashSet<String>,
-}
-
-impl JoinRequestTracker {
-    fn observe(&mut self, members: &[Value], focused: bool, locale: &str) -> Vec<DesktopNotificationRecord> {
-        let mut notifications = Vec::new();
-        for member in members {
-            let Some(id) = member["id"].as_str().filter(|id| !id.is_empty()) else { continue; };
-            if member["membership_status"].as_str() != Some("pending") { continue; }
-            if self.seen_ids.insert(id.to_owned()) && self.initialized && !focused {
-                let name = member["display_name"].as_str().filter(|name| !name.trim().is_empty())
-                    .or_else(|| member["username"].as_str()).unwrap_or("");
-                let zh = locale.starts_with("zh");
-                notifications.push(DesktopNotificationRecord {
-                    kind: "join_request".to_string(),
-                    title: if zh { "新的团队加入申请" } else { "New crew join request" }.to_string(),
-                    body: if zh { format!("{name} 申请加入团队") } else { format!("{name} requested to join your crew") },
-                    target_route: "/chat?join_requests=1".to_string(),
-                });
-            }
-        }
-        // Initial snapshots are a baseline, including after switching accounts.
-        self.initialized = true;
-        notifications
-    }
-}
-
-// A failed upgrade consumes a ticket, not the access token. Recheck the role
-// on each attempt without rotating the persisted session on every network error.
-async fn stream_credentials(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    retry_token: Option<String>,
-) -> Option<(String, Value)> {
-    crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.ok()?;
-    if let Some(token) = retry_token {
-        if let Ok(response) = desktop_http::IM_ME.request(host.im_client(&active.storage_key), &active.im_origin)
-            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
-        {
-            if response.status().is_success() {
-                if let Ok(user) = response.json::<Value>().await {
-                    return (user["id"] == active.session.user_id).then_some((token, user));
-                }
-            }
-        }
-        // A failed profile lookup must not consume the whole reconnect attempt.
-    }
-    let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
-    if session["user"]["id"] != active.session.user_id { return None; }
-    Some((session["access_token"].as_str()?.to_owned(), session["user"].clone()))
-}
-
-// Resident streams outlive access tokens. Retry a rejected read once through
-// the same serialized rotation as the WebView, then keep the new credential.
-async fn stream_read(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    token: &mut String,
-    request: impl Fn() -> reqwest::RequestBuilder,
-) -> Result<reqwest::Response, String> {
-    crate::host_server::lan::check(&active.storage_key,&active.im_origin).await?;
-    let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        if let Some((fresh, _)) = stream_credentials(host, active, None).await {
-            *token = fresh;
-            return request().bearer_auth(&*token).send().await.map_err(|e|e.to_string());
-        }
-    }
-    Ok(response)
-}
-
-async fn pending_join_requests(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    token: &mut String,
-) -> Option<Vec<Value>> {
-    let mut members = Vec::new();
-    let mut cursor = String::new();
-    loop {
-        let response = stream_read(host, active, token, || {
-            desktop_http::TEAM_MEMBERS.request(host.im_client(&active.storage_key), &active.im_origin)
-                .query(&[("status", "pending"), ("cursor", cursor.as_str())])
-                .timeout(Duration::from_secs(8))
-        }).await.ok()?;
-        if !response.status().is_success() { return None; }
-        let page = response.json::<Value>().await.ok()?;
-        members.extend(page["members"].as_array()?.iter().cloned());
-        match page["next_cursor"].as_str().filter(|value| !value.is_empty()) {
-            Some(next) if next != cursor => cursor = next.to_owned(),
-            Some(_) => return None,
-            None => return Some(members),
-        }
-    }
-}
-
-async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
-    tracker: &mut SessionCursorTracker, token: &mut String) {
-    if let Some(members) = pending_join_requests(host, active, token).await {
-        let attention = host.ui_bridge.window_attention();
-        let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
-        for notification in notifications {
-            deliver_os_notification(host, active, &notification);
+impl SessionCursorTracker {
+    fn new(storage_key: String, user_id: String) -> Self {
+        Self {
+            storage_key,
+            user_id,
+            locale: "zh".to_string(),
+            cursor: None,
+            notified_completed_messages: VecDeque::with_capacity(64),
+            notified_dedupe_keys: VecDeque::with_capacity(128),
+            join_requests: JoinRequestTracker::default(),
+            pending_permissions: PendingPermissionIndex::default(),
         }
     }
 }
@@ -1304,15 +110,10 @@ pub fn spawn_notification_daemon(
                 .map(|t| t.storage_key == active.storage_key && t.user_id == active.session.user_id)
                 .unwrap_or(false);
             if !same_principal {
-                tracker = Some(SessionCursorTracker {
-                    storage_key: active.storage_key.clone(),
-                    user_id: active.session.user_id.clone(),
-                    locale: "zh".to_string(),
-                    cursor: None,
-                    notified_completed_messages: VecDeque::with_capacity(64),
-                    notified_dedupe_keys: VecDeque::with_capacity(128),
-                    join_requests: JoinRequestTracker::default(),
-                });
+                tracker = Some(SessionCursorTracker::new(
+                    active.storage_key.clone(),
+                    active.session.user_id.clone(),
+                ));
             }
             let tracker_ref = tracker.as_mut().unwrap();
 
@@ -1324,9 +125,21 @@ pub fn spawn_notification_daemon(
                     if changed.is_err() { return; }
                 }
                 _ = async {
+                    let delivery_queue = delivery_receipts::spawn_delivery_receipt_worker(
+                        host_state.clone(),
+                        active.clone(),
+                        None,
+                    );
                     let mut retry = StreamRetry::default();
                     loop {
-                        run_single_session_stream(&host_state, &active, tracker_ref, &mut retry).await;
+                        run_single_session_stream_with_receipts(
+                            &host_state,
+                            &active,
+                            tracker_ref,
+                            &mut retry,
+                            Some(&delivery_queue),
+                        )
+                        .await;
                         host_state.notification_center.set_ws_connected(false);
                         tokio::time::sleep(retry.delay()).await;
                     }
@@ -1336,45 +149,62 @@ pub fn spawn_notification_daemon(
     });
 }
 
-fn receipt_badge_update(payload: &Value, hint: Option<&UserStreamNotificationHint>) -> Option<Value> {
-    let hint = hint?;
-    let cid = non_empty_str(&payload["conversation_id"])?;
-    if hint.conversation_id.as_deref() != Some(cid) {
-        return None;
+fn dismiss_permission_events(
+    host: &crate::host_server::HostSharedState,
+    active: &ActiveDaemonSession,
+    scope: &str,
+    event_type: &str,
+    payload: &Value,
+    pending_permissions: &mut PendingPermissionIndex,
+) {
+    for filter in permission_dismiss_filters_for_event(scope, event_type, payload, pending_permissions) {
+        dismiss_notifications(host, active, filter);
     }
-    Some(json!({
-        "conversation_id": cid,
-        "unread_count": hint.conversation_unread?,
-        "is_muted": hint.is_muted,
-    }))
 }
 
+#[cfg(test)]
 async fn sync_conversations_and_cursor(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     access_token: &mut String,
-) -> Option<u64> {
+) -> (Option<u64>, bool) {
+    sync_conversations_and_cursor_with_receipts(host, active, access_token, None).await
+}
+
+async fn sync_conversations_and_cursor_with_receipts(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    access_token: &mut String,
+    delivery_queue: Option<&delivery_receipts::DeliveryReceiptQueue>,
+) -> (Option<u64>, bool) {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
-    let http_client = host.im_client(&active.storage_key);
+    let http_client = host.im_api_client(&active.storage_key);
     let im_origin = &active.im_origin;
     if let Ok(res) = stream_read(host, active, access_token, || {
-        desktop_http::SYNC.request(http_client, im_origin)
+        desktop_http::SYNC
+            .request(&http_client, im_origin)
     }).await {
-        if matches!(res.status().as_u16(), 401 | 403) { return None; }
+        if matches!(res.status().as_u16(), 401 | 403) { return (None, false); }
         if res.status().is_success() {
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
                     host.with_notification_session(active, || center.replace_conversations(items, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), items));
                 }
-                return sync_json["max_event_id"].as_u64();
+                if let Some(queue) = delivery_queue {
+                    queue.update_token(access_token.clone());
+                    queue.enqueue(delivery_receipts::extract_sync_pending_receipt_ids(&sync_json));
+                }
+                return (sync_json["max_event_id"].as_u64(), true);
             }
         }
     }
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
     if let Ok(conv_res) = stream_read(host, active, access_token, || {
-        desktop_http::CONVERSATIONS.request(http_client, im_origin)
+        desktop_http::CONVERSATIONS
+            .request(&http_client, im_origin)
     }).await {
         if conv_res.status().is_success() {
             if let Ok(conv_json) = conv_res.json::<Value>().await {
@@ -1383,53 +213,77 @@ async fn sync_conversations_and_cursor(
                     .or_else(|| conv_json.as_array())
                 {
                     host.with_notification_session(active, || center.replace_conversations(list, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), list));
+                    return (None, true);
                 }
             }
         }
     }
-    None
+    (None, false)
 }
 
-#[derive(Default)]
-struct StreamRetry {
-    token: Option<String>,
-    ticket_after: Option<tokio::time::Instant>,
-}
-
-impl StreamRetry {
-    fn delay(&self) -> Duration {
-        let usual = Duration::from_secs(2);
-        let now = tokio::time::Instant::now();
-        self.ticket_after.filter(|at| *at > now).map_or(usual, |at| (at - now).min(usual))
-    }
-}
-
+#[cfg(test)]
 async fn run_single_session_stream(
     host_state: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker,
     retry: &mut StreamRetry,
 ) {
-    let http_client = host_state.im_client(&active.storage_key);
+    run_single_session_stream_with_config(host_state, active, tracker, retry, None, WsLivenessConfig::default()).await
+}
+
+async fn run_single_session_stream_with_receipts(
+    host_state: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    tracker: &mut SessionCursorTracker,
+    retry: &mut StreamRetry,
+    delivery_queue: Option<&delivery_receipts::DeliveryReceiptQueue>,
+) {
+    run_single_session_stream_with_config(host_state, active, tracker, retry, delivery_queue, WsLivenessConfig::default()).await
+}
+
+async fn run_single_session_stream_with_config(
+    host_state: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    tracker: &mut SessionCursorTracker,
+    retry: &mut StreamRetry,
+    delivery_queue: Option<&delivery_receipts::DeliveryReceiptQueue>,
+    liveness: WsLivenessConfig,
+) {
+    let http_client = host_state.im_api_client(&active.storage_key);
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
-    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry.token.take()).await else {
+    let now = tokio::time::Instant::now();
+    let credentials = match retry.reusable_cooldown_identity(now, &active.session.user_id) {
+        Some(cached) => Some(cached),
+        None => stream_credentials(host_state, active, &mut retry.token).await,
+    };
+    let Some((mut access_token, user)) = credentials else {
+        retry.record_failure();
         return;
     };
+    if let Some(queue) = delivery_queue {
+        queue.update_token(access_token.clone());
+    }
+    let initial_token = access_token.clone();
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
-    ui.set_locale(&tracker.locale);
+    apply_stream_locale_if_unset(host_state, ui.as_ref(), &tracker.locale);
+    let scope = active.notification_scope();
     let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
         sync_join_requests(host_state, active, tracker, &mut access_token).await;
+    } else {
+        dismiss_notifications(host_state, active, DismissFilter::JoinRequests { scope: scope.clone() });
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
-    let synced_max = sync_conversations_and_cursor(
+    let (synced_max, sync_ok) = sync_conversations_and_cursor_with_receipts(
         host_state,
         active,
         &mut access_token,
+        delivery_queue,
     )
     .await;
     let resume_cursor = match tracker.cursor {
@@ -1446,37 +300,62 @@ async fn run_single_session_stream(
     // IM limits tickets per session. Keep the HTTP snapshots current even
     // while another upgrade would be rejected by the server.
     if retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now()) {
+        if sync_ok {
+            retry.reset_failures();
+            if access_token == initial_token {
+                retry.verified_user = Some(user);
+            }
+        } else {
+            retry.record_failure();
+        }
         return;
     }
     retry.ticket_after = None;
-    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() { return; }
-    let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
+    retry.verified_user = None;
+    if crate::host_server::lan::check(&host_state, &active.storage_key, &active.im_origin).await.is_err() {
+        retry.record_failure();
+        return;
+    }
+    let Ok(ticket_res) = desktop_http::WS_TICKET.request(&http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
     else {
+        retry.record_failure();
         return;
     };
-    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        if let Some(seconds) = ticket_res.headers().get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .filter(|s| *s > 0)
-        {
-            retry.ticket_after = Some(tokio::time::Instant::now() + Duration::from_secs(seconds.min(60)));
-        }
+    let ticket_retry_after = ticket_res
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0);
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (ticket_res.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && ticket_retry_after.is_some())
+    {
+        let cooldown = ticket_retry_after
+            .map(|s| Duration::from_secs(s.min(60)))
+            .unwrap_or(DEFAULT_429_COOLDOWN);
+        retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
+        retry.verified_user = Some(user);
+        retry.reset_failures();
         return;
     }
     if !ticket_res.status().is_success() {
+        retry.record_failure();
         return;
     }
     let Ok(ticket_json) = ticket_res.json::<Value>().await else {
+        retry.record_failure();
         return;
     };
     let Some(ticket) = ticket_json["ticket"].as_str() else {
+        retry.record_failure();
         return;
     };
 
     let Ok(mut ws_url) = url::Url::parse(&active.im_origin) else {
+        retry.record_failure();
         return;
     };
     let ws_scheme = if ws_url.scheme() == "https" {
@@ -1489,14 +368,34 @@ async fn run_single_session_stream(
     desktop_http::UserSocketQuery { ticket: ticket.to_owned() }.append_to(&mut ws_url);
 
     let Ok(mut req) = ws_url.as_str().into_client_request() else {
+        retry.record_failure();
         return;
     };
     if let Ok(origin_hdr) = HeaderValue::from_str(&active.im_origin) {
         req.headers_mut().insert("Origin", origin_hdr);
     }
 
-    let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await else {
-        return;
+    let bypass_direct = host_state.lan_id_for_key(&active.storage_key).is_some();
+    let mut ws_stream = match host_state.network_proxy.connect_ws(req, bypass_direct).await {
+        Ok(ws) => ws,
+        Err(crate::network_proxy::WsConnectError::HttpRejected {
+            status: 429 | 503,
+            retry_after,
+            ..
+        }) => {
+            let cooldown = retry_after
+                .map(|s| Duration::from_secs(s.min(60)))
+                .unwrap_or(WS_1013_COOLDOWN);
+            retry.token = Some(access_token);
+            retry.verified_user = Some(user);
+            retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
+            retry.reset_failures();
+            return;
+        }
+        Err(_) => {
+            retry.record_failure();
+            return;
+        }
     };
 
     // 4. Complete `/im/ws/user` handshake immediately with `{ op: "resume", after_event_id }`
@@ -1506,15 +405,19 @@ async fn run_single_session_stream(
         "after_event_id": resume_cursor,
     })
     .to_string();
-    if ws_stream
-        .send(TungsteniteMsg::Text(resume_frame))
-        .await
-        .is_err()
-    {
+    if !send_ws_text_bounded(&mut ws_stream, resume_frame, liveness.write_timeout).await {
+        retry.record_failure();
         return;
     }
     retry.token = None;
-    host_state.with_notification_session(active, || center.set_ws_connected(true));
+    retry.verified_user = None;
+    let connected_at = tokio::time::Instant::now();
+    let mut saw_healthy_frame = false;
+    let mut liveness_failed = false;
+    let mut ws_cooldown = false;
+    let mut ws_replaced = false;
+    let mut policy_close = false;
+    let mut membership_changed = false;
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
         sync_join_requests(host_state, active, tracker, &mut access_token).await;
@@ -1522,42 +425,82 @@ async fn run_single_session_stream(
 
     let mut pending_agent_senders: HashMap<String, String> = HashMap::new();
     let mut pending_agent_cards: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+    let mut ping_interval = tokio::time::interval(liveness.ping_interval);
     ping_interval.tick().await;
+    let legacy_ready_probe = tokio::time::sleep(liveness.legacy_ready_probe);
+    tokio::pin!(legacy_ready_probe);
+    let mut legacy_probe_sent = false;
+    let mut pong_deadline: Option<tokio::time::Instant> = None;
 
     loop {
         tokio::select! {
-            _ = ping_interval.tick() => {
-                if ws_stream
-                    .send(TungsteniteMsg::Text("{\"op\":\"ping\"}".to_string()))
-                    .await
-                    .is_err()
-                {
+            _ = async {
+                if let Some(deadline) = pong_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if pong_deadline.is_some() => {
+                liveness_failed = true;
+                let _ = tokio::time::timeout(Duration::from_millis(500), ws_stream.close(None)).await;
+                break;
+            }
+            _ = &mut legacy_ready_probe, if !saw_healthy_frame && !legacy_probe_sent => {
+                legacy_probe_sent = true;
+                if !send_ws_text_bounded(&mut ws_stream, "{\"op\":\"ping\"}".to_string(), liveness.write_timeout).await {
+                    liveness_failed = true;
                     break;
                 }
+                pong_deadline.get_or_insert_with(|| tokio::time::Instant::now() + liveness.pong_timeout);
+            }
+            _ = ping_interval.tick() => {
+                if !send_ws_text_bounded(&mut ws_stream, "{\"op\":\"ping\"}".to_string(), liveness.write_timeout).await {
+                    liveness_failed = true;
+                    break;
+                }
+                pong_deadline.get_or_insert_with(|| tokio::time::Instant::now() + liveness.pong_timeout);
             }
             next_msg = ws_stream.next() => {
                 let Some(Ok(msg)) = next_msg else {
                     break;
                 };
+                if let TungsteniteMsg::Close(frame) = msg {
+                    if let Some(code) = frame.as_ref().map(|f| u16::from(f.code)) {
+                        match code {
+                            1013 => ws_cooldown = true,
+                            4009 => ws_replaced = true,
+                            1008 => policy_close = true,
+                            _ => {}
+                        }
+                    }
+                    break;
+                }
+                pong_deadline = None;
                 let Ok(text) = msg.into_text() else {
                     continue;
                 };
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
+                if !saw_healthy_frame {
+                    saw_healthy_frame = true;
+                    host_state.with_notification_session(active, || center.set_ws_connected(true));
+                }
 
                 match frame["op"].as_str() {
                     Some("pong") => continue,
-                    Some("membership_changed") => break,
+                    Some("event") if frame["event_type"].as_str() == Some("stream.ready") => continue,
+                    Some("membership_changed") => {
+                        membership_changed = true;
+                        break;
+                    }
                     Some("resync_required") => {
-                        if let Some(latest_max) = sync_conversations_and_cursor(
+                        let (latest_max, _) = sync_conversations_and_cursor_with_receipts(
                             host_state,
                             active,
                             &mut access_token,
+                            delivery_queue,
                         )
-                        .await
-                        {
+                        .await;
+                        if let Some(latest_max) = latest_max {
                             tracker.cursor = Some(latest_max);
                         }
                         break;
@@ -1582,8 +525,19 @@ async fn run_single_session_stream(
                     "team.join_requests_changed" if can_review_join_requests => {
                         sync_join_requests(host_state, active, tracker, &mut access_token).await;
                     }
-                    "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
+                    "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_read(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                        if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &payload) { dismiss_notifications(host_state, active, f); }
+                    }
+                    "conversation.preference_updated" => {
+                        host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
+                    }
+                    "permission.submitted" | "permission.resolved" | "relay.failed" => {
+                        dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                     }
                     "conversation.membership_changed"
                     | "conversation.deleted"
@@ -1595,6 +549,7 @@ async fn run_single_session_stream(
                         if receipt {
                             if let Some(update) = receipt_badge_update(&payload, frame_hint.as_ref()) {
                                 host_state.with_notification_session(active, || center.upsert_conversation(&update, ui.as_ref()));
+                                if let Some(f) = dismiss_filter_for_conversation_updated(&scope, &update) { dismiss_notifications(host_state, active, f); }
                                 continue;
                             }
                         }
@@ -1603,11 +558,13 @@ async fn run_single_session_stream(
                                 pending_agent_senders.remove(mid);
                                 pending_agent_cards.remove(mid);
                             }
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                         }
-                        let _ = sync_conversations_and_cursor(
+                        let _ = sync_conversations_and_cursor_with_receipts(
                             host_state,
                             active,
                             &mut access_token,
+                            delivery_queue,
                         )
                         .await;
                         if receipt {
@@ -1615,6 +572,11 @@ async fn run_single_session_stream(
                         }
                     }
                     "message.created" => {
+                        if let Some(queue) = delivery_queue {
+                            if let Some(mid) = delivery_receipts::eligible_ws_delivery_message_id(&payload, &self_user_id) {
+                                queue.enqueue(vec![mid]);
+                            }
+                        }
                         let cid = payload["conversation_id"].as_str().unwrap_or("");
                         let sender_uid = non_empty_str(&payload["sender_user_id"])
                             .or_else(|| non_empty_str(&payload["sender"]["id"]))
@@ -1644,8 +606,14 @@ async fn run_single_session_stream(
                             }
                         }
                         let attention_now = ui.window_attention();
+                        let thread_root = frame_hint
+                            .as_ref()
+                            .and_then(|h| h.thread_root_message_id.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| non_empty_str(&payload["thread_root_message_id"]));
                         let focused_here = attention_now.visible_and_focused
-                            && is_viewing_conversation_route(&attention_now.current_route, cid);
+                            && is_viewing_notification_target(&attention_now.current_route, cid, thread_root);
                         if let Some(ref hint) = frame_hint {
                             host_state.with_notification_session(active, || apply_hint_conversation_unread(
                                 center,
@@ -1660,10 +628,11 @@ async fn run_single_session_stream(
                                 && normalize_user_id(sender_uid) == normalize_user_id(&self_user_id);
                             if non_empty_str(&payload["thread_root_message_id"]).is_some() {
                                 if allowed_in_thread && !is_self_author {
-                                    let _ = sync_conversations_and_cursor(
+                                    let _ = sync_conversations_and_cursor_with_receipts(
                                         host_state,
                                         active,
                                         &mut access_token,
+                                        delivery_queue,
                                     )
                                     .await;
                                 }
@@ -1678,6 +647,11 @@ async fn run_single_session_stream(
                         }
                     }
                     "message.completed" | "permission.request" => {
+                        if event_type == "permission.request" {
+                            record_permission_request(&mut tracker.pending_permissions, &payload, frame_hint.as_ref().map(|h| h.dedupe_key.as_str()));
+                        } else {
+                            dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
+                        }
                         if let Some(ref hint) = frame_hint {
                             let attention_now = ui.window_attention();
                             host_state.with_notification_session(active, || apply_hint_conversation_unread(
@@ -1705,13 +679,19 @@ async fn run_single_session_stream(
                     }
                     let (muted_by_conv, titles_by_conv) = center.snapshot_maps();
                     let attention = ui.window_attention();
-                    if let Some(notif) = classify_from_notification_hint(
+                    if let Some(mut notif) = classify_from_notification_hint(
                         hint,
                         &muted_by_conv,
                         &titles_by_conv,
                         &attention,
                         &tracker.locale,
                     ) {
+                        if notif.kind == "chat_permission" {
+                            notif.request_id = extract_permission_request_id(
+                                &payload,
+                                Some(&hint.dedupe_key),
+                            );
+                        }
                         if tracker.notified_dedupe_keys.len() >= 128 {
                             tracker.notified_dedupe_keys.pop_front();
                         }
@@ -1761,735 +741,53 @@ async fn run_single_session_stream(
             }
         }
     }
+    retry.finalize_stream_disconnect(
+        access_token,
+        user,
+        ws_cooldown,
+        ws_replaced,
+        membership_changed,
+        policy_close,
+        saw_healthy_frame,
+        liveness_failed,
+        connected_at.elapsed(),
+        liveness.healthy_uptime,
+    );
+}
+
+/// Respect an explicit client-side language choice persisted on this machine so
+/// notification stream reconnects never overwrite the native menu language.
+pub(crate) fn apply_stream_locale_if_unset(
+    host_state: &crate::host_server::HostSharedState,
+    ui: &dyn DesktopUiBridge,
+    server_locale: &str,
+) {
+    let explicit_display_locale = host_state
+        .host_config
+        .read()
+        .unwrap()
+        .display_locale
+        .clone();
+    if explicit_display_locale.is_none() {
+        ui.set_locale(server_locale);
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    async fn isolated_session(origin: String) -> (
-        tempfile::TempDir, crate::host_server::RunningHostServer, ActiveDaemonSession,
-    ) {
-        use crate::config::{DesktopCliOptions, DesktopPaths, StoredSessionEntry};
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = DesktopPaths::resolve(&DesktopCliOptions {isolated_root:Some(tmp.path().to_owned()),..Default::default()}).unwrap();
-        let host = crate::host_server::start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
-        let session = StoredSessionEntry {user_id:"owner".into(),owner_id:"owner".into(),username:"owner".into(),refresh_token:"valid-refresh".into(),updated_at:0,cached_user:None};
-        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(),session.clone());
-        let active = ActiveDaemonSession {storage_key:origin.clone(),im_origin:origin,session};
-        (tmp, host, active)
-    }
-
-    #[tokio::test]
-    async fn notification_reads_refresh_expired_access_and_reuse_the_rotation() {
-        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = rotations.clone();
-        let tickets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let requests = tickets.clone();
-        let app = Router::new()
-            .route("/im/v1/auth/ws-ticket", post(move || {
-                requests.fetch_add(1, Ordering::SeqCst);
-                async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
-            }))
-            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
-                if headers["authorization"] == "Bearer unavailable" {
-                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
-                }
-                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
-            }))
-            .route("/im/v1/auth/refresh", post(move || {
-                count.fetch_add(1, Ordering::SeqCst);
-                async { Json(json!({
-                "access_token":"fresh", "refresh_token":"rotated", "user":{
-                    "id":"owner", "owner_id":"owner", "username":"owner", "display_name":"Owner",
-                    "locale":"en", "membership_status":"active", "team_role":"owner", "is_company_admin":true,
-                    "default_entry_node_id":null, "owned_node_ids":[], "created_at":"2026-12-12T00:00:00Z"
-                }
-            })) } }))
-            .route("/im/v1/sync", get(|headers: HeaderMap| async move {
-                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
-                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
-                }
-                (axum::http::StatusCode::OK, Json(json!({"items":[], "max_event_id":42})))
-            }))
-            .route("/im/v1/company/members", get(|headers: HeaderMap| async move {
-                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
-                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"})));
-                }
-                (axum::http::StatusCode::OK, Json(json!({"members":[{"id":"new-request","membership_status":"pending"}],"next_cursor":null})))
-            }));
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        let (_tmp, host, active) = isolated_session(origin).await;
-        let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
-        let mut token = "expired".to_string();
-        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, Some(42));
-        assert_eq!(token, "fresh");
-        sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
-        assert!(tracker.join_requests.seen_ids.contains("new-request"));
-        let (_, user) = stream_credentials(&host.state, &active, Some(token)).await.unwrap();
-        assert_eq!(user["team_role"], "admin");
-        assert_eq!(rotations.load(Ordering::SeqCst), 1);
-        let mut expired = "expired".to_owned();
-        sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
-        assert_eq!(expired, "fresh");
-        assert_eq!(rotations.load(Ordering::SeqCst), 2);
-        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
-        assert_eq!(renewed, "fresh");
-        assert_eq!(rotations.load(Ordering::SeqCst), 3);
-        let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
-        for _ in 0..2 {
-            tracker.cursor = None;
-            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
-            assert_eq!(tracker.cursor, Some(42));
-        }
-        assert_eq!(tickets.load(Ordering::SeqCst), 1);
-        assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
-        server.abort();
-    }
-
-    #[test]
-    fn join_requests_notify_only_new_unfocused_ids_and_do_not_replay_after_reconnect() {
-        let pending = |id: &str| json!({"id":id,"username":id,"display_name":id,"membership_status":"pending"});
-        let mut tracker = JoinRequestTracker::default();
-        assert!(tracker.observe(&[pending("old")], false, "zh-CN").is_empty());
-        let notifications = tracker.observe(&[pending("old"), pending("new")], false, "zh-CN");
-        assert_eq!(notifications.len(), 1);
-        assert_eq!(notifications[0].body, "new 申请加入团队");
-        assert_eq!(notifications[0].target_route, "/chat?join_requests=1");
-        assert!(tracker.observe(&[pending("old"), pending("new")], false, "zh-CN").is_empty());
-        assert!(tracker.observe(&[pending("focused")], true, "en").is_empty());
-        assert!(tracker.observe(&[pending("focused")], false, "en").is_empty());
-        assert!(tracker.observe(&[], false, "en").is_empty());
-        assert!(tracker.observe(&[pending("new")], false, "en").is_empty());
-        let mut other_principal = JoinRequestTracker::default();
-        assert!(other_principal.observe(&[pending("new")], false, "en").is_empty());
-    }
-
-    #[tokio::test]
-    async fn join_request_snapshot_reads_every_pending_page_and_rejects_forbidden_reads() {
-        use axum::{extract::Query, http::HeaderMap, routing::get, Json, Router};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().route("/im/v1/company/members", get(|headers: HeaderMap, Query(query): Query<HashMap<String,String>>| async move {
-            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer admin") {
-                return (axum::http::StatusCode::FORBIDDEN, Json(json!({"detail":"forbidden"})));
-            }
-            assert_eq!(query.get("status").map(String::as_str), Some("pending"));
-            let (id, next) = if query.get("cursor").is_some_and(|cursor| cursor == "next") { ("second", Value::Null) } else { ("first", json!("next")) };
-            (axum::http::StatusCode::OK, Json(json!({"members":[{"id":id,"membership_status":"pending"}],"next_cursor":next})))
-        }));
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        let (_tmp, host, active) = isolated_session(origin).await;
-        let members = pending_join_requests(&host.state, &active, &mut "admin".to_string()).await.unwrap();
-        assert_eq!(members.iter().map(|member| member["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["first","second"]);
-        assert!(pending_join_requests(&host.state, &active, &mut "ordinary-member".to_string()).await.is_none());
-        server.abort();
-    }
-
-    #[test]
-    fn classifies_canonical_im_ws_user_data_envelopes_and_respects_mute_and_focus() {
-        let mut muted = HashMap::new();
-        muted.insert("muted-conv".to_string(), true);
-        let mut titles = HashMap::new();
-        titles.insert("c1".to_string(), "研发群".to_string());
-        let mut pending_agents = HashMap::new();
-        pending_agents.insert("m-agent-1".to_string(), "研发助手 PA".to_string());
-
-        let hidden = WindowAttentionState {
-            visible_and_focused: false,
-            current_route: "/chat/c1".to_string(),
-            ..Default::default()
-        };
-        let focused_same = WindowAttentionState {
-            window_visible: true,
-            visible_and_focused: true,
-            current_route: "/chat/c1".to_string(),
-            ..Default::default()
-        };
-
-        // 1. Canonical non-streaming `message.completed` (where `sender` came from earlier `message.created` in `data`)
-        let completed_frame = json!({
-            "op": "event",
-            "event_type": "message.completed",
-            "event_id": 12,
-            "conversation_id": "c1",
-            "data": {
-                "message_id": "m-agent-1",
-                "content": "整理完毕",
-                "token_usage": null,
-                "delivery_status": "completed"
-            }
-        });
-        let (et, body, eid) = unwrap_user_stream_frame(&completed_frame).unwrap();
-        assert_eq!(eid, Some(12));
-        let completed = classify_user_stream_event_with_senders(
-            &et,
-            &body,
-            "u-self",
-            &muted,
-            &titles,
-            &pending_agents,
-            &hidden,
-        )
-        .unwrap();
-        assert_eq!(completed.kind, "message_completed");
-        assert_eq!(completed.title, "研发助手 PA · 回复完成");
-        assert_eq!(completed.target_route, "/chat/c1");
-        assert!(classify_user_stream_event(
-            "message.completed",
-            &json!({ "conversation_id": "c1", "content": "整理完毕" }),
-            "u-self",
-            &muted,
-            &titles,
-            &focused_same,
-        )
-        .is_none());
-        assert!(classify_user_stream_event(
-            "message.completed",
-            &json!({ "conversation_id": "muted-conv", "content": "quiet" }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-
-        // 2. Canonical `message.created` with top-level `sender_type` + `sender_user_id` inside `data`
-        let self_frame = json!({
-            "op": "event",
-            "event_type": "message.created",
-            "conversation_id": "c1",
-            "data": {
-                "message_id": "m-self",
-                "sender_type": "user",
-                "sender_user_id": "u-self",
-                "content": "mine"
-            }
-        });
-        let (et_self, body_self, _) = unwrap_user_stream_frame(&self_frame).unwrap();
-        assert!(classify_user_stream_event(
-            &et_self,
-            &body_self,
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-
-        let mention_frame = json!({
-            "op": "event",
-            "event_type": "message.created",
-            "conversation_id": "muted-conv",
-            "data": {
-                "message_id": "m-mention",
-                "sender_type": "user",
-                "sender_user_id": "u-peer",
-                "sender": { "type": "user", "id": "u-peer", "display_name": "小林" },
-                "content": "请看下 <mention type=\"user\" target_id=\"u-self\" /> 这个构建"
-            }
-        });
-        let (et_men, body_men, _) = unwrap_user_stream_frame(&mention_frame).unwrap();
-        let mention = classify_user_stream_event(
-            &et_men,
-            &body_men,
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .unwrap();
-        assert_eq!(mention.kind, "mention");
-        assert_eq!(mention.target_route, "/chat/muted-conv");
-
-        // 3. Canonical `permission.request` (`permission_request` nested inside `data`) -> /chat/<id>
-        let perm_frame = json!({
-            "op": "event",
-            "event_type": "permission.request",
-            "conversation_id": "c1",
-            "data": {
-                "message_id": "m-perm",
-                "permission_request": {
-                    "request_id": "req-1",
-                    "tool_name": "bash",
-                    "tool_input": { "command": "ls" },
-                    "question": "Allow bash?",
-                    "options": ["allow", "deny"],
-                    "status": "pending"
-                }
-            }
-        });
-        let (et_perm, body_perm, _) = unwrap_user_stream_frame(&perm_frame).unwrap();
-        let chat_perm = classify_user_stream_event(
-            &et_perm,
-            &body_perm,
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .unwrap();
-        assert_eq!(chat_perm.kind, "chat_permission");
-        assert_eq!(chat_perm.target_route, "/chat/c1");
-
-        // 4. `agent.work.updated` never triggers native OS notifications (active approvals live in chat)
-        assert!(classify_user_stream_event(
-            "agent.work.updated",
-            &json!({ "agent_id": "eng-1", "display_name": "研发助手 E1", "main_execution": "waiting_permission" }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-
-        // 5. Muted conversation suppresses `permission.request`, and English locale formats localized copy
-        assert!(classify_user_stream_event(
-            "permission.request",
-            &json!({ "conversation_id": "muted-conv", "permission_request": { "tool_name": "bash", "status": "pending" } }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-
-        let en_done = classify_user_stream_event_localized(
-            "message.completed",
-            &json!({ "conversation_id": "c1", "message_id": "m-agent-1", "content": "All done" }),
-            "u-self",
-            &muted,
-            &titles,
-            &pending_agents,
-            &hidden,
-            "en-US",
-        )
-        .unwrap();
-        assert_eq!(en_done.title, "研发助手 PA · Reply ready");
-    }
-
-    #[test]
-    fn filters_unfollowed_group_threads_and_deep_links_followed_threads_and_interactive_cards() {
-        let muted = HashMap::new();
-        let mut titles = HashMap::new();
-        titles.insert("c-group".to_string(), "产品讨论群".to_string());
-        let mut pending_agents = HashMap::new();
-        pending_agents.insert("m-card-done".to_string(), "交互助手".to_string());
-
-        let hidden = WindowAttentionState {
-            visible_and_focused: false,
-            current_route: "/chat".to_string(),
-            ..Default::default()
-        };
-        let focused_prefix_neighbor = WindowAttentionState {
-            window_visible: true,
-            visible_and_focused: true,
-            current_route: "/chat/c-group-2".to_string(),
-            ..Default::default()
-        };
-
-        // 1. Unfollowed group thread reply (`thread_notify_user_ids` excludes `u-self`) is suppressed
-        assert!(classify_user_stream_event(
-            "message.created",
-            &json!({
-                "conversation_id": "c-group",
-                "message_id": "m-t1",
-                "thread_root_message_id": "root-42",
-                "thread_notify_user_ids": ["u-other"],
-                "sender_type": "user",
-                "sender_user_id": "u-peer",
-                "sender_display_name": "阿杰",
-                "content": "这个话题里继续讨论"
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-
-        // 2. Followed group thread reply (`thread_notify_user_ids` includes `u-self`) deep-links to `?thread=root-42`
-        //    and is NOT falsely suppressed when focused on a prefix-neighbor route `/chat/c-group-2`
-        let followed_thread = classify_user_stream_event(
-            "message.created",
-            &json!({
-                "conversation_id": "c-group",
-                "message_id": "m-t2",
-                "thread_root_message_id": "root-42",
-                "thread_notify_user_ids": ["u-other", "u-self"],
-                "sender_type": "user",
-                "sender_user_id": "u-peer",
-                "sender_display_name": "阿杰",
-                "content": "已同步给你"
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &focused_prefix_neighbor,
-        )
-        .unwrap();
-        assert_eq!(followed_thread.kind, "human_message");
-        assert_eq!(followed_thread.target_route, "/chat/c-group?thread=root-42");
-
-        // 3. Thread-scoped `permission.request` respects `thread_notify_user_ids` and deep-links to `?thread=`
-        assert!(classify_user_stream_event(
-            "permission.request",
-            &json!({
-                "conversation_id": "c-group",
-                "thread_root_message_id": "root-42",
-                "thread_notify_user_ids": ["u-other"],
-                "permission_request": { "tool_name": "bash", "status": "pending" }
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .is_none());
-        let thread_perm = classify_user_stream_event(
-            "permission.request",
-            &json!({
-                "conversation_id": "c-group",
-                "thread_root_message_id": "root-42",
-                "thread_notify_user_ids": ["u-self"],
-                "permission_request": { "tool_name": "bash", "status": "pending" }
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &hidden,
-        )
-        .unwrap();
-        assert_eq!(thread_perm.target_route, "/chat/c-group?thread=root-42");
-
-        // 4. Card-only Agent completion (`has_interactive_card` or terminal `publishAgent` `message.created`)
-        let card_completed = classify_user_stream_event_with_senders(
-            "message.completed",
-            &json!({
-                "conversation_id": "c-group",
-                "message_id": "m-card-done",
-                "content": "",
-                "has_interactive_card": true,
-                "delivery_status": "completed"
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &pending_agents,
-            &hidden,
-        )
-        .unwrap();
-        assert_eq!(card_completed.kind, "message_completed");
-        assert_eq!(card_completed.body, "[交互卡片]");
-
-        let publish_card_created = classify_user_stream_event_localized(
-            "message.created",
-            &json!({
-                "conversation_id": "c-group",
-                "message_id": "m-pub-card",
-                "thread_root_message_id": "root-99",
-                "thread_notify_user_ids": ["u-self"],
-                "sender_type": "agent",
-                "sender_user_id": "agent:pa",
-                "sender_display_name": "PA",
-                "content": "",
-                "delivery_status": "completed",
-                "interactive": { "format": "openui", "source": "root = Text(\"Hi\")" }
-            }),
-            "u-self",
-            &muted,
-            &titles,
-            &pending_agents,
-            &hidden,
-            "en",
-        )
-        .unwrap();
-        assert_eq!(publish_card_created.kind, "message_completed");
-        assert_eq!(publish_card_created.title, "PA · Reply ready");
-        assert_eq!(publish_card_created.body, "[Interactive card]");
-        assert_eq!(publish_card_created.target_route, "/chat/c-group?thread=root-99");
-    }
-
-    #[test]
-    fn receipt_badge_is_viewer_scoped_and_requires_an_authoritative_count() {
-        let center = NotificationCenterState::default();
-        let ui = NoopUiBridge::default();
-        center.replace_conversations(&[
-            json!({"id":"one","unread_count":3}),
-            json!({"id":"two","unread_count":2}),
-            json!({"id":"watch","is_observer":true}),
-        ], &ui);
-        for (cid, muted, total) in [("one",false,3), ("watch",false,3), ("two",true,1)] {
-            let payload = json!({"conversation_id":cid});
-            let mut hint = parse_frame_notification_hint(&json!({"notification_hint":{
-                "conversation_id":cid, "eligible":false, "replayed":true, "dedupe_key":"receipt:8",
-                "is_muted":muted, "mentions_viewer":false, "conversation_unread":1, "target_route":"/chat"
-            }})).unwrap();
-            let update = receipt_badge_update(&payload, Some(&hint)).unwrap();
-            center.upsert_conversation(&update, &ui);
-            assert_eq!(center.unread(), total);
-            assert!(receipt_badge_update(&json!({"conversation_id":"other"}), Some(&hint)).is_none());
-            hint.conversation_unread = None;
-            assert!(receipt_badge_update(&payload, Some(&hint)).is_none());
-        }
-        assert!(receipt_badge_update(&json!({}), None).is_none());
-    }
-
-    #[test]
-    fn matches_shared_unread_badge_golden_vectors_and_syncs_read_and_mute_frames() {
-        #[derive(Deserialize)]
-        struct VectorFile {
-            cases: Vec<UnreadCase>,
-        }
-        #[derive(Deserialize)]
-        struct UnreadCase {
-            id: String,
-            conversations: Vec<Value>,
-            expected_row_unread: HashMap<String, u64>,
-            expected_badge_total: u64,
-        }
-
-        let raw = include_str!("../../../src/IM/shared/unread-badge-test-cases.json");
-        let parsed: VectorFile = serde_json::from_str(raw).expect("valid unread vector json");
-        let center = NotificationCenterState::default();
-        let ui = NoopUiBridge::default();
-
-        for case in parsed.cases {
-            for item in &case.conversations {
-                let cid = item["id"].as_str().unwrap();
-                let row = compute_conversation_row_unread(
-                    item["unread_count"].as_i64(),
-                    item["local_unseen"].as_bool().unwrap_or(false),
-                );
-                assert_eq!(row, case.expected_row_unread[cid], "{}:{}", case.id, cid);
-            }
-            assert_eq!(
-                compute_unread_badge_total(&case.conversations),
-                case.expected_badge_total,
-                "pure {}",
-                case.id
-            );
-            center.replace_conversations(&case.conversations, &ui);
-            assert_eq!(center.unread(), case.expected_badge_total, "center {}", case.id);
-            assert_eq!(
-                *ui.badge_count.lock().unwrap(),
-                case.expected_badge_total,
-                "badge {}",
-                case.id
-            );
-        }
-
-        // Verify live `conversation.read` and `conversation.preference_updated` badge sync
-        center.replace_conversations(
-            &[
-                json!({ "id": "c-agent", "unread_count": 4, "is_muted": false }),
-                json!({ "id": "c-team", "unread_count": 2, "is_muted": false }),
-            ],
-            &ui,
-        );
-        assert_eq!(center.unread(), 6);
-
-        center.upsert_conversation(
-            &json!({ "conversation_id": "c-agent", "unread_count": 0, "is_muted": false }),
-            &ui,
-        );
-        assert_eq!(center.unread(), 2);
-        assert_eq!(*ui.badge_count.lock().unwrap(), 2);
-
-        center.upsert_conversation(
-            &json!({ "conversation_id": "c-team", "unread_count": 2, "is_muted": true }),
-            &ui,
-        );
-        assert_eq!(center.unread(), 0);
-        assert_eq!(*ui.badge_count.lock().unwrap(), 0);
-
-        // Verify `message.completed` (e.g. streaming Agent @mention in a group thread) and
-        // `permission.request` materialize `conversation_unread` on the Desktop badge unless focused
-        let unfocused = WindowAttentionState {
-            window_visible: true,
-            visible_and_focused: false,
-            current_route: "/chat/other".to_string(),
-            ..Default::default()
-        };
-        let completed_hint = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": true,
-                "kind": "mention",
-                "dedupe_key": "message:m-stream-men",
-                "is_muted": false,
-                "mentions_viewer": true,
-                "conversation_id": "c-agent",
-                "conversation_title": "Agent Thread",
-                "conversation_unread": 1,
-                "target_route": "/chat/c-agent?thread=root-1"
-            }
-        }))
-        .unwrap();
-        apply_hint_conversation_unread(
-            &center,
-            &ui,
-            &unfocused,
-            &json!({ "conversation_id": "c-agent" }),
-            &completed_hint,
-        );
-        assert_eq!(center.unread(), 1);
-        assert_eq!(*ui.badge_count.lock().unwrap(), 1);
-
-        let focused_same_chat = WindowAttentionState {
-            window_visible: true,
-            visible_and_focused: true,
-            current_route: "/chat/c-agent?thread=root-1".to_string(),
-            ..Default::default()
-        };
-        let perm_hint = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": true,
-                "kind": "chat_permission",
-                "dedupe_key": "perm:req-1",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "conversation_id": "c-agent",
-                "conversation_unread": 3,
-                "target_route": "/chat/c-agent?thread=root-1"
-            }
-        }))
-        .unwrap();
-        apply_hint_conversation_unread(
-            &center,
-            &ui,
-            &focused_same_chat,
-            &json!({ "conversation_id": "c-agent" }),
-            &perm_hint,
-        );
-        assert_eq!(center.unread(), 1, "focused active chat must not inflate badge");
-        apply_hint_conversation_unread(
-            &center,
-            &ui,
-            &unfocused,
-            &json!({}),
-            &perm_hint,
-        );
-        assert_eq!(center.unread(), 3);
-        assert_eq!(*ui.badge_count.lock().unwrap(), 3);
-    }
-
-    #[test]
-    fn consumes_notification_hint_for_external_shadow_work_short_circuit_and_mute_override() {
-        let mut muted = HashMap::new();
-        muted.insert("muted-grp".to_string(), true);
-        let titles = HashMap::new();
-        let hidden = WindowAttentionState {
-            visible_and_focused: false,
-            current_route: "/chat".to_string(),
-            ..Default::default()
-        };
-
-        // 1. Owner's own Feishu/WeChat mirror message (`eligible: false`) is suppressed
-        let self_mirror_frame = json!({
-            "op": "event",
-            "event_type": "message.created",
-            "notification_hint": {
-                "eligible": false,
-                "dedupe_key": "message:m-self-wx",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "conversation_id": "wx-shadow",
-                "target_route": "/chat/wx-shadow"
-            }
-        });
-        let self_hint = parse_frame_notification_hint(&self_mirror_frame).unwrap();
-        assert!(classify_from_notification_hint(&self_hint, &muted, &titles, &hidden, "zh").is_none());
-
-        // 2. External peer inbound message (`eligible: true`) notifies even though `sender_user_id == owner`
-        let peer_frame = json!({
-            "op": "event",
-            "event_type": "message.created",
-            "notification_hint": {
-                "eligible": true,
-                "kind": "human_message",
-                "dedupe_key": "message:m-peer-wx",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "conversation_id": "wx-shadow",
-                "conversation_title": "客户微信",
-                "sender_name": "张客户",
-                "preview_text": "合同已发你",
-                "target_route": "/chat/wx-shadow"
-            }
-        });
-        let peer_hint = parse_frame_notification_hint(&peer_frame).unwrap();
-        let peer_notif = classify_from_notification_hint(&peer_hint, &muted, &titles, &hidden, "zh").unwrap();
-        assert_eq!(peer_notif.kind, "human_message");
-        assert_eq!(peer_notif.title, "张客户");
-        assert_eq!(peer_notif.body, "合同已发你");
-        assert_eq!(peer_notif.target_route, "/chat/wx-shadow");
-
-        // 3. Muted @mention passes while ordinary muted message is suppressed
-        let muted_mention_hint = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": true,
-                "kind": "mention",
-                "dedupe_key": "message:m-men",
-                "is_muted": true,
-                "mentions_viewer": true,
-                "conversation_id": "muted-grp",
-                "sender_name": "小林",
-                "preview_text": "@Owner 请确认",
-                "target_route": "/chat/muted-grp?thread=root-1"
-            }
-        }))
-        .unwrap();
-        let men_notif =
-            classify_from_notification_hint(&muted_mention_hint, &muted, &titles, &hidden, "zh").unwrap();
-        assert_eq!(men_notif.kind, "mention");
-        assert_eq!(men_notif.target_route, "/chat/muted-grp?thread=root-1");
-
-        // 4. Retired `work_permission` wire hint decodes as Unknown and is safely ignored
-        let retired_work_perm = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": true,
-                "kind": "work_permission",
-                "dedupe_key": "work-perm:pa_main:s1:t1",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "agent_id": "pa_main",
-                "sender_name": "PA Main",
-                "target_route": "/settings/agents/pa_main?view=work"
-            }
-        }))
-        .unwrap();
-        assert!(classify_from_notification_hint(&retired_work_perm, &muted, &titles, &hidden, "en").is_none());
-
-        // 5. Read-only observer conversations (`eligible: false` and `is_observer: true`) never notify or increment unread
-        let observer_hint = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": false,
-                "dedupe_key": "message:m-obs",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "conversation_id": "bob-pa",
-                "conversation_unread": 0,
-                "target_route": "/chat/bob-pa"
-            }
-        }))
-        .unwrap();
-        assert!(classify_from_notification_hint(&observer_hint, &muted, &titles, &hidden, "zh").is_none());
-
-        let center = NotificationCenterState::default();
-        let ui = NoopUiBridge::default();
-        center.replace_conversations(
-            &[
-                json!({ "id": "member-1", "title": "Alice", "unread_count": 2, "is_muted": false, "is_observer": false }),
-                json!({ "id": "bob-pa", "title": "Bob ↔ PA", "unread_count": 5, "is_muted": false, "is_observer": true }),
-            ],
-            &ui,
-        );
-        assert_eq!(center.unread(), 2);
-        center.on_message_created("bob-pa", false, Some(1), &ui);
-        assert_eq!(center.unread(), 2);
-    }
-}
+mod classification_tests;
+#[cfg(test)]
+mod delivery_receipt_tests;
+#[cfg(test)]
+mod dismiss_stream_tests;
+#[cfg(test)]
+mod dismiss_tests;
+#[cfg(test)]
+mod hint_tests;
+#[cfg(test)]
+mod http_timeout_tests;
+#[cfg(test)]
+mod stream_tests;
+#[cfg(test)]
+mod unread_tests;
+#[cfg(test)]
+use stream_tests::isolated_session;

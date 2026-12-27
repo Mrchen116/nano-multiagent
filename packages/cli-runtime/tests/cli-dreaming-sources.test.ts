@@ -94,7 +94,8 @@ describe('CLI Dreaming evidence and manual requests', () => {
     expect((await runner.run(agentId, request)).reason).toBe('already_processed');
     cfg.features!.dreaming = true;
     inbox('cccccccc', '自动整理材料');
-    expect((await runner.tick(agentId)).status).toBe('completed');
+    const nextNight = Date.now() + 26 * 60 * 60_000;
+    expect((await runner.tick(agentId, nextNight)).status).toBe('completed');
     inbox('dddddddd', '长期调整到周五');
     expect((await runner.run(agentId, { ...request, requestRef: 'dddddddd' })).status).toBe('completed');
     expect(extract[2]).toContain('长期调整到周五');

@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 import https from 'node:https';
 import { Client, WSClient, EventDispatcher } from '@larksuiteoapi/node-sdk';
 
+export const FEISHU_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+export const FEISHU_IMAGE_TIMEOUT_MS = 30_000;
+
 export interface FeishuConfiguration { appId: string; appSecret: string; botOpenId?: string; ownerOpenId?: string; domain?: string }
 export interface FeishuMessage {
   messageId: string; chatId: string; senderId: string; isGroup: boolean; mentioned: boolean; time: string;
-  parentId?: string; mentionIds?: string[];
+  parentId?: string; mentionIds?: string[]; botMentions?: string[];
   senderName?: string; chatName?: string; contextOnly?: boolean;
   parts: ({ type: 'text'; text: string } | { type: 'image'; key: string })[];
 }
@@ -20,19 +23,39 @@ export function parseFeishuMessage(event: MessageEvent, botId: string): FeishuMe
   const senderId = event.sender.sender_id?.open_id;
   if (!senderId || senderId === botId || event.sender.sender_type !== 'user') return;
   const message = event.message; const mentions = message.mentions ?? [];
+  const botMentionSet = new Set<string>();
+  for (const mention of mentions) {
+    if (mention.id?.open_id === botId && mention.name) botMentionSet.add(`@${mention.name}`);
+  }
   const replace = (text: string) => mentions.reduce((text, mention) => text.split(mention.key).join(`@${mention.name}`), text);
-  const body = JSON.parse(message.content) as Record<string, unknown>;
+  let parsedBody: unknown;
+  try { parsedBody = JSON.parse(message.content); } catch { return; }
+  if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) return;
+  const body = parsedBody as Record<string, unknown>;
   const parts: FeishuMessage['parts'] = [];
   if (message.message_type === 'text') parts.push({ type: 'text', text: replace(String(body.text ?? '')) });
   if (message.message_type === 'image' && typeof body.image_key === 'string') parts.push({ type: 'image', key: body.image_key });
   if (message.message_type === 'post') {
-    const post = (body.content ? body : body.zh_cn ?? body.en_us ?? Object.values(body)[0]) as { title?: string; content?: Record<string, unknown>[][] };
-    if (post.title) parts.push({ type: 'text', text: `${post.title}\n` });
-    for (const [index, line] of (post.content ?? []).entries()) {
+    const rawPost = ('content' in body || 'title' in body)
+      ? body
+      : (body.zh_cn ?? body.en_us ?? Object.values(body).find(value => value !== null && typeof value === 'object' && !Array.isArray(value)));
+    if (!rawPost || typeof rawPost !== 'object' || Array.isArray(rawPost)) return;
+    const post = rawPost as { title?: unknown; content?: unknown };
+    if (typeof post.title === 'string' && post.title) parts.push({ type: 'text', text: `${post.title}\n` });
+    const lines = Array.isArray(post.content) ? post.content : [];
+    for (const [index, line] of lines.entries()) {
+      if (!Array.isArray(line)) continue;
       if (index) parts.push({ type: 'text', text: '\n' });
-      for (const item of line) {
+      for (const rawItem of line) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
         if (item.tag === 'img' && typeof item.image_key === 'string') parts.push({ type: 'image', key: item.image_key });
-        else if (item.tag === 'at') parts.push({ type: 'text', text: `@${item.user_name ?? mentions.find(m => m.id.open_id === item.user_id)?.name ?? item.user_id}` });
+        else if (item.tag === 'at') {
+          const resolvedName = item.user_name ?? mentions.find(m => m.id?.open_id === item.user_id)?.name ?? item.user_id;
+          const token = `@${resolvedName ?? ''}`;
+          if (item.user_id === botId && resolvedName) botMentionSet.add(token);
+          parts.push({ type: 'text', text: token });
+        }
         else if (typeof item.text === 'string') {
           let text = replace(item.text);
           if (item.tag === 'a' && typeof item.href === 'string') text = `[${text}](${item.href})`;
@@ -48,9 +71,21 @@ export function parseFeishuMessage(event: MessageEvent, botId: string): FeishuMe
     }
   }
   if (!parts.length) return;
-  return { messageId: message.message_id, chatId: message.chat_id, senderId, isGroup: message.chat_type === 'group',
-    parentId: message.parent_id, mentionIds: mentions.flatMap(mention => mention.id.open_id ?? []),
-    mentioned: mentions.some(mention => mention.id.open_id === botId), time: message.create_time, parts };
+  const mentionIds = mentions.flatMap(mention => mention.id?.open_id ? [mention.id.open_id] : []);
+  if (botMentionSet.size > 0 && !mentionIds.includes(botId)) mentionIds.push(botId);
+  const mentioned = mentions.some(mention => mention.id?.open_id === botId) || botMentionSet.size > 0;
+  return {
+    messageId: message.message_id,
+    chatId: message.chat_id,
+    senderId,
+    isGroup: message.chat_type === 'group',
+    parentId: message.parent_id,
+    mentionIds,
+    ...(botMentionSet.size > 0 ? { botMentions: [...botMentionSet] } : {}),
+    mentioned,
+    time: message.create_time,
+    parts,
+  };
 }
 
 /** Official SDK transport; persistence, authorization, and retry decisions belong to the node. */
@@ -64,6 +99,8 @@ export class FeishuConnection {
     status?(state: string): void;
     metadata?(patch: { bot_open_id?: string; owner_open_id?: string }): void;
     onError(error: Error): void;
+    imageMaxBytes?: number;
+    imageTimeoutMs?: number;
   }) {
     // SDK error objects may include HTTP credentials. Only bounded product errors leave this adapter.
     const logger = { error: () => options.onError(new Error('Feishu SDK transport error')), warn() {}, info() {}, debug() {}, trace() {} };
@@ -176,9 +213,51 @@ export class FeishuConnection {
     check(result); return result.data?.reaction_id;
   }
   async image(messageId: string, key: string): Promise<{ data: Buffer; mediaType: string }> {
-    const result = await this.call(() => this.client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: key }, params: { type: 'image' } }));
-    const chunks: Buffer[] = []; for await (const chunk of result.getReadableStream()) chunks.push(Buffer.from(chunk));
-    return { data: Buffer.concat(chunks), mediaType: String(result.headers['content-type'] ?? 'image/png').split(';')[0]! };
+    const maxBytes = this.options.imageMaxBytes ?? FEISHU_IMAGE_MAX_BYTES;
+    const timeoutMs = this.options.imageTimeoutMs ?? FEISHU_IMAGE_TIMEOUT_MS;
+    let stream: (AsyncIterable<Uint8Array | Buffer> & { destroy?: (error?: Error) => void }) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(`Feishu image download timed out after ${timeoutMs}ms`);
+        stream?.destroy?.(error);
+        reject(error);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([
+        (async () => {
+          const result = await this.call(() =>
+            this.client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: key }, params: { type: 'image' } }),
+          );
+          const declaredLength = Number(result.headers?.['content-length']);
+          stream = result.getReadableStream() as typeof stream;
+          if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+            stream?.destroy?.();
+            throw new Error(`Feishu image exceeds ${maxBytes} bytes`);
+          }
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          for await (const chunk of stream!) {
+            const buf = Buffer.from(chunk);
+            totalBytes += buf.byteLength;
+            if (totalBytes > maxBytes) {
+              stream?.destroy?.();
+              throw new Error(`Feishu image exceeds ${maxBytes} bytes`);
+            }
+            chunks.push(buf);
+          }
+          return {
+            data: Buffer.concat(chunks, totalBytes),
+            mediaType: String(result.headers?.['content-type'] ?? 'image/png').split(';')[0]!,
+          };
+        })(),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   private async call<T>(operation: () => Promise<T>): Promise<T> {
     try { return await operation(); } catch { throw new Error('Feishu request failed; remote outcome may be unknown'); }
@@ -197,14 +276,14 @@ export async function renderFeishuImages(text: string, upload: (data: Buffer) =>
       if (source.startsWith('data:image/')) {
         if (!uploaded.has(source)) {
           if (uploaded.size >= 5) throw new Error('One message supports at most five uploaded images');
-          const data = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(source);
+          const data = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(source);
           if (!data || data[1]!.length > 13981016) throw new Error('Outbound image must be valid base64 under 10 MB');
           const bytes = Buffer.from(data[1]!, 'base64'); if (bytes.length > 10 * 1024 * 1024) throw new Error('Outbound image exceeds 10 MB');
           uploaded.set(source, await upload(bytes));
         }
         replacement = `![${match[1]}](${uploaded.get(source)})`;
       } else if (!source.startsWith('img_')) replacement = match[0].slice(1);
-      pieces[index] = pieces[index]!.replace(match[0], replacement);
+      pieces[index] = pieces[index]!.replace(match[0], () => replacement);
     }
   }
   return pieces.join('');

@@ -5,6 +5,11 @@ import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:f
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
+import {
+  buildIsolatedGitEnv,
+  privateGitConfigArgs,
+  resolvePrivateGitBinary,
+} from '@nano/cli-runtime';
 import { isCollaborationScope, parseAgentConfigurationFields } from '@nano/product-contracts';
 import {
   definitionsForRole,
@@ -260,7 +265,6 @@ function classifyProviderAuth(
   record: DshCredentialRecord | undefined,
 ): { authKind: 'api_key' | 'oauth' | 'local_keyless' | 'none'; credentialReady: boolean } {
   const isNative = Boolean(provider.native);
-  const protocol = effectiveProviderProtocol(provider);
   if (record?.kind === 'grant' || provider.name === 'openai-codex') {
     return { authKind: 'oauth', credentialReady: record?.kind === 'grant' };
   }
@@ -272,7 +276,6 @@ function classifyProviderAuth(
   }
   const isLocalKeyless =
     !isNative &&
-    protocol !== 'google-generative-ai' &&
     ((record?.kind === 'api-key' && record.key === LOCAL_PROXY_PLACEHOLDER_KEY) ||
       isLoopbackBaseUrl(provider.base_url));
   if (isLocalKeyless) {
@@ -314,10 +317,16 @@ export function mergeImportedSoloModels(input: {
     const rawRecord =
       input.soloCredentials[soloProvider.name] ??
       (soloProvider.api_key ? { kind: 'api-key', key: soloProvider.api_key } : undefined);
-    const protocol = effectiveProviderProtocol(soloProvider) as ModelProtocol | '';
-    if (rawRecord) {
+    const isPlaceholderRecord = (rec: DshCredentialRecord | undefined) =>
+      Boolean(rec && rec.kind === 'api-key' && rec.key === LOCAL_PROXY_PLACEHOLDER_KEY && !rec.env);
+    const existingTeamHasCredential = Boolean(
+      matched &&
+        (input.hasExistingTeamCredential?.(targetName) ||
+          (matched.api_key && matched.api_key !== LOCAL_PROXY_PLACEHOLDER_KEY)),
+    );
+    if (rawRecord && (!isPlaceholderRecord(rawRecord) || !existingTeamHasCredential)) {
       targetCredentials[targetName] = structuredClone(rawRecord);
-    } else if (!isNative && protocol !== 'google-generative-ai') {
+    } else if (!rawRecord && !isNative && !existingTeamHasCredential) {
       targetCredentials[targetName] = { kind: 'api-key', key: LOCAL_PROXY_PLACEHOLDER_KEY };
     }
 
@@ -331,8 +340,13 @@ export function mergeImportedSoloModels(input: {
       delete targetProvider.api_key;
       nextProviders.push(targetProvider);
     }
-    if (targetCredentials[targetName]) {
-      targetProvider.credential_stored = true;
+    const writtenCred = targetCredentials[targetName];
+    if (writtenCred) {
+      if (isPlaceholderRecord(writtenCred)) {
+        if (!matched) targetProvider.credential_stored = false;
+      } else {
+        targetProvider.credential_stored = true;
+      }
       delete targetProvider.api_key;
     }
 
@@ -692,10 +706,19 @@ function defaultExpertMemorySeed(workMode: 'global' | 'single_thread'): string {
     : '# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 当前项目焦点\n\n暂无已整理的长期记忆。\n';
 }
 
-async function copyCleanMemorySnapshot(
+/** Copy a clean Markdown memory snapshot into a newly cloned Team Agent home.
+ *
+ * Args:
+ *   sourceMemoryRoot: Source Solo Agent `memory/` directory.
+ *   targetMemoryRoot: Target Team Agent `memory/` directory.
+ *   workMode: Cloned Team Agent work mode (`global` or `single_thread`).
+ *   options: Optional git executable override for deterministic tests on hosts with git installed.
+ */
+export async function copyCleanMemorySnapshot(
   sourceMemoryRoot: string,
   targetMemoryRoot: string,
   workMode: 'global' | 'single_thread',
+  options: { gitBinary?: string } = {},
 ): Promise<void> {
   await mkdir(targetMemoryRoot, { recursive: true });
   const sourceEntryPath = join(sourceMemoryRoot, 'MEMORY.md');
@@ -722,27 +745,38 @@ async function copyCleanMemorySnapshot(
   const indexContent = await buildExpertMemoryIndex(targetMemoryRoot);
   await writeFile(join(targetMemoryRoot, MEMORY_INDEX_FILENAME), indexContent, 'utf8');
 
-  const cleanGitEnv: NodeJS.ProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
-  );
-  execFileSync('git', ['init', '--quiet'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' });
-  execFileSync('git', ['add', '-A'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' });
-  execFileSync(
-    'git',
-    [
-      '-c',
-      'user.name=Crewden',
-      '-c',
-      'user.email=memory@crewden.local',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'Import memory snapshot',
-    ],
-    { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' },
-  );
+  const resolvedGit = options.gitBinary
+    ? { binary: options.gitBinary, source: 'env' as const }
+    : resolvePrivateGitBinary();
+  const cleanGitEnv = buildIsolatedGitEnv({
+    execPathDir: resolvedGit.execPathDir,
+    source: resolvedGit.source,
+  });
+  const cfgArgs = [...privateGitConfigArgs(), '-c', 'core.autocrlf=false'];
+  try {
+    execFileSync(resolvedGit.binary, [...cfgArgs, 'init', '--quiet', '--template='], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(resolvedGit.binary, [...cfgArgs, 'config', '--local', 'core.autocrlf', 'false'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(resolvedGit.binary, [...cfgArgs, 'add', '-A'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(
+      resolvedGit.binary,
+      [
+        ...cfgArgs,
+        '-c',
+        'user.name=Crewden',
+        '-c',
+        'user.email=memory@crewden.local',
+        'commit',
+        '--no-verify',
+        '--quiet',
+        '-m',
+        'Import memory snapshot',
+      ],
+      { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true },
+    );
+  } catch {
+    // Development / non-bundled installations may not have git; MemoryDocuments degrades cleanly without .git.
+    await rm(join(targetMemoryRoot, '.git'), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 function collectAgentRequiredProviders(
@@ -1196,7 +1230,7 @@ export function createDaemonModelImporter(deps: {
       }
 
       const ordinary = deps.runtime.partitions.get('ordinary');
-      if (ordinary && !ordinary.runtime.available) {
+      if (ordinary && ordinary.state !== 'dormant' && !ordinary.runtime.available) {
         await deps.runtime.start();
       }
       const prevSnapshot = ordinary?.runtime.available

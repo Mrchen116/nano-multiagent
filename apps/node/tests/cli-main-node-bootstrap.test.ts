@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump as dumpYaml } from 'js-yaml';
@@ -192,9 +193,9 @@ describe('Zero-API Node bootstrap, dormant DSH, and auth cache eviction', () => 
   it('projects live turn_started, tool_start with argument summary, and session.status while Claude Code executes a tool (and across queued turns)', async () => {
     const dir = makeTempDir('nano-cli-live-tool-');
     const gateFile = join(dir, 'release-tool.txt');
-    const fakeClaude = join(dir, 'fake-claude.mjs');
-    writeFileSync(
-      fakeClaude,
+    const fakeClaudeFile = join(dir, 'fake-claude.mjs');
+    const fakeClaude = writeCliFixture(
+      fakeClaudeFile,
       [
         '#!/usr/bin/env node',
         "import { existsSync } from 'node:fs';",
@@ -240,9 +241,7 @@ describe('Zero-API Node bootstrap, dormant DSH, and auth cache eviction', () => 
         '  }',
         '});',
       ].join('\n'),
-      'utf8',
     );
-    chmodSync(fakeClaude, 0o755);
     const prevGate = process.env.TEST_TOOL_GATE_FILE;
     process.env.TEST_TOOL_GATE_FILE = gateFile;
 
@@ -356,9 +355,9 @@ describe('Zero-API Node bootstrap, dormant DSH, and auth cache eviction', () => 
     const dir = makeTempDir('nano-cli-dreaming-e2e-');
     const workspace = join(dir, 'workspace');
     const agentHome = join(dir, 'agent-home');
-    const fakeCodex = join(dir, 'fake-codex-fail.mjs');
-    writeFileSync(
-      fakeCodex,
+    const fakeCodexFile = join(dir, 'fake-codex-fail.mjs');
+    const fakeCodex = writeCliFixture(
+      fakeCodexFile,
       `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 const rl = createInterface({ input: process.stdin });
@@ -391,9 +390,7 @@ rl.on('line', line => {
   }
 });
 `,
-      'utf8',
     );
-    chmodSync(fakeCodex, 0o755);
 
     const cfg: AgentConfiguration = {
       agentId: 'pa-dream-e2e',

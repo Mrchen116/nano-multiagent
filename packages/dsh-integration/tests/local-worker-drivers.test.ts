@@ -322,16 +322,20 @@ it('pairs Claude tool_use and tool_result by id, records complete text and close
   await worker.send('go');
   await expect
     .poll(() => details().map((d) => d.fact.type))
-    .toEqual(['turn_started', 'message', 'message', 'tool_start']);
+    .toEqual(['turn_started', 'message', 'message', 'message', 'tool_start']);
   expect(details()[3]?.fact.payload).toMatchObject({
+    role: 'assistant',
+    reasoning_content: 'private',
+  });
+  expect(details()[4]?.fact.payload).toMatchObject({
     call_id: 'call',
     tool_name: 'Read',
     arguments: { file_path: 'notes.txt' },
   });
   await worker.send('amend');
   await expect.poll(() => onEnd.mock.calls.length).toBe(1);
-  expect(details()[4]?.fact.payload).toMatchObject({ role: 'user', text: 'amend' });
-  expect(details()[5]?.fact.payload).toMatchObject({
+  expect(details()[5]?.fact.payload).toMatchObject({ role: 'user', text: 'amend' });
+  expect(details()[6]?.fact.payload).toMatchObject({
     call_id: 'call',
     tool_name: 'Read',
     is_error: true,
@@ -347,5 +351,5 @@ it('pairs Claude tool_use and tool_result by id, records complete text and close
     error: {message:expect.stringMatching(/exited/)},
   });
   expect(new Set(details().map((d) => d.turnId)).size).toBe(1);
-  expect(JSON.stringify(details())).not.toMatch(/private|nested message/);
+  expect(JSON.stringify(details())).not.toMatch(/nested message/);
 });

@@ -235,7 +235,7 @@ struct SettingsCompanyView: View {
 
     private func formatInviteExpiry(_ iso: String) -> String {
         guard let date = nanoDate(iso) else { return iso }
-        let appLocale = Locale(identifier: (UserDefaults.standard.string(forKey: "nano.locale") ?? "zh").hasPrefix("zh") ? "zh_Hans" : "en")
+        let appLocale = Locale(identifier: currentAppLocale().hasPrefix("zh") ? "zh_Hans" : "en")
         return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: appLocale))
     }
 

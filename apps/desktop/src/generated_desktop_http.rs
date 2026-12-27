@@ -10,6 +10,9 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/display/preferences", put(handle_put_display_preferences).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_display_update_prefs_reply))))
+        .route("/desktop/v1/network-proxy", get(network_proxy::get_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
+        .route("/desktop/v1/network-proxy", put(network_proxy::put_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
         .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/preference", post(usage::choose).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/event", post(usage::event).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_event_reply))))
@@ -42,18 +45,23 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/solo/docker-export", post(handle_solo_docker_export).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_docker_export_reply))))
         .route("/desktop/v1/solo/docker-export/reveal", post(handle_solo_docker_export_reveal).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/system/open-desktop-permissions", post(handle_open_desktop_permissions).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/open-mail", post(system_actions::open_mail).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/attachment/save", post(system_actions::save).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attachment_save_reply))))
         .route("/desktop/v1/attachment/status", post(system_actions::status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attachment_status_reply))))
         .route("/desktop/v1/attachment/preview", post(system_actions::preview))
         .route("/desktop/v1/attachment/cancel", post(system_actions::cancel).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/attachment/action", post(system_actions::act).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/image-viewer/open", post(image_viewer::handle_image_viewer_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_image_viewer_open_reply))))
+        .route("/desktop/v1/image-viewer/state", get(image_viewer::handle_image_viewer_state).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_image_viewer_state_reply))))
+        .route("/desktop/v1/image-viewer/invalidate", post(image_viewer::handle_image_viewer_invalidate).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/solo-assets", get(handle_local_solo_assets).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_solo_assets_reply))))
         .route("/desktop/v1/local-node/import-solo-models", post(handle_local_import_solo_models).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_import_solo_models_reply))))
         .route("/desktop/v1/local-node/clone-solo-agent", post(handle_local_clone_solo_agent).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_clone_solo_agent_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
         .route("/desktop/v1/local-node/refresh-workers", post(handle_local_refresh_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_refresh_workers_reply))))
+        .route("/desktop/v1/local-node/acp-workers/probe", post(handle_local_probe_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_acp_worker_reply))))
         .route("/desktop/v1/local-node/acp-workers/upsert", post(handle_local_upsert_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_upsert_acp_worker_reply))))
         .route("/desktop/v1/local-node/acp-workers/delete", post(handle_local_delete_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_delete_acp_worker_reply))))
         .route("/desktop/v1/local-node/browser", post(handle_local_browser).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_browser_reply))))
@@ -66,6 +74,23 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/workspace/html-preview", get(handle_workspace_html_preview))
         .route("/desktop/v1/trajectory/prepare", post(handle_local_trajectory_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_trajectory_prepare_reply))))
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
+        .route("/desktop/v1/work/prepare", post(handle_local_work_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_work_prepare_reply))))
+        .route("/desktop/ws/work", get(handle_local_work_ws))
+        .route("/desktop/v1/sidebar/state", get(handle_sidebar_bootstrap).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_bootstrap_reply))))
+        .route("/desktop/v1/sidebar/preferences", put(handle_sidebar_update_prefs).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_update_prefs_reply))))
+        .route("/desktop/v1/sidebar/events/prepare", post(handle_sidebar_events_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_events_prepare_reply))))
+        .route("/desktop/ws/sidebar-events", get(handle_sidebar_events_ws))
+        .route("/desktop/v1/sidebar/browser/open", post(handle_sidebar_browser_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_open_reply))))
+        .route("/desktop/v1/sidebar/browser/action", post(handle_sidebar_browser_action).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_action_reply))))
+        .route("/desktop/v1/sidebar/browser/snapshot", post(handle_sidebar_browser_snapshot).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_snapshot_reply))))
+        .route("/desktop/v1/sidebar/browser/snapshot", get(handle_sidebar_browser_snapshot_bytes))
+        .route("/desktop/v1/sidebar/browser/download/action", post(handle_sidebar_browser_download_action).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/recent/delete", post(handle_sidebar_recent_delete).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/conversation/close", post(handle_sidebar_conversation_close).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/terminal/create", post(handle_sidebar_terminal_create).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_terminal_create_reply))))
+        .route("/desktop/ws/terminal", get(handle_sidebar_terminal_ws))
+        .route("/desktop/v1/sidebar/terminal/status", get(handle_sidebar_terminal_status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_terminal_status_reply))))
+        .route("/desktop/v1/sidebar/terminal/close", post(handle_sidebar_terminal_close).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
         .route("/im/v1/auth/setup", post(handle_im_auth_setup))
@@ -76,8 +101,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/im/*path", any(handle_im_http_proxy))
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
-            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!((request.method().as_str(), request.uri().path()),
+                ("GET", "/desktop/internal/status") | ("POST", "/desktop/internal/reload-assets") | ("POST", "/desktop/internal/deep-link") | ("POST", "/desktop/internal/window-attention") | ("POST", "/desktop/internal/shutdown") | ("GET", "/desktop/v1/context") | ("PUT", "/desktop/v1/display/preferences") | ("GET", "/desktop/v1/network-proxy") | ("PUT", "/desktop/v1/network-proxy") | ("GET", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/event") | ("GET", "/desktop/ws/read-history") | ("GET", "/desktop/v1/read-history/state") | ("POST", "/desktop/v1/read-history/read") | ("POST", "/desktop/v1/read-history/write") | ("POST", "/desktop/v1/attention") | ("GET", "/desktop/v1/updater") | ("POST", "/desktop/v1/updater/check") | ("PUT", "/desktop/v1/updater/preferences") | ("POST", "/desktop/v1/updater/apply") | ("POST", "/desktop/v1/updater/cancel") | ("POST", "/desktop/v1/updater/open-installer") | ("POST", "/desktop/v1/updater/dismiss") | ("PUT", "/desktop/v1/server") | ("GET", "/desktop/v1/workspaces") | ("POST", "/desktop/v1/workspaces/manage") | ("POST", "/desktop/v1/server/pending/dismiss") | ("POST", "/desktop/v1/seed/retry") | ("POST", "/desktop/v1/solo/retry") | ("GET", "/desktop/v1/lan/status") | ("POST", "/desktop/v1/lan/notice") | ("POST", "/desktop/v1/lan/acknowledge") | ("POST", "/desktop/v1/lan/retry") | ("POST", "/desktop/v1/lan/verify") | ("POST", "/desktop/v1/lan/commit") | ("GET", "/desktop/v1/solo/network") | ("PUT", "/desktop/v1/solo/network") | ("POST", "/desktop/v1/solo/docker-export") | ("POST", "/desktop/v1/solo/docker-export/reveal") | ("POST", "/desktop/v1/open-external") | ("POST", "/desktop/v1/system/open-desktop-permissions") | ("POST", "/desktop/v1/open-mail") | ("POST", "/desktop/v1/attachment/save") | ("POST", "/desktop/v1/attachment/status") | ("POST", "/desktop/v1/attachment/preview") | ("POST", "/desktop/v1/attachment/cancel") | ("POST", "/desktop/v1/attachment/action") | ("POST", "/desktop/v1/image-viewer/open") | ("POST", "/desktop/v1/image-viewer/invalidate") | ("GET", "/desktop/v1/local-node/solo-assets") | ("POST", "/desktop/v1/local-node/import-solo-models") | ("POST", "/desktop/v1/local-node/clone-solo-agent") | ("POST", "/desktop/v1/local-node/probe-workers") | ("POST", "/desktop/v1/local-node/refresh-workers") | ("POST", "/desktop/v1/local-node/acp-workers/probe") | ("POST", "/desktop/v1/local-node/acp-workers/upsert") | ("POST", "/desktop/v1/local-node/acp-workers/delete") | ("POST", "/desktop/v1/local-node/browser") | ("POST", "/desktop/v1/local-node/connect") | ("POST", "/desktop/v1/local-node/lifecycle") | ("PUT", "/desktop/v1/local-node/config") | ("POST", "/desktop/v1/workspace/open") | ("POST", "/desktop/v1/workspace/file-meta") | ("POST", "/desktop/v1/workspace/file-read") | ("POST", "/desktop/v1/trajectory/prepare") | ("POST", "/desktop/v1/work/prepare") | ("GET", "/desktop/v1/sidebar/state") | ("PUT", "/desktop/v1/sidebar/preferences") | ("POST", "/desktop/v1/sidebar/events/prepare") | ("POST", "/desktop/v1/sidebar/browser/open") | ("POST", "/desktop/v1/sidebar/browser/action") | ("POST", "/desktop/v1/sidebar/browser/snapshot") | ("POST", "/desktop/v1/sidebar/browser/download/action") | ("POST", "/desktop/v1/sidebar/recent/delete") | ("POST", "/desktop/v1/sidebar/conversation/close") | ("POST", "/desktop/v1/sidebar/terminal/create") | ("POST", "/desktop/v1/sidebar/terminal/close") | ("POST", "/im/v1/auth/login") | ("POST", "/im/v1/auth/register") | ("POST", "/im/v1/auth/setup") | ("POST", "/im/v1/auth/pair-redeem") | ("POST", "/im/v1/auth/refresh") | ("POST", "/im/v1/auth/logout")) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -108,6 +133,12 @@ pub(crate) struct LocalInspectQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ImageViewerStateQuery {
+    pub(crate) viewer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceHtmlPreviewQuery {
     pub(crate) preview_token: String,
     pub(crate) bridge_nonce: Option<String>,
@@ -124,8 +155,43 @@ pub(crate) struct TrajectorySocketQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct WorkSocketQuery {
+    pub(crate) ticket: String,
+    pub(crate) agent_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarEventsSocketQuery {
+    pub(crate) ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarBrowserSnapshotBytesQuery {
+    pub(crate) tab_id: String,
+    pub(crate) v: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarTerminalSocketQuery {
+    pub(crate) ticket: String,
+    pub(crate) session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarTerminalStatusQuery {
+    pub(crate) session_id: String,
+    pub(crate) context_epoch: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SettingsQuery {
     pub(crate) view: Option<String>,
+    pub(crate) refresh: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +215,9 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/window-attention"),
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
+    ("PUT", "/desktop/v1/display/preferences"),
+    ("GET", "/desktop/v1/network-proxy"),
+    ("PUT", "/desktop/v1/network-proxy"),
     ("GET", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/event"),
@@ -181,18 +250,23 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/solo/docker-export"),
     ("POST", "/desktop/v1/solo/docker-export/reveal"),
     ("POST", "/desktop/v1/open-external"),
+    ("POST", "/desktop/v1/system/open-desktop-permissions"),
     ("POST", "/desktop/v1/open-mail"),
     ("POST", "/desktop/v1/attachment/save"),
     ("POST", "/desktop/v1/attachment/status"),
     ("POST", "/desktop/v1/attachment/preview"),
     ("POST", "/desktop/v1/attachment/cancel"),
     ("POST", "/desktop/v1/attachment/action"),
+    ("POST", "/desktop/v1/image-viewer/open"),
+    ("GET", "/desktop/v1/image-viewer/state"),
+    ("POST", "/desktop/v1/image-viewer/invalidate"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("GET", "/desktop/v1/local-node/solo-assets"),
     ("POST", "/desktop/v1/local-node/import-solo-models"),
     ("POST", "/desktop/v1/local-node/clone-solo-agent"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
     ("POST", "/desktop/v1/local-node/refresh-workers"),
+    ("POST", "/desktop/v1/local-node/acp-workers/probe"),
     ("POST", "/desktop/v1/local-node/acp-workers/upsert"),
     ("POST", "/desktop/v1/local-node/acp-workers/delete"),
     ("POST", "/desktop/v1/local-node/browser"),
@@ -205,6 +279,23 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/desktop/v1/workspace/html-preview"),
     ("POST", "/desktop/v1/trajectory/prepare"),
     ("GET", "/desktop/ws/trajectory"),
+    ("POST", "/desktop/v1/work/prepare"),
+    ("GET", "/desktop/ws/work"),
+    ("GET", "/desktop/v1/sidebar/state"),
+    ("PUT", "/desktop/v1/sidebar/preferences"),
+    ("POST", "/desktop/v1/sidebar/events/prepare"),
+    ("GET", "/desktop/ws/sidebar-events"),
+    ("POST", "/desktop/v1/sidebar/browser/open"),
+    ("POST", "/desktop/v1/sidebar/browser/action"),
+    ("POST", "/desktop/v1/sidebar/browser/snapshot"),
+    ("GET", "/desktop/v1/sidebar/browser/snapshot"),
+    ("POST", "/desktop/v1/sidebar/browser/download/action"),
+    ("POST", "/desktop/v1/sidebar/recent/delete"),
+    ("POST", "/desktop/v1/sidebar/conversation/close"),
+    ("POST", "/desktop/v1/sidebar/terminal/create"),
+    ("GET", "/desktop/ws/terminal"),
+    ("GET", "/desktop/v1/sidebar/terminal/status"),
+    ("POST", "/desktop/v1/sidebar/terminal/close"),
     ("POST", "/im/v1/auth/login"),
     ("POST", "/im/v1/auth/register"),
     ("POST", "/im/v1/auth/setup"),
@@ -216,25 +307,47 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "<fallback>"),
 ];
 
+enum TimeoutClass {
+    ClientDefault, Probe, Logout, Usage, Lan, FastApi, Sync, Bootstrap, ControlMutation,
+}
+
 pub(crate) struct Endpoint<const JSON: bool> {
     pub(crate) method: Method,
     pub(crate) path: &'static str,
+    timeout: TimeoutClass,
+}
+impl<const JSON: bool> Endpoint<JSON> {
+    fn build(&self, client: &reqwest::Client, origin: &str, path: &str) -> reqwest::RequestBuilder {
+        let request = client.request(self.method.clone(), format!("{}{}", origin, path));
+        let duration = match self.timeout {
+            TimeoutClass::ClientDefault => return request,
+            TimeoutClass::Probe => Duration::from_secs(2),
+            TimeoutClass::Logout => Duration::from_secs(3),
+            TimeoutClass::Usage => Duration::from_secs(4),
+            TimeoutClass::Lan => Duration::from_secs(5),
+            TimeoutClass::FastApi => Duration::from_secs(8),
+            TimeoutClass::Sync => Duration::from_secs(10),
+            TimeoutClass::Bootstrap => Duration::from_secs(15),
+            TimeoutClass::ControlMutation => inspection_timeout(CREATE_CONFIG_ACKS),
+        };
+        request.timeout(duration)
+    }
 }
 impl Endpoint<false> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path))
+        self.build(client, origin, self.path)
     }
 }
 impl Endpoint<true> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).json(body)
+        self.build(client, origin, self.path).json(body)
     }
     pub(super) fn encoded(&self, client: &reqwest::Client, origin: &str, body: bytes::Bytes) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).header("content-type", "application/json").body(body)
+        self.build(client, origin, self.path).header("content-type", "application/json").body(body)
     }
     pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
         let path = self.path.split('/').map(|s| if s.starts_with(':') { urlencoding_segment(id) } else { s.to_owned() }).collect::<Vec<_>>().join("/");
-        client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
+        self.build(client, origin, &path).json(body)
     }
 }
 pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);
@@ -300,81 +413,161 @@ impl UpdateState {
     }
 }
 
-pub(crate) const BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/bootstrap" };
-pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/internal/status" };
-pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link" };
-pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown" };
-pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry" };
-pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry" };
-pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server" };
-pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
-pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
-pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
-pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
-pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem" };
-pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
-pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
+pub(crate) const BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/bootstrap", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/internal/status", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server", timeout: TimeoutClass::ClientDefault };
+pub(crate) const DISMISS_PENDING_SERVER: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/server/pending/dismiss", timeout: TimeoutClass::ClientDefault };
+pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context", timeout: TimeoutClass::ClientDefault };
+pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh", timeout: TimeoutClass::FastApi };
+pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout", timeout: TimeoutClass::Logout };
 #[cfg(test)]
-pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference" };
+#[allow(dead_code)]
+pub(crate) const DISPLAY_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/display/preferences", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference" };
+#[allow(dead_code)]
+pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
+#[allow(dead_code)]
+pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
+#[allow(dead_code)]
+pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
+#[allow(dead_code)]
+pub(crate) const NETWORK_PROXY: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/network-proxy", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces" };
+#[allow(dead_code)]
+pub(crate) const UPDATE_NETWORK_PROXY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/network-proxy", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage" };
+#[allow(dead_code)]
+pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export" };
+#[allow(dead_code)]
+pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal" };
+#[allow(dead_code)]
+pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets" };
+#[allow(dead_code)]
+pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
+#[allow(dead_code)]
+pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
+#[allow(dead_code)]
+pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta" };
+#[allow(dead_code)]
+pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read" };
+#[allow(dead_code)]
+pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
-pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview" };
-pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
-pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
-pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
-pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity" };
-pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
-pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
-pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
-pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
-pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
-pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment" };
-pub(crate) const SYNC: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/sync" };
-pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/conversations" };
-pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket" };
-pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user" };
-pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes" };
-pub(crate) const CREATE_NODE_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/agents" };
-pub(crate) const CONFIGURE_AGENT: Endpoint<true> = Endpoint { method: Method::PATCH, path: "/im/v1/agents/:agent_id/config" };
+#[allow(dead_code)]
+pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const OPEN_DESKTOP_PERMISSIONS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/system/open-desktop-permissions", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const WORK_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/work/prepare", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const IMAGE_VIEWER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/image-viewer/open", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const IMAGE_VIEWER_STATE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/image-viewer/state", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const IMAGE_VIEWER_INVALIDATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/image-viewer/invalidate", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/state", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/sidebar/preferences", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_EVENTS_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/events/prepare", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BROWSER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/open", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BROWSER_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/action", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/snapshot", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT_BYTES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/browser/snapshot", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_BROWSER_DOWNLOAD_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/download/action", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_RECENT_DELETE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/recent/delete", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_CONVERSATION_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/conversation/close", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_TERMINAL_CREATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/create", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_TERMINAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/terminal/status", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const SIDEBAR_TERMINAL_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/close", timeout: TimeoutClass::ClientDefault };
+pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest", timeout: TimeoutClass::Usage };
+pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health", timeout: TimeoutClass::Probe };
+pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap", timeout: TimeoutClass::Sync };
+pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity", timeout: TimeoutClass::Lan };
+pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy", timeout: TimeoutClass::FastApi };
+pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me", timeout: TimeoutClass::FastApi };
+pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members", timeout: TimeoutClass::FastApi };
+pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize", timeout: TimeoutClass::FastApi };
+pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize", timeout: TimeoutClass::FastApi };
+pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment", timeout: TimeoutClass::FastApi };
+pub(crate) const SYNC: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/sync", timeout: TimeoutClass::Sync };
+pub(crate) const RECEIPTS: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/message-receipts", timeout: TimeoutClass::FastApi };
+pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/conversations", timeout: TimeoutClass::Sync };
+pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket", timeout: TimeoutClass::FastApi };
+pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user", timeout: TimeoutClass::ClientDefault };
+pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes", timeout: TimeoutClass::Sync };
+pub(crate) const CREATE_NODE_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/agents", timeout: TimeoutClass::ControlMutation };
+pub(crate) const CONFIGURE_AGENT: Endpoint<true> = Endpoint { method: Method::PATCH, path: "/im/v1/agents/:agent_id/config", timeout: TimeoutClass::Bootstrap };
 #[derive(serde::Serialize)]
 pub(crate) struct BeginNodeUpdate {
     pub(crate) version: String,
     pub(crate) sha256: String,
     pub(crate) request_id: String,
 }
-pub(crate) const NODE_UPDATE: KeyedUpdate<BeginNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update" }, std::marker::PhantomData);
+pub(crate) const NODE_UPDATE: KeyedUpdate<BeginNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update", timeout: TimeoutClass::Bootstrap }, std::marker::PhantomData);
 #[derive(serde::Serialize)]
 pub(crate) struct CancelNodeUpdate {
     pub(crate) operation_id: String,
 }
-pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" }, std::marker::PhantomData);
-pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
-pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
+pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel", timeout: TimeoutClass::Bootstrap }, std::marker::PhantomData);
+pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json", timeout: TimeoutClass::Bootstrap };
+pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json", timeout: TimeoutClass::Bootstrap };
 
 pub(super) fn valid_http_error(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
@@ -399,6 +592,9 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("seed_error").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("seed_error_guidance").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("host_log_path").is_some_and(|v| v.is_string())
+        && obj.get("host_log_tail").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("solo_log_path").is_none_or(|v| v.is_string())
+        && obj.get("solo_log_tail").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
         && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())
@@ -410,7 +606,59 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("solo_available").is_some_and(|v| v.is_boolean())
         && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
+        && obj.get("solo_startup_phase").is_none_or(|v| matches!(v.as_str(), Some("preparing_runtime" | "launching_im" | "waiting_im_ready" | "connecting_node")) || v.is_null())
+        && obj.get("solo_startup_elapsed_ms").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("solo_startup_timeout_secs").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("network_proxy_effective").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())))
+        && obj.get("network_proxy_auth_required").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())) || v.is_null())
+        && obj.get("local_node_error").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())) || v.is_null())
+        && obj.get("display_zoom_percent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150)))
+}
+
+pub(super) fn valid_display_update_prefs_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("zoom_percent").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150))
+        && obj.get("locale").is_none_or(|v| matches!(v.as_str(), Some("zh" | "en"))))
+}
+
+pub(super) fn valid_network_proxy_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("revision").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("manual").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_some_and(|v| v.is_boolean())
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("system_observed").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("http_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("https_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("socks_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("bypass_list").is_some_and(|v| v.is_string())
+        && obj.get("pac_detected").is_some_and(|v| v.is_boolean())
+        && obj.get("active_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("saved_username").is_none_or(|v| v.is_string())
+        && obj.get("has_saved_password").is_some_and(|v| v.is_boolean())))
+        && obj.get("effective").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("protocol").is_some_and(|v| matches!(v.as_str(), Some("http" | "https" | "socks5")) || v.is_null())))
+        && obj.get("auth_required").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detected_at_ms").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))) || v.is_null()))
 }
 
 pub(super) fn valid_usage_preference_reply(v: &Value) -> bool {
@@ -498,7 +746,7 @@ pub(super) fn valid_updater_reply(v: &Value) -> bool {
         && obj.get("capsule_dismissed").is_some_and(|v| v.is_boolean())
         && obj.get("active_ui_sha256").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("reload_generation").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
-        && obj.get("error_code").is_some_and(|v| matches!(v.as_str(), Some("network_unreachable" | "manifest_verification_failed" | "verification_failed" | "disk_or_unpack_failed" | "installer_network_interrupted" | "installer_http_error" | "installer_unexpected_content" | "installer_size_mismatch" | "installer_hash_mismatch" | "installer_write_failed" | "installer_launch_failed" | "switch_rolled_back")) || v.is_null())
+        && obj.get("error_code").is_some_and(|v| matches!(v.as_str(), Some("network_unreachable" | "manifest_verification_failed" | "release_source_untrusted" | "verification_failed" | "disk_or_unpack_failed" | "installer_network_interrupted" | "installer_http_error" | "installer_unexpected_content" | "installer_size_mismatch" | "installer_hash_mismatch" | "installer_write_failed" | "installer_launch_failed" | "switch_rolled_back")) || v.is_null())
         && obj.get("last_checked_at").is_some_and(|v| v.is_string() || v.is_null()))
 }
 
@@ -602,6 +850,27 @@ pub(super) fn valid_attachment_status_reply(v: &Value) -> bool {
         && obj.get("total").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991)))))))
 }
 
+pub(super) fn valid_image_viewer_open_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("viewer_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+pub(super) fn valid_image_viewer_state_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("viewer_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("conversation_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("source_kind").is_some_and(|v| matches!(v.as_str(), Some("chat" | "thread")))
+        && obj.get("thread_root_message_id").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("items").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("file_name").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("message_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))))))
+        && obj.get("initial_index").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991)))
+}
+
 pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
@@ -609,6 +878,7 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())
@@ -617,6 +887,19 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("state_conflict").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())))
+        && obj.get("diagnostics").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("pid").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("quarantined").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("relay").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "recovering" | "rejected" | "upgrade_required")))
+        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "waiting" | "paused")))
+        && obj.get("inspections").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("operation").is_some_and(|v| matches!(v.as_str(), Some("catalog" | "preview" | "validation")))
+        && obj.get("reason").is_some_and(|v| matches!(v.as_str(), Some("timeout" | "busy")))
+        && obj.get("agent_id").is_none_or(|v| v.is_string())))))))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -627,7 +910,12 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -665,6 +953,11 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("username").is_none_or(|v| v.is_string())
         && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("guardrail").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("explicit" | "default_model" | "none")))
+        && obj.get("model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("model_display_name").is_none_or(|v| v.is_string() || v.is_null())) || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
         && obj.get("display_name").is_some_and(|v| v.is_string())))))
@@ -754,7 +1047,12 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -784,7 +1082,12 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -810,7 +1113,12 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -831,6 +1139,29 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
+pub(super) fn valid_local_probe_acp_worker_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("probe").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("outcome").is_some_and(|v| matches!(v.as_str(), Some("ready" | "no_models" | "not_found" | "auth_required" | "handshake_failed" | "timeout")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("checked_at").is_some_and(|v| v.is_string())))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
+}
+
 pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -841,7 +1172,12 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -867,7 +1203,12 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -893,7 +1234,12 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -924,7 +1270,12 @@ pub(super) fn valid_local_delete_acp_worker_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -950,7 +1301,12 @@ pub(super) fn valid_local_delete_acp_worker_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -1007,6 +1363,7 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())
@@ -1015,6 +1372,19 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("state_conflict").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())))
+        && obj.get("diagnostics").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("pid").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("quarantined").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("relay").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "recovering" | "rejected" | "upgrade_required")))
+        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "waiting" | "paused")))
+        && obj.get("inspections").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("operation").is_some_and(|v| matches!(v.as_str(), Some("catalog" | "preview" | "validation")))
+        && obj.get("reason").is_some_and(|v| matches!(v.as_str(), Some("timeout" | "busy")))
+        && obj.get("agent_id").is_none_or(|v| v.is_string())))))))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -1025,7 +1395,12 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -1063,6 +1438,11 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("username").is_none_or(|v| v.is_string())
         && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("guardrail").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("explicit" | "default_model" | "none")))
+        && obj.get("model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("model_display_name").is_none_or(|v| v.is_string() || v.is_null())) || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
         && obj.get("display_name").is_some_and(|v| v.is_string())))))
@@ -1106,12 +1486,98 @@ pub(super) fn valid_trajectory_prepare_reply(v: &Value) -> bool {
         && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
 }
 
+pub(super) fn valid_work_prepare_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| v.as_str() == Some("remote"))) || v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| v.as_str() == Some("local"))
+        && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("node_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+pub(super) fn valid_sidebar_bootstrap_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("preferences").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("link_open_mode").is_some_and(|v| matches!(v.as_str(), Some("sidebar" | "external")))
+        && obj.get("search_engine").is_some_and(|v| matches!(v.as_str(), Some("google" | "bing" | "duckduckgo" | "baidu")))))
+        && obj.get("conversations").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("conversation_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("tabs").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("tab_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("url").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("title").is_some_and(|v| v.is_string())
+        && obj.get("favicon_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("updated_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))))))
+        && obj.get("recent_urls").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("title").is_some_and(|v| v.is_string())
+        && obj.get("host").is_some_and(|v| v.is_string())
+        && obj.get("favicon_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("last_visited_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))
+        && obj.get("active_audio").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("tab_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("conversation_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("is_playing").is_some_and(|v| v.is_boolean())
+        && obj.get("is_muted").is_some_and(|v| v.is_boolean()))))))
+}
+
+pub(super) fn valid_sidebar_update_prefs_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("preferences").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("link_open_mode").is_some_and(|v| matches!(v.as_str(), Some("sidebar" | "external")))
+        && obj.get("search_engine").is_some_and(|v| matches!(v.as_str(), Some("google" | "bing" | "duckduckgo" | "baidu"))))))
+}
+
+pub(super) fn valid_sidebar_events_prepare_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+pub(super) fn valid_sidebar_browser_open_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("evicted_tab_ids").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string()))))
+}
+
+pub(super) fn valid_sidebar_browser_action_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("zoom_percent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("muted").is_none_or(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_sidebar_browser_snapshot_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("snapshot_seq").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("timed_out").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_sidebar_terminal_create_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("session_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("cwd").is_some_and(|v| v.is_string())
+        && obj.get("cwd_label").is_some_and(|v| v.is_string())
+        && obj.get("shell_name").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_sidebar_terminal_status_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("running").is_some_and(|v| v.is_boolean())
+        && obj.get("exit_code").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("has_active_child").is_some_and(|v| v.is_boolean())
+        && obj.get("active_process_name").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
 pub(crate) const SHELL_READY: &str = "__CREWDEN_SHELL_READY__";
 pub(crate) const WINDOW_NAVIGATE: &str = "crewden:navigate";
 pub(crate) const WINDOW_UPDATER: &str = "crewden:updater-changed";
 pub(crate) const WINDOW_AUTOSTART: &str = "crewden:login-autostart-changed";
 pub(crate) const WINDOW_CONTEXT: &str = "crewden:host-context-updated";
 pub(crate) const WINDOW_RELOAD: &str = "crewden:before-hot-reload";
+pub(crate) const WINDOW_ZOOM: &str = "crewden:display-zoom-changed";
 
 pub(super) fn valid_trajectory_authorize(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|

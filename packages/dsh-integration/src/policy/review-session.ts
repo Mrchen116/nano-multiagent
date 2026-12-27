@@ -19,6 +19,7 @@ export interface ReviewPlan<T> {
   system: () => string | Promise<string>; evidence: () => Promise<Record<string, unknown>[]>;
   retained: () => RetainedInstructions; action: unknown; images?: readonly ImageBlock[];
   requireImageCapability?: boolean;
+  boundAdministratorIds?: readonly string[];
   liveInstructions?: () => RetainedInstructions;
   resampleDenial?: (decision: T) => boolean;
   acceptResampledDecision?: (first: T, second: T) => boolean;
@@ -157,7 +158,7 @@ export class ReviewSession {
     try { policy=this.ctx.llm.providerRetryPolicy(plan.reviewer.provider); }
     catch(error){return{kind:'unavailable',cause:new ReviewFailure('runtime',String(error))};}
     const key=`${plan.purpose}:${plan.parent.id}`;
-    const fingerprint=JSON.stringify([plan.config,plan.reviewer,plan.parent.session.header.cwd]);
+    const fingerprint=JSON.stringify([plan.config,plan.reviewer,plan.parent.session.header.cwd,plan.boundAdministratorIds??[]]);
     let trunk=this.trunks.get(key);
     const old=trunk;
     if(!trunk||trunk.fingerprint!==fingerprint){trunk={fingerprint,busy:false};this.trunks.set(key,trunk);}
@@ -222,7 +223,7 @@ export class ReviewSession {
             :rawAvailable;
           const slice=checkpoint?evidence.slice(checkpoint.rows.length):evidence;
           const startSeq=checkpoint?checkpoint.rows.length+1:1;
-          const envelopeOpts={mode:plan.purpose==='disclosure'?'disclosure' as const:'codex' as const,scale:run.shrinkFactor,startSeq};
+          const envelopeOpts={mode:plan.purpose==='disclosure'?'disclosure' as const:'codex' as const,scale:run.shrinkFactor,startSeq,...(plan.boundAdministratorIds?.length?{boundAdministratorIds:plan.boundAdministratorIds}:{})};
           const retainedBudget=Math.min(Math.floor(8192*run.shrinkFactor),Math.max(0,Math.floor(baseAvailable/4)));
           const original=retainedEnvelope(instructions,history,retainedBudget);
           const available=baseAvailable-(original?tokenCost(original):0);

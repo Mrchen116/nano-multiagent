@@ -941,7 +941,7 @@ describe("agent behavior settings", () => {
     const toggle = await screen.findByRole("checkbox", {name: /Intelligent UI/i});
     expect(toggle).toBeChecked();
     await user.click(toggle);
-    await user.click(screen.getByRole("button", {name: /Save Agent/i}));
+    expect(screen.queryByRole("button", {name: /Save Agent/i})).toBeNull();
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1", expect.objectContaining({features: {intelligent_ui: false}})));
     expect(toggle).not.toBeChecked();
   });
@@ -965,7 +965,7 @@ describe("agent behavior settings", () => {
     expect(toggle).toHaveAccessibleDescription(/still use and organize saved memories when this is off/i);
     expect(screen.queryByRole("checkbox",{name:/Memory Curation|Skill Creation/i})).not.toBeInTheDocument();
     await user.click(toggle);
-    await user.click(screen.getByRole("button",{name:/Save Agent/i}));
+    expect(screen.queryByRole("button",{name:/Save Agent/i})).toBeNull();
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1",expect.objectContaining({features:{dreaming:false},tool_allowlist:tools})));
   });
 
@@ -1120,7 +1120,7 @@ describe("agent prompt preview", () => {
     const shared = await screen.findByRole("button", { name: "shared-skill" });
     expect(shared).toHaveAttribute("aria-pressed", "false");
     await user.click(screen.getByRole("button", { name: "workspace-skill" }));
-    await user.click(screen.getByRole("button", { name: /Save Agent/i }));
+    expect(screen.queryByRole("button", { name: /Save Agent/i })).toBeNull();
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
     expect(apiMocks.updateAgentConfigMock.mock.calls[0][1]).toMatchObject({
       skills: ["shared-skill", "hidden-disabled", "workspace-skill"],
@@ -1238,10 +1238,6 @@ describe("feature tool linkage with an empty allowlist", () => {
     expect(cronCheckbox, "cron_scheduling checkbox 应存在").not.toBeNull();
     await user.click(cronCheckbox!);
 
-    const saveBtn = document.querySelector<HTMLButtonElement>('button[type="submit"]');
-    expect(saveBtn, "submit 按钮应存在").not.toBeNull();
-    await user.click(saveBtn!);
-
     await waitFor(() => {
       expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled();
     });
@@ -1299,10 +1295,6 @@ describe("feature tool linkage with an empty allowlist", () => {
     );
     expect(hbCheckbox, "heartbeat checkbox 应存在").not.toBeNull();
     await user.click(hbCheckbox!);
-
-    const saveBtn = document.querySelector<HTMLButtonElement>('button[type="submit"]');
-    expect(saveBtn, "submit 按钮应存在").not.toBeNull();
-    await user.click(saveBtn!);
 
     await waitFor(() => {
       expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled();
@@ -1371,28 +1363,24 @@ describe("explicit empty tool allowlist", () => {
     });
     expect(pill("write")?.getAttribute("aria-pressed")).toBe("true");
 
-    // 显式取消所有选中的 tool pill。
-    for (const name of ["read", "write"]) {
-      await user.click(pill(name)!);
-    }
-    await waitFor(() => {
-      expect(pill("read")?.getAttribute("aria-pressed")).toBe("false");
-    });
-    expect(pill("write")?.getAttribute("aria-pressed")).toBe("false");
-
-    // 保存。
-    await user.click(screen.getByRole("button", { name: /Save Agent/i }));
-
-    await waitFor(() => {
-      expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled();
-    });
+    // 显式依次取消所有选中的 tool pill（单项即时提交）。
+    apiMocks.updateAgentConfigMock
+      .mockResolvedValueOnce(makeClearConfig(["write"], 2))
+      .mockResolvedValueOnce(makeClearConfig([], 3));
+    await user.click(pill("read")!);
+    await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(pill("read")?.getAttribute("aria-pressed")).toBe("false"));
+    await user.click(pill("write")!);
+    await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pill("write")?.getAttribute("aria-pressed")).toBe("false"));
+    expect(screen.queryByRole("button", { name: /Save Agent/i })).toBeNull();
 
     const calls = apiMocks.updateAgentConfigMock.mock.calls;
     const patchBody = calls[calls.length - 1][1] as { tool_allowlist?: string[] };
     expect(patchBody.tool_allowlist).toEqual([]);
 
     // 模拟 refetch 返回空名单后重渲染，断言所有 pill 未选中（不回弹 default_on）。
-    apiMocks.getAgentDetailStateMock.mockResolvedValue(makeClearState([], 2));
+    apiMocks.getAgentDetailStateMock.mockResolvedValue(makeClearState([], 3));
     await act(async () => {
       await queryClient.refetchQueries({ queryKey: ["settings", "agents", "agent-core-1", "detail-state"] });
     });

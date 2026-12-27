@@ -1,6 +1,9 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
+import { expectPrivateWindowsFile } from './helpers/windows-file-acl.js';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -18,12 +21,12 @@ describe('thread-delegated external CLI workers', () => {
       await mkdir(runtimeHome, { recursive: true });
       await mkdir(fakeBin, { recursive: true });
 
-      const claudeScript = join(fakeBin, 'claude');
       const capturePath = join(dir, 'claude-thread-capture.json');
-      await writeFile(
-        claudeScript,
+      const inspected = join(dir, 'mcp-inspected');
+      const claudeScript = writeCliFixture(
+        join(fakeBin, 'claude'),
         `#!${process.execPath}
-const { readFileSync, statSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 
@@ -77,12 +80,14 @@ async function runThreadMcp(handback) {
     if (msg.type === 'user') {
       const mcpResult = await runThreadMcp(JSON.stringify(msg).includes('Follow-up after main'));
       writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({
-        argv, cliSessionId,
+        argv, cliSessionId, pid: process.pid,
         isFile,
         fileMode,
         mcpServers: Object.keys(mcpConfig.mcpServers ?? {}),
         mcpResult,
       }));
+      // Reporting completion lets the driver delete mcp.json. Keep it live for the ACL check.
+      while (!existsSync(${JSON.stringify(inspected)})) await new Promise(resolve => setTimeout(resolve, 10));
       process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: cliSessionId, model: 'claude-test' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: cliSessionId, is_error: false, result: 'cli-turn-done' }) + '\\n');
     }
@@ -90,7 +95,6 @@ async function runThreadMcp(handback) {
 })();
 `,
       );
-      await chmod(claudeScript, 0o755);
 
       await writeFile(
         join(runtimeHome, 'fixture.mjs'),
@@ -133,7 +137,7 @@ export function apply(ctx) {
         { insert: [{ id: 'cli-thread-fixture', name: join(runtimeHome, 'fixture.mjs') }] },
       ]);
 
-      vi.stubEnv('PATH', `${fakeBin}${delimiter}${process.env.PATH ?? ''}`);
+      vi.stubEnv('PATH', cliFixturePath(fakeBin));
       client = new RuntimeClient({ home: runtimeHome, cwd: runtimeHome, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
       registerNoopTaskHosts(client);
       let boundWorkerId = '';
@@ -206,7 +210,9 @@ export function apply(ctx) {
 
       const cap = JSON.parse(await readFile(capturePath, 'utf8'));
       expect(cap.isFile).toBe(true);
-      expect(cap.fileMode).toBe(0o600);
+      if (process.platform === 'win32') expectPrivateWindowsFile(cap.argv[cap.argv.indexOf('--mcp-config') + 1]);
+      else expect(cap.fileMode).toBe(0o600);
+      await writeFile(inspected, 'ok');
       expect(cap.argv.join(' ')).not.toContain('NANO_WORKER_THREAD_KEY');
       expect(cap.mcpResult.listed).toEqual(['parent_report', 'thread_handback', 'thread_read', 'thread_reply']);
       // Non-owner group reply under !policy.enabled failed closed cleanly without prompting an interactive card.
@@ -214,10 +220,23 @@ export function apply(ctx) {
       expect(JSON.stringify(cap.mcpResult.replyRes.content)).toContain('manual_required');
 
       const workerFile = join(runtimeHome, 'storages/nano_local_workers/workers', boundWorkerId + '.json');
+      const closedWorker = async (peer: {pid: number; argv: string[]}) => {
+        const config = peer.argv[peer.argv.indexOf('--mcp-config') + 1]!;
+        await vi.waitFor(() => {
+          expect(() => process.kill(peer.pid, 0)).toThrow(/ESRCH/);
+          expect(existsSync(config)).toBe(false);
+        }, { timeout: 5000 });
+        const {record} = JSON.parse(await readFile(workerFile, 'utf8'));
+        expect(record.state).toBe('completed');
+        return record;
+      };
+      // Turn 1 completes cleanly without handback: the thread worker stays warm (PID alive) across main session.cancel.
       await vi.waitFor(async () => {
-        expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
+        const { record } = JSON.parse(await readFile(workerFile, 'utf8'));
+        expect(record.state).toBe('completed');
       }, { timeout: 5000 });
-      // Main-timeline session.cancel keeps the delegated thread worker intact so turn 2 still delivers!
+      expect(() => process.kill(cap.pid, 0)).not.toThrow();
+      // Main-timeline session.cancel keeps the warm delegated thread worker intact so turn 2 reuses the same process!
       await client.rpc.request('session.cancel', { sessionId: 'root-cli-thread', stoppedAt: new Date().toISOString() });
       const turn2 = await client.rpc.request('worker.thread.deliver', {
         agentId: 'g-1',
@@ -232,13 +251,14 @@ export function apply(ctx) {
       await vi.waitFor(async () => {
         const after = JSON.parse(await readFile(capturePath, 'utf8'));
         expect(after.mcpResult.back).toBeTruthy();
+        expect(after.pid).toBe(cap.pid);
         expect(returned, JSON.stringify(after.mcpResult.back)).toBe(true);
       }, {timeout:5000});
-      await vi.waitFor(async () => {
-        const store = JSON.parse(await readFile(workerFile, 'utf8'));
-        expect(store.record.state).toBe('completed');
-        expect(store.record.delegatedThreadTarget).toBeUndefined();
-      }, { timeout:5000 });
+      // Explicit thread_handback closes the warm worker immediately and deletes its temporary mcp.json.
+      const handback = await closedWorker(JSON.parse(await readFile(capturePath, 'utf8')));
+      expect(handback.delegatedThreadTarget).toBeUndefined();
+      // The handback also has --resume and the same session id. Don't accept its stale capture.
+      await rm(capturePath);
       const text = 'rebind:' + boundWorkerId;
       await client.rpc.request('session.submit', {
         sessionId:binding.sessionId, inputId:'in-cli-2', mode:'followup', content:[{type:'text',text}],
@@ -247,11 +267,24 @@ export function apply(ctx) {
       await vi.waitFor(async () => {
         expect(rebound).toBe(boundWorkerId);
         const next = JSON.parse(await readFile(capturePath, 'utf8'));
+        expect(next.mcpResult.back).toBe(false);
         expect(next.argv).toContain('--resume');
+        expect(next.pid).not.toBe(cap.pid);
         expect(next.cliSessionId).toBe(cap.cliSessionId);
         expect(next.mcpServers).toEqual(['nano-thread']);
         expect(JSON.stringify(next.mcpResult.replyRes.content)).toContain('manual_required');
       }, { timeout:6000 });
+      // Turn 3 (no handback) stays warm until shutdown cleans up both process and mcp.json.
+      const turn3Cap = JSON.parse(await readFile(capturePath, 'utf8'));
+      await vi.waitFor(async () => {
+        const { record } = JSON.parse(await readFile(workerFile, 'utf8'));
+        expect(record.state).toBe('completed');
+      }, { timeout: 5000 });
+      expect(() => process.kill(turn3Cap.pid, 0)).not.toThrow();
+      await client.shutdown();
+      client = undefined;
+      await closedWorker(turn3Cap);
+      expect(logs).not.toContain('Local worker report delivery failed');
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));

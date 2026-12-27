@@ -399,7 +399,7 @@ struct ConversationTasksSheetModifier: ViewModifier {
                 .presentationDragIndicator(.visible)
             }
             .onChange(of: conversationID) { _, _ in isPresented = false }
-            .onChange(of: store.revokedChats) { _, revoked in
+            .onChange(of: store.access.revokedChats) { _, revoked in
                 if revoked.contains(conversationID) { isPresented = false }
             }
             .onChange(of: store.user.id) { _, _ in isPresented = false }

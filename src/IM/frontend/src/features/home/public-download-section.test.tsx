@@ -252,4 +252,56 @@ describe('PublicHomePage multi-platform client download entry', () => {
     await userEvent.click(screen.getByRole('button', { name: '林岚' }));
     expect(screen.getByRole('menuitem', { name: /下载客户端/ })).toHaveAttribute('href', '/about#download');
   });
+
+  it('displays explicit private_http_disabled guidance and published headless platform scope', async () => {
+    stubNavigator('Mozilla/5.0 (X11; Linux x86_64)', 'Linux x86_64');
+    injectPublicInstall({
+      ...SAMPLE_MATERIALS,
+      available: false,
+      origin: 'http://192.168.10.20:8011',
+      origin_status: 'private_http_disabled',
+      release_source: 'official',
+      headless_unix: null,
+      desktop_darwin_arm64: null,
+      desktop_win32_x64: null,
+      windows_x64: null,
+    });
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('download-origin-status-notice')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('download-card-macos')).getByText('未开放下载')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /查看轻量后台节点安装方式/ }));
+    expect(screen.getByText(/当前服务暂未开放安装包下载/)).toBeInTheDocument();
+    expect(screen.queryByText(/IM_ALLOW_PRIVATE_HTTP/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/curl -fsSL/)).not.toBeInTheDocument();
+    unmount();
+
+    injectPublicInstall({
+      ...SAMPLE_MATERIALS,
+      available: true,
+      origin: 'http://192.168.10.20:8011',
+      origin_status: 'allowed',
+      release_source: 'private',
+      headless_unix: { mode: 'offline', platforms: ['headless-linux-x64'] },
+      desktop_darwin_arm64: null,
+      windows_x64: null,
+    });
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(within(screen.getByTestId('download-card-macos')).getByText('当前服务未提供')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /查看轻量后台节点安装方式/ }));
+    expect(screen.getByTestId('headless-supported-platforms')).toHaveTextContent('当前已提供平台：Linux x64');
+    expect(screen.getByTestId('headless-supported-platforms')).not.toHaveTextContent('私有离线源');
+  });
 });

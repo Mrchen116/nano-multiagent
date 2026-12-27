@@ -43,6 +43,12 @@ struct NewChatView: View {
         NewGroupVisibility(contacts: selectedContacts, user: user, choice: visibilityChoice)
     }
     private var hasHumanSelected: Bool { selectedContacts.contains { $0.kind != "agent" } }
+    private var groupNamePlaceholder: String {
+        UnnamedGroupTitle.preview(
+            creatorName: user.display_name,
+            selectedNames: selectedContacts.map(\.display_name)
+        ) ?? L("群名称（可选）", "Group name (optional)")
+    }
 
     var body: some View {
         NavigationStack {
@@ -58,7 +64,7 @@ struct NewChatView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
                             Image(systemName: "person.2.fill").foregroundStyle(Color("GroupAvatarInk"))
-                            TextField(L("群名称（可选）", "Group name (optional)"), text: $title).font(.headline)
+                            TextField(groupNamePlaceholder, text: $title).font(.headline)
                             Picker(L("可见范围", "Visibility"), selection: Binding(get: { visibility.displayed }, set: { visibilityChoice = $0 })) {
                                 Text(L("公开", "Public")).tag("public")
                                 Text(L("私密", "Private")).tag("private")
@@ -164,9 +170,12 @@ struct NewChatView: View {
     private func create(with selected: [Contact], confirmProjectContextShare: Bool = false) async {
         guard !busy, !selected.isEmpty else { return }
         busy = true; error = nil; defer { busy = false }
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let groupTitle = trimmedTitle.isEmpty ? selected.map(\.display_name).joined(separator: L("、", ", ")) : trimmedTitle
-        do { let chat = try await client.createConversation(title: group ? groupTitle : selected.first?.display_name ?? "", type: group ? "group" : "direct", participants: selected.map(\.actor), userID: user.id, visibility: group ? visibility.requested : nil, confirmProjectContextShare: confirmProjectContextShare); completed(chat) }
+        let requestTitle = UnnamedGroupTitle.requestTitle(
+            rawTitle: title,
+            isGroup: group,
+            directFallback: selected.first?.display_name ?? ""
+        )
+        do { let chat = try await client.createConversation(title: requestTitle, type: group ? "group" : "direct", participants: selected.map(\.actor), userID: user.id, visibility: group ? visibility.requested : nil, confirmProjectContextShare: confirmProjectContextShare); completed(chat) }
         catch {
             if (error as? APIError)?.code == "project_agent_cross_group_confirmation_required" {
                 confirmCrossGroupShare = true

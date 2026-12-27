@@ -627,9 +627,18 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
     # BaseLoader preserves GitHub's YAML `on` key instead of parsing it as boolean.
     workflow = yaml.load(_read(".github/workflows/ci.yml"), Loader=yaml.BaseLoader)
     assert "pull_request" in workflow["on"]
-    job = workflow["jobs"]["archive"]
+    job = workflow["jobs"]["changes"]
     assert "needs" not in job
-    assert workflow["jobs"]["changes"]["needs"] == "archive"
+    assert (
+        len(
+            [
+                s
+                for s in job["steps"]
+                if s.get("uses", "").startswith("actions/checkout")
+            ]
+        )
+        == 1
+    )
     assert job.get("continue-on-error", "false") == "false"
     checkout = next(
         item
@@ -637,12 +646,32 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
         if item.get("uses", "").startswith("actions/checkout")
     )
     assert checkout["with"]["fetch-depth"] == "0"
-    assert checkout["if"] == "github.event_name == 'pull_request'"
-    step = next(item for item in job["steps"] if "run" in item)
-    assert step["if"] == checkout["if"]
+    assert "if" not in checkout
+    manifest = next(
+        item for item in job["steps"] if "scripts/ci_pr_diff.py" in item.get("run", "")
+    )
+    assert manifest["if"] == "github.event_name == 'pull_request'"
+    assert "continue-on-error" not in manifest
+    step = next(
+        item
+        for item in job["steps"]
+        if "scripts/check_change_unit_archived.py" in item.get("run", "")
+    )
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert "continue-on-error" not in step
+    scope = next(s for s in job["steps"] if s.get("id") == "scope")
+    assert (
+        job["steps"].index(checkout)
+        < job["steps"].index(manifest)
+        < job["steps"].index(step)
+        < job["steps"].index(scope)
+    )
+    assert "if" not in scope
     assert shlex.split(step["run"]) == [
         "python3",
         "scripts/check_change_unit_archived.py",
+        "--change-manifest",
+        "$CHANGE_MANIFEST",
         "--base-ref",
         "$GITHUB_BASE_REF",
         "--head-ref",
@@ -651,4 +680,7 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
     assert step["env"]["GITHUB_BASE_REF"] == "${{ github.base_ref }}"
     assert step["env"]["GITHUB_HEAD_REF"] == "${{ github.head_ref }}"
     assert step["env"]["GITHUB_PR_BODY"] == "${{ github.event.pull_request.body }}"
+    assert (
+        step["env"]["CHANGE_MANIFEST"] == "${{ runner.temp }}/pr-change-manifest.json"
+    )
     assert step.get("continue-on-error", "false") == "false"

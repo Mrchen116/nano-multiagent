@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveTarBin } from './release-im-image.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = join(root, 'dist/node-release');
@@ -38,7 +39,7 @@ try {
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await writeFile(join(stage, '.nano-release.json'), JSON.stringify({source_commit: revision, updater_protocol: 1, data_epoch: 1}) + '\n');
   const archive = join(output, 'nano-node.tgz');
-  execFileSync('tar', ['-czf', archive, '-C', stage, '.']);
+  execFileSync(resolveTarBin(), ['-czf', archive, '-C', stage, '.']);
   const sha256 = createHash('sha256').update(await readFile(archive)).digest('hex');
   await writeFile(join(output, 'manifest.candidate.json'), JSON.stringify({ version: revision, source_commit: revision, updater_protocol: 1, data_epoch: 1, sha256, download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/node-${revision}/nano-node.tgz`, package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0' }, null, 2) + '\n');
   console.log(`Node installer candidate ready (publish and verify before deployment): ${revision} (${sha256.slice(0, 12)})`);

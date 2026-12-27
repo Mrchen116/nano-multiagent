@@ -9,6 +9,9 @@
 | 主题 | 状态与用途 |
 |---|---|
 | [PM-Bench 前瞻性记忆评测拆解与 Nano 适用性裁决](pmbench-proactive-eval-assessment-2026-12-08/README.md) | 拆解 `genglinliu/PMBench@e1093c47` 的 Virtual Week 模拟协议与原始形态，记录不接入 Nano 的裁决依据，并指向 `feat-889` 沉淀的通用评测基础设施 |
+| [PA 主动性与内部协调评测基准调研及 Nano 方案](pa-proactivity-and-coordination-benchmarks-2026-11-28/README.md) | 核验 HALO、ProAgentBench、π-Bench、ClawArena-Team、MS-Eval、Collaborative Intelligence 等开源基准源码与数据，设计 PA 协调与主动防打扰组合评测方案 |
+| [MemPABench 交互偏好记忆基准拆解与 Nano 适配取舍](mempabench-interaction-preferences-2026-11-28/README.md) | 拆解 MemPABench 14 维交互偏好评测、四条核心实验发现（检索失灵、文件记忆跨场景串味与知行鸿沟）及不接原装 Harness 的吸收方案 |
+| [Linger 记忆架构、公关叙事与内部评测拆解](linger-memory-and-evaluation-2026-11-27/README.md) | 对账 Linger 通稿宣传（LoCoMo 95%、实体 Wiki、隐式强化）与源码实况，拆解其三层记忆、保缓存注入与内部三件套评测法 |
 | [PA 用户 Context 来源与微信获取边界](personal-agent-context-sources-2026-11-26/README.md) | 对比 Linger、Muse、Instinct、Persona 的七类用户 Context 来源，并记录微信 iLink、CUA、虚拟机与本地 WCDB 解密的风控实证边界 |
 | [Intelligent UI 开源选型](intelligent-ui-open-source-2026-10-19/README.md) | OpenUI、json-render 等候选的维护证据、交互机制与 feat-617 选型快照；已补实施验收入口 |
 | [`claude-code-auto-mode-classifier-2026-08-13/`](claude-code-auto-mode-classifier-2026-08-13/README.md) | 核验 Nano 旧 Auto Mode prompt 的 Claude Code 来源，并以 installed 2.1.227 runtime trace 记录当前两阶段 Security Monitor classifier |

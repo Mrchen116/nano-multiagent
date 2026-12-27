@@ -138,19 +138,18 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.queryByText(/工作记录/)).toBeNull();
   });
 
-  it("shows one compact PA external CLI risk notice for both team and owner_only scopes, and hides it for dsh", () => {
+  it("shows authoritative PA guardrail risk notice for team and owner_only scopes, and hides it for dsh", () => {
     const { rerender } = render(
       <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,
     );
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("助手回复同事前");
-    expect(screen.getByText(/助手回复同事前/)).toBeVisible();
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(screen.getByText(/同事可以直接找它聊天/)).toBeVisible();
+    expect(screen.getByText(/日常权限控制始终生效/)).toBeVisible();
 
     rerender(<CollaborationScopeField value="owner_only" personal mainRuntime="codex" onChange={vi.fn()} />);
     const notice = screen.getByTestId("pa-external-cli-risk-notice");
-    expect(notice).toHaveTextContent("转发给你其他助手");
-    expect(notice).not.toHaveTextContent("助手回复同事前");
-    fireEvent.click(notice.querySelector("summary")!);
-    expect(screen.getByText(/你名下.*项目级/)).toBeVisible();
+    expect(notice).toHaveTextContent("私有模式 · 仅你可见");
+    expect(notice).not.toHaveTextContent("同事可以直接找它聊天");
 
     rerender(<CollaborationScopeField value="team" personal mainRuntime="dsh" onChange={vi.fn()} />);
     expect(screen.queryByTestId("pa-external-cli-risk-notice")).not.toBeInTheDocument();
@@ -262,42 +261,62 @@ describe("cli main runtime frontend UX", () => {
     expect(setupSpy.mock.calls.some(([,input]) => input.action === "refresh_cli")).toBe(false);
   });
 
-  it("waits for the same computer, refreshes CLI once after proxy save and retries without leaving setup", async () => {
+  it("immediately refreshes CLI after unified Desktop proxy hot-apply without waiting for reconnect", async () => {
     setDesktopBootContextForTest({platform:"win32-x64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
     const local = {
       ownership:"managed_online" as const, node_id:"n1", node_name:"MacBook", owner_id:"o1", desktop_managed:true,
       running:true, environment:[], worker_runtimes:["dsh" as const], tool_approval_model:null,
       proxy:{enabled:false, url:"", no_proxy:"localhost"},
     };
+    const proxySnap = {
+      revision: 1,
+      mode: "system" as const,
+      manual: { url: "", no_proxy: "localhost,127.0.0.1,::1", has_password: false },
+      system_observed: {
+        enabled: false, http_url: null, https_url: null, socks_url: null,
+        bypass_list: "", pac_detected: false, active_origin: null, has_saved_password: false,
+      },
+      effective: { route: "direct" as const, display_url: null, protocol: null },
+      auth_required: null,
+    };
     vi.spyOn(desktop,"inspectDesktopLocalNode").mockResolvedValue(local);
-    const save = vi.spyOn(desktop,"saveDesktopLocalNodeConfig").mockResolvedValue({...local,restarted:true});
+    vi.spyOn(desktop,"getDesktopNetworkProxy").mockResolvedValue(proxySnap);
+    const updateProxy = vi.spyOn(desktop,"updateDesktopNetworkProxy").mockResolvedValue({
+      ...proxySnap,
+      revision: 2,
+      mode: "manual",
+      manual: { url: "http://localhost:7890", no_proxy: "localhost,127.0.0.1,::1", has_password: false },
+      effective: { route: "manual_proxy", display_url: "http://localhost:7890", protocol: "http" },
+    });
     const pending: WorkerRuntimeCatalogItem = {...READY_CODEX,auth_status:"unknown",ready_for_main:false,unready_reason:"auth_probe_failed",model_probe_status:"unavailable"};
     const {setupSpy, createPaSpy} = renderSetup([pending, UNAUTH_CLAUDE]);
     const status = {revision:"r1",services:[],models:[],catalog:[],default_model:"",workspace_base:"/tmp",main_runtimes:[pending,UNAUTH_CLAUDE]};
-    let attempts = 0, connected = false;
+    let attempts = 0;
     setupSpy.mockImplementation(async (id,input) => {
       if (input.action === "refresh_cli") {
         expect(id).toBe("n1");
         if (++attempts === 1) return {...status,error:{code:"network_unreachable",message:"offline"}};
         status.main_runtimes = [READY_CODEX,UNAUTH_CLAUDE];
-      } else if (save.mock.calls.length && !connected) throw new Error("reconnecting");
-      if (connected) return {...status,main_runtimes:[READY_CODEX,UNAUTH_CLAUDE]};
+      }
       return {...status};
     });
     await screen.findByTestId("onboarding-cli-panel");
     expect(await screen.findByText("检测未通过")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    fireEvent.click(await screen.findByTestId("desktop-proxy-mode-manual"));
     const input = await screen.findByLabelText("代理地址");
     fireEvent.change(input,{target:{value:"http://localhost:7890"}});
     fireEvent.click(screen.getByRole("button",{name:"保存并返回"}));
-    await screen.findByText(/正在重新连接/);
-    expect(attempts).toBe(0);
-    connected = true;
-    fireEvent.click(screen.getByRole("button",{name:"重新检查连接"}));
+    await waitFor(() => expect(updateProxy).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "manual",
+      manual: expect.objectContaining({ url: "http://localhost:7890" }),
+    })));
+    // Immediately triggers refresh_cli without any reconnect wait!
     await screen.findByText(/无法连接到 CLI 服务/);
-    // A regular status poll may have supplied a ready snapshot before refresh_cli failed.
+    expect(attempts).toBe(1);
     expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
     fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    fireEvent.click(await screen.findByTestId("desktop-proxy-mode-manual"));
     fireEvent.keyDown(await screen.findByLabelText("代理地址"), {key:"Escape"});
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
@@ -316,25 +335,25 @@ describe("cli main runtime frontend UX", () => {
   it.each(["codex", "claude", "antigravity", "acp:studio"] as const)("shows the privacy trade-off before confirming %s and follows scope", async runtime => {
     renderSetup([{ ...READY_CODEX, runtime }, UNAUTH_CLAUDE]);
     const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    expect(note).toHaveTextContent("助手回复同事前");
-    expect(note).toHaveTextContent("LLM API");
-    fireEvent.click(screen.getByRole("button", {name:/私有/}));
-    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("转发给你其他助手");
+    expect(note).toHaveTextContent("对外协作建议加一层 AI 隐私把关");
+    expect(note).toHaveTextContent("模型 API");
+    fireEvent.click(screen.getByRole("button", {name:/^私有/}));
+    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("私有模式 · 仅你可见");
     expect(screen.getByRole("button", {name:"创建个人助手"})).toBeEnabled();
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     expect(await screen.findByTestId("onboarding-cli-option-claude")).not.toHaveTextContent("未登录");
   });
 
-  it("keeps privacy guidance even when Solo hides the scope control", async () => {
+  it("hides multi-user privacy warnings in Solo mode while keeping creation smooth", async () => {
     setDesktopBootContextForTest({platform:"darwin-arm64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
     const {createPaSpy} = renderSetup([READY_CODEX]);
     useAuthStore.setState({user: {...useAuthStore.getState().user!,team_role:"owner",team:{
       active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0,
     }} as any});
-    const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    expect(note).toHaveTextContent("转发给你其他助手");
+    const createBtn = await screen.findByRole("button", {name:"创建个人助手"});
+    expect(screen.queryByTestId("onboarding-pa-cli-risk-notice")).toBeNull();
     expect(screen.queryByRole("group",{name:"协作范围"})).toBeNull();
-    fireEvent.click(screen.getByRole("button", {name:"创建个人助手"}));
+    fireEvent.click(createBtn);
     await waitFor(()=>expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({main_runtime:"codex",collaboration_scope:"owner_only"})));
   });
 

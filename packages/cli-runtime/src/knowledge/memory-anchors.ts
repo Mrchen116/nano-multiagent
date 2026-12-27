@@ -91,7 +91,7 @@ export function findMissingHardAnchors(params: {
     if (missingRefs.length) missingParts.push(`message refs: ${missingRefs.slice(0, 5).join(', ')}`);
     issues.push({
       path,
-      reason: `Hard anchors (${missingParts.join('; ')}) disappeared from all active topic and completed/ pages without an explicit correction, retraction, or forgetting rationale. Restore or migrate them to a canonical/completed page, or state the retraction/correction rationale explicitly in the page or commit message`,
+      reason: `Hard anchors (${missingParts.join('; ')}) disappeared from all active topic and completed/ pages without an explicit correction, retraction, or forgetting rationale. Restore or migrate them to a canonical/completed page, or state the retraction/correction rationale explicitly in the page or your final response`,
     });
   }
   return issues;

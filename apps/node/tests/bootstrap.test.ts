@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { expectPrivateFile } from './private-file.js';
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -12,7 +14,7 @@ it('keeps a fresh installation dormant and preserves its identity and files on r
     const first = await bootstrapNode('https://nano.example/setup');
     expect(first.value).toMatchObject({ agents: [], node: { user_id: '' }, im_service: { url: 'https://nano.example', token: '' }, llm: { default_model: '', providers: [] } });
     expect(first.path.startsWith(root)).toBe(true);
-    expect((await stat(first.path)).mode & 0o777).toBe(0o600);
+    await expectPrivateFile(first.path, 'managed');
     const before = await readFile(first.path, 'utf8');
     const again = await bootstrapNode('https://nano.example');
     expect(again.value.node.node_id).toBe(first.value.node.node_id);
@@ -39,4 +41,17 @@ it('pins a managed LAN configuration to its original directory and identity', as
     await expect(projectLanBinding(path, 'http://192.168.1.12', crypto.randomUUID())).rejects.toThrow();
     expect((await bootstrapNode('http://192.168.1.11', path, id)).value).toEqual(moved.value);
   } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+it('rejects a file with an extra grant to ordinary readers', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-access-'));
+  try {
+    const path = join(dir, 'sample');
+    await writeFile(path, 'fixture', { mode: 0o600 });
+    if (process.platform === 'win32') execFileSync('icacls.exe', [path, '/grant', '*S-1-1-0:R']);
+    else await chmod(path, 0o604);
+    await expect(expectPrivateFile(path)).rejects.toThrow('unexpected access grants');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

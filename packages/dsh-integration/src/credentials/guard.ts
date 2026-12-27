@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, join, normalize, posix, resolve, sep, win32 } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 
@@ -61,10 +61,19 @@ export function canonicalizeGuardPath(
   } else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
     expanded = join(home, expanded.slice(2));
   }
-  const abs = isAbsolute(expanded) ? normalize(expanded) : resolve(baseDir, expanded);
-  const resolved = resolveWithExistingAncestor(abs);
-  const normalized = normalize(resolved);
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  // Use `resolve(baseDir, expanded)` rather than `isAbsolute(expanded) ? normalize(expanded) : ...`
+  // because on Windows `isAbsolute('/foo')` is true for drive-relative paths; `resolve` anchors
+  // them to `baseDir`'s drive instead of `process.cwd()`'s drive.
+  const isWin = platform === 'win32';
+  const hasWindowsRoot = /^[A-Za-z]:[/\\]/.test(baseDir) || /^\\\\[^\\]/.test(baseDir);
+  const abs = isWin && hasWindowsRoot
+    ? win32.resolve(baseDir, expanded)
+    : (isWin ? resolve(baseDir, expanded) : posix.resolve(baseDir, expanded));
+  const resolved = hasWindowsRoot && process.platform !== 'win32'
+    ? abs
+    : resolveWithExistingAncestor(abs);
+  const normalized = isWin && hasWindowsRoot ? win32.normalize(resolved) : normalize(resolved);
+  return isWin ? normalized.toLowerCase() : normalized;
 }
 
 function resolveWithExistingAncestor(target: string): string {

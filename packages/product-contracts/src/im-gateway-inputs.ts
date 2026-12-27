@@ -111,7 +111,14 @@ export const gatewayInputs = {
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
   'task.execution.pause':z.union([
     agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish(),work_stop:z.never().optional()}),
-    agent.extend({work_stop:z.object({operation_id:id,target:workStopTarget,claimed:z.literal(true)}),
+    agent.extend({work_stop:z.object({
+      operation_id:id,
+      target:z.union([
+        workStopTarget,
+        z.object({kind:z.literal('active_turn'),node_epoch:number.nonnegative(),session_id:id.nullable(),turn_id:id.nullable()}),
+      ]),
+      claimed:z.literal(true),
+    }),
       lifecycle_revision:number.positive(),control_message_id:z.never().optional(),conversation_id:z.never().optional()}),
   ]),
   'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),

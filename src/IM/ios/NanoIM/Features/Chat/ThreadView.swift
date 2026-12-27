@@ -12,44 +12,54 @@ struct TopicEntryButton: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 6) {
-                HStack(spacing: -5) {
-                    ForEach((summary.participants ?? []).prefix(3), id: \.id) { person in
-                        AvatarView(id: .threadParticipant(person), size: 18)
-                    }
-                }.accessibilityHidden(true)
-                if unreadCount > 0 {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(NanoTheme.accent)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                        Text(L(
-                            "\(summary.reply_count) 条回复 · \(unreadCount) 条新回复",
-                            "\(summary.reply_count) \(summary.reply_count == 1 ? "reply" : "replies") · \(unreadCount) new"
-                        ))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(NanoTheme.accent)
-                        .fixedSize()
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(NanoTheme.accent.opacity(0.14), in: Capsule())
-                } else {
-                    Text(L("\(summary.reply_count) 条回复", summary.reply_count == 1 ? "1 reply" : "\(summary.reply_count) replies"))
-                        .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
+            VStack(alignment: trailing ? .trailing : .leading, spacing: 3) {
+                if let title = summary.title, !title.isEmpty,
+                   summary.title_source == "manual" || summary.title_source == "auto" {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("thread.entryTitle")
                 }
-                if let rawPreview = summary.latest_preview, !rawPreview.isEmpty {
-                    let cleaned = ChatText.plainPreview(rawPreview, participants: participants)
-                    if !cleaned.isEmpty {
-                        Text(cleaned).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                HStack(spacing: 6) {
+                    HStack(spacing: -5) {
+                        ForEach((summary.participants ?? []).prefix(3), id: \.id) { person in
+                            AvatarView(id: .threadParticipant(person), size: 18)
+                        }
+                    }.accessibilityHidden(true)
+                    if unreadCount > 0 {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(NanoTheme.accent)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(L(
+                                "\(summary.reply_count) 条回复 · \(unreadCount) 条新回复",
+                                "\(summary.reply_count) \(summary.reply_count == 1 ? "reply" : "replies") · \(unreadCount) new"
+                            ))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .fixedSize()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(NanoTheme.accent.opacity(0.14), in: Capsule())
+                    } else {
+                        Text(L("\(summary.reply_count) 条回复", summary.reply_count == 1 ? "1 reply" : "\(summary.reply_count) replies"))
+                            .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
+                    }
+                    if let rawPreview = summary.latest_preview, !rawPreview.isEmpty {
+                        let cleaned = ChatText.plainPreview(rawPreview, participants: participants)
+                        if !cleaned.isEmpty {
+                            Text(cleaned).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                        } else if let latest = summary.latest_at {
+                            NanoTimestamp(value: latest)
+                        }
                     } else if let latest = summary.latest_at {
                         NanoTimestamp(value: latest)
                     }
-                } else if let latest = summary.latest_at {
-                    NanoTimestamp(value: latest)
+                    Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(NanoTheme.muted)
                 }
-                Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(NanoTheme.muted)
             }.frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
         }.buttonStyle(.plain)
     }
@@ -98,41 +108,68 @@ struct ThreadView: View {
         let cleanup: Int
         let checkingAccess: Bool
     }
+    @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @State private var isAppeared = false
+    @State private var visibilityTracker = ChatVisibleReceiptTracker()
+    @State private var visibleMessageIDs: Set<String> = []
+    @State private var bottomVisibleMessageIDs: Set<String> = []
+    @State private var unreadAnchor: ChatUnreadAnchorState
+    @State private var lastWatermarkMessageID: String?
+    @State private var unseenWhileScrolledUp = 0
+    @State private var seenReplyIDs: Set<String> = []
+    @State private var seenRepliesInitialized = false
+    @State private var jumpingToBottom = false
+    @State private var isCurrentlyNearTail = false
+    @State private var jumpSettleTask: Task<Void, Never>?
+    @State private var unreadAnchorTarget: QuoteDestination?
+    @State private var initialTailScrollToken: UUID?
+    private struct ThreadAnchorEvalKey: Equatable {
+        let hydrated: Bool
+        let firstUnreadID: String?
+        let loadedIDs: [String]
+        let hasMoreOlder: Bool
+        let pagingActive: Bool
+        let hasExplicitTarget: Bool
+    }
+    private struct ThreadWatermarkTrigger: Equatable {
+        let messageID: String?
+        let canMark: Bool
+    }
     @State private var voice = VoiceDraft()
     @State private var composing = false
-    private var draftText: String { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
-    private var draftTaskLinksValue: [DraftTaskLink] { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
-    private var draftEmojisValue: [DraftEmoji] { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftText: String { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftTaskLinksValue: [DraftTaskLink] { store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftEmojisValue: [DraftEmoji] { store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) }
     private var draftBinding: Binding<String> {
         Binding(
-            get: { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
-            set: { store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: $0) }
+            get: { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
+            set: { store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: $0) }
         )
     }
     private var draftTaskLinksBinding: Binding<[DraftTaskLink]> {
         Binding(
-            get: { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
+            get: { store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
             set: {
-                store.setThreadDraft(
+                store.composer.setThreadDraft(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
-                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    text: store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
                     taskLinks: $0,
-                    emojis: store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id)
+                    emojis: store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id)
                 )
             }
         )
     }
     private var draftEmojisBinding: Binding<[DraftEmoji]> {
         Binding(
-            get: { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) },
+            get: { store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) },
             set: {
-                store.setThreadDraft(
+                store.composer.setThreadDraft(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
-                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
-                    taskLinks: store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id),
+                    text: store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    taskLinks: store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id),
                     emojis: $0
                 )
             }
@@ -155,7 +192,11 @@ struct ThreadView: View {
     @State private var previewDraftImage: UIImage?
     @State private var confirmReeditKey: String?
     @State private var changingFollow = false
-    @State private var followsTail = true
+    @State private var showingRenameAlert = false
+    @State private var renameDraft = ""
+    @State private var savingRename = false
+    @State private var scrollToStartToken: UUID?
+    @State private var followsTail: Bool
     @State private var userScrolling = false
     @State private var error: String?
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
@@ -167,30 +208,41 @@ struct ThreadView: View {
         self.root = root
         self.targetReply = targetReply
         self.openChat = openChat
-        let initialCleanup = store.threadCleanupRevision(conversation.id)
-        let initialCached = store.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
+        let initialCleanup = store.threads.threadCleanupRevision(conversation.id)
+        let initialCached = store.threads.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
+        // Always defer bottom anchor & read reporting until live thread metadata confirms whether unread exists
+        // (root.thread?.unread_count can be stale or nil on deep-link / cached opens).
+        let expectingUnread = (targetReply == nil)
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(
+            scopeKey: "\(conversation.id):\(root.id)",
+            expectingUnread: expectingUnread,
+            hasExplicitTarget: targetReply != nil
+        )
+        _unreadAnchor = State(initialValue: anchor)
+        _followsTail = State(initialValue: false)
         _acceptedCleanup = State(initialValue: initialCleanup)
         _cachedWindow = State(initialValue: initialCached)
         _cacheChecked = State(initialValue: initialCached != nil)
     }
 
-    private var draftPhotos: [DraftPhoto] { store.threadDraftPhotos[threadScopeKey] ?? [] }
-    private var uploadedFiles: [ChatAttachment] { store.threadUploadedFiles[threadScopeKey] ?? [] }
-    private var threadUploads: [AttachmentUpload] { store.threadUploadDrafts[threadScopeKey] ?? [] }
+    private var draftPhotos: [DraftPhoto] { store.uploads.threadDraftPhotos[threadScopeKey] ?? [] }
+    private var uploadedFiles: [ChatAttachment] { store.uploads.threadUploadedFiles[threadScopeKey] ?? [] }
+    private var threadUploads: [AttachmentUpload] { store.uploads.threadUploadDrafts[threadScopeKey] ?? [] }
     private var uploadingFiles: Bool { threadUploads.contains(where: \.uploading) }
     private var quote: ChatReply? {
-        get { store.threadReplies[threadScopeKey] }
-        nonmutating set { store.threadReplies[threadScopeKey] = newValue }
+        get { store.uploads.threadReplies[threadScopeKey] }
+        nonmutating set { store.uploads.threadReplies[threadScopeKey] = newValue }
     }
     private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
     private var liveConversation: Conversation {
-        (store.inspectedConversation?.id == conversation.id ? store.inspectedConversation : store.conversations.first { $0.id == conversation.id }) ?? conversation
+        (store.inbox.inspectedConversation?.id == conversation.id ? store.inbox.inspectedConversation : store.inbox.conversations.first { $0.id == conversation.id }) ?? conversation
     }
-    private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
+    private var cleanup: Int { store.threads.threadCleanupRevision(conversation.id) }
     private var threadScopeKey: String { ChatStore.threadScopeKey(conversationID: conversation.id, rootMessageID: root.id) }
     private var unavailable: Bool {
-        denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
-            || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
+        denied || store.connection.requiresSignOut || store.access.revokedChats.contains(conversation.id) || store.access.checkingAccess.contains(conversation.id)
+            || store.threads.isThreadMessageDiscarded(root.id) || store.outbox.unavailableThreadRoots.contains(root.id)
     }
     private var offline: Bool {
         if case .offline = store.connection { return true }
@@ -214,23 +266,64 @@ struct ThreadView: View {
         confirmed && window.root != nil && !unavailable && acceptedCleanup == cleanup
     }
     private var loadingLatest: Bool { latestLoadToken != nil }
+    private var isOccluded: Bool {
+        !isAppeared
+            || work.activity != nil
+            || work.destination != nil
+            || work.failureDestination != nil
+            || card != nil
+            || forwardingMessage != nil
+            || pickingPhoto
+            || showEmojiPicker
+            || importing
+            || previewDraftImage != nil
+            || confirmReeditKey != nil
+            || store.activeMediaCoverCount > 0
+    }
     private var canMarkThreadRead: Bool {
-        isConfirmedLive && !offline && liveConversation.is_observer != true && liveConversation.is_member != false
+        phase == .active
+            && !isOccluded
+            && isConfirmedLive
+            && !offline
+            && liveConversation.is_observer != true
+            && liveConversation.is_member != false
     }
     private var canFollow: Bool {
         isConfirmedLive && canCompose && !offline && conversation.type == "group"
+    }
+    private var canRenameTitle: Bool {
+        isConfirmedLive && canCompose && !offline
+    }
+    private var resolvedHeaderTitle: (text: String, isDefault: Bool) {
+        if let liveTitle = window.title, !liveTitle.isEmpty,
+           window.titleSource == "manual" || window.titleSource == "auto" {
+            return (liveTitle, false)
+        }
+        let timelineRoot = store.history.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message
+        if let summaryTitle = timelineRoot?.thread?.title ?? root.thread?.title, !summaryTitle.isEmpty,
+           let src = timelineRoot?.thread?.title_source ?? root.thread?.title_source,
+           src == "manual" || src == "auto" {
+            return (summaryTitle, false)
+        }
+        let fallback = ChatText.deriveRootFallbackTitle(
+            root: displayRootAndSummary.message,
+            participants: liveConversation.participants
+        )
+        if !fallback.isEmpty { return (fallback, false) }
+        if let liveTitle = window.title, !liveTitle.isEmpty { return (liveTitle, false) }
+        return (L("话题", "Thread"), true)
     }
     private var hasActiveAgent: Bool {
         liveConversation.participants.contains { $0.type == "agent" && $0.is_deleted != true }
     }
     private var items: [ChatMessage] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
-        return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
+        return window.items.filter { !store.threads.isThreadMessageDiscarded($0.id) }
     }
     private var activeCachedWindow: CachedThreadWindow? {
         guard !unavailable, acceptedCleanup == cleanup, let cachedWindow else { return nil }
-        if let cachedRoot = cachedWindow.root, store.isThreadMessageDiscarded(cachedRoot.id) { return nil }
-        let kept = cachedWindow.replies.filter { !store.isThreadMessageDiscarded($0.id) }
+        if let cachedRoot = cachedWindow.root, store.threads.isThreadMessageDiscarded(cachedRoot.id) { return nil }
+        let kept = cachedWindow.replies.filter { !store.threads.isThreadMessageDiscarded($0.id) }
         guard cachedWindow.root != nil || !kept.isEmpty else { return nil }
         return CachedThreadWindow(root: cachedWindow.root, replies: kept, replyCount: cachedWindow.replyCount)
     }
@@ -242,7 +335,7 @@ struct ThreadView: View {
         if let cachedRoot = activeCachedWindow?.root {
             return (cachedRoot.toDisplayMessage(), cachedRoot.interactive_summary)
         }
-        let fallback = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root
+        let fallback = store.history.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root
         if fallback.interactive != nil, let sanitized = CachedThreadMessage(root: fallback) {
             return (sanitized.toDisplayMessage(), sanitized.interactive_summary)
         }
@@ -280,6 +373,10 @@ struct ThreadView: View {
     }
 
     var body: some View {
+        applyThreadLifecycle(to: threadBodyBase)
+    }
+
+    private var threadBodyBase: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if let error, !shouldSuppressTopError {
@@ -297,7 +394,7 @@ struct ThreadView: View {
                         }
                     }.padding(10)
                 }
-                if store.checkingAccess.contains(conversation.id) {
+                if store.access.checkingAccess.contains(conversation.id) {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if unavailable {
                     Text(L("这个话题已不可访问。", "This thread is no longer available."))
@@ -322,10 +419,18 @@ struct ThreadView: View {
             if inaccessible { work.activity = nil; work.destination = nil }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if canCompose {
-                composer
-            } else if !unavailable && !store.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
-                readOnlyFooter
+            Group {
+                if canCompose {
+                    composer
+                } else if !unavailable && !store.access.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
+                    readOnlyFooter
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                visibilityTracker.updateBottomInset(frame)
+            }
+            .onDisappear {
+                visibilityTracker.updateBottomInset(.zero)
             }
         }
         .background(NanoTheme.surface)
@@ -389,10 +494,40 @@ struct ThreadView: View {
                 ImagePreview(image: previewDraftImage)
             }
         }
-        .navigationTitle(L("话题", "Thread"))
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button {
+                    unreadAnchor.tripUserScroll()
+                    followsTail = false
+                    scrollToStartToken = UUID()
+                } label: {
+                    Text(resolvedHeaderTitle.text)
+                        .font(.headline)
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(resolvedHeaderTitle.text)
+                .accessibilityHint(L("点击回到话题开头", "Tap to scroll to the start of the thread"))
+                .accessibilityIdentifier("thread.headerTitle")
+            }
+            if canRenameTitle {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        renameDraft = resolvedHeaderTitle.isDefault ? "" : resolvedHeaderTitle.text
+                        showingRenameAlert = true
+                    } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .disabled(savingRename)
+                    .accessibilityLabel(L("修改话题标题", "Rename thread"))
+                    .accessibilityIdentifier("thread.renameTitle")
+                }
+            }
             if canFollow {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(window.following == true ? L("关注中", "Following") : L("关注", "Follow")) {
@@ -400,6 +535,15 @@ struct ThreadView: View {
                     }.disabled(window.following == nil || changingFollow).accessibilityIdentifier("thread.follow")
                 }
             }
+        }
+        .alert(L("修改话题标题", "Rename thread"), isPresented: $showingRenameAlert) {
+            TextField(L("输入话题标题（最多 60 字）", "Enter thread title (max 60 chars)"), text: $renameDraft)
+            Button(L("保存", "Save")) {
+                Task { await saveThreadRename() }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("手动修改后的标题将永久保留，不再被自动覆盖。", "Manual titles stay locked and won't be overwritten automatically."))
         }
         .onChange(of: store.connection.isOnline) { _, isOnline in
             if isOnline && !confirmed {
@@ -411,8 +555,8 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
-            let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
+        .onChange(of: store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
+            let updates = store.outbox.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
             guard !updates.isEmpty else { return }
             if window.root != nil {
                 for msg in updates {
@@ -442,17 +586,52 @@ struct ThreadView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
         }
-        .onAppear {
-            store.openThreadRoot = root.id
-        }
-        .onDisappear {
-            paging?.cancel()
-            cardPresentations.clear()
-            if store.openThreadRoot == root.id { store.openThreadRoot = nil }
-        }
-        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
-            if !store.checkingAccess.contains(conversation.id) { await load() }
-        }
+    }
+
+    private func applyThreadLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
+                isAppeared = true
+                store.openThreadRoot = root.id
+                visibilityTracker.onVisibleIDsChanged = { ids in
+                    visibleMessageIDs = ids
+                }
+                visibilityTracker.onBottomVisibleIDsChanged = { ids in
+                    bottomVisibleMessageIDs = ids
+                }
+                visibleMessageIDs = visibilityTracker.visibleIDs
+                bottomVisibleMessageIDs = visibilityTracker.bottomVisibleIDs
+                submitVisibleThreadReads()
+            }
+            .onDisappear {
+                isAppeared = false
+                visibilityTracker.onVisibleIDsChanged = nil
+                visibilityTracker.onBottomVisibleIDsChanged = nil
+                visibilityTracker.reset()
+                visibleMessageIDs = []
+                bottomVisibleMessageIDs = []
+                jumpSettleTask?.cancel()
+                jumpSettleTask = nil
+                jumpingToBottom = false
+                paging?.cancel()
+                cardPresentations.clear()
+                if store.openThreadRoot == root.id { store.openThreadRoot = nil }
+            }
+            .onChange(of: visibleMessageIDs) { _, _ in
+                submitVisibleThreadReads()
+            }
+            .onChange(of: canMarkThreadRead) { _, active in
+                if active {
+                    submitVisibleThreadReads()
+                }
+            }
+            .onChange(of: visibleMessages.map(\.id)) { _, ids in
+                visibilityTracker.prune(validIDs: Set(ids))
+                submitVisibleThreadReads()
+            }
+            .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.access.checkingAccess.contains(conversation.id))) {
+                if !store.access.checkingAccess.contains(conversation.id) { await load() }
+            }
     }
 
     private func timeline(_ proxy: ScrollViewProxy) -> some View {
@@ -470,6 +649,7 @@ struct ThreadView: View {
             // iOS LazyVStack recycling/height-estimation feedback loops with dynamic Markdown, task cards, and WebViews.
             VStack(alignment: .leading, spacing: 14) {
                 row(rootPair.message, showTimestamp: true, cachedInteractiveSummary: rootPair.interactiveSummary)
+                    .id(rootPair.message.id)
                 if showDivider {
                     HStack {
                         line
@@ -486,8 +666,14 @@ struct ThreadView: View {
                 }
                 if !replies.isEmpty {
                     ForEach(replies) { message in
-                        row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
-                            .id(store.visualKey(for: message))
+                        VStack(alignment: .leading, spacing: 10) {
+                            if unreadAnchor.entryFirstUnreadID == message.id {
+                                ChatUnreadDividerView(accessibilityID: "thread.unreadDivider")
+                                    .id("thread.unreadDivider")
+                            }
+                            row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
+                        }
+                        .id(store.outbox.visualKey(for: message))
                     }
                 } else if window.root == nil {
                     if !hasUsableCache && !loadingLatest && cacheChecked && (error != nil || isOfflineLike) {
@@ -525,16 +711,45 @@ struct ThreadView: View {
             }.padding()
         }
         .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor((targetReply == nil && !unreadAnchor.shouldDeferBottomAnchor) ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+            visibilityTracker.updateViewport(frame)
+        }
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
-            if userScrolling || (phase == .idle && wasUserScrolling) { followsTail = nearTail(context.geometry) }
+            if phase == .tracking || phase == .interacting {
+                unreadAnchor.tripUserScroll()
+                if jumpingToBottom {
+                    jumpSettleTask?.cancel()
+                    jumpSettleTask = nil
+                    jumpingToBottom = false
+                }
+            }
+            if userScrolling || (phase == .idle && wasUserScrolling) {
+                followsTail = nearTail(context.geometry)
+                if followsTail {
+                    unseenWhileScrolledUp = 0
+                    jumpingToBottom = false
+                    jumpSettleTask?.cancel()
+                    jumpSettleTask = nil
+                }
+            }
             if userScrolling && !followsTail { window.retainReadingPosition() }
         }
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
-            if userScrolling { followsTail = near }
+            isCurrentlyNearTail = near
+            if userScrolling {
+                followsTail = near
+                if near { unseenWhileScrolledUp = 0 }
+            } else if jumpingToBottom && near {
+                jumpSettleTask?.cancel()
+                jumpSettleTask = nil
+                jumpingToBottom = false
+                followsTail = true
+                unseenWhileScrolledUp = 0
+            }
         }
         .onScrollGeometryChange(for: TailScrollSize?.self) { geometry in
             guard geometry.contentSize.height > geometry.visibleRect.height else { return nil }
@@ -543,29 +758,82 @@ struct ThreadView: View {
                 visibleHeight: Int(round(geometry.visibleRect.height))
             )
         } action: { _, size in
-            guard size != nil, followsTail, !userScrolling, (targetReply == nil || destination != nil),
+            guard size != nil, followsTail, !userScrolling, window.hasCapturedInitialUnread,
+                  !unreadAnchor.shouldDeferBottomAnchor,
+                  (targetReply == nil || destination != nil),
                   let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
             proxy.scrollTo(id, anchor: .bottom)
         }
         .overlay(alignment: .bottomTrailing) {
-            if !followsTail, let tailID = tailOptimistic.last?.key ?? replies.last?.id {
-                Button {
-                    followsTail = true
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tailID, anchor: .bottom) }
-                } label: {
-                    Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
-                        .overlay { Circle().strokeBorder(NanoTheme.border.opacity(0.5), lineWidth: 0.5) }
-                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            let remainingUnread = ChatUnreadAnchorMetrics.countUnreadBelowViewport(
+                messages: replies,
+                entryFirstUnreadID: unreadAnchor.entryFirstUnreadID,
+                lastWatermarkID: lastWatermarkMessageID,
+                bottomVisibleIDs: bottomVisibleMessageIDs,
+                selfUserID: store.user.id
+            )
+            let pillCount = max(remainingUnread, unseenWhileScrolledUp)
+            if !jumpingToBottom, (!followsTail || pillCount > 0), let tailID = tailOptimistic.last?.key ?? replies.last?.id {
+                ChatScrollToBottomPill(
+                    unreadCount: pillCount,
+                    accessibilityID: "thread.scrollToBottom"
+                ) {
+                    unreadAnchor.tripUserScroll()
+                    jumpSettleTask?.cancel()
+                    jumpingToBottom = true
+                    unseenWhileScrolledUp = 0
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(tailID, anchor: .bottom)
+                    }
+                    jumpSettleTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(700))
+                        guard !Task.isCancelled, jumpingToBottom, !userScrolling else { return }
+                        jumpingToBottom = false
+                        followsTail = true
+                        proxy.scrollTo(tailID, anchor: .bottom)
+                        if canMarkThreadRead, let liveTailID = window.tailID {
+                            if await store.readStatus.markRead(conversation.id, messageID: liveTailID, receiptMessageIDs: []) {
+                                lastWatermarkMessageID = liveTailID
+                            }
+                        }
+                    }
                 }
-                .padding()
-                .accessibilityLabel(L("最新回复", "Latest replies"))
             }
+        }
+        .onChange(of: threadAnchorEvalKey, initial: true) { _, key in
+            evaluateThreadUnreadAnchor(key)
+        }
+        .onChange(of: unreadAnchorTarget) { _, target in
+            guard let target else { return }
+            followsTail = false
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if unreadAnchor.entryFirstUnreadID == target.messageID {
+                    proxy.scrollTo("thread.unreadDivider", anchor: .top)
+                } else {
+                    proxy.scrollTo(target.messageID, anchor: .top)
+                }
+            }
+            Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                unreadAnchor.finishSettling()
+                if isCurrentlyNearTail && !userScrolling {
+                    followsTail = true
+                    unseenWhileScrolledUp = 0
+                }
+            }
+        }
+        .onChange(of: replies.map(\.id), initial: true) { _, _ in
+            trackUnseenThreadReplies(replies)
         }
         .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
             if let id { locate(id) }
         }
         .onChange(of: destination) { _, target in
             if let target {
+                unreadAnchor.applyExplicitTarget()
                 proxy.scrollTo(target.messageID, anchor: .center)
                 highlightedID = target.messageID
                 Task {
@@ -578,11 +846,31 @@ struct ThreadView: View {
             if let target { proxy.scrollTo(target.messageID, anchor: .top) }
         }
         .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
-            if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+            if followsTail, window.hasCapturedInitialUnread, !unreadAnchor.shouldDeferBottomAnchor, (targetReply == nil || destination != nil), let id = tail.messageID {
+                proxy.scrollTo(id, anchor: .bottom)
+            }
         }
-        .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
-            guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
-            await store.markRead(conversation.id, messageID: tailID)
+        .onChange(of: scrollToStartToken) { _, token in
+            guard token != nil else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                proxy.scrollTo(rootPair.message.id, anchor: .top)
+            }
+        }
+        .onChange(of: initialTailScrollToken) { _, token in
+            guard token != nil, followsTail, !userScrolling,
+                  let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(id, anchor: .bottom)
+            }
+        }
+        .task(id: threadWatermarkTrigger) {
+            let trigger = threadWatermarkTrigger
+            guard trigger.canMark, let messageID = trigger.messageID else { return }
+            if await store.readStatus.markRead(conversation.id, messageID: messageID, receiptMessageIDs: []) {
+                lastWatermarkMessageID = messageID
+            }
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
         .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
@@ -592,6 +880,88 @@ struct ThreadView: View {
     }
 
     private var line: some View { Rectangle().fill(.separator).frame(height: 1) }
+
+    private var threadAnchorEvalKey: ThreadAnchorEvalKey {
+        ThreadAnchorEvalKey(
+            hydrated: window.hasCapturedInitialUnread,
+            firstUnreadID: window.initialFirstUnreadMessageID,
+            loadedIDs: items.map(\.id),
+            hasMoreOlder: window.nextBefore != nil,
+            pagingActive: paging != nil,
+            hasExplicitTarget: targetReply != nil || destination != nil
+        )
+    }
+
+    private var threadWatermarkTrigger: ThreadWatermarkTrigger {
+        let canMark = canMarkThreadRead && window.hasCapturedInitialUnread && !unreadAnchor.shouldSuppressInitialRead && !jumpingToBottom
+        guard canMark else { return ThreadWatermarkTrigger(messageID: nil, canMark: false) }
+        let candidate: String?
+        if followsTail {
+            candidate = window.tailID
+        } else {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleMessageIDs,
+                in: items
+            )
+        }
+        guard let candidate,
+              ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: items) else {
+            return ThreadWatermarkTrigger(messageID: nil, canMark: false)
+        }
+        return ThreadWatermarkTrigger(messageID: candidate, canMark: true)
+    }
+
+    private func evaluateThreadUnreadAnchor(_ key: ThreadAnchorEvalKey) {
+        if key.hasExplicitTarget {
+            unreadAnchor.applyExplicitTarget()
+            return
+        }
+        let action = unreadAnchor.evaluate(
+            firstUnreadMessageID: key.firstUnreadID,
+            serverHydrated: key.hydrated,
+            loadedMessageIDs: key.loadedIDs,
+            hasMoreOlder: key.hasMoreOlder,
+            isLoadingOlder: key.pagingActive,
+            maxAutoPages: 6
+        )
+        switch action {
+        case .anchor(let targetID):
+            followsTail = false
+            unreadAnchorTarget = QuoteDestination(messageID: targetID, requestID: UUID())
+        case .fetchOlder:
+            guard paging == nil else { return }
+            followsTail = false
+            startPaging { _ = try await prepend() }
+        case .none:
+            if key.hydrated && unreadAnchor.phase == .skipped && unreadAnchor.entryFirstUnreadID == nil
+                && targetReply == nil && !userScrolling {
+                let wasFollowing = followsTail
+                followsTail = true
+                if !wasFollowing && !isCurrentlyNearTail {
+                    initialTailScrollToken = UUID()
+                }
+            }
+        }
+    }
+
+    private func trackUnseenThreadReplies(_ replies: [ChatMessage]) {
+        guard !replies.isEmpty else { return }
+        if !seenRepliesInitialized {
+            seenReplyIDs = Set(replies.map(\.id))
+            seenRepliesInitialized = true
+            return
+        }
+        let added = replies.filter { msg in
+            !seenReplyIDs.contains(msg.id)
+                && !msg.isSystemMessage
+                && msg.sender_user_id != store.user.id
+                && msg.sender.id != store.user.id
+        }
+        for msg in replies { seenReplyIDs.insert(msg.id) }
+        if !followsTail && !added.isEmpty {
+            unseenWhileScrolledUp += added.count
+        }
+    }
 
     private func nearTail(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 48
@@ -624,7 +994,7 @@ struct ThreadView: View {
         let existingLinks = draftTaskLinksValue
         let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
         let text = current + separator + ChatText.mention(actor, participants: liveConversation.participants) + " "
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: existingLinks)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: existingLinks)
         selection = NSRange(location: (text as NSString).length, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }
@@ -642,7 +1012,7 @@ struct ThreadView: View {
 
     private func contactForMention(_ actor: ActorRef) -> Contact? {
         if actor.type == "agent" {
-            return store.agentContacts[actor.id]
+            return store.directory.agentContacts[actor.id]
                 ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
         }
         let uid = actor.user_id ?? actor.id
@@ -676,19 +1046,35 @@ struct ThreadView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
         .animation(.easeInOut(duration: 0.25), value: highlightedID == message.id)
         .id(message.id)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+            visibilityTracker.rowChanged(message.id, frame: frame)
+        }
+        .onDisappear {
+            visibilityTracker.rowDisappeared(message.id)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityActions { if !message.isSystemMessage { threadMessageActions(message) } }
     }
 
+    private func submitVisibleThreadReads() {
+        guard canMarkThreadRead else { return }
+        let ids = ChatVisibleReceiptTracker.receiptMessageIDs(
+            visibleIDs: visibleMessageIDs,
+            in: visibleMessages,
+            selfUserID: store.user.id
+        )
+        if !ids.isEmpty {
+            store.receipts.confirmMessageRead(ids, client: store.client)
+        }
+    }
+
     @ViewBuilder
     private func threadMessageActions(_ message: ChatMessage) -> some View {
-        Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
-            if message.content.isEmpty, let sticker = message.sticker {
-                UIPasteboard.general.string = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
-            } else {
-                UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: liveConversation.participants))
+        if let copyText = message.copyableBodyText(participants: liveConversation.participants) {
+            Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = copyText
+                copied = true
             }
-            copied = true
         }
         if message.canShare {
             Button(L("复制链接", "Copy link"), systemImage: "link") {
@@ -730,8 +1116,8 @@ struct ThreadView: View {
                     Task {
                         do {
                             let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversation.id.pathComponent)/join", body: EmptyResponse())
-                            await store.inspectConversation(conversation.id)
-                            await store.loadConversations()
+                            await store.conversationUpdates.inspectConversation(conversation.id)
+                            await store.conversationUpdates.loadConversations()
                             store.threadRevision += 1
                         } catch { self.error = error.localizedDescription }
                     }
@@ -786,7 +1172,7 @@ struct ThreadView: View {
             nextText: result.text,
             nextTaskLinks: shiftedLinks
         )
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
         selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
@@ -819,7 +1205,7 @@ struct ThreadView: View {
             taskLinks: draftTaskLinksValue,
             emojis: draftEmojisValue
         )
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
         selection = inserted.selection
         focusRequest = ComposerFocusRequest(selection: inserted.selection)
     }
@@ -900,7 +1286,7 @@ struct ThreadView: View {
                     HStack(spacing: 12) {
                         ForEach(draftPhotos) { item in
                             ZStack(alignment: .topTrailing) {
-                                if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
+                                if let uiImage = store.uploads.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
                                     Button { previewDraftImage = uiImage } label: {
                                         Image(uiImage: uiImage)
                                             .resizable().scaledToFill()
@@ -915,7 +1301,7 @@ struct ThreadView: View {
                                         .overlay { ProgressView().controlSize(.small) }
                                 }
                                 Button {
-                                    store.removeThreadDraftPhoto(conversationID: conversation.id, rootMessageID: root.id, photoID: item.id)
+                                    store.media.removeThreadDraftPhoto(conversationID: conversation.id, rootMessageID: root.id, photoID: item.id)
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 10, weight: .bold))
@@ -945,9 +1331,9 @@ struct ThreadView: View {
                                 Image(systemName: item.isPlayableVideo ? "film" : "paperclip")
                                 Text(item.file_name ?? (item.isPlayableVideo ? L("视频", "Video") : L("附件", "Attachment"))).lineLimit(1)
                                 Button {
-                                    store.threadUploadedFiles[threadScopeKey]?.removeAll { $0.id == item.id }
-                                    if store.threadUploadedFiles[threadScopeKey]?.isEmpty == true {
-                                        store.threadUploadedFiles[threadScopeKey] = nil
+                                    store.uploads.threadUploadedFiles[threadScopeKey]?.removeAll { $0.id == item.id }
+                                    if store.uploads.threadUploadedFiles[threadScopeKey]?.isEmpty == true {
+                                        store.uploads.threadUploadedFiles[threadScopeKey] = nil
                                     }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill").frame(width: 28, height: 28).contentShape(Rectangle())
@@ -1006,7 +1392,7 @@ struct ThreadView: View {
                             accessibilityName: L("写在话题里", "Reply in thread"),
                             pastedImage: { image in addDraftImage(image) },
                             onUpdateRichDraft: { text, links, emojis in
-                                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links, emojis: emojis)
+                                store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links, emojis: emojis)
                             },
                             onOpenTaskLink: { url in openURL(url) }
                         )
@@ -1070,14 +1456,14 @@ struct ThreadView: View {
                         if item.uploading { ProgressView() }
                         else {
                             Button(L("移除", "Remove")) {
-                                store.removeThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id)
+                                store.media.removeThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id)
                             }
                             .buttonStyle(.crewdenChip)
                             if item.retryable {
                                 TimelineView(.periodic(from: .now, by: 1)) { context in
                                     let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
                                     Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                        Task { await store.retryThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id) }
+                                        Task { await store.media.retryThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id) }
                                     }
                                     .buttonStyle(.crewdenChipAccent)
                                     .disabled(seconds > 0)
@@ -1115,7 +1501,7 @@ struct ThreadView: View {
                     }
                     defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
                     let data = try Data(contentsOf: picked.tempURL)
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: data,
@@ -1124,7 +1510,7 @@ struct ThreadView: View {
                     )
                 } catch {
                     if !Task.isCancelled {
-                        await store.addThreadUpload(
+                        await store.media.addThreadUpload(
                             conversationID: conversation.id,
                             rootMessageID: root.id,
                             data: nil,
@@ -1147,7 +1533,7 @@ struct ThreadView: View {
                     }.value
                     guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
                     if let photo = prepared {
-                        _ = store.addThreadDraftPhoto(
+                        _ = store.media.addThreadDraftPhoto(
                             conversationID: conversation.id,
                             rootMessageID: root.id,
                             data: photo.data,
@@ -1157,7 +1543,7 @@ struct ThreadView: View {
                     }
                 }
             } catch {
-                await store.addThreadUpload(
+                await store.media.addThreadUpload(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
                     data: nil,
@@ -1179,7 +1565,7 @@ struct ThreadView: View {
                 MediaImageDownsampler.prepareChatPhoto(from: image)
             }.value
             guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
-            _ = store.addThreadDraftPhoto(
+            _ = store.media.addThreadDraftPhoto(
                 conversationID: conversation.id,
                 rootMessageID: root.id,
                 data: photo.data,
@@ -1198,7 +1584,7 @@ struct ThreadView: View {
                     ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
                     ?? "application/octet-stream"
                 if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: nil,
@@ -1210,9 +1596,9 @@ struct ThreadView: View {
                 }
                 do {
                     let data = try Data(contentsOf: url)
-                    await store.addThreadUpload(conversationID: conversation.id, rootMessageID: root.id, data: data, name: url.lastPathComponent, type: type)
+                    await store.media.addThreadUpload(conversationID: conversation.id, rootMessageID: root.id, data: data, name: url.lastPathComponent, type: type)
                 } catch {
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: nil,
@@ -1240,13 +1626,13 @@ struct ThreadView: View {
             acceptedCleanup = cleanup
         }
         if window.root == nil && !denied && !cacheChecked {
-            let saved = await store.cachedThreadWindow(conversationID: conversation.id, rootID: root.id)
+            let saved = await store.threads.cachedThreadWindow(conversationID: conversation.id, rootID: root.id)
             guard !Task.isCancelled else { return }
             cachedWindow = saved
             cacheChecked = true
         }
         do {
-            let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
+            let preLoadSeq = store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0
             repeat {
                 let plan = window.range
                 let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
@@ -1256,10 +1642,10 @@ struct ThreadView: View {
                 if window.applyLive(page, bridge: bridge, for: plan) { break }
                 // A reader requested history during the refresh. Revalidate the retained range instead.
             } while true
-            if (store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
-                store.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
+            if (store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
+                store.outbox.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
             } else {
-                for msg in store.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
+                for msg in store.outbox.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
                     window.upsertLiveReply(msg)
                 }
             }
@@ -1280,7 +1666,7 @@ struct ThreadView: View {
     private func readPage(before: String?, lower: String? = nil, limit: Int = 15) async throws -> ThreadPage {
         let revision = cleanup
         func fetch() async throws -> ThreadPage {
-            try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
+            try await store.threads.readThreadPage(conversationID: conversation.id, rootID: root.id,
                                            before: before, fromCursor: lower, limit: limit)
         }
         do { return try await fetch() }
@@ -1374,11 +1760,16 @@ struct ThreadView: View {
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
         voice.clearNotice()
         if !textOnly {
-            store.threadDraftPhotos[threadScopeKey] = nil
-            store.threadUploadedFiles[threadScopeKey] = nil
+            store.uploads.threadDraftPhotos[threadScopeKey] = nil
+            store.uploads.threadUploadedFiles[threadScopeKey] = nil
         }
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
         quote = nil
+        unreadAnchor.tripUserScroll()
+        jumpingToBottom = false
+        jumpSettleTask?.cancel()
+        jumpSettleTask = nil
+        unseenWhileScrolledUp = 0
         followsTail = true
     }
 
@@ -1386,10 +1777,10 @@ struct ThreadView: View {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
         let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
         let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
-        store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
-        store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
-        store.threadUploadDrafts[threadScopeKey] = nil
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
+        store.media.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
+        store.uploads.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
+        store.uploads.threadUploadDrafts[threadScopeKey] = nil
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
         quote = payload.reply
         let end = (hydrated.text as NSString).length
         selection = NSRange(location: end, length: 0)
@@ -1406,5 +1797,23 @@ struct ThreadView: View {
             error = nil
             store.threadRevision += 1
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func saveThreadRename() async {
+        guard canRenameTitle, !savingRename else { return }
+        guard let valid = ChatText.validateManualThreadTitle(renameDraft) else {
+            error = L("请输入 1 至 60 字的单行标题。", "Enter a single-line title (1–60 characters).")
+            return
+        }
+        savingRename = true
+        defer { savingRename = false }
+        do {
+            let reply = try await store.client.updateThreadTitle(conversation.id, root: root.id, title: valid)
+            window.updateTitle(reply.title, source: reply.title_source)
+            store.history.updateThreadTitle(in: conversation.id, root: root.id, title: reply.title, source: reply.title_source)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

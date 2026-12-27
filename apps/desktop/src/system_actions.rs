@@ -326,12 +326,12 @@ async fn transfer(
 ) -> Result<Staged, Response> {
     let token = session.authenticate(state, headers).await?;
     let network = |_| error("download_network");
-    lan::check(&session.key, &session.origin)
+    lan::check(state, &session.key, &session.origin)
         .await
         .map_err(|_| error("download_network"))?;
     let uri = path.parse().map_err(|_| error("download_invalid"))?;
     let mut res = im_proxy_request(
-        state.im_client(&session.key),
+        &state.im_proxy_client(&session.key),
         &session.origin,
         &Method::GET,
         &uri,
@@ -590,6 +590,7 @@ pub(super) async fn preview(
     let limit: u64 = match body.kind.as_str() {
         "text" => 512 * 1024,
         "pdf" => 25 * 1024 * 1024,
+        "excel" => 16 * 1024 * 1024,
         "html" => 10 * 1024 * 1024,
         _ => return Err(error("download_invalid")),
     };
@@ -808,30 +809,15 @@ fn launch(target: &str, reveal: bool) -> Reply {
         command.arg(target).status().is_ok_and(|s| s.success())
     };
     #[cfg(windows)]
-    let accepted = {
+    let accepted = if reveal {
+        crate::local_node::open_or_reveal_windows_path(Path::new(target), true).is_ok()
+    } else {
         use windows::{
             core::{w, HSTRING, PCWSTR},
-            Win32::{
-                System::SystemInformation::GetWindowsDirectoryW,
-                UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-            },
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
         };
-        let (file, params) = if reveal {
-            let mut dir = [0u16; 260];
-            let len = unsafe { GetWindowsDirectoryW(Some(&mut dir)) } as usize;
-            if len == 0 || len >= dir.len() {
-                return Err(error("desktop_launch_failed"));
-            }
-            (
-                HSTRING::from(format!(
-                    "{}\\explorer.exe",
-                    String::from_utf16_lossy(&dir[..len])
-                )),
-                HSTRING::from(format!("/select,\"{target}\"")),
-            )
-        } else {
-            (HSTRING::from(target), HSTRING::new())
-        };
+        let file = HSTRING::from(target);
+        let params = HSTRING::new();
         let instance = unsafe {
             ShellExecuteW(
                 None,

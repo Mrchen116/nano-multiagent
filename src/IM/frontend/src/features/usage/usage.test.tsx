@@ -190,11 +190,18 @@ it('never expands a prior personal grant by rendering or by onboarding',async()=
   expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH')).toBe(false);
 });
 
-it('does not offer team reporting to an invited administrator',async()=>{
+it('does not offer team reporting to an invited administrator and gates summary link on summary_available',async()=>{
   useAuthStore.setState({user:{...useAuthStore.getState().user!,team_role:'admin'}});
-  render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
+  Object.assign(consent,{summary_available:false});
+  const view=render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
   await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
   expect(screen.queryByText(/成员人数/)).toBeNull();
+  expect(screen.queryByText(/产品使用统计/)).toBeNull();
+  view.unmount();
+
+  Object.assign(consent,{summary_available:true});
+  render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
   expect(screen.getByText(/产品使用统计/)).toBeVisible();
 });
 

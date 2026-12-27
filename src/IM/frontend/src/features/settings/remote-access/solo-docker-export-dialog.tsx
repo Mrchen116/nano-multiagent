@@ -8,6 +8,7 @@ import {
   type DesktopSoloNetworkStatus,
 } from "../../../desktop/desktop-api";
 import { getDesktopPlatform } from "../../../desktop/desktop-context";
+import { isImeComposing } from "../../chat/ime-guard";
 import { getCurrentLanguage } from "../../../i18n";
 
 export interface SoloDockerExportDialogProps {
@@ -76,6 +77,7 @@ export function SoloDockerExportDialog({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape" && !exporting) {
         onClose();
       }

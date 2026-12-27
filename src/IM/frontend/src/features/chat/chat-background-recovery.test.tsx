@@ -120,6 +120,53 @@ describe("ChatWorkspacePage background, offline, and recovery resilience", () =>
     );
   }
 
+  it("retains prepended rows on ordinary refresh but drops them after a missed discard and reauthorization", async () => {
+    let revision = 0;
+    let denyOnce = false;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.stubGlobal("fetch", httpFixture(async (url) => {
+      if (url.endsWith("/im/v1/conversations")) return jsonResponse({ items: [ZEN_CHAT] });
+      if (url.endsWith("/im/v1/conversations/c-zen")) {
+        if (denyOnce) {
+          denyOnce = false;
+          return jsonResponse({ detail: "temporary" }, 503);
+        }
+        return jsonResponse(ZEN_CHAT);
+      }
+      if (url.includes("/im/v1/conversations/c-zen/messages")) {
+        const older = url.includes("before_message_id=current");
+        const row = older ? makeMessage("old", "c-zen", "Old text")
+          : makeMessage("current", "c-zen", "Latest " + ++revision);
+        return jsonResponse({ items: [{ type: "message", message: row }], next_before_message_id: older ? null : "current" });
+      }
+      return jsonResponse({ items: [] });
+    }));
+    renderWorkspace("/chat/c-zen", client);
+    await screen.findByText("Latest 1");
+    const scroller = document.querySelector<HTMLElement>(".chat-pane-messages")!;
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 1200 },
+      clientHeight: { value: 300 },
+      scrollTop: { value: 200, writable: true },
+    });
+    act(() => { scroller.dispatchEvent(new Event("scroll")); });
+    await screen.findByText("Old text");
+    await act(() => client.invalidateQueries({ queryKey: ["chat", "messages", "c-zen"] }));
+    await screen.findByText("Latest 2");
+    expect(screen.getByText("Old text")).toBeVisible();
+
+    const recover = async () => {
+      for (const subscriber of streamSubscribers) await subscriber.onRecovery?.();
+    };
+    denyOnce = true;
+    await act(recover);
+    expect(screen.getByText("Old text")).toBeVisible();
+    expect(screen.getByText("Latest 2")).toBeVisible();
+    await act(recover);
+    await screen.findByText("Latest 3");
+    expect(screen.queryByText("Old text")).not.toBeInTheDocument();
+  });
+
   it("does not refetch or unmount the active chat on window focus when the server returns 503", async () => {
     let failDetail = false;
     let detailCalls = 0;

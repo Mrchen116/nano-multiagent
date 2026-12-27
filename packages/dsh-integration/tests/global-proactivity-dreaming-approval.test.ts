@@ -115,19 +115,17 @@ export function apply(ctx) {
       const stageMatch = all.match(/<memory_repository>\\n([^\\n]+)\\n<\\/memory_repository>/);
       if (stageMatch) {
         const stage = stageMatch[1];
-        const isGlobal = all.includes('<bound_administrator>');
+        const isGlobal = all.includes('<role_content>');
         const calls = isGlobal
           ? [
               ['write', { file_path: stage + '/entities/bob.md', content: '# Bob\\n\\n临时脚本问题习惯直接给命令行排查步骤。\\n' }],
               ['write', { file_path: stage + '/knowledge/proactivity-signals.md', content: '# 主动性隐式信号观察池\\n\\n- **Bob 1v1 临时脚本跟进卡**（seen: 1，2027-03-16，未采纳待拍板卡 msg-bob-1）\\n' }],
               ['read', { file_path: stage + '/MEMORY.md' }],
               ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 发版回归异常主动在 #研发群 挂待拍板卡（协作约定见 [Bob](entities/bob.md)）。\\n\\n## 当前项目焦点\\n\\n暂无已整理的长期记忆。\\n' }],
-              ['bash', { description: 'Commit global expert memory', command: 'git add -- MEMORY.md entities knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m global-dream' }],
             ]
           : [
               ['read', { file_path: stage + '/MEMORY.md' }],
               ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## 当前项目焦点\\n\\n- Single-thread troubleshooting note.\\n' }],
-              ['bash', { description: 'Commit single_thread_expert memory', command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m single-dream' }],
             ];
         const call = calls[step];
         if (call) {
@@ -295,7 +293,7 @@ export function apply(ctx) {
       const allCalls = (await readFile(join(home, 'calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(allCalls.find(c => c.sessionId === 'q-root' && c.msgText.includes('q-nightly-1'))?.msgText).toContain('<updated-formal-memory');
 
-      const globalDreamCall = allCalls.find(c => c.sessionId.startsWith('dreaming-') && c.msgText.includes('<bound_administrator>'));
+      const globalDreamCall = allCalls.find(c => c.sessionId.startsWith('dreaming-') && c.msgText.includes('<role_content>'));
       expect(globalDreamCall?.msgText).toContain('<bound_administrator>u_admin1</bound_administrator>');
       expect(globalDreamCall?.msgText).toContain('conversationId: c_bobdm1');
       expect(globalDreamCall?.msgText).not.toContain('conv-raw-bob-dm-0001');

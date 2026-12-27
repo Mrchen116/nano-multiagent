@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ChannelKey } from '../src/channel-credentials.js';
 
 it('reopens encrypted credentials after restart only under their original owner and revision', async () => {
@@ -35,4 +35,42 @@ it('opens fixed pre-refactor IM and node envelopes with Unicode AAD after key re
     const restored = await ChannelKey.load(join(directory, 'key.pem'));
     expect(restored.open(fresh, legacy.aad)).toEqual(legacy.secret);
   } finally { await rm(directory, {recursive: true, force: true}); }
+});
+
+it('deduplicates concurrent first-boot loads, cleans up .tmp on rename failure, and skips chmod on win32', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nano-channel-key-race-'));
+  try {
+    const keyPath = join(directory, 'concurrent.pem');
+    const [first, second, third] = await Promise.all([
+      ChannelKey.load(keyPath),
+      ChannelKey.load(keyPath),
+      ChannelKey.load(join(directory, '.', 'concurrent.pem')),
+    ]);
+    expect(second.registration).toEqual(first.registration);
+    expect(third.registration).toEqual(first.registration);
+    const reloaded = await ChannelKey.load(keyPath);
+    expect(reloaded.registration).toEqual(first.registration);
+
+    const failPath = join(directory, 'rename-fail.pem');
+    const chmodSpy = vi.fn(async () => {});
+    await expect(
+      ChannelKey.load(failPath, {
+        platform: 'win32',
+        chmod: chmodSpy,
+        rename: async () => {
+          throw Object.assign(new Error('access denied'), { code: 'EINVAL' });
+        },
+      }),
+    ).rejects.toThrow('access denied');
+    const remainingFiles = await readdir(directory);
+    expect(remainingFiles.filter(name => name.includes('rename-fail.pem'))).toEqual([]);
+    expect(chmodSpy).not.toHaveBeenCalled();
+
+    const winSuccessPath = join(directory, 'win-ok.pem');
+    const winKey = await ChannelKey.load(winSuccessPath, { platform: 'win32', chmod: chmodSpy });
+    expect(winKey.registration.credential_key_id).toMatch(/^sha256:/);
+    expect(chmodSpy).not.toHaveBeenCalled();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

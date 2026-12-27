@@ -268,7 +268,8 @@ describe('native Git batch observation', () => {
   it('does not mistake a clean Git conversion for matching actual document bytes', async () => {
     const {documents, root} = await library();
     const before = await documents.versions();
-    git(root, 'config', 'core.autocrlf', 'true');
+    // Explicitly opt this single fixture file into Git text/eol conversion despite repo-level `* -text`.
+    await writeFile(join(root, '.git/info/attributes'), '* -text\nwindows.md text eol=crlf\n');
     await writeFile(join(root, 'windows.md'), 'Line one.\r\nLine two.\r\n');
     commit(root);
     const provisional = await documents.observeBatch(before, 'provisional', true);

@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { useTranslation } from "../../../i18n";
@@ -13,6 +13,19 @@ import {
   isNotExecuted,
   toolEmojiFor
 } from "./tool-presentation";
+
+export interface AvailableMessageIdsStore {
+  getSnapshot(): ReadonlySet<string>;
+  subscribe(listener: () => void): () => void;
+}
+
+/**
+ * Lets expanded reply-process rows observe message availability without passing
+ * a fresh `ReadonlySet` prop into every memoized `MessageBubble` on append/prepend.
+ */
+export const AvailableMessageIdsContext = createContext<AvailableMessageIdsStore | null>(null);
+
+const noopSubscribe = () => () => {};
 
 interface ToolCallsPanelProps {
   toolCalls: ToolCall[];
@@ -278,7 +291,38 @@ function ReplyProcessRow({value, availableMessageIds, onNavigateMessage}: {
   availableMessageIds?: ReadonlySet<string>;
   onNavigateMessage?: (id: string) => void;
 }) {
-  const reference = (id: string, label: string) => availableMessageIds?.has(id)
+  const store = useContext(AvailableMessageIdsContext);
+  const referencedIds = useMemo(() => {
+    if (value.kind === "revalidation") {
+      const ids = (value.source_messages ?? []).map(ref => ref.message_id);
+      if (value.predecessor_message_id) ids.push(value.predecessor_message_id);
+      return ids;
+    }
+    if (value.kind === "segment_handoff" && value.successor_message_id) {
+      return [value.successor_message_id];
+    }
+    return [];
+  }, [value]);
+  // Return a primitive availability mask so unrelated appends/prepends do not re-render even expanded rows.
+  const subscribedMask = useSyncExternalStore(
+    availableMessageIds || !store || referencedIds.length === 0 ? noopSubscribe : store.subscribe,
+    () => {
+      if (availableMessageIds || !store || referencedIds.length === 0) return "";
+      const ids = store.getSnapshot();
+      let mask = "";
+      for (const id of referencedIds) mask += ids.has(id) ? "1" : "0";
+      return mask;
+    },
+  );
+  const availabilityById = useMemo(() => {
+    if (availableMessageIds) return availableMessageIds;
+    const resolved = new Set<string>();
+    referencedIds.forEach((id, index) => {
+      if (subscribedMask[index] === "1") resolved.add(id);
+    });
+    return resolved;
+  }, [availableMessageIds, referencedIds, subscribedMask]);
+  const reference = (id: string, label: string) => availabilityById.has(id)
     ? <button type="button" className="chat-reply-process-reference" onClick={() => onNavigateMessage?.(id)}>{label}</button>
     : <span>{label} · 消息不可用</span>;
   return <li className="chat-reply-process-row">

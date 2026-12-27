@@ -36,9 +36,20 @@ interface Options {
 
 const MAX_REVIEW_BATCH = 20;
 
-/** Check whether an Agent runs on an external CLI main runtime (`codex` / `claude` / `antigravity`). */
+/** Check whether an Agent runs on an external CLI main runtime (`codex` / `claude` / `antigravity` / `acp:*`). */
 export function isExternalCliMainRuntime(config: Pick<AgentConfiguration, 'mainRuntime'>): boolean {
   return Boolean(config.mainRuntime && config.mainRuntime !== 'dsh');
+}
+
+/** Check whether an Agent has an independent AI safety review (LLM Gate) active on its node.
+ *
+ * Args:
+ *   config: Agent runtime configuration carrying `mainRuntime` and optional node-injected `guardrailEnabled`.
+ * Returns:
+ *   True for built-in DSH agents (which always have a model) and external CLI agents whose node provides a usable LLM API.
+ */
+export function hasIndependentGuardrail(config: Pick<AgentConfiguration, 'mainRuntime' | 'guardrailEnabled'>): boolean {
+  return !isExternalCliMainRuntime(config) || config.guardrailEnabled === true;
 }
 
 /** Check whether PA may admit an inbound message without independent input review. */
@@ -181,7 +192,7 @@ export class PersonalAssistant {
         ...(current.state==='failed'?{retrying:current.retry_after!==undefined}:{})};
     }
     try {
-      if(!isExternalCliMainRuntime(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
+      if(hasIndependentGuardrail(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
         const context=await this.request(config,'pa.input.context',{source_message_id:input.message.id});
         const verdict=await this.review(config,'input',{...context,source:{conversation_id:input.conversation_id,message_id:input.message.id,
           actor:input.message.sender_user_id,kind:input.message.sender_type,actor_risk:input.metadata.personal_actor_risk}});
@@ -298,7 +309,7 @@ export class PersonalAssistant {
       if (!claimed.length) break;
       const textBatch: typeof claimed = [];
       for (const entry of claimed) {
-        if (isExternalCliMainRuntime(config) || isTrustedPersonalInput(entry.input.metadata) || isAttachmentOnlyInput(entry.input)) {
+        if (!hasIndependentGuardrail(config) || isTrustedPersonalInput(entry.input.metadata) || isAttachmentOnlyInput(entry.input)) {
           if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' }, this.now())) {
             this.options.store.receive(binding.sessionId, entry.input);
             const { attention, high } = classifyFlags(entry.input);
@@ -547,7 +558,7 @@ export class PersonalAssistant {
   private async executeReviewed(config:AgentConfiguration,args:Data,sessionId:string,prepared?:Data,callId?:string):Promise<Data> {
     const proposal=prepared ?? await this.request(config,'pa.action.prepare',args);
     if(['confirmed','sending','unknown'].includes(String(proposal.state))) return proposal.state==='sending'?{state:'unknown'}:proposal;
-    const selfGoverned = isExternalCliMainRuntime(config);
+    const selfGoverned = !hasIndependentGuardrail(config);
     const verdict: Verdict = selfGoverned
       ? { decision: 'allow', reason: 'external_cli_self_governed' }
       : await this.review(config,'action',proposal.evidence,sessionId,callId);
@@ -849,7 +860,7 @@ export class PersonalAssistant {
       inbox.settlePublication(operationId,'confirmed',result); return result;
     }
     // The runtime reads the host-bound scope directly; external CLI PA skips LLM review and records explicit audit mode.
-    const selfGoverned = isExternalCliMainRuntime(config);
+    const selfGoverned = !hasIndependentGuardrail(config);
     const verdict: Verdict = selfGoverned
       ? { decision: 'allow', reason: 'external_cli_self_governed' }
       : await this.review(config,'action',proposal.evidence,call.sessionId,call.callId);
@@ -909,7 +920,7 @@ export class PersonalAssistant {
     if(proposal.owner_private===true)return delivery.dispatch(delivery.text,delivery.card);
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string')return proposal.message_id;
     if(['sending','unknown'].includes(String(proposal.state)))throw new Error('External outcome unknown; no automatic resend');
-    const selfGoverned = isExternalCliMainRuntime(config);
+    const selfGoverned = !hasIndependentGuardrail(config);
     const verdict: Verdict = selfGoverned
       ? { decision: 'allow', reason: 'external_cli_self_governed' }
       : await this.review(config,'action',proposal.evidence,binding.sessionId);

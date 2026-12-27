@@ -14,6 +14,8 @@ interface InAppToastProps {
   /** Conversation to navigate to when the toast is clicked. */
   conversationId: string;
   threadRootId?: string;
+  /** Optional active thread title shown alongside the conversation title. */
+  threadTitle?: string;
   /** Explicit route override (e.g., `/settings/agents/:id?view=work` or `/chat/:id?thread=...`). */
   targetRoute?: string;
   /** Called when the toast should be removed (auto-dismiss or user action). */
@@ -27,7 +29,7 @@ interface InAppToastProps {
  * Does not require browser Notification permission — purely in-app.
  * Auto-dismisses after AUTO_DISMISS_MS milliseconds.
  */
-export function InAppToast({ conversationTitle, senderName, preview, conversationId, threadRootId, targetRoute, onDismiss }: InAppToastProps) {
+export function InAppToast({ conversationTitle, senderName, preview, conversationId, threadRootId, threadTitle, targetRoute, onDismiss }: InAppToastProps) {
   useEffect(() => {
     const timer = setTimeout(onDismiss, AUTO_DISMISS_MS);
     return () => clearTimeout(timer);
@@ -35,6 +37,7 @@ export function InAppToast({ conversationTitle, senderName, preview, conversatio
 
   const destination =
     targetRoute ?? `/chat/${conversationId}${threadRootId ? `?thread=${encodeURIComponent(threadRootId)}` : ""}`;
+  const headerTitle = threadTitle ? `${conversationTitle} · ${threadTitle}` : conversationTitle;
 
   return (
     <div
@@ -43,7 +46,7 @@ export function InAppToast({ conversationTitle, senderName, preview, conversatio
       className="fixed left-4 top-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-2xl border border-[var(--im-border)] bg-white px-4 py-3 shadow-lg"
     >
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs font-semibold text-slate-900" title={conversationTitle}>{conversationTitle}</p>
+        <p className="truncate text-xs font-semibold text-slate-900" title={headerTitle}>{headerTitle}</p>
         <p className="mt-0.5 line-clamp-2 break-words text-xs text-slate-600">
           {senderName ? `${senderName}: ${preview}` : preview}
         </p>

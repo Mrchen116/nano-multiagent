@@ -136,21 +136,27 @@ it('shows a saved owner request awaiting processing and removes it when processi
 });
 
 
-it('uses one line for the latest request and ignores stale pending and unrelated replies', () => {
+it('uses one line for the latest request and clears on any subsequent agent reply or failure notice regardless of reply_to', () => {
  const old = {id:'old', sender_type:'user', sender_user_id:'me', agent_handling:'waiting'} as Message;
  const latest = {...old, id:'new', agent_handling:'accepted' as const};
- const reply = {sender_type:'agent'} as Message;
+ const reply = {id:'r1', sender_type:'agent'} as Message;
+ const newest = {...old, id:'newest', agent_handling:'waiting' as const};
+ const failureNotice = {id:'fn1', sender_type:'system', system_notice:{kind:'agent_processing_failed'}} as Message;
  expect(directAgentStatus([old], 'me', true)).toBe('offline');
  expect(directAgentStatus([old, latest], 'me', true)).toBe('accepted');
- expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBe('accepted');
- expect(directAgentStatus([old, latest, reply], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, latest, reply], 'me', false)).toBeUndefined();
  const thinking = {...latest, agent_handling:'thinking' as const};
- expect(directAgentStatus([old, thinking, reply], 'me', false)).toBe('thinking');
+ expect(directAgentStatus([old, thinking, reply], 'me', false)).toBeUndefined();
  expect(directAgentStatus([thinking], 'me', true)).toBe('accepted');
  expect(directAgentStatus([latest, {...reply, reply_to:{message_id:'new'} as Message['reply_to']}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, latest, reply, newest], 'me', false)).toBe('waiting');
+ expect(directAgentStatus([latest, {...reply, thread_root_message_id:'old'}], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([latest, failureNotice], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, agent_handling:undefined}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, delivery_status:'failed'}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old], 'other', false)).toBeUndefined();
+ expect(directAgentStatus([latest], 'me', false, true)).toBeUndefined();
 });
 
 it('shows active blocked people, opens evidence and keeps a failed unblock retryable',async()=>{
@@ -192,7 +198,7 @@ it('updates the dialog warning when switching computers without changing the aut
    models:id==='api'?[{model:'model'}]:[],main_runtimes:[{runtime:'acp:studio',ready_for_main:true}],
  } as any));
  mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={['local','api'].map(id=>({node_id:id,node_name:id,status:'online'}))} onClose={()=>{}} onCreated={()=>{}}/>);
- expect(await screen.findByText(/Before your assistant replies to teammates/)).toBeVisible();
+ expect(await screen.findByText(/Without a model API on this computer, there is no extra AI privacy check/)).toBeVisible();
  await userEvent.selectOptions(screen.getByLabelText('Node'),'api');
  await waitFor(()=>expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull());
  expect(screen.getByRole('button',{name:'Create personal assistant'})).toBeEnabled();
@@ -207,7 +213,7 @@ it('explains private forwarding when retrying a pending external PA even with a 
  vi.mocked(setupNode).mockResolvedValue({models:[],main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
  mount(<PersonalAgentDialog state={{...state,binding:{...state.binding!,status:'pending',main_runtime:'dsh'},
   creation:{request_key:'same',collaboration_scope:'owner_only'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
- expect(await screen.findByText(/forwarded to your other assistants/)).toBeVisible();
+ expect(await screen.findByText(/forwarding to public assistants/)).toBeVisible();
  expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
  expect(screen.queryByRole('checkbox')).toBeNull();
 });
@@ -232,6 +238,19 @@ it('does not probe while loading or when the selected node has no usable engine'
  expect(submit).toBeDisabled();
  expect(verifyRuntime).not.toHaveBeenCalled();
  expect(api.createPersonalAgent).not.toHaveBeenCalled();
+});
+
+it('keeps checking and avoids false missing-engine help while cold main_runtimes probe is pending',async()=>{
+ vi.mocked(setupNode)
+  .mockResolvedValueOnce({revision:'1',services:[],models:[],catalog:[],default_model:'',workspace_base:'/tmp'} as any)
+  .mockResolvedValueOnce({revision:'1',services:[],models:[],catalog:[],default_model:'',workspace_base:'/tmp',main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={()=>{}}/>);
+ expect(await screen.findByText('Checking available engines…')).toBeVisible();
+ expect(screen.queryByRole('link',{name:'connect a model service'})).toBeNull();
+ const submit=screen.getByRole('button',{name:'Create personal assistant'});
+ expect(submit).toBeDisabled();
+ await waitFor(()=>expect(submit).toBeEnabled(),{timeout:4000});
+ expect(setupNode).toHaveBeenCalledTimes(2);
 });
 
 it('recovers a failed catalog and verifies only the available external engine',async()=>{

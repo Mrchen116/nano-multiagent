@@ -182,3 +182,60 @@ def test_existing_version_cannot_change_bytes_or_publish_from_another_root(
     assert publish(other_root).returncode
     assert not (downloads / "v1.0.1").exists()
     assert json.loads((manifests / MANIFEST).read_text()) == original
+
+
+def test_replace_with_retry_handles_transient_windows_permission_errors(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("publish_desktop_release", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    # publish-desktop-release imports sibling build-desktop-archives at module load time.
+    sys.path.insert(0, str(SCRIPT.parent))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.pop(0)
+
+    src = tmp_path / "candidate.json"
+    dest = tmp_path / "manifest.json"
+    src.write_text('{"v": 2}', encoding="utf-8")
+    dest.write_text('{"v": 1}', encoding="utf-8")
+
+    delays: list[float] = []
+    attempts = {"count": 0}
+    real_replace = Path.replace
+
+    def flaky_replace(self: Path, target: Path) -> Path:
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            raise PermissionError(13, "WinError 32: file in use")
+        return real_replace(self, target)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "replace", flaky_replace)
+        mod.replace_with_retry(
+            src, dest, retries=4, base_delay=0.05, sleep_fn=delays.append
+        )
+
+    assert attempts["count"] == 3
+    assert delays == [0.05, 0.1]
+    assert dest.read_text(encoding="utf-8") == '{"v": 2}'
+
+    # Exhausted retries must re-raise PermissionError.
+    src2 = tmp_path / "candidate2.json"
+    src2.write_text('{"v": 3}', encoding="utf-8")
+    exhausted_delays: list[float] = []
+
+    def always_locked(self: Path, target: Path) -> Path:
+        raise PermissionError(13, "WinError 5: access denied")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "replace", always_locked)
+        with pytest.raises(PermissionError, match="WinError 5"):
+            mod.replace_with_retry(
+                src2, dest, retries=3, base_delay=0.02, sleep_fn=exhausted_delays.append
+            )
+    assert exhausted_delays == [0.02, 0.04, 0.08]

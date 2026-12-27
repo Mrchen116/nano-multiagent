@@ -93,7 +93,8 @@ export function OAuthCompletePage() {
           return;
         }
         const safeNext = safeReturnPath(exchanged.return_to ?? activeEntry.returnTo);
-        if (exchanged.is_new_user && !isDesktopClient() && !safeNext.startsWith("/bind/confirm")) {
+        const bypassOnboarding = safeNext.startsWith("/bind/confirm") || safeNext.startsWith("/chat?openAgent=");
+        if (exchanged.is_new_user && !isDesktopClient() && !bypassOnboarding) {
           navigate("/onboarding", { replace: true, state: { from: safeNext } });
           return;
         }

@@ -1,10 +1,11 @@
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
-import { CliMainRuntime, HostEventLedger, verifyCliReply } from '../src/index.js';
+import { CliMainRuntime, HostEventLedger, resolveCodexVerificationLaunch, verifyCliReply } from '../src/index.js';
 
 const waitFor = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 5000 });
 const cleanups: (() => Promise<void>)[] = [];
@@ -12,12 +13,31 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
+// On Windows, Node keeps the inherited pipe open even after stdout.end(). The relay
+// can close the real writer and stay alive with the peer until the runtime reaps both.
+const disconnectRelay = `
+import os, subprocess, sys
+peer = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE)
+for line in peer.stdout:
+    if line.strip() == b'disconnect':
+        os.close(1)
+        break
+    sys.stdout.buffer.write(line)
+sys.exit(peer.wait())
+`;
+
+function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number, disconnect = false) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
-  const executableOverride = join(root, 'cli.mjs');
-  copyFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), executableOverride);
-  chmodSync(executableOverride, 0o755);
-  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: executableOverride, args: [], env: {} };
+  const script = join(root, 'cli.mjs');
+  const source = readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8');
+  const relay = disconnect && process.platform === 'win32';
+  const acpLaunch = {
+    id: 'acp:lab' as const, display_name: 'Lab', env: {},
+    command: relay ? 'python.exe' : process.execPath,
+    args: relay ? ['-u', '-c', disconnectRelay, process.execPath, script] : [script],
+  };
+  const executableOverride = runtime === 'acp:lab' ? acpLaunch.command : writeCliFixture(script, source);
+  if (runtime === 'acp:lab') writeFileSync(script, source);
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
     mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime,
@@ -43,7 +63,7 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   const verify = (signal = AbortSignal.timeout(3000)) => verifyCliReply({
     runtime, acpLaunch, executableOverride, runtimeEnv: { CODEX_HOME: root }, model: cfg.model, reasoningEffort: 'low',
   }, signal);
-  return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
+  return { executableOverride, root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
 it.each(['ok', 'restore-resume'])('resumes only the interrupted foreground turn under the restart hold (%s)', async mode => {
@@ -167,6 +187,7 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
   await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
   expect(f.rt.getSessionState('s')).toBe('running');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
 });
 
 it('protects a turn containing both an Inbox wake and a scheduled followup', async () => {
@@ -231,7 +252,12 @@ describe.each(engines)('%s main engine', runtime => {
     const events = await f.observe();
     expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['error', 'completed']);
     expect(f.wire().filter(m => m.type === 'user' || ['turn/start', 'session/prompt'].includes(m.method))).toHaveLength(2);
-    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+    const replyTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'text')
+        .map(c => c.text ?? ''));
+    expect(replyTexts.join('\n')).not.toContain('PRIVATE_THOUGHT');
   });
 
   it('requires real reply text, passing the candidate in a disposable session', async () => {
@@ -253,21 +279,68 @@ describe.each(engines)('%s main engine', runtime => {
   });
 });
 
-it('isolates global Codex instructions or declines before launching', async () => {
+it('isolates global Codex instructions on macOS sandbox-exec and verifies directly on Windows/Linux', async () => {
   const f = fixture('codex');
+  const cli = f.executableOverride;
+  expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli }))
+    .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+
   writeFileSync(join(f.root, 'AGENTS.md'), 'PRIVATE');
+  const darwinWrapped = resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli });
+  expect(darwinWrapped.executable).toBe(cli);
+  expect(darwinWrapped.args.slice(0, 5)).toEqual([
+    '-D', expect.stringMatching(/MAIN=.*AGENTS\.md$/),
+    '-D', expect.stringMatching(/OVERRIDE=.*AGENTS\.override\.md$/),
+    '-p',
+  ]);
+  expect(darwinWrapped.args.slice(-4)).toEqual([cli, 'app-server', '--listen', 'stdio://']);
+  for (const platform of ['win32', 'linux'] as const) {
+    expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform, sandboxExecutable: cli }))
+      .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+  }
+  expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, {
+    platform: 'darwin', sandboxExecutable: join(f.root, 'missing-sandbox-exec'),
+  })).toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+
+  writeFileSync(join(f.root, 'AGENTS.override.md'), 'PRIVATE');
   if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
     f.mode('probe-instructions');
-    writeFileSync(join(f.root, 'AGENTS.override.md'), 'PRIVATE');
     await f.verify();
-    for (const name of ['AGENTS.md','AGENTS.override.md']) {
+    for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
       expect(readFileSync(join(f.root, name), 'utf8')).toBe('PRIVATE');
     }
     expect(f.wire().filter(m => m.method === 'turn/start')).toHaveLength(1);
-    return;
+    rmSync(join(f.root, 'wire'), { force: true });
   }
-  await expect(f.verify()).rejects.toMatchObject({ code: 'unsupported' });
-  expect(existsSync(join(f.root, 'wire'))).toBe(false);
+
+  f.mode('ok');
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (process.platform === 'darwin') {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  }
+  try {
+    await f.verify();
+  } finally {
+    if (process.platform !== originalPlatform?.value && originalPlatform) {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
+  }
+  for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
+    expect(readFileSync(join(f.root, name), 'utf8')).toBe('PRIVATE');
+  }
+  const directWire = f.wire();
+  expect(directWire.find(m => m.pid)?.args).toEqual(['app-server', '--listen', 'stdio://']);
+  expect(directWire.find(m => m.method === 'thread/start')?.params).toMatchObject({
+    ephemeral: true,
+    sandbox: 'read-only',
+    approvalPolicy: 'never',
+    config: {
+      mcp_servers: { external: { enabled: false } },
+      project_doc_max_bytes: 0,
+      'features.shell_tool': false,
+    },
+  });
+  expect(directWire.filter(m => m.method === 'turn/start')).toHaveLength(1);
 });
 
 describe('Global ACP recovery', () => {
@@ -292,17 +365,37 @@ describe('Global ACP recovery', () => {
   });
 
   it.each(['idle-exit', 'disconnect'])('recovers from %s on the next input', async mode => {
-    const f = fixture();
+    const f = fixture('acp:lab', undefined, mode === 'disconnect');
     f.mode(mode);
     await f.start();
     await f.submit('first');
     await f.rt.drainAgent('a');
     const pid = f.wire()[0].pid;
-    await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    if (mode === 'disconnect') {
+      expect(f.wire()).toContainEqual({ disconnected: pid });
+      const firstEnd = (await f.observe()).find(e => e.type === 'turn/end');
+      expect(firstEnd?.data.reason).toMatchObject({ kind: 'error', message: expect.stringMatching(/disconnected/) });
+    }
+    if (process.platform === 'win32' && mode === 'idle-exit') {
+      // Observe the kernel exit before Node can dispatch the exit notification.
+      const deadline = performance.now() + 3000;
+      while (performance.now() < deadline) {
+        try { process.kill(pid, 0); } catch { break; }
+      }
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    } else {
+      await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    }
     f.mode('ok');
     await f.submit('second');
     await f.rt.drainAgent('a');
     expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');
+    const wire = f.wire();
+    // A peer without session/resume support may need a separate rehydration launch.
+    expect(wire.findLast(m => m.pid).pid).not.toBe(pid);
+    const prompts = wire.filter(m => m.method === 'session/prompt');
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toContain('second');
   });
 
   it('observes activity during a long tool without leaking thoughts or requiring output', async () => {
@@ -320,7 +413,18 @@ describe('Global ACP recovery', () => {
     const events = await f.observe();
     expect(events.map(e => e.type)).toContain('tool/result');
     expect(events.at(-1)?.data.reason.kind).toBe('completed');
-    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+    const replyTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'text')
+        .map(c => c.text ?? ''));
+    expect(replyTexts.join('\n')).not.toContain('PRIVATE_THOUGHT');
+    const reasoningTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'reasoning')
+        .map(c => c.text ?? ''));
+    expect(reasoningTexts.join('\n')).toContain('PRIVATE_THOUGHT');
   });
 
   it('revokes pending approvals and forcibly reaps a CLI ignoring cancel', async () => {
@@ -463,7 +567,7 @@ describe('Global ACP recovery', () => {
   });
 });
 
-it('returns one handback through the CLI root, reuses its worker and releases on idle process exit', async () => {
+it('returns one handback through the CLI root, re-opens its closed worker session and releases on worker turn crash', async () => {
   const f = fixture();
   const terminations: unknown[] = [];
   f.rt.onNotification((method, params) => {
@@ -517,7 +621,7 @@ it('returns one handback through the CLI root, reuses its worker and releases on
   await f.submit('new material');
   await waitFor(() => expect(prompts()).toHaveLength(4));
   await waitFor(async () => expect(await call('nano-host', 'read_worker', { worker_id })).toMatchObject({ state: 'completed' }));
-  f.mode('idle-exit');
+  f.mode('restore-crash');
   const rebound = await call('nano-host', 'delegate_worker', { action: 'send', worker_id, thread_target: target, prompt: 'resume' });
   expect(rebound).toMatchObject({ worker_id, thread_target: target });
   expect(product.mock.calls.at(-1)?.[0]).toMatchObject({ args: { rebind: true, worker_id }, sessionId: 's', agentId: 'a' });

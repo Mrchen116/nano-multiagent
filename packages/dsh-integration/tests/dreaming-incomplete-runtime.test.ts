@@ -1,6 +1,6 @@
 import { submitOwnerText } from './helpers/native-session.js';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
@@ -32,12 +32,16 @@ export function apply(ctx) {
         if (mode === 'cancelled') ctx.agents.get(request.sessionId).cancel({kind:'hook',reason:'Fixture cancellation'});
         throw new Error('Fixture model failure');
       }
+      // Dreaming uses the platform shell tool (pwsh on Windows, bash on POSIX) for file ops, never git.
+      const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash';
+      const writeBytes = (file, data) => \`node -e "require('node:fs').writeFileSync('\${file}',Buffer.from('\${Buffer.from(data).toString('base64')}','base64'))"\`;
+      const removeFile = (file) => \`node -e "require('node:fs').rmSync('\${file}',{force:true})"\`;
       const calls = mode === 'missing-entry'
-        ? [['bash', {description:'Commit deletion of the root entry',command:'git rm -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m "Remove entry" && git status --porcelain'}, 'commit-deletion']]
+        ? [[shellTool, {description:'Delete the root entry',command:removeFile('MEMORY.md')}, 'delete-entry']]
         : mode === 'git-conversion'
-        ? [['bash', {description:'Commit a normalized Markdown page',command:"git config core.autocrlf true && printf 'A line.\\r\\n' > converted.md && git add -- converted.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Normalize page'"}, 'normalized-page']]
+        ? [[shellTool, {description:'Write a CRLF Markdown page',command:writeBytes('knowledge/converted.md','A line.\\r\\n')}, 'crlf-page']]
         : mode === 'rollback-after-three'
-        ? [['bash', {description:'Commit a change and leave new scratch files',command:"printf '%s' '# Batch edit' > MEMORY.md && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Batch edit' && mkdir -p scratch && touch scratch/new.txt untracked.md"}, 'invalid-batch']]
+        ? [[shellTool, {description:'Write a change and leave new scratch files',command:writeBytes('MEMORY.md','# Batch edit') + " ; node -e \\"const fs=require('node:fs');fs.mkdirSync('scratch',{recursive:true});fs.writeFileSync('scratch/new.txt','');fs.writeFileSync('untracked.md','')\\""}, 'invalid-batch']]
         : mode === 'unread-write' ? [write]
         : mode === 'failed-read-write' ? [['read', { file_path: stage + '/missing.md' }], write]
         : ['body-only', 'legacy-oversized-index', 'oversized-index'].includes(mode) ? [
@@ -50,26 +54,17 @@ export function apply(ctx) {
       call = calls[step];
       const status = request.messages.findLast(message => message.source?.channel === 'dreaming-git-status');
       const feedbackCount = request.messages.filter(message => message.source?.channel === 'dreaming-git-status').length;
-      if (status && !request.messages.some(message => message.toolCallId === 'batch-commit')) {
-        const second = stage + '/knowledge/second.md';
-        if (mode === 'body-only' && !request.messages.some(message => message.toolCallId === 'read-published')) {
-          call = ['read', {file_path: second}, 'read-published'];
-        } else if (mode === 'body-only' && !request.messages.some(message => message.toolCallId === 'update-published')) {
-          call = ['write', {file_path: second, content: 'Updated detail after status feedback.'}, 'update-published'];
-        } else if (mode === 'rollback-after-three') {
+      if (status && !request.messages.some(message => message.toolCallId === 'batch-repair')) {
+        if (mode === 'rollback-after-three') {
           call = undefined;
         } else if (mode === 'oversized-index' || mode === 'legacy-oversized-index') {
           if (mode === 'legacy-oversized-index' || feedbackCount === 3) {
-            call = ['bash', {description:'Shorten the entry and commit the repair',command:"printf '%s' '# Short entry' > MEMORY.md && git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Shorten entry'"}, 'batch-commit'];
+            call = ['write', {file_path: stage + '/MEMORY.md', content: '# Short entry'}, 'batch-repair'];
           }
         } else if (mode === 'missing-entry') {
-          call = ['bash', {description:'Restore and commit the root entry',command:"printf '%s' '# Restored entry' > MEMORY.md && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Restore entry'"}, 'batch-commit'];
-        } else if (mode === 'git-conversion') {
-          call = ['bash', {description:'Make working-tree bytes match Git',command:'git config core.autocrlf false && git show HEAD:converted.md > converted.md && git add -- converted.md'}, 'batch-commit'];
+          call = ['write', {file_path: stage + '/MEMORY.md', content: '# Restored entry'}, 'batch-repair'];
         } else if (mode === 'committed-non-markdown') {
-          call = ['bash', {description:'Remove the unsupported committed file',command:'git rm -- .gitignore && git -c user.name=Nano -c user.email=memory@localhost commit -m "Remove unsupported file"'}, 'batch-commit'];
-        } else {
-          call = ['bash', {description:'Commit the related memory batch',command:'git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m "Consolidate related memories"'}, 'batch-commit'];
+          call = [shellTool, {description:'Remove the unsupported committed file',command:removeFile('.gitignore')}, 'batch-repair'];
         }
       }
     } else {
@@ -116,7 +111,14 @@ export function apply(ctx) {
       }
       const memoryRoot = join(home, '.nanoassistant/memory');
       const git = (...args: string[]) => execFileSync('git', args, {cwd:memoryRoot,encoding:'utf8'}).trim();
+      if (mode === 'git-conversion') {
+        // Seed autocrlf=true in repo config to verify host commitPendingChanges still stores raw CRLF bytes verbatim.
+        git('config', 'core.autocrlf', 'true');
+        await mkdir(join(memoryRoot, 'knowledge'), { recursive: true });
+      }
       if (mode === 'rollback-after-three') {
+        // Keep rollback byte-exact. The git-conversion case separately requires CRLF conversion.
+        git('config','core.autocrlf','false');
         await writeFile(join(memoryRoot, 'previous.md'), 'Earlier successful batch.');
         git('add','--','previous.md');
         git('-c','user.name=Nano','-c','user.email=memory@localhost','commit','-m','Earlier successful batch');
@@ -179,6 +181,18 @@ export function apply(ctx) {
           await expect(readFile(join(memoryRoot,'untracked.md'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
           expect(facts.reviews[0]!.summary).toContain('scratch/new.txt');
           expect(facts.reviews[0]!.summary).toContain('已恢复本批起始提交 '+startHead);
+          const catalog = await client.rpc.request('session.work.children', { sessionId: 'root' }) as { children: unknown[] };
+          expect(catalog.children).toEqual([]);
+          const dreamPage = await client.rpc.request('session.work.child', {
+            sessionId: 'root',
+            childId: facts.reviews[0]!.childSessionId,
+            afterSeq: -1,
+          }) as { durable: boolean; events: Array<{ type: string; data: { source?: { channel?: string } } }> };
+          expect(dreamPage.durable).toBe(true);
+          const gitFeedbackEvents = dreamPage.events.filter(
+            event => event.type === 'user/message' && event.data.source?.channel === 'dreaming-git-status',
+          );
+          expect(gitFeedbackEvents).toHaveLength(3);
         } else {
           expect([...feedback.values()].every(text => String(text).includes('8002 UTF-16 code units; limit is 8000'))).toBe(true);
           expect(git('show','HEAD:MEMORY.md')).toBe('# Short entry');
@@ -191,27 +205,23 @@ export function apply(ctx) {
         const feedback = maintenance.flatMap(request => request.messages).find(message => message.source?.channel === 'dreaming-git-status');
         expect(feedback?.content[0].text).toContain('{"path":".gitignore","reason":"Expected a regular Markdown file"}');
         expect(execFileSync('git', ['status','--porcelain'], {cwd:memory,encoding:'utf8'})).toBe('');
-        expect(execFileSync('git', ['log','-1','--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Remove unsupported file');
+        expect(execFileSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], {cwd:memory,encoding:'utf8'}).split('\n')).not.toContain('.gitignore');
       }
       if (mode === 'git-conversion') {
-        const feedback = maintenance.flatMap(request => request.messages).find(message => message.source?.channel === 'dreaming-git-status');
-        expect(feedback?.content[0].text).toContain('The saved document does not match the Git version');
-        expect(await readFile(join(memoryRoot,'converted.md'),'utf8')).toBe('A line.\n');
+        // Host atomic commit uses --no-filters + repo-local core.autocrlf=false, preserving exact CRLF bytes on first pass.
+        expect(await readFile(join(memoryRoot,'knowledge/converted.md'),'utf8')).toBe('A line.\r\n');
+        expect(execFileSync('git', ['show', 'HEAD:knowledge/converted.md'], {cwd:memoryRoot,encoding:'utf8'})).toBe('A line.\r\n');
         expect(git('status','--porcelain')).toBe('');
       }
       if (mode === 'body-only') {
         const memory = join(home, '.nanoassistant/memory');
-        const feedback = maintenance.filter(request => request.messages.some((message: any) => message.source?.channel === 'dreaming-git-status'));
-        expect(feedback).not.toHaveLength(0);
-        expect(feedback[0].sessionId).toBe(maintenance[0].sessionId);
-        expect(JSON.stringify(feedback[0].messages)).toContain('knowledge/second.md');
-        expect(await readFile(join(memory,'knowledge/second.md'),'utf8')).toBe('Updated detail after status feedback.');
+        // Host commits valid Markdown edits atomically without requiring a repair turn or model-side git commands.
+        expect(await readFile(join(memory,'knowledge/second.md'),'utf8')).toBe('Another related detail.');
         expect(execFileSync('git', ['status', '--porcelain'], {cwd:memory,encoding:'utf8'})).toBe('');
         expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim()).toBe('3');
         expect(execFileSync('git', ['log', '-1', '--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('chore(memory): refresh _index.md');
         expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
           .toEqual(['_index.md']);
-        expect(execFileSync('git', ['log', '-1', '--format=%s', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Consolidate related memories');
         expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
           .toEqual(['knowledge/new.md', 'knowledge/second.md']);
       }
@@ -223,7 +233,6 @@ export function apply(ctx) {
         const issues = JSON.parse(feedback.content[0].text.split('\n')[1]);
         expect(issues).toEqual([{path:'MEMORY.md',reason:'MEMORY.md is missing from the repository root'}]);
         const git = (...args: string[]) => execFileSync('git', args, {cwd:memory,encoding:'utf8'}).trim();
-        expect(git('diff-tree', '--no-commit-id', '--name-status', '-r', 'HEAD^')).toBe('D\tMEMORY.md');
         expect(git('show', 'HEAD:MEMORY.md')).toBe('# Restored entry');
         expect(git('status','--porcelain')).toBe('');
       }

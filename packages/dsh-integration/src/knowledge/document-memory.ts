@@ -8,11 +8,11 @@ import * as ObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type {} from '../policy/approval.js';
-import { isHumanSource, scopedChatEvents } from '../input-source.js';
+import { isHumanSource, isPrincipalSource, scopedChatEvents } from '../input-source.js';
 import { canonicalAgentPath, resolveAgentHome } from '../agent-home.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
-import { resolveRoleFile, roleDocument, roleLimit, rolePath } from './role-document.js';
+import { resolveRoleFile, roleDocument, roleLimit, rolePath, sameCanonicalPath } from './role-document.js';
 
 /** Resolve the three-state formal memory consolidation role for one Agent configuration. */
 export function resolveMemoryConsolidationRole(config: Pick<AgentConfiguration, 'personal' | 'mode'>): MemoryConsolidationRole {
@@ -52,12 +52,13 @@ interface PreparedMemory {
 function scrubSignalsFromResult<T extends { isError?: boolean; value?: unknown }>(result: T): T {
   if (result.isError || !result.value || typeof result.value !== 'object') return result;
   const val = result.value as { matches?: Array<{ path?: string }>; paths?: unknown[] };
+  const isSignalsPath = (candidate: string) => candidate.toLowerCase().endsWith('proactivity-signals.md');
   if (Array.isArray(val.matches)) {
-    const matches = val.matches.filter(item => typeof item?.path !== 'string' || !item.path.endsWith('proactivity-signals.md'));
+    const matches = val.matches.filter(item => typeof item?.path !== 'string' || !isSignalsPath(item.path));
     return matches.length === val.matches.length ? result : { ...result, value: { ...val, matches } };
   }
   if (Array.isArray(val.paths)) {
-    const paths = val.paths.filter(item => typeof item !== 'string' || !item.endsWith('proactivity-signals.md'));
+    const paths = val.paths.filter(item => typeof item !== 'string' || !isSignalsPath(item));
     return paths.length === val.paths.length ? result : { ...result, value: { ...val, paths } };
   }
   return result;
@@ -265,7 +266,7 @@ export class DocumentMemory {
       const arg = exec.arguments as { file_path?: string; path?: string; command?: string; input?: unknown };
       const nonDreamingProactive = (!!config.personal || config.mode === 'global') && !String(agent.id).startsWith('dreaming-');
       const signalsError = 'knowledge/proactivity-signals.md is an offline Dreaming observation pool and cannot be read during foreground or worker turns. Rely on confirmed preferences in MEMORY.md.';
-      if (nonDreamingProactive && exec.name === 'bash' && typeof arg.command === 'string' && arg.command.includes('proactivity-signals.md')) {
+      if (nonDreamingProactive && (exec.name === 'bash' || exec.name === 'pwsh') && typeof arg.command === 'string' && /proactivity-signals\.md/i.test(arg.command)) {
         throw new Error(signalsError);
       }
       const baseCwd = ctx.get('workingDirectory')?.get(agent.session) || agent.session.header.cwd;
@@ -303,12 +304,12 @@ export class DocumentMemory {
         return next();
       }
       const absolute = resolve(baseCwd, rawPath);
-      if (exec.name === 'read' && this.roleAgents.has(agent) && absolute === rolePath(documents.agentHome) && !await resolveRoleFile(ctx.fs, documents.agentHome)) {
+      if (exec.name === 'read' && this.roleAgents.has(agent) && sameCanonicalPath(absolute, rolePath(documents.agentHome)) && !await resolveRoleFile(ctx.fs, documents.agentHome)) {
         throw new Error('The role path is not a regular file in the assigned Agent Home.');
       }
       const target = await ctx.fs.resolve(absolute); const canonical = ctx.fs.processPath(target);
       const signalsPath = join(documents.root, 'knowledge', 'proactivity-signals.md');
-      if (nonDreamingProactive && (absolute === signalsPath || canonical === signalsPath)) {
+      if (nonDreamingProactive && (sameCanonicalPath(absolute, signalsPath) || sameCanonicalPath(canonical, signalsPath))) {
         throw new Error(signalsError);
       }
       if (nonDreamingProactive && (exec.name === 'grep' || exec.name === 'glob') && (inside(absolute, signalsPath) || inside(canonical, signalsPath))) {
@@ -341,9 +342,9 @@ export class DocumentMemory {
     await mkdir(configured, { recursive: true });
     const agentHome = await realpath(configured);
     const existing = this.libraries.get(config.agentId);
-    if (existing && existing.workspace !== agentHome) throw new Error('Stop the prior memory owner before changing its Agent Home.');
+    if (existing && !sameCanonicalPath(existing.workspace, agentHome)) throw new Error('Stop the prior memory owner before changing its Agent Home.');
     if (existing) return existing.value;
-    for (const [id, library] of this.libraries) if (id !== config.agentId && library.workspace === agentHome) throw new Error('Independent Agents cannot share a writable memory library.');
+    for (const [id, library] of this.libraries) if (id !== config.agentId && sameCanonicalPath(library.workspace, agentHome)) throw new Error('Independent Agents cannot share a writable memory library.');
     const value = MemoryDocuments.open(agentHome, resolveMemoryConsolidationRole(config), this.ctx.fs);
     this.libraries.set(config.agentId, { workspace: agentHome, value });
     try { const library = await value; if (config.personal) library.markSourcesPending(); return library; } catch (error) { this.libraries.delete(config.agentId); throw error; }
@@ -358,8 +359,8 @@ export class DocumentMemory {
     const canonAuth = await canonicalAgentPath(authorizedHome).catch(() => null);
     if (!canonHome || !canonAuth) return;
     const legacyWorkspaceMatch = !config.agentHome && !!config.workspace
-      && await canonicalAgentPath(config.workspace).catch(() => null) === canonAuth;
-    if (canonHome !== canonAuth && !legacyWorkspaceMatch) return;
+      && sameCanonicalPath(await canonicalAgentPath(config.workspace).catch(() => ''), canonAuth);
+    if (!sameCanonicalPath(canonHome, canonAuth) && !legacyWorkspaceMatch) return;
     return roleDocument(this.ctx.fs, canonHome, undefined, initialize);
   }
   /** Register only in normal task presets; isolated Dreaming completes under host control. */
@@ -378,9 +379,10 @@ export class DocumentMemory {
     if (args.action === 'status') return { mode: 'document', ...await this.status(documents), maintenance: await this.maintenanceStatus?.(config.agentId) };
     if (this.options.held?.(config.agentId)) throw new Error('Memory maintenance is paused for this Agent.');
     const directRequest = (sourceId: unknown) => scopedChatEvents(agent.session.snapshotEvents()).findLast(event =>
-      event.type === 'user/message' && isHumanSource(event.data.source) &&
-      (event.data.id === args.request_ref || event.data.source.messageId === sourceId) &&
-      (!config.personal || event.data.source.actorId === config.personal.ownerId));
+      event.type === 'user/message' &&
+      isPrincipalSource(event.data.source) &&
+      (!config.personal || (isHumanSource(event.data.source) && event.data.source.actorId === config.personal.ownerId)) &&
+      (event.data.id === args.request_ref || event.data.source.messageId === sourceId));
     let direct = directRequest(args.request_ref);
     if (!direct && args.request_ref && !config.personal && config.mode !== 'global') {
       const sourceId = await this.ctx.nanoProduct.call('memory.resolve_request', { ref: args.request_ref }, exec);
@@ -393,7 +395,7 @@ export class DocumentMemory {
         return page.delivery === 'participant' && page.messages?.some(message => message.id === args.request_ref);
       } catch { return false; }
     });
-    const human = this.ctx.nanoApproval.sources.humanInputs(agent).find(input => participantRequest && input.id === args.request_ref && (!config.personal || input.sender?.is_owner === true));
+    const human = this.ctx.nanoApproval.sources.humanInputs(agent, { personal: Boolean(config.personal) }).find(input => participantRequest && input.id === args.request_ref && (!config.personal || input.sender?.is_owner === true));
     const requestRef = direct?.type === 'user/message' ? direct.data.id : human?.id;
     if (!requestRef) throw new Error('An actual applicable human request reference is required.');
     if (args.action !== 'run') throw new Error('Unsupported memory maintenance action.');
@@ -465,7 +467,7 @@ export class DocumentMemory {
       return undefined;
     }
     if (!info.isFile()) return undefined;
-    if (await realpath(policyAbs).catch(() => '') !== policyAbs) return undefined;
+    if (!sameCanonicalPath(await realpath(policyAbs).catch(() => ''), policyAbs)) return undefined;
     const raw = await readFile(policyAbs, 'utf8');
     if (raw.length > proactivityPolicyLimit) return undefined;
     const body = raw.trim();

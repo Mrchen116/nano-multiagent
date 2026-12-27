@@ -43,9 +43,21 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(await ensure('peer','second')).toMatchObject({type:'ack'});
   inbox.append(registration);
   inbox.append({...registration,root_agent_id:'peer',session_id:'second',event_id:'second:registered',payload:{scope:'global_main'}});
-  const append = (i:number) => inbox.append({root_agent_id:i%2?'peer':'global',session_id:i%2?'second':'main',
-    event_id:'fact-'+i,type:'recording_degraded',payload:{text:String(i)}});
-  for(let i=3;i<=3205;i++) append(i);
+  const fact = (i:number) => ({root_agent_id:i%2?'peer':'global',session_id:i%2?'second':'main',
+    event_id:'fact-'+i,type:'recording_degraded' as const,payload:{text:String(i)}});
+  const append = (i:number) => inbox.append(fact(i));
+  // Seed the long acknowledged prefix through real per-session transactions. The corrupt
+  // boundary and all alternating events after it still commit one at a time.
+  // Keep both agents in each full upload batch.
+  for (let start=3; start<=3205; start+=20) {
+    const block = Array.from({length:Math.min(20,3206-start)}, (_, i) => fact(start+i));
+    for (const session of ['second','main']) {
+      const events = block.filter(event => event.session_id === session);
+      const throughSeq = (inbox.workCut(session)?.throughSeq ?? 0) + events.length;
+      inbox.commitWork(session, {rootSessionId:session, throughSeq, replayFrom:throughSeq+1, modelVersion:'none'}, events);
+    }
+  }
+  expect(inbox.journalSeq).toBe(3205);
   sync.start();
   await expect.poll(()=>inbox.throughSeq,{timeout:15000}).toBe(3205);
   await sync.stop();
@@ -76,10 +88,7 @@ it('restores the original binding and drains both agents through 3228 without sk
   for(let i=3207;i<=3228;i++) append(i);
   expect(restore).toThrow('Work changed since snapshot');
   expect(inbox.journalSeq).toBe(3228);
-  sync=uploader(); sync.start();
-  await expect.poll(()=>String(errors[0])).toContain('3206');
-  expect(inbox.throughSeq).toBe(3205);
-  await sync.stop();
+  // First verify the offline in-place repair tool against an unrepaired journal snapshot.
   const journal = inbox.journalId;
   inbox.close(); closed = true;
   const repair = (id:string,...args:string[]) => spawnSync(process.execPath,
@@ -117,4 +126,48 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(db.prepare('SELECT count(*) n FROM agent_work_events WHERE journal_id=?').get(journal)).toMatchObject({n:3229});
   expect(db.prepare('SELECT root_agent_id,count(*) n FROM agent_work_events WHERE seq BETWEEN 3207 AND 3228 GROUP BY root_agent_id ORDER BY root_agent_id').all())
     .toEqual([{root_agent_id:'global',n:11},{root_agent_id:'peer',n:11}]);
-},30000);
+
+  // Also verify online resilience: an unrepaired corrupt historical row is quarantined and rolled over
+  // cleanly so both agents' subsequent events still reach IM without stalling the node.
+  const corruptRaw = new DatabaseSync(path);
+  corruptRaw.prepare('INSERT INTO journal VALUES(3230,?,?)').run('undefined:registered:late', JSON.stringify({...bad, event_id:'undefined:registered:late', seq:3230}));
+  corruptRaw.close();
+  append(3231);
+  append(3232);
+  sync=uploader(); sync.start();
+  await expect.poll(()=>inbox.journalId !== journal && inbox.throughSeq === inbox.journalSeq, {timeout:15000}).toBe(true);
+  expect(errors.some(err => String(err).includes('3230'))).toBe(true);
+  expect(inbox.quarantinedJournalEvents()).toEqual([expect.objectContaining({seq:3230, event_id:'undefined:registered:late'})]);
+  const work = async (agent:string) => (await center.http('GET','/im/v1/agents/'+agent+'/work',undefined,center.tokens.alice)).body;
+  await expect.poll(()=>work('global')).toMatchObject({main_session_id:'main',record_sync_state:'current'});
+  expect(await work('peer')).toMatchObject({main_session_id:'second',record_sync_state:'current'});
+  expect(db.prepare("SELECT event_id FROM agent_work_events WHERE event_id IN ('fact-3231','fact-3232') ORDER BY event_id").all())
+    .toEqual([{event_id:'fact-3231'},{event_id:'fact-3232'}]);
+  await sync.stop();
+}, 60_000); // Two separate 15s drains plus real startup, offline repair processes and restart.
+
+it('quarantines a chunked 403 ghost event on real IM and delivers a subsequent peer chunked event', async () => {
+  const center = await start(), node = await bind(center);
+  const path = join(center.dir, 'chunked-403.sqlite3');
+  const db = new DatabaseSync(center.dbPath, { timeout: 5000 });
+  cleanups.push(() => db.close());
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('peer','alice',?,'Peer','global','2026-01-01','2026-01-01')").run(node.node);
+  const inbox = new InboxStore(path, undefined, { boundPayloads: false });
+  const errors: unknown[] = [];
+  const sync = new WorkSync({ nodeId: node.node, inbox, url: center.base, credentials: () => node.runtime, onError: e => errors.push(e) });
+  cleanups.push(async () => { await sync.stop(); inbox.close(); });
+
+  const oldJournal = inbox.journalId;
+  inbox.append({ event_id: 'peer-main:registered', root_agent_id: 'peer', session_id: 'peer-main', type: 'session_registered', payload: { scope: 'global_main' } });
+  inbox.append({ event_id: 'ghost-chunked', root_agent_id: 'ghost', session_id: 'ghost-main', type: 'recording_degraded', payload: { text: 'g'.repeat(40 * 1024) } });
+  inbox.append({ event_id: 'peer-chunked', root_agent_id: 'peer', session_id: 'peer-main', type: 'recording_degraded', payload: { text: 'p'.repeat(40 * 1024) } });
+
+  sync.start();
+  await expect.poll(() => inbox.journalId !== oldJournal && inbox.throughSeq === inbox.journalSeq, { timeout: 20000 }).toBe(true);
+  expect(inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ event_id: 'ghost-chunked', reason: 'scope_not_allowed' }),
+  ]);
+  expect(db.prepare("SELECT event_id FROM agent_work_events WHERE event_id='peer-chunked'").get()).toEqual({ event_id: 'peer-chunked' });
+  expect(db.prepare('SELECT count(*) n FROM work_sync_uploads WHERE committed=0').get()).toMatchObject({ n: 0 });
+  expect(errors.some(err => String(err).includes('WARN work_sync_forbidden_quarantined'))).toBe(true);
+}, 30000);

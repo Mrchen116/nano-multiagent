@@ -5,7 +5,7 @@
     <key>Label</key><string>io.nano.ios-dispatch</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/python3</string>
+        <string>/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python</string>
         <string>-IB</string>
         <string>/Users/Shared/nano-ios-live/controller.py</string>
     </array>

@@ -1,5 +1,5 @@
 import { submitOwnerText } from './helpers/native-session.js';
-import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -21,6 +21,11 @@ it('limits workspace file exemption to ordinary lexical and real targets, includ
     await symlink(join(cwd, '.git'), join(cwd, 'ordinary'));
     await symlink(cwd, join(root, 'workspace-alias'));
     expect(await allows('notes/new.txt')).toBe(true);
+    // DSH resolves the working directory even when the binding uses an 8.3 path.
+    const location = { workspaceRoot: cwd, effectiveCwd: await realpath(cwd) };
+    for (const file_path of ['notes/new.txt', '.git/config', 'outside/new.txt', '../outside.txt']) {
+      expect(await workspaceFileAllowed(location, 'write', { file_path }, policy), file_path).toBe(file_path === 'notes/new.txt');
+    }
     expect(await allows('notes.md', 'edit')).toBe(true);
     expect(await allows(join(root, 'workspace-alias', 'notes.md'))).toBe(false);
     expect(await allows('../outside.txt')).toBe(false);
@@ -31,6 +36,7 @@ it('limits workspace file exemption to ordinary lexical and real targets, includ
     expect(await allows('.claude/worktrees/feature/notes.md')).toBe(true);
     expect(await allows('.claude/worktrees/feature/.git/config')).toBe(false);
     expect(await allows('notes.md', 'bash')).toBe(false);
+    expect(await allows('notes.md', 'pwsh')).toBe(false);
     expect(await allows('notes.md', 'write', { enabled: false })).toBe(false);
     expect(await allows('notes.md', 'write', { rules: 'dsh' })).toBe(false);
     expect(await allows('notes.md', 'write', { hardDeny: ['Never write notes'] })).toBe(false);

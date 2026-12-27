@@ -103,33 +103,28 @@ struct AgentWorkParityTests {
     }
 
     @Test func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
-        let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
-        UserDefaults.standard.set("en", forKey: "nano.locale")
-        defer {
-            if let previousLocale { UserDefaults.standard.set(previousLocale, forKey: "nano.locale") }
-            else { UserDefaults.standard.removeObject(forKey: "nano.locale") }
+        try AppLocaleOverride.$current.withValue("en") {
+            let native: AgentActivityPage = try decode(#"{"revision":1,"execution_mode":"native","node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
+            #expect(!native.showsAvatarCollaboration)
+            #expect(AgentActivityPresentation.headline(for: native) == "The assistant is idle")
+            #expect(AgentActivityPresentation.headline(for: native, inOverview: true) == "Delegated work awaits permission")
+
+            let runningChild: AgentActivityPage = try decode(#"{"revision":1,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
+            #expect(runningChild.showsAvatarCollaboration)
+            #expect(AgentActivityPresentation.headline(for: runningChild) == "Working in the background")
+
+            let waitingChild: AgentActivityPage = try decode(#"{"revision":2,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
+            #expect(AgentActivityPresentation.headline(for: waitingChild) == "Delegated work awaits permission")
+
+            let free: AgentActivityPage = try decode(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
+            #expect(AgentActivityPresentation.headline(for: free) == "Free for a chat")
+
+            let unconfirmed: AgentActivityPage = try decode(#"{"revision":4,"node_connection_state":"online","record_sync_state":"catching_up","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
+            #expect(AgentActivityPresentation.headline(for: unconfirmed) == "The assistant is idle")
+
+            let offline: AgentActivityPage = try decode(#"{"revision":5,"node_connection_state":"offline","record_sync_state":"unknown","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
+            #expect(AgentActivityPresentation.headline(for: offline) == "Node offline. Activity is unavailable.")
         }
-
-        let native: AgentActivityPage = try decode(#"{"revision":1,"execution_mode":"native","node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
-        #expect(!native.showsAvatarCollaboration)
-        #expect(AgentActivityPresentation.headline(for: native) == "The assistant is idle")
-        #expect(AgentActivityPresentation.headline(for: native, inOverview: true) == "Delegated work awaits permission")
-
-        let runningChild: AgentActivityPage = try decode(#"{"revision":1,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
-        #expect(runningChild.showsAvatarCollaboration)
-        #expect(AgentActivityPresentation.headline(for: runningChild) == "Working in the background")
-
-        let waitingChild: AgentActivityPage = try decode(#"{"revision":2,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
-        #expect(AgentActivityPresentation.headline(for: waitingChild) == "Delegated work awaits permission")
-
-        let free: AgentActivityPage = try decode(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
-        #expect(AgentActivityPresentation.headline(for: free) == "Free for a chat")
-
-        let unconfirmed: AgentActivityPage = try decode(#"{"revision":4,"node_connection_state":"online","record_sync_state":"catching_up","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
-        #expect(AgentActivityPresentation.headline(for: unconfirmed) == "The assistant is idle")
-
-        let offline: AgentActivityPage = try decode(#"{"revision":5,"node_connection_state":"offline","record_sync_state":"unknown","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
-        #expect(AgentActivityPresentation.headline(for: offline) == "Node offline. Activity is unavailable.")
     }
 
     @Test func activitySheetSizingFitsSingleItemAndOverflowsToLargeWhenNeeded() {
@@ -266,5 +261,14 @@ extension AgentWorkParityTests {
         let wait: ChatAgentWait = try decode(#"{"kind":"quiet","since_ms":0,"server_ms":61000}"#)
         #expect(wait.label(now: wait.server_ms + 60000) == L("仍在处理，已等待 2 分钟", "Still working. Waited 2 min"))
         #expect(wait.session_id == nil && wait.turn_id == nil)
+    }
+
+    @Test func decodesOfflineSkeletonFieldsAndRetainsEmptyOmittedMessageItems() throws {
+        let omitted: AgentWorkItem = try decode(#"{"item_id":"m-1","seq":1,"kind":"message","offline_detail_omitted":true,"detail_source":"im_skeleton","payload":{"role":"assistant"}}"#)
+        #expect(omitted.offline_detail_omitted == true)
+        #expect(omitted.detail_source == "im_skeleton")
+        let visible = agentVisibleWorkItems([omitted])
+        #expect(visible.count == 1)
+        #expect(visible[0].item_id == "m-1")
     }
 }

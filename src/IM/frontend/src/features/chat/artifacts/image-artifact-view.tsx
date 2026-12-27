@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
 
 import { bindImagePan } from "./image-pan";
+import { type PinchFocalPoint, usePinchZoom } from "./use-pinch-zoom";
 
 type ImageRegionAnchor = Extract<AttachmentAnnotationAnchor, { kind: "image-region" }>;
 
@@ -30,6 +31,8 @@ export interface ImageArtifactViewProps {
   zh?: boolean;
   selectingRegion?: boolean;
   highlightedRegion?: ImageRegionAnchor | null;
+  activeDraftRegion?: ImageRegionAnchor | null;
+  scrollToRegion?: { anchor: ImageRegionAnchor; nonce: number } | null;
   pins?: readonly ImagePin[];
   onZoomChange(next: number | "fit"): void;
   onNaturalSize(size: { w: number; h: number }): void;
@@ -63,6 +66,8 @@ export function ImageArtifactView({
   zh = false,
   selectingRegion = false,
   highlightedRegion = null,
+  activeDraftRegion = null,
+  scrollToRegion = null,
   pins = [],
   onZoomChange,
   onNaturalSize,
@@ -71,10 +76,18 @@ export function ImageArtifactView({
   onPinClick,
 }: ImageArtifactViewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef<number | "fit">(zoom);
   zoomRef.current = zoom;
+  const pendingFocalRef = useRef<{
+    relX: number;
+    relY: number;
+    viewX: number;
+    viewY: number;
+  } | null>(null);
+  const deferredScrollRef = useRef<ImageRegionAnchor | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
 
@@ -113,21 +126,111 @@ export function ImageArtifactView({
     return () => window.cancelAnimationFrame(raf);
   }, [zoom, selectingRegion]);
 
-  // Ctrl/Cmd + wheel & trackpad pinch zoom inside the image stage.
-  useEffect(() => {
+  const resolveCurrentNumericZoom = useCallback((): number => {
+    if (typeof zoomRef.current === "number" && Number.isFinite(zoomRef.current)) {
+      return zoomRef.current;
+    }
     const stage = stageRef.current;
-    if (!stage) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      const base = zoomRef.current === "fit" ? 100 : zoomRef.current;
-      const step = event.deltaY < 0 ? 15 : -15;
-      const next = Math.max(MIN_IMG_ZOOM, Math.min(MAX_IMG_ZOOM, Math.round(base + step)));
-      onZoomChange(next);
+    const frame = frameRef.current;
+    if (stage && frame) {
+      const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(stage) : null;
+      const padX = style ? (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0) : 0;
+      const innerWidth = stage.clientWidth - padX;
+      const frameWidth = frame.offsetWidth || frame.getBoundingClientRect().width;
+      if (innerWidth > 0 && frameWidth > 0) {
+        return Math.max(MIN_IMG_ZOOM, Math.min(MAX_IMG_ZOOM, (frameWidth / innerWidth) * 100));
+      }
+    }
+    return 100;
+  }, []);
+
+  const captureFocalPoint = useCallback((focal: PinchFocalPoint) => {
+    const stage = stageRef.current;
+    const frame = frameRef.current;
+    if (!stage || !frame) return;
+    const stageRect = stage.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width <= 0 || frameRect.height <= 0 || stageRect.width <= 0 || stageRect.height <= 0) {
+      return;
+    }
+    pendingFocalRef.current = {
+      relX: Math.max(0, Math.min(1, (focal.clientX - frameRect.left) / frameRect.width)),
+      relY: Math.max(0, Math.min(1, (focal.clientY - frameRect.top) / frameRect.height)),
+      viewX: focal.clientX - stageRect.left,
+      viewY: focal.clientY - stageRect.top,
     };
-    stage.addEventListener("wheel", onWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", onWheel);
-  }, [onZoomChange]);
+  }, []);
+
+  // Dual-track Ctrl/Cmd+wheel and WebKit gesturestart/gesturechange/gestureend pinch zoom.
+  usePinchZoom({
+    targetRef: stageRef,
+    min: MIN_IMG_ZOOM,
+    max: MAX_IMG_ZOOM,
+    resolveCurrentZoom: resolveCurrentNumericZoom,
+    onZoomUpdate: (nextZoom, focal) => {
+      captureFocalPoint(focal);
+      const rounded = Math.round(nextZoom * 10) / 10;
+      zoomRef.current = rounded;
+      onZoomChange(rounded);
+    },
+    commitDebounceMs: 0,
+  });
+
+  // Keep the pointer/pinch focal point visually stable after zoom layout commits.
+  useLayoutEffect(() => {
+    const focal = pendingFocalRef.current;
+    if (!focal) return;
+    pendingFocalRef.current = null;
+    const stage = stageRef.current;
+    const frame = frameRef.current;
+    if (!stage || !frame) return;
+    const stageRect = stage.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width <= 0 || frameRect.height <= 0) return;
+    const maxLeft = Math.max(0, stage.scrollWidth - stage.clientWidth);
+    const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    const nextLeft = (frameRect.left - stageRect.left) + stage.scrollLeft + focal.relX * frameRect.width - focal.viewX;
+    const nextTop = (frameRect.top - stageRect.top) + stage.scrollTop + focal.relY * frameRect.height - focal.viewY;
+    stage.scrollLeft = Math.max(0, Math.min(maxLeft, nextLeft));
+    stage.scrollTop = Math.max(0, Math.min(maxTop, nextTop));
+  }, [zoom]);
+
+  const scrollToImageAnchor = useCallback((anchor: ImageRegionAnchor): boolean => {
+    const stage = stageRef.current;
+    const frame = frameRef.current;
+    if (!stage || !frame) return false;
+    const stageRect = stage.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width <= 0 || frameRect.height <= 0 || stageRect.width <= 0 || stageRect.height <= 0) {
+      return false;
+    }
+    const centerX = (anchor.x + anchor.w / 2) * frameRect.width;
+    const centerY = (anchor.y + anchor.h / 2) * frameRect.height;
+    const maxLeft = Math.max(0, stage.scrollWidth - stage.clientWidth);
+    const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    const rawLeft = (frameRect.left - stageRect.left) + stage.scrollLeft + centerX - stage.clientWidth / 2;
+    const rawTop = (frameRect.top - stageRect.top) + stage.scrollTop + centerY - stage.clientHeight / 2;
+    const left = Math.max(0, Math.min(maxLeft, rawLeft));
+    const top = Math.max(0, Math.min(maxTop, rawTop));
+    if (typeof stage.scrollTo === "function") {
+      stage.scrollTo({ left, top, behavior: "smooth" });
+    } else {
+      stage.scrollLeft = left;
+      stage.scrollTop = top;
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (!scrollToRegion) return;
+    const img = imgRef.current;
+    const ready = Boolean(img && (img.complete || img.naturalWidth > 0));
+    if (ready && scrollToImageAnchor(scrollToRegion.anchor)) {
+      deferredScrollRef.current = null;
+      return;
+    }
+    deferredScrollRef.current = scrollToRegion.anchor;
+  }, [scrollToRegion, scrollToImageAnchor]);
 
   const handleDoubleClick = () => {
     if (selectingRegion) return;
@@ -204,7 +307,7 @@ export function ImageArtifactView({
       }
     : null;
 
-  const showOverlay = selectingRegion || Boolean(highlightedRegion) || pins.length > 0;
+  const showOverlay = selectingRegion || Boolean(highlightedRegion) || Boolean(activeDraftRegion) || pins.length > 0;
 
   return (
     <div
@@ -213,6 +316,7 @@ export function ImageArtifactView({
       data-artifact-image-stage="true"
     >
       <div
+        ref={frameRef}
         className={`artifact-image-frame${zoom === "fit" ? " artifact-image-frame--fit" : ""}`}
         style={zoom === "fit" ? undefined : { width: `${zoom}%` }}
       >
@@ -227,6 +331,13 @@ export function ImageArtifactView({
             const img = e.currentTarget;
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
               onNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+            }
+            const deferred = deferredScrollRef.current;
+            if (deferred) {
+              deferredScrollRef.current = null;
+              window.requestAnimationFrame(() => {
+                scrollToImageAnchor(deferred);
+              });
             }
           }}
         />
@@ -281,6 +392,7 @@ export function ImageArtifactView({
                       type="button"
                       className={`artifact-region-pin artifact-region-pin--${pin.variant}`}
                       data-testid={`artifact-image-pin-${pin.variant}`}
+                      data-artifact-image-pin-id={pin.id}
                       style={{
                         left: `${pin.anchor.x * 100}%`,
                         top: `${pin.anchor.y * 100}%`,
@@ -317,6 +429,29 @@ export function ImageArtifactView({
                   width: `${dragBox.width}px`,
                   height: `${dragBox.height}px`,
                 }}
+              />
+            )}
+            {activeDraftRegion && (
+              <div
+                className={
+                  activeDraftRegion.w > 0 && activeDraftRegion.h > 0
+                    ? "artifact-html-overlay-highlight"
+                    : "artifact-image-pin-highlight"
+                }
+                data-artifact-highlight-id="__active-draft__"
+                style={
+                  activeDraftRegion.w > 0 && activeDraftRegion.h > 0
+                    ? {
+                        left: `${activeDraftRegion.x * 100}%`,
+                        top: `${activeDraftRegion.y * 100}%`,
+                        width: `${activeDraftRegion.w * 100}%`,
+                        height: `${activeDraftRegion.h * 100}%`,
+                      }
+                    : {
+                        left: `${activeDraftRegion.x * 100}%`,
+                        top: `${activeDraftRegion.y * 100}%`,
+                      }
+                }
               />
             )}
             {highlightedRegion && (

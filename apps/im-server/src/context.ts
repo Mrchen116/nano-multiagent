@@ -28,6 +28,7 @@ export interface ImContext {
   messaging: Messaging;
   updates?: NodeUpdates;
   personal?: import("./personal-agent.js").PersonalAgents;
+  threadTitles?: import("./thread-titles.js").ThreadTitleJobs;
   credentialRequests?: import("./credential-requests.js").CredentialRequestsService;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;

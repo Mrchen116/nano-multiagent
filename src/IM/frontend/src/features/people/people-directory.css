@@ -63,6 +63,23 @@
 
 .im-people-sidebar h1 { font-size: 20px; font-weight: 650; }
 .im-people-sidebar h1 small { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--im-text-muted); }
+.im-people-header-actions { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.im-people-invite-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid var(--im-accent-border, #d8cbff);
+  border-radius: 8px;
+  background: var(--im-accent-soft, #f5f1ff);
+  color: var(--im-accent, #6b4ce6);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.im-people-invite-btn:hover { background: #ece5ff; border-color: #c7b6ff; }
 .im-people-sidebar header a { font-size: 13px; font-weight: 500; color: var(--im-accent); }
 .im-people-sidebar label { position: relative; width: 100%; }
 .im-people-sidebar label svg { position: absolute; left: 11px; top: calc(50% - 8px); color: var(--im-text-muted); }

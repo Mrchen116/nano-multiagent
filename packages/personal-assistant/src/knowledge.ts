@@ -1,4 +1,4 @@
-import { isExternalCliMainRuntime, type AgentConfiguration, type RuntimePort } from '@nano/product-contracts';
+import type { AgentConfiguration, RuntimePort } from '@nano/product-contracts';
 import type { ProtocolFrame } from '@nano/channels';
 import type { NodeStore } from './store.js';
 import type { InboxStore } from './inbox.js';
@@ -44,6 +44,17 @@ export class KnowledgeUpdates {
       const binding = this.options.store.bindingForSession(review.rootSessionId);
       const agent = this.options.agents.find(agent => agent.agentId === review.agentId && agent.mode === 'global');
       if (binding?.agentId !== review.agentId || !agent) continue;
+      const startEventId = `dreaming:${review.id}:start`;
+      // Skip historical already-ended Dreaming runs whose turn was previously recorded and pruned,
+      // so upgrade detail backfill cannot revive them as incomplete `status='unknown'` rows.
+      if (
+        review.kind === 'dreaming'
+        && review.endedAt
+        && this.options.inbox.hasWorkEvent(startEventId)
+        && !this.options.inbox.workStore.hasTurn(review.childSessionId, review.id)
+      ) {
+        continue;
+      }
       // Work authorization needs only the trusted identity link. Session bodies
       // stay demand-loaded and the model's subagent catalog stays untouched.
       const stageTitle = review.kind === 'dreaming' ? review.title : undefined;
@@ -53,21 +64,19 @@ export class KnowledgeUpdates {
       this.options.inbox.append({ event_id: linkId, type: 'session_linked', root_agent_id: review.agentId,
         session_id: review.rootSessionId, observed_at: new Date(review.at).toISOString(), payload: {
           parent_session_id: review.rootSessionId, child_session_id: review.childSessionId,
-          ...(stage ? {maintenance_kind:'dreaming', maintenance_stage:stage} : {}),
+          ...(stage ? {maintenance_kind:'dreaming', maintenance_stage:stage, runtime:this.options.inbox.workStore.mainRuntime(review.agentId, review.rootSessionId)} : {}),
           title: stageTitle ?? (review.kind === 'dreaming' ? 'Dreaming · 自动整理记忆' : review.kind === 'combined' ? '记忆与技能复盘' : review.kind === 'memory' ? '记忆整理' : '技能复盘'),
         } });
       if (review.kind === 'dreaming') {
         const identity = { root_agent_id: review.agentId, session_id: review.childSessionId, turn_id: review.id };
-        this.options.inbox.append({ ...identity, event_id: `dreaming:${review.id}:start`, type: 'turn_started',
+        this.options.inbox.append({ ...identity, event_id: startEventId, type: 'turn_started',
           observed_at: new Date(review.at).toISOString(), payload: { origin: 'dreaming', started_at: new Date(review.at).toISOString() } });
-        let childSynced = true;
-        if (isExternalCliMainRuntime(agent.mainRuntime)) {
-          try {
-            childSynced = await this.projectCliDreamingEvents(runtime, { ...review, childSessionId: review.childSessionId }, identity);
-          } catch (error) {
-            childSynced = false;
-            this.options.onError(error);
-          }
+        let childSynced = false;
+        try {
+          childSynced = await this.projectDreamingEvents(runtime, { ...review, childSessionId: review.childSessionId }, identity);
+        } catch (error) {
+          childSynced = false;
+          this.options.onError(error);
         }
         if (childSynced && review.endedAt && review.summary) {
           const observed_at = new Date(review.endedAt).toISOString();
@@ -113,13 +122,14 @@ export class KnowledgeUpdates {
       } catch (error) { this.options.onError(error); }
     }
   }
-  private async projectCliDreamingEvents(
+  private async projectDreamingEvents(
     runtime: RuntimePort,
     review: { id: string; agentId: string; rootSessionId: string; childSessionId: string; endedAt?: number },
     identity: { root_agent_id: string; session_id: string; turn_id: string },
   ): Promise<boolean> {
     let prior = this.options.inbox.workCut(review.childSessionId);
     let more = false;
+    const emittedFailures = new Set<string>();
     do {
       const afterSeq = prior ? prior.throughSeq : -1;
       const page = await runtime.request('session.work.child', {
@@ -134,9 +144,11 @@ export class KnowledgeUpdates {
       if (more && page.throughSeq <= afterSeq) return false;
       const raw = [...this.options.inbox.workOpenEvents(review.childSessionId), ...page.events];
       const events = workSuffix(raw, prior);
+      const endedTurns = new Set<number>();
       const facts: Parameters<InboxStore['append']>[0][] = [];
       for (const event of events) {
         if (event.seq <= afterSeq) continue;
+        if (event.type === 'turn/end' && typeof event.data.turn === 'number') endedTurns.add(event.data.turn);
         const projected = projectWorkEvent(review.childSessionId, event, events, true);
         if (!projected) continue;
         // KnowledgeUpdates owns the Dreaming turn envelope (origin='dreaming', metrics, host receipt).
@@ -149,23 +161,27 @@ export class KnowledgeUpdates {
           observed_at: new Date(event.time).toISOString(),
         });
       }
-      if (!more) {
-        for (const run of page.modelRuns) {
-          for (const attempt of run.attempts) {
-            if (!attempt.error) continue;
-            facts.push({
-              ...identity,
-              event_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
-              type: 'message',
-              observed_at: new Date(review.endedAt ?? Date.now()).toISOString(),
-              payload: {
-                message_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
-                role: 'system',
-                text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`,
-                native_turn: attempt.turn,
-              },
-            });
-          }
+      for (const run of page.modelRuns) {
+        for (const attempt of run.attempts) {
+          if (!attempt.error) continue;
+          // Emit once the attempt's turn ends on this page (or on the final page) so multi-turn
+          // pagination cannot lose an earlier turn's failure omitted from later pages' modelRuns.
+          if (more && !endedTurns.has(attempt.turn)) continue;
+          const failureEventId = `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`;
+          if (emittedFailures.has(failureEventId)) continue;
+          emittedFailures.add(failureEventId);
+          facts.push({
+            ...identity,
+            event_id: failureEventId,
+            type: 'message',
+            observed_at: new Date(review.endedAt ?? Date.now()).toISOString(),
+            payload: {
+              message_id: failureEventId,
+              role: 'system',
+              text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`,
+              native_turn: attempt.turn,
+            },
+          });
         }
       }
       prior = {

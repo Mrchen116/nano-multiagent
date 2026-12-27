@@ -39,5 +39,9 @@ export const serviceHttp = {
   windows:manifest('/install/manifest.win32-x64.json','win32-x64'),
   macDesktop:manifest('/install/manifest.desktop-darwin-arm64.json','desktop-darwin-arm64'),
   windowsDesktop:manifest('/install/manifest.desktop-win32-x64.json','desktop-win32-x64'),
-  candidate:manifest('/install/candidates/:id/manifest.desktop-win32-x64.json','desktop-win32-x64'),
+  headlessLinuxX64:manifest('/install/manifest.headless-linux-x64.json','headless-linux-x64'),
+  headlessLinuxArm64:manifest('/install/manifest.headless-linux-arm64.json','headless-linux-arm64'),
+  headlessDarwinArm64:manifest('/install/manifest.headless-darwin-arm64.json','headless-darwin-arm64'),
+  headlessDarwinX64:manifest('/install/manifest.headless-darwin-x64.json','headless-darwin-x64'),
+  candidate:read('/install/candidates/:id/:manifest'),
 };

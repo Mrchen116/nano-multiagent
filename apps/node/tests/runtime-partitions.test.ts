@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createChangeGate } from '../src/change-gate.js';
 
 import type { AgentConfiguration, SessionBinding } from '@nano/product-contracts';
 import { InboxStore, KnowledgeUpdates, NodeStore } from '@nano/personal-assistant';
@@ -31,11 +32,11 @@ const workflow=(id:string,parentSessionId:string)=>({id,parentSessionId,inputIds
 const knowledgeFact=(id:string,agentId:string)=>({id,agentId,rootSessionId:'root-'+agentId,sessionId:'root-'+agentId,
   turn:1,kind:'memory',action:'add',path:'notes.md'});
 const submit={inputId:'input',mode:'inject',content:[{type:'text',text:'hello'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'input'}};
-function fixture(){
+function fixture(cold = false, busy = false){
   const agents=[config('ordinary'),config('pa',true)];
   const bindings=agents.map(agent=>({agentId:agent.agentId,sessionId:`root-${agent.agentId}`,ownerId:'owner',cwd:agent.workspace,revision:'1',conversationId:'dm'})) as SessionBinding[];
   const errors:unknown[]=[];const hosts=new Map<string,Host>();
-  const runtime=new RuntimePartitions({agents,bindings:()=>bindings,create:partition=>{const host=new Host();hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
+  const runtime=new RuntimePartitions({agents,configurationBusy:()=>busy,bindings:()=>bindings,create:partition=>{const host=new Host();host.available=!cold;hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
   return {runtime,hosts,errors,ordinary:hosts.get('ordinary')!,pa:hosts.get('personal:pa:1')!};
 }
 it('keeps sessions, child callbacks and configuration in their trusted host',async()=>{
@@ -307,7 +308,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
       bindings: () => store.bindings(),
       lazyOrdinaryDsh: () => true,
       onError: error => { throw error; },
-      create: p => { const host = new Host(); hosts.set(p.key, host); return host; },
+      create: p => { const host = new Host(); host.available = false; hosts.set(p.key, host); return host; },
     });
     await runtime.start();
     expect(runtime.isDormant('ordinary')).toBe(true);
@@ -356,4 +357,330 @@ it('admits only the held global root continuation during restart', async () => {
   await expect(runtime.request('session.submit',{...next,source:{...source,channel:'inbox'}})).rejects.toThrow('reconnecting');
   await expect(runtime.request('session.submit',{...next,source:{...source,kind:'human'}})).rejects.toThrow('reconnecting');
   await expect(runtime.request('session.submit',next)).resolves.toMatchObject({accepted:true,durable:true});
+});
+
+it('reclaims ordinary via suspend() so it can wake cleanly for initialRole and Relay reconnect, and never wakes on cancel', async () => {
+  let terminated = false;
+  let suspends = 0;
+  let starts = 0;
+  const host = new Host();
+  host.available = false;
+  host.start = async () => {
+    if (terminated) throw new Error('Agent is disabled');
+    starts++;
+    host.available = true;
+  };
+  host.suspend = async () => {
+    suspends++;
+    host.available = false;
+  };
+  host.shutdown = async () => {
+    terminated = true;
+    host.available = false;
+  };
+  let hasProviders = true;
+  const runtime = new RuntimePartitions({
+    agents: [config('a')],
+    bindings: () => [],
+    lazyOrdinaryDsh: () => !hasProviders,
+    create: () => host,
+    onError: error => { throw error; },
+  });
+  await runtime.start();
+  expect(starts).toBe(1);
+
+  // Removing the last DSH agent reclaims ordinary via suspend(), not terminal shutdown().
+  runtime.removeAgent('a');
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(true);
+  expect(suspends).toBe(1);
+  expect(terminated).toBe(false);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+
+  // Cancel RPCs on dormant ordinary must short-circuit without waking it.
+  expect(await runtime.request('model.setup.cancel', {})).toEqual({});
+  expect(await runtime.request('model.setup.cancelVerify', { operationId: 'op-1' })).toEqual({});
+  expect(starts).toBe(1);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+
+  // configuration.prepare with initialRole must wake dormant ordinary instead of throwing Runtime recovery pending.
+  host.result['configuration.prepare'] = { ready: true };
+  const intent = { operationId: 'create-2', fingerprint: 'fp-2', config: config('b'), initialRole: 'Coordinate work.' };
+  expect(await runtime.request('configuration.prepare', intent)).toEqual({ ready: true });
+  expect(starts).toBe(2);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+
+  // Reclaim again, then simulate Relay reconnect calling runtime.start() with providers configured.
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  await runtime.start();
+  expect(starts).toBe(3);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+
+  // Terminal shutdown still terminates the host.
+  await runtime.shutdown();
+  expect(terminated).toBe(true);
+});
+
+it('does not mark ordinary dormant when suspend() fails during reclaimDormantOrdinaryIfEmpty()', async () => {
+  const errors: unknown[] = [];
+  const host = new Host();
+  host.available = false;
+  host.start = async () => { host.available = true; };
+  host.suspend = async () => {
+    host.available = false;
+    throw new Error('suspend failed');
+  };
+  const runtime = new RuntimePartitions({
+    agents: [config('a')],
+    bindings: () => [],
+    create: () => host,
+    onError: error => { errors.push(error); },
+  });
+  await runtime.start();
+  runtime.removeAgent('a');
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(false);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(errors).toHaveLength(1);
+});
+
+async function changeFixture() {
+  const { runtime, ordinary, pa } = fixture();
+  await runtime.start();
+  ordinary.result['update.prepare'] = pa.result['update.prepare'] = { ready: true };
+  const events = { pauseAll: vi.fn(async () => {}), resumeAll: vi.fn(async () => {}) };
+  const busy = vi.fn(() => false);
+  const stopping = vi.fn(() => false);
+  const recover = vi.fn(async () => {});
+  const gate = createChangeGate({
+    runtime, busy, stopping, events, recover,
+    resumeRecovery: vi.fn(),
+    admitted: action => action(),
+  });
+  return { ...gate, ordinary, pa, events, busy, stopping, recover };
+}
+
+it.each(['ordinary', 'pa'] as const)('releases the surviving partition when %s exits during a change', async offline => {
+  const gate = await changeFixture();
+  const survivor = offline === 'pa' ? gate.ordinary : gate.pa;
+  expect(await gate.prepareChange('update')).toBe(true);
+  expect(gate.events.pauseAll).toHaveBeenCalledOnce();
+  await gate[offline].shutdown();
+  await gate.resumeChange('update');
+  expect(survivor.calls.at(-1)).toEqual({ method: 'update.release', params: { operationId: 'update' } });
+  expect(gate[offline].calls.at(-1)?.method).toBe('update.prepare');
+  expect(gate.updating()).toBe(false);
+  expect(gate.events.resumeAll).toHaveBeenCalledOnce();
+  expect(gate.recover).not.toHaveBeenCalled();
+  expect(await gate.prepareChange('offline')).toBe(false);
+  await gate.resumeChange('offline');
+
+  await gate[offline].start();
+  expect(await gate.prepareChange('move')).toBe(true);
+  const previousCalls = survivor.calls.length;
+  await gate.resumeChange('update');
+  expect(survivor.calls).toHaveLength(previousCalls);
+  expect(gate.updating()).toBe(true);
+  expect(await gate.prepareChange('other')).toBe(false);
+  await gate.resumeChange('move');
+  for (const host of [gate.ordinary, gate.pa])
+    expect(host.calls.at(-1)).toEqual({ method: 'update.release', params: { operationId: 'move' } });
+  expect(gate.recover).toHaveBeenCalledOnce();
+  expect(gate.events.resumeAll).toHaveBeenCalledTimes(3);
+});
+
+it('keeps the busy checks before and after preparation and never resumes sources during shutdown', async () => {
+  const gate = await changeFixture();
+  gate.busy.mockReturnValueOnce(true);
+  expect(await gate.prepareChange('busy')).toBe(false);
+  expect(gate.ordinary.calls.some(call => call.method === 'update.prepare')).toBe(false);
+  gate.busy.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  expect(await gate.prepareChange('busy')).toBe(false);
+  expect(gate.events.pauseAll).not.toHaveBeenCalled();
+  gate.stopping.mockReturnValue(true);
+  await gate.resumeChange('busy');
+  expect(gate.ordinary.calls.at(-1)?.method).toBe('update.release');
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+});
+
+it('propagates a live release failure without reporting recovery', async () => {
+  const gate = await changeFixture();
+  expect(await gate.prepareChange('move')).toBe(true);
+  vi.spyOn(gate.ordinary, 'request').mockRejectedValueOnce(new Error('release failed'));
+  await expect(gate.resumeChange('move')).rejects.toThrow('release failed');
+  expect(gate.pa.calls.at(-1)?.method).toBe('update.release');
+  expect(gate.updating()).toBe(false);
+  expect(gate.recover).not.toHaveBeenCalled();
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+});
+
+it('does not clear a newer hold when an earlier release finishes after reconnection', async () => {
+  const gate = await changeFixture();
+  await gate.pa.shutdown();
+  const release = Promise.withResolvers<{ released: boolean }>();
+  vi.spyOn(gate.ordinary, 'request').mockReturnValueOnce(release.promise);
+  const earlier = gate.resumeChange('old');
+  await gate.pa.start();
+  expect(await gate.prepareChange('new')).toBe(true);
+  release.resolve({ released: false });
+  await earlier;
+  expect(gate.updating()).toBe(true);
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+  await gate.resumeChange('new');
+  expect(gate.events.resumeAll).toHaveBeenCalledOnce();
+});
+it.each([false,true])('keeps provider-configured production hosts lazy through reconnect (CLI=%s)', async hasCli => {
+  const {createRuntimeHosts} = await import('../src/runtime-hosts.js');
+  const hosts = createRuntimeHosts({
+    agents: hasCli ? [{...config('cli'),mainRuntime:'codex'}] : [],
+    configuration:{value:{llm:{providers:[{name:'configured'}]}}}, tools:{}, schedule:{}, catalog:{},
+    home:'/synthetic', store:{bindings:()=>[]}, operations:{pending:()=>[]}, modelSetup:{busy:false},
+    release:{kind:'source'}, reportError:(error:unknown)=>{throw error;}, stopping:()=>false, lifecycle:{ready:async()=>{}},
+  } as never);
+  const {runtime} = hosts;
+  const ordinary = new Host();
+  ordinary.available = false;
+  let starts = 0;
+  ordinary.start = async()=>{starts++;ordinary.available=true;};
+  runtime.partitions.get('ordinary')!.runtime = ordinary;
+  if (hasCli) runtime.partitions.get('cli-main')!.runtime = new Host();
+  await runtime.start();
+  await runtime.start();
+  expect(runtime.available).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  expect(starts).toBe(0);
+  await runtime.request('update.release',{});
+  expect(ordinary.calls).toEqual([]);
+  const wake = ordinary.start;
+  ordinary.start = async()=>{throw new Error('optional startup failed');};
+  await expect(runtime.request('model.setup.test',{})).rejects.toThrow('optional startup failed');
+  expect(runtime.available).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  await runtime.start();
+  ordinary.start = wake;
+  await runtime.request('model.setup.test',{});
+  expect(starts).toBe(1);
+  hosts.runningSessionsByPartition.get('ordinary')!.add('worker');
+  await runtime.start();
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(await hosts.reclaimDormantOrdinary()).toBe(false);
+  hosts.runningSessionsByPartition.get('ordinary')!.clear();
+  expect(await hosts.reclaimDormantOrdinary()).toBe(true);
+  await runtime.start();
+  expect(starts).toBe(1);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+});
+
+it.each(['relay', 'agent'])('overlaps cold PA launch once with ordinary onReady (%s first)', async first => {
+  const {runtime, ordinary, pa} = fixture(true);
+  const ready = Promise.withResolvers<void>();
+  const target = runtime.forAgent('pa');
+  const events: string[] = [];
+  ordinary.start = async () => {
+    events.push('ordinary');
+    await Promise.resolve();
+    ordinary.available = true;
+    await ready.promise;
+    events.push('ready');
+  };
+  pa.start = async () => {
+    events.push('pa');
+    await runtime.waitForStartup(target);
+    await runtime.personalModelSnapshot(target);
+    events.push('snapshot');
+    pa.available = true;
+  };
+  const relay = () => runtime.start(), agent = () => runtime.startAgent('pa');
+  const starts = first === 'relay' ? [relay(), agent()] : [agent(), relay()];
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(events).toEqual(['ordinary', 'pa']);
+  expect(runtime.availableFor('pa')).toBe(false);
+  await expect(runtime.request('configuration.prepare', {config: config('pa', true)})).rejects.toThrow('recovery pending');
+  ready.resolve();
+  await Promise.all(starts);
+  expect(events).toEqual(['ordinary', 'pa', 'ready', 'snapshot']);
+  expect(runtime.availableFor('pa')).toBe(true);
+});
+
+it('lets ordinary replay pending PA configuration without waiting for its own ready callback', async () => {
+  const {runtime, ordinary, pa} = fixture(true, true);
+  let launches = 0;
+  pa.start = async () => {
+    launches++;
+    await runtime.waitForStartup(runtime.forAgent('pa'));
+    await runtime.personalModelSnapshot(runtime.forAgent('pa'));
+    pa.available = true;
+  };
+  ordinary.start = async () => {
+    await Promise.resolve();
+    ordinary.available = true;
+    await runtime.request('configuration.prepare', {config: config('pa', true)});
+  };
+  await runtime.start();
+  expect(launches).toBe(1);
+  expect(pa.calls.map(call => call.method)).toEqual(['configuration.prepare']);
+});
+
+it.each(['relay', 'agent'])('keeps targeted PA startup independent of CLI failure (%s first)', async first => {
+  const runtime = new RuntimePartitions({
+    agents: [config('pa', true), {...config('cli'), mainRuntime: 'codex'}],
+    bindings: () => [], onError: error => {throw error;},
+    create: () => Object.assign(new Host(), {available: false}),
+  });
+  const pa = runtime.forAgent('pa');
+  let launches = 0;
+  pa.runtime.start = async () => {
+    launches++;
+    await runtime.waitForStartup(pa);
+    await runtime.personalModelSnapshot(pa);
+    (pa.runtime as Host).available = true;
+  };
+  runtime.forAgent('cli').runtime.start = async () => {throw new Error('CLI failed');};
+  const relay = () => runtime.start(), agent = () => runtime.startAgent('pa');
+  const calls = first === 'relay' ? [relay(), agent()] : [agent(), relay()];
+  const results = await Promise.allSettled(calls);
+  if (first === 'agent') results.reverse();
+  expect(results[0]).toMatchObject({status: 'rejected', reason: new Error('CLI failed')});
+  expect(results[1].status).toBe('fulfilled');
+  expect(runtime.availableFor('pa')).toBe(true);
+  expect(launches).toBe(1);
+});
+
+it('allows LAN move prepareChange on dormant or partially offline partitions without weakening NodeUpdater or leaking options', async () => {
+  // 1. Cold/dormant partitions (e.g. old LAN IP dead at startup): default fails, LAN move succeeds.
+  const cold = fixture(true);
+  const events = { pauseAll: vi.fn(async () => {}), resumeAll: vi.fn(async () => {}) };
+  const busy = vi.fn(() => false);
+  const resumeRecovery = vi.fn();
+  const coldGate = createChangeGate({
+    runtime: cold.runtime,
+    busy,
+    stopping: () => false,
+    events,
+    recover: vi.fn(async () => {}),
+    resumeRecovery,
+    admitted: action => action(),
+  });
+  expect(await coldGate.prepareChange('regular-update')).toBe(false);
+  await coldGate.resumeChange('regular-update');
+  expect(await coldGate.prepareChange('lan-move-cold', { allowUnavailablePartitions: true })).toBe(true);
+  expect(coldGate.updating()).toBe(true);
+  expect(events.pauseAll).toHaveBeenCalledOnce();
+  await coldGate.resumeChange('lan-move-cold');
+  expect(coldGate.updating()).toBe(false);
+  expect(resumeRecovery).toHaveBeenCalledTimes(2);
+
+  // 2. Partially degraded: PA offline, ordinary live -> LAN move forwards pure `{ operationId }` to live host only.
+  const gate = await changeFixture();
+  await gate.pa.shutdown();
+  expect(await gate.prepareChange('regular-degraded')).toBe(false);
+  await gate.resumeChange('regular-degraded');
+  expect(await gate.prepareChange('lan-move-degraded', { allowUnavailablePartitions: true })).toBe(true);
+  expect(gate.ordinary.calls.at(-1)).toEqual({ method: 'update.prepare', params: { operationId: 'lan-move-degraded' } });
+  await gate.resumeChange('lan-move-degraded');
+
+  // 3. Live partition busy (`ready: false`) still blocks LAN move.
+  gate.ordinary.result['update.prepare'] = { ready: false };
+  expect(await gate.prepareChange('lan-move-busy-host', { allowUnavailablePartitions: true })).toBe(false);
+  await gate.resumeChange('lan-move-busy-host');
+  expect(gate.updating()).toBe(false);
 });

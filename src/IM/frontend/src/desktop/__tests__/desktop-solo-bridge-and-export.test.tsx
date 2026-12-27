@@ -180,14 +180,28 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
           revision: modelsImported ? "rev-2" : "rev-1",
           services: [],
           models: modelsImported
-            ? [{ model: "deepseek-chat", display_name: "DeepSeek Chat", service: "deepseek", active: true }]
+            ? [{ provider: "deepseek", model: "deepseek/deepseek-chat", display_name: "DeepSeek Chat" }]
             : [],
           catalog: [],
-          default_model: modelsImported ? "deepseek-chat" : "",
+          main_runtimes: [
+            {
+              runtime: "codex",
+              display_name: "Codex CLI",
+              enabled: true,
+              available: true,
+              resolved_path: "/usr/local/bin/codex",
+              detail: "ready",
+              model_probe_status: "ready",
+              default_model: "gpt-5.4",
+              models: [{ id: "gpt-5.4", display_name: "GPT-5.4", is_default: true }],
+              checked_at: "2026-12-22T00:00:00Z",
+              auth_status: "authenticated",
+              ready_for_main: false,
+              unready_reason: "not_logged_in",
+            },
+          ],
+          default_model: modelsImported ? "deepseek/deepseek-chat" : "",
           workspace_base: "/tmp/ws",
-          catalog_error: null,
-          operation: null,
-          error: null,
         });
       }
       return Response.json({ items: [] });
@@ -196,6 +210,11 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     const user = userEvent.setup();
     renderRouter({ routes: appRoutes, initialEntries: ["/onboarding"], auth: TEAM_USER });
 
+    // With a CLI runtime present, explicitly select the CLI tab so step2Tab is locked to 'cli' before reusing Solo models.
+    await waitFor(() =>
+      expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true"),
+    );
+    await user.click(screen.getByTestId("onboarding-tab-cli"));
     const banner = await screen.findByTestId("onboarding-solo-models-banner");
     expect(banner).toHaveTextContent("检测到本机团队已配置模型服务（无需重新填写 API Key）");
     await user.click(within(banner).getByTestId("onboarding-import-solo-models-btn"));
@@ -209,6 +228,9 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
       body: { providers: ["deepseek"] },
     });
     expect(await screen.findByRole("heading", { name: "给你的个人助手起个名字" })).toBeInTheDocument();
+    // Returning to step 2 must show the API tab selected rather than staying stuck on CLI.
+    await user.click(screen.getByRole("button", { name: /上一步|返回/ }));
+    expect(await screen.findByTestId("onboarding-tab-api")).toHaveAttribute("aria-selected", "true");
   });
 
   it("clones ordinary Solo digital employees on /settings/agents with PA privacy notice and project scope tip", async () => {

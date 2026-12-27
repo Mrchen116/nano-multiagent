@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { access, constants, stat } from 'node:fs/promises';
-import { delimiter, isAbsolute, join, resolve, win32 } from 'node:path';
+import { delimiter, isAbsolute, resolve, win32 } from 'node:path';
+import type { ResolvedAcpWorkerLaunchConfig } from '@nano/product-contracts';
 
 const WINDOWS_EXTENSIONS = ['.exe', '.cmd', '.bat'] as const;
 
@@ -33,13 +35,14 @@ export async function findWindowsWorker(binary: string, searchPath: string): Pro
   if (!trimmed) return null;
   if (hasPathSeparator(trimmed)) {
     const resolved = resolve(trimmed);
-    if (await isFile(resolved)) return resolved;
+    // Prefer Windows executable extensions ahead of extensionless POSIX wrappers (e.g. npm shims).
     if (!hasWindowsExtension(resolved)) {
       for (const extension of WINDOWS_EXTENSIONS) {
         const candidate = resolved + extension;
         if (await isFile(candidate)) return candidate;
       }
     }
+    if (await isFile(resolved)) return resolved;
     return null;
   }
   const suffixes = hasWindowsExtension(trimmed) ? [''] : [...WINDOWS_EXTENSIONS];
@@ -122,7 +125,9 @@ export function buildSafeWindowsBatchSpawn(
       if (/["\r\n\0]/.test(value)) {
         throw new Error('Invalid Windows batch worker argument');
       }
-      return `"${value}"`;
+      // Double trailing backslashes so closing `"` is not parsed as an escaped literal quote by CommandLineToArgvW.
+      const escaped = value.replace(/(\\+)$/, '$1$1');
+      return `"${escaped}"`;
     })
     .join(' ');
   return {
@@ -132,4 +137,20 @@ export function buildSafeWindowsBatchSpawn(
     env: nextEnv,
     windowsVerbatimArguments: true,
   };
+}
+
+/** Canonical SHA-256 fingerprint for a resolved custom ACP worker launch configuration. */
+export function acpWorkerConfigFingerprint(launch: ResolvedAcpWorkerLaunchConfig): string {
+  const sortedEnv = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        id: launch.id,
+        command: launch.command,
+        args: launch.args,
+        mode: launch.mode ?? null,
+        env: sortedEnv,
+      }),
+    )
+    .digest('hex');
 }

@@ -6,7 +6,8 @@ import { canonicalAgentConfiguration } from '@nano/product-contracts/configurati
 import { NodeConfiguration } from '../src/configuration.js';
 import { holdFile } from './windows-file-lock.js';
 
-it.runIf(process.platform === 'win32')('retries workspace and home locks and resumes a partially detached deletion', async () => {
+// Two real lock holders must be ready before we can exercise rename failure and recovery.
+it.runIf(process.platform === 'win32')('retries workspace and home locks and resumes a partially detached deletion', { timeout: 30_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nano-directory-lock-'));
   const release: (() => Promise<void>)[] = [];
   try {

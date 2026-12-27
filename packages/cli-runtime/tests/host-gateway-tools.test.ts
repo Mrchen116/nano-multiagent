@@ -291,4 +291,81 @@ describe('Host tools/list', () => {
       { key: 'DEL_KEY', value: null },
     ]);
   });
+
+  it('validates dynamic_mcp(action="mount") mount_spec (mcp_http|mcp_stdio only) and target_binding via Zod and preserves ${credential:...} slim schemas', async () => {
+    const dynamicMcp = {
+      status: vi.fn(() => []),
+      describeTool: vi.fn(() => null),
+      callTool: vi.fn(async () => ({})),
+      mount: vi.fn(async () => ({ server_name: 'amap', tools: [] })),
+      unmount: vi.fn(async () => ({ status: 'unmounted' })),
+      listTools: vi.fn(() => []),
+    };
+    const { tools, call } = fixture({
+      personal: true,
+      credentials: {} as any,
+      dynamicMcp: dynamicMcp as any,
+      requestHumanApproval: async () => 'allowed-once',
+    });
+    const byName = new Map(tools.map(t => [t.name, t]));
+
+    // Verify ${credential:...} preserved (never ${slot:...}) and compact additionalProperties: true on folded objects
+    const ext = byName.get('external_credential')!;
+    const dmcp = byName.get('dynamic_mcp')!;
+    expect(JSON.stringify(ext)).toContain('${credential:');
+    expect(JSON.stringify(ext)).not.toContain('${slot:');
+    expect(JSON.stringify(dmcp)).toContain('${credential:');
+    expect(JSON.stringify(dmcp)).not.toContain('${slot:');
+    expect(ext.description).toContain('target_display');
+    expect((ext.inputSchema.properties as any).target_binding).toMatchObject({ type: 'object', additionalProperties: true });
+    expect((ext.inputSchema.properties as any).mount_spec).toMatchObject({ type: 'object', additionalProperties: true });
+    expect((dmcp.inputSchema.properties as any).mount_spec).toMatchObject({ type: 'object', additionalProperties: true });
+    expect((dmcp.inputSchema.properties as any).target_binding).toMatchObject({ type: 'object', additionalProperties: true });
+
+    const acp = (byName.get('node_management')!.inputSchema.properties as any).acp_worker;
+    expect(acp).toMatchObject({ type: 'object', additionalProperties: true });
+    expect(acp.description).toContain('env_updates');
+    const gmailDesc = (byName.get('propose_event_source')!.inputSchema.properties as any).draft.properties.gmail.description;
+    expect(gmailDesc).toContain('CATEGORY_PROMOTIONS');
+    expect(gmailDesc).toContain('replaces default');
+
+    // Invalid mount_spec: kind="cli" must be rejected by narrowed mcp_http|mcp_stdio Zod validation
+    const cliMountErr = await call('dynamic_mcp', {
+      action: 'mount',
+      mount_spec: { kind: 'cli', validation_patterns: {} },
+    });
+    expect(cliMountErr.isError).toBe(true);
+    expect(cliMountErr.content[0]?.text).toContain('Invalid dynamic_mcp.mount_spec');
+    expect(dynamicMcp.mount).not.toHaveBeenCalled();
+
+    // Invalid mount_spec: missing url_template for mcp_http
+    const missingUrlErr = await call('dynamic_mcp', {
+      action: 'mount',
+      mount_spec: { kind: 'mcp_http', server_name: 'amap' },
+    });
+    expect(missingUrlErr.isError).toBe(true);
+    expect(missingUrlErr.content[0]?.text).toContain('Invalid dynamic_mcp.mount_spec');
+    expect(dynamicMcp.mount).not.toHaveBeenCalled();
+
+    // Invalid target_binding
+    const badBindingErr = await call('dynamic_mcp', {
+      action: 'mount',
+      mount_spec: { kind: 'mcp_http', server_name: 'amap', url_template: 'https://mcp.amap.com/mcp?key=${credential:api_key}' },
+      target_binding: { kind: 'mcp_http', origin: 'not-a-url' },
+    });
+    expect(badBindingErr.isError).toBe(true);
+    expect(badBindingErr.content[0]?.text).toContain('Invalid dynamic_mcp.target_binding');
+    expect(dynamicMcp.mount).not.toHaveBeenCalled();
+
+    // Valid mount succeeds
+    const valid = await call('dynamic_mcp', {
+      action: 'mount',
+      mount_spec: { kind: 'mcp_http', server_name: 'amap', url_template: 'https://mcp.amap.com/mcp?key=${credential:api_key}' },
+      target_binding: { kind: 'mcp_http', origin: 'https://mcp.amap.com', path_prefix: '/mcp' },
+      consumer_id: 'amap-mcp',
+      credential_slot: 'api_key',
+    });
+    expect(valid.isError).toBeUndefined();
+    expect(dynamicMcp.mount).toHaveBeenCalledTimes(1);
+  });
 });

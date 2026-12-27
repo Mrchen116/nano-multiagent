@@ -4,6 +4,7 @@ import {ComputerHost} from './computer/host.js';
 import type {} from '@deepseek-ai/dsh-fs';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
 import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
+import { reviewGuardrailComputerUse, reviewGuardrailDisclosure, reviewGuardrailInput } from './guardrail-review.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
@@ -28,15 +29,16 @@ import type {} from '@deepseek-ai/dsh-jobs';
 import type {} from '@deepseek-ai/dsh-terminal';
 import { ColdLifecycleBarrier, type RuntimeLifecycle } from './runtime-lifecycle.js';
 import { UpdateBarrier } from './update-barrier.js';
-import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
+import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type ControlInput, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { RpcError, RpcPeer } from './rpc.js';
 import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
-import { isHumanSource, isIdleRestartNotice } from './input-source.js';
+import { isHumanSource, isIdleRestartNotice, isPrincipalSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
+import { shouldDeferProactiveNightly, type DreamingHandoffSnapshot } from '@nano/cli-runtime';
 import type {
   AgentConfiguration as ProductAgentConfiguration, PersonalAgentIdentity,
   RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage,
@@ -51,7 +53,8 @@ import { assembleAgentPrompt } from './prompt-assembly.js';
 import { TaskExecutionDriver } from './task-execution.js';
 import { TaskContextDriver } from './task-context.js';
 import { ProductBridge } from './product-bridge.js';
-import { skillCatalog } from './capabilities.js';
+import { discoverSkillCatalog, skillCatalog } from './capabilities.js';
+import { assessResidentCatalogEligibility, buildResidentTools, inspectAgentPluginsDirectory, ResidentToolTemplates } from './resident-catalog.js';
 import * as SelectedSkills from './capabilities.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { KnowledgeRuntime } from './knowledge/runtime.js';
@@ -87,7 +90,7 @@ import { DynamicMcpService } from './mcp/dynamic-mcp.js';
 
 /** Configuration accepted by the runtime, including partial inspection presets. */
 export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
-  | 'executionMode' | 'agentId' | 'agentHome' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'executionMode' | 'agentId' | 'agentHome' | 'sharedToolsRoot' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
   | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
   | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
   | 'extensions' | 'approval' | 'collaborationScope'
@@ -105,12 +108,14 @@ export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
 }
 
 /** Execution identity carried by the node/runtime connection. */
-export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {}
+export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {
+  ownerRef?: string;
+}
 type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; scheduledAt?: string; triggerKind?: 'manual' };
-    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
+    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; trackReceipt?: boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
   }
 }
 
@@ -174,6 +179,7 @@ export default class NanoRuntime {
     }});
     const liveAgents = new WeakSet<Agent>();
     const previewRoleHomes = new Map<string, string>();
+    const previewDirectContext = new Map<string, { contextBundleEnabled: boolean }>();
     let workers!: LocalWorkers;
     ctx.on('agent/inbox/inserted', ({agent, message}) => {
       if (!liveAgents.has(agent)) return;
@@ -266,6 +272,18 @@ export default class NanoRuntime {
         reason,
       });
     };
+    workers.onThreadConsumed = ({ rootId, workerId, threadTarget, bindingCreatedAt, messageIds }) => {
+      const binding = this.bindings.get(rootId);
+      if (!binding || !messageIds.length) return;
+      this.peer.notify('worker.thread.consumed', {
+        agentId: binding.agentId,
+        sessionId: rootId,
+        workerId,
+        threadTarget,
+        bindingCreatedAt,
+        messageIds,
+      });
+    };
     workers.onThreadBindingChanged = (rootId, workerId) => {
       const agentId = this.bindings.get(rootId)?.agentId;
       if (agentId) configurationService?.refreshTools(agentId, workerId);
@@ -328,8 +346,10 @@ export default class NanoRuntime {
     const beforeOwnerPlugin = inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1'
       ? () => ownerPluginLimit ??= this.peer.request('configuration.inspection.owner_plugin', {}).then(()=>{}) : undefined;
     ctx.plugin(ConfigurationScopes, {configurations:this.configurations, beforeOwnerPlugin,
-      changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId})});
-    const descendantReader = new DescendantReader(ctx);
+      changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId}),
+      directContextOverride: agentId => previewDirectContext.get(agentId)});
+    const descendantReader = new DescendantReader(ctx, async (root, child) =>
+      child.startsWith('dreaming-') ? (await knowledge).dreaming.maintenanceChild(root, child) : undefined);
     const boundRoot = (id: string): string | undefined => {
       let current: string | undefined = id;
       while (current) {
@@ -367,7 +387,7 @@ export default class NanoRuntime {
       if (!binding || this.configurations.get(`nano:${binding.agentId}:${binding.revision}`)?.mode !== 'global') return;
       this.peer.notify('session.work.changed', {sessionId:rootSessionId,rootSessionId,childId}, `session.work.changed:${childId}`);
     };
-    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
+    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
       const rootSessionId = boundRoot(sessionId);
       const session = ctx.sessions.get(SessionId(sessionId));
       if (session?.header.origin === 'subagent')
@@ -428,12 +448,26 @@ export default class NanoRuntime {
       return update.prepare(operationId);
     });
     this.peer.handle('update.release', value => update.release((value as { operationId: string }).operationId));
+    const boundOwnerOf = (agent: Agent) => {
+      const rootId = boundRoot(agent.id) ?? agent.id;
+      const bound = this.bindings.get(rootId);
+      const cfg = configurationService.forAgent(agent);
+      return bound?.ownerRef ?? cfg?.personal?.ownerId ?? bound?.ownerId;
+    };
+    const boundOwnerIdsOf = (agent: Agent): readonly string[] => {
+      const rootId = boundRoot(agent.id) ?? agent.id;
+      const bound = this.bindings.get(rootId);
+      const cfg = configurationService.forAgent(agent);
+      return [...new Set([bound?.ownerRef, cfg?.personal?.ownerId, bound?.ownerId].filter((v): v is string => typeof v === 'string' && v.trim().length > 0))];
+    };
     ctx.plugin(CcApproval);
     ctx.plugin(CodexApproval, {
       boundRoot: sessionId => {
         const root = boundRoot(sessionId);
         return root ? ctx.agents.get(SessionId(root)) : undefined;
       },
+      boundOwnerOf,
+      boundOwnerIdsOf,
       recordOwner: deletion ? (parent, child) => deletion.rememberReviewer(parent, child) : undefined,
     });
     const codex = new Promise<CodexApproval>(resolve => { ctx.inject(['codexApproval'], child => { resolve(child.codexApproval); }); });
@@ -443,6 +477,7 @@ export default class NanoRuntime {
         const role = await (await knowledge).documents.readRole(cfg);
         return role && 'content' in role && role.content && role.content.length <= 2000 ? role.content : undefined;
       },
+      boundOwnerOf,
     });
     const approval = new Promise<NanoApproval>(resolve => { ctx.inject(['nanoApproval'], child => { resolve(child.nanoApproval); }); });
     const configuration = new Promise<ConfigurationScopes>(resolve => { ctx.inject(['nanoConfiguration'], child => { configurationService = child.nanoConfiguration; resolve(configurationService); }); });
@@ -683,7 +718,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string;workOperationId?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
+      const config = value as { recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string;workOperationId?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels) || Array.isArray(config.acpWorkers)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels, config.acpWorkers);
       }
@@ -693,19 +728,14 @@ export default class NanoRuntime {
         if (!rootConfig) throw new Error('Missing root configuration for pinned DSH worker model');
         await history.pinSubagentModel(workerId, rootConfig, route);
       };
-      workers.onModelsObserved = (runtime, observedModels, defaultModel) => {
+      workers.onModelsObserved = (runtime, observedModels, defaultModel, configFingerprint) => {
         this.peer.notify('runtime.workers.models.observed', {
           runtime,
           models: observedModels,
           defaultModel,
+          ...(configFingerprint ? { configFingerprint } : {}),
         });
       };
-      if (inspection && config.inspectionCheckout) {
-        const {cwd,deadlineAt,requestId} = config.inspectionCheckout;
-        process.chdir(cwd);
-        if (requestId) process.env.NANO_CONFIGURATION_INSPECTION_REQUEST = requestId;
-        setInspectionDeadline(deadlineAt);
-      }
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
@@ -844,11 +874,26 @@ export default class NanoRuntime {
       if (!isolatedAgentHome && !catalogOnly && requested.agentHome) {
         previewRoleHomes.set(previewId, requested.agentHome);
       }
+      if (isolatedAgentHome) {
+        // Only the disposable home is known empty. The cwd can still declare extensions.
+        previewDirectContext.set(previewId, { contextBundleEnabled: true });
+      } else if (!catalogOnly) {
+        const previewAgentHome = resolveAgentHome(requested, cwd);
+        if (previewAgentHome) {
+          const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
+          if (pluginsCheck.kind === 'standard') {
+            previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled });
+          }
+        }
+      }
       observe('preview.start');
       try {
         inspectionAbort.signal.throwIfAborted();
+        // Registration starts mounting immediately. Catalog tools must see the schedule
+        // owner before mounting, or their order races computer_use registration.
+        if (catalogOnly) await this.cron.setEnabled(previewId, true);
         unregister = await ctx.agentPresets.register({ id: preset, plugins: [{ id: 'nano-agent-config', name: '@nano/dsh-integration/agent-config', config: { agentId: previewId } }] });
-        await this.cron.setEnabled(previewId, true);
+        if (!catalogOnly) await this.cron.setEnabled(previewId, true);
         handle = await ctx.agents.create({sessionId:SessionId(previewId),meta:{cwd,agentPreset:preset},signal:inspectionAbort.signal,
           agentOptions:{provider:config.provider,model:config.model,...(config.reasoningEffort?{reasoningEffort:ReasoningEffortId(config.reasoningEffort)}:{}),...(config.maxTokens!==undefined?{maxTokens:config.maxTokens}:{})},
           setup:async agentCtx => {await ctx.agentPresets.mount(agentCtx,preset);}});
@@ -887,21 +932,127 @@ export default class NanoRuntime {
           () => handle?.dispose(),
           () => unregister?.(),
           () => this.cron.disposeAgent(previewId,true),
-          ...(isolatedAgentHome ? [() => rm(isolatedAgentHome, { recursive: true, force: true })] : []),
+          ...(isolatedAgentHome ? [() => rm(isolatedAgentHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 })] : []),
+          ...(inspection && process.env.DSH_HOME
+            ? [() => rm(join(process.env.DSH_HOME!, 'sessions', previewId), { recursive: true, force: true, maxRetries: 6, retryDelay: 50 })]
+            : []),
         ]) {
           try {await dispose();} catch (error) {errors.push(error);}
         }
         this.configurations.delete(preset);
         previewRoleHomes.delete(previewId);
+        previewDirectContext.delete(previewId);
         observe(errors.length ? 'cleanup.error' : 'cleanup.done');
         if (errors.length) throw new AggregateError(errors,'Temporary preview cleanup failed');
       }
     };
+    const residentTemplates = new ResidentToolTemplates();
+    let residentModelReasoningCache: { key: string; map: Record<string, { default?: string; levels: string[] }> } | undefined;
+    const resolveModelReasoningMap = async (): Promise<Record<string, { default?: string; levels: string[] }>> => {
+      const configuredProviders = modelSetup.inspectionProviders;
+      if (!configuredProviders) return {};
+      const key = JSON.stringify(configuredProviders);
+      if (residentModelReasoningCache?.key === key) return residentModelReasoningCache.map;
+      const modelReasoning: Record<string, { default?: string; levels: string[] }> = {};
+      for (const [providerName, profile] of Object.entries(configuredProviders)) {
+        const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
+        if (!Array.isArray(declaredModels)) continue;
+        for (const item of declaredModels) {
+          if (typeof item?.id !== 'string' || !item.id) continue;
+          const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
+          if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+        }
+      }
+      residentModelReasoningCache = { key, map: modelReasoning };
+      return modelReasoning;
+    };
+    const resolveCatalog = async (
+      requested: AgentConfiguration,
+      cwd: string,
+      options: { freshDefaultWorkspace?: true; validationOnly?: boolean; residentOnly?: boolean } = {},
+    ): Promise<unknown> => {
+      assertPersonalConfiguration(requested);
+      if (inspection) {
+        return preview(requested, cwd, true, options.freshDefaultWorkspace, Boolean(options.validationOnly));
+      }
+      const started = Date.now();
+      const t0 = Date.now();
+      const scopes = await configuration;
+      const eligibility = await assessResidentCatalogEligibility(requested, cwd, scopes, options.freshDefaultWorkspace);
+      const eligibilityMs = Date.now() - t0;
+      if (!eligibility.eligible) {
+        process.stderr.write(`${JSON.stringify({
+          component: 'dsh.resident-catalog',
+          event: 'catalog.fallback',
+          agent_id: requested.agentId,
+          reason: eligibility.reason,
+          resident_only: Boolean(options.residentOnly),
+          validation_only: Boolean(options.validationOnly),
+          elapsed_ms: Date.now() - started,
+        })}\n`);
+        if (options.residentOnly) {
+          throw new RpcError(-32000, `Resident catalog ineligible: ${eligibility.reason}`, {
+            diagnostic_code: 'resident_catalog_ineligible',
+          });
+        }
+        return preview(requested, cwd, true, options.freshDefaultWorkspace, Boolean(options.validationOnly));
+      }
+      const timed = async <T>(fn: () => Promise<T>): Promise<{ value: T; ms: number }> => {
+        const start = Date.now();
+        return { value: await fn(), ms: Date.now() - start };
+      };
+      const [toolsRes, skillsRes, workflowsRes, reasoningRes] = await Promise.all([
+        timed(() => buildResidentTools(scopes, residentTemplates, requested, eligibility)),
+        timed(() => discoverSkillCatalog(ctx, requested, cwd)),
+        timed(() => options.validationOnly
+          ? Promise.resolve([])
+          : workflow.then(wf => wf
+              .catalogForConfig(requested, cwd, { isolatedPreviewHome: eligibility.isIsolatedPreviewHome })
+              .list()
+              .then(items => items.map(item => ({ name: item.name, description: item.meta.description }))))),
+        timed(() => options.validationOnly ? Promise.resolve({}) : resolveModelReasoningMap()),
+      ]);
+      const { tools, templateCacheHit } = toolsRes.value;
+      const skills = skillsRes.value;
+      const workflows = workflowsRes.value;
+      const modelReasoning = reasoningRes.value;
+      const catalog = {
+        tools,
+        skills,
+        workflows,
+        ...(Object.keys(modelReasoning).length > 0 ? { model_reasoning: modelReasoning } : {}),
+      };
+      process.stderr.write(`${JSON.stringify({
+        component: 'dsh.resident-catalog',
+        event: 'catalog.served',
+        mode: 'resident',
+        agent_id: requested.agentId,
+        tool_count: catalog.tools.length,
+        skill_count: catalog.skills.length,
+        workflow_count: catalog.workflows.length,
+        template_cache_hit: templateCacheHit,
+        validation_only: Boolean(options.validationOnly),
+        eligibility_ms: eligibilityMs,
+        tools_ms: toolsRes.ms,
+        skills_ms: skillsRes.ms,
+        workflows_ms: workflowsRes.ms,
+        reasoning_ms: reasoningRes.ms,
+        elapsed_ms: Date.now() - started,
+      })}\n`);
+      return catalog;
+    };
     handle('configuration.catalog', async value => {
-      const { agentId, cwd, config: candidate, freshDefaultWorkspace, validationOnly } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true; validationOnly?: boolean };
+      const { agentId, cwd, config: candidate, freshDefaultWorkspace, validationOnly, residentOnly } = value as {
+        agentId?: string;
+        cwd: string;
+        config?: AgentConfiguration;
+        freshDefaultWorkspace?: true;
+        validationOnly?: boolean;
+        residentOnly?: boolean;
+      };
       const config = candidate ?? [...this.configurations.values()].find(config => config.agentId === agentId);
       if (!config) throw new RpcError(-32004, 'Unknown product Agent');
-      return preview(config, cwd, true, freshDefaultWorkspace, Boolean(validationOnly));
+      return resolveCatalog(config, cwd, { freshDefaultWorkspace, validationOnly, residentOnly });
     });
     handle('plugins.manage', async value => {
       const command = value as import('./workspace-tools.js').PluginCommand & {agentId: string};
@@ -932,6 +1083,46 @@ export default class NanoRuntime {
       if (assembly.finish.kind !== 'stop' || blocks.some(block => block.type === 'tool-call')) throw new Error('Signature unavailable');
       return {text:blocks.filter(block => block.type === 'text').map(block => block.text).join('')};
     });
+    handle('runtime.oneshot_text', async value => {
+      const {agentId, revision, system, data, timeoutMs} = value as {
+        agentId: string; revision: string; system: string; data: string; timeoutMs?: number;
+      };
+      const config = this.configurations.get(`nano:${agentId}:${revision}`);
+      if (!config || config.revision !== revision)
+        throw new Error('Oneshot text unavailable');
+      lifecycle.assertEnabled(agentId);
+      const {provider, model, reasoningEffort} = config;
+      const clampedTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+        ? Math.min(55_000, Math.max(5_000, Math.trunc(timeoutMs)))
+        : 45_000;
+      const signal = AbortSignal.timeout(clampedTimeout);
+      let resolvedEffort = reasoningEffort ? ReasoningEffortId(reasoningEffort) : undefined;
+      try {
+        const info = await ctx.llm.resolveModelInfo(provider, model, signal);
+        const lowEffort = info.reasoning?.efforts.find(effort => effort.id === 'low')?.id
+          ?? info.reasoning?.defaultEffort
+          ?? info.reasoning?.efforts[0]?.id;
+        if (lowEffort) resolvedEffort = ReasoningEffortId(lowEffort);
+      } catch {
+        // Fallback to configured reasoningEffort when provider metadata lookup is unavailable.
+      }
+      const assembly = new BlockAssembler();
+      // Direct model call only. No Agent Loop, session, workspace prompt or tools.
+      for await (const chunk of ctx.llm.stream({
+        provider,
+        model,
+        system,
+        reasoningEffort: resolvedEffort,
+        messages: [{role: 'user', content: [{type: 'text', text: data}]}],
+        maxTokens: 2048,
+        signal,
+      })) assembly.push(chunk);
+      const blocks = assembly.blocks();
+      if (assembly.finish.kind !== 'stop' || blocks.some(block => block.type === 'tool-call')) {
+        throw new Error('Oneshot text unavailable');
+      }
+      return {text: blocks.filter(block => block.type === 'text').map(block => block.text).join('')};
+    });
     handle('configuration.role', async value => {
       const { agentId, agentHome, workspace, update } = value as { agentId: string; agentHome?: string; workspace?: string; update?: {content: string; version: string | null} };
       const config = [...this.configurations.values()].find(config => config.agentId === agentId);
@@ -950,6 +1141,13 @@ export default class NanoRuntime {
       return preview(config, cwd);
     });
     handle('knowledge.usage', async value => (await knowledge).usage((value as { agentId: string }).agentId));
+    handle('knowledge.dreaming.handoff.export', async value => ({
+      snapshot: await (await knowledge).dreaming.exportHandoff((value as { agentId: string }).agentId),
+    }));
+    handle('knowledge.dreaming.handoff.import', async value => {
+      const { agentId, snapshot } = value as { agentId: string; snapshot: DreamingHandoffSnapshot };
+      return (await knowledge).dreaming.importHandoff(agentId, snapshot);
+    });
     type WorkRead = {sessionId:string; launchHistoryCursor?:number; afterSeq?:number; replayFrom?:number; modelVersion?:string; stoppedRevision?:number};
     const disabling = new Map<string, Promise<{confirmed: boolean}>>();
     const workBinding = async ({sessionId, stoppedRevision}: WorkRead) => {
@@ -1050,7 +1248,11 @@ export default class NanoRuntime {
       } else {
         let catalog: {tools: {name: string}[]; skills: {name: string}[]};
         try {
-          catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true, previous ? undefined : input.freshDefaultWorkspace, true) as {tools: {name: string}[]; skills: {name: string}[]};
+          catalog = await resolveCatalog(
+            input.config,
+            input.config.workspace ?? previous?.workspace ?? process.cwd(),
+            { freshDefaultWorkspace: previous ? undefined : input.freshDefaultWorkspace, validationOnly: true, residentOnly: false },
+          ) as {tools: {name: string}[]; skills: {name: string}[]};
         } catch (error) {
           const diagnostic = error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data
             ? (error.data as { diagnostic_code?: unknown }).diagnostic_code
@@ -1203,7 +1405,7 @@ export default class NanoRuntime {
         const resumable = ['proactive_review','proactive_nightly','heartbeat','schedule','task-reminder',
           'task-recovery','task-context','task-notice','runtime-recovery'];
         if (live.status === 'running' && (!inputs.length || inputs.some(({data: {source}}) =>
-          !isHumanSource(source) && !(restart && source.kind === 'schedule') &&
+          !isPrincipalSource(source) && !(restart && source.kind === 'schedule') &&
           !(source.kind === 'nano-system' && (source.channel === 'inbox' || restart && resumable.includes(source.channel)))))) return busy;
         const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
         if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
@@ -1255,15 +1457,41 @@ export default class NanoRuntime {
       for (const ev of events) {
         const data = (ev.data ?? {}) as Record<string, unknown>;
         if (ev.type === 'user/message') {
-          const source=data.source as {kind?:string;channel?:string}|undefined;
-          if (source?.channel==='inbox' || !['user','nano-human'].includes(source?.kind ?? '')) continue;
+          const source = data.source as {
+            kind?: string;
+            channel?: string;
+            actorId?: string;
+            directHumanText?: string;
+            sender?: { name?: unknown; id?: unknown };
+            represents?: { id?: unknown; name?: unknown };
+          } | undefined;
+          if (source?.channel === 'inbox' || !['user', 'nano-human', 'nano-represented'].includes(source?.kind ?? '')) continue;
           const content = Array.isArray(data.content) ? data.content : [];
-          const txt = content
+          const contentTxt = content
             .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
             .map(p => (p.type === 'text' ? String(p.text ?? '') : `[${p.type}]`))
             .join(' ')
             .trim();
-          if (txt) lines.push(`User: ${txt}`);
+          const txt = contentTxt || (typeof source?.directHumanText === 'string' ? source.directHumanText.trim() : '');
+          if (txt) {
+            if (source?.kind === 'nano-represented') {
+              const paName = typeof source.sender?.name === 'string' && source.sender.name.trim()
+                ? source.sender.name.trim()
+                : (source.actorId ?? 'PA');
+              const repName = typeof source.represents?.name === 'string' && source.represents.name.trim()
+                ? source.represents.name.trim()
+                : undefined;
+              const repId = typeof source.represents?.id === 'string' && source.represents.id.trim()
+                ? source.represents.id.trim()
+                : undefined;
+              const repTag = repName && repId
+                ? `${repName} (${repId})`
+                : repName ?? repId ?? 'represented user';
+              lines.push(`PA (${paName}, representing ${repTag}): ${txt}`);
+            } else {
+              lines.push(`User: ${txt}`);
+            }
+          }
         } else if (ev.type === 'assistant/message') {
           const msg = (data.message ?? data) as { content?: Array<{ type: string; text?: string }> };
           const content = Array.isArray(msg.content) ? msg.content : [];
@@ -1483,7 +1711,13 @@ export default class NanoRuntime {
         const evidence=(await models).fallback.evidence(agent, inputId);
         const event=evidence.consumedSeq === undefined ? undefined : agent.session.eventAt(SessionSeq(evidence.consumedSeq));
         const message=event?.type === 'user/message' ? event.data : [...agent.inbox.nextStep,...agent.inbox.nextTurn].find(m=>m.id===inputId);
-        return message && 'nanoTeamChat' in message.source && message.source.nanoTeamChat ?
+        const trackDelivery = Boolean(
+          message && (
+            ('nanoTeamChat' in message.source && message.source.nanoTeamChat === true) ||
+            ('trackReceipt' in message.source && message.source.trackReceipt === true)
+          ),
+        );
+        return trackDelivery ?
           {...evidence,providerDelivered:await this.chatScope.delivered(sessionId,inputId)} : evidence;
       },
       'session.work.check': async input => {
@@ -1748,6 +1982,7 @@ export default class NanoRuntime {
         (await configuration).updateApprovalReviewer(value.reviewer);
         return { ok: true };
       },
+      'runtime.guardrail.updated': async () => ({ ok: true }),
       'runtime.clock.advance': async value => {
         if (!this.cron.isLogicalClock) throw new RpcError(-32002, 'Logical clock is not enabled on this runtime');
         if (value.nowMs < (this.logicalNowMs ?? 0)) throw new RpcError(-32602, 'Logical clock cannot move backwards');
@@ -1859,7 +2094,12 @@ export default class NanoRuntime {
       if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
       if (!agentId || !Number.isSafeInteger(revision) || !Array.isArray(knownSessionIds)) throw new Error('Invalid Agent deletion identity');
       const config = [...this.configurations.values()].find(item => item.agentId === agentId);
-      if (config?.personal || (!config && deletion.retiredRevision(agentId) !== revision)) throw new Error('Unknown ordinary product Agent');
+      const retired = deletion.retiredRevision(agentId);
+      if (config?.personal || (!config && retired !== revision && !disabling.has(agentId)))
+        throw new Error('Unknown ordinary product Agent');
+      // Cold CLI targets are absent from initialize.agents. Only the persisted fence can restore their stop.
+      if (!config && retired === revision && lifecycle.current(agentId).revision <= revision)
+        lifecycle.configure(agentId, {revision, disabled:true, disabledThroughRevision:revision});
       if (deleting.has(agentId)) throw new Error('Agent deletion is already in progress');
       deleting.add(agentId);
       try {
@@ -1890,12 +2130,20 @@ export default class NanoRuntime {
         (await workflow).forgetWorkChildren(ids);
         for (const id of ids) await catalogs.forget(id);
         await this.cron.disposeAgent(agentId, true);
-        for (const id of sessionIds) if (this.bindings.get(id)?.agentId === agentId) this.bindings.delete(id);
+        for (const id of sessionIds) {
+          if (this.bindings.get(id)?.agentId === agentId) this.bindings.delete(id);
+          if (this.historicalBindings.get(id)?.agentId === agentId) this.historicalBindings.delete(id);
+        }
         for (const [preset, item] of this.configurations) if (item.agentId === agentId) this.configurations.delete(preset);
         disabling.delete(agentId);
         return {purged: true, sessionIds};
       } finally { deleting.delete(agentId); }
     };
+    this.peer.handle('agent.deletion.history', async value => {
+      if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
+      const {agentId, bindings} = value as {agentId:string; bindings:SessionBinding[]};
+      return {sessionIds:await deletion.history(agentId, bindings)};
+    });
     this.peer.handle('agent.deletion.plan', value => removeAgentExecution(value, false));
     this.peer.handle('agent.deletion.purge', value => removeAgentExecution(value, true));
     handle('credential.handoff.submit_and_verify', async value => {
@@ -1959,10 +2207,28 @@ export default class NanoRuntime {
       const service = await redactionReady;
       return service.clearFromRemote(input);
     });
-    this.peer.handle('agent.disable', value => {
-      const {agentId, revision} = value as {agentId: string; revision: number};
+    handle('guardrail.review.input', async value => reviewGuardrailInput(ctx, value as ControlInput<'guardrail.review.input'>));
+    handle('guardrail.review.disclosure', async value => reviewGuardrailDisclosure(ctx, value as ControlInput<'guardrail.review.disclosure'>));
+    handle('guardrail.review.computer_use', async value => reviewGuardrailComputerUse(ctx, value as ControlInput<'guardrail.review.computer_use'>));
+    this.peer.handle('agent.disable', async value => {
+      const {agentId, revision, historicalBindings} = value as {
+        agentId: string; revision: number; historicalBindings?: SessionBinding[];
+      };
       if (deletion?.retiredRevision(agentId) === revision) return {confirmed: true};
-      if (![...this.configurations.values()].some(config => config.agentId === agentId)) throw new Error('Unknown product Agent');
+      const registered = [...this.configurations.values()].find(config => config.agentId === agentId);
+      if (historicalBindings?.length) {
+        if (!this.accepting || !deletion || registered?.personal) throw new Error('Scoped Agent deletion is unavailable');
+        // A CLI switch retires the product binding. Re-establish only witnessed native roots for stop/drain.
+        const witnessed = new Set(await deletion.history(agentId, historicalBindings));
+        const roots = historicalBindings.filter(binding => witnessed.has(binding.sessionId));
+        for (const binding of roots) {
+          const existing = this.bindings.get(binding.sessionId) ?? this.historicalBindings.get(binding.sessionId);
+          if (existing && existing.agentId !== agentId) throw new Error('Conflicting Agent ownership');
+        }
+        if (!roots.length && !registered) throw new Error('Unknown historical product Agent');
+        if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
+        for (const root of roots) this.bindings.set(root.sessionId, root);
+      } else if (!registered) throw new Error('Unknown product Agent');
       if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
       // Admission closes before the first await; shared services and B remain alive.
       lifecycle.configure(agentId, {revision, disabled: true, disabledThroughRevision: revision});
@@ -2101,7 +2367,10 @@ export default class NanoRuntime {
     const config = this.configurations.get(preset);
     if (config?.personal && (binding.ownerId !== config.personal.ownerId || binding.cwd !== config.workspace)) throw new RpcError(-32004, 'Personal Session must retain its owner and private workspace');
     if (!this.configurations.has(preset)) throw new RpcError(-32002, 'Unknown configuration revision');
-    this.bindings.set(binding.sessionId, binding);
+    const effectiveBinding = binding.ownerRef === undefined && previous?.ownerRef
+      ? { ...binding, ownerRef: previous.ownerRef }
+      : binding;
+    this.bindings.set(binding.sessionId, effectiveBinding);
     const agent = await this.owned.resolve(binding.sessionId, true);
     if (config?.mode === 'global') await this.interruptedWork.recover(agent, {agentId:binding.agentId,revision:this.lifecycle.current(binding.agentId).revision});
     await this.flush(agent);
@@ -2130,7 +2399,7 @@ export default class NanoRuntime {
     const agent = await this.agent(input.sessionId);
     const fallback = (await this.models).fallback;
     if (!fallback.nativeEvidence(agent, input.inputId).accepted) {
-      if (!['human', 'system'].includes(input.source.kind)) throw new RpcError(-32602, 'Invalid input source');
+      if (!['human', 'represented', 'system'].includes(input.source.kind)) throw new RpcError(-32602, 'Invalid input source');
       let content = await this.ctx.attachments.admitPromptContent(input.content);
       if (input.attachmentSources) await this.ctx.nanoTrajectoryAttachments.record(input.sessionId, content, input.attachmentSources);
       const config = this.configurations.get(agent.session.header.agentPreset!);
@@ -2150,7 +2419,7 @@ export default class NanoRuntime {
         const knowledgeSvc = await this.knowledgeRuntime;
         if (input.source.channel === 'proactive_nightly') {
           const ds = await knowledgeSvc.dreaming.nightlyStatus(config.agentId, this.clockNow());
-          if (!ds.completed && ds.failures < 3 && (ds.retryAt ?? 0) < ds.nightWindowEndAt) {
+          if (shouldDeferProactiveNightly(ds)) {
             void knowledgeSvc.dreaming.tick(config.agentId, this.clockNow()).catch(() => {});
             return { accepted: false, busy: true };
           }
@@ -2179,12 +2448,21 @@ export default class NanoRuntime {
       const source = {...input.source, admittedAt:this.clockNow(), lifecycle_revision: input.source.lifecycle_revision ?? input.lifecycle_revision ?? revision};
       // Host reminders must follow native schedule approval, evidence and reply routing.
       const schedule = source.kind === 'system' && source.channel === 'schedule' ? source.schedule : undefined;
-      const original = freezeMessage({ id: MessageId(input.inputId), role: 'user' as const, content,
-        source: schedule ? {
-          kind: 'schedule' as const, scheduleId: schedule.id, scheduledAt: schedule.scheduledAt,
-          ...(schedule.trigger === 'manual' ? { triggerKind: 'manual' as const } : {}),
-          lifecycle_revision: source.lifecycle_revision, admittedAt: source.admittedAt,
-        } : input.source.kind === 'human' ? { ...source, kind: 'user' as const } : { ...source, kind: 'nano-system' as const } });
+      const mappedSource = schedule
+        ? {
+            kind: 'schedule' as const,
+            scheduleId: schedule.id,
+            scheduledAt: schedule.scheduledAt,
+            ...(schedule.trigger === 'manual' ? { triggerKind: 'manual' as const } : {}),
+            lifecycle_revision: source.lifecycle_revision,
+            admittedAt: source.admittedAt,
+          }
+        : input.source.kind === 'human'
+          ? { ...source, kind: 'user' as const }
+          : input.source.kind === 'represented'
+            ? { ...source, kind: 'nano-represented' as const }
+            : { ...source, kind: 'nano-system' as const };
+      const original = freezeMessage({ id: MessageId(input.inputId), role: 'user' as const, content, source: mappedSource });
       const [message] = this.chatScope.queued(input.sessionId,original);
       if (!message || config?.collaborationScope === 'owner_only' && input.source.nanoTeamChat) return {accepted:false, withdrawn:true, durable:true};
       if (input.mode === 'inject' && isIdleRestartNotice(message.source)) {

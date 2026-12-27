@@ -1,3 +1,4 @@
+import * as XLSX from "xlsx";
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -11,6 +12,7 @@ import { ArtifactPanel } from "./artifact-panel";
 
 const desktopMocks = vi.hoisted(() => ({
   isDesktop: false,
+  platform: "darwin-arm64",
   status: vi.fn(),
   save: vi.fn(),
   cancel: vi.fn(),
@@ -25,8 +27,8 @@ vi.mock("../../../desktop/desktop-context", async original => ({
   ...(await original<typeof import("../../../desktop/desktop-context")>()),
   isDesktopClient: () => desktopMocks.isDesktop,
   getDesktopBootContext: () =>
-    desktopMocks.isDesktop ? { platform: "darwin-arm64", contextEpoch: "epoch-1" } : null,
-  getDesktopPlatform: () => (desktopMocks.isDesktop ? "darwin-arm64" : null),
+    desktopMocks.isDesktop ? { platform: desktopMocks.platform, contextEpoch: "epoch-1" } : null,
+  getDesktopPlatform: () => (desktopMocks.isDesktop ? desktopMocks.platform : null),
 }));
 
 vi.mock("../../../desktop/desktop-api", async () => {
@@ -68,6 +70,7 @@ function WorkspaceHarness({
 describe("Desktop downloaded attachment integration in Artifact Panel", () => {
   beforeEach(async () => {
     desktopMocks.isDesktop = true;
+    desktopMocks.platform = "darwin-arm64";
     desktopMocks.status.mockReset();
     desktopMocks.save.mockReset();
     desktopMocks.cancel.mockReset();
@@ -131,6 +134,36 @@ describe("Desktop downloaded attachment integration in Artifact Panel", () => {
 
     fireEvent.click(screen.getByTestId("artifact-downloaded-open"));
     await waitFor(() => expect(desktopMocks.act).toHaveBeenCalledWith("dl-1", "open"));
+  });
+
+  it.each([200, 409, 413])("previews downloaded Excel on Windows with local status %i", async status => {
+    desktopMocks.platform = "win32-x64";
+    const href = `/im/v1/conversations/conv-1/attachments/sheet-${status}`;
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Quarterly revenue"]]), "Budget");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    const saved = {
+      download_id: "dl-sheet",
+      file_name: "budget.xlsx",
+      path: "C:/Downloads/budget.xlsx",
+      byte_size: status === 413 ? 16 * 1024 * 1024 + 1 : bytes.byteLength,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+    desktopMocks.preview.mockResolvedValue(new Response(status === 200 ? bytes : null, { status }));
+    authFetchMock.mockResolvedValue(status === 409 ? new Response(bytes) : new Response(null, { status: 503 }));
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <WorkspaceHarness href={href} fileName={saved.file_name}
+          contentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      </ArtifactWorkspaceProvider>,
+    );
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "budget.xlsx · Preview" }));
+    await waitFor(() => expect(desktopMocks.preview).toHaveBeenCalledWith(href, "dl-sheet", "excel", expect.any(AbortSignal)));
+    expect(await screen.findByText(status === 413 ? /16 MB inline preview limit/ : "Quarterly revenue")).toBeTruthy();
+    expect(authFetchMock).toHaveBeenCalledTimes(status === 409 ? 1 : 0);
   });
 
   it("falls back to online authFetch when local copy returns 409", async () => {

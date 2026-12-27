@@ -1,0 +1,2249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>feat-1183 原型 · 节点管理页商业化重构</title>
+<style>
+  :root {
+    --im-bg: #f6f6f7;
+    --im-surface: #ffffff;
+    --im-surface-subtle: #fbfbfc;
+    --im-surface-2: #f5f4f8;
+    --im-hover: #f6f5fa;
+    --im-text: #30263e;
+    --im-text-muted: #6d6676;
+    --im-border: #e9e6ec;
+    --im-border-strong: #dad6e0;
+    --im-accent: #6b43d8;
+    --im-accent-2: #5732bf;
+    --im-accent-soft: #eee7fc;
+    --im-accent-border: #d1bff3;
+    --im-success: #20835d;
+    --im-success-soft: #e7f5ec;
+    --im-success-text: #1c6b4b;
+    --im-warning: #aa6b1d;
+    --im-warning-soft: #fff7e9;
+    --im-warning-border: #f0d7a7;
+    --im-danger: #c44747;
+    --im-danger-soft: #fef2f2;
+    --im-danger-border: #f5c6c6;
+    --im-font-sans: "Helvetica Neue", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --im-font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --demo-bar-bg: #1e192b;
+    --demo-accent: #f07d32;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    font-family: var(--im-font-sans);
+    color: var(--im-text);
+    background: var(--im-bg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ==================== Prototype Review Chrome (OUTSIDE product UI) ==================== */
+  .proto-chrome {
+    background: var(--demo-bar-bg);
+    color: #f4f1fa;
+    padding: 10px 16px;
+    border-bottom: 1px solid #352d4a;
+    flex-shrink: 0;
+    font-size: 12px;
+    z-index: 200;
+  }
+  .proto-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .proto-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .proto-badge {
+    background: var(--demo-accent);
+    color: #fff;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    letter-spacing: 0.02em;
+  }
+  .proto-title { font-weight: 650; font-size: 13px; color: #fff; }
+  .proto-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #c5bdd6;
+    font-size: 11.5px;
+  }
+  .proto-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .proto-swatch {
+    width: 11px; height: 11px; border-radius: 3px; display: inline-block;
+  }
+  .proto-swatch.existing { background: #6b6480; }
+  .proto-swatch.changed { border: 1.5px dashed var(--demo-accent); background: rgba(240,125,50,0.18); }
+  .proto-swatch.demo { background: var(--demo-accent); }
+
+  .proto-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255,255,255,0.09);
+  }
+  .proto-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .proto-group-label {
+    color: #a99ec2;
+    font-size: 11px;
+    margin-right: 2px;
+  }
+  .proto-divider {
+    width: 1px;
+    height: 16px;
+    background: rgba(255,255,255,0.16);
+    margin: 0 4px;
+  }
+  .proto-btn {
+    background: rgba(255,255,255,0.08);
+    color: #ece8f6;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px;
+    padding: 4px 9px;
+    font-size: 11.5px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .proto-btn:hover { background: rgba(255,255,255,0.15); }
+  .proto-btn.active {
+    background: var(--demo-accent);
+    border-color: var(--demo-accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .proto-btn.toggle-on {
+    border-color: var(--demo-accent);
+    color: #ffd5b8;
+    background: rgba(240,125,50,0.2);
+  }
+
+  .proto-decisions {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 7px;
+    color: #d8d2e8;
+    line-height: 1.55;
+    display: none;
+  }
+  .proto-decisions.open { display: block; }
+  .proto-decisions ul { margin: 4px 0 0; padding-left: 18px; }
+  .proto-decisions li { margin: 2px 0; }
+  .proto-decisions strong { color: #fff; }
+
+  /* Annotation outlines: zero layout shift using outline + outline-offset */
+  body.show-annotations [data-change] {
+    outline: 1.5px dashed var(--demo-accent);
+    outline-offset: 2px;
+    position: relative;
+  }
+  body.show-annotations [data-change]::after {
+    content: attr(data-change);
+    position: absolute;
+    top: -10px;
+    right: 8px;
+    background: var(--demo-accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 650;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 4px;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 30;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+  }
+
+  /* ==================== Real Crewden App Shell (Background Context) ==================== */
+  .app-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .app-rail {
+    width: 68px;
+    flex-shrink: 0;
+    background: #ffffff;
+    border-right: 1px solid var(--im-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 0;
+    gap: 6px;
+    user-select: none;
+  }
+  .rail-logo {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: #fff0b5;
+    color: var(--im-accent);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 16px;
+    margin-bottom: 10px;
+  }
+  .rail-item {
+    width: 52px;
+    padding: 7px 0;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    color: var(--im-text-muted);
+    font-size: 10.5px;
+    cursor: default;
+  }
+  .rail-item svg { width: 18px; height: 18px; }
+  .rail-spacer { flex: 1; }
+  .rail-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: #bce2f2;
+    color: #26495c;
+    font-weight: 700;
+    font-size: 13px;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 0 2.5px var(--im-accent);
+  }
+
+  /* Settings Center Shell (existing feat-1170 layout) */
+  .im-settings-center {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    background: var(--im-bg);
+  }
+  .im-settings-center-nav {
+    width: 224px;
+    flex-shrink: 0;
+    background: var(--im-surface-subtle);
+    border-right: 1px solid var(--im-border);
+    padding: 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+  }
+  .im-settings-center-title {
+    margin: 0;
+    padding: 0 10px;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .im-settings-nav-group { display: flex; flex-direction: column; gap: 2px; }
+  .im-settings-nav-group-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--im-text-muted);
+    padding: 4px 10px 5px;
+  }
+  .im-settings-nav-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    color: var(--im-text-muted);
+    text-decoration: none;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+  }
+  .im-settings-nav-item.static { cursor: default; opacity: 0.85; }
+  .im-settings-nav-item:not(.static):hover { background: #f0eff5; color: var(--im-text); }
+  .im-settings-nav-item.is-active {
+    background: rgba(107, 67, 216, 0.1);
+    color: var(--im-accent);
+    font-weight: 600;
+  }
+  .im-settings-nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .im-settings-nav-pill {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    line-height: 1.5;
+    color: var(--im-success-text);
+    background: var(--im-success-soft);
+  }
+  .im-settings-nav-pill.muted {
+    color: var(--im-text-muted);
+    background: #eef0f4;
+  }
+
+  .im-settings-center-body {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    position: relative;
+  }
+
+  /* ==================== NEW Commercial Nodes Surface ==================== */
+  .nodes-frame {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 32px 28px 64px;
+  }
+
+  .nodes-mobile-back {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    color: var(--im-text-muted);
+    font-size: 13px;
+    font-weight: 500;
+    background: none;
+    border: 0;
+    padding: 0 0 12px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .nodes-breadcrumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--im-text-muted);
+    font-size: 13px;
+    font-weight: 550;
+    background: none;
+    border: 0;
+    padding: 4px 8px 4px 2px;
+    margin: -4px 0 14px -2px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+    transition: color 0.12s, background 0.12s;
+  }
+  .nodes-breadcrumb svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .nodes-breadcrumb:hover { color: var(--im-accent); background: rgba(107, 67, 216, 0.06); }
+
+  .nodes-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
+  }
+  .nodes-header h1 {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+  }
+  .nodes-header-sub {
+    margin: 5px 0 0;
+    font-size: 13px;
+    color: var(--im-text-muted);
+  }
+  .nodes-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Buttons */
+  .n-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 9px;
+    border: 1px solid var(--im-border-strong);
+    background: #fff;
+    color: var(--im-text);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .n-btn:hover:not(:disabled) { background: var(--im-hover); }
+  .n-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .n-btn.primary {
+    background: var(--im-accent);
+    border-color: var(--im-accent);
+    color: #fff;
+  }
+  .n-btn.primary:hover:not(:disabled) { background: var(--im-accent-2); border-color: var(--im-accent-2); }
+  .n-btn.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--im-text-muted);
+    padding: 0 10px;
+  }
+  .n-btn.ghost:hover:not(:disabled) { background: var(--im-hover); color: var(--im-text); }
+  .n-btn.accent-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--im-accent);
+    padding: 0 10px;
+  }
+  .n-btn.accent-ghost:hover:not(:disabled) { background: var(--im-accent-soft); }
+  .n-btn.danger-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--im-danger);
+    padding: 0 10px;
+  }
+  .n-btn.danger-ghost:hover:not(:disabled) { background: var(--im-danger-soft); }
+  .n-btn.danger {
+    background: var(--im-danger);
+    border-color: var(--im-danger);
+    color: #fff;
+  }
+  .n-btn.sm { min-height: 31px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+  .n-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+
+  /* Chips & Status Dots */
+  .n-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    line-height: 1.45;
+    white-space: nowrap;
+  }
+  .n-chip.local { background: var(--im-accent-soft); color: var(--im-accent); }
+  .n-chip.online { background: var(--im-success-soft); color: var(--im-success-text); }
+  .n-chip.offline { background: #f0eff4; color: var(--im-text-muted); }
+  .n-chip.warn { background: var(--im-warning-soft); color: var(--im-warning); }
+  .n-chip.danger { background: var(--im-danger-soft); color: var(--im-danger); }
+  .n-chip.updating { background: var(--im-accent-soft); color: var(--im-accent); }
+  .n-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .n-dot.online { background: var(--im-success); }
+  .n-dot.offline { background: #9b95a6; }
+  .n-dot.warn { background: #d4891c; }
+  .n-dot.danger { background: var(--im-danger); }
+  .n-dot.updating { background: var(--im-accent); }
+
+  /* Unified Surface Card (flat, zero nested cards!) */
+  .n-card {
+    background: var(--im-surface);
+    border: 1px solid var(--im-border);
+    border-radius: 14px;
+    margin-bottom: 18px;
+  }
+  .n-card > :first-child { border-top-left-radius: 13px; border-top-right-radius: 13px; }
+  .n-card > :last-child { border-bottom-left-radius: 13px; border-bottom-right-radius: 13px; }
+  .n-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px 20px;
+    border-bottom: 1px solid var(--im-border);
+    flex-wrap: wrap;
+  }
+  .n-card-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    color: var(--im-text);
+  }
+  .n-card-sub {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--im-text-muted);
+  }
+  .n-card-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  /* Directory Rows (List View) */
+  .n-dir-item {
+    border-top: 1px solid var(--im-border);
+    transition: background 0.12s;
+  }
+  .n-dir-item:first-child { border-top: 0; }
+  .n-dir-item.is-local {
+    box-shadow: inset 3px 0 0 var(--im-accent);
+  }
+  .n-dir-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 20px;
+    cursor: pointer;
+  }
+  .n-dir-row:hover { background: var(--im-hover); }
+  .n-icon-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: var(--im-surface-2);
+    color: var(--im-text-muted);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .n-icon-badge.local {
+    background: var(--im-accent-soft);
+    color: var(--im-accent);
+  }
+  .n-icon-badge.online {
+    background: #f1eefb;
+    color: var(--im-accent);
+  }
+  .n-icon-badge svg { width: 20px; height: 20px; }
+
+  .n-dir-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .n-dir-title-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .n-dir-name {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--im-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .n-dir-meta {
+    display: flex;
+    align-items: center;
+    gap: 4px 10px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+    font-size: 12.5px;
+    color: var(--im-text-muted);
+  }
+  .n-meta-item {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .n-meta-sep { display: none; }
+  .n-rename-trigger {
+    border: 0;
+    background: transparent;
+    color: var(--im-text-muted);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 550;
+    padding: 3px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: color 0.12s, background 0.12s;
+  }
+  .n-rename-trigger:hover { color: var(--im-accent); background: var(--im-accent-soft); }
+  .n-status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 550;
+  }
+  .n-status-inline.online { color: var(--im-success-text); }
+  .n-status-inline.offline { color: var(--im-text-muted); }
+  .n-status-inline.warn { color: var(--im-warning); }
+  .n-status-inline.danger { color: var(--im-danger); }
+  .n-status-inline.updating { color: var(--im-accent); }
+
+  .n-dir-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .n-chevron {
+    color: #a49cb2;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+
+  /* Compact actionable callout strip inside list item (ONLY when actionable/alert!) */
+  .n-inline-band {
+    margin: 0 20px 14px 74px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--im-accent-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+  .n-inline-band.warn {
+    background: var(--im-warning-soft);
+    border: 1px solid var(--im-warning-border);
+    color: #7c4d10;
+  }
+  .n-inline-band.danger {
+    background: var(--im-danger-soft);
+    border: 1px solid var(--im-danger-border);
+    color: #9b2626;
+  }
+  .n-inline-band-copy { flex: 1; min-width: 180px; }
+  .n-inline-band-copy strong { font-weight: 650; margin-right: 6px; }
+
+  /* Standalone Callout Banner */
+  .n-banner {
+    padding: 14px 18px;
+    border-radius: 12px;
+    border: 1px solid var(--im-border);
+    background: var(--im-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .n-banner.warn {
+    background: var(--im-warning-soft);
+    border-color: var(--im-warning-border);
+  }
+  .n-banner.danger {
+    background: var(--im-danger-soft);
+    border-color: var(--im-danger-border);
+  }
+  .n-banner.soft {
+    background: #f6f3fd;
+    border-color: var(--im-accent-border);
+  }
+  .n-banner-copy { flex: 1; min-width: 220px; }
+  .n-banner-copy strong { display: block; font-size: 13.5px; font-weight: 650; }
+  .n-banner-copy p { margin: 3px 0 0; font-size: 12.5px; color: var(--im-text-muted); line-height: 1.5; }
+
+  /* Detail Hero Header (directly on canvas, crisp typographic hierarchy) */
+  .n-detail-hero {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
+  }
+  .n-detail-hero-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    min-width: 0;
+    flex: 1 1 320px;
+  }
+  .n-detail-hero-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+    background: var(--im-surface);
+    border: 1px solid var(--im-border);
+    color: var(--im-text-muted);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .n-detail-hero-icon.online {
+    background: var(--im-accent-soft);
+    border-color: transparent;
+    color: var(--im-accent);
+  }
+  .n-detail-hero-icon svg { width: 22px; height: 22px; }
+  .n-detail-hero-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .n-detail-hero h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+  }
+  .n-detail-hero-meta {
+    margin-top: 5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--im-text-muted);
+  }
+  .n-detail-hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+
+  /* Inline Rename Form */
+  .n-rename-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .n-input {
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid var(--im-border-strong);
+    background: #fff;
+    color: var(--im-text);
+    font-family: inherit;
+    font-size: 13.5px;
+    min-width: 210px;
+  }
+  .n-input:focus { outline: 2px solid var(--im-accent); outline-offset: 1px; border-color: var(--im-accent); }
+  .n-select {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--im-border-strong);
+    background: #fff;
+    color: var(--im-text);
+    font-family: inherit;
+    font-size: 13px;
+    width: 100%;
+    max-width: 440px;
+  }
+  .n-field-error {
+    width: 100%;
+    font-size: 12px;
+    color: var(--im-danger);
+    margin: 4px 0 0;
+  }
+
+  /* Flat Settings Row inside .n-card */
+  .n-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 15px 20px;
+    border-top: 1px solid var(--im-border);
+  }
+  .n-row:first-child { border-top: 0; }
+  .n-row-copy { flex: 1; min-width: 0; }
+  .n-row-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--im-text);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .n-row-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--im-text-muted);
+    line-height: 1.45;
+  }
+  .n-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* Switch */
+  .n-switch {
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    border: 0;
+    background: #d3cedc;
+    position: relative;
+    cursor: pointer;
+    transition: background 0.16s;
+    flex-shrink: 0;
+  }
+  .n-switch[aria-checked="true"] { background: var(--im-accent); }
+  .n-switch::after {
+    content: "";
+    position: absolute;
+    top: 2.5px;
+    left: 2.5px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    transition: transform 0.16s;
+  }
+  .n-switch[aria-checked="true"]::after { transform: translateX(18px); }
+
+  /* Engine Flat List (NO nested boxes!) */
+  .n-engine-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 20px;
+    border-top: 1px solid var(--im-border);
+    transition: background 0.12s;
+  }
+  .n-engine-row:first-child { border-top: 0; }
+  .n-engine-row:hover { background: var(--im-hover); }
+  .n-checkbox {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1.5px solid var(--im-border-strong);
+    background: #fff;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .n-checkbox[aria-checked="true"] {
+    background: var(--im-accent);
+    border-color: var(--im-accent);
+  }
+  .n-checkbox:disabled { opacity: 0.45; cursor: not-allowed; }
+  .n-engine-body { flex: 1; min-width: 0; }
+  .n-engine-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .n-engine-name { font-size: 13.5px; font-weight: 600; }
+  .n-code-tag {
+    font-family: var(--im-font-mono);
+    font-size: 11px;
+    color: var(--im-text-muted);
+    background: var(--im-surface-2);
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+  .n-engine-meta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--im-text-muted);
+    line-height: 1.45;
+  }
+  .n-engine-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Safety Review Sub-section inside Engine Card */
+  .n-guardrail-block {
+    padding: 16px 20px;
+    border-top: 1px solid var(--im-border);
+    background: #fcfbfd;
+  }
+  .n-guardrail-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .n-guardrail-copy { flex: 1 1 240px; min-width: 0; }
+  .n-guardrail-control { flex: 1 1 280px; display: flex; justify-content: flex-end; }
+  .n-zero-api {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--im-warning-soft);
+    border: 1px solid var(--im-warning-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+
+  /* Assistants List */
+  .n-assistant-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--im-border);
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .n-assistant-row:first-child { border-top: 0; }
+  .n-assistant-row:hover { background: var(--im-hover); }
+  .n-assistant-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--im-accent-soft);
+    color: var(--im-accent);
+    font-size: 13px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  /* Collapsible Advanced & Diagnostics */
+  .n-disclosure-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px 20px;
+    background: transparent;
+    border: 0;
+    font-family: inherit;
+    color: var(--im-text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .n-disclosure-head:hover { background: var(--im-hover); }
+  .n-disclosure-body {
+    border-top: 1px solid var(--im-border);
+  }
+  .n-env-row {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.4fr) auto;
+    gap: 8px;
+    padding: 8px 20px;
+    align-items: center;
+  }
+  .n-env-row input {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--im-border-strong);
+    font-family: var(--im-font-mono);
+    font-size: 12px;
+    min-width: 0;
+  }
+  .n-log-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 12px 20px 10px;
+  }
+  .n-log-viewer {
+    margin: 0 20px 16px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #1c1826;
+    color: #e2dcf0;
+    font-family: var(--im-font-mono);
+    font-size: 11.5px;
+    line-height: 1.65;
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+  .n-kv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 20px;
+    border-top: 1px solid var(--im-border);
+    font-size: 12.5px;
+  }
+  .n-kv-row:first-child { border-top: 0; }
+  .n-kv-key { color: var(--im-text-muted); }
+  .n-kv-val { font-family: var(--im-font-mono); font-size: 12px; color: var(--im-text); }
+
+  /* Sticky Contextual Save Bar (appears ONLY when dirty / error / just saved!) */
+  .n-save-bar {
+    position: sticky;
+    bottom: 16px;
+    z-index: 40;
+    margin-top: 8px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #271f36;
+    color: #fff;
+    box-shadow: 0 14px 36px -10px rgba(39, 31, 54, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .n-save-bar.saved {
+    background: var(--im-success-soft);
+    color: var(--im-success-text);
+    border: 1px solid #b8e3ca;
+    box-shadow: 0 8px 24px -10px rgba(32, 131, 93, 0.25);
+  }
+  .n-save-bar.error {
+    background: var(--im-danger-soft);
+    color: #9b2626;
+    border: 1px solid var(--im-danger-border);
+    box-shadow: 0 8px 24px -10px rgba(196, 71, 71, 0.22);
+  }
+  .n-save-bar-msg { flex: 1 1 240px; line-height: 1.45; }
+  .n-save-bar-actions { display: flex; align-items: center; gap: 8px; }
+  .n-save-bar .n-btn.on-dark {
+    background: rgba(255,255,255,0.12);
+    border-color: rgba(255,255,255,0.2);
+    color: #fff;
+  }
+  .n-save-bar .n-btn.on-dark:hover { background: rgba(255,255,255,0.2); }
+
+  /* Empty & Error State */
+  .n-empty-card {
+    background: var(--im-surface);
+    border: 1px dashed var(--im-border-strong);
+    border-radius: 14px;
+    padding: 52px 24px;
+    text-align: center;
+  }
+  .n-empty-card .n-icon-badge {
+    margin: 0 auto 14px;
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+  }
+  .n-empty-card h2 { margin: 0; font-size: 17px; font-weight: 650; }
+  .n-empty-card p { margin: 6px auto 20px; font-size: 13px; color: var(--im-text-muted); max-width: 380px; line-height: 1.6; }
+
+  /* Clean Connect / Recovery / Proxy Modal */
+  .n-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(34, 24, 54, 0.36);
+    backdrop-filter: blur(2px);
+    display: none;
+    place-items: center;
+    z-index: 150;
+    padding: 16px;
+  }
+  .n-modal-overlay.open { display: grid; }
+  .n-modal {
+    width: min(500px, 100%);
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    background: #fff;
+    border-radius: 16px;
+    border: 1px solid var(--im-border);
+    box-shadow: 0 24px 64px -16px rgba(34, 24, 54, 0.28);
+    padding: 22px 24px;
+  }
+  .n-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .n-modal-head h2 { margin: 0; font-size: 17px; font-weight: 650; }
+  .n-modal pre {
+    margin: 12px 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border);
+    font-family: var(--im-font-mono);
+    font-size: 12px;
+    overflow-x: auto;
+    color: var(--im-text);
+  }
+
+  /* Toast: layered top-right so it NEVER collides with bottom sticky save bar */
+  .n-toast {
+    position: fixed;
+    top: 108px;
+    right: 24px;
+    background: #271f36;
+    color: #fff;
+    padding: 9px 15px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 550;
+    z-index: 300;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.22);
+    display: none;
+    max-width: min(360px, calc(100vw - 32px));
+  }
+  .n-toast.open { display: block; }
+
+  /* ==================== Responsive: Narrow Desktop (900px) & Mobile (390px) ==================== */
+  @media (max-width: 1023px) {
+    .im-settings-center-nav { width: 196px; padding: 18px 10px; }
+    .im-settings-nav-pill { display: none; }
+    .nodes-frame { padding: 24px 20px 56px; }
+  }
+  @media (max-width: 767px) {
+    .app-rail, .im-settings-center-nav { display: none; }
+    .nodes-mobile-back { display: inline-flex; }
+    .nodes-frame { padding: 18px 16px 48px; }
+    .nodes-header h1 { font-size: 22px; }
+    .n-dir-row { padding: 14px 14px; align-items: flex-start; }
+    .n-dir-actions .n-btn.quick-agent { display: none; }
+    .n-inline-band { margin: 0 14px 12px 14px; }
+    .n-detail-hero-actions { width: 100%; }
+    .n-detail-hero-actions .n-btn { flex: 1 1 auto; }
+    .n-row, .n-engine-row, .n-card-head, .n-guardrail-block, .n-assistant-row, .n-disclosure-head { padding-left: 15px; padding-right: 15px; }
+    .n-guardrail-control { justify-content: flex-start; }
+    .n-env-row { grid-template-columns: 1fr; padding: 8px 15px; }
+  }
+</style>
+</head>
+<body class="show-annotations">
+
+<!-- ==================== Prototype Review Bar (OUTSIDE product UI) ==================== -->
+<header class="proto-chrome" aria-label="原型评审控制栏">
+  <div class="proto-top-row">
+    <div class="proto-brand">
+      <span class="proto-badge">原型 · feat-1183</span>
+      <span class="proto-title">节点管理页商业化重构</span>
+      <button type="button" class="proto-btn" id="btn-toggle-decisions">评审决策说明 ▾</button>
+    </div>
+    <div class="proto-legend">
+      <span class="proto-legend-item"><span class="proto-swatch existing"></span>现有背景</span>
+      <span class="proto-legend-item"><span class="proto-swatch changed"></span>本次新增/重构</span>
+      <span class="proto-legend-item"><span class="proto-swatch demo"></span>仅演示控件</span>
+    </div>
+  </div>
+  <div class="proto-decisions open" id="proto-decisions">
+    <strong>本原型用于判断以下 5 项设计决定（无关侧栏与创建助手页为静态背景，事件与持久化为本地模拟）：</strong>
+    <ul>
+      <li><strong>1. 统一紧凑节点目录（/settings/nodes）</strong>：桌面端本机节点置顶带「本机」标识与远端节点共享同一平铺列表，移除原列表内联 1299 行大卡片与无操作价值的「已更新 / 源码部署」灰紫提示条；未绑定与异账号仍由顶栏紧凑横幅承接。</li>
+      <li><strong>2. 全宽统一节点详情子页（/settings/nodes/:nodeId）</strong>：彻底替代 456px 右侧窄抽屉，保持设置中心左侧栏与顶部 <code>‹ 节点</code> 面包屑；本机与远端共享同一详情页骨架。</li>
+      <li><strong>3. 零嵌套扁平视觉节奏</strong>：白底外卡 + 单层 1px 分割线（执行引擎、浏览器集成、本机运行控制、可点击助手列表不再边框套边框），「高级与诊断」默认折叠，冲突态禁用不适用写操作。</li>
+      <li><strong>4. 上下文浮动保存条与分层轻提示</strong>：平时不占位；引擎/安全审核提示「免重启热生效」，环境变量切换「保存并重启生效」（有在途任务时二次确认）；轻提示位于右上角绝不遮挡底部保存条。</li>
+      <li><strong>5. 独立连接/恢复弹窗 & 多视口自洽</strong>：在 <code>1280×800</code>、<code>900×640</code>、<code>390×844</code> 均无溢出与按钮挤压。</li>
+    </ul>
+  </div>
+  <div class="proto-controls">
+    <div class="proto-group">
+      <span class="proto-group-label">场景（仅演示）:</span>
+      <button type="button" class="proto-btn active" data-scenario="desktop">Desktop（含本机节点）</button>
+      <button type="button" class="proto-btn" data-scenario="web">Web（纯远端节点）</button>
+      <button type="button" class="proto-btn" data-scenario="unbound">Desktop 未绑定本机</button>
+      <button type="button" class="proto-btn" data-scenario="foreign">Desktop 异账号</button>
+      <button type="button" class="proto-btn" data-scenario="empty">空态</button>
+      <button type="button" class="proto-btn" data-scenario="error">加载失败</button>
+    </div>
+    <span class="proto-divider"></span>
+    <div class="proto-group">
+      <span class="proto-group-label">分支模拟:</span>
+      <button type="button" class="proto-btn" id="btn-sim-zero-api">模拟零模型 API</button>
+      <button type="button" class="proto-btn" id="btn-sim-conflict">模拟本机配置冲突</button>
+      <button type="button" class="proto-btn" id="btn-sim-busy">模拟在途任务</button>
+      <button type="button" class="proto-btn" id="btn-sim-rename-fail">模拟改名失败</button>
+    </div>
+    <span class="proto-divider"></span>
+    <div class="proto-group">
+      <button type="button" class="proto-btn toggle-on" id="btn-toggle-annotations">标出本次新增：开</button>
+      <button type="button" class="proto-btn" id="btn-reset">重置演示</button>
+    </div>
+  </div>
+</header>
+
+<!-- ==================== Real Crewden App Shell ==================== -->
+<div class="app-shell">
+  <!-- Existing Left App Rail (static background) -->
+  <aside class="app-rail" aria-label="主导航（静态背景）">
+    <div class="rail-logo">C</div>
+    <div class="rail-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>聊天</span>
+    </div>
+    <div class="rail-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>同事</span>
+    </div>
+    <div class="rail-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>任务</span>
+    </div>
+    <div class="rail-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>智能体</span>
+    </div>
+    <div class="rail-spacer"></div>
+    <div class="rail-avatar" title="设置中心">J</div>
+  </aside>
+
+  <!-- Settings Center Shell (existing feat-1170 nav + updated /settings/nodes/:nodeId active state) -->
+  <div class="im-settings-center">
+    <nav class="im-settings-center-nav" aria-label="设置导航">
+      <h2 class="im-settings-center-title">设置</h2>
+      <div class="im-settings-nav-group">
+        <div class="im-settings-nav-group-label">个人与本机</div>
+        <button type="button" class="im-settings-nav-item static">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+          <span>账号与安全</span>
+        </button>
+        <button type="button" class="im-settings-nav-item static">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
+          <span>通用与桌面</span>
+        </button>
+        <button type="button" class="im-settings-nav-item is-active" id="nav-nodes-btn" data-change="详情子页保持高亮">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20M9 16v4m6-4v4"/></svg>
+          <span>节点</span>
+          <span class="im-settings-nav-pill" id="nav-online-pill">2 在线</span>
+        </button>
+        <button type="button" class="im-settings-nav-item static">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+          <span>模型</span>
+        </button>
+      </div>
+      <div class="im-settings-nav-group">
+        <div class="im-settings-nav-group-label">团队管理</div>
+        <button type="button" class="im-settings-nav-item static">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <span>团队与成员</span>
+        </button>
+        <button type="button" class="im-settings-nav-item static">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/></svg>
+          <span>存储容量</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Main Dynamic Content -->
+    <main class="im-settings-center-body" id="main-root"></main>
+  </div>
+</div>
+
+<!-- Connect / Recovery / Proxy Modal -->
+<div class="n-modal-overlay" id="modal-overlay" role="dialog" aria-modal="true">
+  <div class="n-modal" id="modal-content"></div>
+</div>
+
+<!-- Transient Toast -->
+<div class="n-toast" id="toast"></div>
+
+<script>
+const ICONS = {
+  monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20M9 16v4m6-4v4"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  chevRight: '<svg class="n-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
+  chevLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+  chrome: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8.2M8.97 13.75 4.8 6.5M15.03 13.75 10.9 20.9"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M6 18 18 6"/></svg>'
+};
+
+function initialState() {
+  return {
+    scenario: 'desktop', // desktop | web | unbound | foreign | empty | error
+    selectedNodeId: null, // null => /settings/nodes, string => /settings/nodes/:nodeId
+    simZeroApi: false,
+    simConflict: false,
+    simBusy: false,
+    simRenameFail: false,
+    foreignConfirmStep: false,
+    confirmBusyRestart: false,
+    editingRename: false,
+    renameDraft: '',
+    renameError: '',
+    advancedOpen: false,
+    logQuery: '',
+    dirtyEngines: false,
+    dirtyEnv: false,
+    saveStatus: null, // null | 'saved' | 'error'
+    saveMessage: '',
+    nodes: [
+      {
+        id: 'macbook-air',
+        name: 'macbook-air',
+        isLocal: true,
+        status: 'online', // online | stopped | offline | updating
+        version: '2.14.0',
+        lastSeen: '刚刚',
+        autostart: true,
+        proxyRoute: '跟随系统代理（当前直连）',
+        browserState: '待验证 · Default',
+        updateState: 'current', // current | available | source | offline
+        approvalModel: '',
+        engines: [
+          { id: 'dsh', name: '内置默认引擎', detail: '随客户端内置 · 已发现 11 个模型 · 默认 deepseek-v4-flash', available: true, enabled: true },
+          { id: 'codex', name: 'Codex CLI', detail: '/opt/homebrew/bin/codex · 已发现 9 个模型 · 默认 gpt-6.3-astra', available: true, enabled: true },
+          { id: 'claude', name: 'Claude Code', detail: '暂无法列出模型（仍可使用该引擎默认模型）', available: true, enabled: false },
+          { id: 'antigravity', name: 'Antigravity CLI', detail: '已发现 8 个模型 · 默认 gemini-4-neon', available: true, enabled: true },
+          { id: 'acp:kimi-cli', name: 'Kimi CLI', custom: true, mode: 'agent', detail: 'kimi-acp --stdio · 已发现 3 个模型', available: true, enabled: true }
+        ],
+        envVars: [
+          { key: 'PATH', value: '/opt/homebrew/bin:/usr/local/bin' }
+        ],
+        assistants: [
+          { id: 'a1', name: '禅', role: '全局助手' },
+          { id: 'a2', name: 'Nano Growth', role: '全局助手' },
+          { id: 'a3', name: '单禅', role: '单会话助手' },
+          { id: 'a4', name: 'GDev', role: '全局助手' }
+        ],
+        logs: [
+          '2026-12-27 03:18:11 [INFO] local-node ready (pid=48210, version=2.14.0)',
+          '2026-12-27 03:18:12 [INFO] worker probe ready: dsh(11), codex(9), antigravity(8), acp:kimi-cli(3)',
+          '2026-12-27 03:19:04 [INFO] im relay connected: wss://im.crewden.app/ws',
+          '2026-12-27 03:22:40 [WARN] claude model list timed out after 8s; fallback to engine default'
+        ]
+      },
+      {
+        id: 'mac-mini',
+        name: 'mac-mini',
+        isLocal: false,
+        status: 'online',
+        version: '2.13.4',
+        lastSeen: '刚刚',
+        browserState: '未连接',
+        updateState: 'available',
+        targetVersion: '2.14.0',
+        releaseNotes: '修复外部引擎长任务心跳恢复，提升并发稳定性。',
+        approvalModel: 'deepseek:deepseek-v4-flash',
+        engines: [
+          { id: 'dsh', name: '内置默认引擎', detail: '随客户端内置 · 已发现 11 个模型 · 默认 deepseek-v4-flash', available: true, enabled: true },
+          { id: 'codex', name: 'Codex CLI', detail: '已发现 9 个模型 · 默认 gpt-6.3-astra', available: true, enabled: true },
+          { id: 'claude', name: 'Claude Code', detail: '本机暂未安装', available: false, enabled: false },
+          { id: 'antigravity', name: 'Antigravity CLI', detail: '已发现 8 个模型 · 默认 gemini-4-neon', available: true, enabled: false }
+        ],
+        assistants: [
+          { id: 'a5', name: 'CI 巡检助手', role: '全局助手' },
+          { id: 'a6', name: '文档校对', role: '单会话助手' }
+        ]
+      },
+      {
+        id: 'studio-win',
+        name: 'JdeMacBook-Air-3.local',
+        isLocal: false,
+        status: 'offline',
+        version: '2.12.0',
+        lastSeen: '25 天前',
+        lastError: 'gateway disconnected',
+        browserState: '未连接',
+        updateState: 'offline',
+        approvalModel: '',
+        engines: [
+          { id: 'dsh', name: '内置默认引擎', detail: '离线，恢复在线后刷新最新状态', available: true, enabled: true }
+        ],
+        assistants: []
+      }
+    ]
+  };
+}
+
+let state = initialState();
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('open');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.remove('open'), 2200);
+}
+
+function visibleNodes() {
+  if (state.scenario === 'empty' || state.scenario === 'error') return [];
+  if (state.scenario === 'web') return state.nodes.map(n => ({ ...n, isLocal: false }));
+  if (state.scenario === 'unbound' || state.scenario === 'foreign') return state.nodes.filter(n => !n.isLocal);
+  return state.nodes;
+}
+
+function effectiveLocalStatus(node) {
+  if (node.isLocal && state.scenario === 'desktop' && state.simConflict) return 'conflict';
+  return node.status;
+}
+
+function statusMeta(node) {
+  const st = effectiveLocalStatus(node);
+  if (st === 'conflict') return { cls: 'danger', label: '配置冲突' };
+  if (st === 'updating') return { cls: 'updating', label: '正在更新' };
+  if (st === 'stopped') return { cls: 'offline', label: '已停止' };
+  if (st === 'online') return { cls: 'online', label: '在线' };
+  return { cls: 'offline', label: '离线' };
+}
+
+function updateNavPill() {
+  const list = visibleNodes();
+  const online = list.filter(n => effectiveLocalStatus(n) === 'online').length;
+  const pill = document.getElementById('nav-online-pill');
+  if (!list.length) {
+    pill.textContent = '0 在线';
+    pill.className = 'im-settings-nav-pill muted';
+  } else {
+    pill.textContent = `${online} 在线`;
+    pill.className = online > 0 ? 'im-settings-nav-pill' : 'im-settings-nav-pill muted';
+  }
+}
+
+function openNode(id) {
+  state.selectedNodeId = id;
+  state.editingRename = false;
+  state.renameError = '';
+  state.advancedOpen = false;
+  state.dirtyEngines = false;
+  state.dirtyEnv = false;
+  state.saveStatus = null;
+  render();
+  document.getElementById('main-root').scrollTop = 0;
+}
+
+function backToList() {
+  state.selectedNodeId = null;
+  state.editingRename = false;
+  state.dirtyEngines = false;
+  state.dirtyEnv = false;
+  state.saveStatus = null;
+  render();
+}
+
+function openModal(html) {
+  document.getElementById('modal-content').innerHTML = html;
+  document.getElementById('modal-overlay').classList.add('open');
+}
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+}
+
+function openConnectModal(node) {
+  const title = node ? `重新连接「${node.name}」` : '连接新节点';
+  const desc = node
+    ? '在这台设备上打开 Crewden Desktop 或运行下方恢复命令，节点上线后即可恢复工作。'
+    : '在需要运行助手的电脑或服务器上安装 Crewden，连接后即可在此统一管理。';
+  openModal(`
+    <div class="n-modal-head">
+      <h2>${title}</h2>
+      <button type="button" class="n-btn ghost sm" onclick="closeModal()" aria-label="关闭">${ICONS.close}</button>
+    </div>
+    <p style="margin:0;font-size:13px;color:var(--im-text-muted);line-height:1.6;">${desc}</p>
+    <pre>curl -fsSL https://im.crewden.app/install.sh | sh</pre>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+      <button type="button" class="n-btn" onclick="showToast('已复制安装命令');closeModal()">复制命令</button>
+      <button type="button" class="n-btn primary" onclick="closeModal()">完成</button>
+    </div>
+  `);
+}
+
+function openProxyModal() {
+  openModal(`
+    <div class="n-modal-head">
+      <h2>网络代理</h2>
+      <button type="button" class="n-btn ghost sm" onclick="closeModal()" aria-label="关闭">${ICONS.close}</button>
+    </div>
+    <p style="margin:0 0 14px;font-size:13px;color:var(--im-text-muted);line-height:1.6;">
+      统一管理桌面端与本机节点出站路线，修改后免重启立即热生效。
+    </p>
+    <div style="display:flex;gap:8px;margin-bottom:16px;">
+      <button type="button" class="n-btn primary sm" onclick="selectProxy('跟随系统代理（当前直连）')">跟随系统代理</button>
+      <button type="button" class="n-btn sm" onclick="selectProxy('手动代理（http://127.0.0.1:7890）')">手动代理</button>
+      <button type="button" class="n-btn sm" onclick="selectProxy('直接连接')">直接连接</button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;">
+      <button type="button" class="n-btn" onclick="closeModal()">关闭</button>
+    </div>
+  `);
+}
+
+window.selectProxy = function(route) {
+  const local = state.nodes.find(n => n.isLocal);
+  if (local) local.proxyRoute = route;
+  closeModal();
+  showToast('网络代理已更新（免重启生效）');
+  render();
+};
+
+function renderListView() {
+  const list = visibleNodes();
+  const onlineCount = list.filter(n => effectiveLocalStatus(n) === 'online').length;
+  const subText = list.length
+    ? `共 ${list.length} 个节点 · ${onlineCount} 个在线`
+    : '助手将在你连接的节点上运行';
+
+  let bodyHtml = '';
+
+  if (state.scenario === 'unbound') {
+    bodyHtml += `
+      <div class="n-banner soft" data-change="未绑定本机紧凑卡">
+        <div class="n-banner-copy">
+          <strong>当前电脑尚未连接为本机节点</strong>
+          <p>连接后可在本地运行助手与工作区，或继续仅在桌面端使用团队聊天。</p>
+        </div>
+        <button type="button" class="n-btn primary sm" onclick="state.scenario='desktop';syncDemoButtons();render();showToast('已连接本机节点')">连接本机节点</button>
+      </div>
+    `;
+  } else if (state.scenario === 'foreign') {
+    bodyHtml += `
+      <div class="n-banner warn" data-change="异账号两步转移确认卡">
+        <div class="n-banner-copy">
+          <strong>本机节点已绑定其他账号（alice@team）</strong>
+          <p>${state.foreignConfirmStep
+            ? '确认转移后将把本机设备改绑为当前账号并停止原账号的本机服务；原账号数据保留在原目录。'
+            : '当前仅使用团队聊天，未暴露或改动原账号的本机配置与工作区。'}</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${state.foreignConfirmStep
+            ? `<button type="button" class="n-btn sm" onclick="state.foreignConfirmStep=false;render()">取消</button>
+               <button type="button" class="n-btn danger sm" onclick="state.foreignConfirmStep=false;state.scenario='desktop';syncDemoButtons();render();showToast('已二次确认并转移本机节点归属')">确认整机转移</button>`
+            : `<button type="button" class="n-btn sm" onclick="state.foreignConfirmStep=true;render()">切换绑定为当前账号…</button>`}
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.scenario === 'error') {
+    bodyHtml += `
+      <div class="n-empty-card">
+        <div class="n-icon-badge">${ICONS.monitor}</div>
+        <h2>暂时无法加载节点列表</h2>
+        <p>请检查网络连接后重试。</p>
+        <button type="button" class="n-btn primary" onclick="state.scenario='desktop';render()">重试</button>
+      </div>
+    `;
+  } else if (list.length === 0) {
+    bodyHtml += `
+      <div class="n-empty-card">
+        <div class="n-icon-badge local">${ICONS.monitor}</div>
+        <h2>还没有连接的节点</h2>
+        <p>在你的 Mac、Windows 或 Linux 设备上安装并连接 Crewden，助手就能开始工作。</p>
+        <button type="button" class="n-btn primary" onclick="openConnectModal()">${ICONS.plus} 连接第一个节点</button>
+      </div>
+    `;
+  } else {
+    const rowsHtml = list.map((node, idx) => {
+      const st = statusMeta(node);
+      const isOnline = effectiveLocalStatus(node) === 'online';
+      const isStopped = effectiveLocalStatus(node) === 'stopped';
+      const isConflict = effectiveLocalStatus(node) === 'conflict';
+      const assistantsText = node.assistants.length ? `${node.assistants.length} 位助手` : '暂无助手';
+      const metaParts = [
+        `<span class="n-status-inline ${st.cls}"><span class="n-dot ${st.cls}"></span>${st.label}</span>`,
+        `<span class="n-meta-sep">·</span><span>${assistantsText}</span>`,
+        `<span class="n-meta-sep">·</span><span>v${node.version}</span>`
+      ];
+      if (node.status === 'offline' && !node.isLocal) {
+        metaParts.push(`<span class="n-meta-sep">·</span><span>上次在线 ${node.lastSeen}</span>`);
+      }
+
+      let actionHtml = '';
+      if (isOnline) {
+        actionHtml = `<button type="button" class="n-btn sm quick-agent" onclick="event.stopPropagation();showToast('前往 ${node.name} 新建助手')">${ICONS.plus} 新建助手</button>`;
+      } else if (isStopped && node.isLocal) {
+        actionHtml = `<button type="button" class="n-btn primary sm" onclick="event.stopPropagation();toggleLocalRun('${node.id}', true)">启动</button>`;
+      } else if (node.status === 'offline' && !node.isLocal) {
+        actionHtml = `<button type="button" class="n-btn accent-ghost sm" onclick="event.stopPropagation();openConnectModal(findNode('${node.id}'))">重新连接</button>`;
+      }
+
+      // Actionable band ONLY when update available or conflict (NO neutral "已更新 / 源码部署" boxes!)
+      let bandHtml = '';
+      if (isConflict) {
+        bandHtml = `
+          <div class="n-inline-band danger" onclick="event.stopPropagation()">
+            <div class="n-inline-band-copy">
+              <strong>配置冲突 · 无法启动</strong>检测到另一份配置的本地节点仍在运行，请进入详情排查。
+            </div>
+            <button type="button" class="n-btn sm" onclick="openNode('${node.id}')">查看详情</button>
+          </div>
+        `;
+      } else if (node.updateState === 'available' && isOnline) {
+        bandHtml = `
+          <div class="n-inline-band" onclick="event.stopPropagation()">
+            <div class="n-inline-band-copy">
+              <strong>新版本 v${node.targetVersion} 可用</strong>${node.releaseNotes}
+            </div>
+            <button type="button" class="n-btn primary sm" onclick="startDemoUpdate('${node.id}')">更新</button>
+          </div>
+        `;
+      } else if (node.status === 'updating') {
+        bandHtml = `
+          <div class="n-inline-band" onclick="event.stopPropagation()">
+            <div class="n-inline-band-copy">
+              <strong>正在更新至 v${node.targetVersion}…</strong>新版本就绪后自动平滑切换，不中断当前任务。
+            </div>
+            <button type="button" class="n-btn sm" onclick="cancelDemoUpdate('${node.id}')">取消</button>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="n-dir-item ${node.isLocal ? 'is-local' : ''}">
+          <div class="n-dir-row" role="button" tabindex="0" onclick="openNode('${node.id}')" onkeydown="if(event.key==='Enter')openNode('${node.id}')">
+            <div class="n-icon-badge ${node.isLocal ? 'local' : isOnline ? 'online' : ''}">${ICONS.monitor}</div>
+            <div class="n-dir-main">
+              <div class="n-dir-title-line">
+                <span class="n-dir-name">${node.name}</span>
+                ${node.isLocal ? '<span class="n-chip local">本机</span>' : ''}
+              </div>
+              <div class="n-dir-meta">${metaParts.join('')}</div>
+            </div>
+            <div class="n-dir-actions">
+              ${actionHtml}
+              ${ICONS.chevRight}
+            </div>
+          </div>
+          ${bandHtml}
+        </div>
+      `;
+    }).join('');
+
+    bodyHtml += `<section class="n-card" aria-label="节点列表" data-change="统一目录卡（本机置顶、去噪音条）">${rowsHtml}</section>`;
+  }
+
+  return `
+    <div class="nodes-frame">
+      <button type="button" class="nodes-mobile-back" onclick="showToast('返回「我的」')">‹ 我的</button>
+      <header class="nodes-header">
+        <div>
+          <h1>节点</h1>
+          <p class="nodes-header-sub">${subText}</p>
+        </div>
+        <div class="nodes-header-actions">
+          <button type="button" class="n-btn primary" onclick="openConnectModal()">${ICONS.plus} 连接节点</button>
+        </div>
+      </header>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+function renderDetailView(node) {
+  const st = statusMeta(node);
+  const isLocal = node.isLocal && state.scenario === 'desktop';
+  const isOnline = effectiveLocalStatus(node) === 'online';
+  const isStopped = effectiveLocalStatus(node) === 'stopped';
+  const isConflict = effectiveLocalStatus(node) === 'conflict';
+  const enabledCount = node.engines.filter(e => e.enabled).length;
+
+  const writeLocked = isConflict || (!isOnline && !isLocal);
+  const renameDisabled = isConflict || (!isOnline && !isLocal);
+
+  let heroTitleBlock = '';
+  if (state.editingRename && !renameDisabled) {
+    heroTitleBlock = `
+      <form class="n-rename-form" onsubmit="event.preventDefault();submitRename('${node.id}')">
+        <input class="n-input" id="rename-input" value="${state.renameDraft.replace(/"/g, '&quot;')}" aria-label="节点名称" placeholder="输入节点名称" />
+        <button type="submit" class="n-btn primary sm">保存</button>
+        <button type="button" class="n-btn sm" onclick="state.editingRename=false;state.renameError='';render()">取消</button>
+        ${state.renameError ? `<p class="n-field-error" role="alert">${state.renameError}</p>` : ''}
+      </form>
+    `;
+  } else {
+    heroTitleBlock = `
+      <div class="n-detail-hero-title-row">
+        <h1>${node.name}</h1>
+        ${isLocal ? '<span class="n-chip local">本机</span>' : ''}
+        <span class="n-chip ${st.cls}"><span class="n-dot ${st.cls}"></span>${st.label}</span>
+        ${!renameDisabled ? `<button type="button" class="n-rename-trigger" onclick="startRename('${node.id}')">重命名</button>` : ''}
+      </div>
+    `;
+  }
+
+  let heroActions = '';
+  if (isLocal) {
+    if (isOnline) {
+      heroActions = `
+        <button type="button" class="n-btn sm" onclick="showToast('正在平滑重启本机节点…')">重启</button>
+        <button type="button" class="n-btn sm" onclick="toggleLocalRun('${node.id}', false)">停止</button>
+        <button type="button" class="n-btn primary sm" onclick="showToast('前往新建助手')">${ICONS.plus} 新建助手</button>
+      `;
+    } else {
+      heroActions = `
+        <button type="button" class="n-btn primary sm" ${isConflict ? 'disabled' : ''} onclick="toggleLocalRun('${node.id}', true)">启动</button>
+      `;
+    }
+  } else if (isOnline) {
+    heroActions = `<button type="button" class="n-btn primary sm" onclick="showToast('前往新建助手')">${ICONS.plus} 新建助手</button>`;
+  } else {
+    heroActions = `<button type="button" class="n-btn primary sm" onclick="openConnectModal(findNode('${node.id}'))">重新连接</button>`;
+  }
+
+  let alertBlock = '';
+  if (isConflict) {
+    alertBlock += `
+      <div class="n-banner danger" role="alert">
+        <div class="n-banner-copy">
+          <strong>检测到另一份配置的本地节点仍在运行，无法启动当前配置节点</strong>
+          <p>请先停止正在运行的旧节点（配置路径：<code>/Users/demo/.nanoassistant/other/config.yaml</code>），随后点击重新检查。</p>
+        </div>
+        <button type="button" class="n-btn sm" onclick="state.simConflict=false;syncDemoButtons();render();showToast('已重新检查，冲突已解除')">重新检查</button>
+      </div>
+    `;
+  }
+  if (node.updateState === 'available' && isOnline) {
+    alertBlock += `
+      <div class="n-banner soft">
+        <div class="n-banner-copy">
+          <strong>新版本 v${node.targetVersion} 可用</strong>
+          <p>${node.releaseNotes}</p>
+        </div>
+        <button type="button" class="n-btn primary sm" onclick="startDemoUpdate('${node.id}')">立即更新</button>
+      </div>
+    `;
+  } else if (node.status === 'offline' && !isLocal) {
+    alertBlock += `
+      <div class="n-banner warn">
+        <div class="n-banner-copy">
+          <strong>节点当前离线</strong>
+          <p>恢复在线后可创建助手、调整执行引擎或刷新可用模型。</p>
+        </div>
+        <button type="button" class="n-btn sm" onclick="openConnectModal(findNode('${node.id}'))">重新连接</button>
+      </div>
+    `;
+  }
+
+  const localControlsCard = isLocal ? `
+    <section class="n-card" data-change="本机运行控制（单层行，去嵌套）">
+      <div class="n-row">
+        <div class="n-row-copy">
+          <div class="n-row-title">开机登录自启</div>
+          <div class="n-row-sub">登录电脑后自动在后台运行本机节点，即时生效</div>
+        </div>
+        <div class="n-row-actions">
+          <button type="button" class="n-switch" role="switch" aria-checked="${node.autostart}" ${isConflict ? 'disabled' : ''} aria-label="开机登录自启" onclick="toggleAutostart('${node.id}')"></button>
+        </div>
+      </div>
+      <div class="n-row">
+        <div class="n-row-copy">
+          <div class="n-row-title">网络代理</div>
+          <div class="n-row-sub">${node.proxyRoute}</div>
+        </div>
+        <div class="n-row-actions">
+          <button type="button" class="n-btn sm" onclick="openProxyModal()">配置网络代理</button>
+        </div>
+      </div>
+    </section>
+  ` : '';
+
+  const browserCard = isOnline || isLocal ? `
+    <section class="n-card">
+      <div class="n-row">
+        <div class="n-icon-badge online">${ICONS.chrome}</div>
+        <div class="n-row-copy">
+          <div class="n-row-title">
+            <span>你的 Chrome</span>
+            <span class="n-chip ${node.browserState.startsWith('未') ? 'offline' : 'online'}">${node.browserState}</span>
+          </div>
+          <div class="n-row-sub">${node.browserState.startsWith('未') ? '连接日常 Chrome 后，助手可复用已登录网页会话；未连接时使用独立浏览器。' : '连接已保存，助手首次使用日常浏览器时自动验证。'}</div>
+        </div>
+        <div class="n-row-actions">
+          <button type="button" class="n-btn sm" ${isConflict ? 'disabled' : ''} onclick="toggleChrome('${node.id}')">${node.browserState.startsWith('未') ? '连接 Chrome' : '管理'}</button>
+        </div>
+      </div>
+    </section>
+  ` : '';
+
+  const enginesHtml = node.engines.map(eng => `
+    <div class="n-engine-row">
+      <button type="button" class="n-checkbox" role="checkbox" aria-checked="${eng.enabled}" ${writeLocked ? 'disabled' : ''} aria-label="${eng.name}" onclick="toggleEngine('${node.id}','${eng.id}')">${eng.enabled ? '✓' : ''}</button>
+      <div class="n-engine-body">
+        <div class="n-engine-top">
+          <span class="n-engine-name">${eng.name}</span>
+          ${eng.custom ? `<span class="n-code-tag">${eng.id}</span>` : ''}
+          ${eng.mode ? `<span class="n-chip local">模式: ${eng.mode}</span>` : ''}
+        </div>
+        <div class="n-engine-meta">${eng.detail}</div>
+      </div>
+      <div class="n-engine-right">
+        ${eng.custom ? `<button type="button" class="n-btn ghost sm" ${writeLocked ? 'disabled' : ''} onclick="showToast('编辑 ${eng.name}')">编辑</button><button type="button" class="n-btn danger-ghost sm" ${writeLocked ? 'disabled' : ''} onclick="deleteAcp('${node.id}','${eng.id}')">删除</button>` : ''}
+        <span class="n-chip ${eng.available ? 'online' : 'offline'}">${eng.available ? '可用' : '未安装'}</span>
+      </div>
+    </div>
+  `).join('');
+
+  const guardrailHtml = state.simZeroApi ? `
+    <div class="n-zero-api">
+      <div>
+        <strong>未启用独立 AI 安全审核（未配置模型 API）</strong>
+        <div style="color:var(--im-text-muted);margin-top:2px;">协作防泄密或电脑操作把关可在「模型」中添加轻量 API 自动开启。</div>
+      </div>
+      <button type="button" class="n-btn sm" onclick="showToast('前往「模型」添加轻量 API（返回时自动回到此节点详情）')">前往「模型」添加</button>
+    </div>
+  ` : `
+    <div class="n-guardrail-row">
+      <div class="n-guardrail-copy">
+        <div class="n-row-title">安全审核模型</div>
+        <div class="n-row-sub">用于对外协作防泄密复查与电脑操作自动把关，对内置及全部外部引擎生效。</div>
+      </div>
+      <div class="n-guardrail-control">
+        <select class="n-select" ${writeLocked ? 'disabled' : ''} onchange="changeApproval('${node.id}', this.value)" aria-label="安全审核模型">
+          <option value="" ${node.approvalModel === '' ? 'selected' : ''}>自动选择（节点默认模型）</option>
+          <option value="deepseek:deepseek-v4-flash" ${node.approvalModel === 'deepseek:deepseek-v4-flash' ? 'selected' : ''}>deepseek:deepseek-v4-flash</option>
+          <option value="codexOAuth:gpt-6-luna" ${node.approvalModel === 'codexOAuth:gpt-6-luna' ? 'selected' : ''}>codexOAuth:gpt-6-luna</option>
+        </select>
+      </div>
+    </div>
+  `;
+
+  const enginesCard = `
+    <section class="n-card" data-change="全宽执行引擎与安全审核（扁平分割线）">
+      <div class="n-card-head">
+        <div>
+          <h2 class="n-card-title">执行引擎与安全审核</h2>
+          <p class="n-card-sub">勾选允许此节点助手使用的引擎（至少保留 1 项），修改免重启即时生效。</p>
+        </div>
+        <div class="n-card-head-actions">
+          <button type="button" class="n-btn sm" ${writeLocked ? 'disabled' : ''} onclick="addDemoAcp('${node.id}')">${ICONS.plus} 添加本地 ACP 引擎</button>
+          <button type="button" class="n-btn sm" ${writeLocked ? 'disabled' : ''} onclick="showToast('已刷新节点可用模型')">${ICONS.refresh} 刷新模型</button>
+        </div>
+      </div>
+      <div>${enginesHtml}</div>
+      ${enabledCount === 0 ? '<p class="n-field-error" style="padding:8px 20px 12px;" role="alert">至少需要保留 1 个开启的执行引擎。</p>' : ''}
+      <div class="n-guardrail-block">${guardrailHtml}</div>
+    </section>
+  `;
+
+  const assistantsHtml = node.assistants.length
+    ? node.assistants.map(a => `
+        <div class="n-assistant-row" onclick="showToast('打开助手「${a.name}」设置')">
+          <div class="n-assistant-avatar">${a.name.slice(0, 1)}</div>
+          <div class="n-row-copy">
+            <div class="n-row-title">${a.name}</div>
+            <div class="n-row-sub">${a.role}</div>
+          </div>
+          ${ICONS.chevRight}
+        </div>
+      `).join('')
+    : `<div class="n-row"><div class="n-row-sub">此节点上还没有助手。</div>${isOnline ? `<button type="button" class="n-btn sm" onclick="showToast('前往新建助手')">${ICONS.plus} 新建助手</button>` : ''}</div>`;
+
+  const assistantsCard = `
+    <section class="n-card">
+      <div class="n-card-head">
+        <h2 class="n-card-title">此节点上的助手（${node.assistants.length}）</h2>
+      </div>
+      <div>${assistantsHtml}</div>
+    </section>
+  `;
+
+  const filteredLogs = (node.logs || []).filter(l => !state.logQuery.trim() || l.toLowerCase().includes(state.logQuery.toLowerCase()));
+  const advancedBody = state.advancedOpen ? `
+    <div class="n-disclosure-body">
+      ${isLocal ? `
+        <div class="n-card-head" style="border-top:0;">
+          <div>
+            <h3 class="n-card-title" style="font-size:13.5px;">环境变量</h3>
+            <p class="n-card-sub">为本机命令行工具补充自定义变量（修改后需平滑重启本机节点生效）。</p>
+          </div>
+          <button type="button" class="n-btn sm" ${isConflict ? 'disabled' : ''} onclick="addEnvVar('${node.id}')">${ICONS.plus} 添加变量</button>
+        </div>
+        <div style="padding:8px 0 12px;">
+          ${(node.envVars || []).map((v, i) => `
+            <div class="n-env-row">
+              <input value="${v.key}" ${isConflict ? 'disabled' : ''} placeholder="变量名（如 PATH）" oninput="updateEnvVar('${node.id}',${i},'key',this.value)" />
+              <input value="${v.value}" ${isConflict ? 'disabled' : ''} placeholder="变量值" oninput="updateEnvVar('${node.id}',${i},'value',this.value)" />
+              <button type="button" class="n-btn ghost sm" ${isConflict ? 'disabled' : ''} onclick="removeEnvVar('${node.id}',${i})">移除</button>
+            </div>
+          `).join('')}
+        </div>
+        <div class="n-card-head" style="border-top:1px solid var(--im-border);">
+          <h3 class="n-card-title" style="font-size:13.5px;">本机运行日志</h3>
+        </div>
+        <div class="n-log-toolbar">
+          <input id="log-search-input" class="n-input" style="min-width:180px;height:32px;font-size:12.5px;" placeholder="搜索日志关键字（如 WARN）…" value="${state.logQuery.replace(/"/g, '&quot;')}" oninput="filterLogsInPlace('${node.id}', this.value)" />
+          <button type="button" class="n-btn sm" onclick="showToast('已刷新日志')">刷新</button>
+          <button type="button" class="n-btn sm" onclick="showToast('已复制脱敏日志')">复制日志</button>
+        </div>
+        <div class="n-log-viewer" id="log-viewer-pre">${filteredLogs.length ? filteredLogs.join('\n') : '无匹配的日志记录'}</div>
+      ` : ''}
+      <div style="border-top:${isLocal ? '1px solid var(--im-border)' : '0'};">
+        <div class="n-kv-row"><span class="n-kv-key">节点 ID</span><span class="n-kv-val">${node.id}</span></div>
+        <div class="n-kv-row"><span class="n-kv-key">版本</span><span class="n-kv-val">v${node.version}</span></div>
+        <div class="n-kv-row"><span class="n-kv-key">最近心跳</span><span class="n-kv-val">${node.lastSeen}</span></div>
+        ${node.lastError ? `<div class="n-kv-row"><span class="n-kv-key">最近断开原因</span><span class="n-kv-val">${node.lastError}</span></div>` : ''}
+      </div>
+    </div>
+  ` : '';
+
+  const advancedCard = `
+    <section class="n-card" data-change="高级与诊断默认折叠">
+      <button type="button" class="n-disclosure-head" aria-expanded="${state.advancedOpen}" onclick="state.advancedOpen=!state.advancedOpen;render()">
+        <div>
+          <div class="n-card-title">高级与诊断</div>
+          <div class="n-card-sub">${isLocal ? '环境变量、本机运行日志与连接信息' : '节点 ID、版本与连接信息'}</div>
+        </div>
+        <span style="font-size:12.5px;color:var(--im-text-muted);">${state.advancedOpen ? '收起 ▴' : '展开 ▾'}</span>
+      </button>
+      ${advancedBody}
+    </section>
+  `;
+
+  let saveBarHtml = '';
+  const isDirty = (state.dirtyEngines || state.dirtyEnv) && !isConflict;
+  if (state.confirmBusyRestart && isLocal && !isConflict) {
+    saveBarHtml = `
+      <div class="n-save-bar" role="alert" data-change="在途任务重启二次确认">
+        <div class="n-save-bar-msg">
+          <strong>存在 2 项运行中的本机任务：</strong>立即重启将中断当前轮次，请确认立即重启或等待任务完成。
+        </div>
+        <div class="n-save-bar-actions">
+          <button type="button" class="n-btn sm on-dark" onclick="state.confirmBusyRestart=false;render()">等待任务完成</button>
+          <button type="button" class="n-btn primary sm" onclick="state.confirmBusyRestart=false;saveChanges(true)">确认立即保存并重启</button>
+        </div>
+      </div>
+    `;
+  } else if (isDirty) {
+    const needsRestart = isLocal && state.dirtyEnv;
+    saveBarHtml = `
+      <div class="n-save-bar" data-change="上下文浮动保存条（仅修改时出现）">
+        <div class="n-save-bar-msg">
+          <strong>${needsRestart ? '需平滑重启生效：' : '免重启热生效：'}</strong>
+          ${needsRestart
+            ? (state.simBusy ? '当前有 2 项本机任务正在执行；修改了环境变量，点击保存时会再次确认重启时机。' : '修改了本机环境变量，保存后将平滑重启本机节点以应用新配置。')
+            : '仅修改了执行引擎或安全审核模型，保存后立即生效，不中断任务。'}
+        </div>
+        <div class="n-save-bar-actions">
+          <button type="button" class="n-btn sm on-dark" onclick="discardChanges()">放弃</button>
+          <button type="button" class="n-btn primary sm" ${enabledCount === 0 ? 'disabled' : ''} onclick="handleSaveClick(${needsRestart})">${needsRestart ? '保存并重启生效' : '保存设置'}</button>
+        </div>
+      </div>
+    `;
+  } else if (state.saveStatus === 'saved') {
+    saveBarHtml = `
+      <div class="n-save-bar saved">
+        <div class="n-save-bar-msg">✓ ${state.saveMessage}</div>
+        <button type="button" class="n-btn ghost sm" onclick="state.saveStatus=null;render()">关闭</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="nodes-frame">
+      <button type="button" class="nodes-breadcrumb" onclick="backToList()" data-change="设置中心内全宽详情子页">${ICONS.chevLeft} 节点</button>
+      <header class="n-detail-hero">
+        <div class="n-detail-hero-left">
+          <div class="n-detail-hero-icon ${isOnline ? 'online' : ''}">${ICONS.monitor}</div>
+          <div style="min-width:0;flex:1;">
+            ${heroTitleBlock}
+            <div class="n-detail-hero-meta">
+              <span>版本 v${node.version}</span>
+              <span class="n-meta-sep">·</span>
+              <span>最近在线 ${node.lastSeen}</span>
+            </div>
+          </div>
+        </div>
+        <div class="n-detail-hero-actions">${heroActions}</div>
+      </header>
+      ${alertBlock}
+      ${localControlsCard}
+      ${browserCard}
+      ${enginesCard}
+      ${assistantsCard}
+      ${advancedCard}
+      ${saveBarHtml}
+    </div>
+  `;
+}
+
+window.findNode = (id) => visibleNodes().find(n => n.id === id) || state.nodes.find(n => n.id === id);
+
+window.startRename = (id) => {
+  const n = state.nodes.find(x => x.id === id);
+  state.editingRename = true;
+  state.renameDraft = n ? n.name : '';
+  state.renameError = '';
+  render();
+  setTimeout(() => document.getElementById('rename-input')?.focus(), 10);
+};
+
+window.submitRename = (id) => {
+  const input = document.getElementById('rename-input');
+  const val = (input?.value || '').trim();
+  state.renameDraft = input?.value || '';
+  if (!val) {
+    state.renameError = '请输入节点名称。';
+    render();
+    return;
+  }
+  if (state.simRenameFail) {
+    state.renameError = '保存失败，已保留你输入的名称，请重试。';
+    render();
+    return;
+  }
+  const n = state.nodes.find(x => x.id === id);
+  if (n) n.name = val;
+  state.editingRename = false;
+  state.renameError = '';
+  showToast('节点名称已保存');
+  render();
+};
+
+window.toggleLocalRun = (id, run) => {
+  const n = state.nodes.find(x => x.id === id);
+  if (n) n.status = run ? 'online' : 'stopped';
+  showToast(run ? '本机节点已启动并上线' : '已停止本机节点');
+  render();
+};
+
+window.toggleAutostart = (id) => {
+  const n = state.nodes.find(x => x.id === id);
+  if (n) {
+    n.autostart = !n.autostart;
+    showToast(n.autostart ? '已开启开机登录自启' : '已关闭开机登录自启');
+    render();
+  }
+};
+
+window.toggleChrome = (id) => {
+  const n = state.nodes.find(x => x.id === id);
+  if (n) {
+    n.browserState = n.browserState.startsWith('未') ? '待验证 · Default' : '未连接';
+    showToast(n.browserState.startsWith('未') ? '已断开日常 Chrome 连接' : '已连接日常 Chrome');
+    render();
+  }
+};
+
+window.toggleEngine = (nodeId, engId) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  const e = n?.engines.find(x => x.id === engId);
+  if (e) {
+    e.enabled = !e.enabled;
+    state.dirtyEngines = true;
+    state.saveStatus = null;
+    render();
+  }
+};
+
+window.changeApproval = (nodeId, val) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (n) {
+    n.approvalModel = val;
+    state.dirtyEngines = true;
+    state.saveStatus = null;
+    render();
+  }
+};
+
+window.addDemoAcp = (nodeId) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (!n) return;
+  const slug = `acp:custom-${n.engines.length + 1}`;
+  n.engines.push({ id: slug, name: `自定义 ACP ${n.engines.length + 1}`, custom: true, mode: 'default', detail: 'my-acp --stdio · 已发现 2 个模型', available: true, enabled: true });
+  showToast('已添加本地自定义 ACP 引擎（热生效）');
+  render();
+};
+
+window.deleteAcp = (nodeId, engId) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (!n) return;
+  n.engines = n.engines.filter(e => e.id !== engId);
+  showToast('已删除自定义 ACP 引擎');
+  render();
+};
+
+window.addEnvVar = (nodeId) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (!n) return;
+  n.envVars = [...(n.envVars || []), { key: '', value: '' }];
+  state.dirtyEnv = true;
+  state.saveStatus = null;
+  render();
+};
+
+window.updateEnvVar = (nodeId, idx, field, val) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (!n || !n.envVars[idx]) return;
+  n.envVars[idx][field] = val;
+  if (!state.dirtyEnv) {
+    state.dirtyEnv = true;
+    state.saveStatus = null;
+    render();
+  }
+};
+
+window.removeEnvVar = (nodeId, idx) => {
+  const n = state.nodes.find(x => x.id === nodeId);
+  if (!n) return;
+  n.envVars.splice(idx, 1);
+  state.dirtyEnv = true;
+  state.saveStatus = null;
+  render();
+};
+
+window.filterLogsInPlace = (nodeId, query) => {
+  state.logQuery = query;
+  const n = state.nodes.find(x => x.id === nodeId);
+  const el = document.getElementById('log-viewer-pre');
+  if (!n || !el) return;
+  const filtered = (n.logs || []).filter(l => !query.trim() || l.toLowerCase().includes(query.toLowerCase()));
+  el.textContent = filtered.length ? filtered.join('\n') : '无匹配的日志记录';
+};
+
+window.handleSaveClick = (needsRestart) => {
+  if (needsRestart && state.simBusy) {
+    state.confirmBusyRestart = true;
+    render();
+    return;
+  }
+  saveChanges(needsRestart);
+};
+
+window.saveChanges = (restarted) => {
+  state.dirtyEngines = false;
+  state.dirtyEnv = false;
+  state.confirmBusyRestart = false;
+  state.saveStatus = 'saved';
+  state.saveMessage = restarted ? '设置已保存，本机节点已平滑重启并恢复在线。' : '设置已保存并热生效（未中断运行中任务）。';
+  render();
+};
+
+window.discardChanges = () => {
+  const keepId = state.selectedNodeId;
+  const keepScenario = state.scenario;
+  state = initialState();
+  state.selectedNodeId = keepId;
+  state.scenario = keepScenario;
+  render();
+};
+
+window.startDemoUpdate = (id) => {
+  const n = state.nodes.find(x => x.id === id);
+  if (n) { n.status = 'updating'; n.updateState = 'current'; render(); }
+};
+window.cancelDemoUpdate = (id) => {
+  const n = state.nodes.find(x => x.id === id);
+  if (n) { n.status = 'online'; n.updateState = 'available'; render(); }
+};
+
+function render() {
+  updateNavPill();
+  const root = document.getElementById('main-root');
+  if (state.selectedNodeId) {
+    const node = visibleNodes().find(n => n.id === state.selectedNodeId);
+    if (node) {
+      root.innerHTML = renderDetailView(node);
+      return;
+    }
+    state.selectedNodeId = null;
+  }
+  root.innerHTML = renderListView();
+}
+
+function syncDemoButtons() {
+  document.querySelectorAll('[data-scenario]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-scenario') === state.scenario);
+  });
+  document.getElementById('btn-sim-zero-api').classList.toggle('toggle-on', state.simZeroApi);
+  document.getElementById('btn-sim-conflict').classList.toggle('toggle-on', state.simConflict);
+  document.getElementById('btn-sim-busy').classList.toggle('toggle-on', state.simBusy);
+  document.getElementById('btn-sim-rename-fail').classList.toggle('toggle-on', state.simRenameFail);
+}
+
+// Wire demo bar
+document.querySelectorAll('[data-scenario]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.scenario = btn.getAttribute('data-scenario');
+    if (state.scenario === 'empty' || state.scenario === 'error') state.selectedNodeId = null;
+    syncDemoButtons();
+    render();
+  });
+});
+document.getElementById('btn-sim-zero-api').addEventListener('click', () => {
+  state.simZeroApi = !state.simZeroApi;
+  if (!state.selectedNodeId) state.selectedNodeId = 'macbook-air';
+  syncDemoButtons();
+  render();
+});
+document.getElementById('btn-sim-conflict').addEventListener('click', () => {
+  state.simConflict = !state.simConflict;
+  if (state.scenario !== 'desktop') state.scenario = 'desktop';
+  syncDemoButtons();
+  render();
+});
+document.getElementById('btn-sim-busy').addEventListener('click', () => {
+  state.simBusy = !state.simBusy;
+  if (!state.selectedNodeId) state.selectedNodeId = 'macbook-air';
+  state.advancedOpen = true;
+  state.dirtyEnv = true;
+  syncDemoButtons();
+  render();
+});
+document.getElementById('btn-sim-rename-fail').addEventListener('click', () => {
+  state.simRenameFail = !state.simRenameFail;
+  syncDemoButtons();
+});
+document.getElementById('btn-toggle-annotations').addEventListener('click', (e) => {
+  const on = document.body.classList.toggle('show-annotations');
+  e.target.textContent = on ? '标出本次新增：开' : '标出本次新增：关';
+  e.target.classList.toggle('toggle-on', on);
+});
+document.getElementById('btn-toggle-decisions').addEventListener('click', () => {
+  document.getElementById('proto-decisions').classList.toggle('open');
+});
+document.getElementById('btn-reset').addEventListener('click', () => {
+  state = initialState();
+  syncDemoButtons();
+  render();
+});
+document.getElementById('nav-nodes-btn').addEventListener('click', backToList);
+document.getElementById('modal-overlay').addEventListener('click', (e) => {
+  if (e.target.id === 'modal-overlay') closeModal();
+});
+
+syncDemoButtons();
+render();
+</script>
+</body>
+</html>

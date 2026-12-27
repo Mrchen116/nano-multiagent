@@ -76,6 +76,7 @@ async function desktopBundle(holdRuntime = false) {
     // Publication fixtures satisfy layout shape checks without borrowing host dependencies.
     'node_modules/fastify/index.js': 'module.exports = {};',
     'node_modules/sharp/index.js': 'module.exports = () => ({ png: () => ({ toBuffer: async () => Buffer.alloc(8) }) });',
+    'packages/cli-runtime/lib/WindowsJobRunner.exe': 'MZ',
     'ui/frontend/index.html': 'updated',
   });
   const bytes = Buffer.from(JSON.stringify({ ...meta, runtime, app }));

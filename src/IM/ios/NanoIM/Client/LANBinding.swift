@@ -5,11 +5,19 @@ struct LANBinding: Codable, Equatable, Sendable {
     let id: String
     let userID: String
     var origin: URL
+    var legacyScope: URL? = nil
 
-    // A private scheme keeps these keys disjoint from every valid server origin.
+    // A private scheme keeps new bindings disjoint from every valid server origin;
+    // legacy bindings keep their original storage origin so Keychain, chats, drafts,
+    // and send ledgers survive an IP change.
     var scope: URL {
+        if let legacyScope { return legacyScope }
         let digest = SHA256.hash(data: Data("\(id)\n\(userID)".utf8)).map { String(format: "%02x", $0) }.joined()
         return URL(string: "nano-lan://\(digest)")!
+    }
+
+    static func isValidID(_ id: String) -> Bool {
+        id.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil
     }
 
     static var file: URL { URL.applicationSupportDirectory.appending(path: "lan-session.json") }

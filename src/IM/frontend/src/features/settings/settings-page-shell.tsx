@@ -1,9 +1,27 @@
-import { Outlet } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 
-// M19/R11-2: prototype 5 页里没有 Settings 二级侧栏 / sub-nav pill。
-// Agents / Nodes / Account 是各自独立的页面 (UserMenu / 移动 Me 直达),
-// 不应共享一层 Settings chrome。这里把 Shell 退化为透传 Outlet,
-// 各 page 自己负责全高占满 + 滚动管理。Router 树保留,避免大改路径。
+import { useIsMobile } from "../../hooks/use-is-mobile";
+import { isSettingsCenterPath, SettingsCenterNav } from "./settings-center-nav";
+
+/**
+ * Wrap unified Settings Center routes with grouped secondary navigation while leaving
+ * top-level Agents routes (`/settings/agents*`, `/settings/nodes/:nodeId/agents/new`)
+ * and mobile subpages full-width.
+ */
 export function SettingsPageShell() {
-  return <Outlet />;
+  const { pathname } = useLocation();
+  const isMobile = useIsMobile();
+
+  if (isMobile || !isSettingsCenterPath(pathname)) {
+    return <Outlet />;
+  }
+
+  return (
+    <div className="im-settings-center" data-testid="settings-center-shell">
+      <SettingsCenterNav />
+      <div className="im-settings-center-body">
+        <Outlet />
+      </div>
+    </div>
+  );
 }

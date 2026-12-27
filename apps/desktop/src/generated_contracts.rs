@@ -429,6 +429,8 @@ pub struct UserStreamNotificationHint {
     #[serde(default)]
     pub thread_root_message_id: Option<String>,
     #[serde(default)]
+    pub thread_title: Option<String>,
+    #[serde(default)]
     pub agent_id: Option<String>,
     #[serde(default)]
     pub sender_name: Option<String>,

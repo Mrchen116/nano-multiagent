@@ -17,10 +17,10 @@ struct ChatScrollPolicy {
     private(set) var nativeTop = false
     var pausesCorrection: Bool { phase != .idle || nativeTop }
 
-    mutating func locate(_ id: String) {
+    mutating func locate(_ id: String, viewportY: CGFloat = 0) {
         revision += 1
         intent = .history
-        anchor = Anchor(id: id, viewportY: 0)
+        anchor = Anchor(id: id, viewportY: viewportY)
         nativeTop = false
         gestureOrigin = nil
         gestureMoved = false

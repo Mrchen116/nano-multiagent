@@ -151,7 +151,10 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
       />,
     );
 
-    // No extra wrapper div around `.chat-slash-picker` inside `.chat-pane-composer-row`.
+    // Leading icon buttons stay grouped together while `.chat-slash-picker` stays a direct child of `.chat-pane-composer-row`.
+    const leadingActions = container.querySelector(".chat-pane-composer-row > .chat-composer-leading-actions");
+    expect(leadingActions?.querySelector(".chat-composer-attach")).not.toBeNull();
+    expect(leadingActions?.querySelector(".chat-composer-emoji-btn")).not.toBeNull();
     const picker = container.querySelector(".chat-slash-picker");
     expect(picker?.parentElement?.classList.contains("chat-pane-composer-row")).toBe(true);
 

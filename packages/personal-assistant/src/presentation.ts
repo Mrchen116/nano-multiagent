@@ -3,13 +3,16 @@ import type { RuntimeEvent, ModelRunProjection } from '@nano/product-contracts';
 /** Preserve the runtime's disjoint input/cache accounting at the IM boundary. */
 export function tokenUsage(events: RuntimeEvent[], turn: number): Record<string, number> | undefined {
   const answers = events.filter(event => event.type === 'assistant/message' && event.data.turn === turn);
-  const usage = answers.map(event => {
+  const answerUsage = answers.map(event => {
     const usage = event.data.usage as Record<string, number> | undefined;
     const stream = event.data.stream as {chunk?: {type?: string; replayState?: {response?: {kind?: string}}}}[] | undefined;
     // The public pi-ai adapter omits zero cache counters; other providers may not report them.
     const pi = stream?.some(item => item.chunk?.type === 'finish' && item.chunk.replayState?.response?.kind === 'pi-ai');
     return usage && pi ? {cacheReadTokens: 0, cacheWriteTokens: 0, ...usage} : usage;
   }).filter((item): item is Record<string, number> => !!item);
+  const turnEnd = answerUsage.length ? undefined : events.findLast(event => event.type === 'turn/end' && event.data.turn === turn);
+  const turnEndUsage = turnEnd?.data.usage as Record<string, number> | undefined;
+  const usage = answerUsage.length ? answerUsage : turnEndUsage ? [turnEndUsage] : [];
   const last = usage.at(-1);
   if (!last) return undefined;
   const prompt = last.inputTokens! + (last.cacheReadTokens ?? 0) + (last.cacheWriteTokens ?? 0);
@@ -19,7 +22,8 @@ export function tokenUsage(events: RuntimeEvent[], turn: number): Record<string,
     result.cache_read_tokens = usage.reduce((sum, item) => sum + item.cacheReadTokens!, 0);
     result.cache_total_input_tokens = usage.reduce((sum, item) => sum + item.inputTokens! + item.cacheReadTokens! + (item.cacheWriteTokens ?? 0), 0);
   }
-  const context = events.filter(event => event.type === 'request/context' && event.seq <= answers.at(-1)!.seq).at(-1);
+  const cutoffSeq = answers.at(-1)?.seq ?? turnEnd?.seq ?? Infinity;
+  const context = events.filter(event => event.type === 'request/context' && event.seq <= cutoffSeq).at(-1);
   if (typeof context?.data.contextWindow === 'number') result.context_window = context.data.contextWindow;
   return result;
 }

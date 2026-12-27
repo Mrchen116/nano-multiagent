@@ -785,6 +785,8 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
               agentId === params.identity.agentId
                 ? diagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
                 : [],
+            pendingFailureAlerts: () => [],
+            ackFailureAlerts: () => {},
           } as unknown as ManagedEventSources,
         },
         proactive: {

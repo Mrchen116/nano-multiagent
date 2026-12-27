@@ -6,7 +6,6 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -15,6 +14,7 @@ import type { Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import sharp from "sharp";
 import { fail, one, params, type ImContext } from "./context.js";
+import { renameWithRetry } from "./windows-private.js";
 import {
   broadcastUserProfileUpdated,
   canReadUserAvatar,
@@ -197,7 +197,7 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
 
         try {
           writeFileSync(temporary, normalized, { mode: 0o600 });
-          renameSync(temporary, destination);
+          await renameWithRetry(temporary, destination);
           ctx.identity.transaction(() => {
             const existing = one(
               ctx.db,

@@ -1,10 +1,13 @@
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import * as platform from '../src/windows-platform.js';
 import {
   LocalAdminHttpError,
   controlLocalNodeLifecycle,
@@ -14,7 +17,7 @@ import {
   updateLocalNodeConfig,
 } from '../src/local-admin.js';
 import { LocalNodeBridge } from '../src/local-bridge.js';
-import { gatewayPlist, processBirth } from '../src/lifecycle.js';
+import { gatewayLabel, gatewayPlist, processBirth } from '../src/lifecycle.js';
 
 // The Windows candidate supplies a loopback SMB path in addition to its local drive.
 const workspaceParents = [tmpdir(), ...(process.env.CREWDEN_TEST_UNC_PARENT ? [process.env.CREWDEN_TEST_UNC_PARENT] : [])];
@@ -81,7 +84,8 @@ registerHooks({load(url, context, next) {
   }
 });
 
-it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', async () => {
+// Windows crosses the native process boundary repeatedly for birth, task and ownership checks.
+it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', { timeout: process.platform === 'win32' ? 30_000 : 15_000 }, async () => {
   // The gateway names its LaunchAgent using the canonical config path (macOS /var is a symlink).
   const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-desktop-admin-')));
   const installRoot = join(root, 'nano-home');
@@ -98,8 +102,7 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     await mkdir(customBin, { recursive: true });
     await mkdir(join(workspace, 'reports'), { recursive: true });
     await mkdir(join(workspace, 'scripts'), { recursive: true });
-    await writeFile(join(customBin, 'claude'), '#!/bin/sh\necho ok\n');
-    await chmod(join(customBin, 'claude'), 0o755);
+    const claude = writeCliFixture(join(customBin, 'claude'), 'console.log("ok")');
     await writeFile(join(workspace, 'reports', 'perf.md'), '# Report\n');
     await writeFile(join(workspace, 'scripts', 'run.sh'), '#!/bin/sh\necho hi\n');
     await writeFile(outside, 'secret');
@@ -169,7 +172,7 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     expect(supervision).toEqual({ ownership: 'takeover_available', node_name: 'Air-Studio', version: 'source', autostart: true, scheduled_at_login: false });
 
     const probed = await probeDesktopWorkers(customBin);
-    expect(probed.find(w => w.runtime === 'claude')?.resolved_path).toBe(join(customBin, 'claude'));
+    expect(probed.find(w => w.runtime === 'claude')?.resolved_path).toBe(claude);
 
     // 3. Rejects socks:// proxy and unregistered tool_approval_model even when agents=[].
     const emptyConfigPath = join(installRoot, 'connections', 'empty', 'config.yaml');
@@ -213,10 +216,9 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
 
     // 4. Accepts `antigravity` worker_runtime, blocks restart when active_tasks > 0 unless confirm_restart: true,
     //    and allows `stop` even when config has an unregistered tool_approval_model!
-    await writeFile(join(customBin, 'agy'), '#!/bin/sh\necho ok\n');
-    await chmod(join(customBin, 'agy'), 0o755);
+    const agy = writeCliFixture(join(customBin, 'agy'), 'console.log("ok")');
     const probedWithAgy = await probeDesktopWorkers(customBin);
-    expect(probedWithAgy.find(w => w.runtime === 'antigravity')?.available).toBe(true);
+    expect(probedWithAgy.find(w => w.runtime === 'antigravity')).toMatchObject({available: true, resolved_path: agy});
 
     const activeBridge = new LocalNodeBridge({
       configPath,
@@ -289,14 +291,17 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     expect(stoppedInvalid.ok).toBe(true);
 
     // 5. Autostart toggle writes only inside NANO_TEST_AUTOSTART_DIR without touching ~/Library/LaunchAgents.
-    expect(gatewayPlist(configPath).startsWith(autostartDir)).toBe(true);
+    const registration = process.platform === 'win32'
+      ? join(autostartDir, gatewayLabel(configPath) + '.win-autostart')
+      : gatewayPlist(configPath);
+    expect(registration.startsWith(autostartDir)).toBe(true);
     await controlLocalNodeLifecycle({ origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-on', configPath });
-    expect(await readFile(gatewayPlist(configPath), 'utf8')).toContain(configPath);
+    expect(await readFile(registration, 'utf8')).toContain(process.platform === 'win32' ? 'enabled' : configPath);
     await controlLocalNodeLifecycle({ origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-off', configPath });
-    await expect(readFile(gatewayPlist(configPath), 'utf8')).rejects.toThrow();
+    await expect(readFile(registration, 'utf8')).rejects.toThrow();
 
     // A failed native registration must restore the last saved preference.
-    const brokenRegistration = gatewayPlist(configPath);
+    const brokenRegistration = registration;
     await mkdir(brokenRegistration, { recursive: true });
     await expect(controlLocalNodeLifecycle({
       origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-on', configPath,
@@ -431,6 +436,37 @@ it('projects the committed Desktop LAN origin into the fixed node directory even
       '--owner-id','other','--config',path,
     ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
     expect(load(await readFile(path,'utf8'))).toEqual(committed);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it('backfills lan_im_id onto a legacy standalone LAN node config on supervision and rejects conflicting ids', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'desktop-lan-legacy-'));
+  try {
+    const path = join(dir,'config.yaml');
+    const id = crypto.randomUUID();
+    const otherId = crypto.randomUUID();
+    const legacy = {
+      node:{node_id:'legacy-node',user_id:'owner',workspace_base:join(dir,'workspaces')},
+      gateway:{autostart:false}, agents:[],
+      im_service:{url:'http://192.168.1.5:8011',token:'synthetic-token'},
+    };
+    await writeFile(path, JSON.stringify(legacy));
+    const {stdout} = await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','supervision','--origin','http://192.168.1.25:8011',
+      '--owner-id','owner','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
+    expect(JSON.parse(stdout).ok).toBe(true);
+    const {load} = await import('js-yaml');
+    const projected = {...legacy, im_service:{...legacy.im_service,url:'http://192.168.1.25:8011',lan_im_id:id}};
+    expect(load(await readFile(path,'utf8'))).toEqual(projected);
+
+    // Once locked to `id`, a conflicting `CREWDEN_LAN_IM_ID` must fail closed.
+    const conflict = await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','supervision','--origin','http://192.168.1.99:8011',
+      '--owner-id','owner','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:otherId}}).catch((err) => err);
+    expect(conflict.code).toBe(2);
+    expect(load(await readFile(path,'utf8'))).toEqual(projected);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
@@ -676,6 +712,7 @@ it('clears removed proxy/user keys from process.env on disable and restores proc
   const configPath = join(configDir, 'config.yaml');
   const envLogPath = join(root, 'spawned-envs.jsonl');
   const probeScript = join(root, 'env-probe.cjs');
+  const probeOptions = `--require "${probeScript.replaceAll('\\', '/')}"`;
   await mkdir(configDir, { recursive: true });
   await writeFile(
     probeScript,
@@ -695,6 +732,29 @@ process.exit(1);
 
   const savedEnv = { ...process.env };
   let dummyChild: ReturnType<typeof spawn> | undefined;
+  // The sentinel has no Task Scheduler control pipe. Exercise the real restart
+  // and environment rollback, replacing only the two native task commands.
+  const nativeHost = platform.windowsHost;
+  const host = process.platform === 'win32' ? vi.spyOn(platform, 'windowsHost').mockImplementation(async (name, input) => {
+    if (name === 'stop') {
+      expect(input.config).toBe(configPath);
+      if (input.pid !== '0') {
+        expect(input.pid).toBe(String(dummyChild!.pid));
+        expect(input.birth).toBe(await processBirth(dummyChild!.pid!));
+        const exited = once(dummyChild!, 'exit');
+        dummyChild!.kill();
+        await exited;
+      }
+      return '';
+    }
+    if (name === 'start') {
+      expect(input.config).toBe(configPath);
+      // NODE_OPTIONS preloads the same crashing probe as on POSIX.
+      await promisify(execFile)(process.execPath, ['-e', 'process.exit(2)'], { windowsHide: true });
+      throw new Error('Expected the environment probe to crash');
+    }
+    return nativeHost(name, input);
+  }) : undefined;
   const startDummyRunningState = async () => {
     // Strip NODE_OPTIONS so the dummy sentinel process never executes probeScript or exits early on Linux/macOS.
     const cleanEnv = { ...process.env };
@@ -729,7 +789,7 @@ process.exit(1);
           worker_runtimes: ['dsh'],
           environment: {
             NANO_OWNER_CONFIG_ROOT: root,
-            NODE_OPTIONS: `--require ${probeScript}`,
+            NODE_OPTIONS: probeOptions,
           },
         },
         llm: { default_model: '', providers: [] },
@@ -751,7 +811,7 @@ process.exit(1);
           password: 'RollbackSecret@99',
         },
         tool_approval_model: null,
-        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        environment: [{ key: 'NODE_OPTIONS', value: probeOptions }],
         confirm_restart: true,
       },
     }).catch(e => e);
@@ -796,7 +856,7 @@ process.exit(1);
           worker_runtimes: ['dsh'],
           environment: {
             NANO_OWNER_CONFIG_ROOT: root,
-            NODE_OPTIONS: `--require ${probeScript}`,
+            NODE_OPTIONS: probeOptions,
             REMOVED_USER_VAR: 'should-be-cleared',
             NODE_USE_ENV_PROXY: '1',
             HTTP_PROXY: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
@@ -814,7 +874,7 @@ process.exit(1);
     );
     await startDummyRunningState();
 
-    await updateLocalNodeConfig({
+    await expect(updateLocalNodeConfig({
       origin: 'http://127.0.0.1:9',
       ownerId: 'owner-alice',
       configPath,
@@ -822,10 +882,10 @@ process.exit(1);
         worker_runtimes: ['dsh'],
         proxy: { enabled: false, url: '', no_proxy: '' },
         tool_approval_model: null,
-        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        environment: [{ key: 'NODE_OPTIONS', value: probeOptions }],
         confirm_restart: true,
       },
-    }).catch(() => {});
+    })).rejects.toMatchObject({ status: 422, errorCode: 'restart_rolled_back' });
 
     const disableSpawns = (await readFile(envLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(disableSpawns.length).toBeGreaterThanOrEqual(1);
@@ -838,6 +898,7 @@ process.exit(1);
       REMOVED_USER_VAR: null,
     });
   } finally {
+    host?.mockRestore();
     dummyChild?.kill('SIGKILL');
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];
@@ -849,3 +910,209 @@ process.exit(1);
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it('Desktop broker overrides legacy config.yaml proxy keys, exposes desktop_proxy_generation, and preserves broker env on non-proxy edits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-desktop-broker-'));
+  const savedEnv = { ...process.env };
+  const brokerUrl = 'http://crewden:deadbeef01234567@127.0.0.1:54321';
+  try {
+    process.env.CREWDEN_DESKTOP_MANAGED = '1';
+    process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL = brokerUrl;
+    process.env.CREWDEN_DESKTOP_PROXY_GENERATION = 'boot-gen-42';
+
+    const { applyGatewayEnvironment } = await import('../src/lifecycle.js');
+    applyGatewayEnvironment({
+      node: { node_id: 'n1', node_name: 'N1', user_id: 'owner-1' },
+      im_service: { url: 'https://im.example.com', token: 'tok' },
+      agents: [],
+      gateway: {
+        environment: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTP_PROXY: 'http://legacy:secret@proxy.old:8080',
+          HTTPS_PROXY: 'http://legacy:secret@proxy.old:8080',
+          ALL_PROXY: 'http://legacy:secret@proxy.old:8080',
+          NO_PROXY: 'old.internal',
+          CUSTOM_FLAG: 'keep-me',
+        },
+      },
+      llm: { default_model: '', providers: [] },
+    });
+
+    expect(process.env.HTTP_PROXY).toBe(brokerUrl);
+    expect(process.env.HTTPS_PROXY).toBe(brokerUrl);
+    expect(process.env.ALL_PROXY).toBe(brokerUrl);
+    expect(process.env.NO_PROXY).toBe('localhost,127.0.0.1,::1,[::1]');
+    expect(process.env.NODE_USE_ENV_PROXY).toBe('1');
+    expect(process.env.CUSTOM_FLAG).toBe('keep-me');
+
+    // Verify inspect surfaces desktop_proxy_generation from live .gateway-state.json.
+    const configPath = join(root, 'config.yaml');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'n1', node_name: 'N1', user_id: 'owner-1' },
+        im_service: { url: 'https://im.example.com', token: 'tok' },
+        agents: [],
+        gateway: {
+          autostart: false,
+          worker_runtime: 'dsh',
+          worker_runtimes: ['dsh'],
+          environment: {
+            NODE_USE_ENV_PROXY: '1',
+            HTTPS_PROXY: 'http://legacy:secret@proxy.old:8080',
+            CUSTOM_FLAG: 'keep-me',
+          },
+        },
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await writeFile(join(root, '.desktop-active.json'), JSON.stringify({ managed_by: 'crewden-desktop', version: '2.11.0' }));
+    const birth = await processBirth(process.pid);
+    await writeFile(
+      join(root, '.gateway-state.json'),
+      JSON.stringify({
+        pid: process.pid,
+        config_path: configPath,
+        process_start: birth,
+        ready: true,
+        connected: true,
+        desktop_managed: true,
+        desktop_proxy_generation: 'boot-gen-42',
+      }),
+    );
+
+    const inspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(inspected.ownership).toBe('managed_online');
+    expect(inspected.desktop_proxy_generation).toBe('boot-gen-42');
+    expect(inspected).not.toHaveProperty('diagnostics');
+    const bridge = new LocalNodeBridge({
+      configPath, nodeId:'n1', ownerId:()=> 'owner-1', nodeEpoch:()=>1, ready:()=>true, connected:()=>true,
+      bindings:()=>[], runtime:{request:async()=>({})},
+      diagnostics:()=>({pid:process.pid,work:'paused',quarantined:2,inspections:[]}),
+    });
+    await bridge.start();
+    try {
+      const read = {origin:'https://im.example.com',ownerId:'owner-1',configPath};
+      expect((await inspectLocalNode(read)).diagnostics).toEqual({pid:process.pid,work:'paused',quarantined:2,inspections:[]});
+      expect(await inspectLocalNode({...read,supervisionOnly:true})).not.toHaveProperty('diagnostics');
+      expect(await inspectLocalNode({...read,ownerId:'other'})).not.toHaveProperty('diagnostics');
+    } finally {
+      await bridge.close();
+    }
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    for (const [key, val] of Object.entries(savedEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('exposes live foreign config conflict from inspect and lifecycle while hiding dead stale mismatch', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-inspect-mismatch-')));
+  const configPath = join(root, 'config.yaml');
+  const otherConfigPath = join(root, 'other', 'config.yaml');
+  const statePath = join(root, '.gateway-state.json');
+  let foreignProc: ReturnType<typeof spawn> | undefined;
+  try {
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'node-mismatch', node_name: 'MacBook', user_id: 'owner-1' },
+        im_service: { url: 'https://im.example.com', token: 'tok' },
+        agents: [],
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await writeFile(
+      join(root, '.desktop-active.json'),
+      JSON.stringify({ managed_by: 'crewden-desktop', version: '1.4.0' }),
+    );
+
+    // Dead PID with mismatched config_path must not report a conflict or leak foreign release metadata.
+    const deadChild = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise<void>(res => deadChild.once('exit', () => res()));
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        pid: deadChild.pid,
+        config_path: otherConfigPath,
+        process_start: 'Sat Jan  1 00:00:00 2022',
+        ready: true,
+        release: { version: '9.9.9' },
+      }),
+    );
+    const deadInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(deadInspected.ownership).toBe('managed_stopped');
+    expect(deadInspected.state_conflict).toBeUndefined();
+    expect(deadInspected.version).toBe('1.4.0');
+
+    // Live foreign PID must surface structured `state_conflict` in both full and supervision inspect,
+    // and `controlLocalNodeLifecycle` must reject with HTTP 409 `gateway_config_mismatch` without signaling it.
+    foreignProc = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+    await new Promise<void>(res => foreignProc!.once('spawn', () => res()));
+    const foreignBirth = await processBirth(foreignProc.pid!);
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        pid: foreignProc.pid,
+        config_path: otherConfigPath,
+        process_start: foreignBirth,
+        ready: true,
+      }),
+    );
+
+    const superviseInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(superviseInspected.ownership).toBe('managed_stopped');
+    expect(superviseInspected.state_conflict).toMatchObject({
+      code: 'gateway_config_mismatch',
+      config_path: otherConfigPath,
+    });
+
+    const fullInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+    });
+    expect(fullInspected.running).toBe(false);
+    expect(fullInspected.state_conflict).toMatchObject({
+      code: 'gateway_config_mismatch',
+      config_path: otherConfigPath,
+    });
+
+    await expect(
+      controlLocalNodeLifecycle({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-1',
+        action: 'start',
+        configPath,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'gateway_config_mismatch',
+      details: { config_path: otherConfigPath },
+    });
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+  } finally {
+    foreignProc?.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+});

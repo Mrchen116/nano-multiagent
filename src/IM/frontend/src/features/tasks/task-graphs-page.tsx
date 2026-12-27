@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
+import { copyText } from "../../clipboard";
 import { useAuthStore } from "../auth/auth-store";
 import { joinConversation } from "../chat/chat-api";
 import {
@@ -412,18 +413,14 @@ export function TaskGraphsPage() {
 
   async function copyReference(node: TaskNode) {
     const title = node.title.replace(/([\\[\]])/g, "\\$1");
-    try {
-      await navigator.clipboard.writeText(
-        `[${t("tasks.taskReference")}: ${title}](${taskGraphUrl(
-          graph!.graph_id,
-          node.container_id ?? node.id,
-          node.id,
-        )})`,
-      );
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("copyFailed");
-    }
+    const ok = await copyText(
+      `[${t("tasks.taskReference")}: ${title}](${taskGraphUrl(
+        graph!.graph_id,
+        node.container_id ?? node.id,
+        node.id,
+      )})`,
+    );
+    setCopyStatus(ok ? "copied" : "copyFailed");
   }
 
   async function refresh(id = graph?.graph_id) {

@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path';
 import {
   definitionsForRole,
   effectiveFeatures,
@@ -106,6 +107,11 @@ export function renderProactiveReviewWake(input: { localTime: string; quietMinut
   ].join('\n');
 }
 
+function joinAgentHomePath(agentHome: string, ...segments: string[]): string {
+  const isWindowsPath = /^[A-Za-z]:[\\/]|^\\\\/.test(agentHome) || agentHome.includes('\\');
+  return isWindowsPath ? win32.join(agentHome, ...segments) : posix.join(agentHome, ...segments);
+}
+
 /** Render the hidden nightly deep-planning prompt appended to a Global root session after Dreaming. */
 export function renderProactiveNightlyWake(input: {
   localTime: string;
@@ -117,12 +123,17 @@ export function renderProactiveNightlyWake(input: {
 }): string {
   const personal = input.personal ?? true;
   const externalCli = Boolean(input.mainRuntime && input.mainRuntime !== 'dsh');
-  const proactiveRoot = input.agentHome ? `${input.agentHome}/proactive` : '<agentHome>/proactive';
+  const morningBriefPath = input.agentHome
+    ? joinAgentHomePath(input.agentHome, 'proactive', 'pending-morning-brief.md')
+    : '<agentHome>/proactive/pending-morning-brief.md';
+  const handoffPath = input.agentHome
+    ? joinAgentHomePath(input.agentHome, 'proactive', 'pending-handoff-<target>.md')
+    : '<agentHome>/proactive/pending-handoff-<target>.md';
   const paHandoffStorage = externalCli
-    ? `save the prepared summary/file paths and TaskCardRefs ({graph_id, node_id}, including any newly created proposed cards) into ${proactiveRoot}/pending-morning-brief.md (do NOT write into memory/ and do NOT call any non-existent notes tool) so tomorrow morning's scheduled turn reads and delivers them together in one message and clears that file`
+    ? `save the prepared summary/file paths and TaskCardRefs ({graph_id, node_id}, including any newly created proposed cards) into ${morningBriefPath} (do NOT write into memory/ and do NOT call any non-existent notes tool) so tomorrow morning's scheduled turn reads and delivers them together in one message and clears that file`
     : `save the prepared summary/file paths and TaskCardRefs ({graph_id, node_id}, including any newly created proposed cards) in notes under [Pending Morning Brief] so tomorrow morning's scheduled turn delivers them together in one message and clears the pending handoff`;
   const globalHandoffStorage = externalCli
-    ? `save prepared points/file paths and TaskCardRefs ({graph_id, node_id}) into ${proactiveRoot}/pending-handoff-<target>.md (do NOT write into memory/ and do NOT call any non-existent notes tool) instead of adding another schedule`
+    ? `save prepared points/file paths and TaskCardRefs ({graph_id, node_id}) into ${handoffPath} (do NOT write into memory/ and do NOT call any non-existent notes tool) instead of adding another schedule`
     : `save prepared points/file paths and TaskCardRefs ({graph_id, node_id}) in notes under [Pending Proactive Handoff: <target>] instead of adding another schedule`;
   return [
     `<proactive-nightly-wake local_time="${input.localTime}" quiet_minutes="${input.quietMinutes}" quiet_hours="${input.quietHours}">`,

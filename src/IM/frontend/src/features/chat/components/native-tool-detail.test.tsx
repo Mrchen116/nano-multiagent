@@ -39,3 +39,11 @@ it("preserves unknown-tool inputs and existing memory/skill details",()=>{
  result.rerender(<ToolDetailBody call={{id:"s",name:"skill_manage",status:"completed",input:{action:"list"},detail:{skills:[{name:"review",description:"Review code"}]}}}/>);
  expect(screen.getByText("review")).toBeVisible();expect(screen.getByText("Review code")).toBeVisible();
 });
+it("strips CRLF line endings cleanly in unified edit diffs",()=>{
+ const {container}=render(<ToolDetailBody call={{id:"e",name:"edit",status:"completed",input:{},detail:{path:"src/win.ts",diff:"--- a/src/win.ts\r\n+++ b/src/win.ts\r\n@@ -1,3 +1,3 @@\r\n-const a = 1;\r\n+const a = 2;\r\n\r\n const b = 3;\r\n"}}}/>);
+ const lines=Array.from(container.querySelectorAll(".chat-tool-detail-diff-line")).map((el)=>el.textContent??"");
+ expect(lines.every((line)=>!line.includes("\r"))).toBe(true);
+ expect(lines).toContain("-const a = 1;");
+ expect(lines).toContain("+const a = 2;");
+ expect(lines).toContain("\u00a0");
+});

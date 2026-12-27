@@ -23,9 +23,11 @@ import type { FastifyInstance } from "fastify";
 import type { ImContext } from "./context.js";
 import type { Messaging } from "./messaging.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
+import { conversationName, listConversationTitleMembers } from "./conversation-name.js";
 import { taskContextEligible } from "./task-context-access.js";
 import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
+import { paPrincipal } from "./pa-principal.js";
 
 type Obj = Record<string, any>;
 export const EXPIRED_EVENT_CUE_CHANGE_NOTE = '等待窗口已过，自动收口';
@@ -678,31 +680,50 @@ export class TaskGraphService {
   private canDelete(node: Obj, actor: Obj, user: string): boolean {
     return sameActor(node.created_by, actor) || (actor.type === "user" && !!this.row("SELECT is_company_admin FROM users WHERE id=?", user)?.is_company_admin);
   }
-  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user)): Obj {
+  private chatTitle(chat: Obj, user: string, cache?: Map<string, string>): string {
+    const readerId = this.personalRead ? this.personalRead.agentUserId : user;
+    const key = `${chat.id}\0${readerId}`;
+    if (cache?.has(key)) return cache.get(key)!;
+    const resolved = conversationName(chat, listConversationTitleMembers(this.db, String(chat.id)), readerId);
+    cache?.set(key, resolved);
+    return resolved;
+  }
+  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user), titleCache?: Map<string, string>): Obj {
     if (!c) forbidden();
     // Query mode does not revoke mutation rights; shared PA writes still use reviewed delivery.
     const canWrite = c.can_write || (!!this.personalRead && !!conversationAccess(this.db, doc.conversation_id, this.personalRead.agentUserId)?.can_write);
-    return {id:c.id,title:c.title,visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
+    return {id:c.id,title:this.chatTitle(c, user, titleCache),visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
   }
 
   private conversationReader(user: string) {
     const cache = new Map<string, Obj | null>();
+    const titleCache = new Map<string, string>();
     return (doc: Obj) => {
       const id = doc.conversation_id;
       if (!cache.has(id)) {
         const chat = this.chat(id, user);
-        cache.set(id, chat ? this.projection(doc, user, chat) : null);
+        cache.set(id, chat ? this.projection(doc, user, chat, titleCache) : null);
       }
       return cache.get(id);
     };
   }
 
-  private source(id: string, user: string) {
-    return this.row(
-      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=? AND m.sender_type='user'",
+  private source(id: string, user: string, allowRepresentedPa = false) {
+    const candidate = this.row(
+      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=?",
       user,
       id,
     );
+    if (!candidate) return null;
+    if (candidate.sender_type === "user") return candidate;
+    if (
+      allowRepresentedPa &&
+      candidate.sender_type === "agent" &&
+      paPrincipal(this.db, String(candidate.conversation_id), String(candidate.id))
+    ) {
+      return candidate;
+    }
+    return null;
   }
 
   /** Return the sole eligible human peer ID when conversationId is a 1-on-1 direct chat with an Agent. */
@@ -1016,7 +1037,18 @@ export class TaskGraphService {
     if (chat !== null) this.writable(text(chat, "conversation_id"), user);
     if (action === "create" && !chat) fail("conversation_required", "Choose a writable conversation for the task");
     const before = action === "create" ? null : doc;
-    const source = actor.source_message_id ? this.source(actor.source_message_id, user) : null;
+    const actorIsPersonalAgent =
+      Boolean(delegatedOwner) ||
+      (actor.kind === "agent" &&
+        Boolean(
+          this.row(
+            "SELECT 1 FROM personal_agent_bindings WHERE agent_id=?",
+            actor.id,
+          ),
+        ));
+    const source = actor.source_message_id
+      ? this.source(actor.source_message_id, user, actor.kind === "agent" && !actorIsPersonalAgent)
+      : null;
     if (actor.source_message_id && !source) forbidden();
     const provenance = {
       agent_id: actor.kind === "agent" ? actor.id : null,
@@ -1400,7 +1432,7 @@ export class TaskGraphService {
    * Args:
    *   actor: Authenticated Agent identity requesting expiry sweep.
    *   nowIso: Effective ISO timestamp (server clock in production; logical clock only in isolated E2E).
-   *   restrictedConversationId: When present (e.g. PA direct-write boundary), restrict mutations to this conversation.
+   *   restricted: Optional conversation ID or pure-owner-private policy limiting expiry mutations for PAs.
    *   reauthorize: Recheck the requesting connection and its PA scope at commit time.
    * Returns:
    *   Count and identifiers of expired waiting nodes closed in this pass.
@@ -1408,7 +1440,7 @@ export class TaskGraphService {
   async expireDueEventCues(
     actor: TaskGraphActor,
     nowIso: string,
-    restrictedConversationId?: string,
+    restricted?: string | { ownerUserId?: string; allowConversation: (conversationId: string) => boolean },
     reauthorize?: () => void,
   ): Promise<{ expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null }> {
     if (actor.kind !== 'agent') forbidden();
@@ -1419,18 +1451,23 @@ export class TaskGraphService {
     if (generation.desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
     const expiredNodes: { graph_id: string; node_id: string }[] = [];
     let nextExpiryMs: number | null = null;
+    const restrictedConversationId = typeof restricted === 'string' ? restricted : null;
     const candidates = (scheduledOnly = false) => this.rows(
       `SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n
        WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=?
          AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue'
          AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL AND (? IS NULL OR g.conversation_id=?)
          AND (?=0 OR json_extract(n.value,'$.wait.schedule_id') IS NOT NULL)`,
-      actor.id, restrictedConversationId ?? null, restrictedConversationId ?? null, Number(scheduledOnly),
+      actor.id, restrictedConversationId, restrictedConversationId, Number(scheduledOnly),
     );
     const canWrite = (doc: Obj) => {
-      if (restrictedConversationId !== undefined && doc.conversation_id !== restrictedConversationId) return false;
-      const access = conversationAccess(this.db, doc.conversation_id, agentUserId);
-      return access?.can_write && !access.dissolved_at;
+      if (typeof restricted === 'string' && doc.conversation_id !== restricted) return false;
+      if (restricted && typeof restricted === 'object' && !restricted.allowConversation(doc.conversation_id)) return false;
+      const access = conversationAccess(this.db, doc.conversation_id, agentUserId)
+        ?? (restricted && typeof restricted === 'object' && restricted.ownerUserId
+          ? conversationAccess(this.db, doc.conversation_id, restricted.ownerUserId)
+          : undefined);
+      return Boolean(access?.can_write && !access.dissolved_at);
     };
     type Target = { doc: Obj; node: Obj };
     const targets: Target[] = [];
@@ -2098,7 +2135,8 @@ export class TaskGraphService {
     const liveRoot = this.liveThreadRoot(doc);
     const { owner_id: _owner, ...projected } = doc;
     projected.thread_root_id = liveRoot;
-    projected.conversation = this.projection(doc,user);
+    const titleCache = new Map<string, string>();
+    projected.conversation = this.projection(doc, user, undefined, titleCache);
     const nodes = new Map<string, Obj>();
     projected.nodes = doc.nodes.map((n: Obj) => {
       const chat = this.chat(n.last_chat_id, user),
@@ -2126,7 +2164,7 @@ export class TaskGraphService {
           return !match || !!this.chat(match[1], user);
         }),
         last_chat_id: chat?.id ?? null,
-        last_chat_title: chat?.title ?? null,
+        last_chat_title: chat ? this.chatTitle(chat, user, titleCache) : null,
       };
       nodes.set(n.id, projectedNode);
       return projectedNode;

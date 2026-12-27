@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AgentTrajectory } from './agent-trajectory';
+import { setLanguage } from '../../../i18n';
+import { AgentTrajectory, IFRAME_HANDSHAKE_TIMEOUT_MS } from './agent-trajectory';
 import { useAuthStore } from '../../auth/auth-store';
 
 const reads = vi.hoisted(() => ({ cached: vi.fn(), prepare: vi.fn() }));
@@ -31,6 +35,7 @@ async function connect(frame: HTMLIFrameElement, index: number) {
 afterEach(() => vi.useRealTimers());
 
 beforeEach(() => {
+  setLanguage('zh');
   reads.cached.mockReset();
   reads.prepare.mockReset().mockImplementation(async () => new Response(JSON.stringify({ ticket: 'readonly-ticket', expires_in: 15, expires_at: Date.now() + 15000 })));
   Socket.instances = [];
@@ -191,4 +196,69 @@ it('bounds automatic readiness retries, allows a fresh manual cycle and cancels 
   unmount();
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(Socket.instances).toHaveLength(4);
+});
+
+it('forwards active English locale to nano-trajectory-init and localizes host status and controls', async () => {
+  setLanguage('en');
+  const { container } = render(<AgentTrajectory agentId="agent" sessionId="main" positions={{}} onBack={() => {}} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Connecting to node and loading native trajectory…');
+  const frame = container.querySelector('iframe')!;
+  expect(frame).toHaveAttribute('title', 'DSH native execution trajectory');
+  await connect(frame, 0);
+  const initPayload = vi.mocked(frame.contentWindow!.postMessage).mock.calls[0]?.[0] as { language?: string };
+  expect(initPayload.language).toBe('en');
+
+  message(frame, { type: 'viewer-status', state: 'ready' });
+  expect(screen.getByRole('status')).toHaveTextContent('Connected · Live updates · Read-only');
+
+  act(() => Socket.instances[0]!.onerror?.());
+  expect(screen.getByRole('status')).toHaveTextContent('Node connection failed. Return to work records or retry.');
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Back to work records' })).toBeVisible();
+});
+
+it('recovers from stuck loading via Retry when iframe asset load errors or handshake times out', async () => {
+  vi.useFakeTimers();
+  const { container } = render(<AgentTrajectory agentId="agent" sessionId="main" positions={{}} onBack={() => {}} />);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(Socket.instances).toHaveLength(1);
+  const initialFrame = container.querySelector('iframe')!;
+
+  // 1. Handshake timeout (e.g. /im/trajectory-viewer/ returned a 502 HTML page without boot.js)
+  await act(async () => { await vi.advanceTimersByTimeAsync(IFRAME_HANDSHAKE_TIMEOUT_MS); });
+  expect(screen.getByRole('status')).toHaveTextContent('无法加载原生轨迹视图，请重试');
+  expect(initialFrame).not.toBeVisible();
+  expect(Socket.instances[0]!.close).toHaveBeenCalled();
+
+  // Clicking Retry remounts the iframe and opens a fresh socket
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(Socket.instances).toHaveLength(2);
+  const secondFrame = container.querySelector('iframe')!;
+  expect(secondFrame).not.toBe(initialFrame);
+
+  // 2. Direct iframe error event transitions immediately to error state with Retry button
+  fireEvent.error(secondFrame);
+  expect(screen.getByRole('status')).toHaveTextContent('无法加载原生轨迹视图，请重试');
+  expect(secondFrame).not.toBeVisible();
+  expect(Socket.instances[1]!.close).toHaveBeenCalled();
+
+  // 3. Subsequent Retry succeeds and cancels handshake timeout once nano-trajectory-ready arrives
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  const thirdFrame = container.querySelector('iframe')!;
+  await connect(thirdFrame, 2);
+  message(thirdFrame, { type: 'viewer-status', state: 'ready' });
+  expect(thirdFrame).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('已连接 · 实时更新 · 只读');
+});
+
+it('guards boot.jsx final status("ready") against overwriting openState === "error" at initial bind', () => {
+  const bootPath = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../../../../../packages/dsh-trajectory-viewer/src/boot.jsx',
+  );
+  const bootSource = readFileSync(bootPath, 'utf8');
+  expect(bootSource).toMatch(/initialSnapshot\s*=\s*retainedSession\.getSnapshot\(\)/);
+  expect(bootSource).toMatch(/if\s*\(\s*initialSnapshot\.openState\s*===\s*'error'\s*\)\s*\{\s*status\(\s*'interrupted'/);
 });

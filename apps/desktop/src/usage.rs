@@ -265,7 +265,7 @@ impl Usage {
                 loop {
                     tokio::time::sleep(Duration::from_secs(delay)).await;
                     let Some(state) = weak.upgrade() else { return };
-                    delay = if state.usage.upload(&state.http_client).await {
+                    delay = if state.usage.upload(&state.http_client()).await {
                         30
                     } else {
                         (delay * 2).clamp(10, 900)
@@ -302,7 +302,6 @@ impl Usage {
                 &json!({"schema_version":2,"records":records}),
             )
             .bearer_auth(token)
-            .timeout(Duration::from_secs(4))
             .send()
             .await;
         if !result.is_ok_and(|r| r.status().is_success()) {
@@ -429,10 +428,10 @@ pub(super) async fn event(
         };
         (config.runtime_im_origin(), config.storage_key(), grant.id)
     };
-    if lan::check(&key, &origin).await.is_err() {return skip();}
+    if lan::check(&state, &key, &origin).await.is_err() {return skip();}
     // Capture origin together with epoch so a concurrent switch cannot forward this token elsewhere.
     let Ok(res) = desktop_http::IM_ME
-        .request(state.im_client(&key), &origin)
+        .request(&state.im_api_client(&key), &origin)
         .bearer_auth(token)
         .timeout(Duration::from_secs(4))
         .send()

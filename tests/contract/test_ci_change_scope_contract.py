@@ -141,6 +141,7 @@ def test_docs_and_pure_python_paths_skip_heavy_jobs(path: str) -> None:
     [
         ".github/workflows/ci.yml",
         "scripts/ci_change_scope.py",
+        "scripts/ci_pr_diff.py",
         "package.json",
         "pnpm-lock.yaml",
         "src/IM/shared/vectors.json",
@@ -423,7 +424,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     )
     jobs = workflow["jobs"]
     lookup = next(
-        step for step in jobs["archive"]["steps"] if step.get("id") == "green"
+        step for step in jobs["changes"]["steps"] if step.get("id") == "green"
     )
     assert (
         lookup["if"]
@@ -431,13 +432,19 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     )
     assert "branch=develop&event=push&status=success" in lookup["run"]
     assert (
-        jobs["changes"]["steps"][-1]["env"]["DEVELOP_BASE"]
-        == "${{ needs.archive.outputs.base }}"
+        next(step for step in jobs["changes"]["steps"] if step.get("id") == "scope")[
+            "env"
+        ]["DEVELOP_BASE"]
+        == "${{ steps.green.outputs.base }}"
     )
     assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE) | {
         "package_mac",
         "package_win",
         "package_node",
+        "windows_smoke",
+        "mac15",
+        "mac26",
+        "mini_safe",
     }
 
     tooling = jobs["tooling"]
@@ -487,7 +494,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     assert "needs.ios-mini.result == 'skipped'" in hosted
     assert "needs.ios-mini.outputs.route == 'hosted'" in hosted
     mini = jobs["ios-mini"]
-    assert mini["permissions"] == {"statuses": "read"}
+    assert mini["permissions"] == {"statuses": "read", "actions": "read"}
     assert mini["runs-on"] == "ubuntu-latest"
     assert "github.event.pull_request.user.id == 45305047" in mini["if"]
     assert "github.event.pull_request.head.repo.id == 1157761512" in mini["if"]
@@ -498,7 +505,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         if "ci-test.sh journey" in step.get("run", "")
     )
     assert journey_step["if"] == "needs.changes.outputs.ios_journey == 'true'"
-    assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
+    assert "needs.changes.outputs.ios_archive == 'true'" in jobs["ios-archive"]["if"]
     assert jobs["desktop-contracts"]["if"] == "needs.changes.outputs.desktop == 'true'"
     assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
 
@@ -644,7 +651,7 @@ def test_daily_develop_full_check_is_independent():
     )
     assert "workflow_dispatch" in workflow["on"]
     assert "github.event_name" in workflow["concurrency"]["group"]
-    assert workflow["jobs"]["changes"]["needs"] == "archive"
+    assert "needs" not in workflow["jobs"]["changes"]
     assert workflow["jobs"]["ios-archive"]["runs-on"] == "macos-26"
     agent = plistlib.loads(
         (REPO_ROOT / "scripts/mini_ios/io.nano.daily-ci.plist").read_bytes()
@@ -684,3 +691,28 @@ def test_release_source_and_test_only_paths():
     assert _run_scope(["src/IM/ios/NanoIM/Resources/Help.md"])["ios_archive"]
     test_only = _run_scope(["src/IM/ios/Tests/Unit.swift"])
     assert test_only["ios_test"] and not test_only["ios_archive"]
+
+
+def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
+    workflow = yaml.load(
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    jobs = workflow["jobs"]
+    assert jobs["desktop-contracts"]["strategy"]["matrix"]["os"] == ["windows-2025"]
+    for version in ("15", "26"):
+        job = jobs[f"mac-{version}"]
+        assert job["runs-on"] == f"macos-{version}"
+        assert job["name"] == f"Desktop wire contracts (macos-{version})"
+        assert f"needs.changes.outputs.mac{version} == 'true'" in job["if"]
+        step = job["steps"][-1]
+        assert (
+            step["run"]
+            == "bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}"
+        )
+        assert "if" not in step and "continue-on-error" not in step
+        assert step["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
+    script = (REPO_ROOT / ".github/scripts/mac-wire.sh").read_text()
+    assert script.index("mkdir -p apps/desktop/capabilities") < script.index(
+        "cargo test"
+    )
+    assert "CREWDEN_NODE_BIN=" in script and "node -p 'process.execPath'" in script

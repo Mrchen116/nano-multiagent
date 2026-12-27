@@ -49,18 +49,30 @@ function extractTargetPaths(name: string, args: unknown): { paths: string[]; san
   return undefined;
 }
 
-function relativeFile(root: string, target: string, codex = true): string | undefined {
+function relativeFile(root: string, target: string): string | undefined {
   const path = relative(canonicalAlias(root), canonicalAlias(target));
-  return path && path !== '..' && !path.startsWith(`..${sep}`) && !(codex ? isAbsolute(path) : path.startsWith(sep)) ? path : undefined;
+  return path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path) ? path : undefined;
 }
-function ordinary(root: string, target: string, codex = false): boolean {
-  const path = relativeFile(root, target, codex);
+
+/** Check whether a path relative to `root` avoids protected dotfiles/directories (case-insensitive on Windows or Codex). */
+export function isOrdinaryWorkspaceFile(
+  root: string,
+  target: string,
+  codex = false,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const path = relativeFile(root, target);
   if (!path) return false;
-  const parts = (codex ? path.toLowerCase() : path).split(sep);
-  const protectedFiles = codex ? codexProtectedFiles : files;
+  const caseInsensitive = codex || platform === 'win32';
+  const parts = (caseInsensitive ? path.toLowerCase() : path).split(/[\\/]/);
+  const protectedFiles = caseInsensitive ? codexProtectedFiles : files;
   return !parts.some((part, index) => protectedFiles.some(name => part === name || part.startsWith(`${name}.`))
     || codex && codexProtectedDirectories.has(part)
     || directories.has(part) && !(part === '.claude' && parts[index + 1] === 'worktrees' && index + 2 < parts.length));
+}
+
+function ordinary(root: string, target: string, codex = false): boolean {
+  return isOrdinaryWorkspaceFile(root, target, codex);
 }
 async function resolvedTarget(path: string, resolveReal: (path: string) => Promise<string> = realpath): Promise<string> {
   try { return await resolveReal(path); }
@@ -90,9 +102,13 @@ export async function workspaceFileAllowed(cwd: WorkspaceLocation, name: string,
   const resolvedRoot = resolve(workspaceRoot);
   try {
     const realRoot = await realpath(workspaceRoot);
+    // Windows may expand an 8.3 binding when DSH sets the initial working directory.
+    // Only the exact physical root has the same authority as the original spelling.
+    const canonicalCwd = process.platform === 'win32' && relative(realRoot, effectiveCwd) === '';
     for (const rawPath of extracted.paths) {
       const target = resolve(effectiveCwd, rawPath);
-      if (!ordinary(resolvedRoot, target)) return false;
+      const lexicalRoot = canonicalCwd && !isAbsolute(rawPath) ? realRoot : resolvedRoot;
+      if (!ordinary(lexicalRoot, target)) return false;
       const existingLeaf = await lstat(target).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return undefined;
         throw error;

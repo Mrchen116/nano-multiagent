@@ -33,6 +33,7 @@ export interface WorkLinkFields extends WorkCommonFields {
   child_session_id: string;
   parent_tool_call_id?: string;
   child_turn_id?: string;
+  runtime?: import('./index.js').MainAgentRuntime;
   maintenance_kind?: 'dreaming';
   maintenance_stage?: DreamingWorkStage;
   workflow_run_id?: string;
@@ -172,6 +173,8 @@ export interface WorkJournalEvent extends WorkIdentity {
   seq: number;
   type: string;
   payload: WorkCommonFields & Record<string, unknown>;
+  content_sha256?: string;
+  skeleton?: boolean;
 }
 /** Older senders may omit optional display data; the decoder validates present fields. */
 type ReceivedWorkPayload<K extends WorkEventType> = K extends 'worker_state' | 'session_registered' | 'session_linked'

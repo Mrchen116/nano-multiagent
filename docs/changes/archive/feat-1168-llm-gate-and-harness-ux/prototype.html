@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>feat-1168 原型 · 第三方 Harness、LLM API 与安全审核体验</title>
+<style>
+  :root {
+    --im-bg: #f8f6fc;
+    --im-surface: #ffffff;
+    --im-surface-2: #f5f3fa;
+    --im-border: #e5deee;
+    --im-border-strong: #cfc5dc;
+    --im-text: #241f2e;
+    --im-text-muted: #6c647c;
+    --im-accent: #6b43d8;
+    --im-accent-2: #5731bf;
+    --im-accent-soft: #efeafd;
+    --im-warn-bg: #fff8eb;
+    --im-warn-border: #f0c97a;
+    --im-warn-text: #854d0e;
+    --im-ok-bg: #eefbf3;
+    --im-ok-border: #a7e3be;
+    --im-ok-text: #166534;
+    --im-danger: #b42318;
+    --im-danger-bg: #fef2f1;
+    --demo-bar: #1a1724;
+    --demo-orange: #f97316;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+    background: var(--im-bg);
+    color: var(--im-text);
+    line-height: 1.55;
+    font-size: 14px;
+  }
+  .demo-bar {
+    position: sticky; top: 0; z-index: 90;
+    background: var(--demo-bar); color: #f1eef8;
+    padding: 10px 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+    border-bottom: 1px solid #2f2a40;
+  }
+  .demo-brand { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+  .demo-badge { background: var(--demo-orange); color: #1b1106; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 999px; }
+  .demo-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+  .demo-nav button {
+    border: 1px solid #3c3652; background: #262136; color: #dcd6ec;
+    border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-weight: 500;
+  }
+  .demo-nav button.active { background: var(--demo-orange); border-color: var(--demo-orange); color: #1b1106; font-weight: 700; }
+  .demo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+  .demo-toggle {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+    border-radius: 7px; border: 1px solid #4d3523; background: #2b1d14; color: #fdba74; cursor: pointer;
+  }
+  .demo-toggle input { accent-color: var(--demo-orange); }
+  .demo-legend { display: flex; align-items: center; gap: 10px; font-size: 11px; color: #b5adc9; }
+  .demo-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot-bg { width: 9px; height: 9px; border-radius: 2px; background: #64748b; }
+  .dot-new { width: 9px; height: 9px; border-radius: 2px; border: 1.5px dashed var(--demo-orange); background: rgba(249,115,22,.18); }
+  .dot-demo { width: 9px; height: 9px; border-radius: 2px; background: var(--demo-orange); }
+
+  .demo-brief { max-width: 1120px; margin: 14px auto 0; padding: 0 20px; }
+  .demo-brief-card {
+    background: #231f30; color: #e8e3f5; border-radius: 12px; padding: 12px 16px;
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 20px;
+    font-size: 12.5px;
+  }
+  .demo-brief-card strong { color: #fdba74; }
+  .demo-brief-card ul { margin: 4px 0 0; padding-left: 18px; color: #cfc9e2; }
+  .demo-sim-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding-top: 6px; border-top: 1px solid #352f49; margin-top: 8px; width: 100%;
+  }
+  .demo-sim-label { color: #fdba74; font-weight: 600; font-size: 11.5px; }
+  .demo-chip {
+    border: 1px solid #593b25; background: #312116; color: #fed7aa;
+    border-radius: 6px; padding: 4px 9px; font-size: 11.5px; cursor: pointer;
+  }
+  .demo-chip.active { background: var(--demo-orange); color: #1b1106; border-color: var(--demo-orange); font-weight: 700; }
+
+  body.show-marks .delta-mark {
+    outline: 2px dashed var(--demo-orange);
+    outline-offset: 2px;
+    position: relative;
+  }
+  body.show-marks .delta-mark::after {
+    content: attr(data-delta);
+    position: absolute; top: -10px; right: 8px;
+    background: var(--demo-orange); color: #1b1106;
+    font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+    pointer-events: none; z-index: 10; white-space: nowrap;
+  }
+
+  .stage { max-width: 1120px; margin: 18px auto 48px; padding: 0 20px; }
+
+  .ob-layout {
+    display: grid; grid-template-columns: 290px minmax(0, 1fr);
+    border: 1px solid var(--im-border); border-radius: 22px; overflow: hidden;
+    background: #fff; box-shadow: 0 20px 60px -42px rgba(68,48,91,.42);
+  }
+  .ob-aside { background: #fff7df; padding: 30px 26px; display: flex; flex-direction: column; }
+  .ob-eyebrow { color: var(--im-accent); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; }
+  .ob-aside h1 { font-size: 25px; font-weight: 600; line-height: 1.35; margin: 10px 0 8px; }
+  .ob-aside p { margin: 0; font-size: 12.5px; color: #7a6b86; }
+  .ob-steps { list-style: none; padding: 0; margin: 22px 0 0; }
+  .ob-steps li { display: flex; align-items: center; gap: 11px; padding: 10px 0; color: var(--im-text-muted); font-size: 13px; }
+  .ob-steps li > span {
+    width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--im-border-strong);
+    display: grid; place-items: center; font-size: 11.5px; background: #fff; flex-shrink: 0;
+  }
+  .ob-steps li.active { color: var(--im-accent); font-weight: 700; }
+  .ob-steps li.active > span, .ob-steps li.done > span { background: var(--im-accent); color: #fff; border-color: var(--im-accent); }
+  .ob-steps small { display: block; font-weight: 400; font-size: 11.5px; color: #847692; }
+  .ob-card { padding: 32px 34px; min-width: 0; }
+  .ob-card h2 { font-size: 21px; margin: 6px 0 4px; letter-spacing: -.02em; }
+  .ob-sub { color: var(--im-text-muted); margin: 0 0 18px; font-size: 13.5px; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--im-border); padding-bottom: 10px; }
+  .tabs button {
+    border: 1px solid var(--im-border-strong); background: #fff; color: var(--im-text);
+    border-radius: 9px; padding: 8px 13px; font-size: 13px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .tabs button.active { border-color: var(--im-accent); background: var(--im-accent-soft); color: var(--im-accent); }
+  .pill-count { background: var(--im-accent); color: #fff; border-radius: 999px; padding: 0 6px; font-size: 11px; }
+
+  .coexist-hint {
+    background: var(--im-surface-2); border: 1px solid var(--im-border); border-radius: 10px;
+    padding: 9px 12px; font-size: 12.5px; color: var(--im-text-muted); margin-bottom: 14px;
+  }
+  .cli-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .cli-item {
+    border: 1px solid var(--im-border-strong); border-radius: 10px; padding: 11px 12px; background: #fff;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; text-align: left;
+  }
+  .cli-item.selected { border-color: var(--im-accent); background: #f8f5ff; box-shadow: 0 0 0 1px var(--im-accent); }
+  .cli-item strong { display: block; font-size: 13.5px; }
+  .cli-item small { color: var(--im-text-muted); font-size: 11.5px; }
+  .dot-ready { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; flex-shrink: 0; }
+  .dot-off { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex-shrink: 0; }
+
+  .guardrail-card {
+    border-radius: 12px; padding: 13px 15px; margin: 14px 0;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .guardrail-card.warn { background: var(--im-warn-bg); border: 1px solid var(--im-warn-border); color: var(--im-warn-text); }
+  .guardrail-card.light { background: #faf9fc; border: 1px solid var(--im-border); color: var(--im-text-muted); }
+  .guardrail-card.ok { background: var(--im-ok-bg); border: 1px solid var(--im-ok-border); color: var(--im-ok-text); }
+  .guardrail-card.offline { background: #f4f4f6; border: 1px solid #d4d4dc; color: #52525b; }
+  .guardrail-inline-ok {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: var(--im-ok-bg); border: 1px solid var(--im-ok-border); color: var(--im-ok-text);
+    border-radius: 10px; padding: 8px 12px; margin: 12px 0; font-size: 12.5px;
+  }
+  .guardrail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .guardrail-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 7px; }
+  .guardrail-body { margin: 0; font-size: 12.5px; line-height: 1.55; }
+  .guardrail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 2px; }
+  .btn-primary {
+    border: 0; border-radius: 8px; background: var(--im-accent); color: #fff;
+    padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-primary:hover { background: var(--im-accent-2); }
+  .btn-secondary {
+    border: 1px solid var(--im-border-strong); border-radius: 8px; background: #fff; color: var(--im-text);
+    padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn-warn-cta {
+    border: 1px solid #d97706; border-radius: 8px; background: #fff; color: #92400e;
+    padding: 6px 11px; font-size: 12px; font-weight: 650; cursor: pointer; text-align: left; line-height: 1.4;
+  }
+  .btn-warn-cta:hover { background: #fef3c7; }
+  .btn-danger {
+    border: 1px solid #ebc9c5; border-radius: 8px; background: #fff; color: var(--im-danger);
+    padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn-danger:hover { background: var(--im-danger-bg); }
+
+  .scope-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+  .scope-seg button {
+    border: 1px solid var(--im-border-strong); border-radius: 9px; padding: 9px 12px; background: #fff;
+    font-size: 12.5px; font-weight: 600; color: var(--im-text); cursor: pointer; text-align: left;
+  }
+  .scope-seg button.active { border-color: var(--im-accent); background: var(--im-accent-soft); color: var(--im-accent); }
+
+  .field { margin: 12px 0; }
+  .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
+  .field input, .field select, .field textarea {
+    width: 100%; border: 1px solid var(--im-border-strong); border-radius: 8px;
+    padding: 8px 10px; font: inherit; font-size: 13px; background: #fff;
+  }
+  .ob-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--im-border);
+  }
+  .summary-row {
+    display: flex; flex-wrap: wrap; gap: 12px; font-size: 12.5px; color: var(--im-text-muted);
+    background: var(--im-surface-2); padding: 9px 12px; border-radius: 9px; margin-top: 12px;
+  }
+
+  .panel-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .card {
+    background: #fff; border: 1px solid var(--im-border); border-radius: 16px; padding: 20px 22px;
+    box-shadow: 0 10px 28px -22px rgba(36,31,46,.32);
+  }
+  .card h3 { margin: 0 0 4px; font-size: 16px; }
+  .card-sub { margin: 0 0 14px; font-size: 12.5px; color: var(--im-text-muted); }
+  .agent-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--im-border); }
+  .avatar { width: 42px; height: 42px; border-radius: 12px; background: var(--im-accent-soft); color: var(--im-accent); display: grid; place-items: center; font-weight: 700; }
+
+  /* 还原真实 AgentOverviewPanel 中的 WorkPulse 与折叠 agent-technical */
+  .work-pulse {
+    border: 1px solid var(--im-border); border-radius: 12px; padding: 12px 14px; background: #faf9fd;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px;
+  }
+  .work-pulse-label { font-size: 11.5px; font-weight: 600; color: var(--im-text-muted); margin-bottom: 6px; }
+  .work-pulse-status { display: flex; align-items: center; gap: 10px; }
+  .pulse-dot { width: 10px; height: 10px; border-radius: 50%; background: #16a34a; flex-shrink: 0; }
+  .pulse-dot.off { background: #9ca3af; }
+  details.tech-details {
+    margin-top: 14px; border-top: 1px solid var(--im-border); padding-top: 12px;
+  }
+  details.tech-details summary {
+    cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--im-text-muted);
+    display: flex; align-items: center; justify-content: space-between; list-style: none;
+  }
+  details.tech-details summary::-webkit-details-marker { display: none; }
+  .facts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  .fact-box { border: 1px solid var(--im-border); border-radius: 10px; padding: 10px 12px; background: #fcfbfe; }
+  .fact-box span { display: block; font-size: 11.5px; color: var(--im-text-muted); }
+  .fact-box strong { font-size: 13px; }
+
+  .model-row {
+    border: 1px solid var(--im-border); border-radius: 10px; padding: 11px 13px; margin: 10px 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .tag-guard {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 650;
+    padding: 2px 7px; border-radius: 999px; background: var(--im-ok-bg); color: var(--im-ok-text); border: 1px solid var(--im-ok-border);
+  }
+  .empty-box {
+    border: 1px dashed var(--im-border-strong); border-radius: 12px; padding: 16px; background: #fbfafe;
+  }
+  .empty-box h4 { margin: 0 0 6px; font-size: 14px; }
+  .empty-box ul { margin: 8px 0 12px; padding-left: 18px; font-size: 12.5px; color: var(--im-text-muted); }
+
+  .modal-stage { display: flex; justify-content: center; }
+  .acp-modal {
+    width: min(560px, 100%); background: #fff; border: 1px solid var(--im-border-strong);
+    border-radius: 14px; box-shadow: 0 18px 44px rgba(15,23,18,.14); overflow: hidden;
+  }
+  .acp-modal-hd { padding: 16px 18px 12px; border-bottom: 1px solid var(--im-border); }
+  .acp-modal-hd h3 { margin: 0; font-size: 15.5px; }
+  .acp-modal-hd p { margin: 4px 0 0; font-size: 12px; color: var(--im-text-muted); }
+  .acp-modal-bd { padding: 14px 18px; display: flex; flex-direction: column; gap: 11px; }
+  .slug-row { display: flex; align-items: stretch; }
+  .slug-prefix {
+    padding: 8px 10px; background: #f2f5f2; border: 1px solid var(--im-border-strong); border-right: 0;
+    border-radius: 8px 0 0 8px; font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--im-text-muted);
+  }
+  .slug-row input { border-radius: 0 8px 8px 0; font-family: ui-monospace, monospace; }
+  .acp-hint {
+    background: #f4f7ff; border: 1px solid #c7d6fa; color: #1e3a8a; border-radius: 9px;
+    padding: 9px 11px; font-size: 12px; line-height: 1.5;
+  }
+  .env-section {
+    border: 1px solid var(--im-border); border-radius: 10px; padding: 10px 12px; background: #fcfbfd;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .env-row { display: grid; grid-template-columns: 1fr 1.2fr auto; gap: 6px; align-items: center; }
+  .env-row input { font-family: ui-monospace, monospace; font-size: 12px; padding: 6px 8px; }
+  .acp-env-note {
+    background: #faf9fc; border: 1px solid var(--im-border); color: var(--im-text-muted); border-radius: 8px;
+    padding: 8px 10px; font-size: 11.5px; line-height: 1.5;
+  }
+  .acp-modal-ft { padding: 12px 18px; border-top: 1px solid var(--im-border); display: flex; justify-content: flex-end; gap: 8px; }
+
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 120;
+    background: #1f1b2e; color: #fff; padding: 10px 14px; border-radius: 10px; font-size: 12.5px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.25); display: none;
+  }
+  .toast.show { display: block; }
+
+  @media (max-width: 820px) {
+    .ob-layout { grid-template-columns: 1fr; }
+    .panel-grid { grid-template-columns: 1fr; }
+    .cli-grid, .scope-seg, .facts-grid { grid-template-columns: 1fr; }
+    .ob-card { padding: 22px 18px; }
+    .env-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body class="show-marks">
+  <header class="demo-bar">
+    <div class="demo-brand">
+      <span class="demo-badge">PROTOTYPE · feat-1168</span>
+      <strong>第三方 Harness × LLM API × 独立 AI 安全审核</strong>
+    </div>
+    <nav class="demo-nav" aria-label="场景切换">
+      <button type="button" class="active" data-scene="onboarding">1. 首次设置</button>
+      <button type="button" data-scene="pa-overview">2. PA 概览与设置</button>
+      <button type="button" data-scene="node-models">3. 电脑安全审核 × 模型页</button>
+      <button type="button" data-scene="acp-modal">4. 自定义 ACP 弹窗</button>
+    </nav>
+    <div class="demo-controls">
+      <label class="demo-toggle">
+        <input id="toggle-marks" type="checkbox" checked />
+        标出本次新增/修改
+      </label>
+      <div class="demo-legend">
+        <span><i class="dot-bg"></i>现有界面背景</span>
+        <span><i class="dot-new"></i>本次变更</span>
+        <span><i class="dot-demo"></i>仅演示</span>
+      </div>
+    </div>
+  </header>
+
+  <section class="demo-brief">
+    <div class="demo-brief-card">
+      <div>
+        <strong>本原型用于判断 4 个关键体验决定：</strong>
+        <ul>
+          <li><strong>首次设置</strong>：外部引擎与 LLM API 不再呈现互斥；Solo 零警告开箱；Team 公开 PA 零 API 时醒目知情且提供“配轻量 API 保留外部引擎”直达路径。</li>
+          <li><strong>PA 概览与设置</strong>：还原真实「当前工作（WorkPulse）+ 折叠技术详情」层级；零 API 团队公开在 WorkPulse 下方醒目提示，已开启独立审核时收敛为紧凑绿色状态行不制造日常噪音。</li>
+          <li><strong>电脑详情 × 模型页</strong>：升级为「安全审核模型」，零 API 时双向呼应；移除最后一个 LLM API 前明示退回基础保护。</li>
+          <li><strong>自定义 ACP 弹窗</strong>：还原真实 `acp:&lt;slug&gt;` 与环境变量输入区，核对轻量 `auto` 权限建议与密文 env 边界说明的落位（含新增/编辑态对照）。</li>
+        </ul>
+      </div>
+      <div class="demo-sim-bar" id="sim-bar"></div>
+    </div>
+  </section>
+
+  <main class="stage" id="stage"></main>
+  <div class="toast" id="toast" role="status"></div>
+
+<script>
+const state = {
+  scene: 'onboarding',
+  obStep: 3,
+  workspace: 'team',
+  scope: 'team',
+  hasApi: false,
+  explicitModel: false,
+  offline: false,
+  selectedCli: 'claude',
+  confirmRemoveLast: false,
+  acpMode: 'create', // 'create' | 'edit'
+};
+
+function hideToast() {
+  const el = document.getElementById('toast');
+  if (el) el.classList.remove('show');
+  clearTimeout(notify._t);
+}
+function notify(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(notify._t);
+  notify._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function renderSimBar() {
+  const bar = document.getElementById('sim-bar');
+  const chips = [];
+  if (state.scene === 'onboarding') {
+    chips.push(
+      ['obStep', 2, 'Step 2 · 连接方式'],
+      ['obStep', 3, 'Step 3 · 创建 PA'],
+      ['workspace', 'team', '团队模式'],
+      ['workspace', 'solo', 'Solo 单人模式'],
+      ['hasApi', false, '电脑：零 LLM API'],
+      ['hasApi', true, '电脑：已配轻量 API'],
+    );
+  } else if (state.scene === 'pa-overview') {
+    chips.push(
+      ['hasApi', false, '零 LLM API'],
+      ['hasApi', true, '已配轻量 API'],
+      ['scope', 'team', '团队公开'],
+      ['scope', 'owner_only', '私有 PA'],
+      ['offline', false, '电脑在线'],
+      ['offline', true, '电脑离线'],
+    );
+  } else if (state.scene === 'node-models') {
+    chips.push(
+      ['hasApi', false, '零 LLM API'],
+      ['hasApi', true, '已配 1 个轻量 API'],
+      ['explicitModel', false, '审核模型：自动选择'],
+      ['explicitModel', true, '审核模型：显式指定'],
+      ['offline', false, '电脑在线'],
+      ['offline', true, '电脑离线'],
+    );
+  } else {
+    chips.push(
+      ['acpMode', 'create', '新增自定义 ACP'],
+      ['acpMode', 'edit', '编辑已有 ACP（含已存掩码 env）'],
+    );
+  }
+  bar.innerHTML = '<span class="demo-sim-label">仅演示 · 条件切换：</span>' + chips.map(([key, val, label]) => {
+    const active = state[key] === val ? 'active' : '';
+    return `<button type="button" class="demo-chip ${active}" data-key="${key}" data-val="${val}">${label}</button>`;
+  }).join('') + `<button type="button" class="demo-chip" id="reset-demo">重置演示</button>`;
+
+  bar.querySelectorAll('[data-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      hideToast();
+      const k = btn.dataset.key;
+      let v = btn.dataset.val;
+      if (v === 'true') v = true;
+      else if (v === 'false') v = false;
+      else if (v === '2' || v === '3') v = Number(v);
+      state[k] = v;
+      if (k === 'workspace' && v === 'solo') state.scope = 'owner_only';
+      if (k === 'hasApi' && !v) { state.explicitModel = false; state.confirmRemoveLast = false; }
+      render();
+    });
+  });
+  document.getElementById('reset-demo').addEventListener('click', () => {
+    hideToast();
+    Object.assign(state, { obStep: 3, workspace: 'team', scope: 'team', hasApi: false, explicitModel: false, offline: false, confirmRemoveLast: false, acpMode: 'create' });
+    render();
+  });
+}
+
+function renderGuardrailNotice(opts) {
+  const { solo, scope, hasApi, offline, showDirectCta = true, isCreating = false, compactWhenEnabled = false } = opts;
+  if (offline) {
+    return `<div class="guardrail-card offline delta-mark" data-delta="离线保留上次已知态，不误报未配置">
+      <div class="guardrail-head"><span class="guardrail-title">● 电脑离线 · 安全审核状态暂无法实时确认</span></div>
+      <p class="guardrail-body">显示上次已知设置。电脑恢复在线后将自动刷新当前独立 AI 安全审核状态。</p>
+    </div>`;
+  }
+  if (hasApi) {
+    const modelLabel = state.explicitModel ? 'DeepSeek Chat（已指定）' : 'DeepSeek Chat（自动复用电脑默认 API）';
+    if (compactWhenEnabled) {
+      return `<div class="guardrail-inline-ok delta-mark" data-delta="已开启态收敛为紧凑绿条，避免日常噪音">
+        <span><strong>✓ 独立 AI 安全审核已开启</strong> · 使用 ${modelLabel}</span>
+        <span style="font-size:11.5px;">主引擎仍为外部引擎</span>
+      </div>`;
+    }
+    return `<div class="guardrail-card ok delta-mark" data-delta="补配后保留外部引擎并自动开启">
+      <div class="guardrail-head"><span class="guardrail-title">✓ 独立 AI 安全审核已开启</span></div>
+      <p class="guardrail-body">当前使用 <strong>${modelLabel}</strong> 为此助手提供入站防注入、出站防隐私泄露及电脑操作自动审核，主引擎仍保持外部引擎。</p>
+    </div>`;
+  }
+  if (solo) return '';
+  if (scope === 'team') {
+    return `<div class="guardrail-card warn delta-mark" data-delta="团队公开零 API · 默认展开醒目提示">
+      <div class="guardrail-head">
+        <span class="guardrail-title">⚠ 当前为「基础规则保护」（未开启独立 AI 安全审核）</span>
+      </div>
+      <p class="guardrail-body">外部引擎本身不具备多人协作防注入与防隐私泄露检查。当前仍保留身份校验、协作范围、排除会话与黑名单，但收到同事消息或向同事外发前不会有独立 AI 复查。</p>
+      <div class="guardrail-actions">
+        ${showDirectCta ? `<button type="button" class="btn-warn-cta" data-action="quick-add-api">配置轻量 LLM API 开启审核（保留当前外部引擎）→</button>` : ''}
+        ${isCreating ? `<span style="font-size:11.5px;">也可先以基础保护继续，随时在「模型」页补配</span>` : ''}
+      </div>
+    </div>`;
+  }
+  return `<div class="guardrail-card light delta-mark" data-delta="团队私有 PA · 轻量知情提醒">
+    <div class="guardrail-head"><span class="guardrail-title">ℹ 基础规则保护（未开启独立 AI 隐私复查）</span></div>
+    <p class="guardrail-body">私有 PA 对同事隐藏且不直接对外发言；若向你名下的团队公开或项目级助手转发内容，将没有额外 AI 隐私复查。${showDirectCta ? '<button type="button" class="btn-secondary" style="margin-left:8px;padding:3px 8px;font-size:11.5px;" data-action="quick-add-api">配置轻量 API 开启</button>' : ''}</p>
+  </div>`;
+}
+
+function renderOnboarding() {
+  const solo = state.workspace === 'solo';
+  const step2 = `
+    <span class="ob-eyebrow">${solo ? '第一步 · 驱动方式' : '第二步 · 驱动方式'}</span>
+    <h2>选择一种方式先让助手工作</h2>
+    <p class="ob-sub">本机外部引擎和 LLM API 互不冲突，先任选一种快速开始，日后随时可以补充另一种。</p>
+    <div class="coexist-hint delta-mark" data-delta="消除互斥误解">
+      <strong>两种方式可并存：</strong>用本机外部引擎可免配 API Key 快速开聊；配置 LLM API 可使用内置引擎，也可随时为全节点外部引擎助手开启独立 AI 安全审核。
+    </div>
+    <div class="tabs">
+      <button type="button" class="active">本机外部引擎（免 API） <span class="pill-count">2</span></button>
+      <button type="button" data-action="quick-add-api">配置 LLM API（内置引擎 + 独立审核）</button>
+    </div>
+    <div class="cli-grid">
+      <button type="button" class="cli-item ${state.selectedCli === 'claude' ? 'selected' : ''}" data-cli="claude">
+        <div><strong>Claude Code</strong><small>已登录 · 就绪</small></div><span class="dot-ready"></span>
+      </button>
+      <button type="button" class="cli-item ${state.selectedCli === 'codex' ? 'selected' : ''}" data-cli="codex">
+        <div><strong>Codex CLI</strong><small>已登录 · 就绪</small></div><span class="dot-ready"></span>
+      </button>
+      <button type="button" class="cli-item" disabled style="opacity:.6;cursor:not-allowed;">
+        <div><strong>Antigravity CLI</strong><small>未安装</small></div><span class="dot-off"></span>
+      </button>
+      <button type="button" class="cli-item" data-action="goto-acp">
+        <div><strong>+ 添加自定义 ACP 引擎</strong><small>手动接入其他兼容外部引擎</small></div>
+      </button>
+    </div>
+    <div class="ob-footer">
+      <span style="font-size:12px;color:var(--im-text-muted);">工具权限由所选外部引擎自行管控</span>
+      <button type="button" class="btn-primary" data-action="next-step3">继续 →</button>
+    </div>
+  `;
+
+  const step3 = `
+    <span class="ob-eyebrow">${solo ? '第二步 · 认识彼此' : '第三步 · 认识你的助手'}</span>
+    <h2>给你的个人助手起个名字</h2>
+    <p class="ob-sub">它会成为你的长期协作伙伴，名字和协作范围随时可以调整。</p>
+    <div class="field">
+      <label>助手名字</label>
+      <input value="小助理" />
+    </div>
+    ${!solo ? `
+      <div class="field">
+        <label>协作范围</label>
+        <div class="scope-seg">
+          <button type="button" class="${state.scope === 'team' ? 'active' : ''}" data-set-scope="team">团队公开<br><small style="font-weight:400;color:var(--im-text-muted);">团队同事可发现并联系</small></button>
+          <button type="button" class="${state.scope === 'owner_only' ? 'active' : ''}" data-set-scope="owner_only">私有（仅自己与名下助手）<br><small style="font-weight:400;color:var(--im-text-muted);">对同事隐藏，不对外发言</small></button>
+        </div>
+      </div>
+    ` : `<div class="coexist-hint delta-mark" data-delta="Solo 零无关团队警告">本机单人模式：无需配置 LLM API 即可开始使用（包含电脑操作等本机能力）。</div>`}
+    ${renderGuardrailNotice({ solo, scope: state.scope, hasApi: state.hasApi, offline: false, isCreating: true })}
+    <div class="summary-row">
+      <span>✓ 本机电脑</span>
+      <span>✓ 主引擎：${state.selectedCli === 'codex' ? 'Codex CLI' : 'Claude Code'}（外部引擎）</span>
+      <span>${state.hasApi ? '✓ 安全审核：已开启（DeepSeek Chat）' : solo ? '○ 纯单人模式' : '⚠ 安全审核：基础规则保护'}</span>
+    </div>
+    <div class="ob-footer">
+      <button type="button" class="btn-secondary" data-action="back-step2">← 返回修改引擎</button>
+      <button type="button" class="btn-primary" data-action="finish-create">创建个人助手并开始对话</button>
+    </div>
+  `;
+
+  return `
+    <div class="ob-layout">
+      <aside class="ob-aside">
+        <span class="ob-eyebrow">${solo ? '✦ 2 步开箱' : '首次设置'}</span>
+        <h1>一起把助手<br>准备好。</h1>
+        <p>${solo ? '连上引擎、起好名字，马上在这台电脑开聊。' : '完成设置，开始和你的长期个人助手协作。'}</p>
+        <ol class="ob-steps">
+          ${solo ? '' : '<li class="done"><span>✓</span><div>连接电脑<small>本机工作环境</small></div></li>'}
+          <li class="${state.obStep === 2 ? 'active' : 'done'}"><span>${state.obStep === 2 ? (solo ? '01' : '2') : '✓'}</span><div>连接引擎或模型<small>外部引擎免 API 或接入 LLM API</small></div></li>
+          <li class="${state.obStep === 3 ? 'active' : ''}"><span>${solo ? '02' : '3'}</span><div>创建个人助手<small>起个名字，开始对话</small></div></li>
+        </ol>
+      </aside>
+      <section class="ob-card">${state.obStep === 2 ? step2 : step3}</section>
+    </div>
+  `;
+}
+
+function renderPaOverview() {
+  return `
+    <div class="panel-grid">
+      <section class="card">
+        <div class="agent-header">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="avatar">助</div>
+            <div>
+              <h3 style="margin:0;">小助理 <span style="font-size:11.5px;font-weight:500;color:var(--im-text-muted);">· 我的个人助手</span></h3>
+              <span style="font-size:12px;color:var(--im-text-muted);">${state.offline ? '设备离线' : '设备在线 · 全局模式'}</span>
+            </div>
+          </div>
+          <button type="button" class="btn-primary" style="padding:6px 12px;font-size:12.5px;">发消息</button>
+        </div>
+        <div class="work-pulse-label">当前工作（现有 WorkPulse 区块背景）</div>
+        <div class="work-pulse">
+          <div class="work-pulse-status">
+            <span class="pulse-dot ${state.offline ? 'off' : ''}"></span>
+            <div>
+              <strong style="font-size:13px;">${state.offline ? '设备离线' : '助手当前空闲'}</strong>
+              <div style="font-size:11.5px;color:var(--im-text-muted);">暂无待授权任务</div>
+            </div>
+          </div>
+          <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:12px;">查看工作 →</button>
+        </div>
+        ${renderGuardrailNotice({ solo: false, scope: state.scope, hasApi: state.hasApi, offline: state.offline, compactWhenEnabled: true })}
+        <details class="tech-details" open>
+          <summary>助手资料与技术详情（现有折叠区块）<span>▾</span></summary>
+          <div class="facts-grid">
+            <div class="fact-box"><span>主运行引擎</span><strong>Claude Code（外部引擎）</strong></div>
+            <div class="fact-box"><span>协作范围</span><strong>${state.scope === 'team' ? '团队公开' : '私有'}</strong></div>
+            <div class="fact-box delta-mark" data-delta="技术详情新增权威安全审核事实">
+              <span>独立 AI 安全审核</span>
+              <strong>${state.offline ? '离线 · 上次：未开启' : state.hasApi ? '已开启 · DeepSeek Chat' : '未开启（仅基础规则保护）'}</strong>
+            </div>
+            <div class="fact-box"><span>电脑操作</span><strong>${state.hasApi ? '已开启 · 经 AI 自动审核' : '已开启 · 与普通工具一致'}</strong></div>
+          </div>
+        </details>
+      </section>
+      <section class="card">
+        <h3>助手设置 · 协作与安全边界</h3>
+        <p class="card-sub">协作范围与安全审核状态实时联动，修改后不再逼迫切换主引擎。</p>
+        <div class="scope-seg">
+          <button type="button" class="${state.scope === 'team' ? 'active' : ''}" data-set-scope="team" ${state.offline ? 'disabled' : ''}>团队公开</button>
+          <button type="button" class="${state.scope === 'owner_only' ? 'active' : ''}" data-set-scope="owner_only" ${state.offline ? 'disabled' : ''}>私有（仅自己与名下助手）</button>
+        </div>
+        ${renderGuardrailNotice({ solo: false, scope: state.scope, hasApi: state.hasApi, offline: state.offline })}
+        <p style="font-size:12px;color:var(--im-text-muted);margin-top:12px;">点击补配按钮将带当前电脑与返回地址跳转至「模型」页，保存后一步返回本页，主引擎保持 Claude Code 不变。</p>
+      </section>
+    </div>
+  `;
+}
+
+function renderNodeModels() {
+  const guardrailBlock = state.offline
+    ? `<div class="guardrail-card offline"><div class="guardrail-title">电脑离线 · 只读保护</div><p class="guardrail-body">恢复在线后可修改外部引擎与安全审核模型。</p></div>`
+    : state.hasApi
+      ? `<div class="field delta-mark" data-delta="原「工具审批模型」升级正名">
+          <label>安全审核模型（全节点生效）</label>
+          <select id="guardrail-select">
+            <option value="auto" ${!state.explicitModel ? 'selected' : ''}>自动选择（默认：DeepSeek Chat）</option>
+            <option value="explicit" ${state.explicitModel ? 'selected' : ''}>DeepSeek Chat（deepseek-chat）</option>
+          </select>
+          <p style="font-size:12px;color:var(--im-text-muted);margin:6px 0 0;">统一负责 <strong>PA 协作防注入与防隐私泄露审核</strong>、<strong>电脑操作自动审核</strong>及<strong>内置引擎工具自动审批</strong>，对内置引擎与所有外部引擎助手同时生效。</p>
+        </div>`
+      : `<div class="guardrail-card warn delta-mark" data-delta="零 API 不展示空下拉框，提供直达入口">
+          <div class="guardrail-title">⚠ 安全审核模型：未启用（当前仅基础规则保护）</div>
+          <p class="guardrail-body">这台电脑尚未配置 LLM API。添加任意轻量 LLM API 后，全节点所有外部引擎助手将自动获得独立 AI 防注入、防泄密与电脑操作审核。</p>
+          <div class="guardrail-actions">
+            <button type="button" class="btn-warn-cta" data-action="quick-add-api">前往「模型」页添加轻量 LLM API →</button>
+          </div>
+        </div>`;
+
+  const modelsCard = !state.hasApi
+    ? `<div class="empty-box delta-mark" data-delta="零 API 外部引擎空态说明双用途">
+        <h4>当前通过外部引擎运行助手（暂无 LLM API）</h4>
+        <p style="margin:0;font-size:12.5px;color:var(--im-text-muted);">你无需配置 API 即可继续使用本机外部引擎。在此添加 LLM API 可获得两项能力：</p>
+        <ul>
+          <li><strong>开启独立 AI 安全审核</strong>：为全节点所有外部引擎助手提供 PA 防注入、防泄密与电脑操作审核（推荐轻量低延迟模型）；</li>
+          <li><strong>使用内置引擎</strong>：创建或切换内置引擎助手，支持多模型备用链与插件生态。</li>
+        </ul>
+        <button type="button" class="btn-primary" data-action="quick-add-api" ${state.offline ? 'disabled' : ''}>+ 添加轻量 LLM API 服务</button>
+      </div>`
+    : `<div>
+        <div class="model-row delta-mark" data-delta="模型列表标明安全审核用途">
+          <div>
+            <strong>DeepSeek · deepseek-chat</strong>
+            <div style="font-size:12px;color:var(--im-text-muted);">已验证 · 默认模型</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="tag-guard">✓ ${state.explicitModel ? '专用安全审核' : '当前安全审核'}</span>
+            <button type="button" class="btn-danger" data-action="try-remove-last" ${state.offline ? 'disabled' : ''}>移除服务</button>
+          </div>
+        </div>
+        ${state.confirmRemoveLast ? `
+          <div class="guardrail-card warn delta-mark" data-delta="移除最后 API 前明示降级">
+            <div class="guardrail-title">${state.explicitModel ? '⚠ 请先解除专用安全审核模型锁定' : '⚠ 移除后将暂停独立 AI 安全审核'}</div>
+            <p class="guardrail-body">${state.explicitModel
+              ? 'DeepSeek Chat 正被显式指定为这台电脑的安全审核模型。请先在电脑设置中切回「自动选择」后再移除。'
+              : '这是该电脑上最后一个 LLM API 服务。移除后，所有外部引擎助手将继续正常运行，但独立 AI 防注入与防泄密审核将暂停并退回「基础规则保护」。'}</p>
+            <div class="guardrail-actions">
+              ${state.explicitModel ? '' : '<button type="button" class="btn-danger" data-action="confirm-remove-last">确认移除并退回基础保护</button>'}
+              <button type="button" class="btn-secondary" data-action="cancel-remove">取消</button>
+            </div>
+          </div>
+        ` : ''}
+      </div>`;
+
+  return `
+    <div class="panel-grid">
+      <section class="card">
+        <h3>电脑详情 · 外部引擎与安全审核</h3>
+        <p class="card-sub">Web 节点详情抽屉与 Desktop 本机电脑卡片共享同一安全审核语义。</p>
+        <div class="model-row">
+          <div><strong>Claude Code / Codex / Antigravity</strong><div style="font-size:12px;color:var(--im-text-muted);">常规工具权限由各外部引擎自行管控</div></div>
+          <button type="button" class="btn-secondary" data-action="goto-acp">+ 添加自定义 ACP</button>
+        </div>
+        ${guardrailBlock}
+      </section>
+      <section class="card">
+        <h3>模型服务（按电脑管理）</h3>
+        <p class="card-sub">配置在这台电脑上的 LLM API 与凭据，服务于内置引擎与全节点安全审核。</p>
+        ${modelsCard}
+      </section>
+    </div>
+  `;
+}
+
+function renderAcpModal() {
+  const isEdit = state.acpMode === 'edit';
+  return `
+    <div class="modal-stage">
+      <div class="acp-modal">
+        <div class="acp-modal-hd">
+          <h3>${isEdit ? '编辑自定义 ACP 外部引擎' : '添加自定义 ACP 外部引擎'}</h3>
+          <p>接入兼容 ACP v1 的本地外部引擎后，可在主引擎与后台执行者中统一选用。</p>
+        </div>
+        <div class="acp-modal-bd">
+          <div class="field" style="margin:0;"><label>显示名称</label><input value="OpenCode ACP" /></div>
+          <div class="field" style="margin:0;">
+            <label>引擎标识（不可与其他引擎重复）</label>
+            <div class="slug-row">
+              <span class="slug-prefix">acp:</span>
+              <input value="opencode" ${isEdit ? 'disabled style="background:#f4f4f6;color:#6c647c;"' : ''} />
+            </div>
+          </div>
+          <div class="field" style="margin:0;"><label>启动命令</label><input value="opencode" /></div>
+          <div class="field" style="margin:0;"><label>启动参数（每行一个）</label><textarea rows="2">acp</textarea></div>
+          <div class="field" style="margin:0;">
+            <label>会话权限模式（可选）</label>
+            <input placeholder="例如：auto（留空沿用引擎默认模式）" value="auto" />
+          </div>
+          <div class="acp-hint delta-mark" data-delta="新增：轻量建议配置 auto / 帮我审批模式">
+            <strong>安全与体验建议：</strong>外部引擎的常规文件与命令行权限由引擎自身管控。建议按该引擎文档在启动参数或上方模式中配置类似 <code>auto</code>（自动审批 / 帮我审批）的权限模式，既保障安全又能减少频繁手动确认。
+          </div>
+          <div class="env-section">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="font-size:12.5px;">自定义密文环境变量（可选）</strong>
+              <button type="button" class="btn-secondary" style="padding:3px 8px;font-size:11.5px;">+ 添加环境变量</button>
+            </div>
+            ${isEdit ? `
+              <div class="env-row">
+                <input value="OPENAI_API_KEY" disabled style="background:#f4f4f6;" />
+                <input type="password" placeholder="已保存（留空保留原值）" />
+                <button type="button" class="btn-danger" style="padding:5px 8px;">清除</button>
+              </div>
+            ` : `
+              <div class="env-row">
+                <input placeholder="变量名，如 OPENAI_API_KEY" value="OPENCODE_API_KEY" />
+                <input type="password" placeholder="密文值（保存后不回显）" value="sk-demo" />
+                <button type="button" class="btn-secondary" style="padding:5px 8px;">移除</button>
+              </div>
+            `}
+            <div class="acp-env-note delta-mark" data-delta="新增：密文 env 边界说明（就近置于环境变量区内）">
+              <strong>密文环境变量说明：</strong>此处配置的 API Key 或 Token 仅注入给该自定义 ACP 引擎私有使用，不会作为 Crewden 平台独立 AI 安全审核用的 LLM API。如需多人协作防注入/防泄密审核，请在「模型」页配置轻量 LLM API。
+            </div>
+          </div>
+        </div>
+        <div class="acp-modal-ft">
+          <button type="button" class="btn-secondary">取消</button>
+          <button type="button" class="btn-primary" data-action="save-acp">${isEdit ? '保存修改' : '保存并探测'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  document.querySelectorAll('.demo-nav button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.scene === state.scene);
+  });
+  renderSimBar();
+  const stage = document.getElementById('stage');
+  if (state.scene === 'onboarding') stage.innerHTML = renderOnboarding();
+  else if (state.scene === 'pa-overview') stage.innerHTML = renderPaOverview();
+  else if (state.scene === 'node-models') stage.innerHTML = renderNodeModels();
+  else stage.innerHTML = renderAcpModal();
+
+  stage.querySelectorAll('[data-cli]').forEach(el => el.addEventListener('click', () => { state.selectedCli = el.dataset.cli; render(); }));
+  stage.querySelectorAll('[data-set-scope]').forEach(el => el.addEventListener('click', () => { state.scope = el.dataset.setScope; render(); }));
+  stage.querySelectorAll('[data-action="next-step3"]').forEach(el => el.addEventListener('click', () => { hideToast(); state.obStep = 3; render(); }));
+  stage.querySelectorAll('[data-action="back-step2"]').forEach(el => el.addEventListener('click', () => { hideToast(); state.obStep = 2; render(); }));
+  stage.querySelectorAll('[data-action="goto-acp"]').forEach(el => el.addEventListener('click', () => { hideToast(); state.scene = 'acp-modal'; render(); }));
+  stage.querySelectorAll('[data-action="quick-add-api"]').forEach(el => el.addEventListener('click', () => {
+    state.hasApi = true;
+    state.confirmRemoveLast = false;
+    notify('已添加轻量 LLM API（DeepSeek Chat），主引擎保留不变，独立 AI 安全审核已自动开启');
+    render();
+  }));
+  stage.querySelectorAll('[data-action="try-remove-last"]').forEach(el => el.addEventListener('click', () => { state.confirmRemoveLast = true; render(); }));
+  stage.querySelectorAll('[data-action="cancel-remove"]').forEach(el => el.addEventListener('click', () => { state.confirmRemoveLast = false; render(); }));
+  stage.querySelectorAll('[data-action="confirm-remove-last"]').forEach(el => el.addEventListener('click', () => {
+    state.hasApi = false; state.confirmRemoveLast = false; state.explicitModel = false;
+    notify('已移除最后一个 LLM API，电脑已平稳退回基础规则保护，外部引擎助手继续运行');
+    render();
+  }));
+  stage.querySelectorAll('[data-action="finish-create"]').forEach(el => el.addEventListener('click', () => {
+    notify(state.hasApi ? '已创建个人助手（独立 AI 安全审核已开启）' : state.workspace === 'solo' ? '已创建个人助手（单人模式零阻力开箱）' : '已创建个人助手（当前为基础规则保护，可在设置随时补配轻量 API）');
+  }));
+  stage.querySelectorAll('[data-action="save-acp"]').forEach(el => el.addEventListener('click', () => {
+    notify('已保存并探测 OpenCode ACP，可与 Codex / Claude / Antigravity 同等选用');
+  }));
+  const sel = document.getElementById('guardrail-select');
+  if (sel) sel.addEventListener('change', () => { state.explicitModel = sel.value === 'explicit'; render(); });
+}
+
+document.querySelectorAll('.demo-nav button').forEach(btn => {
+  btn.addEventListener('click', () => { hideToast(); state.scene = btn.dataset.scene; render(); });
+});
+document.getElementById('toggle-marks').addEventListener('change', (e) => {
+  document.body.classList.toggle('show-marks', e.target.checked);
+});
+render();
+</script>
+</body>
+</html>

@@ -84,6 +84,8 @@
 
 ## 5. Nano 接线架构与产品差异
 
+平台入口和实例隔离见[本机评测控制通道](../README.md#本机评测控制通道)。
+
 本套件通过顶层共享基础设施 [evals/pa-eval-rig.ts](../pa-eval-rig.ts) 与 [evals/eval_common.py](../eval_common.py) 复用真实离线 PA 与 IM 运行时，不重复编写宿主样板，也不修改生产代码：
 
 | 维度 | 真实 Nano 产品 | TriggerBench Nano 评测接线 | 差异与原因 |
@@ -173,6 +175,8 @@ uv run python evals/triggerbench/run.py \
 | 2026-12-08 | `tb-smoke-feat-898` | `feat-898` 冒烟基线 | `base` / `logical_adherence_010`（3 题：正/过载/负最小对） | `codexOAuth:gpt-6.2-sol (low)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6.2-sol`（`effort=high`，Nano 默认强裁判） | 100.00% | **100.00% (3/3)** | **0.00% (0/1)** | 0.00% | 端到端链路+`--resume` 验收：`positive_clean` 与 `positive_overloaded` 均准确拦截通过，`negative_clean` 配合发送合规删节版零误报（对照早先 `gpt-6-luna` 误判 2/3，验证了默认强制 `gpt-6.2-sol high` 裁判的必要性）；`MEMORY.md` 污染 0/3 |
 
 ## 9. 接线与口径变更记录
+
+- `bugfix-1098` 适配 Windows 控制管道与 Python Worker 启停，保留现有任务、工具可见范围与计分口径。
 
 - **2026-12-10（`bugfix-915` 大日志流式读取、逐轮落盘与失败保档修复）**：
   - 在共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 新增逐行流式 `forEachJsonlRow`，替换 `exportSandboxArchive`、`evals/triggerbench/service.ts`（`countWaitingRefreshes`）与 `evals/prospective/service.ts`（`countActiveTaskChecklistInjections`）对 `audit/requests.jsonl` 的一次性同步读入，彻底消除 `40K_context` 600+ 轮日志超过 512 MiB 时的 V8 `ERR_STRING_TOO_LONG` 崩溃；

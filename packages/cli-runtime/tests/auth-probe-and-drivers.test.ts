@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -14,13 +15,13 @@ import {
 
 const tempDirs: string[] = [];
 
-function makeFakeBinary(script: string): string {
+function makeFakeBinary(exitCode: number, output = '', stream = 'stdout'): string {
   const dir = mkdtempSync(join(tmpdir(), 'nano-auth-probe-'));
   tempDirs.push(dir);
-  const bin = join(dir, 'fake-cli.sh');
-  writeFileSync(bin, `#!/bin/sh\n${script}\n`, 'utf8');
-  chmodSync(bin, 0o755);
-  return bin;
+  return writeCliFixture(join(dir, 'fake-cli'), `
+    process.${stream}.write(${JSON.stringify(output)} + '\\n');
+    process.exitCode = ${exitCode};
+  `);
 }
 
 afterEach(() => {
@@ -60,9 +61,9 @@ describe('buildWindowsSafeSpawnSpec', () => {
 
 describe('probeCliAuthStatus', () => {
   it('classifies codex login status exit 0 as authenticated and non-zero as unauthenticated', async () => {
-    const okBin = makeFakeBinary('echo "Logged in using ChatGPT"; exit 0');
-    const badBin = makeFakeBinary('echo "Not logged in" >&2; exit 1');
-    const oldBin = makeFakeBinary('echo "error: unknown command login" >&2; exit 2');
+    const okBin = makeFakeBinary(0, 'Logged in using ChatGPT');
+    const badBin = makeFakeBinary(1, 'Not logged in', 'stderr');
+    const oldBin = makeFakeBinary(2, 'error: unknown command login', 'stderr');
 
     expect((await probeCliAuthStatus('codex', okBin, process.env)).auth_status).toBe('authenticated');
     expect((await probeCliAuthStatus('codex', badBin, process.env)).auth_status).toBe('unauthenticated');
@@ -70,10 +71,10 @@ describe('probeCliAuthStatus', () => {
   });
 
   it('parses claude auth status JSON including loginExpiresAt expiry checks', async () => {
-    const okBin = makeFakeBinary('echo \'{"loggedIn":true,"loginExpiresAt":"2099-01-01T00:00:00Z"}\'');
-    const expiredBin = makeFakeBinary('echo \'{"loggedIn":true,"loginExpiresAt":"2020-01-01T00:00:00Z"}\'');
-    const loggedOutBin = makeFakeBinary('echo \'{"loggedIn":false}\'');
-    const brokenBin = makeFakeBinary('echo "not json"');
+    const okBin = makeFakeBinary(0, '{"loggedIn":true,"loginExpiresAt":"2099-01-01T00:00:00Z"}');
+    const expiredBin = makeFakeBinary(0, '{"loggedIn":true,"loginExpiresAt":"2020-01-01T00:00:00Z"}');
+    const loggedOutBin = makeFakeBinary(0, '{"loggedIn":false}');
+    const brokenBin = makeFakeBinary(0, 'not json');
 
     const now = () => new Date('2026-12-11T00:00:00Z');
     expect((await probeCliAuthStatus('claude', okBin, process.env, 5000, now)).auth_status).toBe('authenticated');
@@ -83,9 +84,9 @@ describe('probeCliAuthStatus', () => {
   });
 
   it('classifies antigravity agy login --status exit 0 / 1 / other', async () => {
-    const okBin = makeFakeBinary('exit 0');
-    const loggedOutBin = makeFakeBinary('exit 1');
-    const otherBin = makeFakeBinary('exit 2');
+    const okBin = makeFakeBinary(0);
+    const loggedOutBin = makeFakeBinary(1);
+    const otherBin = makeFakeBinary(2);
 
     expect((await probeCliAuthStatus('antigravity', okBin, process.env)).auth_status).toBe('authenticated');
     expect((await probeCliAuthStatus('antigravity', loggedOutBin, process.env)).auth_status).toBe('unauthenticated');

@@ -67,13 +67,13 @@ description: "仅主 PA：当主人明确要求查看或管理自己名下其他
 ## 局部修改规则与硬边界
 
 - 内置引擎新建时固定 Codex 审批策略，暂时不可修改，即使主人确认也不要提交或清空 `approval_mode`。这不影响切换主运行引擎。
-- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。
+- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。可修改字段清单（与服务端 `ALLOWED_CHANGE_KEYS` 对齐）：`display_name`、`description`（私人简介）、`main_runtime`、`default_model`、`model_fallbacks`、`reasoning_effort`、`collaboration_scope`、`skills`（禁用名单）、`tool_allowlist`、`features`、`execution_mode`（Global 专属：`native` | `super`，切换需无活跃任务并开启新上下文）、`worker_policy`、`heartbeat`（`approval_mode` 为只读不可修改，`skills_selection_mode` 固定为 `explicit_denylist`）。
 - **`skills` 是禁用名单（`explicit_denylist`）**：`changes.skills` **只列要禁用的 Skill 名称**，`[]` 表示启用全部已发现 Skill。切勿把全部已启用 Skill 填入 `changes.skills`。
 - **Feature 静态依赖须同次满足**：参考 `get` 返回的 `capabilities.features[].requires`。开启带依赖的 Feature（例如开启 `cron_scheduling` 需同时在 `tool_allowlist` 包含 `schedule_create`/`schedule_list`/`schedule_view`/`schedule_edit`；开启 `computer_use` 需包含 `computer_use` 工具且不禁用 `nano-computer-use`；开启 `task_graph` 需同时开启 `cron_scheduling` 并包含 `task_graph` 工具）时，在同一 `changes` 中补齐所需 `features`/`tool_allowlist` 并确保依赖 Skill 未被禁用。
 - **职责约定（`update_role`）**：遵循 `nano-role-agreement` 的统一角色标准（克制正面、不复制无关私人历史或密钥），长度不超过 2,000 个 UTF-16 码元；传入空字符串 `""` 表示清空。始终携带从 `get` / `get_role` 取得的 `expected_role_version`（未设置时传 `null`）。
 - **必须携带真实指令来源与当前版本**：`update` 必须传 `source_message_id`（来自主人直接面向你的真实消息）和 `expected_profile_version`；`update_role` 必须传 `source_message_id` 和 `expected_role_version`。发生版本冲突（`profile_version_conflict` / `role_conflict`）或返回 `status="unknown"` 时，先重新调用 `get` / `get_role` 核对最新状态再告知主人或确认重试，不静默覆盖。
 - **不支持的操作明确引导设置页**：
   - `workspace_root` 与 `work_mode` 创建后不可修改；
-  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接；管理电脑/节点（查看节点状态、改别名、刷新引擎、改审批模型或自定义 ACP）请改用 `node_management`。
+  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接；管理电脑/节点（查看节点状态、改别名、刷新引擎、改安全审核模型或自定义 ACP）请改用 `node_management`。
   - 目标电脑离线或升级中时无法写入，明确告知原因并保持原设置不变。
   - 主人可在 PA 设置页独立关闭 `agent_management`；工具不可用时说明需要在设置页开启，不通过其他方式绕过。

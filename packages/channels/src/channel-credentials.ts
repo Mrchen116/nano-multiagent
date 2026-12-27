@@ -1,8 +1,10 @@
 import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-http';
+import { execFile } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
-import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile, mkdir, open, rename, chmod, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import {
   CREDENTIAL_HANDOFF_ALGORITHM,
   CREDENTIAL_HANDOFF_HKDF_INFO,
@@ -19,40 +21,140 @@ export type { CredentialHandoffAad, CredentialHandoffEnvelope, EventSourceAad };
 export interface ChannelAad { owner_id: string; node_id: string; agent_id: string; channel_id: string; provider: string; credential_revision: number }
 export interface CredentialEnvelope { version: number; algorithm: string; ephemeral_public_key: string; salt: string; nonce: string; ciphertext: string }
 
+export interface ChannelKeyLoadHooks {
+  platform?: NodeJS.Platform;
+  rename?: typeof rename;
+  chmod?: typeof chmod;
+  protectWindowsKey?: (path: string) => Promise<void>;
+}
+
+const SECURE_WINDOWS_KEY_SCRIPT = `
+  $ErrorActionPreference = 'Stop'
+  $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $file = [IO.FileInfo]::new($env:NANO_CHANNEL_KEY_PATH)
+  if (!$file.Exists) { throw 'Channel key file not found' }
+  if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked channel key file' }
+  $acl = [Security.AccessControl.FileSecurity]::new()
+  $acl.SetOwner($user)
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+  $file.SetAccessControl($acl)
+  $actual = $file.GetAccessControl()
+  $sid = [Security.Principal.SecurityIdentifier]
+  $rules = $actual.GetAccessRules($true, $true, $sid)
+  if ($actual.GetOwner($sid) -ne $user -or $rules.Count -ne 1 -or
+      $rules[0].IdentityReference -ne $user -or $rules[0].AccessControlType -ne 'Allow' -or
+      $rules[0].FileSystemRights -ne 'FullControl') { throw 'Unprotected channel key file' }
+`;
+
+async function protectWindowsPrivateKeyFile(path: string): Promise<void> {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const shell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', SECURE_WINDOWS_KEY_SCRIPT], {
+    env: { ...process.env, NANO_CHANNEL_KEY_PATH: path },
+    windowsHide: true,
+    timeout: 10_000,
+  });
+}
+
 /** Wire-compatible node key; plaintext credentials never leave its local caller. */
 export class ChannelKey {
+  private static readonly loading = new Map<string, Promise<ChannelKey>>();
   private constructor(private readonly key: KeyObject) {}
-  static async load(path: string): Promise<ChannelKey> {
+
+  /**
+   * Load or atomically generate the local X25519 channel credential key.
+   *
+   * Concurrent calls for the same resolved file path share one in-flight promise
+   * so first-boot callers never generate conflicting keypairs.
+   *
+   * Args:
+   *   path: Target PEM file path on disk.
+   *   hooks: Optional filesystem/platform overrides for deterministic failure tests.
+   * Returns:
+   *   Loaded or newly generated `ChannelKey`.
+   */
+  static load(path: string, hooks?: ChannelKeyLoadHooks): Promise<ChannelKey> {
+    const platform = hooks?.platform ?? process.platform;
+    const resolved = resolve(path);
+    const loadKey = platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const inflight = ChannelKey.loading.get(loadKey);
+    if (inflight) return inflight;
+    const task = ChannelKey.loadResolved(resolved, hooks).finally(() => {
+      if (ChannelKey.loading.get(loadKey) === task) {
+        ChannelKey.loading.delete(loadKey);
+      }
+    });
+    ChannelKey.loading.set(loadKey, task);
+    return task;
+  }
+
+  private static async loadResolved(path: string, hooks?: ChannelKeyLoadHooks): Promise<ChannelKey> {
+    const platform = hooks?.platform ?? process.platform;
+    const renameFile = hooks?.rename ?? rename;
+    const chmodFile = hooks?.chmod ?? chmod;
+    const protectWinKey = async (targetPath: string) => {
+      if (hooks?.protectWindowsKey) {
+        await hooks.protectWindowsKey(targetPath);
+      } else if (process.platform === 'win32') {
+        await protectWindowsPrivateKeyFile(targetPath);
+      }
+    };
     let pem: string;
+    let createdFresh = false;
     try { pem = await readFile(path, 'utf8'); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      createdFresh = true;
       const pair = generateKeyPairSync('x25519'); pem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
       await mkdir(dirname(path), { recursive: true }); const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
-      const file = await open(temporary, 'wx', 0o600);
+      const created = await open(temporary, 'wx', 0o600);
       try {
-        await file.writeFile(pem);
-        try {
-          await file.sync();
-        } catch (syncError) {
-          const code = (syncError as NodeJS.ErrnoException).code;
-          if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+        if (platform === 'win32') {
+          // Harden the empty temp file's NTFS DACL BEFORE writing plaintext key bytes or renaming
+          // into place so the key never exists on disk with inherited permissions and ACL errors roll back.
+          await created.close();
+          await protectWinKey(temporary);
+          const writer = await open(temporary, 'r+');
+          try {
+            await writer.writeFile(pem);
+            try {
+              await writer.sync();
+            } catch (syncError) {
+              const code = (syncError as NodeJS.ErrnoException).code;
+              if (code !== 'EPERM' && code !== 'EACCES') throw syncError;
+            }
+          } finally { await writer.close(); }
+        } else {
+          try {
+            await created.writeFile(pem);
+            await created.sync();
+          } finally { await created.close(); }
         }
-      } finally { await file.close(); }
-      for (let attempt = 0; ; attempt++) {
-        try { await rename(temporary, path); break; }
-        catch (renameError) {
-          const code = (renameError as NodeJS.ErrnoException).code;
-          if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw renameError;
-          await delay(25 * 2 ** attempt);
+        for (let attempt = 0; ; attempt++) {
+          try { await renameFile(temporary, path); break; }
+          catch (renameError) {
+            const code = (renameError as NodeJS.ErrnoException).code;
+            if (platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw renameError;
+            await delay(25 * 2 ** attempt);
+          }
         }
+      } catch (writeOrRenameError) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw writeOrRenameError;
       }
-      if (process.platform !== 'win32') {
+      if (platform !== 'win32') {
         const directory = await open(dirname(path), 'r');
         try { await directory.sync(); } finally { await directory.close(); }
       }
     }
-    await chmod(path, 0o600); const key = createPrivateKey(pem);
+    if (platform === 'win32') {
+      // Repair existing legacy keys on reload (freshly created keys already carry the verified DACL).
+      if (!createdFresh) await protectWinKey(path);
+    } else {
+      await chmodFile(path, 0o600);
+    }
+    const key = createPrivateKey(pem);
     if (key.asymmetricKeyType !== 'x25519') throw new Error('Channel credential key must be X25519');
     return new ChannelKey(key);
   }

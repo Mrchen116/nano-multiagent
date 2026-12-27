@@ -15,13 +15,13 @@ final class SendRecoveryTests: XCTestCase {
 
     func testNewSessionAndStoreReadFrozenMentionAndAttachmentsBeforeExplicitRetry() async throws {
         let (first, transport, vault) = try await makeStore()
-        await first.loadConversations()
-        first.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")]
-        first.drafts["chat"] = "@Before original"
-        first.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
+        await first.conversationUpdates.loadConversations()
+        first.inbox.editFirstConversation { $0.participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")] }
+        first.composer.drafts["chat"] = "@Before original"
+        first.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
         await first.send("chat")
-        let key = try XCTUnwrap(first.pending["chat"]?.key)
-        let original = try XCTUnwrap(first.pending["chat"]?.requestBody)
+        let key = try XCTUnwrap(first.outbox.pending["chat"]?.key)
+        let original = try XCTUnwrap(first.outbox.pending["chat"]?.requestBody)
         first.stop(); first.resetProjection()
 
         // A fresh transport owner restores credentials and reads disk, as after process termination.
@@ -29,28 +29,28 @@ final class SendRecoveryTests: XCTestCase {
         _ = try await session.restore()
         let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
         await restored.restoreAttempts()
-        XCTAssertEqual(restored.pending["chat"]?.key, key)
-        XCTAssertEqual(restored.pending["chat"]?.attachments.first?.file_name, "kept.png")
-        await restored.loadConversations()
-        restored.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
-        restored.drafts["chat"] = "new work"
+        XCTAssertEqual(restored.outbox.pending["chat"]?.key, key)
+        XCTAssertEqual(restored.outbox.pending["chat"]?.attachments.first?.file_name, "kept.png")
+        await restored.conversationUpdates.loadConversations()
+        restored.inbox.editFirstConversation { $0.participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")] }
+        restored.composer.drafts["chat"] = "new work"
         let newAttachment = ChatAttachment(url: "/im/v1/uploads/new", content_type: "image/png", file_name: "new.png")
-        restored.attachments["chat", default: []].append(newAttachment)
+        restored.uploads.attachments["chat", default: []].append(newAttachment)
         await restored.recoverPending()
         let beforeRetry = await transport.sent()
         XCTAssertEqual(beforeRetry.count, 1)
-        XCTAssertNotNil(restored.pending["chat"])
+        XCTAssertNotNil(restored.outbox.pending["chat"])
         await restored.send("chat", retry: true)
         let sent = await transport.sent()
         XCTAssertEqual(sent.map(\.httpBody), [original, original])
         XCTAssertEqual(sent.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }, [key, key])
         let payload = try JSONDecoder().decode(JSONValue.self, from: original)
         XCTAssertEqual(payload["content"].stringValue, "<mention type=\"user\" target_id=\"agent-user\"/> original")
-        XCTAssertNil(restored.pending["chat"])
-        XCTAssertEqual(restored.drafts["chat"], "new work")
-        XCTAssertEqual(restored.attachments["chat"]?.map(\.id), [newAttachment.id])
+        XCTAssertNil(restored.outbox.pending["chat"])
+        XCTAssertEqual(restored.composer.drafts["chat"], "new work")
+        XCTAssertEqual(restored.uploads.attachments["chat"]?.map(\.id), [newAttachment.id])
         XCTAssertTrue(try handoffAttempts().isEmpty)
-        XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         restored.resetProjection()
     }
 
@@ -58,21 +58,21 @@ final class SendRecoveryTests: XCTestCase {
         let (first, transport, vault) = try await makeStore()
         let input = InteractionReplyInput(source_message_id: "card", action_id: "continue", event: nil, state: ["minutes": .number(30)])
         do { _ = try await first.submitInteraction("chat", input: input, key: "card-key"); XCTFail("Expected lost acknowledgement") } catch {}
-        XCTAssertNil(first.pending["chat"])
+        XCTAssertNil(first.outbox.pending["chat"])
         XCTAssertEqual(first.interactionAttempt("chat", sourceMessageID: "card")?.key, "card-key")
         first.resetProjection()
         await transport.setLookup(status: 200)
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-        restored.drafts["chat"] = "keep this unrelated text"
+        restored.composer.drafts["chat"] = "keep this unrelated text"
         await restored.recoverPending()
         let sent = await transport.sent(), lookups = await transport.lookupKeys()
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(lookups, ["interaction:user:card-key"])
         XCTAssertNil(restored.interactionAttempt("chat", sourceMessageID: "card"))
-        XCTAssertEqual(restored.drafts["chat"], "keep this unrelated text")
-        XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertEqual(restored.composer.drafts["chat"], "keep this unrelated text")
+        XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         restored.resetProjection()
     }
@@ -90,7 +90,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(sent.map(\.httpBody), [before[0].httpBody, before[0].httpBody])
         XCTAssertEqual(sent.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }, ["raw", "raw"])
         XCTAssertEqual(lookups, ["interaction:user:raw", "interaction:user:raw"])
-        XCTAssertNil(restored.interactionPending["card"])
+        XCTAssertNil(restored.outbox.interactionPending["card"])
         first.resetProjection(); restored.resetProjection()
     }
 
@@ -98,31 +98,31 @@ final class SendRecoveryTests: XCTestCase {
         // An unusable storage destination must fail before the first network write.
         try Data("occupied".utf8).write(to: directory)
         let (blocked, blockedTransport, _) = try await makeStore()
-        blocked.drafts["chat"] = "do not lose"
+        blocked.composer.drafts["chat"] = "do not lose"
         await blocked.send("chat")
         let blockedRequests = await blockedTransport.sent()
         XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertEqual(blocked.optimisticMessages.first?.state, .failedRetryable)
-        XCTAssertEqual(blocked.optimisticMessages.first?.draft.content, "do not lose")
-        XCTAssertEqual(blocked.drafts["chat"], "")
+        XCTAssertEqual(blocked.outbox.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(blocked.outbox.optimisticMessages.first?.draft.content, "do not lose")
+        XCTAssertEqual(blocked.composer.drafts["chat"], "")
         blocked.resetProjection()
         try FileManager.default.removeItem(at: directory)
 
         let (store, transport, _) = try await makeStore(firstPostStatus: 409)
         await transport.setLookup(status: 200)
-        store.drafts["chat"] = "already accepted"
+        store.composer.drafts["chat"] = "already accepted"
         await store.send("chat")
         let sent = await transport.sent(), lookups = await transport.lookupKeys()
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(lookups.count, 1)
-        XCTAssertNil(store.pending["chat"])
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertNil(store.outbox.pending["chat"])
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["sent"])
         store.resetProjection()
     }
 
     func testSignOutAndPermissionRevocationRemoveDiskAndRejectLateResult() async throws {
         let (store, transport, _) = try await makeStore(firstPostStatus: 200, gated: true)
-        store.drafts["chat"] = "private"
+        store.composer.drafts["chat"] = "private"
         let send = Task { await store.send("chat") }
         await transport.waitForPost()
         XCTAssertEqual(try handoffAttempts().count, 1)
@@ -133,23 +133,23 @@ final class SendRecoveryTests: XCTestCase {
         store.resetProjection()
         await transport.releasePost()
         await send.value
-        XCTAssertTrue(store.timelines.isEmpty)
-        XCTAssertTrue(store.pending.isEmpty)
+        XCTAssertTrue(store.history.timelines.isEmpty)
+        XCTAssertTrue(store.outbox.pending.isEmpty)
         XCTAssertTrue(try handoffAttempts().isEmpty)
 
         let (revoked, _, _) = try await makeStore()
-        revoked.drafts["chat"] = "remove with permission"
+        revoked.composer.drafts["chat"] = "remove with permission"
         await revoked.send("chat")
         XCTAssertEqual(try handoffAttempts().count, 1)
-        await revoked.inspectConversation("chat")
-        XCTAssertNil(revoked.pending["chat"])
+        await revoked.conversationUpdates.inspectConversation("chat")
+        XCTAssertNil(revoked.outbox.pending["chat"])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         revoked.resetProjection()
     }
 
     func testOriginAndAccountIsolationAndAccountIneligibilityCleanup() async throws {
         let (store, transport, _) = try await makeStore()
-        store.drafts["chat"] = "owner only"
+        store.composer.drafts["chat"] = "owner only"
         await store.send("chat")
         XCTAssertEqual(try handoffAttempts().count, 1)
         XCTAssertTrue(try handoffAttempts(origin: URL(string: "https://other.example.test")!).isEmpty)
@@ -165,20 +165,20 @@ final class SendRecoveryTests: XCTestCase {
     func testBackgroundStopKeepsUnknownAttemptAndLateConfirmationKeepsNewDraft() async throws {
         for status in [0, 200] {
             let (store, transport, _) = try await makeStore(firstPostStatus: status, gated: true)
-            store.drafts["chat"] = "original"
+            store.composer.drafts["chat"] = "original"
             let send = Task { await store.send("chat") }
             await transport.waitForPost()
-            store.drafts["chat"] = "new draft"
+            store.composer.drafts["chat"] = "new draft"
             store.stop()
             await transport.releasePost()
             await send.value
-            XCTAssertEqual(store.drafts["chat"], "new draft")
-            XCTAssertEqual(store.pending["chat"] != nil, status == 0)
+            XCTAssertEqual(store.composer.drafts["chat"], "new draft")
+            XCTAssertEqual(store.outbox.pending["chat"] != nil, status == 0)
             XCTAssertEqual(try handoffAttempts().count, status == 0 ? 1 : 0)
             store.resetProjection()
             let reopened = ChatStore(client: store.client, user: user)
             await reopened.restoreAttempts()
-            XCTAssertEqual(reopened.pending["chat"] != nil, status == 0)
+            XCTAssertEqual(reopened.outbox.pending["chat"] != nil, status == 0)
             reopened.resetProjection()
             try purgeHandoffs()
         }
@@ -186,9 +186,9 @@ final class SendRecoveryTests: XCTestCase {
 
     func testReauthenticationCannotResendAnOldStoresPendingRequest() async throws {
         let (store, transport, _) = try await makeStore()
-        store.drafts["chat"] = "old identity generation"
+        store.composer.drafts["chat"] = "old identity generation"
         await store.send("chat")
-        XCTAssertNotNil(store.pending["chat"])
+        XCTAssertNotNil(store.outbox.pending["chat"])
         _ = try await store.client.session.login(username: "user", password: "test")
         await store.send("chat", retry: true)
         let sent = await transport.sent()
@@ -196,7 +196,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(try handoffAttempts().count, 1, "same-account reauthentication alone is not an explicit discard")
         let next = ChatStore(client: store.client, user: user)
         await next.restoreAttempts()
-        XCTAssertEqual(next.pending["chat"]?.key, store.pending["chat"]?.key)
+        XCTAssertEqual(next.outbox.pending["chat"]?.key, store.outbox.pending["chat"]?.key)
         let afterRestore = await transport.sent()
         XCTAssertEqual(afterRestore.count, 1, "the new owner may restore, but never automatically resend")
         store.resetProjection(); next.resetProjection()
@@ -205,7 +205,7 @@ final class SendRecoveryTests: XCTestCase {
     func testQuotedSendFreezesIdentityAndCardSubmissionLeavesQuoteDraftIntact() async throws {
         let (store, _, _) = try await makeStore()
         let repository = try await openRepository(for: store)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         let reply = ChatReply(message_id: "original", sender: ActorRef(type: "user", id: "peer"),
                               content: "Original text", attachments: [])
         store.setReply("chat", reply)
@@ -225,7 +225,7 @@ final class SendRecoveryTests: XCTestCase {
 
         store.setDraft("chat", "My reply")
         await store.send("chat")
-        let frozen = try XCTUnwrap(store.pending["chat"])
+        let frozen = try XCTUnwrap(store.outbox.pending["chat"])
         let payload = try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(frozen.requestBody))
         XCTAssertEqual(payload["reply_to_message_id"].stringValue, "original")
         let pending = try await repository.pendingAttempts()
@@ -261,20 +261,20 @@ final class SendRecoveryTests: XCTestCase {
     func testOversizedBackgroundKeepsTheDurableDraftAndAttachmentsForANewSend() async throws {
         let (store, transport, _) = try await makeStore(firstPostStatus: 422)
         let repository = try await openRepository(for: store)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         store.setDraft("chat", "keep my message")
         let attachment = ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")
-        store.attachments["chat"] = [attachment]
+        store.uploads.attachments["chat"] = [attachment]
         await store.send("chat")
         let rejected = await transport.sent()
         XCTAssertEqual(rejected.count, 1)
         XCTAssertTrue(store.errors["chat"]?.contains(L("消息尚未发送", "not sent")) == true)
         // Oversized background stays as a retryable failed bubble preserving message, attachments, and card edits.
-        XCTAssertEqual(store.optimisticMessages.first?.state, .failedRetryable)
-        XCTAssertEqual(store.optimisticMessages.first?.draft.content, "keep my message")
-        XCTAssertEqual(store.optimisticMessages.first?.draft.attachments.map(\.id), [attachment.id])
-        XCTAssertEqual(store.optimisticMessages.first?.needsCardFlush, true)
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.outbox.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(store.outbox.optimisticMessages.first?.draft.content, "keep my message")
+        XCTAssertEqual(store.outbox.optimisticMessages.first?.draft.attachments.map(\.id), [attachment.id])
+        XCTAssertEqual(store.outbox.optimisticMessages.first?.needsCardFlush, true)
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         let lookups = await transport.lookupKeys()
         XCTAssertTrue(lookups.isEmpty)
         // Retrying the failed bubble reuses the same key and succeeds once card content is reduced.
@@ -282,8 +282,8 @@ final class SendRecoveryTests: XCTestCase {
         let sent = await transport.sent()
         XCTAssertEqual(sent.count, 2)
         XCTAssertEqual(sent.first?.value(forHTTPHeaderField: "Idempotency-Key"), sent.last?.value(forHTTPHeaderField: "Idempotency-Key"))
-        XCTAssertNil(store.pending["chat"])
-        XCTAssertTrue(store.optimisticMessages.isEmpty)
+        XCTAssertNil(store.outbox.pending["chat"])
+        XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
         store.resetProjection()
         try await repository.close()
     }
@@ -291,24 +291,24 @@ final class SendRecoveryTests: XCTestCase {
     func testOversizedBackgroundOnRetryRestoresTheOriginalDraftAfterColdRestore() async throws {
         let (first, transport, _) = try await makeStore()
         let repository = try await openRepository(for: first)
-        await first.loadConversations()
+        await first.conversationUpdates.loadConversations()
         first.setDraft("chat", "persisted before disconnect")
         await first.send("chat")
-        let frozen = try XCTUnwrap(first.pending["chat"])
+        let frozen = try XCTUnwrap(first.outbox.pending["chat"])
         first.resetProjection()
 
         let reopened = ChatStore(client: first.client, user: user)
         let seed = try await repository.bootstrapSeed()
         reopened.bind(storage: .ready(repository), seed: seed)
         await reopened.reloadPending()
-        XCTAssertEqual(reopened.pending["chat"]?.key, frozen.key)
+        XCTAssertEqual(reopened.outbox.pending["chat"]?.key, frozen.key)
         await transport.setNextPostStatus(422)
         await reopened.send("chat", retry: true)
         let requests = await transport.sent()
         XCTAssertEqual(requests.map(\.httpBody), [frozen.requestBody, frozen.requestBody])
-        XCTAssertEqual(reopened.optimisticMessages.first?.state, .failedRetryable)
-        XCTAssertEqual(reopened.optimisticMessages.first?.draft.content, frozen.content)
-        XCTAssertEqual(reopened.optimisticMessages.first?.needsCardFlush, true)
+        XCTAssertEqual(reopened.outbox.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(reopened.outbox.optimisticMessages.first?.draft.content, frozen.content)
+        XCTAssertEqual(reopened.outbox.optimisticMessages.first?.needsCardFlush, true)
         reopened.resetProjection()
         try await repository.close()
     }

@@ -16,9 +16,11 @@ const licenses = [
   ['Zod 4.6.5', resolve(dirname(require.resolve('zod/package.json')), 'LICENSE')],
   ['ci-info (bundled optional telemetry dependency; no networking host is provided)', resolve(dirname(createRequire(resolve(core,'package.json')).resolve('ci-info/package.json')), 'LICENSE')],
 ];
-const notices = (await Promise.all(licenses.map(async ([name,path]) => `${name}\n${await readFile(path,'utf8')}`))).join('\n\n');
-for (const [path, content] of [[output,text],[resolve(dirname(output),'InteractiveRuntime-LICENSE.txt'),notices]]) {
+const normalizeEol = (text: string): string => text.replace(/\r\n/g, '\n');
+const notices = (await Promise.all(licenses.map(async ([name,path]) => `${name}\n${normalizeEol(await readFile(path,'utf8'))}`))).join('\n\n');
+for (const [path, rawContent] of [[output,text],[resolve(dirname(output),'InteractiveRuntime-LICENSE.txt'),notices]]) {
+  const content = normalizeEol(rawContent);
   if (process.argv.includes('--check')) {
-    if (await readFile(path, 'utf8') !== content) throw new Error(`Stale iOS interactive resource ${path}. Run pnpm exec tsx scripts/generate-ios-interactive.ts`);
+    if (normalizeEol(await readFile(path, 'utf8')) !== content) throw new Error(`Stale iOS interactive resource ${path}. Run pnpm exec tsx scripts/generate-ios-interactive.ts`);
   } else { await mkdir(dirname(path), {recursive:true}); await writeFile(path, content); }
 }

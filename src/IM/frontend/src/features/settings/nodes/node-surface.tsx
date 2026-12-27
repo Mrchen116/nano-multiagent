@@ -16,27 +16,35 @@ const paths = {
   copy: <><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V3H3v13h5"/></>
 };
 
-/** Render the computer feature's consistent, decorative line icons. */
+/** Render the node feature's consistent, decorative line icons. */
 export function NodeIcon({ name, spin = false }: { name: keyof typeof paths; spin?: boolean }) {
   return <svg className={spin ? 'node-icon node-spin' : 'node-icon'} viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
 }
 
-/** Keep details modal and keyboard focus consistent on desktop and mobile. */
-export function NodeDrawer({ title, children, onClose, returnFocus }: {
+/** Focused modal dialog for connecting a new node or recovering an offline/legacy node. */
+export function NodeConnectDialog({ title, children, onClose, returnFocus }: {
   title: string; children: ReactNode; onClose(): void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
-    <Dialog.Portal><Dialog.Overlay className="node-drawer-overlay"/>
-      <Dialog.Content className="node-drawer" aria-describedby={undefined} onCloseAutoFocus={event => {
+    <Dialog.Portal><Dialog.Overlay className="node-modal-overlay"/>
+      <Dialog.Content className="node-modal" aria-describedby={undefined} onCloseAutoFocus={event => {
         event.preventDefault(); returnFocus.current?.focus();
       }}>
-        <header className="node-drawer-head"><Dialog.Title>{title}</Dialog.Title>
+        <header className="node-modal-head"><Dialog.Title>{title}</Dialog.Title>
           <Dialog.Close className="node-icon-button" aria-label={t('computers.backToList')}>
-            <span className="node-mobile-back"><NodeIcon name="back"/></span><span className="node-desktop-close"><NodeIcon name="close"/></span>
+            <NodeIcon name="close"/>
           </Dialog.Close>
-        </header><div className="node-drawer-body">{children}</div>
+        </header>
+        <div className="node-modal-body">{children}</div>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
+}
+
+/** Legacy drawer export retained for callers expecting slide-over sheet semantics. */
+export function NodeDrawer(props: {
+  title: string; children: ReactNode; onClose(): void; returnFocus: RefObject<HTMLElement | null>;
+}) {
+  return <NodeConnectDialog {...props} />;
 }

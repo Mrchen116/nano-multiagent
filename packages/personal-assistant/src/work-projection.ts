@@ -62,9 +62,17 @@ export function projectWorkEvent(sessionId: string, event: RuntimeEvent, events:
     return { type: 'message', turn, payload: { message_id: message.id, role: 'assistant', text: message.content.filter(part => part.type === 'text').map(part => part.text ?? '').join(''), reasoning_content: message.content.filter(part => part.type === 'reasoning').map(part => part.text ?? '').join('') } };
   }
   if (event.type === 'user/message') {
-    const source = event.data.source as {kind?: string; channel?: string; senderSessionId?: string; background_returns?: unknown[]} | undefined;
+    const source = event.data.source as {kind?: string; channel?: string; messageId?: string; senderSessionId?: string; background_returns?: unknown[]} | undefined;
     if (source?.background_returns?.length) return {type: 'injection_consumed', turn, payload: {background_returns: source.background_returns}};
     const workerReport = source?.kind === 'nano-system' && source.channel === 'worker-report';
+    if (source?.kind === 'nano-system' && source.channel === 'dreaming-git-status') {
+      const content = event.data.content as {type: string; text?: string}[];
+      const text = content.filter(part => part.type === 'text').map(part => part.text ?? '').join('');
+      const messageId = typeof source.messageId === 'string' && source.messageId
+        ? source.messageId
+        : typeof event.data.id === 'string' && event.data.id ? event.data.id : undefined;
+      return {type: 'message', turn, payload: {...(messageId ? {message_id: messageId} : {}), role: 'system', source_kind: 'dreaming-git-status', text}};
+    }
     if (workerParentId && (source?.kind === 'user' || (source?.kind === 'agent-message' && source.senderSessionId === workerParentId))) {
       const content = event.data.content as {type:string; text?:string}[];
       return {type:'message',turn,payload:{role:'user',text:content.filter(part=>part.type==='text').map(part=>part.text).join('')}};

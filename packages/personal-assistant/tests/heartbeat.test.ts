@@ -84,3 +84,83 @@ it('resets cadence and prevents a tick waiting for binding from reviving after d
   await heartbeat.tick(undefined,false,1900000);expect(submits).toBe(1);
  }finally{release();await heartbeat.stop();await rm(directory,{recursive:true,force:true});}
 });
+
+it('skips binding/session.ensure and disk reads on non-due cached ticks and isolates per-agent errors across multi-agent ticks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-hb-cache-iso-'));
+  const wsBroken = join(dir, 'broken');
+  const wsHealthy = join(dir, 'healthy');
+  // Make broken agent's HEARTBEAT.md a directory so stat/read throws EISDIR (non-ENOENT)
+  await mkdir(join(wsBroken, '.nanoassistant', 'HEARTBEAT.md'), { recursive: true });
+  await mkdir(join(wsHealthy, '.nanoassistant'), { recursive: true });
+  const healthyFile = join(wsHealthy, '.nanoassistant', 'HEARTBEAT.md');
+  await writeFile(healthyFile, 'Check healthy status');
+
+  const brokenAgent = {
+    agentId: 'broken-a',
+    revision: '1',
+    workspace: wsBroken,
+    mode: 'single_thread' as const,
+    provider: 'p',
+    model: 'm',
+    features: { heartbeat: true },
+  };
+  const healthyAgent = {
+    agentId: 'healthy-b',
+    revision: '1',
+    workspace: wsHealthy,
+    mode: 'single_thread' as const,
+    provider: 'p',
+    model: 'm',
+    features: { heartbeat: true },
+  };
+
+  let bindingCalls = 0;
+  let submissions = 0;
+  const heartbeat = new Heartbeat(join(dir, 'hb.sqlite3'), {
+    agents: [brokenAgent, healthyAgent],
+    settings: () => ({ every: '30m' }),
+    available: () => true,
+    onError: () => {},
+    binding: async agent => {
+      bindingCalls++;
+      if (agent.agentId === 'broken-a') throw new Error('broken binding');
+      return { agentId: agent.agentId, sessionId: `s:${agent.agentId}`, conversationId: 'c', ownerId: 'o', cwd: agent.workspace, revision: '1' };
+    },
+    runtime: {
+      onNotification: () => () => {},
+      request: async method => {
+        if (method === 'session.submit') submissions++;
+        return { accepted: false };
+      },
+    },
+  });
+
+  try {
+    heartbeat.subscription('broken-a', true);
+    heartbeat.subscription('healthy-b', true);
+
+    // 1. Even though broken-a fails (EISDIR on HEARTBEAT.md), healthy-b still runs its due tick at t=2_000_000!
+    await expect(heartbeat.tick(undefined, false, 2_000_000)).rejects.toThrow();
+    expect(submissions).toBe(1);
+    expect(bindingCalls).toBe(1);
+
+    // Disable broken-a so we can measure healthy-b idle ticks cleanly.
+    heartbeat.subscription('broken-a', false);
+
+    // 2. Five non-due 1-second ticks (t=2_001_000..2_005_000) MUST NOT invoke binding() (session.ensure)!
+    for (let step = 1; step <= 5; step++) {
+      await heartbeat.tick(undefined, false, 2_000_000 + step * 1_000);
+    }
+    expect(bindingCalls).toBe(1);
+    expect(submissions).toBe(1);
+
+    // 3. Updating HEARTBEAT.md on disk invalidates mtime/size cache cleanly when next due boundary arrives.
+    await writeFile(healthyFile, 'Check updated healthy status prompt with extra detail');
+    await heartbeat.tick(undefined, false, 4_000_000);
+    expect(bindingCalls).toBe(2);
+    expect(submissions).toBe(2);
+  } finally {
+    await heartbeat.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

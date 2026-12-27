@@ -1,210 +1,33 @@
-.node-runtime-section {
-  margin: 14px 0 8px;
-  padding: 14px 15px;
-  border: 1px solid var(--im-border, #e0e5de);
-  border-radius: 12px;
-  background: #fbfcfa;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.node-runtime-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-}
-
-.node-runtime-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.node-runtime-title {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--im-text, #2d3138);
-}
-
-.node-runtime-sub {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--im-text-muted, #68736b);
-}
-
-.node-runtime-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.node-runtime-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--im-border, #e0e5de);
-  border-radius: 10px;
-  background: #fff;
-}
-
-.node-runtime-row-main {
-  min-width: 0;
-  flex: 1 1 200px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  cursor: pointer;
-}
-
-.node-runtime-row.disabled,
-.node-runtime-row.disabled .node-runtime-row-main {
-  opacity: 0.72;
-  cursor: not-allowed;
-}
-
-.node-runtime-id-tag {
+/* Supplementary styles for NodeRuntimeSettingsSection (flat layout rules live in nodes-page.css). */
+.node-runtime-mode-pill {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: #f2f5f2;
-  color: #526056;
-  border: 1px solid #e1e7e1;
-}
-
-.node-runtime-cmd-meta {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-}
-
-.node-runtime-row-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.node-runtime-inline-btn {
-  border: 1px solid var(--im-border-strong, #c5cfc6);
-  background: #ffffff;
-  color: var(--im-text, #2d3138);
-  border-radius: 7px;
-  padding: 4px 8px;
-  font-size: 12px;
-  cursor: pointer;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--im-accent-soft, #eee7fc);
+  color: var(--im-accent-2, #5732bf);
+  border: 1px solid var(--im-accent-border, #d1bff3);
   white-space: nowrap;
 }
 
-.node-runtime-inline-btn:hover:not(:disabled) {
-  background: #f3f6f3;
-}
-
-.node-runtime-inline-btn.danger-subtle {
-  color: #b42318;
-  border-color: #ebc9c5;
-}
-
-.node-runtime-inline-btn.danger-subtle:hover:not(:disabled) {
-  background: #fef2f1;
-}
-
-.node-runtime-inline-btn.danger {
-  background: #b42318;
-  border-color: #b42318;
-  color: #ffffff;
-}
-
-.node-runtime-row input[type="checkbox"] {
-  margin-top: 3px;
-  flex-shrink: 0;
-}
-
-.node-runtime-row-body {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.node-runtime-row-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.node-runtime-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--im-text, #2d3138);
-}
-
-.node-runtime-meta {
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--im-text-muted, #68736b);
-  word-break: break-word;
-}
-
-.node-runtime-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-top: 4px;
-  border-top: 1px solid var(--im-border, #e6ebe5);
-}
-
-.node-runtime-field label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--im-text, #2d3138);
-}
-
-.node-runtime-select {
-  min-height: 36px;
-  width: 100%;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--im-border-strong, #bec9bf);
-  background: #fff;
-  color: var(--im-text, #2d3138);
-  font: inherit;
-  font-size: 13px;
-  box-sizing: border-box;
-}
-
-.node-runtime-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--im-border, #e6ebe5);
+.node-runtime-cmd-meta {
+  font-family: var(--im-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11px;
 }
 
 .node-runtime-status {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.45;
 }
 
 .node-runtime-status.ok {
-  color: #286744;
+  color: var(--im-success-text, #286744);
   font-weight: 600;
 }
 
 .node-runtime-status.err {
-  color: #9c422a;
+  color: var(--im-danger, #c44747);
 }
 
 .node-runtime-actions {

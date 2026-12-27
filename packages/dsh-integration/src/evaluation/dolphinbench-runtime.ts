@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-subagent';
 import type {} from '@deepseek-ai/dsh-system-prompt';
 import type {} from '@deepseek-ai/dsh-token-meter';
 import type { EvaluationLimits } from '@nano/product-contracts';
+import { sameCanonicalPath } from '../knowledge/role-document.js';
 import { contextTools } from '../agent-context.js';
 import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
@@ -247,11 +248,11 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
         const resolved = resolveExistingOrChildRealpath(resolve(config.workspace, requested));
         const inside = (base: string) => { const rel = relative(base, resolved); return !rel.startsWith('..') && !isAbsolute(rel); };
         const listingWorkspaceForMemory = (execution.name === 'glob' || execution.name === 'grep')
-          && (resolved === workspaceRoot || resolved === nanoRoot);
+          && (sameCanonicalPath(resolved, workspaceRoot) || sameCanonicalPath(resolved, nanoRoot));
         if (!inside(root) && !inside(guidanceRoot) && !listingWorkspaceForMemory) {
           throw new Error('Outside memory and guidance');
         }
-        if (execution.name === 'glob' && typeof args.pattern === 'string' && (isAbsolute(args.pattern) || args.pattern.split('/').includes('..'))) {
+        if (execution.name === 'glob' && typeof args.pattern === 'string' && (isAbsolute(args.pattern) || args.pattern.split(/[\\/]/).includes('..'))) {
           throw new Error('Glob pattern escapes memory');
         }
       } catch {
@@ -275,7 +276,7 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     await ctx.nanoSessions.disposeAgent(config.agentId);
   };
 
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initRoot', async value => {
       const { timestamp } = value as { timestamp: number };
       logicalTime = Math.max(logicalTime, timestamp);

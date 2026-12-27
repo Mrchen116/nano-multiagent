@@ -1,17 +1,29 @@
 import { readingTimeline } from "../reading-timeline";
+import { ChatImageStreamProvider } from "../image-viewer/chat-image-stream-context";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
 import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
-import { useDesktopHistoryPage, useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
-import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
+import { useDesktopHistoryPage, useDesktopHistory } from "../desktop-history-view";
+import { chatRelayHttp, deriveRootFallbackTitle, validateManualThreadTitle, type ThreadTitleSource } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, BellRing, FileText, PanelRight, X } from "lucide-react";
+import { ArrowLeft, Bell, BellRing, Check, FileText, Maximize2, Minimize2, PanelRight, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "../ime-guard";
+import { mentionNameMap } from "./mention-parser";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { formatWorkspaceShiftShortcut } from "../workspace-layout";
+import { ScrollToBottomPill, UnreadBoundaryDivider } from "./unread-divider";
+import { useThreadScroll } from "./use-thread-scroll";
+import { MarkdownSurfaceContext } from "./message-markdown";
 import { authFetchJson } from "../../auth/auth-fetch";
+import { useAuthStore } from "../../auth/auth-store";
+import { confirmMessageDelivery } from "../../../realtime/user-stream/delivery-receipts";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MessageSticker, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
 import { isDesktopClient } from "../../../desktop/desktop-context";
+import { copyText } from "../../../clipboard";
 import { useDesktopLocalAgentMap } from "../../../desktop/use-desktop-local-agents";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
@@ -49,6 +61,7 @@ import {
 } from "./optimistic-send-bubble";
 import { AvatarIdentities } from "./avatar";
 import { ChatComposer } from "./chat-composer";
+import { formatBatchAnnotationsCopyText, summarizeBatchAnnotations } from "./forward-message-modal";
 import {
   isSystemMessage,
   canReplyMessage,
@@ -58,6 +71,7 @@ import {
   type MessageMenuRequestPayload,
 } from "./message-actions";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
+import { normalizeSelectedQuoteText } from "./message-selection-utils";
 import {
   buildReplacedInteractiveIds,
   MessageDeliveryStatus,
@@ -70,6 +84,11 @@ interface ThreadPage {
   root: Message;
   following: boolean;
   next_before?: string | null;
+  title?: string;
+  title_source?: ThreadTitleSource;
+  viewer_last_read_message_id?: string | null;
+  first_unread_message_id?: string | null;
+  unread_count?: number;
   items: { message: Message }[];
 }
 
@@ -85,6 +104,8 @@ export interface ThreadBodyRenderContext {
 interface ThreadColumnProps {
   conversation: Conversation;
   rootId: string;
+  /** Already-loaded main-timeline root message for true 0ms header fallback before HTTP returns. */
+  initialRootMessage?: Message | null;
   composerStore?: Map<string, ComposerSnapshot>;
   targetId?: string | null;
   visitKey?: string;
@@ -92,8 +113,12 @@ interface ThreadColumnProps {
   mentionCandidates: MentionCandidate[];
   slashSkills?: SlashSkillCandidate[];
   slashCommands?: SlashCommandCandidate[];
+  singleThreadAgentIds?: ReadonlySet<string>;
+  conversationAgentIds?: readonly string[];
   uploadAttachment?(file: File): Promise<Attachment>;
   isMobile: boolean;
+  /** True when transient GroupSettings occupies Slot 3 while ThreadColumn stays mounted hidden. */
+  slot3Superseded?: boolean;
   /** Gate remote thread fetches until auth and conversation detail are ready (defaults to true). */
   remoteEnabled?: boolean;
   /** Allow Desktop read-history fallback rows before online replies arrive (defaults to true). */
@@ -104,7 +129,7 @@ interface ThreadColumnProps {
   threadInputRef?: RefObject<HTMLTextAreaElement | null>;
   activeMenuMessageId?: string | null;
   onDismissMenu?(): void;
-  onRead?(id: string): void;
+  onRead?(id: string): void | Promise<boolean | void>;
   onSent(message: Message): void;
   onClose(): void;
   onPickerOpenChange?(open: boolean): void;
@@ -114,6 +139,7 @@ interface ThreadColumnProps {
     messageId: string;
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
+    plainText?: string;
   }): void;
   onCopyPlainText?(text: string): void;
   onCopyLink?(message: Message): void;
@@ -149,6 +175,7 @@ function ThreadMessageRow({
   replacedIds,
   onReply,
   onCopyRequest,
+  onCopyPlainText,
   onCopyLink,
   onForward,
   onMenuRequest,
@@ -170,20 +197,27 @@ function ThreadMessageRow({
   replacedIds: ReadonlySet<string>;
   onReply?: () => void;
   onCopyRequest?: ThreadColumnProps["onCopyRequest"];
+  onCopyPlainText?: ThreadColumnProps["onCopyPlainText"];
   onCopyLink?: (message: Message) => void;
   onForward?: (message: Message) => void;
   onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
   onQuickMention?: () => void;
   renderBody: (context: ThreadBodyRenderContext) => ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const sender = message.sender;
   const name = sender.display_name || sender.id;
   const isHuman = sender.type === "user";
   const isUser = isHuman && Boolean(selfUserId) && (sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = sender.type === "agent";
-  const hasCopyableBody = Boolean(message.content || message.sticker) && Boolean(onCopyRequest);
+  const batchCopyText =
+    !message.content && !message.sticker && message.attachment_annotations?.length
+      ? formatBatchAnnotationsCopyText(message.attachment_annotations, i18n.language.startsWith("zh"))
+      : "";
+  const hasCopyableBody =
+    (Boolean(message.content || message.sticker) && Boolean(onCopyRequest)) ||
+    (Boolean(batchCopyText) && Boolean(onCopyRequest || onCopyPlainText));
   const isStickerBubble = Boolean(message.sticker) && !message.content && !message.attachments?.length && !message.interactive;
   const shareEligible = canShareMessage(message) && Boolean(onCopyLink || onForward);
   const replyAvailable = canWrite && Boolean(onReply) && canReplyMessage(message);
@@ -197,9 +231,18 @@ function ThreadMessageRow({
   });
 
   const handleCopy = useCallback(() => {
-    if (!onCopyRequest || !bodyRef.current) return;
-    onCopyRequest({ conversationId, messageId: message.id, bodyElement: bodyRef.current });
-  }, [conversationId, message.id, onCopyRequest]);
+    if (bodyRef.current && onCopyRequest) {
+      onCopyRequest({ conversationId, messageId: message.id, bodyElement: bodyRef.current });
+      return;
+    }
+    if (batchCopyText) {
+      if (onCopyRequest) {
+        onCopyRequest({ conversationId, messageId: message.id, plainText: batchCopyText });
+      } else if (onCopyPlainText) {
+        onCopyPlainText(batchCopyText);
+      }
+    }
+  }, [batchCopyText, conversationId, message.id, onCopyPlainText, onCopyRequest]);
 
   const handleCopyCode = useCallback(
     (codeElement: HTMLElement) => {
@@ -281,6 +324,7 @@ function ThreadMessageRow({
 export function ThreadColumn({
   conversation,
   rootId,
+  initialRootMessage = null,
   targetId,
   visitKey,
   selfUserId,
@@ -288,8 +332,11 @@ export function ThreadColumn({
   mentionCandidates,
   slashSkills = [],
   slashCommands = [],
+  singleThreadAgentIds,
+  conversationAgentIds,
   uploadAttachment,
   isMobile,
+  slot3Superseded = false,
   remoteEnabled = true,
   allowSavedHistory = true,
   isOffline = false,
@@ -316,13 +363,19 @@ export function ThreadColumn({
 }: ThreadColumnProps) {
   const { t, i18n } = useTranslation();
   const { session: desktopHistory } = useDesktopHistory();
+  const workspaceLayout = useOptionalWorkspaceLayout();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
   const params = { conversation_id: conversation.id, root_id: rootId };
   const [cursors, setCursors] = useState<string[]>([]);
   async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
+    const viewer = useAuthStore.getState().user?.id;
     const op = chatRelayHttp.thread.request({ params, query: { limit: lower ? 50 : 15, before, from_cursor: lower } });
-    return op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    const page = op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    if (viewer && useAuthStore.getState().user?.id === viewer && !signal.aborted) {
+      confirmMessageDelivery([page.root, ...page.items.map((item) => item.message)]);
+    }
+    return page;
   }
   const retry = (count: number, error: Error) => ![403, 404, 422].includes((error as { status?: number }).status ?? 0) && count < 3;
   const latest = useQuery({
@@ -338,6 +391,7 @@ export function ThreadColumn({
       const batches = [page.items];
       while (before) {
         const chunk = await readPage(signal, before, lower);
+        if (!chunk.items.length || chunk.next_before === before) break;
         batches.push(chunk.items);
         before = chunk.next_before;
       }
@@ -354,7 +408,16 @@ export function ThreadColumn({
     })),
   });
   const pageCount = older.filter((q) => q.data).length;
-  const pages = older.flatMap((query) => (query.data ? [query.data] : []));
+  const prevOlderPagesRef = useRef<ThreadPage[]>([]);
+  const pages = useMemo(() => {
+    const next = older.flatMap((query) => (query.data ? [query.data] : []));
+    const prev = prevOlderPagesRef.current;
+    if (prev.length === next.length && prev.every((page, index) => page === next[index])) {
+      return prev;
+    }
+    prevOlderPagesRef.current = next;
+    return next;
+  }, [older]);
   const oldest = pages.at(-1) ?? latest.data;
   const nextCursor = oldest?.next_before;
   const olderError = older.find((query) => query.isError);
@@ -371,14 +434,14 @@ export function ThreadColumn({
     (status === 404 && accessError?.message.endsWith("thread root not found")) ||
     (status === 422 && accessError?.message.endsWith("thread root is not available"));
   const denied = goneRoot || status === 403 || status === 404;
-  const data = (() => {
+  const data = useMemo(() => {
     if (denied || !latest.data) return undefined;
     const byId = new Map<string, ThreadPage["items"][number]>();
     for (const page of [...pages].reverse().concat(latest.data)) {
       for (const item of page.items) byId.set(item.message.id, item);
     }
     return { ...latest.data, items: [...byId.values()] };
-  })();
+  }, [denied, latest.data, pages]);
   function updateLatest(update: (page: ThreadPage) => ThreadPage) {
     queryClient.setQueryData<ThreadPage>(key, (page) => page && update(page));
   }
@@ -397,12 +460,18 @@ export function ThreadColumn({
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
   const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id, rootId);
-  const confirmedThreadKeys = new Set<string>();
-  for (const item of data?.items ?? []) {
-    confirmedThreadKeys.add(item.message.id);
-    if (item.message.client_idempotency_key) confirmedThreadKeys.add(item.message.client_idempotency_key);
-  }
-  const tailOptimistic = optimisticItems.filter((item) => !confirmedThreadKeys.has(item.key));
+  const confirmedThreadKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of data?.items ?? []) {
+      keys.add(item.message.id);
+      if (item.message.client_idempotency_key) keys.add(item.message.client_idempotency_key);
+    }
+    return keys;
+  }, [data?.items]);
+  const tailOptimistic = useMemo(
+    () => optimisticItems.filter((item) => !confirmedThreadKeys.has(item.key)),
+    [optimisticItems, confirmedThreadKeys],
+  );
   const retryClock = useUploadRetryClock(uploads);
 
   const save = useCallback(
@@ -419,12 +488,9 @@ export function ThreadColumn({
   const fallbackInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = threadInputRef ?? fallbackInputRef;
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
-  const locatedRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [quoteTarget, setQuoteTarget] = useState<{ id: string; route?: string | null } | null>(null);
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
-  const anchor = useRef<{ id: string; top: number; pageCount: number } | null>(null);
-  const readRef = useRef<string | undefined>(undefined);
   const onSentRef = useRef(onSent);
   onSentRef.current = onSent;
   const refetchLatestRef = useRef(() => {
@@ -434,7 +500,6 @@ export function ThreadColumn({
     void latest.refetch();
   };
 
-  const lastId = data?.items.at(-1)?.message.id;
   useEffect(() => {
     if (!activeMenuMessageId) return;
     const present =
@@ -453,11 +518,12 @@ export function ThreadColumn({
     reconcileConfirmedMessages(optimisticOwner, data.items.map((item) => item.message));
   }, [optimisticOwner, data?.items]);
 
+  const forceFollowTailRef = useRef<() => void>(() => {});
   useEffect(() => {
     return registerOptimisticCallbacks(optimisticOwner, {
       onConfirmed: (created) => {
         if (created.conversation_id !== conversation.id || created.thread_root_message_id !== rootId) return;
-        stickRef.current = true;
+        forceFollowTailRef.current();
         queryClient.setQueryData<ThreadPage>(key, (page) =>
           page && {
             ...page,
@@ -482,12 +548,6 @@ export function ThreadColumn({
     if (composerVisible && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
   }, [composerVisible, isMobile, targetId, inputRef]);
 
-  function markVisibleTail() {
-    if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
-      readRef.current = lastId;
-      onRead?.(lastId);
-    }
-  }
   useEffect(
     () => () => {
       if (highlightTimerRef.current !== null) {
@@ -498,7 +558,9 @@ export function ThreadColumn({
     [],
   );
 
-  function locate(id: string) {
+  const handleThreadScrollRef = useRef<() => void>(() => {});
+  const capturePrependAnchorRef = useRef<() => void>(() => {});
+  const locate = useCallback((id: string) => {
     const element = document.getElementById(`thread-message-${id}`);
     if (!element) return false;
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -509,16 +571,11 @@ export function ThreadColumn({
     }, 1800);
     element.scrollIntoView?.({ block: "center" });
     element.focus({ preventScroll: true });
-    trackScroll();
+    handleThreadScrollRef.current();
     return true;
-  }
-  function trackScroll() {
-    const node = scrollerRef.current;
-    if (!node) return;
-    stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-    markVisibleTail();
-  }
-  function loadOlder() {
+  }, []);
+
+  const loadOlder = useCallback(() => {
     if (!nextCursor || fetchingOlder || cursors.includes(nextCursor)) return;
     if (
       !cursors.length &&
@@ -526,59 +583,57 @@ export function ThreadColumn({
         queryClient.getQueryData<ThreadPage>(key)?.next_before !== nextCursor)
     )
       return;
-    const pane = scrollerRef.current;
-    const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
-    const first =
-      rows &&
-      Array.from(rows).find(
-        (row) => row.id !== `thread-message-${rootId}` && row.getBoundingClientRect().bottom >= pane!.getBoundingClientRect().top,
-      );
-    if (first) anchor.current = { id: first.id, top: first.getBoundingClientRect().top, pageCount };
-    stickRef.current = false;
+    capturePrependAnchorRef.current();
     setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
-  }
-  useLayoutEffect(() => { locatedRef.current = null; }, [visitKey]);
-  useLayoutEffect(() => {
-    if (!data) {
-      const node = scrollerRef.current;
-      if (node && tailOptimistic.length > 0 && stickRef.current) {
-        node.scrollTop = node.scrollHeight;
-      }
-      return;
-    }
-    if (pendingTarget && pendingTarget !== locatedRef.current) {
-      if (locate(pendingTarget)) {
-        locatedRef.current = targetId ?? null;
-        if (quoteTarget) setQuoteTarget(null);
-        anchor.current = null;
-        return;
-      }
-      if (nextCursor && !olderError) {
-        if (!fetchingOlder && !cursors.includes(nextCursor)) loadOlder();
-        return;
-      }
-    }
-    const previous = anchor.current;
-    if (previous && previous.pageCount !== pageCount) {
-      anchor.current = null;
-      const row = document.getElementById(previous.id);
-      if (row && scrollerRef.current) scrollerRef.current.scrollTop += row.getBoundingClientRect().top - previous.top;
-      return;
-    }
-    const node = scrollerRef.current;
-    if (node && !targetId && restoreDesktopReadingAnchor(desktopHistory, node, conversation.id, rootId, true)) {
-      trackScroll();
-      return;
-    }
-    if (node && stickRef.current) {
-      node.scrollTop = node.scrollHeight;
-      markVisibleTail();
-    }
-  }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
-  useLayoutEffect(() => {
-    document.addEventListener("visibilitychange", markVisibleTail);
-    return () => document.removeEventListener("visibilitychange", markVisibleTail);
-  }, [lastId, onRead]);
+  }, [nextCursor, fetchingOlder, cursors, queryClient, key]);
+
+  const replyMessages = useMemo(
+    () => (data?.items ?? []).map((item) => item.message),
+    [data?.items],
+  );
+  const showHistory = allowSavedHistory && !denied && !targetId;
+  const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
+  const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
+  const savedReplies = useDesktopHistoryPage(conversation.id, rootId, showHistory);
+  const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
+  const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
+
+  const {
+    entryFirstUnreadId,
+    pillCount,
+    showScrollBottomPill,
+    handleScroll: trackScroll,
+    scrollToLatestBottom,
+    capturePrependAnchor,
+    forceFollowTail,
+    resetLocatedTarget,
+  } = useThreadScroll({
+    conversationId: conversation.id,
+    rootId,
+    visitKey,
+    selfUserId,
+    replyMessages,
+    hasOnlineData: Boolean(data),
+    hasSavedReplies: replies.length > 0,
+    firstUnreadMessageId: data ? (data.first_unread_message_id ?? null) : undefined,
+    awaitingUnreadAnchor: !data && !denied && !pendingTarget && remoteEnabled && !isOffline,
+    pendingTarget,
+    hasRouteTarget: Boolean(targetId),
+    nextCursor,
+    fetchingOlder,
+    olderError: olderError?.error,
+    pageCount,
+    tailOptimisticCount: tailOptimistic.length,
+    onLoadOlder: loadOlder,
+    onRead,
+    locateMessage: locate,
+    onLocatedTarget: () => { if (quoteTarget) setQuoteTarget(null); },
+    scrollerRef,
+    listRef,
+  });
+  handleThreadScrollRef.current = trackScroll;
+  capturePrependAnchorRef.current = capturePrependAnchor;
+  forceFollowTailRef.current = forceFollowTail;
 
   // Unified attachment state machine matching MessagePane: project ready uploads into pending and count deduplicated total.
   function projectUploads(nextUploads: ComposerUpload[], basePending: ComposerSnapshot["pending"]) {
@@ -711,7 +766,7 @@ export function ThreadColumn({
   }
 
   function appendReply(created: Message) {
-    stickRef.current = true;
+    forceFollowTail();
     updateLatest((page) => ({
       ...page,
       following: true,
@@ -760,8 +815,8 @@ export function ThreadColumn({
         effectiveReplyTo = {
           message_id: aq.messageId,
           sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
-          content: hostMsg?.content ?? aq.label,
-          quoted_text: quotedText.slice(0, 1200),
+          content: hostMsg?.content || summarizeBatchAnnotations(hostMsg?.attachment_annotations, 240) || aq.label,
+          quoted_text: normalizeSelectedQuoteText(quotedText),
           attachments: hostMsg?.attachments ?? [],
         };
       } else {
@@ -777,7 +832,7 @@ export function ThreadColumn({
       }
     }
     setError("");
-    stickRef.current = true;
+    forceFollowTail();
     const submittedUrls = new Set(submittedAttachments.map((item) => item.url));
     enqueueOptimisticSend({
       userId: optimisticOwner,
@@ -818,7 +873,7 @@ export function ThreadColumn({
     if (!canWrite) return;
     const current = readDraft();
     setError("");
-    stickRef.current = true;
+    forceFollowTail();
     enqueueOptimisticSend({
       userId: optimisticOwner,
       conversationId: conversation.id,
@@ -866,6 +921,108 @@ export function ThreadColumn({
   });
 
   const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [titleError, setTitleError] = useState("");
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setEditingTitle(false);
+    setTitleDraft("");
+    setSavingTitle(false);
+    setTitleError("");
+  }, [conversation.id, rootId]);
+
+  const headerMentionNames = useMemo(
+    () => mentionNameMap(conversation.participants),
+    [conversation.participants],
+  );
+  const resolvedHeaderTitle = useMemo(() => {
+    if (data?.title && (data.title_source === "manual" || data.title_source === "auto")) {
+      return { text: data.title, isDefault: false };
+    }
+    if (data?.root?.thread?.title && (data.root.thread.title_source === "manual" || data.root.thread.title_source === "auto")) {
+      return { text: data.root.thread.title, isDefault: false };
+    }
+    if (
+      !data &&
+      initialRootMessage?.thread?.title &&
+      (initialRootMessage.thread.title_source === "manual" || initialRootMessage.thread.title_source === "auto")
+    ) {
+      return { text: initialRootMessage.thread.title, isDefault: false };
+    }
+    const uiLocale: "zh" | "en" = i18n.language.startsWith("en") ? "en" : "zh";
+    const rootSource = data?.root ?? initialRootMessage ?? savedRoot;
+    if (rootSource) {
+      const localFallback = deriveRootFallbackTitle({
+        content: "content" in rootSource ? rootSource.content : rootSource.text,
+        attachments: "attachments" in rootSource ? rootSource.attachments : undefined,
+        sticker: "sticker" in rootSource ? rootSource.sticker : undefined,
+        interactive: "interactive" in rootSource ? rootSource.interactive : undefined,
+        attachment_annotation: "attachment_annotation" in rootSource ? rootSource.attachment_annotation : undefined,
+        attachment_annotations: "attachment_annotations" in rootSource ? rootSource.attachment_annotations : undefined,
+        mentionNames: headerMentionNames,
+        locale: uiLocale,
+      });
+      if (localFallback) return { text: localFallback, isDefault: false };
+    }
+    if (data?.title) return { text: data.title, isDefault: false };
+    return { text: t("chat.messagePane.threadTitle"), isDefault: true };
+  }, [data, headerMentionNames, i18n.language, initialRootMessage, savedRoot, t]);
+
+  const scrollToThreadStart = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      el.scrollTop = 0;
+    }
+  }, [scrollerRef]);
+
+  const startEditTitle = useCallback(() => {
+    setTitleError("");
+    setTitleDraft(resolvedHeaderTitle.isDefault ? "" : resolvedHeaderTitle.text);
+    setEditingTitle(true);
+    requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    });
+  }, [resolvedHeaderTitle]);
+
+  const cancelEditTitle = useCallback(() => {
+    setEditingTitle(false);
+    setTitleError("");
+  }, []);
+
+  const saveEditedTitle = useCallback(async () => {
+    if (savingTitle) return;
+    const valid = validateManualThreadTitle(titleDraft);
+    if (!valid) {
+      setTitleError(t("chat.messagePane.threadRenameInvalid"));
+      return;
+    }
+    setSavingTitle(true);
+    setTitleError("");
+    try {
+      const op = chatRelayHttp.updateThreadTitle.request({ params, body: { title: valid } });
+      const result = op.decode(await authFetchJson(op.path, op.init, "updateThreadTitle"));
+      updateLatest((page) => ({
+        ...page,
+        title: result.title,
+        title_source: result.title_source,
+        ...(page.root.thread
+          ? { root: { ...page.root, thread: { ...page.root.thread, title: result.title, title_source: result.title_source } } }
+          : {}),
+      }));
+      setEditingTitle(false);
+    } catch {
+      setTitleError(t("chat.messagePane.threadRenameError"));
+    } finally {
+      setSavingTitle(false);
+    }
+  }, [params, savingTitle, t, titleDraft, updateLatest]);
 
   async function toggleFollow() {
     if (!data || updatingFollow) return;
@@ -888,6 +1045,15 @@ export function ThreadColumn({
     () => (data ? [data.root, ...data.items.map((item) => item.message)] : []),
     [data],
   );
+  useVisibleReadReceipts({
+    containerRef: scrollerRef,
+    messages: threadMessages,
+    enabled: !isOffline && !denied && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(slot3Superseded)
+      || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.thread),
+  });
   const availableMessageIds = useMemo(
     () => new Set(threadMessages.map((m) => m.id)),
     [threadMessages],
@@ -896,24 +1062,18 @@ export function ThreadColumn({
     () => buildReplacedInteractiveIds(threadMessages),
     [threadMessages],
   );
-  const showHistory = allowSavedHistory && !denied && !targetId;
-  const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
-  const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
-  const savedReplies = useDesktopHistoryPage(conversation.id, rootId, showHistory);
-  const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
-  const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
-  useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
 
   const replyToThreadMessage = useCallback(
     (message: Message, quotedText?: string) => {
       if (!canWrite || !canReplyMessage(message)) return;
-      const trimmedQuote = quotedText?.trim();
+      const trimmedQuote = quotedText ? normalizeSelectedQuoteText(quotedText) : undefined;
+      const fallbackContent = message.content || summarizeBatchAnnotations(message.attachment_annotations, 240);
       save({
         artifactQuote: undefined,
         replyTo: {
           message_id: message.id,
           sender: message.sender,
-          content: message.content,
+          content: fallbackContent,
           ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
           attachments: message.attachments,
           ...(message.sticker ? { sticker: message.sticker } : {}),
@@ -1033,7 +1193,7 @@ export function ThreadColumn({
         onClick={() => {
           const id = message.reply_to!.message_id;
           if (!locate(id)) {
-            locatedRef.current = null;
+            resetLocatedTarget();
             setQuoteTarget({ id, route: targetId });
           }
         }}
@@ -1061,6 +1221,7 @@ export function ThreadColumn({
         replacedIds={replacedIds}
         onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
         onCopyRequest={onCopyRequest}
+        onCopyPlainText={onCopyPlainText}
         onCopyLink={onCopyLink}
         onForward={onForward}
         onQuickMention={quickMentionFor?.(message)}
@@ -1100,7 +1261,7 @@ export function ThreadColumn({
               onClick={() => {
                 const id = projected.reply_to!.message_id;
                 if (!locate(id)) {
-                  locatedRef.current = null;
+                  resetLocatedTarget();
                   setQuoteTarget({ id, route: targetId });
                 }
               }}
@@ -1130,8 +1291,16 @@ export function ThreadColumn({
       }))
     : [];
 
+  const desktopFourPane = Boolean(workspaceLayout?.isDesktopFourPane && !isMobile);
+  const isThreadFocused = Boolean(
+    desktopFourPane &&
+    (workspaceLayout?.focusMode === "thread-focus" || workspaceLayout?.focusMode === "thread-side"),
+  );
+  const mainHidden = Boolean(desktopFourPane && workspaceLayout && !workspaceLayout.solved.visible.main);
+
   return (
     <AvatarIdentities actors={actors}>
+      <MarkdownSurfaceContext.Provider value="thread">
       <AttachmentDropzone
         as="aside"
         className="chat-thread-column"
@@ -1141,6 +1310,12 @@ export function ThreadColumn({
         disabled={!canWrite || !composerVisible}
         overlayLabel={i18n.language.startsWith("zh") ? "松开以上传文件到当前话题" : "Drop files to upload to this thread"}
       >
+        <div
+          className="chat-thread-focus-scope"
+          style={{ display: "contents" }}
+          onPointerDownCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+          onFocusCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+        >
         <header className="chat-pane-header">
           {isMobile && (
             <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
@@ -1148,10 +1323,102 @@ export function ThreadColumn({
             </button>
           )}
           <div className="chat-pane-header-body">
-            <h2 className="chat-pane-title">
-              <PanelRight size={14} aria-hidden="true" />
-              {t("chat.messagePane.threadTitle")}
-            </h2>
+            {editingTitle ? (
+              <div className="chat-thread-title-editor" data-testid="thread-title-editor">
+                <input
+                  ref={titleInputRef}
+                  type="text"
+                  className="chat-thread-title-input"
+                  data-testid="thread-title-input"
+                  value={titleDraft}
+                  maxLength={60}
+                  disabled={savingTitle}
+                  placeholder={t("chat.messagePane.threadRenamePlaceholder")}
+                  aria-label={t("chat.messagePane.threadRename")}
+                  onChange={(event) => {
+                    setTitleDraft(event.target.value);
+                    if (titleError) setTitleError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelEditTitle();
+                    } else if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void saveEditedTitle();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chat-thread-title-editor-btn is-save"
+                  data-testid="thread-title-save-btn"
+                  aria-label={t("chat.messagePane.threadRenameSave")}
+                  title={t("chat.messagePane.threadRenameSave")}
+                  disabled={savingTitle}
+                  onClick={() => void saveEditedTitle()}
+                >
+                  <Check size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="chat-thread-title-editor-btn"
+                  data-testid="thread-title-cancel-btn"
+                  aria-label={t("chat.messagePane.threadRenameCancel")}
+                  title={t("chat.messagePane.threadRenameCancel")}
+                  disabled={savingTitle}
+                  onClick={cancelEditTitle}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <div className={mainHidden ? "chat-thread-breadcrumb" : "chat-thread-title-row"}>
+                {mainHidden && (
+                  <>
+                    <button
+                      type="button"
+                      className="chat-thread-breadcrumb-parent"
+                      data-testid="thread-breadcrumb-parent"
+                      onClick={() => workspaceLayout?.returnFromThreadBreadcrumb()}
+                      title={
+                        isThreadFocused
+                          ? t("chat.workspaceLayout.restoreSplitShortcut")
+                          : t("chat.workspaceLayout.backToMainChat")
+                      }
+                    >
+                      {conversation.title}
+                    </button>
+                    <span className="chat-thread-breadcrumb-sep" aria-hidden="true">›</span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="chat-pane-title chat-thread-title-btn"
+                  data-testid="thread-header-title"
+                  onClick={scrollToThreadStart}
+                  title={`${resolvedHeaderTitle.text} — ${t("chat.messagePane.threadScrollToStart")}`}
+                >
+                  <PanelRight size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="chat-thread-title-text">{resolvedHeaderTitle.text}</span>
+                </button>
+                {canWrite && !isOffline && Boolean(data) && (
+                  <button
+                    type="button"
+                    className="chat-thread-title-edit-btn"
+                    data-testid="thread-title-edit-btn"
+                    aria-label={t("chat.messagePane.threadRename")}
+                    title={t("chat.messagePane.threadRename")}
+                    onClick={startEditTitle}
+                  >
+                    <Pencil size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
             {isMobile && <span className="chat-thread-source">{conversation.title}</span>}
           </div>
           {isGroup && canWrite && data && (
@@ -1167,14 +1434,61 @@ export function ThreadColumn({
               {data.following ? <BellRing size={17} /> : <Bell size={17} />}
             </button>
           )}
+          {mainHidden && artifactWorkspace && (
+            <button
+              type="button"
+              className={`chat-thread-action-btn${artifactWorkspace.isOpen ? " is-active" : ""}`}
+              data-testid="thread-header-artifacts-toggle"
+              aria-pressed={artifactWorkspace.isOpen}
+              aria-label={t(artifactWorkspace.isOpen ? "chat.workspaceLayout.closeSidebar" : "chat.workspaceLayout.openSidebar")}
+              title={t(artifactWorkspace.isOpen ? "chat.workspaceLayout.closeSidebar" : "chat.workspaceLayout.openSidebar")}
+              onClick={() => artifactWorkspace.togglePanel()}
+            >
+              <PanelRight size={16} strokeWidth={1.85} aria-hidden="true" />
+              {workspaceLayout?.hasHiddenLiveSideTabs && (
+                <span className="chat-header-alive-dot" data-testid="thread-header-artifacts-alive-dot" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {desktopFourPane && (
+            <button
+              type="button"
+              className={`chat-thread-action-btn${isThreadFocused ? " is-active" : ""}`}
+              data-testid="thread-expand-btn"
+              aria-pressed={isThreadFocused}
+              aria-label={t(isThreadFocused ? "chat.workspaceLayout.restoreSplit" : "chat.workspaceLayout.expandThread")}
+              title={
+                isThreadFocused
+                  ? t("chat.workspaceLayout.restoreSplitShortcut")
+                  : t("chat.workspaceLayout.expandThreadShortcut", {
+                      shortcut: formatWorkspaceShiftShortcut("E"),
+                    })
+              }
+              onClick={() => workspaceLayout?.toggleThreadFocus()}
+            >
+              {isThreadFocused ? <Minimize2 size={15} strokeWidth={1.9} aria-hidden="true" /> : <Maximize2 size={15} strokeWidth={1.9} aria-hidden="true" />}
+            </button>
+          )}
           {!isMobile && (
             <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close", "Close")}>
               <X size={18} />
             </button>
           )}
         </header>
+        {titleError && (
+          <p className="chat-thread-title-error" role="alert" data-testid="thread-title-error">
+            {titleError}
+          </p>
+        )}
+        <div className="chat-pane-messages-stage">
         <div ref={scrollerRef} className="chat-pane-messages" onScroll={trackScroll}>
-          <div className="chat-pane-message-list">
+          <ChatImageStreamProvider
+            conversationId={conversation.id}
+            sourceKind="thread"
+            threadRootMessageId={rootId}
+            messages={threadMessages}
+          >
+          <div ref={listRef} className="chat-pane-message-list">
             {data && (
               <>
                 {bubble(data.root)}
@@ -1219,7 +1533,11 @@ export function ThreadColumn({
                 item.type === "text"
                   ? { kind: "history", message: item.message }
                   : { kind: "live", message: item.message };
-              const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, Boolean(divider));
+              const grouped = shouldGroupWithPreviousMessage(
+                prevGroupable,
+                currGroupable,
+                Boolean(divider) || entryFirstUnreadId === item.message.id,
+              );
               return (
                 <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
                   {divider && (
@@ -1227,6 +1545,13 @@ export function ThreadColumn({
                       className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
                       {divider}
                     </time>
+                  )}
+                  {entryFirstUnreadId === item.message.id && (
+                    <UnreadBoundaryDivider
+                      id="thread-unread-divider"
+                      testId="thread-unread-divider"
+                      label={t("chat.messagePane.unreadDivider")}
+                    />
                   )}
                   {item.type === "text"
                     ? <ReadTextMessage thread grouped={grouped} conversationId={conversation.id} message={item.message} selfUserId={selfUserId} />
@@ -1245,6 +1570,16 @@ export function ThreadColumn({
               </button>
             )}
           </div>
+          </ChatImageStreamProvider>
+        </div>
+        {showScrollBottomPill && (
+          <ScrollToBottomPill
+            count={pillCount}
+            zh={i18n.language.startsWith("zh")}
+            testId="thread-scroll-to-bottom-pill"
+            onClick={scrollToLatestBottom}
+          />
+        )}
         </div>
         {error && (
           <p role="alert" className="tasks-notice">
@@ -1262,7 +1597,7 @@ export function ThreadColumn({
             if (onCopyPlainText) {
               onCopyPlainText(text);
             } else {
-              void navigator.clipboard?.writeText?.(text).catch(() => {});
+              void copyText(text);
             }
           }}
         />
@@ -1292,6 +1627,8 @@ export function ThreadColumn({
             mentionCandidates={mentionCandidates}
             slashSkills={slashSkills}
             slashCommands={slashCommands}
+            singleThreadAgentIds={singleThreadAgentIds}
+            conversationAgentIds={conversationAgentIds}
             renderReplyPreview={renderQuote}
             onDraftPatch={save}
             onAddFiles={addFiles}
@@ -1319,7 +1656,9 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
+        </div>
       </AttachmentDropzone>
+      </MarkdownSurfaceContext.Provider>
     </AvatarIdentities>
   );
 }

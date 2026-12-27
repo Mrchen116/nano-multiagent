@@ -7,7 +7,14 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, Copy, Download, Play } from 'lucide-react';
 import { isDesktopClient } from '../../desktop/desktop-context';
 import { useTranslation } from '../../i18n';
+import { copyText } from '../../clipboard';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
+import {
+  describeOriginUnavailableReason,
+  describeUnixUnavailableReason,
+  formatHeadlessPlatforms,
+  publishedHeadlessPlatformsForOs,
+} from '../onboarding/install-availability';
 import type { PublicInstallMaterials } from '../onboarding/onboarding-api';
 import './public-download-section.css';
 
@@ -284,7 +291,8 @@ export function PublicDownloadSection({
   materials: PublicInstallMaterials | null;
   requirementsText?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
   const dl = (key: string, opts?: Record<string, unknown>) => t(`crewdenDownload.${key}`, opts);
   const user = useAuthStore(s => s.user);
   const [platform] = useState<VisitorPlatform>(() => detectVisitorPlatform());
@@ -297,16 +305,19 @@ export function PublicDownloadSection({
   const win = materials?.desktop_win32_x64 ?? null;
   const ios = materials?.ios ?? null;
   const unixCommand = materials?.available ? materials.command : '';
+  const originUnavailableReason = describeOriginUnavailableReason(materials, zh);
+  const publishedHeadless = publishedHeadlessPlatformsForOs(materials, 'any');
+  const disabledDesktopLabel = originUnavailableReason
+    ? (zh ? '未开放下载' : 'Unavailable for this address')
+    : materials?.release_source === 'private'
+      ? (zh ? '当前服务未提供' : 'Not provided')
+      : dl('desktopUnpublished');
 
   async function copyCommand() {
     if (!unixCommand) return;
-    try {
-      await navigator.clipboard.writeText(unixCommand);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyText(unixCommand);
+    setCopied(ok);
+    if (ok) window.setTimeout(() => setCopied(false), 2000);
   }
 
   return (
@@ -348,7 +359,7 @@ export function PublicDownloadSection({
             </a>
           ) : (
             <span className="crew-plat-btn is-muted" aria-disabled="true">
-              {dl('desktopUnpublished')}
+              {disabledDesktopLabel}
             </span>
           )}
         </article>
@@ -381,7 +392,7 @@ export function PublicDownloadSection({
             </a>
           ) : (
             <span className="crew-plat-btn is-muted" aria-disabled="true">
-              {dl('desktopUnpublished')}
+              {disabledDesktopLabel}
             </span>
           )}
         </article>
@@ -429,17 +440,25 @@ export function PublicDownloadSection({
         <div className="crew-headless-panel" id="crew-headless-panel">
           <p>{dl('headlessBody')}</p>
           {unixCommand ? (
-            <div className="crew-headless-cmd-row">
-              <pre>
-                <code>{unixCommand}</code>
-              </pre>
-              <button type="button" className="crew-headless-copy" onClick={() => void copyCommand()}>
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copied ? t('nodeUpdate.copied') : t('computers.copyCommand')}</span>
-              </button>
-            </div>
+            <>
+              {materials?.headless_unix && publishedHeadless.length > 0 && (
+                <p data-testid="headless-supported-platforms">
+                  {zh ? '当前已提供平台：' : 'Available platforms: '}
+                  {formatHeadlessPlatforms(publishedHeadless, zh)}
+                </p>
+              )}
+              <div className="crew-headless-cmd-row">
+                <pre>
+                  <code>{unixCommand}</code>
+                </pre>
+                <button type="button" className="crew-headless-copy" onClick={() => void copyCommand()}>
+                  {copied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copied ? t('nodeUpdate.copied') : t('computers.copyCommand')}</span>
+                </button>
+              </div>
+            </>
           ) : (
-            <p>{t('computers.noInstaller')}</p>
+            <p>{describeUnixUnavailableReason(materials, 'any', zh)}</p>
           )}
           {materials?.windows_x64?.download_url && (
             <div className="crew-headless-win-note">

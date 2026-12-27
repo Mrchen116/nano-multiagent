@@ -9,6 +9,10 @@ const desktopFiles = new Set([
   'desktop-runtime-win32-x64.tar.gz', 'desktop-app-win32-x64.tar.gz',
   'Crewden-Desktop-arm64.dmg', 'desktop-darwin-arm64.json',
   'desktop-runtime-darwin-arm64.tar.gz', 'desktop-app-darwin-arm64.tar.gz',
+  'headless-linux-x64.json', 'headless-runtime-linux-x64.tar.gz', 'headless-app-linux-x64.tar.gz',
+  'headless-linux-arm64.json', 'headless-runtime-linux-arm64.tar.gz', 'headless-app-linux-arm64.tar.gz',
+  'headless-darwin-arm64.json', 'headless-runtime-darwin-arm64.tar.gz', 'headless-app-darwin-arm64.tar.gz',
+  'headless-darwin-x64.json', 'headless-runtime-darwin-x64.tar.gz', 'headless-app-darwin-x64.tar.gz',
 ]);
 
 const installers = new Set(['Crewden-Desktop-arm64.dmg', 'Crewden-Desktop-Setup-x64.exe']);

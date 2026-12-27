@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { canonicalAgentPath } from '../agent-home.js';
 
 export interface DocumentFsStat {
@@ -73,6 +74,8 @@ export async function readText(path: string): Promise<string> {
   }
 }
 
+const WINDOWS_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
 /**
  * Atomically write text via a same-filesystem temp file and rename.
  *
@@ -87,9 +90,18 @@ export async function atomicWrite(path: string, text: string, signal?: AbortSign
   try {
     await writeFile(temporary, text);
     signal?.throwIfAborted();
-    await rename(temporary, path);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temporary, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (process.platform !== 'win32' || attempt >= 6 || !WINDOWS_LOCK_CODES.has(code)) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
   } finally {
-    await rm(temporary, { force: true });
+    await rm(temporary, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
   }
 }
 

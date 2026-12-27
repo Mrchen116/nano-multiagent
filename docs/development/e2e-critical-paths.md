@@ -7,6 +7,7 @@
 这套 E2E 使用真 IM + 真 Node/DSH 子进程，只经 IM 对外 HTTP + WebSocket 驱动。模型响应来自隔离的本地 recording provider，或场景本身不需要模型；**不访问真实 LLM proxy，不需要模型账号或额度**。验证对象是实际出站请求、工具副作用、公开消息/Work 和进程状态，不是模型能否理解自然语言。测试策略见 [testing](testing.md)。
 
 ```bash
+node tests/integration/critical-im-client.mjs  # 构建后，常规协议作业验证 Python 客户端取票、握手和恢复
 scripts/e2e-critical.sh                 # 全部确定性关键路径
 scripts/e2e-critical.sh -m "not slow"   # 排除 cron/heartbeat 时间驱动路径
 scripts/e2e-critical.sh -k context     # 选择受影响场景

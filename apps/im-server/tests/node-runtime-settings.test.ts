@@ -295,6 +295,68 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
       await app.close();
     }
   });
+
+  it('supports POST /im/v1/nodes/:node_id/acp-workers/probe with available_modes, default_mode, and auth/online guards', async () => {
+    const { app, ctx } = setup();
+    const probePayload = {
+      outcome: 'ready' as const,
+      available: true,
+      resolved_path: '/usr/local/bin/kimi',
+      detail: '已检测到 · /usr/local/bin/kimi',
+      default_model: 'kimi-k2',
+      models: [{ id: 'kimi-k2', is_default: true }],
+      available_modes: [
+        { id: 'default', name: 'Default', description: 'Require confirmation for sensitive actions.' },
+        { id: 'auto', name: 'Auto' },
+      ],
+      default_mode: 'default',
+      checked_at: '2026-12-26T00:00:00.000Z',
+    };
+    ctx.gateway.request = vi.fn(async (_node, action) => {
+      if (action === 'node.acp_workers.probe') {
+        return { probe: probePayload };
+      }
+      return { ok: true };
+    });
+
+    try {
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/acp-workers/probe',
+        payload: { command: 'kimi', args: ['acp'] },
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json()).toEqual({ node_id: 'n', probe: probePayload });
+
+      // Foreign owner -> 404
+      const foreign = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/acp-workers/probe',
+        headers: { 'x-user': 'u2' },
+        payload: { command: 'kimi', args: ['acp'] },
+      });
+      expect(foreign.statusCode).toBe(404);
+
+      // Invalid payload (empty command) -> 422
+      const bad = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/acp-workers/probe',
+        payload: { command: '   ', args: [] },
+      });
+      expect(bad.statusCode).toBe(422);
+
+      // Offline node -> 503
+      ctx.gateway.nodes.delete('n');
+      const offline = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/acp-workers/probe',
+        payload: { command: 'kimi', args: ['acp'] },
+      });
+      expect(offline.statusCode).toBe(503);
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 it('authorizes real model verification on the owned node and restricts restart to known Global agents', async () => {

@@ -112,7 +112,12 @@ it('purges cold A history and projection cache while B executes and reads in the
     await writeFile(file('a-want-lease'), '');
     await expect.poll(() => access(file('a-held')).then(() => true, () => false), {timeout: 5000}).toBe(true);
     const lockPath = join(home, 'sessions', target!.directory, 'session.lock');
-    const lockInode = (await stat(lockPath)).ino;
+    // Windows uses a named semaphore. The concurrent purge must still see the held lease.
+    const lockIdentity = async () => {
+      if (process.platform !== 'win32') return (await stat(lockPath)).ino;
+      await expect(access(lockPath)).rejects.toHaveProperty('code', 'ENOENT');
+    };
+    const lockInode = await lockIdentity();
     await expect(rpc.request('agent.deletion.purge', {...operation, plan})).rejects.toThrow('root-a');
     await expect(access(log)).resolves.toBeUndefined();
     await expect(access(childLog)).rejects.toHaveProperty('code', 'ENOENT');
@@ -125,7 +130,7 @@ it('purges cold A history and projection cache while B executes and reads in the
     await expect(purge).resolves.toMatchObject({purged: true, sessionIds: ['a-child','root-a']});
     await expect(access(log)).rejects.toHaveProperty('code', 'ENOENT');
     await expect(access(childLog)).rejects.toHaveProperty('code', 'ENOENT');
-    expect((await stat(lockPath)).ino).toBe(lockInode);
+    expect(await lockIdentity()).toBe(lockInode);
     await expect(access(cache)).rejects.toHaveProperty('code', 'ENOENT');
     await expect(access(file('exports/cm9vdC1h.jsonl'))).rejects.toHaveProperty('code', 'ENOENT');
     expect(await readdir(file('deletion-staging'))).toEqual([]);
@@ -149,3 +154,38 @@ it('purges cold A history and projection cache while B executes and reads in the
     await rm(home, {recursive: true, force: true});
   }
 }, 90_000);
+
+it('requires native history and a confirmed stop for an Agent now hosted by CLI, including after restart', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-history-delete-'));
+  const agent = {agentId:'old', workspace:home, revision:'1', provider:'deepseek-official', model:'deepseek-flash'};
+  const binding = {sessionId:'native-root', agentId:'old', revision:'1', ownerId:'owner', cwd:home};
+  const operation = {agentId:'old', revision:3, operationId:'remove-old'};
+  let client: RuntimeClient | undefined;
+  async function start(active: boolean) {
+    await client?.shutdown();
+    client = new RuntimeClient({home, cwd:home});
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize', {protocol:1, agents:active ? [agent] : [], bindings:active ? [binding] : []});
+    return client.rpc;
+  }
+  try {
+    await prepareProfile(home, [], {agentDeletion:true});
+    const original = await start(true);
+    await original.request('session.ensure', binding);
+    await original.request('session.export', {sessionId:binding.sessionId});
+    const cold = await start(false);
+    await expect(cold.request('agent.deletion.history', {agentId:'old', bindings:[binding,{...binding,sessionId:'unused'}]}))
+      .resolves.toEqual({sessionIds:[binding.sessionId]});
+    await expect(cold.request('agent.deletion.plan', operation)).rejects.toThrow('Unknown');
+    await expect(cold.request('agent.disable', {...operation, historicalBindings:[{...binding,cwd:'wrong'}]})).rejects.toThrow();
+    await expect(cold.request('agent.disable', {...operation, historicalBindings:[binding]})).resolves.toMatchObject({confirmed:true});
+    const plan = await cold.request('agent.deletion.plan', operation) as SessionDeletionPlan;
+    expect(plan.sessionIds).toEqual([binding.sessionId]);
+    const restarted = await start(false);
+    for (let attempt = 0; attempt < 2; attempt++)
+      await expect(restarted.request('agent.deletion.purge', {...operation, plan})).resolves.toMatchObject({purged:true});
+  } finally {
+    await client?.shutdown();
+    await rm(home,{recursive:true,force:true});
+  }
+}, 60000);

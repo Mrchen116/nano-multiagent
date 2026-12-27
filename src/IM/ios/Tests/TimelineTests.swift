@@ -38,8 +38,76 @@ final class TimelineTests: XCTestCase {
         let boundary = TimelineItem(type: "agent_config_changed", boundaryID: "config", before_message_id: "nearby")
         XCTAssertEqual(ChatTimelinePresentation.timestampMessageIDs(in: [items[0], boundary, items[1]], calendar: calendar), ["first"])
     }
+    func testDirectAgentHandlingClearsOnAnySubsequentAgentReplyOrFailureNotice() throws {
+        let old = try dmItem("old", senderType: "user", senderUserID: "me", agentHandling: "waiting")
+        let latest = try dmItem("new", senderType: "user", senderUserID: "me", agentHandling: "accepted")
+        let thinking = try dmItem("think", senderType: "user", senderUserID: "me", agentHandling: "thinking")
+        let unquotedReply = try dmItem("r1", senderType: "agent", senderUserID: "agent-u")
+        let quotedOldReply = try dmItem("r2", senderType: "agent", senderUserID: "agent-u", replyToMessageID: "old")
+        let threadReply = try dmItem("r3", senderType: "agent", senderUserID: "agent-u", threadRootID: "old")
+        let newest = try dmItem("newest", senderType: "user", senderUserID: "me", agentHandling: "waiting")
+        let failureNotice = try dmItem("fn1", senderType: "system", senderUserID: "system", systemNoticeKind: "agent_processing_failed")
+        let failedSend = try dmItem("fail", senderType: "user", senderUserID: "me", deliveryStatus: "failed", agentHandling: "waiting")
+
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [old], selfUserID: "me", isOffline: true), .offline)
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [old, latest], selfUserID: "me", isOffline: true), .accepted)
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [thinking], selfUserID: "me", isOffline: false), .thinking(messageID: "think"))
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [thinking], selfUserID: "me", isOffline: true), .accepted)
+
+        // Any subsequent main-timeline agent reply clears waiting regardless of reply_to.
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [old, latest, unquotedReply], selfUserID: "me", isOffline: false))
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [old, latest, quotedOldReply], selfUserID: "me", isOffline: false))
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [old, thinking, unquotedReply], selfUserID: "me", isOffline: false))
+
+        // A new human message sent after an agent reply shows its own waiting status.
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [old, latest, unquotedReply, newest], selfUserID: "me", isOffline: false), .waiting)
+
+        // Thread replies do not clear the main DM waiting line, while terminal failure notices do.
+        XCTAssertEqual(ChatTimelinePresentation.directAgentHandling(in: [latest, threadReply], selfUserID: "me", isOffline: false), .accepted)
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [latest, failureNotice], selfUserID: "me", isOffline: false))
+
+        // Failed sends, other senders, and unavailable agents never show waiting.
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [old, failedSend], selfUserID: "me", isOffline: false))
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [old], selfUserID: "other", isOffline: false))
+        XCTAssertNil(ChatTimelinePresentation.directAgentHandling(in: [latest], selfUserID: "me", isOffline: false, isUnavailable: true))
+    }
     private func item(_ id: String, content: String, createdAt: String = "2026-01-01") throws -> TimelineItem {
         let payload: [String: Any] = ["type":"message", "message":["id":id,"conversation_id":"chat","sender":["type":"agent","id":"agent"],"sender_user_id":"user","sender_type":"agent","content":content,"attachments":[],"delivery_status":"running","created_at":createdAt]]
+        return try JSONDecoder().decode(TimelineItem.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+    private func dmItem(
+        _ id: String,
+        senderType: String,
+        senderUserID: String,
+        deliveryStatus: String = "completed",
+        agentHandling: String? = nil,
+        replyToMessageID: String? = nil,
+        threadRootID: String? = nil,
+        systemNoticeKind: String? = nil
+    ) throws -> TimelineItem {
+        var message: [String: Any] = [
+            "id": id,
+            "conversation_id": "chat",
+            "sender": ["type": senderType, "id": senderUserID],
+            "sender_user_id": senderUserID,
+            "sender_type": senderType,
+            "content": id,
+            "attachments": [],
+            "delivery_status": deliveryStatus,
+            "created_at": "2026-01-01T00:00:00Z",
+        ]
+        if let agentHandling { message["agent_handling"] = agentHandling }
+        if let replyToMessageID {
+            message["reply_to"] = [
+                "message_id": replyToMessageID,
+                "sender": ["type": "user", "id": "me"],
+                "content": "quoted",
+                "attachments": [],
+            ]
+        }
+        if let threadRootID { message["thread_root_message_id"] = threadRootID }
+        if let systemNoticeKind { message["system_notice"] = ["kind": systemNoticeKind] }
+        let payload: [String: Any] = ["type": "message", "message": message]
         return try JSONDecoder().decode(TimelineItem.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 }

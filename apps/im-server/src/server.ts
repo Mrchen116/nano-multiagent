@@ -1,11 +1,11 @@
 import { Usage, registerUsage, type UsageOptions } from './usage.js';
 import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
-import {chatRequest} from '@nano/product-contracts/im-chat-http';
+import {chatRequest, USER_STREAM_CLOSE_CODES} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
-import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
+import { imHttpMaxParamLength, imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
@@ -17,14 +17,17 @@ import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import { buildHtmlPreviewCsp } from './html-preview-bridge.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
+import { createWindowsPrivate } from './windows-private.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve, dirname, join, extname, posix, win32 } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
+import { ThreadTitleJobs } from "./thread-titles.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
-import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes } from "./install.js";
+import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes, resolveInstallOriginAndOpts } from "./install.js";
 import { OfficialReleaseRegistry, type OfficialReleaseRegistryOptions } from "./official-release.js";
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { inspectPublicMedia, registerPublicMedia } from "./public-media.js";
@@ -36,7 +39,7 @@ import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
 import { browserSessionCookieName, createIdentity, ownerAccount } from "./identity.js";
 import { registerIdentityRoutes } from "./identity-routes.js";
-import { Gateway, registerSockets } from "./gateway.js";
+import { closeUserStream, Gateway, registerSockets } from "./gateway.js";
 import { registerTrajectorySockets } from './trajectory.js';
 import { Messaging, registerMessagingRoutes } from "./messaging.js";
 import { registerConversationActions } from "./conversation-actions.js";
@@ -118,6 +121,21 @@ export function isRfc1918Ipv4(hostname: string): boolean {
     (nums[0] === 192 && nums[1] === 168)
   );
 }
+/** Derive the default local `IM_PUBLIC_URL` from `listenHost` so literal IPv4/IPv6 loopback binds avoid Windows dual-stack `localhost` ambiguity. */
+export function defaultLoopbackPublicUrl(listenHost: string, port: number): string {
+  if (listenHost === "127.0.0.1") return `http://127.0.0.1:${port}`;
+  if (listenHost === "::1" || listenHost === "[::1]") return `http://[::1]:${port}`;
+  return `http://localhost:${port}`;
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Build the exact browser Origin allowlist, pairing same-port loopback aliases when local HTTP is used. */
 export function allowedBrowserOrigins(
   publicUrl: string,
@@ -126,11 +144,10 @@ export function allowedBrowserOrigins(
   const parsed = new URL(publicUrl);
   const origins = new Set<string>([parsed.origin]);
   if (classifyOriginSecurity(parsed.origin).kind === "loopback_http") {
-    if (parsed.hostname === "localhost") {
-      origins.add(`http://127.0.0.1${parsed.port ? `:${parsed.port}` : ""}`);
-    } else if (parsed.hostname === "127.0.0.1") {
-      origins.add(`http://localhost${parsed.port ? `:${parsed.port}` : ""}`);
-    }
+    const portSuffix = parsed.port ? `:${parsed.port}` : "";
+    origins.add(`http://localhost${portSuffix}`);
+    origins.add(`http://127.0.0.1${portSuffix}`);
+    origins.add(`http://[::1]${portSuffix}`);
   }
   for (const item of extraOrigins
     .split(",")
@@ -140,11 +157,100 @@ export function allowedBrowserOrigins(
   }
   return [...origins];
 }
-/** Evaluate dynamic browser Origin trust, combining static origins with exact Solo policy sync and controlled LAN access. */
-export function isTrustedBrowserOrigin(ctx: ImContext, origin: string | undefined): boolean {
+/** Minimal HTTP/upgrade request shape inspected for strict same-Host IP Origin matching. */
+export interface BrowserOriginRequest {
+  headers: {
+    host?: string | string[];
+    "x-forwarded-proto"?: string | string[];
+  };
+  raw?: {
+    socket?: {
+      encrypted?: boolean;
+      remoteAddress?: string;
+    };
+  };
+}
+
+function isIpLiteralHostname(hostname: string): boolean {
+  const bare = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  return isIP(bare) !== 0;
+}
+
+function requestOriginForHost(request: BrowserOriginRequest): string | null {
+  const rawHost = request.headers.host;
+  if (
+    typeof rawHost !== "string" ||
+    !rawHost ||
+    rawHost !== rawHost.trim() ||
+    /[\x00-\x1f\x7f@/\\?#\s]/.test(rawHost)
+  ) {
+    return null;
+  }
+  const peer = request.raw?.socket?.remoteAddress;
+  const trustedProxy = process.env.IM_TRUSTED_PROXY;
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const forwardedScheme =
+    trustedProxy && peer === trustedProxy && typeof forwardedProto === "string"
+      ? forwardedProto.split(",", 1)[0]?.trim().toLowerCase()
+      : undefined;
+  // Derive scheme strictly from TLS socket state or IM_TRUSTED_PROXY-validated X-Forwarded-Proto
+  // so enabling Fastify trustProxy in the future cannot bypass this origin boundary.
+  const scheme = Boolean(request.raw?.socket?.encrypted) || forwardedScheme === "https" ? "https:" : "http:";
+  let parsedHost: URL;
+  try {
+    parsedHost = new URL(`${scheme}//${rawHost}`);
+  } catch {
+    return null;
+  }
+  if (
+    parsedHost.username ||
+    parsedHost.password ||
+    parsedHost.pathname !== "/" ||
+    parsedHost.search ||
+    parsedHost.hash
+  ) {
+    return null;
+  }
+  return parsedHost.origin;
+}
+
+function isSameOriginIpRequest(ctx: ImContext, origin: string, request: BrowserOriginRequest): boolean {
+  if (process.env.IM_PUBLIC_MODE === "1" || origin !== origin.trim()) return false;
+  let publicOrigin: URL;
+  let candidate: URL;
+  try {
+    publicOrigin = new URL(ctx.publicUrl);
+    candidate = new URL(origin);
+  } catch {
+    return false;
+  }
+  // Only relax for HTTP local/LAN deployments; never weaken an explicit HTTPS publicUrl.
+  if (publicOrigin.protocol !== "http:") return false;
+  if (
+    candidate.origin !== origin ||
+    (candidate.protocol !== "http:" && candidate.protocol !== "https:") ||
+    candidate.username ||
+    candidate.password
+  ) {
+    return false;
+  }
+  // Restrict same-Host fallback to IP literals to block DNS rebinding attacks.
+  if (!isIpLiteralHostname(candidate.hostname)) return false;
+  const hostOrigin = requestOriginForHost(request);
+  return hostOrigin !== null && candidate.origin === hostOrigin;
+}
+
+/** Evaluate dynamic browser Origin trust, combining static origins, exact Solo policy, and same-Host IP WS access. */
+export function isTrustedBrowserOrigin(
+  ctx: ImContext,
+  origin: string | undefined,
+  request?: BrowserOriginRequest,
+): boolean {
   if (typeof origin !== "string" || !origin.trim()) return false;
   if (allowedBrowserOrigins(ctx.publicUrl).includes(origin)) return true;
-  if (!ctx.soloMode) return false;
+  if (!ctx.soloMode) {
+    return request ? isSameOriginIpRequest(ctx, origin, request) : false;
+  }
   const policyRow = one(ctx.db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
   if (typeof policyRow?.allowed_origins_json === "string") {
     try {
@@ -191,15 +297,19 @@ export function resolveSecret(dbPath?: string): string {
   } catch (err: any) {
     throw Error(`unable to create IM data directory ${dir}: ${err?.message ?? String(err)}`);
   }
-  const generated = randomBytes(32).toString("base64url");
   try {
-    const fd = openSync(secretPath, "wx", 0o600);
-    try {
-      writeFileSync(fd, generated + "\n", "utf8");
-    } finally {
-      closeSync(fd);
+    if (process.platform === "win32") {
+      if (!existsSync(secretPath)) createWindowsPrivate(secretPath, "secret");
+    } else {
+      const generated = randomBytes(32).toString("base64url");
+      const fd = openSync(secretPath, "wx", 0o600);
+      try {
+        writeFileSync(fd, generated + "\n", "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      return generated;
     }
-    return generated;
   } catch (err: any) {
     if (err?.code !== "EEXIST") {
       throw Error(`unable to persist IM JWT secret at ${secretPath}: ${err?.message ?? String(err)}`);
@@ -269,6 +379,7 @@ export async function createServer(options: ServerOptions = {}) {
   const db = openDatabase(dbPath, { soloMode, registrationMode: soloMode ? "closed" : options.authConfig?.registrationMode });
   const app = Fastify({
     logger: false,
+    routerOptions: { maxParamLength: imHttpMaxParamLength },
     bodyLimit: 2 * 1024 * 1024,
     // Media routes stream up to 25 MiB with a 60s body timeout; keep Fastify above that window.
     requestTimeout: 65000,
@@ -332,20 +443,23 @@ export async function createServer(options: ServerOptions = {}) {
     token: process.env.IM_USAGE_TOKEN, acceptToken: process.env.IM_USAGE_ACCEPT_TOKEN,
     allowPrivateHttp: process.env.IM_USAGE_ALLOW_PRIVATE_HTTP === '1',
   };
-  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite', owner => ownerAccount(db,owner)?.membership_status === 'active',
+  const usageDbPath = dbPath === ':memory:' ? ':memory:' : `${dbPath}.usage.sqlite`;
+  const usageSourcePath = dbPath === ':memory:' ? undefined : dbPath;
+  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, usageDbPath, owner => ownerAccount(db,owner)?.membership_status === 'active',
     () => {
       const id=ctx.identity.soloOwnerId();
       if(!id)return;
       const user=db.prepare('SELECT owner_id FROM users WHERE id=? AND membership_status=\'active\'').get(id);
       return user?String(user.owner_id):undefined;
-    },dbPath);
+    },usageSourcePath);
   ctx.usageFacts = new UsageFacts(ctx);
   registerUsage(app, ctx, ctx.usage);
-  app.addHook('onClose', async () => { ctx.usage?.close(); });
+  app.addHook('onClose', async () => { await ctx.usage?.close(); });
   ctx.messaging = new Messaging(ctx);
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
   ctx.personal = new PersonalAgents(ctx);
+  ctx.threadTitles = new ThreadTitleJobs(ctx);
   app.decorate("im", ctx);
   // Preserve the shutdown reason before the WebSocket plugin closes its clients.
   app.addHook("preClose", async () => {
@@ -354,11 +468,10 @@ export async function createServer(options: ServerOptions = {}) {
   const wsProtocol = parsed.protocol === "https:" ? "wss" : "ws";
   const connectHosts = new Set<string>([`${wsProtocol}://${parsed.host}`]);
   if (classifyOriginSecurity(parsed.origin).kind === "loopback_http") {
-    if (parsed.hostname === "localhost") {
-      connectHosts.add(`ws://127.0.0.1${parsed.port ? `:${parsed.port}` : ""}`);
-    } else if (parsed.hostname === "127.0.0.1") {
-      connectHosts.add(`ws://localhost${parsed.port ? `:${parsed.port}` : ""}`);
-    }
+    const portSuffix = parsed.port ? `:${parsed.port}` : "";
+    connectHosts.add(`ws://localhost${portSuffix}`);
+    connectHosts.add(`ws://127.0.0.1${portSuffix}`);
+    connectHosts.add(`ws://[::1]${portSuffix}`);
   }
   const publicIdentity = new Set<string>([
     identityHttp.lanIdentity.route.url,
@@ -704,7 +817,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.get(trajectoryHttp.assets.route.url, (req, reply) => {
     const relative = (req.params as { '*': string })['*'] || 'index.html';
     const file = resolve(trajectoryDist, relative);
-    if (!isStaticAssetWithinDir(file, trajectoryDist) || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
+    if (!isStaticAssetWithinDir(file, trajectoryDist) || !isRegularFile(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
     // Published DSH client bundles carry their package revision in the URL.
     // The viewer shell and our own unversioned modules must always revalidate.
     const rev = query(req, trajectoryHttp.assets.route).rev;
@@ -720,7 +833,7 @@ export async function createServer(options: ServerOptions = {}) {
     if (req.method !== "GET" || path.startsWith("/im/"))
       return reply.code(404).send({ detail: "not found" });
     const file = resolve(dist, "." + path);
-    if (isStaticAssetWithinDir(file, dist) && existsSync(file) && extname(file)) {
+    if (isStaticAssetWithinDir(file, dist) && isRegularFile(file) && extname(file)) {
       // The HTML entrypoint must not retain a bundle with obsolete config semantics.
       if (extname(file) === ".html") reply.header("Cache-Control", "no-store");
       else if (/^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path))
@@ -731,7 +844,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
+      /^\/(blog|chat|image-viewer|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
@@ -739,16 +852,13 @@ export async function createServer(options: ServerOptions = {}) {
           return reply.header("Cache-Control", "no-store").redirect("/setup", 302);
         }
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
-        const installOpts = {
+        const { origin: installOrigin, options: installOpts } = resolveInstallOriginAndOpts(ctx, {
           trackDownloads: !!usageOptions.acceptToken,
-          allowPrivateHttp: ctx.allowPrivateHttp,
-          releaseBaseUrl: ctx.releaseBaseUrl,
-          officialReleases: ctx.officialReleases,
-        };
+        });
         if ((path === "/" || path === "/about") && ctx.officialReleases && !hasLocalReleaseManifest(releaseDirectory, installOpts)) {
           await ctx.officialReleases.waitInitial(1_500);
         }
-        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, installOpts));
+        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(installOrigin, releaseDirectory, iosDownloadUrl, installOpts));
         const publicMediaScript = renderBootstrap(publicMedia, await inspectPublicMedia(publicMediaDir));
         const sharedScripts = `${publicInstallScript}${publicMediaScript}`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
@@ -809,13 +919,30 @@ export async function createServer(options: ServerOptions = {}) {
       ).toISOString();
       for (const m of all(
         db,
-        "SELECT m.id,m.conversation_id FROM messages m WHERE m.delivery_status='running' AND COALESCE((SELECT created_at FROM conversation_events e WHERE e.message_id=m.id ORDER BY created_at DESC LIMIT 1),m.created_at)<?",
+        "SELECT m.id,m.conversation_id,m.permission_request_json FROM messages m WHERE m.delivery_status='running' AND COALESCE((SELECT created_at FROM conversation_events e WHERE e.message_id=m.id ORDER BY created_at DESC LIMIT 1),m.created_at)<?",
         cutoff,
       )) {
         const detail = `relay idle for ${process.env.IM_RELAY_WATCHDOG_TIMEOUT_SECONDS ?? 120}s with no new event`;
+        let nextPermissionsJson: string | null = m.permission_request_json ?? null;
+        if (typeof m.permission_request_json === "string") {
+          try {
+            const parsedPermissions = JSON.parse(m.permission_request_json);
+            if (Array.isArray(parsedPermissions)) {
+              nextPermissionsJson = JSON.stringify(
+                parsedPermissions.map((permission: Row) =>
+                  permission && ["pending", "submitted"].includes(permission.status)
+                    ? { ...permission, status: "invalidated", reason: "relay_watchdog_timeout" }
+                    : permission,
+                ),
+              );
+            }
+          } catch {
+            // Preserve malformed legacy JSON untouched while still failing the stalled reply.
+          }
+        }
         db.prepare(
-          "UPDATE messages SET delivery_status='failed',content=CASE WHEN content='' THEN ? ELSE content||char(10)||char(10)||? END WHERE id=?",
-        ).run(detail, detail, m.id);
+          "UPDATE messages SET delivery_status='failed',awaiting_permission_at=NULL,permission_request_json=?,content=CASE WHEN content='' THEN ? ELSE content||char(10)||char(10)||? END WHERE id=?",
+        ).run(nextPermissionsJson, detail, detail, m.id);
         syncMessageFts(db, m.id);
         ctx.messaging.event(
           m.conversation_id,
@@ -834,6 +961,7 @@ export async function createServer(options: ServerOptions = {}) {
       eventSourceProposals.expire();
       credentialRequests.expire();
       channels.pruneAppliedRemovals();
+      ctx.threadTitles?.sweepDueRetries();
     },
     Number(process.env.IM_RELAY_WATCHDOG_INTERVAL_SECONDS ?? 30) * 1000,
   );
@@ -847,7 +975,25 @@ export async function createServer(options: ServerOptions = {}) {
         c.socket.close(1012, "heartbeat_timeout");
       }
     }
-    for (const b of ctx.gateway.browsers) if (!ctx.gateway.browserValid(b)) b.socket.close(1008);
+    const nowMs = Date.now();
+    for (const b of ctx.gateway.browsers) {
+      if (!ctx.gateway.browserValid(b)) {
+        closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
+        continue;
+      }
+      const idleMs = nowMs - b.lastSeen;
+      if (idleMs > 90_000) {
+        ctx.gateway.browsers.delete(b);
+        if (typeof b.socket.terminate === "function") b.socket.terminate();
+        else closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.goingAway);
+      } else if (idleMs > 45_000 && typeof b.socket.ping === "function") {
+        try {
+          b.socket.ping();
+        } catch {
+          // Ignore sockets already transitioning to closed.
+        }
+      }
+    }
   }, 5000);
   guard.unref();
   app.addHook("onClose", async () => {

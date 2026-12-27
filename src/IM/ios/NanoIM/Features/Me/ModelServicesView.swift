@@ -38,14 +38,22 @@ struct ModelServicesNodesView: View {
                 }
             }
             if !nodes.isEmpty {
-                CrewdenSection(L("选择节点", "Choose a node"), trailing: "\(nodes.count)") {
-                    ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+                let orderedNodes = nodes.enumerated().sorted { lhs, rhs in
+                    let leftRank = lhs.element.status == "online" ? 0 : 1
+                    let rightRank = rhs.element.status == "online" ? 0 : 1
+                    return leftRank != rightRank ? leftRank < rightRank : lhs.offset < rhs.offset
+                }.map(\.element)
+                CrewdenSection(L("选择节点", "Choose a node"), trailing: "\(orderedNodes.count)") {
+                    ForEach(Array(orderedNodes.enumerated()), id: \.element.id) { index, node in
+                        let displayTitle = orderedNodes.count > 1
+                            ? "\(node.name) (\(String(node.node_id.suffix(6))))"
+                            : node.name
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
-                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
+                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name, settingsNode: node)
                         } label: {
                             CrewdenNavRow(
-                                title: node.name,
+                                title: displayTitle,
                                 subtitle: node.status != "online" ? L("节点恢复连接后可读取和修改。", "Reconnect the node to read and edit services.") : nil,
                                 detail: settingsStatus(node.status),
                                 detailColor: node.status == "online" ? .green : NanoTheme.muted,
@@ -77,6 +85,7 @@ struct ModelServicesNodesView: View {
 struct ModelServicesView: View {
     let client: IMClient
     let nodeID: String
+    let settingsNode: SettingsNode?
     @State private var state: ModelServicesState
     @State private var removing: ModelService?
     @State private var removalRevision = ""
@@ -85,9 +94,9 @@ struct ModelServicesView: View {
 
     private let onVerified: ((String) -> Void)?
 
-    init(client: IMClient, nodeID: String, nodeName: String? = nil, onVerified: ((String) -> Void)? = nil) {
+    init(client: IMClient, nodeID: String, nodeName: String? = nil, settingsNode: SettingsNode? = nil, onVerified: ((String) -> Void)? = nil) {
         self.onVerified = onVerified
-        self.client = client; self.nodeID = nodeID
+        self.client = client; self.nodeID = nodeID; self.settingsNode = settingsNode
         _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
 
@@ -129,7 +138,10 @@ struct ModelServicesView: View {
             .onChange(of: state.readError) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
             .onChange(of: state.notice) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
         }
-        .onDisappear { state.cancelVerification() }
+        .onDisappear {
+            state.cancelVerification()
+            state.cancelDiscovery()
+        }
         .navigationTitle(state.draft == nil ? L("模型服务", "Model services") : state.draft?.provider == nil ? L("添加模型服务", "Add model service") : L("编辑模型服务", "Edit model service"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(state.draft != nil)
@@ -172,9 +184,13 @@ struct ModelServicesView: View {
             }
             Button(L("保留服务", "Keep service"), role: .cancel) { removing = nil }
         } message: {
-            Text(removing?.provider == "openai-codex"
-                ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
-                : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
+            if (state.status?.services.count ?? 0) <= 1 {
+                Text(L("这是该节点上最后一个模型服务。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。在用模型需先为对应助手更换。", "This is the last model service on this node. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply). Switch any assistants using its models first."))
+            } else {
+                Text(removing?.provider == "openai-codex"
+                    ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
+                    : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
+            }
         }
         .task(id: scenePhase) { if scenePhase == .active { await state.load() } }
         .task(id: state.shouldPoll && scenePhase == .active) {
@@ -189,16 +205,39 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var serviceList: some View {
         if let status = state.status {
-            Text(L("服务只作用于所选节点；在助手配置中选择具体模型。", "Services apply to this node. Choose individual models in assistant settings."))
-                .font(.caption).foregroundStyle(NanoTheme.muted)
-                .padding(.horizontal, 4)
+            if let guardrail = status.guardrail, guardrail.enabled, !status.services.isEmpty {
+                let modelLabel = guardrail.model_display_name ?? guardrail.model ?? L("节点默认模型", "Node default model")
+                if let settingsNode {
+                    CrewdenSection {
+                        NavigationLink {
+                            NodeRuntimeSettingsView(client: client, node: settingsNode, canManage: true)
+                        } label: {
+                            CrewdenNavRow(
+                                title: L("AI 安全把关已开启", "AI safety review is on"),
+                                subtitle: L("当前审核模型：\(modelLabel) · 去节点详情调整", "Review model: \(modelLabel) · Adjust in node settings"),
+                                symbol: "checkmark.shield.fill",
+                                tone: .brand
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Text(L("AI 安全把关已开启（当前审核模型：\(modelLabel)）；可在节点详情中调整。", "AI safety review is on (\(modelLabel)); adjust it in node settings."))
+                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                        .padding(.horizontal, 4)
+                }
+            } else {
+                Text(L("服务只作用于所选节点；在助手配置中选择具体模型。", "Services apply to this node. Choose individual models in assistant settings."))
+                    .font(.caption).foregroundStyle(NanoTheme.muted)
+                    .padding(.horizontal, 4)
+            }
 
             if status.services.isEmpty && state.readError == nil {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                     VStack(spacing: 10) {
                         CrewdenIconBadge(symbol: "cpu", tone: .brand, size: 42)
                         Text(L("还没有模型服务", "No model services yet")).font(.headline)
-                        Text(L("添加 API 服务，供此节点上的助手使用。", "Add an API service for assistants on this node."))
+                        Text(L("模型服务可同时用于内置助手对话，以及为该节点开启 AI 隐私与安全把关（对外协作复查与电脑操作审核）。", "Model services power built-in engine chats and turn on AI privacy and safety checks on this node for team chats and computer actions."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                         Button(L("添加服务", "Add service")) { state.open() }
                             .buttonStyle(.crewdenPrimary)
@@ -213,18 +252,39 @@ struct ModelServicesView: View {
                     : service.source == "custom"
                         ? L("自定义 API", "Custom API")
                         : state.catalog.first(where: { $0.provider == service.source })?.display_name ?? service.source
+                let activeGuardrailModel = status.guardrail?.enabled == true ? status.guardrail?.model : nil
+                let matchesGuardrail: (ModelServiceModel) -> Bool = { model in
+                    guard let target = activeGuardrailModel else { return false }
+                    return model.name == target
+                        || model.id == target
+                        || "\(service.provider)/\(model.id)" == target
+                        || "\(service.provider):\(model.id)" == target
+                }
+                let serviceHasGuardrail = service.models.contains(where: matchesGuardrail)
                 CrewdenSection {
                     CrewdenRow(service.display_name, subtitle: sourceTitle, symbol: "square.stack.3d.up.fill", tone: .brand) {
-                        CrewdenStatusPill(text: L("\(service.models.count) 模型", "\(service.models.count) models"), tone: .neutral)
+                        HStack(spacing: 6) {
+                            if serviceHasGuardrail {
+                                CrewdenStatusPill(text: L("✓ 安全审核", "✓ Safety review"), tone: .success)
+                            }
+                            CrewdenStatusPill(text: L("\(service.models.count) 模型", "\(service.models.count) models"), tone: .neutral)
+                        }
                     }
                     if !service.models.isEmpty {
                         CrewdenDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(service.models, id: \.id) { model in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(model.display_name ?? model.id).font(.subheadline.weight(.medium))
-                                    if model.display_name != nil {
-                                        Text(model.id).font(.caption.monospaced()).foregroundStyle(NanoTheme.muted)
+                                let isGuardrailModel = matchesGuardrail(model)
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(model.display_name ?? model.id).font(.subheadline.weight(.medium))
+                                        if model.display_name != nil {
+                                            Text(model.id).font(.caption.monospaced()).foregroundStyle(NanoTheme.muted)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    if isGuardrailModel {
+                                        CrewdenStatusPill(text: L("✓ 安全审核", "✓ Safety review"), tone: .success)
                                     }
                                 }
                                 .textSelection(.enabled)
@@ -388,9 +448,26 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var conflictReview: some View {
         if let draft = state.draft {
-            CrewdenSection(L("核对最新配置", "Review latest configuration"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)) {
+            let reason = state.effectiveReviewReason ?? .conflict
+            let title: String = switch reason {
+            case .conflict:
+                L("核对最新配置", "Review latest configuration")
+            case .unconfirmed:
+                L("请求超时或连接中断，保存结果尚未确认", "Request timed out or disconnected — save unconfirmed")
+            case .reconnected:
+                L("连接曾中断，请核对最新配置", "Connection interrupted — review latest configuration")
+            }
+            let message: String = switch reason {
+            case .conflict:
+                L("另一页面或刚才的操作可能已更新配置。表单仍是你的草稿；读取最新内容并选择如何继续。", "Another page or the previous operation may have changed configuration. The form still contains your draft. Read the latest version and choose how to continue.")
+            case .unconfirmed:
+                L("无法确认上次保存是否已生效。表单仍是你的草稿；请先读取节点上的最新配置后再决定是否重新提交。", "We could not confirm whether the previous save took effect. The form still contains your draft. Read the latest configuration on the node before submitting again.")
+            case .reconnected:
+                L("编辑期间与节点的连接曾中断。表单仍是你的草稿；请先读取节点上的最新配置后再保存。", "The connection to this node was interrupted while editing. The form still contains your draft. Read the latest configuration before saving.")
+            }
+            CrewdenSection(title, contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(L("另一页面或刚才的操作可能已更新配置。表单仍是你的草稿；读取最新内容并选择如何继续。", "Another page or the previous operation may have changed configuration. The form still contains your draft. Read the latest version and choose how to continue."))
+                    Text(message)
                         .font(.caption).foregroundStyle(NanoTheme.muted)
                     Button(L("读取最新配置", "Read latest configuration")) { Task { await state.load(compare: true) } }
                         .buttonStyle(.crewdenSecondaryFull)
@@ -504,18 +581,14 @@ private struct ModelServiceEditorFields: View {
                 label: "API Key",
                 prompt: draft.credential_stored
                     ? L("留空保留当前密钥", "Leave blank to keep the saved key")
-                    : isGemini
-                        ? L("粘贴 API Key（Gemini 必填）", "Paste API key (required for Gemini)")
-                        : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
+                    : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
                 text: $draft.api_key,
                 secure: true
             )
             Text(
                 draft.credential_stored
                     ? L("已保存 · 留空保留，输入新密钥则替换。", "Key saved · leave blank to keep it, or enter a replacement.")
-                    : isGemini
-                        ? L("Gemini API 协议必须提供 API Key；保存后不会显示密钥。", "Gemini API requires an API key. The saved key will not be displayed.")
-                        : L("保存后不会显示密钥。", "The saved key will not be displayed.")
+                    : L("保存后不会显示密钥。", "The saved key will not be displayed.")
             )
                 .font(.caption).foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 14).padding(.bottom, 10)

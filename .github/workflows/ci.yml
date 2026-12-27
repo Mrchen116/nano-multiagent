@@ -15,26 +15,51 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  archive:
+  changes:
     name: Change unit is archived
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
     outputs:
-      base: ${{ steps.green.outputs.base }}
+      repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
+      backend_tests: ${{ steps.scope.outputs.backend_tests }}
+      windows_smoke: ${{ steps.scope.outputs.windows_smoke }}
+      eval_tests: ${{ steps.scope.outputs.eval_tests }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      mac15: ${{ steps.mac.outputs.mac15 }}
+      mac26: ${{ steps.mac.outputs.mac26 }}
+      mini_safe: ${{ steps.mac.outputs.mini_safe }}
+      package_mac: ${{ steps.scope.outputs.package_mac }}
+      package_win: ${{ steps.scope.outputs.package_win }}
+      package_node: ${{ steps.scope.outputs.package_node }}
+      ios_test: ${{ steps.scope.outputs.ios_test }}
+      ios_archive: ${{ steps.scope.outputs.ios_archive }}
+      ios_journey: ${{ steps.scope.outputs.ios_journey }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
+      - name: Resolve immutable PR change manifest
+        id: pr_manifest
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TESTED_SHA: ${{ github.sha }}
+          CHANGE_MANIFEST: ${{ runner.temp }}/pr-change-manifest.json
+        run: python3 scripts/ci_pr_diff.py --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA" --tested-sha "$TESTED_SHA" --output "$CHANGE_MANIFEST"
       - name: Check change unit
         if: github.event_name == 'pull_request'
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 scripts/check_change_unit_archived.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
+          CHANGE_MANIFEST: ${{ runner.temp }}/pr-change-manifest.json
+        run: python3 scripts/check_change_unit_archived.py --change-manifest "$CHANGE_MANIFEST" --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
       - name: Find last successful develop push
         id: green
@@ -47,34 +72,57 @@ jobs:
           else
             echo "::warning::Cannot read successful develop history, running full CI"
           fi
-
-  changes:
-    needs: archive
-    name: Detect affected CI scopes
-    runs-on: ubuntu-latest
-    outputs:
-      repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
-      backend_tests: ${{ steps.scope.outputs.backend_tests }}
-      eval_tests: ${{ steps.scope.outputs.eval_tests }}
-      frontend: ${{ steps.scope.outputs.frontend }}
-      desktop: ${{ steps.scope.outputs.desktop }}
-      package_mac: ${{ steps.scope.outputs.package_mac }}
-      package_win: ${{ steps.scope.outputs.package_win }}
-      package_node: ${{ steps.scope.outputs.package_node }}
-      ios_test: ${{ steps.scope.outputs.ios_test }}
-      ios_archive: ${{ steps.scope.outputs.ios_archive }}
-      ios_journey: ${{ steps.scope.outputs.ios_journey }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Compute affected CI scopes
         id: scope
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
-          DEVELOP_BASE: ${{ needs.archive.outputs.base }}
-        run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
+          DEVELOP_BASE: ${{ steps.green.outputs.base }}
+          CHANGE_MANIFEST: ${{ github.event_name == 'pull_request' && format('{0}/pr-change-manifest.json', runner.temp) || '' }}
+        run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --change-manifest "$CHANGE_MANIFEST" --github-output "$GITHUB_OUTPUT"
+      - name: Verify recent full macOS 15 run from trusted base
+        id: daily
+        if: >-
+          vars.MAC_CI_B_ENABLED == 'true' && github.event_name == 'pull_request' &&
+          github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+          github.event.pull_request.head.repo.id == 1157761512
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          if ! git show "$PR_BASE:scripts/ci_mac.py" | python3 -I - --proof >> "$GITHUB_OUTPUT"; then
+            echo "::warning::Cannot verify Mac evidence, retaining per-PR 15"
+          fi
+      - name: Select Mac checks
+        id: mac
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CHANGE_MANIFEST: ${{ github.event_name == 'pull_request' && format('{0}/pr-change-manifest.json', runner.temp) || '' }}
+          DESKTOP: ${{ steps.scope.outputs.desktop }}
+          PACKAGE_MAC: ${{ steps.scope.outputs.package_mac }}
+          GREEN: ${{ steps.daily.outputs.green }}
+          MINI_DESKTOP: >-
+            ${{ vars.MINI_DESKTOP_ENABLED == 'true' && github.event_name == 'pull_request' &&
+            github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+            github.event.pull_request.head.repo.id == 1157761512 &&
+            github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+            github.triggering_actor == 'Mrchen116' }}
+        run: python3 scripts/ci_mac.py
+
+  windows-smoke:
+    needs: changes
+    if: needs.changes.outputs.windows_smoke == 'true'
+    uses: ./.github/workflows/windows-regression.yml
+    with:
+      suite: smoke
+
+  windows-nightly:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/windows-regression.yml
+    with:
+      suite: nightly
 
   desktop-candidate:
     needs: changes
@@ -117,24 +165,39 @@ jobs:
       - name: Documentation integrity
         run: ./scripts/docs-check
 
+      - name: Resolve immutable PR change manifest
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TESTED_SHA: ${{ github.sha }}
+          CHANGE_MANIFEST: ${{ runner.temp }}/pr-change-manifest.json
+        run: python3 scripts/ci_pr_diff.py --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA" --tested-sha "$TESTED_SHA" --output "$CHANGE_MANIFEST"
+
       - name: Five-platform parity gate
         if: github.event_name == 'pull_request'
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 scripts/check_platform_parity.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
+          CHANGE_MANIFEST: ${{ runner.temp }}/pr-change-manifest.json
+        run: python3 scripts/check_platform_parity.py --change-manifest "$CHANGE_MANIFEST" --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
       - name: Desktop native acceptance records
         if: github.event_name == 'pull_request'
         env:
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/check_desktop_acceptance.py --head-sha "$PR_HEAD"
+          CHANGE_MANIFEST: ${{ runner.temp }}/pr-change-manifest.json
+        run: python3 scripts/check_desktop_acceptance.py --change-manifest "$CHANGE_MANIFEST" --head-sha "$PR_HEAD"
 
       - name: Standalone helper and Python contract tests
         env:
-          NANO_TEST_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha || format('origin/{0}', github.ref_name) }}
+          NANO_CHANGE_MANIFEST: ${{ github.event_name == 'pull_request' && format('{0}/pr-change-manifest.json', runner.temp) || '' }}
+          NANO_TEST_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || format('origin/{0}', github.ref_name) }}
+          NANO_TEST_HEAD_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'HEAD' }}
         run: >
           pytest -m "not e2e"
           --ignore=tests/contract/test_runtime_dependency_contract.py
@@ -149,13 +212,21 @@ jobs:
       - name: ruff format check
         run: ruff format --check .
 
+      - name: 生产源码行数与职责拆分
+        run: python3 scripts/check_source_size.py
+
   backend-checks:
     name: TypeScript typecheck and contracts
     needs: changes
     if: needs.changes.outputs.repo_contracts == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -178,12 +249,24 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build workspace
         run: pnpm build
+      - name: Check develop typecheck proof
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_typecheck.py
       - name: Typecheck
+        id: typecheck
+        if: steps.proof.outputs.reuse != 'true'
         run: pnpm typecheck
       - name: Check generated native and desktop client contracts
         run: pnpm check:client-contracts
       - name: Check same-revision cross-boundary contracts
+        env:
+          NANO_CONTRACT_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          NANO_CONTRACT_HEAD_REF: HEAD
         run: pnpm inventory:contracts
+      - name: Exercise the critical Python client against the built IM service
+        run: node tests/integration/critical-im-client.mjs
       - name: Check packaged native interactive runtime
         run: pnpm check:ios-runtime
       - name: Node/pnpm-backed architecture and contract tests
@@ -197,6 +280,15 @@ jobs:
       - name: Evaluation TypeScript unit tests
         if: needs.changes.outputs.eval_tests == 'true' && needs.changes.outputs.backend_tests != 'true'
         run: pnpm exec vitest run evals/
+
+      - name: Publish typecheck proof
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.typecheck.outcome == 'success' && steps.proof.outputs.key != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.proof.outputs.key }}
+          path: ${{ runner.temp }}/typecheck-proof
+          retention-days: 7
+          overwrite: true
 
   backend-tests:
     name: TypeScript backend tests (${{ matrix.shard }}/6)
@@ -255,32 +347,118 @@ jobs:
       github.triggering_actor == 'Mrchen116'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       statuses: read
-    timeout-minutes: 22
+    timeout-minutes: 110
     outputs:
-      route: ${{ steps.wait.outputs.route }}
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
-      - name: Wait for authenticated Mini result
+      - name: Wait for authenticated Mini result v3
         id: wait
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -o pipefail
           context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
           claimed=false
+          deadline=50
+          reason=no-claim
           while true; do
-            result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty') || result=""
-            case "$result" in
-              claimed) claimed=true ;;
-              pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              fail) echo "::error::Mini iOS test failed"; exit 1 ;;
-              cloud) break ;;
-            esac
-            if [[ $claimed == false && $SECONDS -ge 50 ]]; then break; fi
+            if result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | if .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+              case "$result" in
+                standby:*)
+                  stamp=${result#standby:}
+                  [[ $stamp =~ ^[0-9]+$ ]] || exit 1
+                  if (( $(date +%s) - stamp > 210 )); then reason=standby-expired; break; fi
+                  deadline=$((SECONDS+230)) ;;
+                offer) echo route=standby >> "$GITHUB_OUTPUT"; exit 0 ;;
+                busy)
+                  if [[ $claimed == false ]]; then deadline=240; reason=busy-timeout; fi ;;
+                claimed)
+                  if [[ $claimed == false ]]; then deadline=$((SECONDS+1290)); claimed=true; fi ;;
+                pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                fail) echo "::error::Mini iOS test failed"; exit 1 ;;
+                cloud|cloud:*) reason="$result"; break ;;
+              esac
+              if [[ $claimed == false && $SECONDS -ge $deadline ]]; then break; fi
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Mini dispatch lost contact"
+              exit 1
+            fi
             sleep 10
           done
+          echo "Mini → hosted ($reason, ${SECONDS}s)"
+          echo "Hosted iOS ($reason). After diagnosing infrastructure failure, rerun the Mini iOS job and its dependents to re-evaluate routing. See docs/development/testing.md." >> "$GITHUB_STEP_SUMMARY"
           echo "route=hosted" >> "$GITHUB_OUTPUT"
+      - &resolve-standby
+        name: Resolve Mac standby
+        id: resolve
+        if: steps.wait.outputs.route == 'standby'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
+          DESKTOP_TEST: ${{ needs.changes.outputs.package_mac != 'true' }}
+        run: |
+          set -euo pipefail
+          lane=${GITHUB_JOB%-mini}
+          context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+          case "$lane" in
+            ios) flag=$IOS_JOURNEY ;;
+            archive) flag=false; context+=/archive ;;
+            desktop) flag=$DESKTOP_TEST; context+=/desktop ;;
+            *) exit 1 ;;
+          esac
+          base="repos/$GITHUB_REPOSITORY"
+          ticket="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane/$flag"
+          last_contact=$SECONDS
+          while (( SECONDS < 3300 )); do
+            if (( SECONDS - last_contact > 240 )); then
+              echo "::error::Lost contact with Mini, no confirmed test result"
+              exit 1
+            fi
+            if ! result=$(timeout 12 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id==45305047 and .context==$key) | if .description=="claimed" or .description=="offer" or .description=="standby" then "seen:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+              sleep 10; continue
+            fi
+            case "$result" in
+              seen:*)
+                last_contact=$((SECONDS - $(date +%s) + ${result#seen:}))
+                sleep 10 ;;
+              '') sleep 10 ;;
+              fail) exit 1 ;;
+              pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+              cloud:*) echo route=hosted >> "$GITHUB_OUTPUT"; exit 0 ;;
+              host:*)
+                child=${result#host:}
+                [[ $child =~ ^[0-9]+$ ]]
+                echo "Hosted candidate https://github.com/$GITHUB_REPOSITORY/actions/runs/$child" >> "$GITHUB_STEP_SUMMARY"
+                while (( SECONDS < 4800 )); do
+                  if ! run=$(timeout 12 gh api "$base/actions/runs/$child"); then sleep 15; continue; fi
+                  jq -e --arg title "Standby $ticket" '
+                    .event=="workflow_dispatch" and .head_branch=="develop" and
+                    .path==".github/workflows/mini-standby.yml" and .actor.id==45305047 and
+                    .display_title==$title and .run_attempt==1' <<<"$run" >/dev/null
+                  if [[ $(jq -r .status <<<"$run") == completed ]]; then
+                    jq -e '.conclusion=="success"' <<<"$run" >/dev/null
+                    timeout 15 gh api "$base/actions/runs/$child/attempts/1/jobs" |
+                      jq -e --arg lane "$lane" '
+                        [.jobs[]|select(.name=="hosted" and .conclusion=="success")] |
+                        length==1 and (.[0].steps | map(select(.conclusion=="success").name) |
+                        contains(["Require exclusive cloud grant","Execute selected Mac checks"]) and
+                        ($lane!="ios" or contains(["Exercise iOS simulator"])))' >/dev/null
+                    echo route=remote >> "$GITHUB_OUTPUT"; exit 0
+                  fi
+                  sleep 15
+                done
+                exit 1 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
 
   ios-test:
     name: iOS test
@@ -337,10 +515,45 @@ jobs:
         if: always() && env.NANO_IOS_SIMULATOR_ID != ''
         run: xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"
 
+  archive-mini:
+    name: "Mini archive #${{ github.event.number }} ${{ github.sha }} false"
+    needs: changes
+    if: >-
+      vars.MINI_ARCHIVE_ENABLED == 'true' && needs.changes.outputs.ios_archive == 'true' &&
+      needs.changes.outputs.mini_safe == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 110
+    outputs:
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for authenticated Mini result v3
+        id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh archive
+      - *resolve-standby
+
   ios-archive:
     name: iOS archive
-    needs: changes
-    if: needs.changes.outputs.ios_archive == 'true'
+    needs: [changes, archive-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.ios_archive == 'true' &&
+      (needs.archive-mini.result == 'skipped' ||
+       (needs.archive-mini.result == 'success' && needs.archive-mini.outputs.route == 'hosted')) }}
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
@@ -375,6 +588,101 @@ jobs:
       - name: Run iOS archive
         run: ./src/IM/ios/scripts/build.sh archive
 
+  desktop-mini:
+    name: "Mini desktop #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.package_mac != 'true' }}"
+    needs: changes
+    if: >-
+      vars.MINI_DESKTOP_ENABLED == 'true' && needs.changes.outputs.mac26 == 'true' &&
+      needs.changes.outputs.mini_safe == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 110
+    outputs:
+      route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for authenticated Mini result v3
+        id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh desktop
+      - *resolve-standby
+
+  mac-15:
+    name: Desktop wire contracts (macos-15)
+    needs: changes
+    if: needs.changes.outputs.mac15 == 'true'
+    runs-on: macos-15
+    steps: &mac-wire
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
+          restore-keys: npm-frontend-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Run Mac wire contracts
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}
+
+  mac-26:
+    name: Desktop wire contracts (macos-26)
+    needs: [changes, desktop-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac26 == 'true' &&
+      (needs.desktop-mini.result == 'skipped' ||
+       (needs.desktop-mini.result == 'success' && needs.desktop-mini.outputs.route == 'hosted')) }}
+    runs-on: macos-26
+    steps: *mac-wire
+
+  mac-coverage:
+    name: Mac CI coverage
+    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require completed checks for every selected Mac lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            def covered($mini; $host):
+              (.[$mini].result == "skipped" and .[$host].result == "success") or
+              (.[$mini].result == "success" and (
+                ((.[$mini].outputs.route == "mini" or .[$mini].outputs.route == "remote") and .[$host].result == "skipped") or
+                (.[$mini].outputs.route == "hosted" and .[$host].result == "success")));
+            .changes.outputs as $s |
+            .changes.result == "success" and
+            ($s.desktop == "false" or $s.mac15 == "true" or $s.mac26 == "true") and
+            ($s.mac15 == "false" or .["mac-15"].result == "success") and
+            ($s.mac26 == "false" or covered("desktop-mini"; "mac-26")) and
+            ($s.ios_archive == "false" or covered("archive-mini"; "ios-archive"))
+          ' <<< "$RESULTS"
+
   desktop-contracts:
     name: Desktop wire contracts (${{ matrix.os }})
     needs: changes
@@ -383,7 +691,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: [windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -413,16 +721,13 @@ jobs:
           npm --prefix src/IM/frontend ci
       # Keep native tests when the corresponding installer is out of scope.
       - name: Verify native platform conformance
-        if: (runner.os == 'Windows' && needs.changes.outputs.package_win != 'true') || (runner.os == 'macOS' && needs.changes.outputs.package_mac != 'true')
+        if: runner.os == 'Windows' && needs.changes.outputs.package_win != 'true'
         run: pnpm exec vitest run apps/node/tests/platform-conformance.test.ts
       - name: Exercise UNC workspace URLs
         if: runner.os == 'Windows' && needs.changes.outputs.package_win != 'true'
         run: |
           $env:CREWDEN_TEST_UNC_PARENT = '\\127.0.0.1\' + $env:RUNNER_TEMP.Replace(':', '$')
           pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'resolves workspace file URLs'
-      - name: Exercise desktop-discovered CLI workers
-        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
-        run: node --test tests/integration/windows-worker-launch.test.mjs
       - name: Exercise Windows update publication, workspace recovery and plugin paths
         if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
         run: >-
@@ -441,20 +746,35 @@ jobs:
         run: |
           $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/win32manifest:packaging\windows-host\long-path.manifest',
             '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
           & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Exercise the two compiled Windows helpers
+          Copy-Item packaging/windows-host/GatewayHost.exe.config apps/node/lib/GatewayHost.exe.config -Force
+          Copy-Item packaging/desktop/windows/DesktopGatewayHost.exe.config apps/node/lib/DesktopGatewayHost.exe.config -Force
+          $jobRefs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:exe', '/r:System.Web.Extensions.dll')
+          New-Item -ItemType Directory -Force packages\cli-runtime\lib | Out-Null
+          & $csc @jobRefs /out:packages\cli-runtime\lib\WindowsJobRunner.exe packaging\windows-host\WindowsJobRunner.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise the compiled Windows helpers and Job Object orphan cleanup
         if: runner.os == 'Windows'
-        run: node --test apps/node/tests/windows-host-wire.test.mjs
+        run: |
+          node --test apps/node/tests/windows-host-wire.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test tests/integration/windows-job-runner.test.mjs
+      - name: Exercise desktop-discovered CLI workers
+        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
+        run: node --test tests/integration/windows-worker-launch.test.mjs
       - name: Exercise native Windows host lifecycle outside installer jobs
         if: runner.os == 'Windows' && (needs.changes.outputs.package_node != 'true' || needs.changes.outputs.package_win != 'true')
         run: |
           New-Item -ItemType Directory -Force dist/windows-build,dist/desktop-windows-build | Out-Null
-          Copy-Item apps/node/lib/GatewayHost.exe dist/windows-build/
-          Copy-Item apps/node/lib/DesktopGatewayHost.exe dist/desktop-windows-build/
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/GatewayHost.exe.config dist/windows-build/
+          Copy-Item apps/node/lib/DesktopGatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe.config dist/desktop-windows-build/
+          Copy-Item packages/cli-runtime/lib/WindowsJobRunner.exe dist/windows-build/
+          Copy-Item packages/cli-runtime/lib/WindowsJobRunner.exe dist/desktop-windows-build/
           if ('${{ needs.changes.outputs.package_node }}' -ne 'true') {
             node --test apps/node/tests/windows-host.test.mjs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

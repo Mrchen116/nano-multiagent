@@ -58,14 +58,15 @@ describe("MePage", () => {
     expect(screen.getByText("@alex")).toBeInTheDocument();
     expect(screen.queryByText("user-1")).not.toBeInTheDocument();
     expect(screen.getByTestId("me-row-account")).toHaveAttribute("href", "/settings/account");
+    expect(screen.getByTestId("me-row-general")).toHaveAttribute("href", "/settings/general");
     expect(screen.getByTestId("me-row-nodes")).toHaveAttribute("href", "/settings/nodes");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("My computers");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent(/Connect a computer to run assistants/i);
-    expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveAttribute("href", "/settings/models");
-    expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveTextContent(/AI model providers and API keys/i);
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("Nodes");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent(/Connect and manage nodes for your assistants/i);
+    expect(screen.getByRole("link", { name: /^Models/i })).toHaveAttribute("href", "/settings/models");
+    expect(screen.getByRole("link", { name: /^Models/i })).toHaveTextContent(/Model providers and connections/i);
     expect(screen.getByTestId("me-row-policies")).toHaveAttribute("href", "/settings/policies");
-    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("Usage & Policies");
-    expect(screen.getByTestId("me-row-policies")).toHaveTextContent(/Attachment storage usage and team presets/i);
+    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("Storage capacity");
+    expect(screen.getByTestId("me-row-policies")).toHaveTextContent(/Service attachment usage & member quotas/i);
     expect(screen.getByRole("link", { name: /Team members/i })).toHaveAttribute("href", "/settings/company");
     expect(screen.getByRole("button", { name: /sign out/i })).toBeInTheDocument();
   });
@@ -86,7 +87,7 @@ describe("MePage", () => {
       } })
     ]);
     renderMe(client);
-    expect(await screen.findByText("共 2 台 · 1 台在线")).toBeVisible();
+    expect(await screen.findByText("共 2 个节点 · 1 个在线")).toBeVisible();
   });
 
   it("gracefully omits @ handle when username is blank without falling back to internal user.id", () => {
@@ -111,11 +112,11 @@ describe("MePage", () => {
     renderMe();
     await userEvent.click(screen.getByRole("button", { name: /^中$/ }));
     expect(screen.getByRole("heading", { name: "我" })).toBeInTheDocument();
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("我的电脑");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("连接运行助手的电脑");
-    expect(screen.getByRole("link", { name: /AI 模型与 API/ })).toHaveTextContent("模型接入与 API 密钥配置");
-    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("用量与团队规则");
-    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("附件存储用量与团队运行预设");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("节点");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("连接和管理运行助手的节点");
+    expect(screen.getByRole("link", { name: /模型/ })).toHaveTextContent("模型服务与接入配置");
+    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("存储容量");
+    expect(screen.getByTestId("me-row-policies")).toHaveTextContent("查看服务附件占用与成员用量");
     expect(screen.getByRole("link", { name: /成员管理/ })).toHaveTextContent("成员审批与团队访问权限");
     expect(localStorage.getItem(I18N_STORAGE_KEY)).toBe("zh");
   });

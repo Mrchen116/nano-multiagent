@@ -1,4 +1,5 @@
 import { isHtmlAttachment, isVideoAttachment } from "@nano/product-contracts/im-media-http";
+import type { WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { isRasterImageMime } from "../attachments/attachment-chip";
 
 export type ArtifactKind =
@@ -14,7 +15,37 @@ export type ArtifactKind =
   | "code"
   | "audio"
   | "video"
+  | "agent_work"
+  | "browser"
+  | "terminal"
   | "unsupported";
+
+export type SidebarBrowserRuntimeState =
+  | "empty"
+  | "live"
+  | "hibernated"
+  | "lazy_restore"
+  | "crashed"
+  | "error";
+
+export interface SidebarWorkCandidate {
+  agentId: string;
+  agentName: string;
+  canManage?: boolean;
+}
+
+export interface AgentWorkArtifactSource {
+  kind: "agent_work";
+  agentId: string;
+  agentName: string;
+  sessionId?: string;
+  sessionTitle?: string | null;
+  sessionRuntime?: WorkerRuntime;
+  sessionRuntimeDisplayName?: string | null;
+  waitTurnId?: string;
+  workHref?: string;
+  canManage?: boolean;
+}
 
 export type ArtifactSource =
   | {
@@ -47,6 +78,31 @@ export type ArtifactSource =
       file: File;
       fileName: string;
       contentType?: string | null;
+    }
+  | AgentWorkArtifactSource
+  | {
+      kind: "browser";
+      tabId: string;
+      url: string | null;
+      title?: string;
+      faviconUrl?: string | null;
+      runtimeState?: SidebarBrowserRuntimeState;
+      errorMessage?: string | null;
+      isLoopbackError?: boolean;
+      canGoBack?: boolean;
+      canGoForward?: boolean;
+      zoomPercent?: number;
+    }
+  | {
+      kind: "terminal";
+      tabId: string;
+      sessionId: string | null;
+      agentId?: string | null;
+      cwd?: string;
+      cwdLabel?: string;
+      shellName?: string;
+      title?: string;
+      exitCode?: number | null;
     };
 
 export interface ArtifactTab {
@@ -56,6 +112,10 @@ export interface ArtifactTab {
   source: ArtifactSource;
   artifactKind: ArtifactKind;
   openedAt: number;
+  faviconUrl?: string | null;
+  isLoading?: boolean;
+  isAudible?: boolean;
+  isMuted?: boolean;
 }
 
 export interface ConversationArtifactItem {
@@ -196,6 +256,64 @@ export function classifyArtifactKind(
   return "unsupported";
 }
 
+/** Normalize Desktop workspace file paths and `file://` URLs into a canonical key path.
+ *
+ * Decodes valid `file://` URLs (stripping query/hash and leading slash before
+ * Windows `C:/` drive prefixes, while preserving UNC `file://server/share/...`
+ * as `//server/share/...`), strips Windows `\\?\` extended-length prefixes,
+ * converts `\` separators to `/`, strips non-root trailing slashes, and
+ * lowercases Windows drive-letter prefixes (`C:` -> `c:`) and UNC hostnames.
+ *
+ * Args:
+ *   rawPath: Raw filesystem path or `file://` URL from tool call or Markdown link.
+ *
+ * Returns:
+ *   Canonical path string suitable for `desktop_workspace` artifact deduplication.
+ */
+export function normalizeDesktopWorkspacePath(rawPath: string): string {
+  let clean = rawPath.trim();
+  if (!clean) return "";
+  if (/^file:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      let pathname = parsed.pathname;
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // Keep raw pathname when percent-decoding fails.
+      }
+      const host = parsed.hostname;
+      if (host && host.toLowerCase() !== "localhost") {
+        clean = `//${host.toLowerCase()}${pathname}`;
+      } else {
+        clean = pathname.replace(/^\/(?=[A-Za-z]:(?:[\\/]|$))/, "");
+      }
+    } catch {
+      clean = clean
+        .replace(/^file:\/\/(?:localhost)?/i, "")
+        .replace(/^\/(?=[A-Za-z]:(?:[\\/]|$))/, "");
+    }
+  }
+  clean = clean.replace(/\\/g, "/");
+  if (/^\/\/\?\/UNC\//i.test(clean)) {
+    clean = `//${clean.slice(8)}`;
+  } else if (/^\/\/\?\/(?=[A-Za-z]:(?:\/|$))/.test(clean)) {
+    clean = clean.slice(4);
+  }
+  const isUnc = clean.startsWith("//");
+  clean = isUnc
+    ? `//${clean.slice(2).replace(/\/+/g, "/")}`
+    : clean.replace(/\/+/g, "/");
+  if (isUnc) {
+    clean = clean.replace(/^\/\/([^/]+)/, (_, host: string) => `//${host.toLowerCase()}`);
+  }
+  if (!/^(?:\/|[A-Za-z]:\/)$/.test(clean)) {
+    clean = clean.replace(/\/+$/, "");
+  }
+  clean = clean.replace(/^[A-Za-z]:/, (drive) => drive.toLowerCase());
+  return clean;
+}
+
 /** Derive a stable canonical deduplication key for any ArtifactSource. */
 export function canonicalArtifactKey(source: ArtifactSource): string {
   switch (source.kind) {
@@ -208,11 +326,17 @@ export function canonicalArtifactKey(source: ArtifactSource): string {
       }
     }
     case "desktop_workspace":
-      return `desktop:${source.agentId}:${source.path.trim()}`;
+      return `desktop:${source.agentId}:${normalizeDesktopWorkspacePath(source.path)}`;
     case "inline_snippet":
       return `snippet:${source.id}`;
     case "local_file":
       return `local:${source.id}`;
+    case "agent_work":
+      return `agent_work:${source.agentId}`;
+    case "browser":
+      return `browser:${source.tabId}`;
+    case "terminal":
+      return `terminal:${source.tabId}`;
   }
 }
 

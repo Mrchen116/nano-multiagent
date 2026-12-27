@@ -2,15 +2,18 @@ import { expect, it } from 'vitest';
 import { InboxStore } from '../src/inbox.js';
 import type { RelayInput } from '@nano/product-contracts';
 
-it('admits only the addressed owner from a completed Global Inbox read and spends a message once', () => {
+it('admits the addressed owner and verified owner PA on non-PA Global Inbox reads while rejecting peer PAs, unverified agents, and PA self-echo', () => {
   const inbox = new InboxStore(':memory:');
   try {
-    for (const [id, sender, addressed] of [
-      ['a', 'owner', true],
-      ['b', 'peer', true],
-      ['c', 'owner', false],
-      ['pa', 'assistant', true],
+    for (const [id, sender, addressed, represents] of [
+      ['a', 'owner', true, undefined],
+      ['b', 'peer', true, undefined],
+      ['c', 'owner', false, undefined],
+      ['pa', 'assistant', true, { id: 'owner', name: 'Owner' }],
+      ['peer-pa', 'peer-assistant', true, { id: 'peer', name: 'Peer' }],
+      ['spoof-pa', 'spoof-assistant', true, undefined],
     ] as const) {
+      const isAgent = id === 'pa' || id === 'peer-pa' || id === 'spoof-pa';
       const input: RelayInput = {
         relay_task_id: id,
         agent_id: 'E',
@@ -19,25 +22,38 @@ it('admits only the addressed owner from a completed Global Inbox read and spend
         metadata: { conversation_type: 'group', explicit_mentioned_agent_ids: addressed ? ['E'] : [] },
         message: {
           id,
-          content: '把我刚复制的内容整理一下',
+          content: id === 'pa' ? '把剪贴板里的配置整理一下' : '把我刚复制的内容整理一下',
           sender_user_id: sender,
-          sender_type: id === 'pa' ? 'agent' : 'user',
-          ...(id === 'pa' ? {sender:{display_name:'Personal Agent',represents:{id:'owner',name:'Owner'}}} : {}),
+          sender_type: isAgent ? 'agent' : 'user',
+          ...(isAgent ? { sender: { display_name: 'Personal Agent', ...(represents ? { represents } : {}) } } : {}),
           attachments: [],
         },
       };
       inbox.acceptRelay(input, true);
     }
     const page = inbox.read('E', 'root', 'read', { target: 'group' });
-    const source = (id: string) => inbox.computerRequest('E', 'owner', 'root', 'read', id, false);
+    const source = (id: string, personal = false) => inbox.computerRequest('E', 'owner', 'root', 'read', id, personal);
     expect(source('a')).toBeUndefined();
     inbox.commitRead('root', 'read', [{ type: 'text', text: JSON.stringify(page) }], false, 1);
-    expect(source('a')).toEqual({ id: 'a', text: '把我刚复制的内容整理一下' });
+    expect(source('a')).toEqual({
+      id: 'a',
+      text: '把我刚复制的内容整理一下',
+      ownerContext: '把我刚复制的内容整理一下\n把剪贴板里的配置整理一下',
+    });
     expect(source('b')).toBeUndefined();
     expect(source('c')).toBeUndefined();
-    expect(source('pa')).toBeUndefined();
+    expect(source('pa')).toEqual({
+      id: 'pa',
+      text: '把剪贴板里的配置整理一下',
+      ownerContext: '把我刚复制的内容整理一下\n把剪贴板里的配置整理一下',
+    });
+    expect(source('pa', true)).toBeUndefined();
+    expect(source('peer-pa')).toBeUndefined();
+    expect(source('spoof-pa')).toBeUndefined();
     expect(inbox.claimComputerClipboard('owner', 'a')).toBe(true);
     expect(inbox.claimComputerClipboard('owner', 'a')).toBe(false);
+    expect(inbox.claimComputerClipboard('owner', 'pa')).toBe(true);
+    expect(inbox.claimComputerClipboard('owner', 'pa')).toBe(false);
 
     // Multi-turn owner history is scoped to the exact same target and fenced by afterReads
     inbox.acceptRelay(
@@ -83,7 +99,7 @@ it('admits only the addressed owner from a completed Global Inbox read and spend
     expect(inbox.computerRequest('E', 'owner', 'root', 'read-2', 'd', false)).toEqual({
       id: 'd',
       text: '截个图发给我',
-      ownerContext: '把我刚复制的内容整理一下\n截个图发给我',
+      ownerContext: '把我刚复制的内容整理一下\n把剪贴板里的配置整理一下\n截个图发给我',
     });
     expect(inbox.computerRequest('E', 'owner', 'root', 'read-2', 'd', false, ['read-2'])).toEqual({
       id: 'd',

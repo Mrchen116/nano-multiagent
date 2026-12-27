@@ -84,16 +84,17 @@ describe("Desktop draft and unsaved-form preservation", () => {
     ).toBeNull();
 
     // Sign-out wipes persisted sessionStorage drafts for that user
+    // Private RFC1918 LAN HTTP workspaces use epoch-invariant storage keys so LAN IP changes preserve drafts
     writeComposerSnapshot(composerStoreFor("user-1"), "conv-99", {
       ...EMPTY_COMPOSER_SNAPSHOT,
       draft: "内网草稿",
     });
     expect(
-      sessionStorage.getItem("crewden:composer-drafts::http://192.168.1.25:8080::5::user-1"),
+      sessionStorage.getItem("crewden:composer-drafts::http://192.168.1.25:8080::user-1"),
     ).toBeTruthy();
     forgetComposerUser("user-1");
     expect(
-      sessionStorage.getItem("crewden:composer-drafts::http://192.168.1.25:8080::5::user-1"),
+      sessionStorage.getItem("crewden:composer-drafts::http://192.168.1.25:8080::user-1"),
     ).toBeNull();
     clearDesktopComposerDraftStorage();
   });

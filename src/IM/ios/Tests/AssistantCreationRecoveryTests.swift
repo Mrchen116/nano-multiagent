@@ -224,7 +224,8 @@ extension AssistantCreationRecoveryTests {
         for runtime in ["codex", "claude", "antigravity", "acp:studio"] {
             draft.selectRuntime(runtime)
             XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .team)
-            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false), .privateForwarding)
+            // Solo mode hides multi-user team privacy warnings while keeping owner_only submission.
+            XCTAssertNil(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false))
             XCTAssertEqual(draft.submission(for: .init(), teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
         }
         draft.collaborationScope = "owner_only"
@@ -237,7 +238,8 @@ extension AssistantCreationRecoveryTests {
         draft.nodeID = "old"
         draft.reconcile(.init(hasAPI: false, entries: []))
         XCTAssertEqual(draft.mainRuntime, "dsh")
-        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false), .team)
+        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: true), .team)
+        XCTAssertNil(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false))
         XCTAssertNil(draft.submission(for: bound, teamDiscoveryEnabled: false)["collaboration_scope"])
     }
 
@@ -255,7 +257,7 @@ extension AssistantCreationRecoveryTests {
         state.creation = .object(["main_runtime": .string("dsh")])
         XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: true))
         state.creation = .object(["main_runtime": .string("codex")])
-        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: false), .privateForwarding)
+        XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: false))
     }
 
     func testMainRuntimeMenuKeepsUnavailableOptionsAndOnlyShowsRecoveryWhenNoneAreReady() {
@@ -277,5 +279,25 @@ extension AssistantCreationRecoveryTests {
         XCTAssertTrue(builtin.hasReadyRuntime)
         XCTAssertNil(builtin.unavailableReason("dsh"))
         XCTAssertFalse(builtin.allows("codex"))
+    }
+
+    func testStaleOfflineDraftNodePrefersOnlineNodeAndDuplicateNodeLabelsShowShortID() {
+        let offlineDup = AssistantOnboarding.Computer(node_id: "node-2026-aaa111", node_name: "Studio Mac", alias: nil, status: "offline")
+        let onlineDup = AssistantOnboarding.Computer(node_id: "node-2026-bbb222", node_name: "Studio Mac", alias: nil, status: "online")
+        let devices = AssistantOnboarding(nodes: [offlineDup, onlineDup], install: .init(available: false, command: ""))
+
+        var restored = AssistantCreationDraft(nodeID: "node-2026-aaa111")
+        restored.selectAvailableComputer(devices, binding: nil, preserveOfflineSelection: false)
+        XCTAssertEqual(restored.nodeID, "node-2026-bbb222")
+
+        var explicitOffline = AssistantCreationDraft(nodeID: "node-2026-aaa111")
+        explicitOffline.selectAvailableComputer(devices, binding: nil, preserveOfflineSelection: true)
+        XCTAssertEqual(explicitOffline.nodeID, "node-2026-aaa111")
+
+        let offlineLabel = nodeOptionLabel(offlineDup, in: devices.nodes)
+        let onlineLabel = nodeOptionLabel(onlineDup, in: devices.nodes)
+        XCTAssertTrue(offlineLabel.contains("aaa111"))
+        XCTAssertTrue(onlineLabel.contains("bbb222"))
+        XCTAssertNotEqual(offlineLabel, onlineLabel)
     }
 }

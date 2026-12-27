@@ -1,9 +1,18 @@
+import { create } from "zustand";
 import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
 
-import { desktopScopedKey } from "../../../desktop/desktop-context";
+import * as desktopContext from "../../../desktop/desktop-context";
 import type { Message } from "../chat-types";
 import { registerComposerCleanupHooks } from "../components/composer-draft-store";
 import type { ArtifactKind } from "./artifact-types";
+import {
+  applyMultiNodeTextHighlights,
+  captureTextSelectionContext,
+  type TextAnchorSelector,
+} from "./text-anchor-matching";
+
+// Matches MAX_ANNOTATION_JSON_BYTES in @nano/product-contracts (kept local to avoid bundling node:crypto from root barrel).
+export const MAX_ANNOTATION_JSON_BYTES = 4096;
 
 /** One individual posted annotation entry expanded from either a single-annotation or batched message. */
 export interface AnnotationEntry {
@@ -73,19 +82,118 @@ export interface QueuedDraftAnnotation {
   content: string;
 }
 
+export interface SaveQueuedDraftsResult {
+  ok: boolean;
+  reason?: "noop" | "limit_exceeded" | "comment_too_long";
+  quotaExceeded?: boolean;
+}
+
+// An earlier preview can finish posting after Files has remounted the current one.
+// Keep the revision shared so the current preview rereads its own scoped drafts.
+export const useQueuedDraftsVersion = create<number>(() => 0);
+
+/** Per-bucket quota warning map so the panel can alert the user when drafts only live in tab memory. */
+export const useAnnotationDraftQuotaBuckets = create<Record<string, boolean>>(() => ({}));
+
 const DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
 const LEGACY_DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
-const MAX_STORED_ATTACHMENTS = 50;
-const MAX_DRAFTS_PER_ATTACHMENT = 50;
+export const MAX_DRAFTS_PER_ATTACHMENT = 50;
+export const MAX_ANNOTATION_COMMENT_LENGTH = 4000;
 
 // Keyed by scoped bucket (`desktopScopedKey(prefix + userId)`) → attachment storageKey → drafts.
 const inMemoryDraftFallback = new Map<string, Map<string, QueuedDraftAnnotation[]>>();
+// Buckets whose most recent `localStorage.setItem` failed (e.g. QuotaExceededError);
+// while dirty and `localStorage` still holds the stale pre-failure snapshot, reads MUST prefer `inMemoryDraftFallback`.
+const dirtyFallbackBuckets = new Set<string>();
+const dirtyFallbackRawSnapshot = new Map<string, string | null>();
 
 function draftBucketKey(userId: string): string {
-  return desktopScopedKey(`${DRAFT_STORAGE_PREFIX}${userId}`);
+  const baseKey = `${DRAFT_STORAGE_PREFIX}${userId}`;
+  if (typeof desktopContext.desktopScopedKey === "function") {
+    return desktopContext.desktopScopedKey(baseKey);
+  }
+  const scope =
+    typeof desktopContext.getDesktopBootContext === "function"
+      ? desktopContext.getDesktopBootContext()?.storageKey
+      : undefined;
+  return scope ? `${baseKey}::${scope}` : baseKey;
+}
+
+function setQuotaWarningForBucket(bucketKey: string, active: boolean): void {
+  const cur = Boolean(useAnnotationDraftQuotaBuckets.getState()[bucketKey]);
+  if (cur === active) return;
+  useAnnotationDraftQuotaBuckets.setState(prev => {
+    if (active) return { ...prev, [bucketKey]: true };
+    if (!(bucketKey in prev)) return prev;
+    const next = { ...prev };
+    delete next[bucketKey];
+    return next;
+  });
+}
+
+/** Reactively read whether the signed-in user's draft bucket hit a localStorage quota failure. */
+export function useHasAnnotationStorageQuotaWarning(userId?: string | null): boolean {
+  const bucketKey = userId ? draftBucketKey(userId) : "";
+  return useAnnotationDraftQuotaBuckets(state => (bucketKey ? Boolean(state[bucketKey]) : false));
+}
+
+/** Check whether a browser `storage` event targets `userId`'s annotation draft bucket. */
+export function isAnnotationDraftStorageEvent(
+  event: Pick<StorageEvent, "key">,
+  userId?: string | null,
+): boolean {
+  if (!userId) return false;
+  if (event.key === null) return true;
+  return event.key === draftBucketKey(userId);
+}
+
+function cloneFallbackBucket(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
+  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
+  const fallback: Record<string, QueuedDraftAnnotation[]> = {};
+  if (fallbackBucket) {
+    for (const [k, v] of fallbackBucket.entries()) {
+      if (v.length > 0) fallback[k] = [...v];
+    }
+  }
+  return fallback;
+}
+
+function setFallbackBucketFromRecord(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
+  const entries = Object.entries(all).filter(([, list]) => list.length > 0);
+  if (entries.length === 0) {
+    inMemoryDraftFallback.delete(bucketKey);
+    return;
+  }
+  const bucket = new Map<string, QueuedDraftAnnotation[]>();
+  for (const [k, v] of entries) {
+    bucket.set(k, [...v]);
+  }
+  inMemoryDraftFallback.set(bucketKey, bucket);
 }
 
 function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
+  if (dirtyFallbackBuckets.has(bucketKey)) {
+    let currentRaw: string | null = null;
+    let canReadRaw = false;
+    if (typeof window !== "undefined") {
+      try {
+        currentRaw = window.localStorage.getItem(bucketKey);
+        canReadRaw = true;
+      } catch {
+        canReadRaw = false;
+      }
+    }
+    const staleRaw = dirtyFallbackRawSnapshot.get(bucketKey) ?? null;
+    if (!canReadRaw || currentRaw === staleRaw) {
+      return cloneFallbackBucket(bucketKey);
+    }
+    // External tab or `localStorage.clear()` modified the underlying storage since the quota error.
+    dirtyFallbackBuckets.delete(bucketKey);
+    dirtyFallbackRawSnapshot.delete(bucketKey);
+    setQuotaWarningForBucket(bucketKey, false);
+    inMemoryDraftFallback.delete(bucketKey);
+  }
+
   if (typeof window !== "undefined") {
     try {
       const raw = window.localStorage.getItem(bucketKey);
@@ -104,54 +212,66 @@ function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnot
                 Boolean((item as QueuedDraftAnnotation).anchor) &&
                 typeof (item as QueuedDraftAnnotation).anchor.kind === "string",
             );
-            if (valid.length > 0) out[k] = valid.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+            if (valid.length > 0) out[k] = valid;
           }
+          setFallbackBucketFromRecord(bucketKey, out);
           return out;
         }
+      } else {
+        inMemoryDraftFallback.delete(bucketKey);
+        return {};
       }
     } catch {
       // Fall back to in-memory store when localStorage is unavailable or corrupted.
     }
   }
-  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
-  const fallback: Record<string, QueuedDraftAnnotation[]> = {};
-  if (fallbackBucket) {
-    for (const [k, v] of fallbackBucket.entries()) {
-      if (v.length > 0) fallback[k] = v;
-    }
-  }
-  return fallback;
+  return cloneFallbackBucket(bucketKey);
 }
 
-function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
-  const keys = Object.keys(all);
-  const trimmed: Record<string, QueuedDraftAnnotation[]> = {};
-  for (const key of keys.slice(-MAX_STORED_ATTACHMENTS)) {
-    const list = all[key];
+function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): boolean {
+  const cleaned: Record<string, QueuedDraftAnnotation[]> = {};
+  for (const [key, list] of Object.entries(all)) {
     if (list && list.length > 0) {
-      trimmed[key] = list.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+      cleaned[key] = [...list];
     }
   }
-  if (Object.keys(trimmed).length === 0) {
-    inMemoryDraftFallback.delete(bucketKey);
-  } else {
-    const bucket = new Map<string, QueuedDraftAnnotation[]>();
-    for (const [k, v] of Object.entries(trimmed)) {
-      bucket.set(k, v);
-    }
-    inMemoryDraftFallback.set(bucketKey, bucket);
-  }
+  setFallbackBucketFromRecord(bucketKey, cleaned);
   if (typeof window !== "undefined") {
     try {
-      if (Object.keys(trimmed).length === 0) {
+      if (Object.keys(cleaned).length === 0) {
         window.localStorage.removeItem(bucketKey);
       } else {
-        window.localStorage.setItem(bucketKey, JSON.stringify(trimmed));
+        window.localStorage.setItem(bucketKey, JSON.stringify(cleaned));
       }
+      dirtyFallbackBuckets.delete(bucketKey);
+      dirtyFallbackRawSnapshot.delete(bucketKey);
+      setQuotaWarningForBucket(bucketKey, false);
+      return false;
     } catch {
-      // Ignore quota / private-mode storage errors; in-memory fallback stays active.
+      let staleRaw: string | null = null;
+      try {
+        staleRaw = window.localStorage.getItem(bucketKey);
+      } catch {
+        staleRaw = null;
+      }
+      dirtyFallbackBuckets.add(bucketKey);
+      dirtyFallbackRawSnapshot.set(bucketKey, staleRaw);
+      setQuotaWarningForBucket(bucketKey, true);
+      return true;
     }
   }
+  return false;
+}
+
+/** Sync external `storage` mutations from other tabs into the shared version counter. */
+export function syncAnnotationDraftsFromExternalStorage(userId?: string | null): void {
+  if (!userId) return;
+  const bucketKey = draftBucketKey(userId);
+  dirtyFallbackBuckets.delete(bucketKey);
+  dirtyFallbackRawSnapshot.delete(bucketKey);
+  setQuotaWarningForBucket(bucketKey, false);
+  readAllStoredDrafts(bucketKey);
+  useQueuedDraftsVersion.setState(version => version + 1);
 }
 
 /** Load persisted queued draft annotations for one attachment scoped to the signed-in user & origin. */
@@ -169,16 +289,164 @@ export function saveQueuedDrafts(
   storageKey: string | null,
   drafts: readonly QueuedDraftAnnotation[],
   userId?: string | null,
-): void {
-  if (!storageKey || !userId) return;
+): SaveQueuedDraftsResult {
+  if (!storageKey || !userId) return { ok: false, reason: "noop" };
+  if (drafts.length > MAX_DRAFTS_PER_ATTACHMENT) {
+    return { ok: false, reason: "limit_exceeded" };
+  }
+  if (drafts.some(item => item.content.length > MAX_ANNOTATION_COMMENT_LENGTH)) {
+    return { ok: false, reason: "comment_too_long" };
+  }
   const bucketKey = draftBucketKey(userId);
   const all = readAllStoredDrafts(bucketKey);
   if (drafts.length === 0) {
     delete all[storageKey];
   } else {
-    all[storageKey] = [...drafts].slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+    all[storageKey] = [...drafts];
+  }
+  const quotaExceeded = writeAllStoredDrafts(bucketKey, all);
+  useQueuedDraftsVersion.setState(version => version + 1);
+  return { ok: true, quotaExceeded };
+}
+
+/** Compare two queued draft arrays by `(id, content, anchor)` to detect cross-tab edits. */
+export function areQueuedDraftListsEqual(
+  a: readonly QueuedDraftAnnotation[],
+  b: readonly QueuedDraftAnnotation[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (left.id !== right.id || left.content !== right.content) return false;
+    if (JSON.stringify(left.anchor) !== JSON.stringify(right.anchor)) return false;
+  }
+  return true;
+}
+
+/** Remove only persisted drafts whose `(id, content)` match the snapshot actually posted. */
+export function removeSentQueuedDrafts(
+  storageKey: string | null,
+  sentItems: readonly Pick<QueuedDraftAnnotation, "id" | "content">[],
+  userId?: string | null,
+): void {
+  if (!storageKey || !userId || sentItems.length === 0) return;
+  const bucketKey = draftBucketKey(userId);
+  const all = readAllStoredDrafts(bucketKey);
+  const current = all[storageKey];
+  if (!current || current.length === 0) return;
+  const sentContentById = new Map<string, string>();
+  for (const sent of sentItems) {
+    sentContentById.set(sent.id, sent.content);
+  }
+  const remaining = current.filter(item => {
+    const sentContent = sentContentById.get(item.id);
+    if (sentContent === undefined) return true;
+    return item.content !== sentContent;
+  });
+  if (remaining.length === current.length) return;
+  if (remaining.length === 0) {
+    delete all[storageKey];
+  } else {
+    all[storageKey] = remaining;
   }
   writeAllStoredDrafts(bucketKey, all);
+  useQueuedDraftsVersion.setState(version => version + 1);
+}
+
+/** Stable string key identifying an annotation anchor for per-spot in-memory draft isolation. */
+export function serializeAnnotationAnchorKey(anchor: AttachmentAnnotationAnchor): string {
+  switch (anchor.kind) {
+    case "lines":
+      return `lines:${anchor.start}:${anchor.end}`;
+    case "csv-rows":
+      return `csv-rows:${anchor.start}:${anchor.end}`;
+    case "md-section":
+      return `md-section:${anchor.heading_id}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
+    case "pdf-page":
+      return `pdf-page:${anchor.page}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
+    case "html-region":
+      return `html-region:${Math.round(anchor.x)}:${Math.round(anchor.y)}:${Math.round(anchor.w)}:${Math.round(anchor.h)}`;
+    case "html-dom":
+      return `html-dom:${anchor.target_kind}:${anchor.css_selector ?? ""}:${anchor.text_start ?? ""}:${anchor.text_end ?? ""}:${anchor.prefix ?? ""}:${anchor.quote?.trim() ?? ""}:${anchor.suffix ?? ""}`;
+    case "image-region":
+      return `image-region:${anchor.x.toFixed(4)}:${anchor.y.toFixed(4)}:${anchor.w.toFixed(4)}:${anchor.h.toFixed(4)}`;
+    case "media-timestamp":
+      return `media-timestamp:${anchor.time_sec.toFixed(1)}`;
+  }
+}
+
+function trimCssSelectorBySegments(selector: string, maxLength: number): string | undefined {
+  if (selector.length <= maxLength) return selector;
+  const segments = selector.split(" > ");
+  while (segments.length > 1 && segments.join(" > ").length > maxLength) {
+    segments.shift();
+  }
+  const joined = segments.join(" > ");
+  return joined.length <= maxLength ? joined : undefined;
+}
+
+/** Trim optional re-anchoring fields when an annotation payload would exceed `MAX_ANNOTATION_JSON_BYTES` (4096 UTF-8 bytes). */
+export function enforceAnnotationAnchorByteBudget(
+  anchor: AttachmentAnnotationAnchor,
+  envelope: { attachment_message_id: string; attachment_url: string; file_name?: string; content_type?: string },
+): AttachmentAnnotationAnchor {
+  const encoder = new TextEncoder();
+  // Reserve 256 bytes of headroom for server-derived file_name/content_type when omitted by caller.
+  const limit = envelope.file_name ? MAX_ANNOTATION_JSON_BYTES : MAX_ANNOTATION_JSON_BYTES - 256;
+  const fits = (candidate: AttachmentAnnotationAnchor) =>
+    encoder.encode(
+      JSON.stringify({
+        attachment_message_id: envelope.attachment_message_id,
+        attachment_url: envelope.attachment_url,
+        file_name: envelope.file_name ?? "attachment",
+        ...(envelope.content_type ? { content_type: envelope.content_type } : {}),
+        anchor: candidate,
+      }),
+    ).length <= limit;
+
+  if (fits(anchor)) return anchor;
+
+  if (anchor.kind === "md-section" || anchor.kind === "pdf-page") {
+    const noCtx = { ...anchor, prefix: undefined, suffix: undefined };
+    delete noCtx.prefix;
+    delete noCtx.suffix;
+    if (fits(noCtx)) return noCtx;
+    if (noCtx.quote && noCtx.quote.length > 120) {
+      return { ...noCtx, quote: noCtx.quote.slice(0, 120).trimEnd() };
+    }
+    return noCtx;
+  }
+
+  if (anchor.kind === "html-dom") {
+    const next: Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }> = { ...anchor };
+    delete next.prefix;
+    delete next.suffix;
+    if (fits(next)) return next;
+    delete next.region;
+    delete next.headings;
+    if (fits(next)) return next;
+    if (next.css_selector && next.css_selector.length > 240) {
+      const shortened = trimCssSelectorBySegments(next.css_selector, 240);
+      if (shortened) next.css_selector = shortened;
+      else if (next.quote) delete next.css_selector;
+      if (fits(next)) return next;
+    }
+    if (next.label && next.label.length > 60) {
+      next.label = next.label.slice(0, 60).trimEnd();
+      if (fits(next)) return next;
+    }
+    if (next.quote && next.quote.length > 160) {
+      next.quote = next.quote.slice(0, 160).trimEnd();
+      if (fits(next)) return next;
+    }
+    if (next.css_selector && next.quote) {
+      delete next.css_selector;
+    }
+    return next;
+  }
+
+  return anchor;
 }
 
 /** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
@@ -205,6 +473,9 @@ export function clearQueuedDraftsForUser(userId?: string | null): void {
   if (userId) {
     const bucketKey = draftBucketKey(userId);
     inMemoryDraftFallback.delete(bucketKey);
+    dirtyFallbackBuckets.delete(bucketKey);
+    dirtyFallbackRawSnapshot.delete(bucketKey);
+    setQuotaWarningForBucket(bucketKey, false);
     if (typeof window !== "undefined") {
       try {
         window.localStorage.removeItem(bucketKey);
@@ -216,6 +487,9 @@ export function clearQueuedDraftsForUser(userId?: string | null): void {
     return;
   }
   inMemoryDraftFallback.clear();
+  dirtyFallbackBuckets.clear();
+  dirtyFallbackRawSnapshot.clear();
+  useAnnotationDraftQuotaBuckets.setState({});
   if (typeof window !== "undefined") {
     try {
       const toRemove: string[] = [LEGACY_DRAFT_STORAGE_KEY];
@@ -287,6 +561,14 @@ function clampQuote(raw: string | undefined): string | undefined {
     : cleaned;
 }
 
+function compactBadgeText(value: string | undefined, maxChars = 36): string {
+  if (!value) return "";
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const chars = Array.from(clean);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("").trimEnd()}…` : clean;
+}
+
 /** Format a localized compact label for an attachment annotation anchor badge. */
 export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: boolean): string {
   switch (anchor.kind) {
@@ -299,7 +581,20 @@ export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: b
         ? `Row ${anchor.start}`
         : `Rows ${anchor.start}–${anchor.end}`;
     case "html-region":
-      return zh ? "框选区域" : "Selected region";
+      return zh ? "旧框选区域" : "Legacy region";
+    case "html-dom": {
+      const label = compactBadgeText(anchor.label, 34);
+      if (label) return label;
+      const quote = compactBadgeText(anchor.quote, 34);
+      if (quote) return quote;
+      return anchor.target_kind === "element"
+        ? zh
+          ? "页面元素"
+          : "HTML element"
+        : zh
+          ? "页面文字"
+          : "HTML text";
+    }
     case "image-region":
       if (anchor.w > 0 && anchor.h > 0) {
         return zh ? "图片区域" : "Image region";
@@ -319,6 +614,7 @@ export function anchorQuoteText(anchor: AttachmentAnnotationAnchor): string | un
     anchor.kind === "md-section" ||
     anchor.kind === "csv-rows" ||
     anchor.kind === "html-region" ||
+    anchor.kind === "html-dom" ||
     anchor.kind === "image-region" ||
     anchor.kind === "pdf-page"
   ) {
@@ -338,7 +634,7 @@ export function anchorSortKey(
     case "csv-rows":
       return anchor.start * 10000 + anchor.end;
     case "pdf-page":
-      return anchor.page * 10000;
+      return anchor.page * 1000000 + (anchor.text_start ?? 0);
     case "media-timestamp":
       return Math.round(anchor.time_sec * 1000);
     case "html-region": {
@@ -346,6 +642,8 @@ export function anchorSortKey(
       const nx = Math.round((anchor.x / Math.max(1, anchor.viewport_width)) * 1000);
       return ny * 10000 + nx;
     }
+    case "html-dom":
+      return typeof anchor.text_start === "number" ? anchor.text_start : Number.MAX_SAFE_INTEGER;
     case "image-region": {
       const ny = Math.round(anchor.y * 1000);
       const nx = Math.round(anchor.x * 1000);
@@ -353,7 +651,8 @@ export function anchorSortKey(
     }
     case "md-section": {
       const idx = headingOrder?.get(anchor.heading_id);
-      return idx !== undefined ? idx : Number.MAX_SAFE_INTEGER;
+      if (idx !== undefined) return idx * 1000000 + (anchor.text_start ?? 0);
+      return typeof anchor.text_start === "number" ? anchor.text_start : Number.MAX_SAFE_INTEGER;
     }
   }
 }
@@ -411,14 +710,35 @@ export function anchorsOverlapSpot(
     }
     case "md-section": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "md-section" }>;
-      if (a.quote && bb.quote) {
-        return a.heading_id === bb.heading_id && a.quote.trim() === bb.quote.trim();
+      if (a.heading_id !== bb.heading_id) return false;
+      const qa = a.quote?.trim();
+      const qb = bb.quote?.trim();
+      if (qa && qb) {
+        if (qa !== qb) return false;
+        if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+          return a.text_start === bb.text_start && a.text_end === bb.text_end;
+        }
+        if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+        if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+        return true;
       }
-      return a.heading_id === bb.heading_id;
+      return !qa && !qb;
     }
     case "pdf-page": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
-      return a.page === bb.page;
+      if (a.page !== bb.page) return false;
+      const qa = a.quote?.trim();
+      const qb = bb.quote?.trim();
+      if (qa && qb) {
+        if (qa !== qb) return false;
+        if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+          return a.text_start === bb.text_start && a.text_end === bb.text_end;
+        }
+        if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+        if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+        return true;
+      }
+      return !qa && !qb;
     }
     case "html-region": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "html-region" }>;
@@ -428,6 +748,21 @@ export function anchorsOverlapSpot(
         Math.abs(a.w - bb.w) <= 6 &&
         Math.abs(a.h - bb.h) <= 6
       );
+    }
+    case "html-dom": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "html-dom" }>;
+      if (a.target_kind !== bb.target_kind) return false;
+      if (a.target_kind === "element") {
+        if (a.css_selector && bb.css_selector) return a.css_selector === bb.css_selector;
+        return (a.quote?.trim() ?? "") === (bb.quote?.trim() ?? "");
+      }
+      if ((a.quote?.trim() ?? "") !== (bb.quote?.trim() ?? "")) return false;
+      if (a.text_start !== undefined && bb.text_start !== undefined && a.text_end !== undefined && bb.text_end !== undefined) {
+        return a.text_start === bb.text_start && a.text_end === bb.text_end;
+      }
+      if ((a.prefix || bb.prefix) && a.prefix !== bb.prefix) return false;
+      if ((a.suffix || bb.suffix) && a.suffix !== bb.suffix) return false;
+      return true;
     }
     case "image-region": {
       const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "image-region" }>;
@@ -541,11 +876,15 @@ export function captureMarkdownSectionAnchor(
 
   const headingId = nearest?.dataset.anchorHeadingId || "document-top";
   const headingTitle = nearest?.dataset.anchorHeadingTitle || fallbackTitle;
+  const ctx = captureTextSelectionContext(mdRoot, range);
   return {
     kind: "md-section",
     heading_id: headingId,
     heading_title: headingTitle,
-    quote,
+    quote: ctx?.quote ?? quote,
+    ...(ctx?.prefix ? { prefix: ctx.prefix } : {}),
+    ...(ctx?.suffix ? { suffix: ctx.suffix } : {}),
+    ...(ctx ? { text_start: ctx.text_start, text_end: ctx.text_end } : {}),
   };
 }
 
@@ -567,10 +906,15 @@ export function capturePdfPageAnchor(
 
   const quote = clampQuote(selection.toString());
   if (!quote) return null;
+  const textLayer = startPage.querySelector<HTMLElement>(".artifact-pdf-text-layer") ?? startPage;
+  const ctx = captureTextSelectionContext(textLayer, range);
   return {
     kind: "pdf-page",
     page,
-    quote,
+    quote: ctx?.quote ?? quote,
+    ...(ctx?.prefix ? { prefix: ctx.prefix } : {}),
+    ...(ctx?.suffix ? { suffix: ctx.suffix } : {}),
+    ...(ctx ? { text_start: ctx.text_start, text_end: ctx.text_end } : {}),
   };
 }
 
@@ -578,14 +922,19 @@ export interface PersistentQuoteTarget {
   id: string;
   anchor: AttachmentAnnotationAnchor;
   quote: string;
-  variant: "posted" | "draft";
+  prefix?: string;
+  suffix?: string;
+  text_start?: number;
+  text_end?: number;
+  variant: "posted" | "draft" | "active-draft";
 }
 
 /**
  * Apply persistent clickable `<mark>` highlights for quoted passages inside a DOM subtree.
  *
- * Returns a cleanup callback that restores every wrapped text node and normalizes its parent
- * so React reconciliation and subsequent updates never observe orphaned nodes.
+ * Uses W3C context disambiguation (`prefix`/`suffix`/`text_start`/`text_end`) and per-text-node
+ * reverse splitting so quotes crossing inline formatting tags or PDF `<span>` elements highlight
+ * cleanly and unwrap losslessly before React reconciliation.
  */
 export function applyPersistentTextHighlights(
   root: HTMLElement | null,
@@ -596,114 +945,48 @@ export function applyPersistentTextHighlights(
     return () => {};
   }
 
-  const createdMarks: HTMLElement[] = [];
-  const unwrap = () => {
-    for (let i = createdMarks.length - 1; i >= 0; i -= 1) {
-      const mark = createdMarks[i]!;
-      const parent = mark.parentNode;
-      if (!parent) continue;
-      while (mark.firstChild) {
-        parent.insertBefore(mark.firstChild, mark);
-      }
-      parent.removeChild(mark);
-      parent.normalize();
-    }
-    createdMarks.length = 0;
-  };
+  const mapped = targets
+    .filter(target => target.quote.trim().length >= 1)
+    .map(target => {
+      const selector: TextAnchorSelector = {
+        quote: target.quote.trim(),
+        ...(target.prefix ? { prefix: target.prefix } : {}),
+        ...(target.suffix ? { suffix: target.suffix } : {}),
+        ...(target.text_start !== undefined ? { text_start: target.text_start } : {}),
+        ...(target.text_end !== undefined ? { text_end: target.text_end } : {}),
+      };
+      return {
+        id: target.id,
+        selector,
+        payload: target,
+        priority: target.variant === "active-draft" ? 2 : target.variant === "draft" ? 1 : 0,
+      };
+    });
 
-  const collectTextNodes = (): Text[] => {
-    const out: Text[] = [];
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    let node: Node | null;
-    while ((node = tw.nextNode())) {
-      const parent = node.parentElement;
-      if (!parent) continue;
-      if (parent.closest("[data-artifact-doc-highlight]")) continue;
-      const tag = parent.tagName;
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON") continue;
-      if ((node.nodeValue ?? "").trim().length === 0) continue;
-      out.push(node as Text);
-    }
-    return out;
-  };
-
-  for (const target of targets) {
-    const needle = target.quote.trim();
-    if (needle.length < 2) continue;
-    const lowerNeedle = needle.toLowerCase();
-    const nodes = collectTextNodes();
-
-    // Fast path: match inside a single text node first.
-    let matched = false;
-    for (const textNode of nodes) {
-      const hay = textNode.nodeValue ?? "";
-      const idx = hay.toLowerCase().indexOf(lowerNeedle);
-      if (idx === -1) continue;
-      try {
-        const range = document.createRange();
-        range.setStart(textNode, idx);
-        range.setEnd(textNode, idx + needle.length);
-        const mark = document.createElement("mark");
-        mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
-        mark.dataset.artifactDocHighlight = target.variant;
-        mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
-        mark.setAttribute("role", "button");
-        mark.setAttribute("tabindex", "0");
-        mark.addEventListener("click", (ev) => {
+  return applyMultiNodeTextHighlights(root, mapped, (item) => {
+    const target = item.payload;
+    const mark = document.createElement("mark");
+    mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
+    mark.dataset.artifactDocHighlight = target.variant;
+    mark.dataset.artifactHighlightId = target.id;
+    mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
+    if (target.variant !== "active-draft") {
+      mark.setAttribute("role", "button");
+      mark.setAttribute("tabindex", "0");
+      mark.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onClickTarget(target.anchor, mark.getBoundingClientRect());
+      });
+      mark.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
           ev.stopPropagation();
           onClickTarget(target.anchor, mark.getBoundingClientRect());
-        });
-        mark.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            onClickTarget(target.anchor, mark.getBoundingClientRect());
-          }
-        });
-        range.surroundContents(mark);
-        createdMarks.push(mark);
-        matched = true;
-        break;
-      } catch {
-        // Ignore non-wrappable range edges.
-      }
-    }
-
-    // Fallback: match the first meaningful phrase (up to 48 chars) if selection crossed inline tags.
-    if (!matched && needle.length > 16) {
-      const prefix = needle.split(/\r?\n/)[0]?.trim().slice(0, 48).trim() ?? "";
-      if (prefix.length >= 4) {
-        const lowerPrefix = prefix.toLowerCase();
-        for (const textNode of nodes) {
-          const hay = textNode.nodeValue ?? "";
-          const idx = hay.toLowerCase().indexOf(lowerPrefix);
-          if (idx === -1) continue;
-          try {
-            const range = document.createRange();
-            range.setStart(textNode, idx);
-            range.setEnd(textNode, idx + prefix.length);
-            const mark = document.createElement("mark");
-            mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
-            mark.dataset.artifactDocHighlight = target.variant;
-            mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
-            mark.setAttribute("role", "button");
-            mark.setAttribute("tabindex", "0");
-            mark.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              onClickTarget(target.anchor, mark.getBoundingClientRect());
-            });
-            range.surroundContents(mark);
-            createdMarks.push(mark);
-            break;
-          } catch {
-            // Ignore non-wrappable range edges.
-          }
         }
-      }
+      });
     }
-  }
-
-  return unwrap;
+    return mark;
+  });
 }
 
 /** Scroll to and briefly flash an element inside the Artifact Panel. */

@@ -1,11 +1,20 @@
 import {rustQueryTypeName} from './contract-inventory/desktop-http.js';
 import {getImQueryFields} from '../packages/product-contracts/src/im-http-query.js';
 import {desktopHttpError} from '../packages/product-contracts/src/im-http-error.js';
+import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
+import {
+  compareDesktopShellProtocol,
+  compareDesktopShellProtocolBaseCompatibility,
+  computeDesktopShellContractFingerprint,
+  DESKTOP_SHELL_PROTOCOL_REL_PATH,
+  loadDesktopShellProtocolSpec,
+  resolveContractBaseRef,
+} from './contract-inventory/desktop-shell-protocol.js';
 import {desktopEventConstants, renderWKOperations} from './render-window-bridge.js';
 import { renderDesktopLocal, validator } from './render-desktop-local.js';
-import { desktopHttp, desktopQueries, desktopUpstreamHttp, type DesktopHttpOperation } from '../packages/product-contracts/src/desktop-http.js';
+import { desktopHttp, desktopQueries, desktopUpstreamHttp, type DesktopHttpOperation, type DesktopHttpTimeout } from '../packages/product-contracts/src/desktop-http.js';
 import { controlHttp } from '../packages/product-contracts/src/im-control-http.js';
 import { trajectoryHttp } from '../packages/product-contracts/src/im-trajectory-http.js';
 import { nodeUpdateHttp } from '../packages/product-contracts/src/im-node-update-http.js';
@@ -16,7 +25,7 @@ const handlers = {
   internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
   readHistorySocket: 'handle_history_socket', readHistoryState: 'handle_history_state', readHistoryRead: 'handle_history_read', readHistoryWrite: 'handle_history_write',
   usagePreference: 'usage::preference', setUsagePreference: 'usage::choose', usageEvent: 'usage::event',
-  context: 'handle_get_context', attention: 'handle_v1_attention', updater: 'handle_get_updater',
+  context: 'handle_get_context', displayUpdatePrefs: 'handle_put_display_preferences', networkProxy: 'network_proxy::get_network_proxy', updateNetworkProxy: 'network_proxy::put_network_proxy', attention: 'handle_v1_attention', updater: 'handle_get_updater',
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
@@ -26,17 +35,28 @@ const handlers = {
   lanRetry:'lan::retry', lanVerify:'lan::verify', lanCommit:'lan::commit',
   soloNetwork: 'handle_get_solo_network', updateSoloNetwork: 'handle_put_solo_network',
   soloDockerExport: 'handle_solo_docker_export', soloDockerExportReveal: 'handle_solo_docker_export_reveal',
-  openExternal: 'handle_open_external', localInspect: 'handle_local_inspect',
+  openExternal: 'handle_open_external', openDesktopPermissions: 'handle_open_desktop_permissions', localInspect: 'handle_local_inspect',
   openMail: 'system_actions::open_mail', attachmentSave: 'system_actions::save',
   attachmentStatus: 'system_actions::status', attachmentPreview: 'system_actions::preview',
   attachmentCancel: 'system_actions::cancel', attachmentAction: 'system_actions::act',
+  imageViewerOpen: 'image_viewer::handle_image_viewer_open',
+  imageViewerState: 'image_viewer::handle_image_viewer_state',
+  imageViewerInvalidate: 'image_viewer::handle_image_viewer_invalidate',
   localSoloAssets: 'handle_local_solo_assets', localImportSoloModels: 'handle_local_import_solo_models', localCloneSoloAgent: 'handle_local_clone_solo_agent',
   localProbeWorkers: 'handle_local_probe_workers',
-  localRefreshWorkers: 'handle_local_refresh_workers', localUpsertAcpWorker: 'handle_local_upsert_acp_worker', localDeleteAcpWorker: 'handle_local_delete_acp_worker', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
+  localRefreshWorkers: 'handle_local_refresh_workers', localProbeAcpWorker: 'handle_local_probe_acp_worker', localUpsertAcpWorker: 'handle_local_upsert_acp_worker', localDeleteAcpWorker: 'handle_local_delete_acp_worker', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open',
   workspaceFileMeta: 'handle_workspace_file_meta', workspaceFileRead: 'handle_workspace_file_read',
   workspaceHtmlPreview: 'handle_workspace_html_preview', trajectoryPrepare: 'handle_local_trajectory_prepare',
-  trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
+  trajectorySocket: 'handle_local_trajectory_ws', workPrepare: 'handle_local_work_prepare', workSocket: 'handle_local_work_ws',
+  sidebarBootstrap: 'handle_sidebar_bootstrap', sidebarUpdatePrefs: 'handle_sidebar_update_prefs',
+  sidebarEventsPrepare: 'handle_sidebar_events_prepare', sidebarEventsSocket: 'handle_sidebar_events_ws',
+  sidebarBrowserOpen: 'handle_sidebar_browser_open', sidebarBrowserAction: 'handle_sidebar_browser_action',
+  sidebarBrowserSnapshot: 'handle_sidebar_browser_snapshot', sidebarBrowserSnapshotBytes: 'handle_sidebar_browser_snapshot_bytes',
+  sidebarBrowserDownloadAction: 'handle_sidebar_browser_download_action', sidebarRecentDelete: 'handle_sidebar_recent_delete',
+  sidebarConversationClose: 'handle_sidebar_conversation_close', sidebarTerminalCreate: 'handle_sidebar_terminal_create',
+  sidebarTerminalSocket: 'handle_sidebar_terminal_ws', sidebarTerminalStatus: 'handle_sidebar_terminal_status',
+  sidebarTerminalClose: 'handle_sidebar_terminal_close', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
   authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
 } satisfies Record<DesktopHttpOperation, string>;
@@ -57,13 +77,25 @@ const mounts = operations.map(op => {
 }).join('\n');
 
 const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}, testOnly = false) =>
-  `${testOnly ? '#[cfg(test)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
+const timeoutVariants = {
+  probe: 'Probe', logout: 'Logout', usage: 'Usage', lan: 'Lan', fast_api: 'FastApi',
+  sync: 'Sync', bootstrap: 'Bootstrap', control_mutation: 'ControlMutation', socket: 'ClientDefault',
+} satisfies Record<DesktopHttpTimeout | 'socket', string>;
+type Binding = {method: string; path: string; body: string; timeout?: keyof typeof timeoutVariants};
+function endpoint({method, path, timeout}: Binding) {
+  if (!timeout && !path.startsWith('/desktop/')) throw Error('Missing upstream timeout: ' + path);
+  const variant = timeout ? timeoutVariants[timeout] : 'ClientDefault';
+  return `Endpoint { method: Method::${method}, path: "${path}", timeout: TimeoutClass::${variant} }`;
+}
+const constant = (name: string, route: Binding, testOnly = false) =>
+  `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${route.body === 'json' || route.body === 'optional-json'}> = ${endpoint(route)};`;
 const clients = [
-  ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
+  ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
-  ...(['usagePreference','setUsagePreference','usageEvent','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
-    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview'] as const).map(op => constant(op, desktopHttp[op], true)),
+  ...(['displayUpdatePrefs','usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
+    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','openDesktopPermissions','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
+    'imageViewerOpen','imageViewerState','imageViewerInvalidate',
+    'sidebarBootstrap','sidebarUpdatePrefs','sidebarEventsPrepare','sidebarBrowserOpen','sidebarBrowserAction','sidebarBrowserSnapshot','sidebarBrowserSnapshotBytes','sidebarBrowserDownloadAction','sidebarRecentDelete','sidebarConversationClose','sidebarTerminalCreate','sidebarTerminalStatus','sidebarTerminalClose'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {
@@ -75,8 +107,7 @@ for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
       return '    pub(crate) ' + key + ': String,';
     });
     clients.push('#[derive(serde::Serialize)]\npub(crate) struct ' + type + ' {\n' + fields.join('\n') + '\n}');
-    clients.push('pub(crate) const ' + rustName(name) + ': KeyedUpdate<' + type + '> = KeyedUpdate(Endpoint { method: Method::'
-      + route.method + ', path: "' + route.path + '" }, std::marker::PhantomData);');
+    clients.push(`pub(crate) const ${rustName(name)}: KeyedUpdate<${type}> = KeyedUpdate(${endpoint(route)}, std::marker::PhantomData);`);
   } else clients.push(constant(name, route));
 }
 const progress = nodeUpdateHttp.begin.response.pick({id:true,state:true,cancel_requested:true});
@@ -164,8 +195,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
     Router::new()
 ${mounts}
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
-            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                ${[...new Set(operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>JSON.stringify(desktopHttp[op].path)))].join(' | ')}) {
+            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!((request.method().as_str(), request.uri().path()),
+                ${[...new Set(operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>`(${JSON.stringify(desktopHttp[op].method)}, ${JSON.stringify(desktopHttp[op].path)})`))].join(' | ')}) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -179,25 +210,47 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
 ${operations.map(op => `    ("${desktopHttp[op].method}", "${desktopHttp[op].path}"),`).join('\n')}
 ];
 
+enum TimeoutClass {
+    ClientDefault, Probe, Logout, Usage, Lan, FastApi, Sync, Bootstrap, ControlMutation,
+}
+
 pub(crate) struct Endpoint<const JSON: bool> {
     pub(crate) method: Method,
     pub(crate) path: &'static str,
+    timeout: TimeoutClass,
+}
+impl<const JSON: bool> Endpoint<JSON> {
+    fn build(&self, client: &reqwest::Client, origin: &str, path: &str) -> reqwest::RequestBuilder {
+        let request = client.request(self.method.clone(), format!("{}{}", origin, path));
+        let duration = match self.timeout {
+            TimeoutClass::ClientDefault => return request,
+            TimeoutClass::Probe => Duration::from_secs(2),
+            TimeoutClass::Logout => Duration::from_secs(3),
+            TimeoutClass::Usage => Duration::from_secs(4),
+            TimeoutClass::Lan => Duration::from_secs(5),
+            TimeoutClass::FastApi => Duration::from_secs(8),
+            TimeoutClass::Sync => Duration::from_secs(10),
+            TimeoutClass::Bootstrap => Duration::from_secs(15),
+            TimeoutClass::ControlMutation => inspection_timeout(CREATE_CONFIG_ACKS),
+        };
+        request.timeout(duration)
+    }
 }
 impl Endpoint<false> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path))
+        self.build(client, origin, self.path)
     }
 }
 impl Endpoint<true> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).json(body)
+        self.build(client, origin, self.path).json(body)
     }
     pub(super) fn encoded(&self, client: &reqwest::Client, origin: &str, body: bytes::Bytes) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).header("content-type", "application/json").body(body)
+        self.build(client, origin, self.path).header("content-type", "application/json").body(body)
     }
     pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
         let path = self.path.split('/').map(|s| if s.starts_with(':') { urlencoding_segment(id) } else { s.to_owned() }).collect::<Vec<_>>().join("/");
-        client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
+        self.build(client, origin, &path).json(body)
     }
 }
 pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);
@@ -247,10 +300,47 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 
 ${authTypes()}
 `;
-for (const [filename, generated] of [['apps/desktop/src/generated_desktop_http.rs',output],['apps/desktop/src/generated_desktop_local.rs',renderDesktopLocal()],
+const normalizeEol = (text: string): string => text.replace(/\r\n/g, '\n');
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const checkOnly = process.argv.includes('--check');
+const ackShellProtocol = process.argv.includes('--ack-shell-protocol');
+if (checkOnly && ackShellProtocol) {
+  throw new Error('Cannot combine --check with --ack-shell-protocol');
+}
+const generatedLocal = renderDesktopLocal();
+const shellSpec = loadDesktopShellProtocolSpec(repoRoot);
+const candidateSpec = ackShellProtocol
+  ? { ...shellSpec, contract_fingerprint: computeDesktopShellContractFingerprint(repoRoot).fingerprint }
+  : shellSpec;
+const baseRefResolution = resolveContractBaseRef(repoRoot, process.argv, process.env, {
+  defaultToOriginDevelop: ackShellProtocol,
+});
+const shellProtocolErrors = [
+  ...compareDesktopShellProtocol(repoRoot, {
+    specOverride: candidateSpec,
+    generatedLocalSource: generatedLocal,
+  }),
+  ...(baseRefResolution.error ? [baseRefResolution.error] : []),
+  ...(baseRefResolution.baseRef
+    ? await compareDesktopShellProtocolBaseCompatibility(repoRoot, baseRefResolution.baseRef, {
+        specOverride: candidateSpec,
+      })
+    : []),
+];
+if (shellProtocolErrors.length > 0) {
+  throw new Error(shellProtocolErrors.join('\n'));
+}
+if (ackShellProtocol) {
+  writeFileSync(
+    new URL('../' + DESKTOP_SHELL_PROTOCOL_REL_PATH, import.meta.url),
+    JSON.stringify(candidateSpec, null, 2) + '\n',
+  );
+}
+for (const [filename, rawGenerated] of [['apps/desktop/src/generated_desktop_http.rs',output],['apps/desktop/src/generated_desktop_local.rs',generatedLocal],
   ['src/IM/ios/NanoIM/Features/Chat/GeneratedWKBridge.swift', renderWKOperations()]]) {
+  const generated = normalizeEol(rawGenerated);
   const file = new URL('../' + filename, import.meta.url);
-  if (process.argv.includes('--check')) {
-    if (readFileSync(file, 'utf8') !== generated) throw new Error(`Stale ${filename}: pnpm exec tsx scripts/generate-desktop-http.ts`);
+  if (checkOnly) {
+    if (normalizeEol(readFileSync(file, 'utf8')) !== generated) throw new Error(`Stale ${filename}: pnpm exec tsx scripts/generate-desktop-http.ts`);
   } else writeFileSync(file, generated);
 }

@@ -18,9 +18,10 @@ export function workspaceExports(root:string): PublicEntry[] {
   for (const base of ['apps','packages']) {
     if (!existsSync(join(root,base))) continue;
     for (const dir of readdirSync(join(root,base),{withFileTypes:true})) {
-      const manifest = join(base,dir.name,'package.json');
-      if (!dir.isDirectory() || !existsSync(join(root,manifest))) continue;
-      const pkg = JSON.parse(readFileSync(join(root,manifest),'utf8')) as {
+      const manifest = `${base}/${dir.name}/package.json`;
+      const manifestAbs = join(root,base,dir.name,'package.json');
+      if (!dir.isDirectory() || !existsSync(manifestAbs)) continue;
+      const pkg = JSON.parse(readFileSync(manifestAbs,'utf8')) as {
         name:string; dsh?:{client?:unknown}; exports?: Record<string,string | {types?:string; default?:string; import?:string}>;
       };
       for (const [key,target] of Object.entries(pkg.exports ?? {})) {

@@ -21,6 +21,21 @@ from check_change_unit_archived import (
     _is_test_path,
 )
 from ci_change_scope import affected_journeys
+
+try:
+    from scripts.ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+    )
+except ModuleNotFoundError:
+    from ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+    )
 from docs_check import (
     LEGACY_ACTIVE_DESIGN_UNITS,
     PLATFORM_PARITY_ROWS,
@@ -413,11 +428,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Base branch name or git ref (defaults to origin/$GITHUB_BASE_REF or origin/develop).",
     )
     parser.add_argument(
+        "--base-sha",
+        default="",
+        help="Immutable PR base commit SHA (overrides --base-ref when provided).",
+    )
+    parser.add_argument(
         "--head-ref",
         default=os.environ.get("GITHUB_HEAD_REF", ""),
         help="Head branch name (defaults to GITHUB_HEAD_REF or current branch).",
     )
     parser.add_argument("--head-sha", default="HEAD")
+    parser.add_argument(
+        "--change-manifest",
+        default="",
+        help="Path to shared immutable PR change manifest JSON.",
+    )
     parser.add_argument("--pr-body", default=os.environ.get("GITHUB_PR_BODY", ""))
     parser.add_argument("--changed-files", nargs="*", default=None)
     parser.add_argument("--self-test", action="store_true")
@@ -438,29 +463,57 @@ def main(argv: list[str] | None = None) -> int:
         )
         head_ref = branch_proc.stdout.strip()
 
-    base_ref = args.base_ref.strip()
-    if base_ref and not base_ref.startswith("origin/"):
-        candidate = f"origin/{base_ref}"
-        probe = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", candidate],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
+    manifest: ChangeManifest | None = None
+    summary_label = ""
+    if args.changed_files is not None:
+        changed_files = args.changed_files
+        commit_messages = ""
+        summary_label = "explicit --changed-files"
+    elif args.change_manifest.strip():
+        try:
+            manifest = load_manifest(Path(args.change_manifest.strip()))
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        changed_files = list(manifest.changed_paths)
+        commit_messages = _git_commit_messages(
+            repo_root, manifest.base_sha, manifest.head_sha
         )
-        base_ref = candidate if probe.returncode == 0 else base_ref
-    elif not base_ref:
-        base_ref = "origin/develop"
+        summary_label = format_manifest_summary(manifest)
+    elif args.base_sha.strip():
+        try:
+            manifest = build_change_manifest(
+                repo_root,
+                base_sha=args.base_sha,
+                head_sha=args.head_sha,
+                tested_sha="HEAD",
+                base_ref=args.base_ref,
+            )
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        changed_files = list(manifest.changed_paths)
+        commit_messages = _git_commit_messages(
+            repo_root, manifest.base_sha, manifest.head_sha
+        )
+        summary_label = format_manifest_summary(manifest)
+    else:
+        base_ref = args.base_ref.strip()
+        if base_ref and not base_ref.startswith("origin/"):
+            candidate = f"origin/{base_ref}"
+            probe = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", candidate],
+                cwd=repo_root,
+                check=False,
+                capture_output=True,
+            )
+            base_ref = candidate if probe.returncode == 0 else base_ref
+        elif not base_ref:
+            base_ref = "origin/develop"
 
-    changed_files = (
-        args.changed_files
-        if args.changed_files is not None
-        else _git_changed_files(repo_root, base_ref, args.head_sha)
-    )
-    commit_messages = (
-        ""
-        if args.changed_files is not None
-        else _git_commit_messages(repo_root, base_ref, args.head_sha)
-    )
+        changed_files = _git_changed_files(repo_root, base_ref, args.head_sha)
+        commit_messages = _git_commit_messages(repo_root, base_ref, args.head_sha)
+        summary_label = f"against {base_ref}"
 
     errors = evaluate_platform_parity(
         repo_root,
@@ -478,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"platform parity check passed: {len(changed_files)} changed file(s) verified against {base_ref}."
+        f"platform parity check passed: {len(changed_files)} changed file(s) verified ({summary_label})."
     )
     return 0
 

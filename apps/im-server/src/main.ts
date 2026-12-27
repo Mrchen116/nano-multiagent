@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { parseArgs } from "node:util";
-import { createServer, resolveSecret } from "./server.js";
+import { createServer, defaultLoopbackPublicUrl, resolveSecret } from "./server.js";
 import { openDatabase } from "./db.js";
 import { createIdentity } from "./identity.js";
 import {
@@ -122,7 +122,7 @@ async function main() {
   }
   const defaultPublicUrl =
     command === "serve" && process.env.IM_PUBLIC_URL === undefined
-      ? `http://localhost:${port}`
+      ? defaultLoopbackPublicUrl(listenHost, port)
       : undefined;
   const app = await createServer({
     dbPath: values.db ?? values["db-path"],

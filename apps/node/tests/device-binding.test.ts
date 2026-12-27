@@ -29,7 +29,8 @@ const canonical = (value: object) =>
       Object.entries(value).sort(([a], [b]) => a.localeCompare(b)),
     ),
   );
-it("recovers a committed binding after a lost response and preserves the prior owner runtime", async () => {
+// Windows also starts a native lock holder and exhausts the archive rename retries.
+it("recovers a committed binding after a lost response and preserves the prior owner runtime", { timeout: process.platform === "win32" ? 30_000 : 15_000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-device-binding-"));
   const path = join(home, "config.yaml");
   const runtime = join(home, ".dsh-runtime/device");
@@ -194,6 +195,7 @@ it("recovers a committed binding after a lost response and preserves the prior o
     });
     expect(await readdir(runtime)).not.toContain("channels.sqlite3");
     expect(commits).toBe(1);
+    expect(requests.filter(action => action === 'recover')).toHaveLength(process.platform === 'win32' ? 2 : 1);
     expect(throttled).toBe(true);
     expect(requests.filter((action) => action === "start")).toHaveLength(1);
     const archive = (await readdir(join(home, ".dsh-runtime"))).find((name) =>

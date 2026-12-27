@@ -3,13 +3,15 @@ import {
   mkdir,
   readFile,
   readdir,
-  rename,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
+import { renameWithRetry } from "../fs-retry.js";
 
 export interface WorkflowDefinition {
   name: string;
@@ -31,20 +33,20 @@ const exists = async (path: string) => {
 /** Discovers one JavaScript catalog, with Agent-home definitions taking precedence over personal/builtin definitions. */
 export class WorkflowCatalog {
   private readonly personal: string;
-  private readonly projectRoot: string;
+  private readonly projectRoot?: string;
   private readonly resolveBase: string;
   constructor(
-    agentHome: string,
+    agentHome: string | undefined,
     ownerRoot = join(homedir(), ".nanoassistant"),
     private readonly namespaces: { name: string; path: string }[] = [],
     cwd?: string,
   ) {
-    this.projectRoot = join(resolve(agentHome), "workflows");
+    this.projectRoot = agentHome ? join(resolve(agentHome), "workflows") : undefined;
     this.personal = join(ownerRoot, "workflows");
-    this.resolveBase = resolve(cwd ?? agentHome);
+    this.resolveBase = resolve(cwd ?? agentHome ?? ownerRoot);
   }
   private async roots() {
-    return [this.projectRoot];
+    return this.projectRoot ? [this.projectRoot] : [];
   }
   async read(path: string, scope = "path"): Promise<WorkflowDefinition> {
     const source = await readFile(path, "utf8");
@@ -69,7 +71,7 @@ export class WorkflowCatalog {
     const found = new Map<string, WorkflowDefinition>();
     const roots = [
       {
-        path: new URL("../../assets/workflows/", import.meta.url).pathname,
+        path: fileURLToPath(new URL("../../assets/workflows/", import.meta.url)),
         scope: "builtin",
       },
       { path: this.personal, scope: "personal" },
@@ -131,12 +133,16 @@ export class WorkflowCatalog {
       throw new Error("Workflow target must not be a symlink");
     await mkdir(root, { recursive: true });
     const temporary = `${path}.${randomUUID()}.tmp`;
-    await writeFile(
-      temporary,
-      marker + JSON.stringify(meta) + "\n" + script + "\n",
-      { flag: "wx" },
-    );
-    await rename(temporary, path);
+    try {
+      await writeFile(
+        temporary,
+        marker + JSON.stringify(meta) + "\n" + script + "\n",
+        { flag: "wx" },
+      );
+      await renameWithRetry(temporary, path);
+    } finally {
+      await rm(temporary, { force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
+    }
     return this.read(path, scope);
   }
 }

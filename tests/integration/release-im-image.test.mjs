@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { releaseCompose, verifyDesktopImage, verifyImage } from '../../scripts/release-im-image.mjs';
+import { releaseCompose, resolveTarBin, verifyDesktopImage, verifyImage } from '../../scripts/release-im-image.mjs';
 
 const version = '3.0.1';
 const revision = 'a'.repeat(40);
@@ -67,4 +67,24 @@ test('release Compose and both desktop archives require the same pinned image', 
   verifyDesktopImage(archive, version, revision, image);
   assert.throws(() => verifyDesktopImage(archive, '3.0.2', revision, image));
   assert.throws(() => verifyDesktopImage(archive, version, revision, repository + ':latest'));
+});
+
+test('resolveTarBin selects Windows System32 bsdtar on win32 and bare tar elsewhere', () => {
+  assert.equal(
+    resolveTarBin('win32', p => p === 'C:\\Windows\\System32\\tar.exe', 'C:\\Windows'),
+    'C:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(
+    resolveTarBin('win32', p => p === 'D:\\Windows\\System32\\tar.exe', 'D:\\Windows\\'),
+    'D:\\Windows\\System32\\tar.exe',
+  );
+  assert.equal(resolveTarBin('win32', () => false, 'C:\\Windows'), 'tar');
+  assert.equal(resolveTarBin('darwin', () => true, 'C:\\Windows'), 'tar');
+  assert.equal(resolveTarBin('linux', () => true, 'C:\\Windows'), 'tar');
+
+  for (const scriptPath of ['scripts/build-node-release.mjs', 'scripts/publish-node-release.mjs']) {
+    const source = readFileSync(scriptPath, 'utf8');
+    assert.ok(source.includes('resolveTarBin'), `${scriptPath} must resolve tar via resolveTarBin`);
+    assert.ok(!source.includes("execFileSync('tar'"), `${scriptPath} must not call bare tar`);
+  }
 });

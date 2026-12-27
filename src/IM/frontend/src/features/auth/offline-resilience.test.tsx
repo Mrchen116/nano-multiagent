@@ -195,26 +195,50 @@ describe("offline resilience, zero-token profile cache, and AuthRecoveryScreen",
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it.each([401, 403] as const)(
-    "clears cached profile and chat snapshots immediately when offline recovery gets %s",
-    async (status) => {
-      saveCachedProfile(ALICE);
-      await saveConversationsCache(ALICE.id, [makeConv("c-1", "Secret")]);
-      useAuthStore.setState({ hydrated: false, sessionMode: "unknown", user: null, accessToken: null });
+  it("clears cached profile and chat snapshots immediately when offline recovery gets 401", async () => {
+    saveCachedProfile(ALICE);
+    await saveConversationsCache(ALICE.id, [makeConv("c-1", "Secret")]);
+    useAuthStore.setState({ hydrated: false, sessionMode: "unknown", user: null, accessToken: null });
 
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: "revoked" }), { status }),
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "revoked" }), { status: 401 }),
+    );
+
+    await restoreSession();
+    await waitFor(() => {
+      expect(useAuthStore.getState().sessionMode).toBe("signed_out");
+    });
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(localStorage.getItem(desktopScopedKey(CACHED_PROFILE_STORAGE_KEY))).toBeNull();
+    expect((await loadChatListCache(ALICE.id)).conversations).toBeNull();
+  });
+
+  it("preserves cached profile and chat snapshots when offline recovery gets an intermediary 403 and recovers on retry", async () => {
+    saveCachedProfile(ALICE);
+    await saveConversationsCache(ALICE.id, [makeConv("c-1", "Keep Me")]);
+    useAuthStore.setState({ hydrated: false, sessionMode: "unknown", user: null, accessToken: null });
+    vi.useFakeTimers();
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "proxy 403" }), { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "fresh-after-403", user: ALICE }), { status: 200 }),
       );
 
-      await restoreSession();
-      await waitFor(() => {
-        expect(useAuthStore.getState().sessionMode).toBe("signed_out");
-      });
-      expect(useAuthStore.getState().user).toBeNull();
-      expect(localStorage.getItem(desktopScopedKey(CACHED_PROFILE_STORAGE_KEY))).toBeNull();
-      expect((await loadChatListCache(ALICE.id)).conversations).toBeNull();
-    },
-  );
+    await restoreSession();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useAuthStore.getState().sessionMode).toBe("offline_cached");
+    expect(useAuthStore.getState().user?.id).toBe(ALICE.id);
+    expect(localStorage.getItem(desktopScopedKey(CACHED_PROFILE_STORAGE_KEY))).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(useAuthStore.getState().sessionMode).toBe("online");
+    expect(useAuthStore.getState().accessToken).toBe("fresh-after-403");
+    vi.useRealTimers();
+    expect((await loadChatListCache(ALICE.id)).conversations).toHaveLength(1);
+  });
 
   it("purges cached profile and chat snapshots if background refresh returns 200 for a suspended account", async () => {
     saveCachedProfile(ALICE);

@@ -1,5 +1,7 @@
 // ZIPs contain regular files only. Recreate the locked pnpm graph with local user junctions.
-import { readFileSync, readdirSync, mkdirSync, symlinkSync, linkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, linkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +33,34 @@ if (action === 'runtime') {
   const dsh = createRequire(at.resolve('@nano/dsh-integration/client'));
   for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-base']) dsh.resolve(name + '/package.json');
   await import(pathToFileURL(at.resolve('@nano/personal-assistant')).href);
+  if (process.platform === 'win32') {
+    const jobRunner = join(stage, 'packages/cli-runtime/lib/WindowsJobRunner.exe');
+    if (!existsSync(jobRunner)) {
+      throw new Error(`Missing required WindowsJobRunner.exe at ${jobRunner}`);
+    }
+  }
+  const gitBin = join(stage, 'runtime/git/git.exe');
+  if (!existsSync(gitBin)) {
+    throw new Error(`Missing required bundled private Git at ${gitBin}`);
+  }
+  const strippedEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (key.toUpperCase() === 'PATH' || key.toUpperCase().startsWith('GIT_')) continue;
+    strippedEnv[key] = value;
+  }
+  strippedEnv.GIT_CONFIG_NOSYSTEM = '1';
+  strippedEnv.GIT_ATTR_NOSYSTEM = '1';
+  strippedEnv.GIT_CONFIG_GLOBAL = 'NUL';
+  strippedEnv.GIT_TERMINAL_PROMPT = '0';
+  strippedEnv.GIT_EXEC_PATH = dirname(gitBin);
+  const probeDir = mkdtempSync(join(tmpdir(), 'nano-win-layout-git-'));
+  try {
+    execFileSync(gitBin, ['--version'], { env: strippedEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(gitBin, ['init', '--quiet', '--template='], { cwd: probeDir, env: strippedEnv, stdio: 'pipe', windowsHide: true });
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
 } else {
   throw new Error('Unknown layout operation');
 }

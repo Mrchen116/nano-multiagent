@@ -25,9 +25,10 @@ const actor = z.object({
 });
 const attachment = z.object({url:string, content_type:text, file_name:text});
 const taskActor = z.object({type:z.enum(['user','agent']),id:string,name:string.optional()});
-const notice = z.object({
+export const chatSystemNoticeSchema = z.object({
   kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
   agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
+  source_id:string.optional(),runtime_state:string.optional(),error_code:text,settings_url:string.optional(),
   source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
   title:string.optional(),actor_display_name:string.optional(),revision:number.optional(),event_time:string.optional(),
@@ -42,6 +43,8 @@ const notice = z.object({
   retry_state:agentRetryStateSchema.optional(),retry_interrupted:bool.optional(),retry_count:number.int().nonnegative().optional(),
   detail:text,can_retry:bool.optional(),notify_agent_id:text,
 });
+export type ChatSystemNotice = z.infer<typeof chatSystemNoticeSchema>;
+const notice = chatSystemNoticeSchema;
 const visibility = z.enum(['public','private']);
 const conversation = z.object({
   id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
@@ -100,35 +103,92 @@ const background = z.object({
   agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
   duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
 });
-const attachmentAnnotationAnchor = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('md-section'), heading_id: string.min(1).max(200), heading_title: string.min(1).max(200), quote: string.max(400).optional() }),
-  z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
-  z.object({
-    kind: z.literal('html-region'),
-    x: number.min(0).max(100000),
-    y: number.min(0).max(100000),
-    w: number.positive().max(100000),
-    h: number.positive().max(100000),
-    viewport_width: number.positive().max(100000),
-    viewport_height: number.positive().max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('image-region'),
-    x: number.min(0).max(1),
-    y: number.min(0).max(1),
-    w: number.min(0).max(1),
-    h: number.min(0).max(1),
-    quote: string.max(400).optional(),
-  }),
-  z.object({
-    kind: z.literal('pdf-page'),
-    page: z.int().min(1).max(100000),
-    quote: string.max(400).optional(),
-  }),
-  z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
-]);
+const attachmentAnnotationAnchor = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('md-section'),
+      heading_id: string.min(1).max(200),
+      heading_title: string.min(1).max(200),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+    z.object({
+      kind: z.literal('html-region'),
+      x: number.min(0).max(100000),
+      y: number.min(0).max(100000),
+      w: number.positive().max(100000),
+      h: number.positive().max(100000),
+      viewport_width: number.positive().max(100000),
+      viewport_height: number.positive().max(100000),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('html-dom'),
+      target_kind: z.enum(['element', 'text']),
+      css_selector: string.max(600).optional(),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+      label: string.max(120).optional(),
+      headings: z.array(string.max(80)).max(3).optional(),
+      region: string.max(80).optional(),
+    }),
+    z.object({
+      kind: z.literal('image-region'),
+      x: number.min(0).max(1),
+      y: number.min(0).max(1),
+      w: number.min(0).max(1),
+      h: number.min(0).max(1),
+      quote: string.max(400).optional(),
+    }),
+    z.object({
+      kind: z.literal('pdf-page'),
+      page: z.int().min(1).max(100000),
+      quote: string.max(400).optional(),
+      prefix: string.max(64).optional(),
+      suffix: string.max(64).optional(),
+      text_start: z.int().min(0).max(50_000_000).optional(),
+      text_end: z.int().min(0).max(50_000_000).optional(),
+    }),
+    z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
+  ])
+  .superRefine((anchor, ctx) => {
+    if (anchor.kind === 'html-dom') {
+      const hasSelector = Boolean(anchor.css_selector?.trim());
+      const hasQuote = Boolean(anchor.quote?.trim());
+      if (!hasSelector && !hasQuote) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'html-dom anchor requires css_selector or quote',
+          path: ['css_selector'],
+        });
+      }
+    }
+    if (anchor.kind === 'html-dom' || anchor.kind === 'md-section' || anchor.kind === 'pdf-page') {
+      const hasStart = anchor.text_start !== undefined;
+      const hasEnd = anchor.text_end !== undefined;
+      if (hasStart !== hasEnd) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_start and text_end must be provided together',
+          path: [hasStart ? 'text_end' : 'text_start'],
+        });
+      } else if (hasStart && hasEnd && anchor.text_end! < anchor.text_start!) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'text_end must be greater than or equal to text_start',
+          path: ['text_end'],
+        });
+      }
+    }
+  });
 const attachmentAnnotationInput = z.object({
   attachment_message_id: string.min(1),
   attachment_url: string.min(1),
@@ -152,7 +212,7 @@ const message = z.object({
   attachment_annotation:attachmentAnnotationRef.optional(),
   attachment_annotations:z.array(attachmentAnnotationBatchItemRef).min(1).max(50).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
-    reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
+    reply_count:number,unread_count:z.int().nonnegative().optional(),title:string.optional(),title_source:z.enum(['manual','auto','fallback']).optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
   }).optional(),
   interactive:interactive.optional(),interaction_reply:interactionReply.extend({
@@ -249,11 +309,12 @@ const messagePreviewRefInput = z.object({
   message_id: string.min(1),
 });
 const unreadThread=z.object({
-  root_message_id:string,unread_count:z.int().positive(),root_created_at:string,latest_reply_at:string,
+  root_message_id:string,unread_count:z.int().positive(),root_created_at:string,latest_reply_at:string,thread_title:string.optional(),
 }) satisfies z.ZodType<UnreadThreadSummary>;
 const unreadThreads=z.object({unread_threads:z.array(unreadThread)});
 const historyPage = unreadThreads.partial().extend({
   items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
+  viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),
 });
 const named = z.object({name:string,description:string});
 const commands = z.object({agent_id:string,display_name:string,status:string,skills:z.array(named.extend({skill_key:string})),commands:z.array(named)});
@@ -286,14 +347,17 @@ export const chatHttp = {
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
   getConversation:endpoint(details,'GET',conversation,none,none),
   createConversation:endpoint(conversations,'POST',conversation,z.object({
-    title:string,type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
+    title:string.optional(),type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
   }),none),
   updateConversation:endpoint(details,'PATCH',conversation,z.object({visibility:visibility.optional(),title:string.optional(),is_pinned:bool.optional(),is_muted:bool.optional()}),none),
   deleteConversation:endpoint(details,'DELETE',none,none,none),
   joinConversation:endpoint('/im/v1/conversations/:conversation_id/join','POST',conversation,empty,none),
   addParticipants:endpoint('/im/v1/conversations/:conversation_id/participants','POST',conversation,z.object({participants:z.array(actor),confirm_project_context_share:bool.optional()}),none),
   removeParticipant:endpoint('/im/v1/conversations/:conversation_id/participants/:user_id','DELETE',none,none,none),
-  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({last_read_message_id:string}),none),
+  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({
+    last_read_message_id:string,
+    receipt_message_ids:z.array(string.min(1)).max(100).optional(),
+  }),none),
   forkConversation:endpoint('/im/v1/conversations/:conversation_id/fork','POST',conversation,z.object({fork_message_id:string}),none),
   createDistillPrompt:endpoint('/im/v1/conversations/distill-prompt','POST',z.object({conversation,prompt:string}),z.object({
     sources:z.array(z.object({conversation_id:string,source_agent_id:string})),execution_agent_id:string,target_scope:z.enum(['agent','global']),
@@ -378,7 +442,12 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
 }
 
 const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
-const syncCursor = z.looseObject({contacts_revision:string.optional(),max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const syncCursor = z.looseObject({
+  contacts_revision:string.optional(),
+  max_event_id:z.int().nonnegative(),
+  execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional(),
+  pending_receipt_message_ids:z.array(string.min(1)).max(500).optional(),
+});
 const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
 const mirroredMessage = z.looseObject({
   content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),
@@ -387,7 +456,10 @@ const mirroredMessage = z.looseObject({
 const resultMessage = z.custom<z.output<typeof message>>(value => message.safeParse(value).success);
 const resultConversation = z.custom<z.output<typeof conversation>>(value => conversation.safeParse(value).success);
 const ack = z.object({ok:z.literal(true)});
-const receiptBody = z.object({message_ids:z.array(string).max(100)});
+const receiptBody = z.object({
+  message_ids:z.array(string).max(100),
+  read_message_ids:z.array(string.min(1)).max(100).optional(),
+});
 // PA persists only the returned identity while IM publishes the full conversation or message projection.
 const mirrorReceipt = z.object({id:string.min(1)});
 
@@ -400,8 +472,16 @@ export const chatRelayHttp = {
   syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
   receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
   unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
-  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,next_before:string.nullable().optional(),items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  thread:imJsonOperation(threadPath,'GET',z.object({
+    root:resultMessage,following:bool,next_before:string.nullable().optional(),
+    title:string.optional(),title_source:z.enum(['manual','auto','fallback']).optional(),
+    viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),unread_count:z.int().nonnegative().optional(),
+    items:z.array(z.object({type:z.literal('message'),message:resultMessage})),
+  })),
   follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
+  updateThreadTitle:imJsonOperation(`${threadPath}/title`,'PATCH',
+    z.object({root_message_id:string,title:string,title_source:z.enum(['manual','auto'])}),
+    z.object({title:string})),
   permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
     z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),
     z.object({message_id:string,decision:string,reason:string.optional()})),
@@ -415,7 +495,9 @@ export const chatRelayHttp = {
 };
 
 export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonicalUserStreamEvent} from './im-user-events.js';
-export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,gatewayOperationNames,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
+export {deriveRootFallbackTitle,sanitizeGeneratedThreadTitle,validateManualThreadTitle,THREAD_TITLE_SOURCES,type ThreadTitleSource} from './thread-title.js';
+export {USER_STREAM_CLOSE_CODES, type UserStreamCloseCode} from './client-parity.js';
+export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,gatewayOperationNames,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userStreamReady,USER_STREAM_CLOSE_REPLACED,USER_STREAM_CLOSE_REPLACED_REASON,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
 
 export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';
 

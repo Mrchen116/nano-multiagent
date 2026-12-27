@@ -28,7 +28,14 @@ private struct PersonalSavedRuntimeSettings: Decodable, Sendable, IMHTTPReply {
     }
     let config: AgentConfig
     let node: NodeState?
+    let display: AgentSettingsRead<JSONValue>?
+    let live_capabilities: AgentCapabilities?
+    let live_models: AgentLiveModels?
     let pending_operation: JSONValue?
+
+    var effectiveGuardrail: GuardrailStatus? {
+        live_capabilities?.guardrail ?? live_models?.guardrail ?? GuardrailStatus.decode(from: display?.data?["guardrail"])
+    }
 
     var proactiveEnabled: Bool {
         if let explicit = config.features["proactive_planning"] { return explicit }
@@ -73,6 +80,7 @@ struct PersonalAgentManagementView: View {
     let agentID: String
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @State private var state: PersonalSettings?
     @State private var savedRuntime: PersonalSavedRuntimeSettings?
     @State private var chats: [Conversation] = []
@@ -118,6 +126,15 @@ struct PersonalAgentManagementView: View {
             }
             if let binding = state?.binding, let policy = state?.policy {
                 profile(binding)
+                if teamDiscoveryEnabled, let savedRuntime, (savedRuntime.config.main_runtime ?? "dsh") != "dsh" {
+                    PersonalAssistantPrivacyNote(
+                        notice: savedRuntime.config.collaboration_scope == "owner_only" ? .privateForwarding : .team,
+                        guardrail: savedRuntime.effectiveGuardrail,
+                        offline: savedRuntime.node?.state == "offline" || !current,
+                        client: client,
+                        nodeID: savedRuntime.config.node_id
+                    )
+                }
                 exclusions(binding, policy)
                 if !incidents.isEmpty { incidentSection }
                 if !blocked.isEmpty { blockedSection }

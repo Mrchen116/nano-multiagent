@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { publicInstall } from './im-bootstrap.js';
 import { imJsonOperation } from './im-json-operation.js';
-import { nodeCommands } from './node-rpc.js';
+import { nodeCommands, type GuardrailStatus } from './node-rpc.js';
+export type { GuardrailStatus };
 import { workerRuntimeSchema } from './worker-runtimes.js';
 
 const text = z.string();
@@ -22,6 +23,7 @@ const status = z.object({
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
   discovered_models: z.array(discoveredModel).optional(),
   main_runtimes: statusFields.main_runtimes,
+  guardrail: statusFields.guardrail,
   default_model: text, workspace_base: text, catalog_error: statusFields.catalog_error,
   operation: statusFields.operation, error: statusFields.error,
 });

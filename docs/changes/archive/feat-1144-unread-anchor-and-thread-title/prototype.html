@@ -1,0 +1,1271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>feat-1144 交互原型：首次未读顶部定位、弱化分隔线与话题回到底部</title>
+<style>
+:root{
+  /* Review Chrome (outside product area) */
+  --rv-bg:#14111d;
+  --rv-panel:#1c1828;
+  --rv-panel-2:#241f33;
+  --rv-border:#322b45;
+  --rv-text:#f3effb;
+  --rv-muted:#b0a7c3;
+  --rv-demo:#f97316;
+  --rv-demo-hover:#ea580c;
+  --rv-demo-soft:rgba(249,115,22,.16);
+  --rv-demo-border:rgba(249,115,22,.55);
+
+  /* Authentic Crewden Design Tokens (src/IM/frontend/src/styles/global.css) */
+  --im-bg:#ffffff;
+  --im-surface:#ffffff;
+  --im-surface-2:#f6f6f6;
+  --im-hover:#f5f5f5;
+  --im-accent:#6b43d8;
+  --im-accent-2:#5732bf;
+  --im-accent-soft:#eee7fc;
+  --im-accent-border:#d1bff3;
+  --im-text:#30263e;
+  --im-text-muted:#6d6676;
+  --im-border:#e9e6ec;
+  --im-border-strong:#dad6e0;
+  --im-user-bubble:#fff0b5;
+  --im-user-bubble-text:#443424;
+  --im-user-avatar:#ffe8c9;
+  --im-user-avatar-text:#795839;
+  --im-agent-avatar:#ede6ff;
+  --im-agent-avatar-text:#5732bf;
+  --im-danger:#c44747;
+  --im-success:#20835d;
+  --im-font-sans:"Helvetica Neue","PingFang SC",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+
+*{box-sizing:border-box}
+html,body{
+  margin:0;padding:0;min-height:100%;
+  background:#0f0d16;color:var(--rv-text);
+  font-family:var(--im-font-sans);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit}
+
+/* ======================== OUTER REVIEW CHROME ======================== */
+.review-topbar{
+  position:sticky;top:0;z-index:100;
+  background:var(--rv-bg);
+  border-bottom:1px solid var(--rv-border);
+  padding:10px 16px;
+  display:flex;flex-direction:column;gap:8px;
+}
+.rv-row{
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
+}
+.rv-row-between{justify-content:space-between}
+.rv-brand{
+  display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;color:#fff;
+}
+.rv-unit-pill{
+  font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;
+  background:var(--rv-panel-2);border:1px solid var(--rv-border);color:#d7ccf2;
+}
+.rv-legend{
+  display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:11.5px;color:var(--rv-muted);
+}
+.rv-legend-item{display:inline-flex;align-items:center;gap:6px}
+.lg-bg{
+  width:14px;height:10px;border-radius:3px;
+  background:#fff;border:1px solid #cfc9da;display:inline-block;
+}
+.lg-diff{
+  width:14px;height:10px;border-radius:3px;
+  background:rgba(249,115,22,.12);border:2px dashed var(--rv-demo);display:inline-block;
+}
+.lg-demo{
+  width:14px;height:10px;border-radius:3px;
+  background:var(--rv-demo);display:inline-block;
+}
+
+.rv-group{
+  display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+}
+.rv-group-label{
+  font-size:11px;font-weight:700;letter-spacing:.03em;color:var(--rv-muted);
+  text-transform:uppercase;margin-right:2px;
+}
+.rv-group-label.demo-tag{
+  color:#fdba74;background:var(--rv-demo-soft);border:1px solid var(--rv-demo-border);
+  padding:1px 6px;border-radius:5px;
+}
+.rv-nav{
+  display:inline-flex;flex-wrap:wrap;gap:4px;
+  background:var(--rv-panel);padding:3px;border-radius:9px;border:1px solid var(--rv-border);
+}
+.rv-nav-btn{
+  border:0;background:transparent;color:var(--rv-muted);
+  padding:4px 10px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;
+  transition:background .12s,color .12s;
+}
+.rv-nav-btn:hover{color:#fff;background:rgba(255,255,255,.06)}
+.rv-nav-btn.active{background:#342b4d;color:#fff}
+
+.rv-demo-seg{
+  display:inline-flex;gap:2px;background:var(--rv-panel);
+  padding:2px;border-radius:8px;border:1px solid var(--rv-demo-border);
+}
+.rv-demo-seg-btn{
+  border:0;background:transparent;color:#fed7aa;
+  padding:3px 9px;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;
+}
+.rv-demo-seg-btn.active{background:var(--rv-demo);color:#fff}
+.rv-demo-seg-btn:hover:not(.active){background:var(--rv-demo-soft)}
+
+.rv-demo-btn{
+  border:1px solid var(--rv-demo-border);background:var(--rv-demo-soft);color:#fed7aa;
+  padding:4px 10px;border-radius:7px;font-size:11.5px;font-weight:600;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;transition:background .12s;
+}
+.rv-demo-btn:hover{background:rgba(249,115,22,.28);color:#fff}
+.rv-demo-btn.solid{background:var(--rv-demo);border-color:var(--rv-demo);color:#fff}
+.rv-demo-btn.solid:hover{background:var(--rv-demo-hover)}
+
+.rv-switch{
+  display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
+  padding:3px 10px 3px 6px;border-radius:999px;
+  background:var(--rv-panel);border:1px solid var(--rv-demo-border);
+  font-size:11.5px;font-weight:700;color:#fed7aa;
+}
+.rv-switch input{position:absolute;opacity:0;pointer-events:none}
+.rv-switch-track{
+  width:28px;height:16px;border-radius:999px;background:#473d5e;position:relative;
+  transition:background .15s;flex-shrink:0;
+}
+.rv-switch-track::after{
+  content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;
+  background:#fff;transition:transform .15s;
+}
+.rv-switch input:checked + .rv-switch-track{background:var(--rv-demo)}
+.rv-switch input:checked + .rv-switch-track::after{transform:translateX(12px)}
+
+.rv-ghost-btn{
+  border:1px solid var(--rv-border);background:var(--rv-panel);color:var(--rv-muted);
+  padding:4px 9px;border-radius:7px;font-size:11.5px;font-weight:600;cursor:pointer;
+}
+.rv-ghost-btn:hover{color:#fff;border-color:#4b4166}
+
+/* Decision Brief Panel (outside product area) */
+.decision-brief{
+  background:var(--rv-panel);
+  border-bottom:1px solid var(--rv-border);
+  padding:12px 16px;
+}
+.decision-brief.collapsed{display:none}
+.brief-inner{
+  max-width:1240px;margin:0 auto;display:grid;
+  grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:14px;
+}
+@media (max-width:900px){.brief-inner{grid-template-columns:1fr}}
+.brief-box{
+  background:var(--rv-panel-2);border:1px solid var(--rv-border);
+  border-radius:10px;padding:10px 12px;
+}
+.brief-box h2{
+  margin:0 0 6px;font-size:12.5px;font-weight:700;color:#fff;
+  display:flex;align-items:center;gap:6px;
+}
+.brief-list{margin:0;padding-left:17px;display:flex;flex-direction:column;gap:4px;font-size:12px;color:#ded7ec}
+.brief-list strong{color:#fff}
+.brief-meta{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--rv-muted)}
+.brief-meta strong{color:#e9e3f5}
+
+/* Demo-only live telemetry bar (outside product area) */
+.telemetry-bar{
+  background:#191524;border-bottom:1px solid var(--rv-border);
+  padding:6px 16px;font-size:11.5px;color:var(--rv-muted);
+}
+.telemetry-inner{
+  max-width:1240px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;
+}
+.tel-item{display:inline-flex;align-items:center;gap:5px}
+.tel-val{
+  color:#fde68a;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;
+  background:rgba(255,255,255,.06);padding:1px 6px;border-radius:5px;
+}
+.tel-val.ok{color:#86efac}
+.tel-val.warn{color:#fdba74}
+
+/* ======================== PRODUCT CANVAS STAGE ======================== */
+.workspace-stage{
+  padding:16px;
+  display:flex;justify-content:center;align-items:flex-start;
+  min-height:calc(100vh - 150px);
+}
+.product-frame{
+  width:100%;max-width:1240px;height:660px;
+  background:var(--im-bg);color:var(--im-text);
+  border-radius:14px;border:1px solid #352f47;
+  box-shadow:0 24px 60px -20px rgba(0,0,0,.55);
+  overflow:hidden;
+  display:grid;
+  grid-template-columns:236px minmax(0,1fr) 390px;
+  position:relative;
+}
+.product-frame.mobile-view{
+  max-width:390px;height:740px;
+  border-radius:28px;border:6px solid #2a2538;
+  grid-template-columns:minmax(0,1fr);
+}
+.product-frame.mobile-view .im-sidebar{display:none}
+.product-frame.mobile-view[data-mobile-pane="main"] .im-thread-pane{display:none}
+.product-frame.mobile-view[data-mobile-pane="thread"] .im-main-pane{display:none}
+
+/* ======================== DIFF ANNOTATION OVERLAYS (ZERO LAYOUT SHIFT!) ======================== */
+/* IMPORTANT: Only outline + absolute badges are toggled so box-model & scrollTop NEVER shift. */
+.diff-target{position:relative}
+.diff-badge{
+  display:none;
+  position:absolute;
+  pointer-events:none;
+  z-index:45;
+  background:#f97316;
+  color:#fff;
+  font-size:10.5px;
+  font-weight:700;
+  line-height:1.2;
+  padding:2px 6px;
+  border-radius:4px;
+  white-space:nowrap;
+  box-shadow:0 2px 8px rgba(249,115,22,.4);
+}
+body.show-diff-marks .diff-target.diff-active{
+  outline:2px dashed var(--rv-demo);
+  outline-offset:2px;
+  border-radius:8px;
+}
+body.show-diff-marks .diff-target.diff-active > .diff-badge{
+  display:inline-flex;align-items:center;gap:3px;
+}
+.diff-badge.top-left{top:-10px;left:8px}
+.diff-badge.top-right{top:-10px;right:8px}
+.diff-badge.bottom-left{bottom:-10px;left:8px}
+.diff-badge.above-pill{top:-22px;right:0}
+
+/* Anchor viewport top line indicator (absolute overlay inside scroller stage, zero layout impact) */
+.anchor-guide{
+  display:none;
+  position:absolute;left:8px;right:8px;top:6px;height:0;
+  border-top:2px dashed var(--rv-demo);
+  pointer-events:none;z-index:35;
+}
+.anchor-guide span{
+  position:absolute;right:6px;top:2px;
+  background:#f97316;color:#fff;font-size:10px;font-weight:700;
+  padding:1px 6px;border-radius:4px;
+}
+body.show-diff-marks .anchor-guide.active{display:block}
+
+/* ======================== CREWDEN SIDEBAR ======================== */
+.im-sidebar{
+  background:var(--im-surface);border-right:1px solid var(--im-border);
+  display:flex;flex-direction:column;min-height:0;
+}
+.im-sidebar-head{
+  height:52px;padding:0 14px;border-bottom:1px solid var(--im-border);
+  display:flex;align-items:center;justify-content:space-between;flex-shrink:0;
+}
+.im-logo{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;color:var(--im-text)}
+.im-logo-mark{
+  width:24px;height:24px;border-radius:7px;background:var(--im-accent);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;
+}
+.im-search-box{
+  margin:10px 10px 6px;padding:6px 10px;border-radius:8px;
+  background:var(--im-surface-2);border:1px solid var(--im-border);
+  font-size:12px;color:var(--im-text-muted);user-select:none;
+}
+.im-conv-list{flex:1;overflow-y:auto;padding:4px 8px;display:flex;flex-direction:column;gap:2px}
+.im-conv-item{
+  display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:10px;
+  border:0;background:transparent;width:100%;text-align:left;cursor:pointer;
+}
+.im-conv-item:hover{background:var(--im-hover)}
+.im-conv-item.active{background:var(--im-accent-soft)}
+.im-conv-item.static-bg{cursor:default;opacity:.82}
+.im-conv-item.static-bg:hover{background:transparent}
+.im-conv-body{min-width:0;flex:1}
+.im-conv-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.im-conv-name{font-size:13px;font-weight:600;color:var(--im-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-conv-time{font-size:10.5px;color:var(--im-text-muted);flex-shrink:0}
+.im-conv-bottom{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px}
+.im-conv-preview{font-size:11.5px;color:var(--im-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-unread-dot{
+  min-width:18px;height:18px;padding:0 5px;border-radius:999px;
+  background:var(--im-accent);color:#fff;font-size:10.5px;font-weight:700;
+  display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+}
+.im-unread-dot.zero{display:none}
+
+/* ======================== CHAT PANES (MAIN & THREAD) ======================== */
+.im-main-pane,.im-thread-pane{
+  display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--im-bg);
+}
+.im-main-pane{border-right:1px solid var(--im-border)}
+.product-frame.mobile-view .im-main-pane{border-right:0}
+
+.im-pane-header{
+  height:52px;padding:0 14px;border-bottom:1px solid var(--im-border);
+  background:var(--im-surface);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;
+}
+.im-pane-head-left{display:flex;align-items:center;gap:8px;min-width:0}
+.im-pane-title{font-size:14px;font-weight:700;color:var(--im-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-pane-sub{font-size:11.5px;color:var(--im-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-mobile-back{
+  display:none;border:0;background:var(--im-surface-2);color:var(--im-text);
+  padding:4px 9px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;
+}
+.product-frame.mobile-view .im-mobile-back{display:inline-flex;align-items:center;gap:4px}
+
+.im-stage{
+  position:relative;flex:1;min-height:0;display:flex;flex-direction:column;
+}
+.im-scroller{
+  flex:1;overflow-y:auto;padding:14px 16px 28px;
+  display:flex;flex-direction:column;gap:12px;
+  scroll-behavior:auto;
+}
+
+/* Message Rows & Bubbles */
+.im-msg{display:flex;gap:9px;align-items:flex-start}
+.im-msg.self{flex-direction:row-reverse}
+.im-avatar{
+  width:30px;height:30px;border-radius:999px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  font-size:12px;font-weight:700;margin-top:1px;
+}
+.im-avatar.user{background:var(--im-user-avatar);color:var(--im-user-avatar-text)}
+.im-avatar.agent{background:var(--im-agent-avatar);color:var(--im-agent-avatar-text)}
+.im-avatar.muted{background:#ece9f2;color:#6d6676}
+
+.im-msg-col{min-width:0;max-width:84%;display:flex;flex-direction:column;gap:3px}
+.im-msg.self .im-msg-col{align-items:flex-end}
+.im-msg-meta{
+  font-size:11px;color:var(--im-text-muted);
+  display:flex;align-items:center;gap:6px;padding:0 2px;
+}
+.im-msg-meta strong{color:var(--im-text);font-weight:600}
+.im-bubble{
+  padding:9px 12px;border-radius:13px;font-size:13px;line-height:1.58;
+  word-break:break-word;background:var(--im-surface-2);color:var(--im-text);
+  border:1px solid var(--im-border);
+  transition:background .3s ease, box-shadow .3s ease;
+}
+.im-msg.self .im-bubble{
+  background:var(--im-user-bubble);color:var(--im-user-bubble-text);border-color:#f2df97;
+}
+.im-bubble p{margin:0 0 7px}
+.im-bubble p:last-child{margin-bottom:0}
+.im-bubble ul{margin:4px 0 7px;padding-left:18px}
+.im-bubble li{margin-bottom:3px}
+
+/* Explicit jump target highlight (ONLY for Scene 4 quote/search locate, NEVER for first-unread!) */
+.im-bubble.explicit-target-highlight{
+  background:#f5f0ff;
+  border-color:var(--im-accent-border);
+  box-shadow:0 0 0 2px rgba(107,67,216,.18);
+}
+
+.im-thread-entry-btn{
+  margin-top:4px;align-self:flex-start;
+  border:1px solid var(--im-border-strong);background:#fff;color:var(--im-accent-2);
+  padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.im-thread-entry-btn:hover{background:var(--im-accent-soft);border-color:var(--im-accent-border)}
+.im-thread-entry-unread{
+  background:var(--im-accent);color:#fff;font-size:10.5px;font-weight:700;
+  padding:0 6px;border-radius:999px;line-height:17px;
+}
+.im-thread-entry-unread.zero{display:none}
+
+.im-replies-sep{
+  display:flex;align-items:center;gap:8px;font-size:11px;color:var(--im-text-muted);margin:2px 0;
+}
+.im-replies-sep::before,.im-replies-sep::after{content:"";flex:1;height:1px;background:var(--im-border)}
+
+/* Quiet Unread Divider (J's confirmed style: muted small gray text + light thin hairlines, NO purple pill, NO count) */
+.im-unread-divider{
+  display:flex;align-items:center;gap:10px;margin:4px 0 2px;padding:3px 2px;
+}
+.im-unread-divider::before,.im-unread-divider::after{
+  content:"";flex:1;height:1px;background:var(--im-border-strong);
+}
+.im-unread-divider-text{
+  font-size:11px;font-weight:500;color:var(--im-text-muted);
+  letter-spacing:.02em;white-space:nowrap;
+}
+
+/* Back-to-bottom Pill (Main Chat & Side Thread) */
+.im-jump-pill{
+  position:absolute;right:14px;bottom:12px;z-index:20;
+  border:1px solid var(--im-accent-border);
+  background:#fff;color:var(--im-accent-2);
+  padding:6px 12px;border-radius:999px;
+  font-size:12px;font-weight:700;cursor:pointer;
+  box-shadow:0 6px 18px -4px rgba(48,32,73,.22);
+  display:none;align-items:center;gap:5px;
+  transition:background .12s;
+}
+.im-jump-pill.show{display:inline-flex}
+.im-jump-pill:hover{background:var(--im-accent-soft)}
+
+/* Composer (Authentic Crewden bottom bar, clean placeholder) */
+.im-composer{
+  border-top:1px solid var(--im-border);padding:10px 12px;
+  background:var(--im-surface);display:flex;align-items:center;gap:8px;flex-shrink:0;
+}
+.im-composer-input{
+  flex:1;border:1px solid var(--im-border);border-radius:10px;
+  padding:7px 11px;font-size:12.5px;color:var(--im-text-muted);
+  background:var(--im-surface-2);user-select:none;
+}
+.im-composer-send{
+  border:0;background:var(--im-accent);color:#fff;
+  padding:6px 12px;border-radius:8px;font-size:12px;font-weight:600;opacity:.6;
+  user-select:none;
+}
+</style>
+</head>
+<body class="show-diff-marks">
+
+<!-- ==================== DARK REVIEW CHROME (OUTSIDE PRODUCT) ==================== -->
+<header class="review-topbar" role="banner">
+  <div class="rv-row rv-row-between">
+    <div class="rv-brand">
+      <span>Crewden 评审原型</span>
+      <span class="rv-unit-pill">feat-1144 第一单</span>
+    </div>
+    <div class="rv-legend" aria-label="原型图例">
+      <span class="rv-legend-item"><i class="lg-bg"></i>现有界面背景</span>
+      <span class="rv-legend-item"><i class="lg-diff"></i>本次新增或修改</span>
+      <span class="rv-legend-item"><i class="lg-demo"></i>仅演示</span>
+    </div>
+    <button type="button" class="rv-ghost-btn" id="toggle-brief-btn" aria-expanded="true">收起决策说明 ▴</button>
+  </div>
+
+  <div class="rv-row rv-row-between">
+    <!-- Scene Navigation -->
+    <div class="rv-group">
+      <span class="rv-group-label">场景导航</span>
+      <div class="rv-nav" id="scene-nav" role="tablist">
+        <button type="button" class="rv-nav-btn active" data-scene="long" role="tab" aria-selected="true">1. 超屏长未读（主聊 + 话题）</button>
+        <button type="button" class="rv-nav-btn" data-scene="short" role="tab" aria-selected="false">2. 短未读（同屏不留白）</button>
+        <button type="button" class="rv-nav-btn" data-scene="none" role="tab" aria-selected="false">3. 无未读（沿用原落底）</button>
+        <button type="button" class="rv-nav-btn" data-scene="quote" role="tab" aria-selected="false">4. 引用/搜索定位（高亮对照）</button>
+      </div>
+    </div>
+
+    <!-- Demo-Only Controls -->
+    <div class="rv-group">
+      <span class="rv-group-label demo-tag">仅演示</span>
+      <label class="rv-switch" title="开启/关闭橙色虚线标注；关闭后产品区不留任何评审标签且不挤动布局">
+        <input type="checkbox" id="toggle-diff-marks" checked>
+        <span class="rv-switch-track"></span>
+        <span>标出本次新增</span>
+      </label>
+
+      <div class="rv-demo-seg" id="mode-seg" aria-label="方案对照">
+        <button type="button" class="rv-demo-seg-btn active" data-mode="proposed">本次方案</button>
+        <button type="button" class="rv-demo-seg-btn" data-mode="current">现行对比</button>
+      </div>
+
+      <div class="rv-demo-seg" id="device-seg" aria-label="设备视口">
+        <button type="button" class="rv-demo-seg-btn active" data-device="desktop">桌面三栏</button>
+        <button type="button" class="rv-demo-seg-btn" data-device="mobile">iPhone 竖屏</button>
+      </div>
+
+      <button type="button" class="rv-demo-btn" id="btn-reenter">↺ 模拟进入</button>
+      <button type="button" class="rv-demo-btn solid" id="btn-incoming">＋ 模拟来新消息</button>
+      <button type="button" class="rv-demo-btn" id="btn-reset">⟲ 重置</button>
+    </div>
+  </div>
+</header>
+
+<!-- ==================== DECISION BRIEF (RULE 1: DECISIONS FIRST) ==================== -->
+<section class="decision-brief" id="decision-brief" aria-label="本原型用于判断哪些决定">
+  <div class="brief-inner">
+    <div class="brief-box">
+      <h2>本原型用于判断哪些决定</h2>
+      <ol class="brief-list">
+        <li><strong>超屏长未读的进门落点与防回跳：</strong>主会话或侧边话题有未读且内容超屏时，进门是否停在第一条未读顶部且不在打开瞬间清零未读？继续浏览或上翻时收到新消息，视口是否保持静止、绝不再跳回第一条未读或强行拉底？</li>
+        <li><strong>短未读自然同屏不留白：</strong>只有 1–2 条短未读一屏能看完时，「以下为新消息」分隔线与最新消息是否自然同屏，底部不强行制造空白占位？</li>
+        <li><strong>分隔线与首条气泡的视觉克制：</strong>首条未读气泡是否与普通气泡完全一致（无高亮/描边），「以下为新消息」弱化为小号灰字配两侧浅细线（无紫色胶囊、无分界处数字），与「引用/搜索主动定位」的高亮明确区分？</li>
+        <li><strong>侧边话题右下角「回到底部 / N 条新消息」胶囊：</strong>停在未读顶部或上翻历史时，右下角胶囊是否位置协调不挡输入、点击可平滑回底且上滑可中途打断、到达尾部后只清个人未读且不为跳过的消息误发对外已读回执？</li>
+      </ol>
+    </div>
+    <div class="brief-box">
+      <h2>边界、模拟与范围说明</h2>
+      <ul class="brief-meta">
+        <li><strong>可交互产品入口：</strong>点击左侧「禅」重进主会话、点击主聊中的「5 条回复」打开/聚焦话题、直接上下滚动主聊与话题消息区、点击右下角「回到底部 / N 条新消息」胶囊（滚动中途反向滑动可打断）。</li>
+        <li><strong>静态背景（不可操作）：</strong>左侧其他会话（日常协作、版本发布）、搜索框、输入框发送按钮仅作真实界面上下文背景。</li>
+        <li><strong>仅演示事件：</strong>深色顶栏中的橙色控件（方案对照、设备切换、模拟进入、模拟来新消息、重置）与下方状态条仅用于评审验证，不进入产品。</li>
+        <li><strong>不在本单范围：</strong>话题常驻标题、AI 总结短标题、手动改名与通知标题复用已拆出至后续独立新 unit，本原型话题顶栏保持现行「话题」。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== DEMO-ONLY BEHAVIOR TELEMETRY (OUTSIDE PRODUCT) ==================== -->
+<div class="telemetry-bar" aria-live="polite">
+  <div class="telemetry-inner">
+    <span class="tel-item">主会话锚定状态：<strong class="tel-val ok" id="tel-main-anchor">anchored（已锁定，不再回跳）</strong></span>
+    <span class="tel-item">话题锚定状态：<strong class="tel-val ok" id="tel-thread-anchor">anchored（已锁定，不再回跳）</strong></span>
+    <span class="tel-item">主聊个人未读：<strong class="tel-val" id="tel-main-unread">3</strong></span>
+    <span class="tel-item">话题个人未读：<strong class="tel-val" id="tel-thread-unread">3</strong></span>
+    <span class="tel-item">最近一次已读上报：<strong class="tel-val" id="tel-receipt">待观察（进门未全清）</strong></span>
+  </div>
+</div>
+
+<!-- ==================== AUTHENTIC CREWDEN PRODUCT AREA ==================== -->
+<main class="workspace-stage">
+  <div class="product-frame" id="product-frame" data-mobile-pane="main">
+    <!-- Pane 1: Conversation Sidebar (Existing Background + Live Unread Badge) -->
+    <aside class="im-sidebar" aria-label="会话列表">
+      <div class="im-sidebar-head">
+        <div class="im-logo">
+          <span class="im-logo-mark">C</span>
+          <span>Crewden</span>
+        </div>
+      </div>
+      <div class="im-search-box">搜索会话或消息…</div>
+      <div class="im-conv-list">
+        <button type="button" class="im-conv-item active diff-target" id="sidebar-zen-btn" title="点击模拟重新进入与禅的私聊">
+          <span class="diff-badge top-right">联动 · 个人未读数</span>
+          <div class="im-avatar agent">禅</div>
+          <div class="im-conv-body">
+            <div class="im-conv-top">
+              <span class="im-conv-name">禅</span>
+              <span class="im-conv-time">09:42</span>
+            </div>
+            <div class="im-conv-bottom">
+              <span class="im-conv-preview" id="sidebar-zen-preview">本周上线清单（含 iOS 回归）已整理完毕…</span>
+              <span class="im-unread-dot" id="sidebar-zen-badge">3</span>
+            </div>
+          </div>
+        </button>
+
+        <div class="im-conv-item static-bg" aria-disabled="true">
+          <div class="im-avatar muted">群</div>
+          <div class="im-conv-body">
+            <div class="im-conv-top">
+              <span class="im-conv-name">日常协作</span>
+              <span class="im-conv-time">昨天</span>
+            </div>
+            <div class="im-conv-bottom">
+              <span class="im-conv-preview">Nano Growth：本周留存拆解已同步</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="im-conv-item static-bg" aria-disabled="true">
+          <div class="im-avatar muted">发</div>
+          <div class="im-conv-body">
+            <div class="im-conv-top">
+              <span class="im-conv-name">版本发布同步</span>
+              <span class="im-conv-time">周一</span>
+            </div>
+            <div class="im-conv-bottom">
+              <span class="im-conv-preview">v2.13.0 构建与归档检查已通过</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Pane 2: Main Chat -->
+    <section class="im-main-pane" aria-label="主会话">
+      <header class="im-pane-header">
+        <div class="im-pane-head-left">
+          <div class="im-avatar agent" style="width:28px;height:28px">禅</div>
+          <div style="min-width:0">
+            <div class="im-pane-title">禅</div>
+            <div class="im-pane-sub">私聊 · 个人助手</div>
+          </div>
+        </div>
+      </header>
+
+      <div class="im-stage">
+        <div class="anchor-guide" id="main-anchor-guide"><span>修改 · 进门落点（首条未读顶部，仅执行一次）</span></div>
+        <div class="im-scroller" id="main-scroller" tabindex="0"></div>
+        <button type="button" class="im-jump-pill" id="main-jump-pill">↓ 3 条新消息</button>
+      </div>
+
+      <div class="im-composer">
+        <div class="im-composer-input">发送消息给 禅…</div>
+        <span class="im-composer-send">发送</span>
+      </div>
+    </section>
+
+    <!-- Pane 3: Side Thread (Existing "话题" Header, NO Unit 2 Title Changes) -->
+    <section class="im-thread-pane" aria-label="侧边话题">
+      <header class="im-pane-header">
+        <div class="im-pane-head-left">
+          <button type="button" class="im-mobile-back" id="mobile-back-btn">‹ 返回</button>
+          <div style="min-width:0">
+            <div class="im-pane-title">话题</div>
+            <div class="im-pane-sub" id="thread-header-sub">与 禅 的私聊 · 5 条回复</div>
+          </div>
+        </div>
+      </header>
+
+      <div class="im-stage">
+        <div class="anchor-guide" id="thread-anchor-guide"><span>修改 · 话题首条未读顶部（进门不立即清零）</span></div>
+        <div class="im-scroller" id="thread-scroller" tabindex="0"></div>
+        <button type="button" class="im-jump-pill diff-target" id="thread-jump-pill">
+          <span class="diff-badge above-pill">新增 · 话题回到底部胶囊（可打断）</span>
+          <span id="thread-jump-text">↓ 3 条新消息</span>
+        </button>
+      </div>
+
+      <div class="im-composer">
+        <div class="im-composer-input">回复话题…</div>
+        <span class="im-composer-send">发送</span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  const state = {
+    scene: 'long',        // 'long' | 'short' | 'none' | 'quote'
+    mode: 'proposed',     // 'proposed' | 'current'
+    device: 'desktop',    // 'desktop' | 'mobile'
+    mobilePane: 'main',   // 'main' | 'thread'
+    showDiff: true,
+    incomingSeq: 0,
+    main: {
+      unreadIds: new Set(),
+      anchorState: 'idle', // 'idle' | 'anchored' | 'skipped'
+      jumpAnim: null,
+      extraMessages: []
+    },
+    thread: {
+      unreadIds: new Set(),
+      anchorState: 'idle',
+      jumpAnim: null,
+      extraMessages: []
+    }
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const productFrame = $('product-frame');
+  const mainScroller = $('main-scroller');
+  const threadScroller = $('thread-scroller');
+  const mainJumpPill = $('main-jump-pill');
+  const threadJumpPill = $('thread-jump-pill');
+  const threadJumpText = $('thread-jump-text');
+
+  function setTelemetry(receiptMsg) {
+    const labelOf = (s) => {
+      if (state.mode === 'current') return '现行逻辑（直接落底 / 进门即清）';
+      if (s === 'anchored') return 'anchored（已锁定，中途不回跳）';
+      if (s === 'skipped') return 'skipped（沿用原规则 / 显式定位）';
+      return 'idle';
+    };
+    $('tel-main-anchor').textContent = labelOf(state.main.anchorState);
+    $('tel-thread-anchor').textContent = labelOf(state.thread.anchorState);
+    $('tel-main-anchor').className = 'tel-val ' + (state.mode === 'current' ? 'warn' : 'ok');
+    $('tel-thread-anchor').className = 'tel-val ' + (state.mode === 'current' ? 'warn' : 'ok');
+
+    const mainCount = state.main.unreadIds.size;
+    const threadCount = state.thread.unreadIds.size;
+    $('tel-main-unread').textContent = String(mainCount);
+    $('tel-thread-unread').textContent = String(threadCount);
+
+    const badge = $('sidebar-zen-badge');
+    badge.textContent = String(mainCount);
+    badge.classList.toggle('zero', mainCount === 0);
+
+    const threadEntryBadge = document.getElementById('main-thread-entry-badge');
+    if (threadEntryBadge) {
+      threadEntryBadge.textContent = `${threadCount} 条未读`;
+      threadEntryBadge.classList.toggle('zero', threadCount === 0);
+    }
+
+    if (receiptMsg) {
+      $('tel-receipt').textContent = receiptMsg;
+    }
+  }
+
+  function buildMainBaseMessages() {
+    const threadCard = `
+      <button type="button" class="im-thread-entry-btn" id="main-open-thread-btn">
+        <span>▤ 5 条回复</span>
+        <span class="im-thread-entry-unread ${state.thread.unreadIds.size === 0 ? 'zero' : ''}" id="main-thread-entry-badge">${state.thread.unreadIds.size} 条未读</span>
+      </button>`;
+
+    const earlier = [
+      {
+        id: 'm1', self: true, author: 'J', time: '09:10',
+        html: '<p>先帮我把今天主线发布前的回归项和话题里的调研整理一下，下午开会要用。</p>'
+      },
+      {
+        id: 'm2', self: false, author: '禅', time: '09:12',
+        html: '<p>收到，我先核对 iOS 和桌面端的已知边界，同时把多话题切换体验调研放进右侧话题讨论，避免打断主时间线。</p>',
+        extra: threadCard
+      },
+      {
+        id: 'm3', self: true, author: 'J', time: '09:18',
+        html: '<p>好，另外把「个人未读清零」和「对外已读回执」的边界也写清楚，别互相串。</p>'
+      },
+      {
+        id: 'm4', self: false, author: '禅', time: '09:24',
+        html: '<p>明白，这两条路径会在契约和前端状态机里保持正交：主动跳底只清个人未读，不替未露面的消息误发对外已读回执。</p>'
+      }
+    ];
+
+    let unread = [];
+    if (state.scene === 'long') {
+      unread = [
+        {
+          id: 'm5', self: false, author: '禅', time: '09:40', firstUnread: true,
+          html: `
+            <p><strong>本周上线清单（含 iOS 与桌面端回归）已整理完毕</strong></p>
+            <p>先给结论：主会话与侧边话题统一采用「进入时定位到第一条未读顶部」，并且只在进入时执行一次，阅读中途收到刷新或新消息绝不再回跳。</p>
+            <ul>
+              <li><strong>主会话超屏长回复</strong>：不再一进门就被砸到最后两行，也不在打开瞬间把下面还没看到的未读全部清零。</li>
+              <li><strong>弱化未读分隔线</strong>：只保留安静的小号灰字「以下为新消息」和两侧浅细线，首条未读气泡本身不加高亮或描边。</li>
+              <li><strong>渐进收敛个人未读</strong>：随着你向下滚动、消息底边进入视口逐步推进个人未读；也可直接点右下角胶囊一键回底。</li>
+              <li><strong>对外回执隔离</strong>：点击「回到底部」跳过中间未看消息时传 <code>receipt_message_ids: []</code>，不为跳过的消息误发对外已读回执。</li>
+              <li><strong>跨端一致</strong>：Web、Desktop 与 iPhone 保持同一套单向状态机和短未读不留白规则。</li>
+            </ul>
+            <p>下面是三条待你确认的上线前核对项：第一项看灰度节奏，第二项看回滚开关，第三项看旧版客户端向后兼容窗口。</p>
+          `
+        },
+        {
+          id: 'm6', self: false, author: '禅', time: '09:41',
+          html: '<p>补充一下：如果某个会话当前没有未读，或者你是从引用/搜索点进某条历史消息，完全沿用既有规则，不会出现未读分隔线。</p>'
+        },
+        {
+          id: 'm7', self: false, author: '禅', time: '09:42',
+          html: '<p>你可以顺手向下滚看未读逐条收敛，或者直接点右下角胶囊测试回底与中途打断。</p>'
+        }
+      ];
+    } else if (state.scene === 'short') {
+      unread = [
+        {
+          id: 'm5', self: false, author: '禅', time: '09:40', firstUnread: true,
+          html: '<p>两项小检查都过了，打包 SHA 已核对一致。</p>'
+        },
+        {
+          id: 'm6', self: false, author: '禅', time: '09:41',
+          html: '<p>短未读一屏就能看完，分隔线和最新消息同屏显示，底部不强行留白。</p>'
+        }
+      ];
+    } else if (state.scene === 'none') {
+      unread = [
+        {
+          id: 'm5', self: false, author: '禅', time: '09:35',
+          html: '<p>所有未读都已经看过，再次进入时不会出现未读分隔线，沿用既有尾部呈现。</p>'
+        },
+        {
+          id: 'm6', self: true, author: 'J', time: '09:36',
+          html: '<p>收到，这个行为保持原样就行。</p>'
+        }
+      ];
+    } else if (state.scene === 'quote') {
+      earlier[1].explicitTarget = true;
+      unread = [
+        {
+          id: 'm5', self: false, author: '禅', time: '09:40', firstUnread: true,
+          html: '<p>（此处虽有新消息，但你点击了指向 09:12 历史消息的引用/搜索定位链接）</p>'
+        },
+        {
+          id: 'm6', self: false, author: '禅', time: '09:41',
+          html: '<p>显式定位优先跳到 09:12 并保留目标气泡高亮——这与「首条未读气泡不高亮」明确区分。</p>'
+        }
+      ];
+    }
+
+    return [...earlier, ...unread, ...state.main.extraMessages];
+  }
+
+  function buildThreadBaseMessages() {
+    const root = {
+      id: 't0', self: true, author: 'J', time: '09:12', isRoot: true,
+      html: '<p>把上线回归清单的细节讨论放这里聊。现在同时跟进几个话题，点进去常直接落到最底看不到前面的回复，而且话题里上翻后右下角也没有回到底部按钮。</p>'
+    };
+    const earlier = [
+      {
+        id: 't1', self: false, author: '禅', time: '09:14',
+        html: '<p>收到，我把主聊和侧边话题的未读定位、分隔线和回到底部方案整理在下面，方便逐条核对。</p>'
+      },
+      {
+        id: 't2', self: true, author: 'J', time: '09:16',
+        html: '<p>好的，发出来我看一下超屏长回复和短未读两种情况的表现。</p>'
+      }
+    ];
+
+    let unread = [];
+    if (state.scene === 'long') {
+      unread = [
+        {
+          id: 't3', self: false, author: '禅', time: '09:38', firstUnread: true,
+          html: `
+            <p><strong>话题未读定位与右下角回底胶囊要点：</strong></p>
+            <p>之前侧边话题存在两个直接痛点：一是打开瞬间就落到底部并把整串回复上报已读，二是上翻历史或停在未读顶部时，右下角没有回到底部入口。</p>
+            <ul>
+              <li>现在进入有未读的话题会停在第一条未读顶部，上方呈现同样克制的「以下为新消息」分隔线，首条气泡不高亮。</li>
+              <li>下方仍有未读或手动上翻历史时，右下角显示「↓ N 条新消息 / 回到底部」胶囊。</li>
+              <li>点击胶囊后立即隐藏并平滑滚回底部，滚动中途向上滑动会立刻打断不卡死。</li>
+            </ul>
+            <p>这一整条是刻意构造的超屏回复，你可以试着往下滚，或者直接点右下角胶囊体验一键回底。</p>
+          `
+        },
+        {
+          id: 't4', self: false, author: '禅', time: '09:39',
+          html: '<p>另外：话题里如果正在往上翻旧讨论，期间有新回复进来，视口不会被拉回底部，只会把右下角胶囊更新成新的未读数量。</p>'
+        },
+        {
+          id: 't5', self: false, author: '禅', time: '09:40',
+          html: '<p>你可以点顶栏的橙色「＋ 模拟来新消息」验证阅读中途绝不回跳、也不抢滚。</p>'
+        }
+      ];
+    } else if (state.scene === 'short') {
+      unread = [
+        {
+          id: 't3', self: false, author: '禅', time: '09:39', firstUnread: true,
+          html: '<p>侧边话题只有 1 条短未读时，分隔线与最新回复同屏展示，不强行留白。</p>'
+        }
+      ];
+    } else if (state.scene === 'none') {
+      unread = [
+        {
+          id: 't3', self: false, author: '禅', time: '09:30',
+          html: '<p>话题当前无未读，打开时不显示未读分隔线，直接停在最新尾部。</p>'
+        },
+        {
+          id: 't4', self: true, author: 'J', time: '09:32',
+          html: '<p>好，上翻较早回复时右下角仍会浮出「↓ 回到底部」。</p>'
+        }
+      ];
+    } else if (state.scene === 'quote') {
+      earlier[0].explicitTarget = true;
+      unread = [
+        {
+          id: 't3', self: false, author: '禅', time: '09:38', firstUnread: true,
+          html: '<p>引用定位优先跳到 09:14 历史回复并保留目标高亮，不覆盖显式定位。</p>'
+        }
+      ];
+    }
+    return [root, ...earlier, ...unread, ...state.thread.extraMessages];
+  }
+
+  function renderPane(paneKey) {
+    const isMain = paneKey === 'main';
+    const scroller = isMain ? mainScroller : threadScroller;
+    const msgs = isMain ? buildMainBaseMessages() : buildThreadBaseMessages();
+    const showDivider = state.mode === 'proposed' && (state.scene === 'long' || state.scene === 'short' || state.scene === 'quote');
+
+    const parts = [];
+    msgs.forEach((m, idx) => {
+      if (showDivider && m.firstUnread) {
+        parts.push(`
+          <div class="im-unread-divider diff-target diff-active" id="${paneKey}-unread-divider" role="separator">
+            <span class="diff-badge top-left">新增 · 弱化分隔线（无胶囊/无数字）</span>
+            <span class="im-unread-divider-text">以下为新消息</span>
+          </div>
+        `);
+      }
+      const isFirstUnreadProposed = state.mode === 'proposed' && m.firstUnread;
+      const bubbleCls = m.explicitTarget ? 'im-bubble explicit-target-highlight' : 'im-bubble';
+      const firstUnreadDiffAttr = isFirstUnreadProposed
+        ? 'diff-target diff-active'
+        : '';
+      const firstUnreadBadge = isFirstUnreadProposed
+        ? '<span class="diff-badge top-right">确认 · 首条气泡不高亮</span>'
+        : '';
+
+      parts.push(`
+        <div class="im-msg ${m.self ? 'self' : ''}" id="${paneKey}-${m.id}" data-msg-id="${m.id}">
+          <div class="im-avatar ${m.self ? 'user' : 'agent'}">${m.author}</div>
+          <div class="im-msg-col">
+            <div class="im-msg-meta">
+              <strong>${m.author}</strong>
+              <span>${m.time}</span>
+              ${m.isRoot ? '<span>· 根消息</span>' : ''}
+            </div>
+            <div class="${bubbleCls} ${firstUnreadDiffAttr}">
+              ${firstUnreadBadge}
+              ${m.html}
+            </div>
+            ${m.extra || ''}
+          </div>
+        </div>
+      `);
+      if (!isMain && idx === 0) {
+        const replyCount = msgs.length - 1;
+        parts.push(`<div class="im-replies-sep">${replyCount} 条回复</div>`);
+        $('thread-header-sub').textContent = `与 禅 的私聊 · ${replyCount} 条回复`;
+      }
+    });
+
+    scroller.innerHTML = parts.join('');
+
+    if (isMain) {
+      const openThreadBtn = document.getElementById('main-open-thread-btn');
+      if (openThreadBtn) {
+        openThreadBtn.addEventListener('click', () => {
+          if (state.device === 'mobile') {
+            state.mobilePane = 'thread';
+            productFrame.setAttribute('data-mobile-pane', 'thread');
+          }
+          enterPane('thread');
+        });
+      }
+    }
+  }
+
+  function updateDiffMarksUI() {
+    document.body.classList.toggle('show-diff-marks', state.showDiff);
+    const hasUnreadAnchor = state.mode === 'proposed' && (state.scene === 'long' || state.scene === 'short');
+    $('main-anchor-guide').classList.toggle('active', hasUnreadAnchor && state.main.anchorState === 'anchored');
+    $('thread-anchor-guide').classList.toggle('active', hasUnreadAnchor && state.thread.anchorState === 'anchored');
+    $('sidebar-zen-btn').classList.toggle('diff-active', state.mode === 'proposed' && state.scene === 'long');
+    threadJumpPill.classList.toggle('diff-active', state.mode === 'proposed');
+  }
+
+  function distFromBottom(el) {
+    return Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
+  }
+
+  function updateJumpPill(paneKey) {
+    const isMain = paneKey === 'main';
+    const scroller = isMain ? mainScroller : threadScroller;
+    const pill = isMain ? mainJumpPill : threadJumpPill;
+    const pane = state[paneKey];
+
+    // Current baseline: side thread has NO back-to-bottom pill at all!
+    if (!isMain && state.mode === 'current') {
+      pill.classList.remove('show');
+      return;
+    }
+
+    const dist = distFromBottom(scroller);
+    const count = pane.unreadIds.size;
+    const shouldShow = dist > 28 || count > 0;
+    if (!shouldShow) {
+      pill.classList.remove('show');
+      return;
+    }
+
+    const label = count > 0 ? `↓ ${count} 条新消息` : '↓ 回到底部';
+    if (isMain) {
+      pill.textContent = label;
+    } else {
+      threadJumpText.textContent = label;
+    }
+    pill.classList.add('show');
+  }
+
+  function checkProgressiveRead(paneKey) {
+    if (state.mode === 'current') return;
+    const isMain = paneKey === 'main';
+    const scroller = isMain ? mainScroller : threadScroller;
+    const pane = state[paneKey];
+    if (pane.unreadIds.size === 0) return;
+
+    const scRect = scroller.getBoundingClientRect();
+    let clearedAny = [];
+    for (const id of [...pane.unreadIds]) {
+      const node = document.getElementById(`${paneKey}-${id}`);
+      if (!node) continue;
+      const r = node.getBoundingClientRect();
+      // Bottom edge entered viewport -> personal unread advances monotonically
+      if (r.bottom <= scRect.bottom + 8) {
+        pane.unreadIds.delete(id);
+        clearedAny.push(id);
+      }
+    }
+    if (clearedAny.length > 0) {
+      const scope = isMain ? '主聊' : '话题';
+      setTelemetry(`${scope}底边可见推进个人未读（已读 ${clearedAny.join(', ')}，对外回执仅限真实可见条）`);
+    }
+  }
+
+  function cancelJump(paneKey) {
+    const pane = state[paneKey];
+    if (pane.jumpAnim != null) {
+      cancelAnimationFrame(pane.jumpAnim);
+      pane.jumpAnim = null;
+      setTelemetry(`${paneKey === 'main' ? '主聊' : '话题'}回底滚动已被用户主动上滑打断`);
+    }
+  }
+
+  function smoothJumpToBottom(paneKey) {
+    const isMain = paneKey === 'main';
+    const scroller = isMain ? mainScroller : threadScroller;
+    const pill = isMain ? mainJumpPill : threadJumpPill;
+    const pane = state[paneKey];
+    cancelJump(paneKey);
+    pill.classList.remove('show');
+
+    const startTop = scroller.scrollTop;
+    const targetTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const distance = targetTop - startTop;
+    const hadSkippedUnread = pane.unreadIds.size > 0;
+
+    // Very long distance jumps directly to prevent empty scroll gaps
+    if (distance <= 4 || distance > scroller.clientHeight * 3.5) {
+      scroller.scrollTop = targetTop;
+      pane.unreadIds.clear();
+      setTelemetry(
+        hadSkippedUnread
+          ? `${isMain ? '主聊' : '话题'}点击回底清个人未读（receipt_message_ids: []，不为跳过消息误发已读回执）`
+          : `${isMain ? '主聊' : '话题'}已回到底部`
+      );
+      updateJumpPill(paneKey);
+      return;
+    }
+
+    const duration = Math.min(520, Math.max(240, distance * 0.45));
+    const startTime = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      scroller.scrollTop = startTop + distance * eased;
+      if (t < 1) {
+        pane.jumpAnim = requestAnimationFrame(step);
+      } else {
+        pane.jumpAnim = null;
+        scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        pane.unreadIds.clear();
+        setTelemetry(
+          hadSkippedUnread
+            ? `${isMain ? '主聊' : '话题'}点击回底落定，清个人未读（receipt_message_ids: []，不误发对外回执）`
+            : `${isMain ? '主聊' : '话题'}已回到底部`
+        );
+        updateJumpPill(paneKey);
+      }
+    };
+    pane.jumpAnim = requestAnimationFrame(step);
+  }
+
+  function initUnreadSets() {
+    state.main.extraMessages = [];
+    state.thread.extraMessages = [];
+    state.incomingSeq = 0;
+
+    if (state.scene === 'long') {
+      state.main.unreadIds = new Set(['m5', 'm6', 'm7']);
+      state.thread.unreadIds = new Set(['t3', 't4', 't5']);
+    } else if (state.scene === 'short') {
+      state.main.unreadIds = new Set(['m5', 'm6']);
+      state.thread.unreadIds = new Set(['t3']);
+    } else if (state.scene === 'none') {
+      state.main.unreadIds = new Set();
+      state.thread.unreadIds = new Set();
+    } else if (state.scene === 'quote') {
+      state.main.unreadIds = new Set(['m5', 'm6']);
+      state.thread.unreadIds = new Set(['t3']);
+    }
+  }
+
+  function enterPane(paneKey) {
+    const isMain = paneKey === 'main';
+    const scroller = isMain ? mainScroller : threadScroller;
+    const pane = state[paneKey];
+    cancelJump(paneKey);
+
+    // Current baseline: always jumps straight to bottom and clears unread immediately on enter
+    if (state.mode === 'current') {
+      pane.anchorState = 'skipped';
+      scroller.scrollTop = scroller.scrollHeight;
+      pane.unreadIds.clear();
+      updateJumpPill(paneKey);
+      updateDiffMarksUI();
+      setTelemetry('现行行为：进门直接落底，所有未读瞬间清零');
+      return;
+    }
+
+    // Scene 4: explicit quote/search locate takes priority over first-unread
+    if (state.scene === 'quote') {
+      pane.anchorState = 'skipped';
+      const targetId = isMain ? 'main-m2' : 'thread-t1';
+      const el = document.getElementById(targetId);
+      if (el) {
+        scroller.scrollTop = Math.max(0, el.offsetTop - 24);
+      }
+      updateJumpPill(paneKey);
+      updateDiffMarksUI();
+      setTelemetry('显式引用/搜索定位优先：跳至目标历史消息并保留目标高亮');
+      return;
+    }
+
+    // Scene 3: no unread -> stay at tail
+    if (state.scene === 'none' || pane.unreadIds.size === 0) {
+      pane.anchorState = 'skipped';
+      scroller.scrollTop = scroller.scrollHeight;
+      updateJumpPill(paneKey);
+      updateDiffMarksUI();
+      setTelemetry('无未读：不展示分隔线，沿用原恢复/尾部呈现');
+      return;
+    }
+
+    // Proposed Unit 1: entry-once anchor to first unread top (showing quiet divider above)
+    const divider = document.getElementById(`${paneKey}-unread-divider`);
+    if (divider) {
+      const targetTop = Math.max(0, divider.offsetTop - 12);
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      // Naturally clamped to maxTop -> short unread never forces artificial blank space!
+      scroller.scrollTop = Math.min(targetTop, maxTop);
+    }
+    pane.anchorState = 'anchored';
+    // Only clear unread messages whose bottom edge is genuinely visible in viewport
+    checkProgressiveRead(paneKey);
+    updateJumpPill(paneKey);
+    updateDiffMarksUI();
+    if (state.scene === 'long') {
+      setTelemetry('进门定位到首条未读顶部（仅执行一次）；下方仍有未读，未进门全清');
+    } else if (state.scene === 'short') {
+      setTelemetry('短未读一屏完整可见：分隔线与最新消息同屏，底部无强行留白');
+    }
+  }
+
+  function resetScene() {
+    initUnreadSets();
+    renderPane('main');
+    renderPane('thread');
+    requestAnimationFrame(() => {
+      enterPane('main');
+      enterPane('thread');
+    });
+  }
+
+  function simulateIncomingMessage() {
+    state.incomingSeq += 1;
+    const seq = state.incomingSeq;
+    const timeStr = `09:${String(42 + seq).padStart(2, '0')}`;
+
+    ['main', 'thread'].forEach((paneKey) => {
+      const scroller = paneKey === 'main' ? mainScroller : threadScroller;
+      const pane = state[paneKey];
+      const prevTop = scroller.scrollTop;
+      const wasAtBottom = distFromBottom(scroller) <= 24;
+      const newId = `inc_${seq}`;
+
+      pane.extraMessages.push({
+        id: newId,
+        self: false,
+        author: '禅',
+        time: timeStr,
+        html: `<p>【模拟新消息 #${seq}】验证阅读中途收到新消息：不会再次跳回第一条未读，上翻时也不会强行拉走当前视口。</p>`
+      });
+      if (!wasAtBottom) {
+        pane.unreadIds.add(newId);
+      }
+      renderPane(paneKey);
+
+      if (wasAtBottom) {
+        scroller.scrollTop = scroller.scrollHeight;
+      } else {
+        // Strictly preserve reading position — NEVER re-anchor, NEVER yank to bottom!
+        scroller.scrollTop = prevTop;
+      }
+      updateJumpPill(paneKey);
+    });
+
+    updateDiffMarksUI();
+    setTelemetry(`已到达模拟新消息 #${seq}：未触发二次回跳，未拉走当前阅读位置`);
+  }
+
+  // User scroll handlers (including mid-flight jump interruption)
+  ['main', 'thread'].forEach((paneKey) => {
+    const scroller = paneKey === 'main' ? mainScroller : threadScroller;
+    scroller.addEventListener('wheel', (e) => {
+      if (e.deltaY < 0) cancelJump(paneKey);
+    }, { passive: true });
+    scroller.addEventListener('touchstart', () => cancelJump(paneKey), { passive: true });
+    scroller.addEventListener('scroll', () => {
+      checkProgressiveRead(paneKey);
+      updateJumpPill(paneKey);
+    }, { passive: true });
+  });
+
+  mainJumpPill.addEventListener('click', () => smoothJumpToBottom('main'));
+  threadJumpPill.addEventListener('click', () => smoothJumpToBottom('thread'));
+  $('sidebar-zen-btn').addEventListener('click', () => {
+    if (state.device === 'mobile') {
+      state.mobilePane = 'main';
+      productFrame.setAttribute('data-mobile-pane', 'main');
+    }
+    resetScene();
+  });
+  $('mobile-back-btn').addEventListener('click', () => {
+    state.mobilePane = 'main';
+    productFrame.setAttribute('data-mobile-pane', 'main');
+  });
+
+  // Review Topbar Controls
+  $('toggle-brief-btn').addEventListener('click', () => {
+    const brief = $('decision-brief');
+    const collapsed = brief.classList.toggle('collapsed');
+    $('toggle-brief-btn').textContent = collapsed ? '展开决策说明 ▾' : '收起决策说明 ▴';
+    $('toggle-brief-btn').setAttribute('aria-expanded', String(!collapsed));
+  });
+
+  $('toggle-diff-marks').addEventListener('change', (e) => {
+    // Purely visual class toggle: ZERO layout reflow, ZERO scrollTop/state reset!
+    state.showDiff = Boolean(e.target.checked);
+    updateDiffMarksUI();
+  });
+
+  $('scene-nav').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-scene]');
+    if (!btn) return;
+    state.scene = btn.dataset.scene;
+    $('scene-nav').querySelectorAll('[data-scene]').forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    resetScene();
+  });
+
+  $('mode-seg').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mode]');
+    if (!btn) return;
+    state.mode = btn.dataset.mode;
+    $('mode-seg').querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+    resetScene();
+  });
+
+  $('device-seg').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-device]');
+    if (!btn) return;
+    state.device = btn.dataset.device;
+    $('device-seg').querySelectorAll('[data-device]').forEach((b) => b.classList.toggle('active', b === btn));
+    productFrame.classList.toggle('mobile-view', state.device === 'mobile');
+    productFrame.setAttribute('data-mobile-pane', state.mobilePane);
+    requestAnimationFrame(() => {
+      enterPane('main');
+      enterPane('thread');
+    });
+  });
+
+  $('btn-reenter').addEventListener('click', () => resetScene());
+  $('btn-incoming').addEventListener('click', () => simulateIncomingMessage());
+  $('btn-reset').addEventListener('click', () => {
+    state.mode = 'proposed';
+    $('mode-seg').querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === 'proposed'));
+    resetScene();
+  });
+
+  // Initial mount
+  resetScene();
+})();
+</script>
+</body>
+</html>

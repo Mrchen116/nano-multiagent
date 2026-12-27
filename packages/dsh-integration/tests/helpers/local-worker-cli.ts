@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cliFixturePath, writeCliFixture } from '../../../../tests/cli-fixture.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -39,7 +40,7 @@ export async function fakeCli(
       fs.appendFileSync('frames', line+'\\n');
       ${code}
     });`;
-  await writeFile(join(cwd, runtime === 'antigravity' ? 'agy' : runtime), script, { mode: 0o755 });
+  writeCliFixture(join(cwd, runtime === 'antigravity' ? 'agy' : runtime), script);
   return (cli = await openCliWorker({
     runtime,
     cwd,
@@ -61,7 +62,7 @@ export async function frames() {
 }
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'nano-cli-protocol-'));
-  vi.stubEnv('PATH', `${cwd}:${process.env.PATH}`);
+  vi.stubEnv('PATH', cliFixturePath(cwd));
   vi.clearAllMocks();
 });
 afterEach(async () => {

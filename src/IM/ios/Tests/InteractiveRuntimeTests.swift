@@ -33,11 +33,11 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testGroupConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
         let (runtime, transport) = try await makeRuntime()
-        runtime.chat.conversations = [Conversation(
+        runtime.chat.inbox.projectList([Conversation(
             id: "chat", title: "Chat", participants: [], participant_ids: ["viewer"], type: "group",
             owner_id: "viewer", creator_id: "viewer", is_pinned: false, is_muted: false,
             unread_count: 0, created_at: "now"
-        )]
+        )])
         await runtime.load()
         await transport.setConflict(true)
         runtime.edit(try XCTUnwrap(find("Input", runtime.root)), form: nil, value: .string("45"))
@@ -89,28 +89,28 @@ final class InteractiveRuntimeTests: XCTestCase {
         let source = "$draft = \"Initial\"\nroot = Stack([TextArea(\"body\", \"\", 4, null, $draft), Button(\"Adopt\", @ComposeMessage(\"chat\", $draft))])"
         let (runtime, transport) = try await makeRuntime(source: source)
         await runtime.load()
-        runtime.chat.drafts["chat"] = "Existing"
-        runtime.chat.attachments["chat"] = [ChatAttachment(url: "/old.png")]
+        runtime.chat.composer.drafts["chat"] = "Existing"
+        runtime.chat.uploads.attachments["chat"] = [ChatAttachment(url: "/old.png")]
         runtime.edit(try XCTUnwrap(find("TextArea", runtime.root)), form: nil, value: .string("Edited"))
         runtime.activate(try XCTUnwrap(find("Button", runtime.root)), form: nil)
         for _ in 0..<100 where runtime.busy { try await Task.sleep(for: .milliseconds(10)) }
         let request = try XCTUnwrap(runtime.pendingCompose, runtime.error ?? "Expected replacement choice")
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Existing")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Existing")
         XCTAssertEqual(runtime.state["$draft"], .string("Edited"))
         // Cancel retains both sides; a second click can explicitly replace.
         runtime.pendingCompose = nil
-        XCTAssertEqual(runtime.chat.attachments["chat"]?.count, 1)
+        XCTAssertEqual(runtime.chat.uploads.attachments["chat"]?.count, 1)
         try await runtime.compose(request.target, text: request.text)
         await runtime.replaceCompose(try XCTUnwrap(runtime.pendingCompose))
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Edited")
-        XCTAssertEqual(runtime.chat.attachments["chat"], [])
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Edited")
+        XCTAssertEqual(runtime.chat.uploads.attachments["chat"], [])
         XCTAssertEqual(runtime.chat.composeRequest?.target, "chat")
         XCTAssertFalse(runtime.submitted)
         let sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
         await transport.setCanInteract(false)
         do { try await runtime.compose("chat", text: "Rejected"); XCTFail("Expired source accepted") } catch {}
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Edited")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Edited")
         await transport.setCanInteract(true)
         await transport.setTargetWritable(false)
         do { try await runtime.compose("chat", text: "Denied"); XCTFail("Read-only target accepted") } catch {}
@@ -313,7 +313,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         let rows = try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("conversation_messages"), "args": .object([:])]), generation: generation)
         XCTAssertEqual(rows, .array([]))
         _ = try await runtime.webRequest(.object(["type": .string("action"), "event": .object(["type": .string("ComposeMessage"), "params": .object(["target": .string("chat"), "text": .string("会议草稿")])])]), generation: generation)
-        XCTAssertEqual(runtime.chat.drafts["chat"], "会议草稿")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "会议草稿")
         var sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
         _ = try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("continue_conversation"), "args": .object(["message": .string("安排评审"), "context": .object(["kind": .string("meeting")])])]), generation: generation)
@@ -427,7 +427,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNotEqual(runtime.presentationLease, firstLease)
         let reads = await transport.draftReads
         XCTAssertEqual(reads, 1)
-        runtime.chat.checkingAccess.insert(runtime.message.conversation_id)
+        runtime.chat.access.beginChecking(runtime.message.conversation_id)
         XCTAssertFalse(runtime.acceptsPresentation(generation))
         XCTAssertNil(entry.webView())
         cache.clear()
@@ -519,10 +519,10 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testReplacingAGroupCardKeepsTheConflictOnTheOriginalDraft() async throws {
         let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
-        await initial.chat.inspectConversation("chat")
-        var group = try XCTUnwrap(initial.chat.inspectedConversation)
+        await initial.chat.conversationUpdates.inspectConversation("chat")
+        var group = try XCTUnwrap(initial.chat.inbox.inspectedConversation)
         group.type = "group"
-        initial.chat.inspectedConversation = group
+        initial.chat.inbox.showDetail(group)
         await initial.load()
         let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
                                        "state": .object(["choice": .string("local")])])
@@ -542,6 +542,31 @@ final class InteractiveRuntimeTests: XCTestCase {
         await replacement.load()
         XCTAssertTrue(replacement.loaded)
         XCTAssertNil(drafts.failure("chat", messageID: "card"))
+    }
+
+    func testWebKitRoutesCardLinkThroughNativeChatWithoutReplacingTheCard() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Title("项目评审"), Text("[查看会议消息](/chat/c_a3lezz?message_id=m1)")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        var opened: [URL] = []
+        runtime.openURL = { opened.append($0) }
+        let (view, coordinator, window) = mount(runtime)
+        defer { window.isHidden = true; InteractiveWebContent.stop(view); runtime.leave(); _ = coordinator }
+        try await waitFor(view, "document.querySelector('a')?.innerText.includes('查看会议消息')")
+        let page = try XCTUnwrap(view.url)
+        _ = try await view.evaluateJavaScript("document.querySelector('a').click()")
+        for _ in 0..<100 where opened.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://im.example.test/chat/c_a3lezz?message_id=m1"])
+        XCTAssertEqual(view.url, page)
+        let visible = try await view.evaluateJavaScript("document.querySelector('a')?.innerText.includes('查看会议消息')")
+        XCTAssertEqual(visible as? Bool, true)
+
+        // A main-frame navigation outside the bundled document must be refused
+        // by WebKit's actual delegate, including builds with strict concurrency.
+        view.load(URLRequest(url: try XCTUnwrap(URL(string: "about:blank"))))
+        for _ in 0..<100 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(view.isLoading)
+        XCTAssertEqual(view.url, page)
+        XCTAssertEqual(opened.count, 1)
     }
 
     func testOpenURLSupportsSafeRelativeIMPathsAndRejectsUnsafeSchemes() async throws {
@@ -595,11 +620,28 @@ final class InteractiveRuntimeTests: XCTestCase {
     }
 
     private func waitFor(_ view: WKWebView, _ expression: String) async throws {
+        let started = ContinuousClock.now
+        var loadingPolls = 0
+        var scriptErrors = 0
+        var lastError = "none"
         for _ in 0..<300 {
-            if (try? await view.evaluateJavaScript(expression)) as? Bool == true { return }
+            if view.isLoading { loadingPolls += 1 }
+            do {
+                if try await view.evaluateJavaScript(expression) as? Bool == true { return }
+            } catch {
+                scriptErrors += 1
+                let failure = error as NSError
+                lastError = "\(failure.domain)/\(failure.code)"
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTFail("WebKit did not satisfy: \(expression)")
+        // Keep the same assertion budget. Never dump card text, URLs or bridge payloads.
+        XCTFail("""
+            WebKit did not satisfy: \(expression)
+            elapsed=\(started.duration(to: .now)) attached=\(view.window != nil) loading=\(view.isLoading) \
+            loadingPolls=\(loadingPolls)/300 progress=\(view.estimatedProgress) \
+            scriptErrors=\(scriptErrors) lastError=\(lastError)
+            """)
         throw NSError(domain: "InteractiveWebTest", code: 1)
     }
 

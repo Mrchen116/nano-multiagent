@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import {expect, it} from 'vitest';
+import {configurationDisplay} from '../src/agent-settings.js';
 import {registerControlRoutes} from '../src/control-routes.js';
 import {fixture, connectFixtureGateway} from './control-fixture.js';
 
@@ -83,4 +84,40 @@ it('validates initial ROLE at creation and keeps retired instructions out of pub
       expect(value).not.toHaveProperty('initial_role');
     }
   } finally {await app.close();}
+});
+
+it('normalizes legacy nano-pa-ecosystem denylist to nano-ecosystem across mirror reads and settings display without ghost entries', async () => {
+  const f = fixture();
+  const app = Fastify();
+  f.db.prepare("UPDATE agent_profiles SET work_mode='global', skills_json='[\"nano-pa-ecosystem\",\"blocked\"]', skills_selection_mode='explicit_denylist' WHERE agent_id='a'").run();
+  registerControlRoutes(app, f.ctx);
+  try {
+    const response = await app.inject({ url: '/im/v1/agents/a/config?source=mirror', headers: { authorization: 'Bearer token' } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ skills: ['nano-ecosystem', 'blocked'], skills_selection_mode: 'explicit_denylist' });
+
+    const profile = f.db.prepare("SELECT * FROM agent_profiles WHERE agent_id='a'").get() as Record<string, any>;
+    const display = configurationDisplay(
+      profile,
+      {
+        skills: [
+          { name: 'nano-ecosystem', description: 'Unified ecosystem', source_group: 'global', default_on: true },
+          { name: 'blocked', description: 'Blocked skill', source_group: 'global', default_on: true },
+          { name: 'lark-doc', description: 'Agent private skill', source_group: 'workspace', default_on: true },
+        ],
+        tools: [],
+        models: [],
+        features: [],
+      },
+      true,
+    );
+    expect(display.skills).toEqual([
+      { name: 'nano-ecosystem', description: 'Unified ecosystem', source_group: 'global', enabled: false, source: 'explicit' },
+      { name: 'blocked', description: 'Blocked skill', source_group: 'global', enabled: false, source: 'explicit' },
+      { name: 'lark-doc', description: 'Agent private skill', source_group: 'workspace', enabled: true, source: 'discovered' },
+    ]);
+    expect(display.skills.some((s: any) => s.name === 'nano-pa-ecosystem')).toBe(false);
+  } finally {
+    await app.close();
+  }
 });

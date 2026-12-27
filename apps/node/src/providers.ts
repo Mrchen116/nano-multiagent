@@ -210,7 +210,6 @@ export function providerProfiles(config: NodeConfigurationFile["llm"]) {
       // Only unmarked, file-configured loopback routes need a startup placeholder.
       // Interactive setup writes a native record even for a keyless service (false).
       provider.credential_stored === undefined &&
-      protocol !== "google-generative-ai" &&
       ["127.0.0.1", "localhost", "[::1]"].includes(
         new URL(provider.base_url!).hostname,
       )

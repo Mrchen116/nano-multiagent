@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_DREAMING_SCHEDULE, isHumanProposalDecision } from '@nano/product-contracts';
+import { DEFAULT_DREAMING_SCHEDULE } from '@nano/product-contracts';
 import { definitionsForRole, effectiveCapabilityFeatures } from '@nano/product-contracts/capabilities';
+import {
+  canonicalDreamingTimeZone,
+  combineDreamingHandoffs,
+  computeDreamingNightlyStatus,
+  cycleSlotKey,
+  DREAMING_MAX_INTEGRATED_TASK_IDS,
+  evaluateDreamingTiming,
+  isHumanTaskRecord,
+  isInitialSeedMemory,
+  mergeDreamingScheduleHandoff,
+  nextDreamingRetryAt,
+  resolveInitialDreamingCycles,
+  shouldDeferLowVolumeCycle,
+  type DreamingHandoffSnapshot,
+  type DreamingNightlyStatus,
+} from '@nano/cli-runtime';
 import { lstat, mkdir, readFile, realpath, writeFile, readdir, chmod, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -16,12 +32,12 @@ import type { DocumentMemory } from './document-memory.js';
 import { MemorySources, commitSourceRange, selectChildMaterial, renderSessionMaterials, type ChildMaterial, type CycleTarget, type FrozenBatch } from './memory-sources.js';
 import { dreamingDomain, dreamingStageTitles, type DreamingOwner, type DreamingPendingTaskContext, type DreamingRun, type TaskSummary } from './dreaming-state.js';
 import {
-  legacyInitialSeedMarker,
-  memoryInitialSeedMarker,
   proactivityPolicyLimit,
   type MemoryDocuments,
 } from './memory-documents.js';
+export { isInitialSeedMemory };
 import { MEMORY_INDEX_FILENAME } from './memory-index.js';
+import { sameCanonicalPath } from './role-document.js';
 import { atomicWrite } from './files.js';
 import { runDreamingAgent, memoryDigest } from './dreaming-agent.js';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
@@ -30,65 +46,57 @@ import { assertDreamingSources, sourceDirectory } from './dreaming-history.js';
 import type {} from '../product-bridge.js';
 import type {} from '../trajectory-runs.js';
 
+export const DEFAULT_DREAMING_TIMEOUT_MS = 60 * 60 * 1000;
+const DREAMING_TIMEOUT_CODE = 'dreaming_timeout';
+const DEFAULT_DREAMING_ABORT_GRACE_MS = 5_000;
+
+function positiveMs(raw: number | undefined, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+async function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const task = promise.catch(() => {});
+  await Promise.race([
+    task,
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
 interface Options {
   childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined>;
   configOf(agent: Agent): AgentConfiguration | undefined; configs: Map<string, AgentConfiguration>; bindings: Map<string, SessionBinding>;
   held?(agentId: string): boolean; notify(): void;
   timeZone?(): string;
   resolveSession?(sessionId: string): Promise<Agent>;
+  /** Maximum wall-clock duration for one Dreaming run before aborting and releasing locks (default 1 hour). */
+  timeoutMs?: number;
+  /** Grace window after timeout abort for teardown before force-releasing locks (default min(5s, max(50ms, timeoutMs))). */
+  abortGraceMs?: number;
 }
-interface Active { automatic: boolean; controller: AbortController; promise: Promise<unknown>; handle?: AgentHandle }
+interface Active {
+  automatic: boolean;
+  controller: AbortController;
+  promise: Promise<unknown>;
+  handle?: AgentHandle;
+  run?: DreamingRun;
+  childRun?: DreamingRun;
+  childWork?: Active;
+  completedRunIds?: string[];
+  maintenanceIds?: Set<string>;
+  timedOut?: boolean;
+  timeoutError?: Error;
+  ownerFailureRecorded?: boolean;
+  childRunPublished?: boolean;
+  runPublished?: boolean;
+  finalized?: boolean;
+}
 const key = (id: string) => Buffer.from(id).toString('base64url');
-const retryDelays = [300000, 1800000, 7200000];
 const summaryKey = (agentId: string, sessionId: string) => key(`${agentId}:${sessionId}`);
-
-function canonicalTimeZone(raw?: string): string {
-  for (const candidate of [raw, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC']) {
-    if (!candidate) continue;
-    try { return new Intl.DateTimeFormat('en-US', { timeZone: candidate }).resolvedOptions().timeZone; }
-    catch { /* Ignore malformed zone strings and fall back to host timezone. */ }
-  }
-  return 'UTC';
-}
-
-function localCalendarParts(ms: number, timeZone: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
-  const hour = get('hour');
-  return { year: get('year'), month: get('month'), day: get('day'), hour: hour === 24 ? 0 : hour, minute: get('minute'), second: get('second') };
-}
-
-function zonedOffsetMs(ms: number, timeZone: string): number {
-  const p = localCalendarParts(ms, timeZone);
-  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
-}
-
-function zonedLocalToUtcMs(dateKey: string, hour: number, timeZone: string): number {
-  const [year, month, day] = dateKey.split('-').map(Number) as [number, number, number];
-  const naive = Date.UTC(year, month - 1, day, hour, 0, 0);
-  const first = naive - zonedOffsetMs(naive, timeZone);
-  return naive - zonedOffsetMs(first, timeZone);
-}
-
-function shiftDateKey(dateKey: string, days: number): string {
-  const [year, month, day] = dateKey.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
-}
-
-function cycleSlotKey(ms: number, timeZone: string, anchorHour: number): string {
-  const p = localCalendarParts(ms, timeZone);
-  const dayShift = p.hour < anchorHour ? -1 : 0;
-  return new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift)).toISOString().slice(0, 10);
-}
-
-function daysBetweenDateKeys(olderKey: string, newerKey: string): number {
-  const [y1, m1, d1] = olderKey.split('-').map(Number) as [number, number, number];
-  const [y2, m2, d2] = newerKey.split('-').map(Number) as [number, number, number];
-  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
-}
 
 function textBlocksToString(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -114,32 +122,6 @@ function parseJsonObject(value: unknown): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-function isHumanTaskRecord(text: string): boolean {
-  return text.split('\n').some(line=>{
-    const event=parseJsonObject(line.trim());
-    return !!event && isHumanProposalDecision(event);
-  });
-}
-
-/** Determine whether a memory repository still holds only its initial empty seed.
- *
- * Ignores `MEMORY.md`, `knowledge/proactivity-signals.md`, and host-managed `_index.md`,
- * and recognizes both current and legacy initial seed markers.
- */
-export async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
-  if (await library.entryIssue()) return true;
-  const versions = await library.versions();
-  if (
-    Object.keys(versions).some(
-      path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md' && path !== MEMORY_INDEX_FILENAME,
-    )
-  ) {
-    return false;
-  }
-  const entry = await readFile(join(library.root, 'MEMORY.md'), 'utf8').catch(() => '');
-  return !entry.trim() || entry.includes(memoryInitialSeedMarker) || entry.includes(legacyInitialSeedMarker);
 }
 
 /** Estimate substantive conversational/reply tokens across frozen units, excluding protocol check shells. */
@@ -300,60 +282,87 @@ export class Dreaming {
   }
 
   /** Report whether the current 03:00 nightly slot has completed, plus retry bounds for proactive_nightly gating. */
-  async nightlyStatus(agentId: string, now = this.now()): Promise<{ completed: boolean; failures: number; retryAt?: number; nightWindowEndAt: number }> {
+  async nightlyStatus(agentId: string, now = this.now()): Promise<DreamingNightlyStatus> {
     const tz = this.effectiveTimeZone();
     const config = this.configuration(agentId);
-    const anchorHour = config?.knowledge?.dreaming?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-    const currentSlot = cycleSlotKey(now, tz, anchorHour);
-    const nightWindowEndAt = zonedLocalToUtcMs(currentSlot, 6, tz);
-    if (!config || config.knowledge?.memoryMode === 'legacy' || config.features?.dreaming === false) {
-      return { completed: true, failures: 0, nightWindowEndAt };
-    }
-    const owner = await this.owner(config);
+    const enabled = Boolean(config && config.knowledge?.memoryMode !== 'legacy' && config.features?.dreaming !== false);
+    const owner = enabled && config ? await this.owner(config) : undefined;
+    return computeDreamingNightlyStatus({
+      enabled,
+      active: this.active.has(agentId),
+      settings: config?.knowledge?.dreaming,
+      state: owner,
+      nowMs: now,
+      timeZone: tz,
+    });
+  }
+
+  /** Export persisted cycle and task-dedup metadata for a `DSH -> CLI` runtime hot-switch. */
+  async exportHandoff(agentId: string): Promise<DreamingHandoffSnapshot | null> {
+    const saved = await this.ownerState(agentId);
+    if (!saved) return null;
     return {
-      completed: !this.active.has(agentId) && owner.lastCompletedCycle === currentSlot,
-      failures: owner.failures,
-      retryAt: owner.retryAt,
-      nightWindowEndAt,
+      ...(saved.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: saved.lastSuccessAutomatic } : {}),
+      ...(saved.lastCompletedCycle !== undefined ? { lastCompletedCycle: saved.lastCompletedCycle } : {}),
+      ...(saved.lastConsolidatedCycle !== undefined ? { lastConsolidatedCycle: saved.lastConsolidatedCycle } : {}),
+      ...(saved.integratedTaskContextIds?.length ? { integratedTaskContextIds: [...saved.integratedTaskContextIds] } : {}),
     };
+  }
+
+  /** Merge incoming `CLI -> DSH` handoff metadata without resetting protocol-2 stream progress. */
+  async importHandoff(agentId: string, snapshot: DreamingHandoffSnapshot): Promise<{ merged: boolean }> {
+    const config = this.configuration(agentId);
+    if (!config) return { merged: false };
+    const current = await this.owner(config, snapshot);
+    const merged = mergeDreamingScheduleHandoff(current, snapshot);
+    Object.assign(current, merged);
+    if (merged.retryAt === undefined) delete current.retryAt;
+    await this.saveOwner(agentId, current);
+    return { merged: true };
   }
 
   private effectiveTimeZone(): string {
-    return canonicalTimeZone(this.options.timeZone?.());
+    return canonicalDreamingTimeZone(this.options.timeZone?.());
   }
 
   private automaticTiming(config: AgentConfiguration, owner: DreamingOwner, now = this.now()) {
-    const settings = config.knowledge?.dreaming;
-    const quietAt = (this.lastActivity.get(config.agentId) ?? owner.activationAt) + (settings?.quietMs ?? DEFAULT_DREAMING_SCHEDULE.quietMs);
-    if (settings?.intervalMs !== undefined) {
-      return {
-        dueAt: Math.max(owner.retryAt ?? 0, (owner.lastSuccessAutomatic ?? owner.activationAt) + settings.intervalMs),
-        quietAt,
-        explicitInterval: true,
-      };
-    }
-    const tz = this.effectiveTimeZone();
-    const anchorHour = settings?.nightlyHour ?? DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-    const currentSlot = cycleSlotKey(now, tz, anchorHour);
-    const completedSlot = owner.lastCompletedCycle ?? cycleSlotKey(owner.lastSuccessAutomatic ?? owner.activationAt, tz, anchorHour);
-    let targetSlot: string;
-    if (completedSlot >= currentSlot) {
-      targetSlot = shiftDateKey(completedSlot, 1);
-    } else {
-      const nextUnfinished = shiftDateKey(completedSlot, 1);
-      // In evaluation step-wise progression now sits inside completedSlot; on real wake-from-sleep now is already in currentSlot.
-      targetSlot = now >= zonedLocalToUtcMs(currentSlot, anchorHour, tz) ? currentSlot : nextUnfinished;
-    }
-    return {
-      dueAt: Math.max(owner.retryAt ?? 0, zonedLocalToUtcMs(targetSlot, anchorHour, tz)),
-      quietAt,
-      explicitInterval: false,
-    };
+    return evaluateDreamingTiming({
+      settings: config.knowledge?.dreaming,
+      state: owner,
+      lastActivityAt: this.lastActivity.get(config.agentId),
+      nowMs: now,
+      timeZone: this.effectiveTimeZone(),
+    });
   }
 
   get busy() { return this.active.size > 0; }
   private configuration(agentId: string) { return [...this.options.configs.values()].find(config => config.agentId === agentId); }
-  private async owner(config: AgentConfiguration): Promise<DreamingOwner> {
+  private async resolveAgentHome(config: AgentConfiguration): Promise<string | undefined> {
+    if (config.agentHome) return config.agentHome;
+    if (typeof this.documents?.forConfig === 'function') {
+      return (await this.documents.forConfig(config)).agentHome;
+    }
+    return undefined;
+  }
+  private async readColdHandoff(
+    agentHome: string | undefined,
+  ): Promise<{ path: string; snapshot: DreamingHandoffSnapshot | null } | null> {
+    if (!agentHome) return null;
+    const handoffPath = join(agentHome, 'maintenance/dreaming-handoff.json');
+    let parsed: DreamingHandoffSnapshot | undefined;
+    try {
+      parsed = JSON.parse(await readFile(handoffPath, 'utf8')) as DreamingHandoffSnapshot;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    return { path: handoffPath, snapshot: parsed && typeof parsed === 'object' ? parsed : null };
+  }
+  private async clearColdHandoff(handoffPath: string | undefined): Promise<void> {
+    if (!handoffPath) return;
+    await rm(handoffPath, { force: true }).catch(() => {});
+  }
+  private async owner(config: AgentConfiguration, incomingHandoff?: DreamingHandoffSnapshot): Promise<DreamingOwner> {
     const existing = this.owners.get(config.agentId); if (existing) return existing;
     const promise = (async () => {
       const tz = this.effectiveTimeZone();
@@ -369,29 +378,59 @@ export class Dreaming {
           saved.lastConsolidatedCycle = saved.lastCompletedCycle;
           dirtyOwner = true;
         }
+        const agentHome = await this.resolveAgentHome(config);
+        const cold = await this.readColdHandoff(agentHome);
+        if (cold?.snapshot) {
+          const merged = mergeDreamingScheduleHandoff(saved, cold.snapshot);
+          Object.assign(saved, merged);
+          if (merged.retryAt === undefined) delete saved.retryAt;
+          dirtyOwner = true;
+        }
         if (dirtyOwner) await table.put(key(config.agentId), saved);
+        if (cold) await this.clearColdHandoff(cold.path);
         return saved;
       }
-      const library = await this.documents.forConfig(config);
+      const agentHome = await this.resolveAgentHome(config);
       let imported: Partial<DreamingOwner> | undefined;
-      try { imported = JSON.parse(await readFile(join(library.agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (agentHome) {
+        try { imported = JSON.parse(await readFile(join(agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      const cold = await this.readColdHandoff(agentHome);
       const activationAt = imported?.activationAt ?? this.now();
-      const lastCompletedCycle = imported?.lastCompletedCycle ?? cycleSlotKey(imported?.lastSuccessAutomatic ?? activationAt, tz, anchorHour);
-      const lastConsolidatedCycle = imported?.lastConsolidatedCycle ?? lastCompletedCycle;
+      const combinedHandoff = imported ? undefined : combineDreamingHandoffs(cold?.snapshot, incomingHandoff);
+      const { lastCompletedCycle, lastConsolidatedCycle } = imported
+        ? {
+            lastCompletedCycle: imported.lastCompletedCycle?.trim() || cycleSlotKey(imported.lastSuccessAutomatic ?? activationAt, tz, anchorHour),
+            lastConsolidatedCycle: imported.lastConsolidatedCycle?.trim() || (imported.lastCompletedCycle?.trim() || cycleSlotKey(imported.lastSuccessAutomatic ?? activationAt, tz, anchorHour)),
+          }
+        : resolveInitialDreamingCycles({ nowMs: activationAt, timeZone: tz, anchorHour, handoff: combinedHandoff });
+      const initialLastSuccess = imported?.lastSuccessAutomatic ?? combinedHandoff?.lastSuccessAutomatic;
+      const initialTaskIds = imported
+        ? (Array.isArray(imported.integratedTaskContextIds) ? imported.integratedTaskContextIds : undefined)
+        : (combinedHandoff?.integratedTaskContextIds?.length
+            ? [...new Set(combinedHandoff.integratedTaskContextIds)].slice(-DREAMING_MAX_INTEGRATED_TASK_IDS)
+            : undefined);
       const owner: DreamingOwner = {
         protocol: 2,
         integrated: {},
-        ...(Array.isArray(imported?.integratedTaskContextIds) ? { integratedTaskContextIds: imported.integratedTaskContextIds } : {}),
+        ...(initialTaskIds ? { integratedTaskContextIds: initialTaskIds } : {}),
         activationAt,
-        ...(imported?.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: imported.lastSuccessAutomatic } : {}),
+        ...(initialLastSuccess !== undefined ? { lastSuccessAutomatic: initialLastSuccess } : {}),
         lastCompletedCycle,
         lastConsolidatedCycle,
         streams: imported?.streams ?? await this.sources.baseline(config.agentId),
         rotation: 0,
         failures: 0,
       };
-      await table.put(key(config.agentId), owner); return owner;
+      if (imported && cold?.snapshot) {
+        const merged = mergeDreamingScheduleHandoff(owner, cold.snapshot);
+        Object.assign(owner, merged);
+        if (merged.retryAt === undefined) delete owner.retryAt;
+      }
+      await table.put(key(config.agentId), owner);
+      if (cold) await this.clearColdHandoff(cold.path);
+      return owner;
     })();
     this.owners.set(config.agentId, promise);
     try { return await promise; } catch (error) { this.owners.delete(config.agentId); throw error; }
@@ -498,17 +537,155 @@ export class Dreaming {
     if (!config || config.knowledge?.memoryMode === 'legacy' || this.stopped || this.options.held?.(config.agentId)) return Promise.reject(new Error('Document maintenance is not available.'));
     if (automatic && config.features?.dreaming === false) return Promise.reject(new Error('Automatic Dreaming is disabled.'));
     const prior = this.active.get(config.agentId); if (prior) return Promise.resolve({ accepted: false, reason: 'maintenance_already_running' });
+    const timeoutMs = positiveMs(this.options.timeoutMs, DEFAULT_DREAMING_TIMEOUT_MS);
+    const abortGraceMs = positiveMs(this.options.abortGraceMs, Math.min(DEFAULT_DREAMING_ABORT_GRACE_MS, Math.max(50, timeoutMs)));
+    const forceDelayMs = abortGraceMs * 3;
     const controller = new AbortController();
-    const work: Active = { automatic, controller, promise: Promise.resolve() };
+    const completedRunIds: string[] = [];
+    const maintenanceIds = new Set<string>();
+    const work: Active = { automatic, controller, promise: Promise.resolve(), completedRunIds, maintenanceIds };
     this.active.set(config.agentId, work);
-    work.promise = this.execute(parent, config, work, importLegacy).finally(() => this.active.delete(config.agentId));
+
+    let resolveWork!: (value: unknown) => void;
+    let rejectWork!: (error: unknown) => void;
+    work.promise = new Promise<unknown>((resolve, reject) => {
+      resolveWork = resolve;
+      rejectWork = reject;
+    });
+
+    let settled = false;
+    let forceSettling = false;
+    let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (watchdogTimer !== undefined) { clearTimeout(watchdogTimer); watchdogTimer = undefined; }
+      if (forceTimer !== undefined) { clearTimeout(forceTimer); forceTimer = undefined; }
+    };
+    const releaseLocks = () => {
+      // Only clear our own entry so a late-settling timed-out run cannot evict a newer Dreaming run.
+      if (this.active.get(config.agentId) === work) this.active.delete(config.agentId);
+      for (const id of maintenanceIds) this.maintenance.delete(id);
+      maintenanceIds.clear();
+      if (work.childWork?.maintenanceIds) {
+        for (const id of work.childWork.maintenanceIds) this.maintenance.delete(id);
+        work.childWork.maintenanceIds.clear();
+      }
+      if (work.handle) this.maintenance.delete(work.handle.agent.id);
+      if (work.childWork?.handle) this.maintenance.delete(work.childWork.handle.agent.id);
+    };
+    const finish = (outcome: { ok: true; value: unknown } | { ok: false; error: unknown }) => {
+      if (settled) return;
+      settled = true;
+      work.finalized = true;
+      if (work.childWork) work.childWork.finalized = true;
+      clearTimers();
+      releaseLocks();
+      if (outcome.ok) resolveWork(outcome.value);
+      else rejectWork(outcome.error);
+    };
+    const forceSettle = async () => {
+      if (settled || forceSettling) return;
+      forceSettling = true;
+      work.finalized = true;
+      if (work.childWork) work.childWork.finalized = true;
+      clearTimers();
+      const timeoutErr = work.timeoutError ?? new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming exceeded ${timeoutMs}ms total timeout`);
+      const handle = work.handle;
+      const childHandle = work.childWork?.handle;
+      work.handle = undefined;
+      if (work.childWork) work.childWork.handle = undefined;
+      // Release in-flight locks before bounded persistence so busy/UpdateBarrier/proactive_nightly cannot stay wedged.
+      releaseLocks();
+      this.ctx.logger?.('nano-dreaming')?.warn?.(
+        `Dreaming force-settled after timeout (agent=${config.agentId}, timeoutMs=${timeoutMs}): ${timeoutErr.message}`,
+      );
+      let result: unknown = {
+        accepted: completedRunIds.length > 0,
+        state: 'failed',
+        runIds: [...completedRunIds],
+        reason: timeoutErr.message,
+      };
+      if (!work.ownerFailureRecorded) {
+        work.ownerFailureRecorded = true;
+        await awaitBounded((async () => {
+          const owner = await this.owner(config);
+          owner.failures++;
+          owner.retryAt = nextDreamingRetryAt(this.now(), owner.failures);
+          await this.saveOwner(config.agentId, owner);
+        })(), abortGraceMs);
+      }
+      const childAlreadyPublished = Boolean(work.childRunPublished || work.childWork?.runPublished);
+      if (work.childRun && !childAlreadyPublished) {
+        work.childRunPublished = true;
+        if (work.childWork) work.childWork.runPublished = true;
+        work.childRun.state = 'failed';
+        work.childRun.error = timeoutErr.message;
+        work.childRun.endedAt = this.now();
+        work.childRun.summary = this.summary(work.childRun);
+        await awaitBounded(this.saveRun(work.childRun), abortGraceMs);
+        await this.publish(work.childRun, childHandle, abortGraceMs);
+      }
+      if (work.run) {
+        if (!work.runPublished) {
+          work.runPublished = true;
+          work.run.state = work.run.receipts.some(receipt => receipt.saved) ? 'partial' : 'failed';
+          work.run.error = timeoutErr.message;
+          work.run.endedAt = this.now();
+          work.run.summary = this.summary(work.run);
+          await awaitBounded(this.saveRun(work.run), abortGraceMs);
+          await this.publish(work.run, handle, abortGraceMs);
+        } else {
+          this.options.notify();
+        }
+        result = {
+          accepted: true,
+          runId: work.run.id,
+          state: work.run.state,
+          reason: DREAMING_TIMEOUT_CODE,
+          summary: work.run.summary,
+        };
+      } else {
+        this.options.notify();
+      }
+      if (childHandle) void Promise.resolve().then(() => childHandle.dispose()).catch(() => {});
+      if (handle) void Promise.resolve().then(() => handle.dispose()).catch(() => {});
+      finish({ ok: true, value: result });
+    };
+
+    watchdogTimer = setTimeout(() => {
+      if (settled) return;
+      work.timedOut = true;
+      work.timeoutError = new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming exceeded ${timeoutMs}ms total timeout`);
+      this.ctx.logger?.('nano-dreaming')?.warn?.(
+        `${DREAMING_TIMEOUT_CODE}: Dreaming exceeded total timeout (agent=${config.agentId}, timeoutMs=${timeoutMs}); aborting.`,
+      );
+      controller.abort(work.timeoutError);
+      forceTimer = setTimeout(() => { void forceSettle(); }, forceDelayMs);
+      forceTimer.unref?.();
+    }, timeoutMs);
+    watchdogTimer.unref?.();
+
+    this.execute(parent, config, work, importLegacy, abortGraceMs).then(
+      value => { if (!forceSettling && !work.finalized) finish({ ok: true, value }); },
+      error => { if (!forceSettling && !work.finalized) finish({ ok: false, error }); },
+    );
     return work.promise;
   }
 
-  private async execute(parent: Agent, config: AgentConfiguration, work: Active, importLegacy: boolean): Promise<unknown> {
+  private async execute(parent: Agent, config: AgentConfiguration, work: Active, importLegacy: boolean, abortGraceMs = DEFAULT_DREAMING_ABORT_GRACE_MS): Promise<unknown> {
     const owner=await this.owner(config);const library=await this.documents.forConfig(config);const signal=work.controller.signal;
-    owner.lastAttempt=this.now();await this.saveOwner(config.agentId,owner);
-    const completed:string[]=[];let run:DreamingRun|undefined;
+    if(work.finalized)return;
+    const attemptNow=this.now();
+    if(config.knowledge?.dreaming?.intervalMs===undefined&&owner.lastAttempt!==undefined){
+      const tz=this.effectiveTimeZone();
+      const anchorHour=config.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;
+      if(cycleSlotKey(owner.lastAttempt,tz,anchorHour)<cycleSlotKey(attemptNow,tz,anchorHour)){
+        owner.failures=0;
+        delete owner.retryAt;
+      }
+    }
+    owner.lastAttempt=attemptNow;await this.saveOwner(config.agentId,owner);
+    const completed=work.completedRunIds??[];let run:DreamingRun|undefined;
     try{
       let pendingTaskPool=await this.refreshSources(parent,config,signal,true);
       const eligibility=await library.status();
@@ -516,6 +693,7 @@ export class Dreaming {
       const baselines=await this.sources.baseline(config.agentId);
       for(const [id,progress] of Object.entries(baselines))owner.streams[id]??=progress;
       owner.streams[parent.id]??={baseline:-1,cursor:-1};
+      if(work.finalized)return;
       await this.saveOwner(config.agentId,owner);
       const target=await this.sources.freezeTarget(config.agentId,owner.streams,owner.activationAt,{generation:eligibility.generation});
       const cycleId=randomUUID();const limit=await dreamingInputLimit(this.ctx,config,signal);
@@ -523,6 +701,7 @@ export class Dreaming {
       let deferred:{batch:FrozenBatch;summaries:TaskSummary[]}|undefined;
       let importPending=importLegacy;
       while(true){
+        if(work.finalized)return;
         signal.throwIfAborted();await assertDreamingSources(library,target.generation);
         const integratedTaskIds=new Set(owner.integratedTaskContextIds??[]);
         const options={maxInputTokens:budget,rotation:owner.rotation++,target,excludeTaskContextIds:integratedTaskIds};
@@ -553,9 +732,11 @@ export class Dreaming {
         const check=(await library.repositoryIssues()).length>0;
         const hasProgress=batch.ranges.some(range=>range.through>range.start||range.continuation);
         if(!batch.units.length&&!selectedPending.length&&!pendingMaterial&&!deferred?.summaries.length&&!check&&!importPending){
+          if(work.finalized)return;
           // Filtered system events can advance without a model; genuine blocked prefixes cannot.
           for(const range of batch.ranges)commitSourceRange(owner.streams[range.sessionId]!,range);
           await this.saveOwner(config.agentId,owner);
+          if(work.finalized)return;
           const rootPending=Object.entries(target.roots).some(([id,cut])=>owner.streams[id]!.cursor<cut.through||owner.streams[id]!.continuation);
           if(target.blocked.length||batch.blocked.length&&(!hasProgress||rootPending))throw new Error(`Source ranges remain blocked: ${JSON.stringify([...target.blocked,...batch.blocked])}`);
           if(rootPending)throw new Error('No safe progress towards the frozen source boundary.');
@@ -572,73 +753,73 @@ export class Dreaming {
           await this.saveOwner(config.agentId,owner);
           return completed.length ? {accepted:true,state:'completed',runIds:completed} : {accepted:false,completed:false,reason:'no_eligible_increment'};
         }
-        const hasContinuation=Object.values(owner.streams).some(progress=>Boolean(progress.continuation))
-          ||batch.ranges.some(range=>Boolean(range.continuation));
-        if(
-          work.automatic
-          &&config.knowledge?.dreaming?.intervalMs===undefined
-          &&completed.length===0
-          &&!deferred?.summaries.length
-          &&!hasContinuation
-          &&!importPending
-          &&!check
-          &&!pendingMaterial
-        ){
-          const minSourceTokens=config.knowledge?.dreaming?.minSourceTokens??DEFAULT_DREAMING_SCHEDULE.minSourceTokens;
-          const maxDeferDays=config.knowledge?.dreaming?.maxDeferDays??DEFAULT_DREAMING_SCHEDULE.maxDeferDays;
-          if(minSourceTokens>0){
-            const nowMs=this.now();
-            const tz=this.effectiveTimeZone();
-            const anchorHour=config.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;
-            const currentSlot=cycleSlotKey(nowMs,tz,anchorHour);
-            const baselineSlot=owner.lastConsolidatedCycle??owner.lastCompletedCycle??cycleSlotKey(owner.lastSuccessAutomatic??owner.activationAt,tz,anchorHour);
-            const daysSinceConsolidated=daysBetweenDateKeys(baselineSlot,currentSlot);
-            if(
-              daysSinceConsolidated<maxDeferDays
-              &&!readSignals.some(item=>item.human&&!integratedTaskIds.has(item.messageId))
-              &&!selectedPending.some(item=>isHumanTaskRecord(item.text))
-              &&!await isInitialSeedMemory(library)
-            ){
-              const substantiveTokens=substantiveSourceTokens(batch.units);
-              if(substantiveTokens<minSourceTokens){
-                owner.failures=0;
-                delete owner.retryAt;
-                owner.lastCompletedCycle=currentSlot;
-                await this.saveOwner(config.agentId,owner);
-                return {
-                  accepted:false,
-                  completed:false,
-                  reason:'deferred_below_min_volume',
-                  substantiveTokens,
-                  minSourceTokens,
-                };
-              }
-            }
-          }
+        const hasContinuation = Object.values(owner.streams).some(progress => Boolean(progress.continuation))
+          || batch.ranges.some(range => Boolean(range.continuation));
+        const hasHumanTaskDecision =
+          readSignals.some(item => item.human && !integratedTaskIds.has(item.messageId))
+          || selectedPending.some(item => isHumanTaskRecord(item.text));
+        const substantiveTokens = substantiveSourceTokens(batch.units);
+        const deferral = shouldDeferLowVolumeCycle({
+          settings: config.knowledge?.dreaming,
+          state: owner,
+          nowMs: this.now(),
+          timeZone: this.effectiveTimeZone(),
+          substantiveTokens,
+          hasHumanTaskDecision,
+          isInitialSeed: await isInitialSeedMemory(library),
+          hasContinuation,
+          hasRepoIssues: check,
+          hasPendingChildMaterial: pendingMaterial || Boolean(deferred?.summaries.length),
+          importPending,
+          isAutomatic: work.automatic,
+          completedInThisCycle: completed.length,
+        });
+        if (deferral.defer) {
+          if (work.finalized) return;
+          owner.failures = 0;
+          delete owner.retryAt;
+          owner.lastCompletedCycle = deferral.currentSlot;
+          await this.saveOwner(config.agentId, owner);
+          return {
+            accepted: false,
+            completed: false,
+            reason: 'deferred_below_min_volume',
+            substantiveTokens,
+            minSourceTokens: deferral.minSourceTokens,
+          };
         }
         run=this.newRun(parent,config,work,library,target,cycleId,batch,'consolidate');
+        work.run=run;
         run.importLegacy=importPending;
         if(readSignals.length)run.readTaskSignals=readSignals;
         if(selectedPending.length)run.pendingTaskContext=selectedPending;
         await this.prepare(run,library);
+        if(work.finalized)return;
         await this.saveRun(run);
+        if(work.finalized)return;
         const current=run;
         const currentConfig=this.options.configOf(parent)??config;
         const parentPrompt=await assembleAgentPrompt(this.ctx,parent,work.controller.signal);
+        if(work.finalized)return;
         const systemRole=renderPrompt({...parentPrompt,sections:parentPrompt.sections.filter(section=>
           ['nano-product-identity','nano-global-mode','nano-communication','nano-personal-agent'].includes(section.name))});
         const role=await this.readRole?.(currentConfig);
+        if(work.finalized)return;
         const parentBinding=this.options.bindings.get(parent.id);
-        const boundAdmin=!currentConfig.personal&&currentConfig.mode==='global'
+        const boundAdmin=!currentConfig.personal
           ? ((parentBinding as {ownerRef?:string}|undefined)?.ownerRef ?? parentBinding?.ownerId)
           : undefined;
+        const includeRoleContent=currentConfig.mode==='global'||Boolean(role);
         const roleContext=[
           '<main_agent_background>',
           `<system_role>\n${systemRole}\n</system_role>`,
           ...(boundAdmin?[`<bound_administrator>${boundAdmin}</bound_administrator>`]:[]),
-          `<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`,
+          ...(includeRoleContent?[`<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`]:[]),
           '</main_agent_background>',
         ];
+        const extractContext=boundAdmin
+          ? ['<main_agent_background>', `<bound_administrator>${boundAdmin}</bound_administrator>`, '</main_agent_background>']
+          : [];
         // Reuse the main Agent's current role definitions; freeze all background with this batch for budgeting and recovery.
         const render=()=>this.renderInput(current,library,owner,roleContext);
         let remaining:TaskSummary[]=[];
@@ -683,13 +864,22 @@ export class Dreaming {
                 if(memoryDigest(await readFile(cached.path,'utf8'))!==cached.hash)throw new Error('Task summary cache changed unexpectedly.');
                 summaries.push(cached);
               }else{
-                const childWork:Active={automatic:work.automatic,controller:work.controller,promise:Promise.resolve()};
+                const childWork:Active={automatic:work.automatic,controller:work.controller,promise:Promise.resolve(),maintenanceIds:new Set()};
                 const child=this.newRun(parent,config,childWork,library,target,cycleId,{...batch,id:randomUUID(),units:[],ranges:[],text:material.text},'extract');
-                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material));}
+                work.childWork=childWork;work.childRun=child;work.childRunPublished=false;
+                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material,extractContext,abortGraceMs));}
                 catch(error){
-                  child.state=signal.aborted?'cancelled':'failed';child.error=String(error);child.endedAt=Date.now();child.summary=this.summary(child);
-                  await this.saveRun(child);await this.publish(child,childWork.handle);throw error;
-                }finally{await this.disposeHandle(childWork);}
+                  if(work.finalized||childWork.finalized)throw error;
+                  const childError=work.timedOut&&work.timeoutError?work.timeoutError:error;
+                  child.state=signal.aborted&&!work.timedOut?'cancelled':'failed';child.error=String(childError);child.endedAt=this.now();child.summary=this.summary(child);
+                  if(!childWork.runPublished&&!work.childRunPublished){
+                    await this.saveRun(child);
+                    if(work.finalized||childWork.finalized)throw childError;
+                    await this.publish(child,childWork.handle,work.timedOut?abortGraceMs:undefined);
+                    childWork.runPublished=true;work.childRunPublished=true;
+                  }
+                  throw childError;
+                }finally{await this.disposeHandle(childWork);work.childWork=undefined;work.childRun=undefined;}
               }
             }
           }
@@ -703,30 +893,83 @@ export class Dreaming {
           }
           if(remaining.length&&!batch.units.length&&!selectedPending.length&&!current.summaries.length)throw new Error('A task summary does not fit the available input capacity; it remains unintegrated.');
           return input;
-        });
+        }, abortGraceMs);
+        if(work.finalized)return;
         signal.throwIfAborted();await assertDreamingSources(library,run.generation);
+        if(work.finalized)return;
         run.state='completed';run.endedAt=this.now();run.summary=this.summary(run);await this.saveRun(run);
-        await this.commitProgress(run,owner);await this.publish(run,work.handle);
+        if(work.finalized)return;
+        await this.commitProgress(run,owner);
+        if(work.finalized)return;
+        await this.publish(run,work.handle);
+        work.runPublished=true;
         // A partial message's readable step is ahead of its committed cursor; retain both bounds.
         deferred=remaining.length?{batch:{...run.batch,historyThrough:Object.fromEntries(sourceDirectory(run,owner)
           .filter(source=>source.session_id===source.root_session_id).map(source=>[source.session_id,source.through]))},summaries:remaining}:undefined;
-        completed.push(run.id);importPending=false;run=undefined;
+        completed.push(run.id);importPending=false;run=undefined;work.run=undefined;work.runPublished=false;
         await this.disposeHandle(work);
         // Re-enter even after the final root page: tasks may have later evidence inside this cycle's cut.
       }
     }catch(error){
-      owner.failures++;owner.retryAt=this.now()+retryDelays[Math.min(owner.failures-1,retryDelays.length-1)]!;await this.saveOwner(config.agentId,owner);
-      if(!run)return {accepted:completed.length>0,state:'failed',runIds:completed,reason:String(error)};
-      run.state=signal.aborted ? run.receipts.some(receipt=>receipt.saved)?'partial':'cancelled' : run.receipts.some(receipt=>receipt.saved)?'partial':'failed';
-      if(run.stage==='consolidate'){
+      if(work.finalized)return;
+      const failureError=work.timedOut&&work.timeoutError?work.timeoutError:error;
+      if(!work.ownerFailureRecorded){
+        work.ownerFailureRecorded=true;
+        owner.failures++;owner.retryAt=nextDreamingRetryAt(this.now(), owner.failures);await this.saveOwner(config.agentId,owner);
+      }
+      if(work.finalized)return;
+      if(!run){
+        const cancelledByCaller = signal.aborted && !work.timedOut;
+        if (!cancelledByCaller) {
+          const failedId = randomUUID();
+          const nowMs = this.now();
+          const emptyBatch: FrozenBatch = { id: failedId, units: [], ranges: [], filtered: 0, blocked: [], inputTokens: 0 };
+          const emptyTarget: CycleTarget = { generation: 0, activationAt: owner.activationAt, roots: {}, children: {}, blocked: [] };
+          const failedRun: DreamingRun = {
+            id: failedId,
+            agentId: config.agentId,
+            rootSessionId: parent.id,
+            childSessionId: `dreaming-${failedId}`,
+            identityRecorded: false,
+            stage: 'consolidate',
+            cycleId: failedId,
+            workVersion: 1,
+            workMetrics: { tool_count: 0, model_request_state: 'none' },
+            mode: work.automatic ? 'automatic' : 'manual',
+            state: 'failed',
+            at: nowMs,
+            endedAt: nowMs,
+            generation: 0,
+            directory: join(library.agentHome, 'maintenance/dreaming', failedId),
+            batch: emptyBatch,
+            target: emptyTarget,
+            summaries: [],
+            receipts: [],
+            error: String(failureError),
+          };
+          failedRun.summary = this.summary(failedRun);
+          await this.saveRun(failedRun);
+          if (!work.finalized) {
+            await this.publish(failedRun);
+          }
+        }
+        return {accepted:completed.length>0,state:'failed',runIds:completed,reason:String(failureError)};
+      }
+      run.state=run.receipts.some(receipt=>receipt.saved)?'partial':(signal.aborted&&!work.timedOut?'cancelled':'failed');
+      if(run.stage==='consolidate'&&!work.timedOut){
         try{
           const {versions}=JSON.parse(await readFile(join(run.directory,'manifest.json'),'utf8'));
           run.receipts=(await library.observeBatch(versions,run.id)).receipts;
           if(run.receipts.some(receipt=>receipt.saved))run.state='partial';
         }catch{/* Keep the original failure when the actual repository cannot be observed. */}
       }
-      run.error=String(error);run.endedAt=this.now();run.summary=this.summary(run);await this.saveRun(run);await this.publish(run,work.handle);
-      return {accepted:true,runId:run.id,state:run.state,summary:run.summary};
+      if(work.finalized)return;
+      run.error=String(failureError);run.endedAt=this.now();run.summary=this.summary(run);
+      await this.saveRun(run);
+      if(work.finalized)return;
+      await this.publish(run,work.handle,work.timedOut?abortGraceMs:undefined);
+      work.runPublished=true;
+      return {accepted:true,runId:run.id,state:run.state,...(work.timedOut?{reason:DREAMING_TIMEOUT_CODE}:{}),summary:run.summary};
     }finally{await this.disposeHandle(work);}
   }
   private newRun(parent:Agent,config:AgentConfiguration,work:Active,library:MemoryDocuments,target:CycleTarget,cycleId:string,batch:FrozenBatch,stage:DreamingRun['stage']):DreamingRun{
@@ -734,30 +977,42 @@ export class Dreaming {
       state:'prepared',at:this.now(),generation:target.generation,directory:join(library.agentHome,'maintenance/dreaming',batch.id),
       target,batch,summaries:[],receipts:[]};
   }
-  private async extract(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,material:ChildMaterial):Promise<TaskSummary>{
-    await this.prepare(run,library);await this.saveRun(run);
+  private async extract(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,material:ChildMaterial,roleContext:string[]=[],abortGraceMs=DEFAULT_DREAMING_ABORT_GRACE_MS):Promise<TaskSummary>{
+    if(work.finalized||work.controller.signal.aborted)work.controller.signal.throwIfAborted();
+    if(work.finalized)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction`);
+    await this.prepare(run,library);
+    if(work.finalized)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction`);
+    await this.saveRun(run);
     const result=await this.model(parent,config,work,run,library,owner,async capacity=>{
       let budget=Math.min(capacity.limit,config.knowledge?.dreaming?.maxInputTokens??capacity.limit);
-      let input=await this.renderInput(run,library,owner);
+      let input=await this.renderInput(run,library,owner,roleContext);
       while(await capacity.measure(input)>capacity.limit){
         budget-=await capacity.measure(input)-capacity.limit+512;
         if(budget<=0)throw new Error('Task extraction fixed input exceeds its model capacity.');
         run.batch.text=selectChildMaterial(material,budget).text;
-        input=await this.renderInput(run,library,owner);
+        input=await this.renderInput(run,library,owner,roleContext);
       }
       return input;
-    });
+    },abortGraceMs);
+    if(work.finalized||work.controller.signal.aborted)work.controller.signal.throwIfAborted();
     if(!result)throw new Error('Task extraction produced no completed result.');
     await assertDreamingSources(library,run.generation);
+    if(work.finalized||work.controller.signal.aborted)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction commit`);
     const path=join(library.agentHome,'maintenance/task-summaries',`${key(material.sessionId)}.md`);
     await mkdir(join(path,'..'),{recursive:true,mode:0o700});
     const text=result.rollout_summary;
     await atomicWrite(path,text);await chmod(path,0o600);
+    if(work.finalized||work.controller.signal.aborted)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction commit`);
     const summary:TaskSummary={agentId:config.agentId,sessionId:material.sessionId,rootSessionId:material.rootSessionId,baseline:material.baseline,through:material.through,
       sourceVersion:material.sourceVersion,generation:run.generation,path,hash:memoryDigest(text),noSignal:!text,extractionRunId:run.id,slug:result.rollout_slug};
     await (await this.domain).table('summaries').put(summaryKey(config.agentId,material.sessionId),summary);
+    if(work.finalized||work.controller.signal.aborted)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction commit`);
     run.summaries=[summary];run.state='completed';run.endedAt=this.now();run.summary=this.summary(run);
-    await this.saveRun(run);await this.publish(run,work.handle);await this.disposeHandle(work);
+    await this.saveRun(run);
+    if(work.finalized)throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming finalized before extraction publish`);
+    await this.publish(run,work.handle);
+    work.runPublished=true;
+    await this.disposeHandle(work);
     return summary;
   }
   private async prepare(run:DreamingRun,library:MemoryDocuments):Promise<void>{
@@ -806,7 +1061,7 @@ export class Dreaming {
         const policyPath=join(library.root,'knowledge/proactivity-policy.md');
         const policyInfo=await lstat(policyPath).catch(error=>
           (error as NodeJS.ErrnoException).code==='ENOENT'?undefined:Promise.reject(error));
-        if(policyInfo?.isFile()&&await realpath(policyPath).catch(()=>'')===policyPath){
+        if(policyInfo?.isFile()&&sameCanonicalPath(await realpath(policyPath).catch(()=>''),policyPath)){
           const policyBody=await readFile(policyPath,'utf8');
           if(policyBody.length<=proactivityPolicyLimit){
             inputs.push(`Contents of ${policyPath} — current confirmed proactive playbook (<= ${proactivityPolicyLimit} UTF-16 code units):\n<proactivity_policy>\n${policyBody||'(empty)'}\n</proactivity_policy>`);
@@ -831,19 +1086,40 @@ export class Dreaming {
       const manifest=JSON.parse(await readFile(join(root,'manifest.json'),'utf8')) as {agentId:string;workspace:string;files:Record<string,{kind:string;sha256?:string}>};
       if(manifest.agentId!==run.agentId||manifest.workspace!==library.workspace)continue;
       for(const [path,info] of Object.entries(manifest.files)){
-        if(info.kind!=='file'||!path.endsWith('.md')||path.split('/').some(part=>part==='..'||part.startsWith('.')))continue;
+        if(info.kind!=='file'||!path.endsWith('.md')||path.split(/[\\/]/).some(part=>part==='..'||part.startsWith('.')))continue;
         const content=await readFile(join(root,'memory',path),'utf8');if(memoryDigest(content)!==info.sha256)throw new Error('Legacy backup differs from its registered manifest.');
         const target=join(run.directory,'legacy',entry.name,path);await mkdir(join(target,'..'),{recursive:true,mode:0o700});await writeFile(target,content,{mode:0o600});result.push(target);
       }
     }
     return result;
   }
-  private model(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,input:DreamingInput){
-    this.maintenance.add(`dreaming-${run.id}`);
-    return library.status().then(status=>runDreamingAgent(this.ctx,{parent,config,signal:work.controller.signal,run,owner,library,input,sources:this.sources,
-      conversations:()=>[...new Set(status.sources?.allowed??run.batch.conversations??[])].filter(id=>!status.sources?.excluded.includes(id)),
-      save:()=>this.saveRun(run),opened:handle=>{work.handle=handle;},
-      verifyCurrent:()=>this.verifyCurrent(parent,config,work,run,library)}));
+  private model(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,input:DreamingInput,abortGraceMs=DEFAULT_DREAMING_ABORT_GRACE_MS){
+    if(work.finalized||work.controller.signal.aborted){
+      work.controller.signal.throwIfAborted();
+      return Promise.reject(new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming already finalized`));
+    }
+    const maintenanceId=`dreaming-${run.id}`;
+    this.maintenance.add(maintenanceId);
+    work.maintenanceIds?.add(maintenanceId);
+    return library.status()
+      .then(status=>{
+        if(work.finalized||work.controller.signal.aborted){
+          work.controller.signal.throwIfAborted();
+          throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming already finalized`);
+        }
+        return runDreamingAgent(this.ctx,{parent,config,signal:work.controller.signal,run,owner,library,input,sources:this.sources,
+          conversations:()=>[...new Set(status.sources?.allowed??run.batch.conversations??[])].filter(id=>!status.sources?.excluded.includes(id)),
+          save:()=>this.saveRun(run),opened:handle=>{work.handle=handle;},
+          verifyCurrent:()=>this.verifyCurrent(parent,config,work,run,library),
+          abortGraceMs,
+          isFinalized:()=>Boolean(work.finalized)});
+      })
+      .finally(()=>{
+        if(work.finalized||!work.handle){
+          this.maintenance.delete(maintenanceId);
+          work.maintenanceIds?.delete(maintenanceId);
+        }
+      });
   }
   private async verifyCurrent(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments){
     const signal=work.controller.signal;
@@ -863,16 +1139,37 @@ export class Dreaming {
     await this.saveOwner(run.agentId,owner);
   }
   private async disposeHandle(work:Active){
-    if(work.handle){this.maintenance.delete(work.handle.agent.id);await work.handle.dispose();work.handle=undefined;}
+    if(work.handle){
+      const handle=work.handle;
+      work.handle=undefined;
+      this.maintenance.delete(handle.agent.id);
+      work.maintenanceIds?.delete(handle.agent.id);
+      await handle.dispose();
+    }
   }
   private summary(run:DreamingRun):string{
     if(run.stage==='extract')return `任务经历提炼 ${run.state}；${run.state==='completed'?(run.summaries[0]?.noSignal?'无值得保留的新信号，旧摘要退役':'已保存任务复盘，尚未整合进正式记忆'):'未生成有效的新版本'}。${run.error??''}`;
     const saved=run.receipts.filter(receipt=>receipt.saved).length;const git=run.receipts.filter(receipt=>receipt.saved&&!receipt.versionRecorded).length;
     return `Dreaming ${run.state}: 本批交流${run.state==='completed'?'已整理':'未完成'}；使用 ${run.summaries.length} 份任务复盘；实际变更 ${saved} 页；${run.state==='completed'?'正式仓已提交且干净，本批成功进度已登记':'整理进度未推进'}。${git?`${git} 页内容已保存，Git 提交尚未确认。`:''}${run.batch.blocked.length?`另有 ${run.batch.blocked.length} 个源范围待处理。`:''}${run.error??''}`;
   }
-  private async publish(run:DreamingRun,handle?:AgentHandle){
-    if(handle){handle.agent.session.append('user/message',createUserMessage({source:{kind:'nano-system',actorId:run.agentId,channel:'dreaming-receipt',messageId:`${run.id}:receipt`},content:[{type:'text',text:`Host memory/Git receipt (authoritative outcome): ${run.summary}`}]}),{surfaceOp:'append'});await this.ctx.sessions.flush(handle.agent.session);}
-    if(run.childSessionId)await this.ctx.nanoTrajectoryRuns.finishMaintenance(run.id,run.state==='completed'?'completed':run.state==='cancelled'?'cancelled':'failed');this.options.notify();
+  private async publish(run:DreamingRun,handle?:AgentHandle,flushTimeoutMs?:number){
+    if(handle){
+      const receiptId=`${run.id}:receipt`;
+      const alreadyRecorded=handle.agent.session.snapshotEvents().some(event=>
+        event.type==='user/message' && event.data.source.kind==='nano-system' && event.data.source.messageId===receiptId);
+      if(!alreadyRecorded){
+        handle.agent.session.append('user/message',createUserMessage({source:{kind:'nano-system',actorId:run.agentId,channel:'dreaming-receipt',messageId:receiptId},content:[{type:'text',text:`Host memory/Git receipt (authoritative outcome): ${run.summary}`}]}),{surfaceOp:'append'});
+      }
+      const flushPromise=this.ctx.sessions.flush(handle.agent.session);
+      if(flushTimeoutMs!==undefined) await awaitBounded(flushPromise,flushTimeoutMs);
+      else await flushPromise;
+    }
+    if(run.childSessionId && run.identityRecorded !== false){
+      const finishPromise=this.ctx.nanoTrajectoryRuns.finishMaintenance(run.id,run.state==='completed'?'completed':run.state==='cancelled'?'cancelled':'failed');
+      if(flushTimeoutMs!==undefined) await awaitBounded(finishPromise,flushTimeoutMs);
+      else await finishPromise;
+    }
+    this.options.notify();
   }
   /** Return persisted Dreaming reviews with their stage title for Work. */
   async reviews() {
@@ -885,6 +1182,36 @@ export class Dreaming {
       ...(run.summary !== undefined ? { summary: run.summary } : {}),
       ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
     }));
+  }
+  /** Resolve trusted maintenance lineage for a Dreaming child without exposing it in subagent catalogs.
+   *
+   * Args:
+   *   rootSessionId: Authorized root session claiming ownership.
+   *   childSessionId: Candidate `dreaming-<runId>` child session identity.
+   * Returns:
+   *   Metadata for the matching persisted run, or `undefined` when unowned or absent.
+   */
+  async maintenanceChild(rootSessionId: string, childSessionId: string): Promise<{
+    id: SessionId;
+    parentId: SessionId;
+    label: string;
+    activity: 'running' | 'inactive';
+    prelaunchFailed?: boolean;
+  } | undefined> {
+    if (!childSessionId.startsWith('dreaming-')) return undefined;
+    const runId = childSessionId.slice('dreaming-'.length);
+    if (!runId) return undefined;
+    const run = (await this.domain).table('runs').get(runId);
+    if (!run || run.childSessionId !== childSessionId || run.rootSessionId !== rootSessionId) return undefined;
+    const live = this.ctx.sessions.get(SessionId(childSessionId));
+    const prelaunchFailed = run.identityRecorded === false && run.state === 'failed';
+    return {
+      id: SessionId(childSessionId),
+      parentId: SessionId(rootSessionId),
+      label: dreamingStageTitles[run.stage] ?? 'Dreaming · 自动整理记忆',
+      activity: live ? 'running' : 'inactive',
+      ...(prelaunchFailed ? { prelaunchFailed: true } : {}),
+    };
   }
   /** Report both source streams without making a model call or consuming any progress. */
   async status(agentId:string){

@@ -12,11 +12,19 @@ export class ReviewFiles {
     this.memoryPaths = memoryPaths.map(path => this.key(path));
   }
   private key(path: string): string {
-    const absolute = resolve(path);
-    try { return realpathSync(absolute); } catch {
-      const parent = dirname(absolute);
-      return parent === absolute ? absolute : join(this.key(parent), basename(absolute));
-    }
+    const resolveCanonical = (target: string): string => {
+      const absolute = resolve(target);
+      try {
+        return (realpathSync.native ?? realpathSync)(absolute);
+      } catch {
+        const parent = dirname(absolute);
+        return parent === absolute ? absolute : join(resolveCanonical(parent), basename(absolute));
+      }
+    };
+    const canonical = resolveCanonical(path);
+    return process.platform === 'win32'
+      ? canonical.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '').toLowerCase()
+      : canonical;
   }
   private managed(path: string) {
     return this.memoryPaths.includes(path) || this.skillRoots.some(root => {

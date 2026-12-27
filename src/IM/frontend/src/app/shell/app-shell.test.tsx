@@ -100,21 +100,11 @@ describe("AppShell", () => {
     expect(screen.getByTestId("content")).toBeInTheDocument();
   });
 
-  it("offers language only in the account menu and restores focus after dismissal", async () => {
+  it("closes the slimmed user menu on Escape and restores focus to the avatar trigger", async () => {
     renderShell("/chat");
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     const trigger = screen.getByRole("button", { name: "Alex Chen" });
     await userEvent.click(trigger);
-    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("menuitem", { name: /^Language/ }));
-    expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "简体中文" }));
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-    expect(screen.getByRole("link", { name: "聊天" })).toBeInTheDocument();
-    await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("menuitem", { name: /^语言/ }));
-    expect(screen.getByRole("menuitemradio", { name: "简体中文" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menu", { name: "Alex Chen" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -142,32 +132,28 @@ describe("AppShell", () => {
     });
   });
 
-  it("uses clear user-facing menu labels while preserving Nodes in EN and ZH", async () => {
+  it("renders slimmed user-facing menu labels in EN and ZH without flat secondary settings", async () => {
     renderShell("/chat");
     const trigger = screen.getByRole("button", { name: "Alex Chen" });
     await userEvent.click(trigger);
 
     const menu = screen.getByRole("menu", { name: "Alex Chen" });
     expect(within(menu).getByText("@alex")).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: /^Account/ })).toHaveAttribute("href", "/settings/account");
     expect(within(menu).getByRole("menuitem", { name: /^Nodes/ })).toHaveAttribute("href", "/settings/nodes");
-    expect(within(menu).getByRole("menuitem", { name: /^AI Models & API/ })).toHaveAttribute("href", "/settings/models");
-    expect(within(menu).getByRole("menuitem", { name: /^Usage & Policies/ })).toHaveAttribute("href", "/settings/policies");
-    expect(within(menu).getByRole("menuitem", { name: /^Team members/ })).toHaveAttribute("href", "/settings/company");
-    expect(within(menu).queryByText("Model services")).not.toBeInTheDocument();
-    expect(within(menu).queryByText("Company members")).not.toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /^Settings/ })).toHaveAttribute("href", "/settings/account");
+    expect(within(menu).getByRole("menuitem", { name: /^Team management/ })).toHaveAttribute("href", "/settings/company");
+    expect(within(menu).getByRole("menuitem", { name: /^Download/ })).toHaveAttribute("href", "/about#download");
+    expect(within(menu).getByRole("menuitem", { name: /^Sign out/ })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: /^Models/ })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: /^Language/ })).not.toBeInTheDocument();
 
-    await userEvent.click(within(menu).getByRole("menuitem", { name: /^Language/ }));
-    await userEvent.click(within(menu).getByRole("menuitemradio", { name: "简体中文" }));
-
+    setLanguage("zh");
+    await userEvent.click(trigger);
     await userEvent.click(trigger);
     const zhMenu = screen.getByRole("menu", { name: "Alex Chen" });
-    expect(within(zhMenu).getByRole("menuitem", { name: /^账号/ })).toHaveAttribute("href", "/settings/account");
     expect(within(zhMenu).getByRole("menuitem", { name: /^节点/ })).toHaveAttribute("href", "/settings/nodes");
-    expect(within(zhMenu).getByRole("menuitem", { name: /^AI 模型与 API/ })).toHaveAttribute("href", "/settings/models");
-    expect(within(zhMenu).getByRole("menuitem", { name: /^用量与团队规则/ })).toHaveAttribute("href", "/settings/policies");
-    expect(within(zhMenu).getByRole("menuitem", { name: /^成员管理/ })).toHaveAttribute("href", "/settings/company");
-    expect(within(zhMenu).queryByText("模型服务")).not.toBeInTheDocument();
-    expect(within(zhMenu).queryByText("公司成员")).not.toBeInTheDocument();
+    expect(within(zhMenu).getByRole("menuitem", { name: /^设置/ })).toHaveAttribute("href", "/settings/account");
+    expect(within(zhMenu).getByRole("menuitem", { name: /^团队管理/ })).toHaveAttribute("href", "/settings/company");
+    expect(within(zhMenu).getByRole("menuitem", { name: /^退出登录/ })).toBeInTheDocument();
   });
 });

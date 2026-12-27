@@ -11,6 +11,23 @@ from pathlib import Path
 import subprocess
 import sys
 
+try:
+    from scripts.ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+        resolve_base_ref as _resolve_base_ref,
+    )
+except ModuleNotFoundError:
+    from ci_pr_diff import (
+        ChangeManifest,
+        build_change_manifest,
+        format_manifest_summary,
+        load_manifest,
+        resolve_base_ref as _resolve_base_ref,
+    )
+
 
 SCOPE_KEYS = (
     "repo_contracts",
@@ -27,6 +44,7 @@ FULL_TRIGGER_FILES = frozenset(
     {
         ".github/workflows/ci.yml",
         "scripts/ci_change_scope.py",
+        "scripts/ci_pr_diff.py",
         "package.json",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
@@ -147,6 +165,7 @@ FRONTEND_CORE_SHARED_PREFIXES = (
 FRONTEND_CORE_SHARED_FILES = frozenset(
     {
         "src/IM/frontend/src/desktop/desktop-context.ts",
+        "src/IM/frontend/src/desktop/lan-address.ts",
         "src/IM/frontend/src/features/chat/chat-list-cache.ts",
         "src/IM/frontend/src/features/chat/chat-local-db.ts",
         "src/IM/frontend/package.json",
@@ -173,6 +192,7 @@ FRONTEND_IOS_PREFIXES = (
 )
 FRONTEND_IOS_FILES = FRONTEND_CORE_SHARED_FILES | frozenset(
     {
+        "src/IM/frontend/src/clipboard.ts",
         "src/IM/frontend/src/features/chat/interactive/renderer-library.ts",
         "src/IM/frontend/vite.ios.config.ts",
     }
@@ -262,7 +282,7 @@ JOURNEYS = {
             CONTRACT + "personal-agent.ts",
             IM + "agent-creation.ts",
             IM + "personal-agent-creation.ts",
-            SKILLS + "skills/nano-agent-creation/SKILL.md",
+            SKILLS + "personal-skills/nano-agent-creation/SKILL.md",
         ),
         AGENTS + "cli-main-runtime.test.tsx",
         "src/IM/ios/Tests/AssistantCreationRecoveryTests.swift",
@@ -630,25 +650,6 @@ def classify_changed_paths(
     return ScopeDecision(**flags, reasons=tuple(reasons))
 
 
-def _resolve_base_ref(repo_root: Path, raw_base_ref: str) -> str:
-    base_ref = raw_base_ref.strip() or "origin/develop"
-    candidates: list[str] = []
-    if not base_ref.startswith("origin/"):
-        candidates.append(f"origin/{base_ref}")
-    candidates.append(base_ref)
-    for candidate in candidates:
-        probe = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            return candidate
-    raise RuntimeError(f"Unable to resolve base git ref {base_ref!r} in {repo_root}")
-
-
 def develop_diff_base(repo_root: Path, base: str, head: str) -> str | None:
     """Return a green first-parent baseline within this ten-commit window."""
     history = subprocess.check_output(
@@ -798,6 +799,7 @@ def candidate_packages(paths: list[str]) -> dict[str, bool]:
                 ".github/workflows/ci.yml",
                 ".github/workflows/node-release.yml",
                 "scripts/ci_change_scope.py",
+                "scripts/ci_pr_diff.py",
                 "scripts/desktop_archive_graph.py",
                 "package.json",
                 "pnpm-lock.yaml",
@@ -843,12 +845,17 @@ def _write_github_output(output_path: Path, outputs: dict[str, bool]) -> None:
 
 
 def _write_step_summary(
-    summary_path: Path, decision: ScopeDecision, outputs: dict[str, bool]
+    summary_path: Path,
+    decision: ScopeDecision,
+    outputs: dict[str, bool],
+    manifest: ChangeManifest | None = None,
 ) -> None:
     rows = [
         "### CI Change Scope\n\n",
-        "| Scope | Run |\n|---|---|\n",
     ]
+    if manifest is not None:
+        rows.append(f"- Revision scope: `{format_manifest_summary(manifest)}`\n\n")
+    rows.append("| Scope | Run |\n|---|---|\n")
     for key, value in outputs.items():
         rows.append(f"| `{key}` | `{'true' if value else 'false'}` |\n")
     if decision.reasons:
@@ -864,8 +871,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--event-name", default=os.environ.get("GITHUB_EVENT_NAME", "pull_request")
     )
     parser.add_argument("--base-ref", default=os.environ.get("GITHUB_BASE_REF", ""))
+    parser.add_argument("--base-sha", default="")
     parser.add_argument("--develop-base", default="")
     parser.add_argument("--head-sha", default="HEAD")
+    parser.add_argument("--tested-sha", default="HEAD")
+    parser.add_argument("--change-manifest", default="")
     parser.add_argument("--changed-files", nargs="*", default=None)
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
     parser.add_argument(
@@ -889,6 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     package_paths = None
+    manifest: ChangeManifest | None = None
     if not pr and not base:
         decision = classify_changed_paths([], event_name=args.event_name)
     elif pr and args.changed_files is not None:
@@ -896,10 +907,26 @@ def main(argv: list[str] | None = None) -> int:
         decision = classify_changed_paths(package_paths)
     else:
         try:
-            resolved_base = base or _resolve_base_ref(repo_root, args.base_ref)
-            paths, package_paths = _git_touched_paths(
-                repo_root, resolved_base, args.head_sha
-            )
+            if pr and args.change_manifest.strip():
+                manifest = load_manifest(Path(args.change_manifest.strip()))
+                paths = list(manifest.changed_paths)
+                package_paths = list(manifest.package_paths)
+            elif pr and args.base_sha.strip():
+                manifest = build_change_manifest(
+                    repo_root,
+                    base_sha=args.base_sha,
+                    head_sha=args.head_sha,
+                    tested_sha=args.tested_sha,
+                    event_name=args.event_name,
+                    base_ref=args.base_ref,
+                )
+                paths = list(manifest.changed_paths)
+                package_paths = list(manifest.package_paths)
+            else:
+                resolved_base = base or _resolve_base_ref(repo_root, args.base_ref)
+                paths, package_paths = _git_touched_paths(
+                    repo_root, resolved_base, args.head_sha
+                )
             decision = classify_changed_paths(paths)
         except RuntimeError as exc:
             print(f"[fail-safe] {exc}", file=sys.stderr)
@@ -913,18 +940,43 @@ def main(argv: list[str] | None = None) -> int:
             if package_paths is not None and not decision.unclassified
             else dict.fromkeys(packages, True)
         )
-    outputs = {**decision.as_dict(), **packages}
+    # Keep Windows selection additive, including both sides of moves and uncertain diffs.
+    windows_smoke = all(decision.as_dict().values()) or any(
+        Path(path)
+        .as_posix()
+        .startswith(
+            (
+                "apps/desktop/",
+                "apps/im-server/",
+                "apps/node/",
+                "packages/",
+                "packaging/",
+                "scripts/build-desktop",
+                "scripts/build-windows",
+                "tests/integration/windows",
+                "tests/contract/test_windows_regression",
+                ".github/workflows/windows-",
+            )
+        )
+        for path in (package_paths or [])
+    )
+    outputs = {**decision.as_dict(), **packages, "windows_smoke": windows_smoke}
     if args.github_output:
         _write_github_output(Path(args.github_output), outputs)
     if args.step_summary:
-        _write_step_summary(Path(args.step_summary), decision, outputs)
-
-    print(
-        json.dumps(
-            {**outputs, "reasons": list(decision.reasons)},
-            ensure_ascii=False,
+        _write_step_summary(
+            Path(args.step_summary), decision, outputs, manifest=manifest
         )
-    )
+
+    payload: dict[str, object] = {**outputs, "reasons": list(decision.reasons)}
+    if manifest is not None:
+        payload["revisions"] = {
+            "base_sha": manifest.base_sha,
+            "head_sha": manifest.head_sha,
+            "merge_base": manifest.merge_base,
+            "tested_sha": manifest.tested_sha,
+        }
+    print(json.dumps(payload, ensure_ascii=False))
     return 0
 
 

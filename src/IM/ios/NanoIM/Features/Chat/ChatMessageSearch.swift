@@ -49,7 +49,7 @@ struct ChatMessageSearch: View {
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var visibleHits: [MessageSearchPage.Hit] {
-        hits.filter { !store.revokedChats.contains($0.conversation_id) && !store.checkingAccess.contains($0.conversation_id) }
+        hits.filter { !store.access.revokedChats.contains($0.conversation_id) && !store.access.checkingAccess.contains($0.conversation_id) }
     }
     private var key: [String] { [trimmedQuery, category] }
     var body: some View {

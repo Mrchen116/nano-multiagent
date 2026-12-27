@@ -128,7 +128,7 @@ describe("NodeRuntimeSettingsSection", () => {
     // Re-check dsh + check codex + clear approval model back to default ("跟随各助手自身模型（默认）")
     await user.click(dsh);
     await user.click(codex);
-    const select = within(section).getByLabelText("工具审批模型");
+    const select = within(section).getByLabelText("安全审核模型");
     expect(select).toHaveValue("deepseek:reasoner");
     await user.selectOptions(select, "");
     expect(select).toHaveValue("");
@@ -149,7 +149,7 @@ describe("NodeRuntimeSettingsSection", () => {
 
   it("shows disabled explanation when node is offline or switching during update", () => {
     const { rerender } = renderSection({ canManage: false, offline: true });
-    expect(screen.getByText(/电脑当前离线/)).toBeInTheDocument();
+    expect(screen.getByText(/节点当前离线/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "保存设置" })).toBeNull();
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -158,7 +158,7 @@ describe("NodeRuntimeSettingsSection", () => {
         <NodeRuntimeSettingsSection nodeId="node-1" canManage={false} offline={false} />
       </QueryClientProvider>,
     );
-    expect(screen.getByText(/电脑正在升级切换或恢复中/)).toBeInTheDocument();
+    expect(screen.getByText(/节点正在升级切换或恢复中/)).toBeInTheDocument();
   });
 
   it("preserves unsaved runtime selections when a background capabilities refetch fails", async () => {
@@ -180,7 +180,7 @@ describe("NodeRuntimeSettingsSection", () => {
     getCaps.mockRejectedValueOnce(new Error("transient timeout"));
     await qc.invalidateQueries({ queryKey: ["settings", "node-capabilities", "node-1"] });
 
-    expect(await within(section).findByRole("status")).toHaveTextContent(/刷新电脑能力目录失败/);
+    expect(await within(section).findByRole("status")).toHaveTextContent(/刷新节点能力目录失败/);
     expect(within(section).getByRole("checkbox", { name: /Codex CLI/ })).toBeChecked();
     expect(within(section).getByRole("button", { name: "保存设置" })).toBeEnabled();
     getCaps.mockRestore();

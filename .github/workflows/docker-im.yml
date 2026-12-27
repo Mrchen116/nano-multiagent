@@ -32,6 +32,10 @@ on:
         description: Optional custom image tag (e.g. 2.6.2 or edge)
         type: string
         required: false
+      promote_digest:
+        description: Only promote this exact digest listed by the latest published release
+        type: string
+        required: false
       publish_latest:
         description: Also move the latest tag on GHCR
         type: boolean
@@ -51,7 +55,31 @@ env:
   IMAGE_NAME: ${{ github.repository_owner }}/crewden-im
 
 jobs:
+  promote:
+    if: github.event_name == 'workflow_dispatch' && inputs.promote_digest && inputs.publish_latest && !inputs.validation_only
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm released version and digest before updating latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.tag }}
+          IMAGE: ghcr.io/mrchen116/crewden-im@${{ inputs.promote_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" |
+            jq -e --arg tag "v$VERSION" --arg image "$IMAGE" '.tag_name==$tag and (.body|contains($image))'
+          [[ "$IMAGE" =~ ^ghcr.io/mrchen116/crewden-im@sha256:[0-9a-f]{64}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          target="${IMAGE%@*}:latest"
+          skopeo copy --all --preserve-digests "docker://$IMAGE" "docker://$target"
+          skopeo inspect --no-creds --raw "docker://$target" > index.json
+          echo "${IMAGE##*:}  index.json" | sha256sum -c -
+
   docker:
+    if: ${{ !inputs.promote_digest }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

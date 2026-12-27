@@ -1,4 +1,4 @@
-import { chmodSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
@@ -86,9 +86,9 @@ describe('CliDreamingRunner Work recording edge cases and turn-scoped IDs', () =
   it('scopes per-process tool call, assistant message, and notice IDs by turn so extract and consolidate never collide', async () => {
     const root = temps.makeTempDir('nano-dream-id-scope-');
     const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-id-scope', 'root-id-scope');
-    const scriptPath = join(root, 'fake-colliding-ids-codex.mjs');
-    writeFileSync(
-      scriptPath,
+    const scriptPathFile = join(root, 'fake-colliding-ids-codex.mjs');
+    const scriptPath = writeCliFixture(
+      scriptPathFile,
       `#!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -191,9 +191,7 @@ rl.on('line', line => {
   }
 });
 `,
-      'utf8',
     );
-    chmodSync(scriptPath, 0o755);
 
     const runtime = new CliMainRuntime({ agents: [cfg] });
     await runtime.start();

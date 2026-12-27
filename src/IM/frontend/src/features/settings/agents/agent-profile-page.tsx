@@ -147,7 +147,7 @@ export function AgentProfilePage() {
           trailing={isOwner ? <AgentLifecycleAction lifecycle={lifecycle} supportsRestart={canViewWork} canManage={isOwner && !deletionState} online={agent.status === "online"} name={agent.display_name || agentId} /> : undefined} />
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
-        {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} agentStatus={profileDisplayStatus} /> : (
+        {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} agentStatus={profileDisplayStatus} canManage={isOwner} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
             {(ownerContact || agent.owner_display_name) && (
               <div className="agent-manager-row">

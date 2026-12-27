@@ -15,7 +15,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
   const home = await mkdtemp(join(tmpdir(), 'nano-workspace-tools-'));
   const pnpm = await realpath(process.env.PATH!.split(delimiter).map(dir => join(dir, 'pnpm')).find(path => existsSync(path))!);
   const packageManager = { command: pnpm, args: [], env: { PATH: process.env.PATH! } };
-  const a = join(home, 'a'); const b = join(home, 'b'); const source = join(a, 'my-tool');
+  const a = join(home, 'workspace a'); const b = join(home, 'b'); const source = join(a, 'my-tool');
   let client: RuntimeClient | undefined; let logs = '';
   const activeRequests = new Map<number, {method: string; params: unknown; started: number}>();
   let requestId = 0;
@@ -113,6 +113,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     const installed = await manage({ action: 'install_bundle', target: source });
     expect(installed.error, installed.text).toBe(false);
     expect(installed.text).toContain('restart-required');
+    expect(installed.text).not.toContain('BROKEN_WORKSPACE_SOURCE');
     phase('restart and check workspace isolation');
     await client!.shutdown(); client = undefined; await start(true);
     expect(await capabilities('tools-a'), (await manage({action:'list_bundles'})).text).toContain('workspace_echo');

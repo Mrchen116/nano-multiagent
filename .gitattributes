@@ -1,3 +1,19 @@
+# Enforce LF line endings across platforms so Windows checkouts do not drift generated contracts or shell/TS tests.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.zip binary
+*.woff binary
+*.woff2 binary
+
 # The bundled Lark skills are source snapshots. Preserve their original whitespace.
 src/personal_assistant/builtin_skills/lark-*/** -whitespace
 

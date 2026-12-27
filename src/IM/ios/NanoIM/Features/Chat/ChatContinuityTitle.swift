@@ -87,7 +87,7 @@ private struct ChatContinuityTitle: ViewModifier {
                                 ForEach(relevantFailures, id: \.key) { failure in
                                     Text(failure.value.message).font(.callout).foregroundStyle(NanoTheme.dangerText).textSelection(.enabled)
                                 }
-                                if store.client.session.binding != nil, store.connectionPresentation(surface) == .transport {
+                                if store.client.session.canUpdateLANAddress, store.connectionPresentation(surface) == .transport {
                                     Button(L("立即重试", "Retry now")) { store.restartConnection() }
                                         .buttonStyle(.crewdenSecondaryFull)
                                     Text(L("收到管理员发来的新地址？", "Received a new address from your administrator?"))
@@ -127,8 +127,8 @@ private struct ChatContinuityTitle: ViewModifier {
     }
 
     private var headerChat: Conversation? {
-        guard case .conversation(let id) = surface, !store.revokedChats.contains(id), !store.checkingAccess.contains(id) else { return nil }
-        return store.conversations.first { $0.id == id } ?? (store.inspectedConversation?.id == id ? store.inspectedConversation : nil)
+        guard case .conversation(let id) = surface, !store.access.revokedChats.contains(id), !store.access.checkingAccess.contains(id) else { return nil }
+        return store.inbox.conversations.first { $0.id == id } ?? (store.inbox.inspectedConversation?.id == id ? store.inbox.inspectedConversation : nil)
     }
 
     private var titleLabel: some View {
@@ -139,7 +139,7 @@ private struct ChatContinuityTitle: ViewModifier {
     }
 
     private var relevantFailures: [(key: ChatReadScope, value: ChatScopedReadFailure)] {
-        store.continuity.readFailures.filter { $0.key.belongs(to: surface) }
+        store.transport.continuity.readFailures.filter { $0.key.belongs(to: surface) }
             .sorted { $0.value.since < $1.value.since }
     }
 }

@@ -2,13 +2,14 @@ import {
   desktopBootGlobal,
   desktopBootPayload,
   type DesktopBootPayload,
+  type DesktopShellCapabilities,
   type DesktopSoloStartupState,
   type DesktopWorkspaceMode,
 } from "@nano/product-contracts/desktop-local-wire";
 
 export const OFFICIAL_IM_ORIGIN = "https://im.nanoim.win";
 
-export type { DesktopSoloStartupState, DesktopWorkspaceMode };
+export type { DesktopShellCapabilities, DesktopSoloStartupState, DesktopWorkspaceMode };
 export type DesktopPlatformId = DesktopBootPayload["platform"];
 export type PendingServerSwitch = NonNullable<DesktopBootPayload["pendingServerSwitch"]>;
 
@@ -27,6 +28,21 @@ declare global {
 }
 
 let testOverride: DesktopWindowBootContext | null | undefined = undefined;
+const bootContextListeners = new Set<() => void>();
+
+function notifyDesktopBootContextListeners(): void {
+  for (const listener of bootContextListeners) {
+    listener();
+  }
+}
+
+/** Subscribe to changes applied via `updateDesktopBootContext` or `setDesktopBootContextForTest`. */
+export function subscribeDesktopBootContext(listener: () => void): () => void {
+  bootContextListeners.add(listener);
+  return () => {
+    bootContextListeners.delete(listener);
+  };
+}
 
 function parseStrictIpv4(hostname: string): [number, number, number, number] | null {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return null;
@@ -117,6 +133,8 @@ function normalizeBootContext(
     imOrigin: cleanOrigin,
     contextEpoch: raw.contextEpoch,
     platform: raw.platform,
+    ...(raw.shellProtocol !== undefined ? { shellProtocol: raw.shellProtocol } : {}),
+    ...(raw.capabilities !== undefined ? { capabilities: raw.capabilities } : {}),
     seedReady: raw.seedReady ?? true,
     seedError: raw.seedError ?? null,
     hostLogPath: raw.hostLogPath,
@@ -132,6 +150,7 @@ function normalizeBootContext(
     soloStartupState: raw.soloStartupState,
     soloStartupError: raw.soloStartupError ?? null,
     lastRemoteImOrigin: raw.lastRemoteImOrigin ?? null,
+    ...(raw.displayZoomPercent !== undefined ? { displayZoomPercent: raw.displayZoomPercent } : {}),
   };
 }
 
@@ -156,6 +175,7 @@ export function syncDesktopDocumentAttribute(): void {
 export function setDesktopBootContextForTest(context: DesktopWindowBootContext | null | undefined): void {
   testOverride = context ? normalizeBootContext(context) : context;
   syncDesktopDocumentAttribute();
+  notifyDesktopBootContextListeners();
 }
 
 /** Return the active Crewden Desktop boot context injected by the Tauri loopback host.
@@ -183,6 +203,7 @@ export function updateDesktopBootContext(changes: Partial<DesktopBootPayload>): 
     }
   }
   syncDesktopDocumentAttribute();
+  notifyDesktopBootContextListeners();
 }
 
 if (typeof document !== "undefined") {
@@ -197,6 +218,18 @@ export function isDesktopClient(): boolean {
 /** Return the active Desktop platform ID (`"darwin-arm64"` or `"win32-x64"`), or `null` on Web. */
 export function getDesktopPlatform(): DesktopPlatformId | null {
   return getDesktopBootContext()?.platform ?? null;
+}
+
+/** Return the Desktop host's declared `shell_protocol` generation, or `null` on Web or legacy shells. */
+export function getDesktopShellProtocol(): number | null {
+  return getDesktopBootContext()?.shellProtocol ?? null;
+}
+
+/** Return the Desktop host's tri-state optional capability flag (`true` / `false` / `undefined`). */
+export function getDesktopCapability<K extends keyof DesktopShellCapabilities>(
+  capability: K,
+): DesktopShellCapabilities[K] {
+  return getDesktopBootContext()?.capabilities?.[capability];
 }
 
 /** Return the active Desktop workspace mode (`"solo"` or `"remote"`), or `null` on Web. */

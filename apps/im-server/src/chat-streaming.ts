@@ -21,6 +21,8 @@ interface Ports<C extends ChatConnection> {
   publishCommitted(frame:MessageEventFrame):void;
   /** Wake active PA bindings after a committed non-delta event. */
   wakePersonalEvent?(eventId:number):void;
+  /** Notify thread title distiller after a committed completed thread reply. */
+  onThreadReply?(messageId:string):void;
   /** Drain committed relay tasks to online nodes after transaction commit. */
   deliverRelays?(relays:Array<{relay_task_id:string;target_node_id:string;payload_json:string;conversation_id:string}>):void;
 }
@@ -105,6 +107,9 @@ export class ChatStreaming<C extends ChatConnection> {
         ports.observeEnd?.(m.sender.id,m.id,p.execution_outcome,p.execution_error,p.elapsed_ms);
         ports.publishCommitted(frame);
         ports.wakePersonalEvent?.(frame.event_id);
+        if (m.thread_root_message_id && (p.delivery_status ?? 'completed') === 'completed') {
+          ports.onThreadReply?.(m.id);
+        }
         if (relays.length) ports.deliverRelays?.(relays);
         return { kind: p.kind, run_id: p.run_id, message_id: m.id };
       }

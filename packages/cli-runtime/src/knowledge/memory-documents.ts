@@ -11,6 +11,13 @@ import {
   hasSecondaryCatalogPages,
   MEMORY_INDEX_FILENAME,
 } from './memory-index.js';
+import { sameCanonicalPath } from './role-document.js';
+import { buildIsolatedGitEnv, privateGitConfigArgs, resolvePrivateGitBinary } from './private-git.js';
+
+/** Normalize a memory-repository relative path to canonical POSIX `/` separators on Windows. */
+export function toMemoryRelativePath(rawRel: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? rawRel.replace(/\\/g, '/') : rawRel;
+}
 
 export const memoryEntryLimit = 8000;
 export const proactiveEntrySectionLimit = 2000;
@@ -85,10 +92,36 @@ function memoryEntryPreview(text: string): string {
   return text.slice(0, end);
 }
 
-function command(cwd: string, args: string[], input?: string, extraEnv?: Record<string, string>,
+/** Pin repo-local Git line-ending settings so Windows global/env core.autocrlf=true never mutates bytes. */
+async function pinExactLineEndings(root: string, gitDir: string): Promise<void> {
+  await command(root, ['config', '--local', 'core.autocrlf', 'false']);
+  const infoDir = join(gitDir, 'info');
+  const attributesPath = join(infoDir, 'attributes');
+  const existing = await readFile(attributesPath, 'utf8').catch(() => '');
+  if (!/^\*\s+-text\b/m.test(existing)) {
+    await mkdir(infoDir, { recursive: true });
+    const next = existing && !existing.endsWith('\n') ? `${existing}\n* -text\n` : `${existing}* -text\n`;
+    await writeFile(attributesPath, next, 'utf8');
+  }
+}
+
+function command(cwd: string, args: string[], input?: string | Buffer, extraEnv?: Record<string, string>,
   {raw = false, signal}: {raw?: boolean; signal?: AbortSignal} = {}): Promise<string> {
   return new Promise((accept, reject) => {
-    const child = spawn('git', args, { cwd, env: { ...process.env, ...extraEnv }, stdio: 'pipe', signal });
+    let resolved: ReturnType<typeof resolvePrivateGitBinary>;
+    try {
+      resolved = resolvePrivateGitBinary();
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const env = buildIsolatedGitEnv({
+      extraEnv,
+      execPathDir: resolved.execPathDir,
+      source: resolved.source,
+    });
+    const fullArgs = [...privateGitConfigArgs(), ...args];
+    const child = spawn(resolved.binary, fullArgs, { cwd, env, stdio: 'pipe', windowsHide: true, signal });
     let stdout = ''; let stderr = '';
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
     child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
@@ -130,7 +163,7 @@ export class MemoryDocuments {
     await mkdir(agentHome, { recursive: true });
     const owner = new MemoryDocuments(await realpath(agentHome), normalizedRole, fs);
     await mkdir(owner.root, { recursive: true });
-    if (await realpath(owner.root) !== owner.root) throw new Error('Memory root must not be a symbolic link.');
+    if (!sameCanonicalPath(await realpath(owner.root), owner.root)) throw new Error('Memory root must not be a symbolic link.');
     try {
       const {generation, sources, receipts} = JSON.parse(await readFile(owner.statePath, 'utf8')) as DocumentState;
       owner.state = {generation, sources, receipts};
@@ -147,12 +180,19 @@ export class MemoryDocuments {
     }
     const git = join(owner.root, '.git');
     let gitReady = true;
-    try { await readFile(join(git, 'HEAD')); }
+    try {
+      await readFile(join(git, 'HEAD'));
+      // Migrate existing repos so agent-issued `git add`/`git commit` also preserve exact line endings.
+      if (fs.sandboxMode !== 'read-only') {
+        await pinExactLineEndings(owner.root, git).catch(() => {});
+      }
+    }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       const content = await readFile(join(owner.root, 'MEMORY.md'), 'utf8');
       try {
-        await command(owner.root, ['init', '--quiet']);
+        await command(owner.root, ['init', '--quiet', '--template=']);
+        await pinExactLineEndings(owner.root, git);
         await owner.recordVersion('MEMORY.md', content);
       } catch (error) {
         gitReady = false;
@@ -179,7 +219,7 @@ export class MemoryDocuments {
     try {
       owner.watcher = watch(owner.root, { recursive: true, persistent: false }, (_event, name) => {
         if (!name) { owner.rescan = true; return; }
-        const path = String(name); if (path === '.git' || path.startsWith('.git/')) return;
+        const path = toMemoryRelativePath(String(name)); if (path === '.git' || path.startsWith('.git/')) return;
         if (path.endsWith('.md')) owner.dirty.add(path); else owner.rescan = true;
       });
       owner.watcher.on('error', () => { owner.rescan = true; owner.watcher?.close(); owner.watcher = undefined; });
@@ -197,8 +237,19 @@ export class MemoryDocuments {
   }
   /** Resolve a document without allowing aliases to escape its owner library. */
   async path(path: string): Promise<string> {
-    const absolute = resolve(this.root, path); const rel = relative(this.root, absolute);
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !rel.endsWith('.md') || rel.split('/').some(part => part.startsWith('.'))) throw new Error('Expected a Markdown document inside this memory library.');
+    const normalizedInput = toMemoryRelativePath(path);
+    const absolute = resolve(this.root, normalizedInput);
+    const rawRel = relative(this.root, absolute);
+    const rel = toMemoryRelativePath(rawRel);
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      isAbsolute(rawRel) ||
+      !rel.endsWith('.md') ||
+      rel.split('/').some(part => !part || part === '..' || part.startsWith('.'))
+    ) {
+      throw new Error('Expected a Markdown document inside this memory library.');
+    }
     const target = await this.fs.resolve(absolute); const root = await this.fs.resolve(this.root);
     if (!this.fs.contains(root, target)) throw new Error('Memory path escapes its library.');
     return rel;
@@ -211,7 +262,7 @@ export class MemoryDocuments {
     const walk = async (directory: string) => {
       for (const item of await readdir(join(this.root, directory), { withFileTypes: true })) {
         if (item.name.startsWith('.')) continue;
-        const path = join(directory, item.name);
+        const path = directory ? `${directory}/${item.name}` : item.name;
         if (item.isDirectory()) await walk(path);
         else if (item.isFile() && path.endsWith('.md')) paths.push(path);
       }
@@ -232,7 +283,10 @@ export class MemoryDocuments {
         if (!(await lstat(absolute)).isFile()) { delete this.hashes[path]; continue; }
         await this.path(path); this.hashes[path] = digest(await readFile(absolute, 'utf8'));
       }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') delete this.hashes[path]; else throw error; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') delete this.hashes[path];
+        else { this.dirty.add(path); throw error; }
+      }
     }
     return Object.fromEntries(Object.entries(this.hashes).sort(([a], [b]) => a.localeCompare(b)));
   }
@@ -282,7 +336,7 @@ export class MemoryDocuments {
             throw error;
           });
           supported = await this.path(path) === path && (info
-            ? info.isFile() && await realpath(absolute) === absolute
+            ? info.isFile() && sameCanonicalPath(await realpath(absolute), absolute)
             : status.includes('D'));
         } catch { /* Unsupported changes are reported without modifying them. */ }
       }
@@ -345,12 +399,19 @@ export class MemoryDocuments {
     });
   }
 
-  /** Report repository issues that the current Dreaming Agent can repair. */
-  async repositoryIssues(): Promise<Array<{path: string; reason: string; status?: string}>> {
+  /** Report repository issues that the current Dreaming Agent can repair.
+   *
+   * Args:
+   *   options.allowUncommitted: Skip reporting supported working-tree Markdown edits as
+   *     `'Uncommitted change'` when the host will commit validated edits atomically.
+   */
+  async repositoryIssues(options: { allowUncommitted?: boolean } = {}): Promise<Array<{path: string; reason: string; status?: string}>> {
     // Host-managed _index.md is refreshed deterministically after validation; exempt it to prevent deadlocks.
-    const issues: Array<{path: string; reason: string; status?: string}> = (await this.gitChanges())
-      .filter(({path}) => path !== MEMORY_INDEX_FILENAME)
-      .map(({path,status}) => ({path,status,reason:'Uncommitted change'}));
+    const issues: Array<{path: string; reason: string; status?: string}> = options.allowUncommitted
+      ? []
+      : (await this.gitChanges())
+          .filter(({path}) => path !== MEMORY_INDEX_FILENAME)
+          .map(({path,status}) => ({path,status,reason:'Uncommitted change'}));
     // Porcelain status omits ignored files, even when they are formal memory pages.
     const ignored = splitNul(await command(this.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
       undefined, this.gitEnvironment(), {raw:true}));
@@ -366,7 +427,7 @@ export class MemoryDocuments {
     const walk = async (directory: string) => {
       for (const item of await readdir(join(this.root, directory), {withFileTypes:true})) {
         if (!directory && (item.name === '.git' || item.name === 'MEMORY.md' || item.name === MEMORY_INDEX_FILENAME)) continue;
-        const path = join(directory, item.name);
+        const path = directory ? `${directory}/${item.name}` : item.name;
         if (item.name.startsWith('.')) issues.push({path,reason:'Expected a regular Markdown file'});
         else if (item.isDirectory()) await walk(path);
         else if (!item.isFile() || !path.endsWith('.md')) issues.push({path,reason:'Expected a regular Markdown file'});
@@ -387,6 +448,7 @@ export class MemoryDocuments {
     beforeVersions?: DocumentVersions,
     initialDirtyPaths?: ReadonlySet<string>,
     startHead?: string,
+    options: { extraCommitMessages?: string } = {},
   ): Promise<Array<{ path: string; reason: string }>> {
     const issues: Array<{ path: string; reason: string }> = [];
     const allowedTop = this.role === 'personal' ? personalTopDirectories : expertTopDirectories;
@@ -412,7 +474,7 @@ export class MemoryDocuments {
         if (item.isDirectory()) {
           await collectMarkdown(rel);
         } else if (item.isFile() && rel.endsWith('.md')) {
-          const isReal = await realpath(abs).then(real => real === abs, () => false);
+          const isReal = await realpath(abs).then(real => sameCanonicalPath(real, abs), () => false);
           if (isReal) regularMarkdownPaths.push(rel);
         }
       }
@@ -663,7 +725,7 @@ export class MemoryDocuments {
           }
           continue;
         }
-        const exists = await lstat(targetAbs).then(info => info.isFile() && realpath(targetAbs).then(real => real === targetAbs), () => false);
+        const exists = await lstat(targetAbs).then(info => info.isFile() && realpath(targetAbs).then(real => sameCanonicalPath(real, targetAbs)), () => false);
         if (!exists) {
           issues.push({ path: relPath, reason: `Broken relative link "${rawUrl}" -> missing "${targetRel}"` });
         }
@@ -703,7 +765,8 @@ export class MemoryDocuments {
         for (const [rel, text] of contentByPath) {
           if (isSurvivingPage(rel)) currentSurvivingContents.set(rel, text);
         }
-        const batchCommitMessages = await command(this.root, ['log', '--format=%B', `${startHead}..HEAD`], undefined, env).catch(() => '');
+        const gitLogMessages = await command(this.root, ['log', '--format=%B', `${startHead}..HEAD`], undefined, env).catch(() => '');
+        const batchCommitMessages = [gitLogMessages, options.extraCommitMessages ?? ''].filter(Boolean).join('\n');
         issues.push(...findMissingHardAnchors({
           touchedBeforeContents,
           currentSurvivingContents,
@@ -892,6 +955,66 @@ export class MemoryDocuments {
       this.state.receipts[operation.operationId] = receipt; await this.save(); return receipt;
     });
   }
+  /** Atomically commit all validated working-tree changes (excluding host-managed `_index.md`).
+   *
+   * Uses disk truth on an isolated temporary index (`hash-object -w --no-filters --stdin`) so
+   * raw bytes match the working tree without CRLF conversion. Skips empty commits when the
+   * resulting tree matches `HEAD^{tree}`, resets `.git/index` without touching the working tree,
+   * and throws directly on Git/I/O infrastructure failures.
+   *
+   * Args:
+   *   options.message: Commit summary text passed via stdin to `git commit-tree`.
+   */
+  commitPendingChanges(options: { message?: string } = {}): Promise<{ changed: boolean; commit?: string; paths: string[] }> {
+    return this.serial(async () => {
+      const changes = (await this.gitChanges()).filter(change => change.path !== MEMORY_INDEX_FILENAME);
+      if (!changes.length) return { changed: false, paths: [] };
+      const uniquePaths = [...new Set(changes.map(change => change.path))].sort();
+      const index = join(this.root, '.git', `nano-index-${randomUUID()}`);
+      const env = this.gitEnvironment(index);
+      const liveIndexEnv = this.gitEnvironment(join(this.root, '.git/index'));
+      try {
+        const parent = await command(this.root, ['rev-parse', '--verify', 'HEAD'], undefined, env).catch(() => undefined);
+        await command(this.root, parent ? ['read-tree', parent] : ['read-tree', '--empty'], undefined, env);
+        for (const relPath of uniquePaths) {
+          const abs = join(this.root, relPath);
+          const info = await lstat(abs).catch(error => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+            throw error;
+          });
+          if (!info) {
+            await command(this.root, ['update-index', '--force-remove', '--', relPath], undefined, env).catch(() => {});
+            continue;
+          }
+          if (await this.path(relPath) !== relPath || !info.isFile() || !sameCanonicalPath(await realpath(abs), abs)) {
+            throw new Error(`Refusing to commit unsupported memory path: ${relPath}`);
+          }
+          const rawBytes = await readFile(abs);
+          const blob = await command(this.root, ['hash-object', '-w', '--no-filters', '--stdin'], rawBytes, env);
+          await command(this.root, ['update-index', '--add', '--cacheinfo', '100644', blob, relPath], undefined, env);
+        }
+        const tree = await command(this.root, ['write-tree'], undefined, env);
+        if (parent) {
+          const parentTree = await command(this.root, ['rev-parse', '--verify', `${parent}^{tree}`], undefined, env).catch(() => undefined);
+          if (parentTree === tree) {
+            await command(this.root, ['read-tree', '--reset', parent], undefined, liveIndexEnv);
+            await this.refresh();
+            return { changed: false, paths: [] };
+          }
+        }
+        const trimmed = (options.message ?? '').trim();
+        const commitMessage = `${trimmed || 'chore(memory): consolidate memory batch'}\n`;
+        const commit = await command(this.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])], commitMessage, env);
+        await command(this.root, ['update-ref', 'HEAD', commit, parent ?? '0'.repeat(40)], undefined, env);
+        await command(this.root, ['read-tree', '--reset', commit], undefined, liveIndexEnv);
+        for (const relPath of uniquePaths) this.dirty.add(relPath);
+        await this.refresh();
+        return { changed: true, commit, paths: uniquePaths };
+      } finally {
+        await rm(index, { force: true });
+      }
+    });
+  }
   private gitEnvironment(index = join(this.root, '.git/index')) {
     return { GIT_DIR: join(this.root, '.git'), GIT_WORK_TREE: this.root, GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: 'Nano Memory', GIT_AUTHOR_EMAIL: 'memory@localhost', GIT_COMMITTER_NAME: 'Nano Memory', GIT_COMMITTER_EMAIL: 'memory@localhost' };
   }
@@ -901,7 +1024,7 @@ export class MemoryDocuments {
     try {
       const parent = await command(this.root, ['rev-parse', '--verify', 'HEAD'], undefined, env).catch(() => undefined);
       await command(this.root, parent ? ['read-tree', parent] : ['read-tree', '--empty'], undefined, env);
-      const blob = await command(this.root, ['hash-object', '-w', '--stdin'], content, env);
+      const blob = await command(this.root, ['hash-object', '-w', '--no-filters', '--stdin'], Buffer.from(content, 'utf8'), env);
       await command(this.root, ['update-index', '--add', '--cacheinfo', '100644', blob, path], undefined, env);
       const tree = await command(this.root, ['write-tree'], undefined, env);
       const commit = await command(this.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])], message, env);

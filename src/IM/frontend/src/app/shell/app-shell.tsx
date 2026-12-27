@@ -1,12 +1,14 @@
 import { useUsageActivity } from '../../features/usage/usage-consent';
 import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
 import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
+import { UserPlus } from "lucide-react";
 import { PropsWithChildren, useEffect } from "react";
 import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
 import { isDesktopClient } from "../../desktop/desktop-context";
+import { CHAT_RAIL_CLICK_EVENT } from "../../features/chat/use-workspace-layout";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
 import {
@@ -20,6 +22,9 @@ import { useTranslation } from "../../i18n";
 import { listConversations } from "../../features/chat/chat-api";
 import { useAuthStore } from "../../features/auth/auth-store";
 import { useLocalUnreadFeedback } from "../../features/notifications/local-unread-feedback";
+import { AgentConfigToastHost } from "../../features/settings/agents/agent-config-toast-host";
+import { SoloTeamInviteModalHost } from "../../features/team-invite/solo-team-invite-dialog";
+import { openSoloTeamInviteDialog } from "../../features/team-invite/solo-team-invite-store";
 import { AgentsNavIcon, ChatNavIcon, MeNavIcon, PeopleNavIcon, TasksNavIcon } from "./mobile-nav-icons";
 import { NanoBrand } from "./nano-brand";
 import "./app-shell.css";
@@ -37,10 +42,13 @@ export function AppShell({ children }: PropsWithChildren) {
   useNodeDirectoryEvents();
   useUsageActivity();
   const isMobile = useIsMobile();
+  const location = useLocation();
   const conversationMatch = useMatch("/chat/:conversationId");
+  const isChatRoute = location.pathname === "/chat" || location.pathname.startsWith("/chat/");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
-  const { t } = useTranslation();
-  const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const { isSoloPersonalOnly: soloMode, isSoloOwnerSession } = useSoloWorkspaceState();
   const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();
@@ -77,7 +85,24 @@ export function AppShell({ children }: PropsWithChildren) {
           <Link to="/chat" className="im-shell-brand-link" aria-label={t("shell.home")}><NanoBrand className="im-shell-brand" /></Link>
           <DesktopRailWorkspacePill />
           <nav aria-label="primary" className="im-shell-tabs">
-            <NavLink to="/chat" end={false}>
+            <NavLink
+              to="/chat"
+              end={false}
+              onClick={(event) => {
+                if (
+                  !isMobile &&
+                  isChatRoute &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  event.button === 0
+                ) {
+                  event.preventDefault();
+                  window.dispatchEvent(new CustomEvent(CHAT_RAIL_CLICK_EVENT));
+                }
+              }}
+            >
               <span className="im-shell-rail-icon-wrap">
                 <ChatNavIcon />
                 {totalUnread > 0 && (
@@ -93,6 +118,18 @@ export function AppShell({ children }: PropsWithChildren) {
             <NavLink to="/settings/agents"><AgentsNavIcon /><span>{t("shell.tabs.agents")}</span></NavLink>
           </nav>
           <DesktopRailUpdatePill />
+          {isSoloOwnerSession && soloMode && (
+            <button
+              type="button"
+              className="im-shell-rail-invite"
+              data-testid="shell-solo-invite-btn"
+              onClick={() => openSoloTeamInviteDialog()}
+              title={zh ? "邀请同事" : "Invite teammates"}
+            >
+              <UserPlus size={19} strokeWidth={1.8} aria-hidden="true" />
+              <span>{zh ? "邀请" : "Invite"}</span>
+            </button>
+          )}
           <UserMenu />
         </header>
       )}
@@ -100,6 +137,8 @@ export function AppShell({ children }: PropsWithChildren) {
         {isMobile && <DesktopNarrowUpdateBanner />}
         {children}
         <DesktopNodeOnboardingBanner />
+        {authedOnline && <AgentConfigToastHost />}
+        {authedOnline && <SoloTeamInviteModalHost />}
       </main>
       {isMobile && !isMobileConversation && (
         <nav aria-label="mobile" className="im-shell-bottombar">

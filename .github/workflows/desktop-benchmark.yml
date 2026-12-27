@@ -1,0 +1,65 @@
+name: Desktop benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable release version (X.Y.Z)
+        type: string
+        required: true
+      source_sha:
+        description: Stable release source commit (40 hex digits)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  benchmark:
+    if: github.repository == 'Mrchen116/nano-multiagent' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Require disposable machine
+        env:
+          HOSTING: ${{ runner.environment }}
+        run: |
+          if ($env:HOSTING -ne 'github-hosted') { throw 'Disposable GitHub runner required' }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Prepare WebSocket driver
+        run: npm install --prefix "$env:RUNNER_TEMP/driver" --ignore-scripts --no-audit --no-fund ws@8.20.0
+      - name: Check release selection and digest validation
+        run: node --test tests/integration/desktop-release.test.mjs
+      - name: Verify official tag, release manifest and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tests/integration/desktop-release.mjs
+      - name: Stage the packaged desktop on the disposable machine
+        run: |
+          $installer = './Crewden-Desktop-Setup-x64.exe'
+          $p = Start-Process $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($p.ExitCode) { throw 'Install failed' }
+          Copy-Item "$env:LOCALAPPDATA/CrewdenDesktop/bin" "$env:TEMP/bench-package" -Recurse
+      - name: Run the shared six rounds
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP/driver/node_modules"
+          node tests/integration/desktop-benchmark.mjs "$env:TEMP/bench-package/CrewdenDesktop.exe" "$env:SOURCE_SHA" report.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:DESKTOP_BENCH_REPORT = "$pwd/report.json"
+          node --test tests/integration/desktop-benchmark.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report.json
+          retention-days: 14
+          if-no-files-found: error

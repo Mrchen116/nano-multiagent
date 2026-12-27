@@ -250,7 +250,7 @@ class IMClient:
         *,
         display_name: str | None = None,
         initial_role: str = "",
-        work_mode: str = "single_thread",
+        work_mode: str = "global",
         collaboration_scope: str = "team",
         tool_allowlist: list[str] | None = None,
         skills: list[str] | None = None,
@@ -475,7 +475,9 @@ class IMClient:
         """
         assert self.token is not None, "call register_or_login() first"
         ws_url = self.im_url.replace("http://", "ws://").replace("https://", "wss://")
-        ticket = self._http.post("/im/v1/auth/ws-ticket", headers=self._auth_headers)
+        ticket = self._http.post(
+            "/im/v1/auth/ws-ticket", headers=self._auth_headers, json={}
+        )
         ticket.raise_for_status()
         ws = _ws_connect(
             f"{ws_url}/im/ws/user?ticket={ticket.json()['ticket']}", origin=self.im_url

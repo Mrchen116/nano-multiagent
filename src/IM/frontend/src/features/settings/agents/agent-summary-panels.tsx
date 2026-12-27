@@ -1,5 +1,7 @@
 import { defaultModelLabel } from "./agent-model-field";
-import type { WorkerRuntimeCatalogItem } from "./im-agent-config-api";
+import type { GuardrailStatus, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
+import { PersonalAgentPrivacyNote } from "../../personal-agent/personal-agent-privacy-note";
+import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -114,6 +116,8 @@ export function AgentOverviewPanel({
   nodeState,
   agentStatus,
   personal,
+  guardrail,
+  nodeId,
   children,
   onOpen,
   onConfigure,
@@ -125,11 +129,14 @@ export function AgentOverviewPanel({
   nodeState: string;
   agentStatus?: AgentDisplayStatus;
   personal: boolean;
+  guardrail?: GuardrailStatus | null;
+  nodeId?: string | null;
   children?: ReactNode;
   onConfigure(group?: string): void;
   onOpen(view: "work"): void;
 }) {
   const { t, i18n } = useTranslation();
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
   const zh = i18n.language.startsWith("zh");
   const mode =
     zh && !personal && config.work_mode !== "global"
@@ -148,9 +155,37 @@ export function AgentOverviewPanel({
     : model;
   const savedModel = config.default_model || defaultModelLabel(external, fallback);
   const status = deviceStatusLabel(resolveDeviceStatus(nodeState), zh);
+  const offline = resolveDeviceStatus(nodeState) === "offline";
+  const guardrailSummary = guardrail?.enabled
+    ? zh
+      ? `AI 安全把关（${guardrail.model_display_name || guardrail.model || "默认模型"}）${offline ? " · 离线缓存" : ""}`
+      : `AI safety review (${guardrail.model_display_name || guardrail.model || "default"})${offline ? " · last known" : ""}`
+    : !external
+      ? zh
+        ? "AI 安全把关（跟随助手模型）"
+        : "AI safety review (follows assistant model)"
+      : offline && !guardrail
+        ? zh
+          ? "电脑离线（暂无法确认）"
+          : "Offline (unconfirmed)"
+        : zh
+          ? `未配模型 API（基础权限生效中）${offline ? " · 离线缓存" : ""}`
+          : `No model API (standard permissions active)${offline ? " · last known" : ""}`;
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} agentStatus={agentStatus} onView={() => onOpen("work")} />}
+      {personal && (
+        <PersonalAgentPrivacyNote
+          compact
+          runtime={config.main_runtime ?? "dsh"}
+          privateScope={config.collaboration_scope === "owner_only"}
+          soloMode={isSoloPersonalOnly}
+          guardrail={guardrail}
+          offline={offline}
+          nodeId={nodeId ?? config.node_id}
+          returnTo={`/settings/agents/${encodeURIComponent(config.agent_id)}?view=overview`}
+        />
+      )}
       {children}
       <details className="agent-technical">
         <summary>
@@ -194,6 +229,10 @@ export function AgentOverviewPanel({
           <div>
             <dt>{t("agents.form.access.reasoning.label")}</dt>
             <dd>{config.reasoning_effort || t("agents.redesign.modelDefault")}</dd>
+          </div>
+          <div>
+            <dt>{zh ? "安全审核" : "Safety review"}</dt>
+            <dd data-testid="agent-overview-guardrail-fact">{guardrailSummary}</dd>
           </div>
           <div>
             <dt>{t("agents.form.workspace.workspaceRoot")}</dt>

@@ -79,6 +79,7 @@ actor ChatRepository {
     private let queue: DatabaseQueue
     private var closed = false
     private var lastAppliedPolicy: ChatAttemptPersistence.Policy
+    private(set) var cursorWriteCount = 0
 
     private init(partition: ChatPartition, location: ChatStorageLocation, queue: DatabaseQueue,
                  attemptPersistence: ChatAttemptPersistence, policy: ChatAttemptPersistence.Policy) {
@@ -757,7 +758,8 @@ actor ChatRepository {
     /// message correction. A latest page cannot undo an already-proven start; a terminal
     /// older page can prove it. Retention remains an independent reason for incompleteness.
     func applyPage(_ id: String, items: [TimelineItem], hasEarlierMessages: Bool? = nil,
-                   executionCleanupRevision: Int = 0, write context: ChatWriteContext) throws -> ChatTimelinePage {
+                   executionCleanupRevision: Int = 0, replaceWindow: Bool = false,
+                   write context: ChatWriteContext) throws -> ChatTimelinePage {
         try write { db in
             try validate(context, db: db)
             guard try Self.isRevoked(id, db: db) == false else { throw ChatRepositoryError.revokedConversation(id) }
@@ -765,6 +767,14 @@ actor ChatRepository {
                 throw ChatRepositoryError.staleWrite
             }
             try Self.applyExecutionCleanup(id, revision: executionCleanupRevision, db: db)
+            if replaceWindow {
+                // Drop discontinuous pre-gap rows so the cached live tail never contains an unbridged hole.
+                try db.execute(sql: "DELETE FROM messages WHERE conversation_id=?", arguments: [id])
+                try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=?", arguments: [id])
+                try db.execute(sql: "UPDATE conversations SET trimmed_at=NULL WHERE id=?", arguments: [id])
+                try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key,value) VALUES(?, '1')",
+                               arguments: ["timeline.earlier_incomplete.\(id)"])
+            }
             let writtenAt = Self.iso(Date())
             var incoming = Set<String>()
             let discarded = Set(try String.fetchAll(db, sql: "SELECT message_id FROM discarded_messages WHERE conversation_id=?", arguments: [id]))
@@ -840,9 +850,22 @@ actor ChatRepository {
                 let stored = try Int.fetchOne(db, sql: "SELECT max_event_id FROM sync_cursor WHERE id=1") ?? 0
                 if eventID > stored {
                     try db.execute(sql: "UPDATE sync_cursor SET max_event_id=? WHERE id=1", arguments: [eventID])
+                    cursorWriteCount += 1
                 }
             }
             return event.event_type == nil ? .ignored : .refresh(conversationID: conversation)
+        }
+    }
+
+    /// Coalesced cursor persistence for pure streaming delta frames that carry no discard or cleanup authority.
+    func advanceCursor(_ eventID: Int, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            let stored = try Int.fetchOne(db, sql: "SELECT max_event_id FROM sync_cursor WHERE id=1") ?? 0
+            if eventID > stored {
+                try db.execute(sql: "UPDATE sync_cursor SET max_event_id=? WHERE id=1", arguments: [eventID])
+                cursorWriteCount += 1
+            }
         }
     }
 

@@ -329,7 +329,9 @@ export function insertHydratedPasteAtSelection(params: {
   selectionEnd: number;
   pastedText: string;
 }): ComposerEmojiEditResult | null {
-  const hydrated = hydrateTextWithInlineEmojis(params.pastedText);
+  // HTML <textarea> DOM normalizes CR/CRLF to LF; align React draft & span offsets before hydrating.
+  const normalizedPaste = params.pastedText.replace(/\r\n?/g, "\n");
+  const hydrated = hydrateTextWithInlineEmojis(normalizedPaste);
   if (hydrated.emojis.length === 0) return null;
 
   const { draft, draftMentions, draftTaskLinks, draftEmojis } = params;

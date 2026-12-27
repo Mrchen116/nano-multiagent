@@ -8,6 +8,7 @@ import { getImQueryFields, imHttpQueries, imHttpRoutes, imHttpRequestBody, imHtt
 import ts from 'typescript';
 import {
   CLIENT_CONTRACT_ENUM_SPECS,
+  USER_STREAM_CLOSE_CODES,
   type ClientContractEnumSpec,
 } from '../packages/product-contracts/src/client-parity.ts';
 
@@ -203,6 +204,10 @@ enum WireEnum<Known: RawRepresentable & CaseIterable & Sendable & Hashable>: Cod
 
 ${enums}
 
+enum UserStreamCloseCode: Int, CaseIterable {
+${Object.entries(USER_STREAM_CLOSE_CODES).map(([name, code]) => `    case ${name} = ${code}`).join('\n')}
+}
+
 ${renderSwiftHttpRoutes()}
 
 ${renderSwiftHttpOperations()}
@@ -299,12 +304,15 @@ const outputs: ReadonlyArray<readonly [string, string]> = [
   [RUST_OUT, renderRust()],
 ];
 
+const normalizeEol = (text: string): string => text.replace(/\r\n/g, '\n');
+
 const checkOnly = process.argv.includes('--check');
-for (const [targetPath, expected] of outputs) {
+for (const [targetPath, rawExpected] of outputs) {
+  const expected = normalizeEol(rawExpected);
   if (checkOnly) {
     let actual = '';
     try {
-      actual = await readFile(targetPath, 'utf8');
+      actual = normalizeEol(await readFile(targetPath, 'utf8'));
     } catch {
       throw new Error(
         `Missing generated client contract ${targetPath}. Run pnpm exec tsx scripts/generate-client-contracts.ts`,

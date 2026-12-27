@@ -301,6 +301,31 @@ struct ChatReply: Codable, Sendable, Equatable {
     var quoted_text: String? = nil
     var sticker: MessageSticker? = nil
 
+    /// Truncates quoted selection text on full Swift `Character` (extended grapheme cluster) boundaries
+    /// so the result never splits compound emoji/surrogate pairs and strictly satisfies `utf16.count <= maxUTF16CodeUnits`.
+    static func truncateQuotedText(_ raw: String, maxUTF16CodeUnits: Int = 1200) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxUTF16CodeUnits > 0 else { return "" }
+        if trimmed.utf16.count <= maxUTF16CodeUnits {
+            return trimmed
+        }
+        var out = ""
+        out.reserveCapacity(min(trimmed.utf8.count, maxUTF16CodeUnits * 3))
+        var usedUTF16 = 0
+        for ch in trimmed {
+            let units = ch.utf16.count
+            if usedUTF16 + units > maxUTF16CodeUnits {
+                break
+            }
+            out.append(ch)
+            usedUTF16 += units
+        }
+        while let last = out.last, last.isWhitespace || last.isNewline {
+            out.removeLast()
+        }
+        return out
+    }
+
     func preview(participants: [ActorRef]) -> String {
         let excerpt = quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !excerpt.isEmpty { return ChatText.display(String(excerpt.prefix(180)), participants: participants) }
@@ -334,13 +359,76 @@ struct ChatProcessCounts: Codable, Sendable {
     var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
 }
 
-struct ChatAttachmentAnnotationBatchItem: Codable, Sendable {
+struct ChatAttachmentAnnotationBatchItem: Codable, Sendable, Equatable {
     var attachment_message_id: String
     var attachment_url: String
     var file_name: String
     var content_type: String?
     var anchor: JSONValue?
     var comment: String
+
+    /// Compact single-line summary for empty-body batch annotation messages in reply banners and forward sheets.
+    static func summary(_ items: [ChatAttachmentAnnotationBatchItem]?, maxChars: Int = 180) -> String {
+        guard let items, !items.isEmpty, maxChars > 0 else { return "" }
+        var files: [String] = []
+        var comments: [String] = []
+        for item in items {
+            let fileName = item.file_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fileName.isEmpty, !files.contains(fileName) {
+                files.append(fileName)
+            }
+            let normalizedComment = item.comment
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalizedComment.isEmpty {
+                comments.append(normalizedComment)
+            }
+        }
+        if files.isEmpty && comments.isEmpty { return "" }
+        let primaryFile = files.first ?? "attachment"
+        let extraFiles = files.count > 1 ? " +\(files.count - 1)" : ""
+        let countBadge = items.count > 1 ? " (\(items.count))" : ""
+        let prefix = "re: \(primaryFile)\(extraFiles)\(countBadge)"
+        let joinedComments = comments.joined(separator: " · ")
+        let raw = joinedComments.isEmpty ? prefix : "\(prefix): \(joinedComments)"
+        guard raw.count > maxChars else { return raw }
+        if maxChars == 1 { return "…" }
+        let head = String(raw.prefix(maxChars - 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return head + "…"
+    }
+
+    /// Multi-line plain text representation used when copying an empty-body batch annotation message.
+    static func copyText(_ items: [ChatAttachmentAnnotationBatchItem]?) -> String {
+        guard let items, !items.isEmpty else { return "" }
+        var blocks: [String] = []
+        for item in items {
+            let fileName = item.file_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let quote = item.anchor?["quote"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let comment = item.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if fileName.isEmpty && quote.isEmpty && comment.isEmpty { continue }
+            var lines: [String] = ["re: \(fileName.isEmpty ? "attachment" : fileName)"]
+            if !quote.isEmpty {
+                lines.append("“\(quote)”")
+            }
+            if !comment.isEmpty {
+                lines.append(comment)
+            }
+            blocks.append(lines.joined(separator: "\n"))
+        }
+        return blocks.joined(separator: "\n\n")
+    }
+}
+
+enum MessageUpdateWait: String, Codable, Sendable {
+    case updating
+    case recoveryRequired = "recovery_required"
+
+    var notice: String {
+        switch self {
+        case .updating: L("等待节点更新完成", "Waiting for node update")
+        case .recoveryRequired: L("节点恢复后继续处理，无需重发", "Will continue when the node recovers. No need to resend.")
+        }
+    }
 }
 
 struct ChatMessage: Codable, Sendable, Identifiable {
@@ -373,20 +461,39 @@ struct ChatMessage: Codable, Sendable, Identifiable {
 
     var availableReply: ChatReply? {
         guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
-        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments, sticker: sticker)
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let replyContent = trimmed.isEmpty
+            ? ChatAttachmentAnnotationBatchItem.summary(attachment_annotations, maxChars: 180)
+            : String(trimmed.prefix(180))
+        return ChatReply(message_id: id, sender: sender, content: replyContent, attachments: attachments, sticker: sticker)
     }
 
     func availableReply(quotedText: String?) -> ChatReply? {
         guard let base = availableReply else { return nil }
-        let normalized = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = quotedText.map { ChatReply.truncateQuotedText($0) } ?? ""
         guard !normalized.isEmpty else { return base }
         return ChatReply(
             message_id: base.message_id,
             sender: base.sender,
             content: base.content,
             attachments: base.attachments,
-            quoted_text: String(normalized.prefix(1200))
+            quoted_text: normalized,
+            sticker: base.sticker
         )
+    }
+
+    /// Resolves non-empty plain text for "Copy message" across Markdown text, stickers, and batch annotations.
+    func copyableBodyText(participants: [ActorRef]) -> String? {
+        if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let copied = MarkdownContent.copy(ChatText.display(content, participants: participants))
+            return copied.isEmpty ? nil : copied
+        }
+        if let sticker {
+            let preview = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            return preview.isEmpty ? nil : preview
+        }
+        let batchText = ChatAttachmentAnnotationBatchItem.copyText(attachment_annotations)
+        return batchText.isEmpty ? nil : batchText
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?
@@ -400,6 +507,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var pa_agent_id: String?
     var agent_handling: String?
     var agent_wait: ChatAgentWait?
+    var update_wait: MessageUpdateWait?
     var receipts_requested: Bool?
     var receipts: [MessageReceipt]?
     var delegation: JSONValue?
@@ -478,7 +586,13 @@ struct ChatCredentialRequestReply: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.chatSubmitCredentialRequest, .chatCancelCredentialRequest]
     var credential_request: ChatCredentialRequest
 }
-struct ThreadSummary: Codable, Sendable { var reply_count: Int; var unread_count: Int? = nil; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
+struct ThreadSummary: Codable, Sendable { var reply_count: Int; var unread_count: Int? = nil; var title: String? = nil; var title_source: String? = nil; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
+struct ThreadTitleUpdateReply: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatRelayUpdateThreadTitle]
+    let root_message_id: String
+    let title: String
+    let title_source: String
+}
 struct TimelineItem: Codable, Sendable, Identifiable {
     var type: String
     var message: ChatMessage?
@@ -495,6 +609,11 @@ struct ThreadPage: Codable, Sendable {
     let following: Bool
     let items: [TimelineItem]
     let next_before: String?
+    var title: String? = nil
+    var title_source: String? = nil
+    var viewer_last_read_message_id: String? = nil
+    var first_unread_message_id: String? = nil
+    var unread_count: Int? = nil
     var replies: [ChatMessage] { items.compactMap(\.message) }
 }
 struct MessagePage: Codable, Sendable {
@@ -502,12 +621,15 @@ struct MessagePage: Codable, Sendable {
     var unread_threads: [UnreadThreadSummary]? = nil
     var next_before_message_id: String?
     var execution_cleanup_revision: Int?
+    var viewer_last_read_message_id: String? = nil
+    var first_unread_message_id: String? = nil
 }
 struct SyncSnapshot: Decodable, Sendable {
     var items: [Conversation]
     var max_event_id: Int
     var contacts_revision: String?
     var execution_cleanup_revisions: [String: Int]?
+    var pending_receipt_message_ids: [String]? = nil
 }
 struct ChatCommandSet: Codable, Sendable, Identifiable {
     var agent_id: String; var display_name: String; var status: String
@@ -591,7 +713,49 @@ struct OptimisticMessage: Identifiable, Sendable {
     }
 }
 
+enum DirectAgentHandlingState: Equatable, Sendable {
+    case offline
+    case waiting
+    case accepted
+    case thinking(messageID: String)
+}
+
 enum ChatTimelinePresentation {
+    /// Resolve the active 1:1 DM waiting indicator from the latest main-timeline human message.
+    /// Any subsequent non-discarded agent reply or terminal agent failure notice clears it regardless of `reply_to`.
+    static func directAgentHandling(
+        in items: [TimelineItem],
+        selfUserID: String,
+        isOffline: Bool,
+        isUnavailable: Bool = false
+    ) -> DirectAgentHandlingState? {
+        guard !isUnavailable else { return nil }
+        for item in items.reversed() {
+            guard let message = item.message, message.thread_root_message_id == nil else { continue }
+            if message.sender_type == "agent" { return nil }
+            if message.sender_type == "system",
+               message.system_notice?["kind"].stringValue == "agent_processing_failed" {
+                return nil
+            }
+            if message.sender_type == "user" {
+                guard message.sender_user_id == selfUserID,
+                      message.delivery_status != "failed",
+                      let status = message.agent_handling else { return nil }
+                switch status {
+                case "waiting":
+                    return isOffline ? .offline : .waiting
+                case "thinking":
+                    return isOffline ? .accepted : .thinking(messageID: message.id)
+                case "accepted":
+                    return .accepted
+                default:
+                    return nil
+                }
+            }
+        }
+        return nil
+    }
+
     /// Group nearby messages, retaining a time marker when the local date changes.
     static func timestampMessageIDs(in items: [TimelineItem], calendar: Calendar = .current) -> Set<String> {
         var dates = NanoDateParser()

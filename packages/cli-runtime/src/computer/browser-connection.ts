@@ -32,7 +32,7 @@ export async function pairing(): Promise<Pairing | undefined> {
     return { id: data.id, profile: data.profile, token: data.token };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new Error('Invalid pairing record. Re-pair Daily Chrome in Settings -> Computers (/settings/nodes?pair_browser=1).');
+    throw new Error('Invalid pairing record. Re-pair Daily Chrome in [Settings -> Computers](/settings/nodes?pair_browser=1).');
   }
 }
 
@@ -114,7 +114,7 @@ export async function dailyPrerequisites(profile: string) {
             '-Command',
             '(Get-Process chrome -ErrorAction Stop | Where-Object { $_.Path -eq $env:NANO_CHROME_EXE } | Select-Object -First 1 -ExpandProperty ProductVersion)',
           ],
-          { env: { ...process.env, NANO_CHROME_EXE: exe } },
+          { env: { ...process.env, NANO_CHROME_EXE: exe }, windowsHide: true },
         )
       ).stdout.trim();
       if (!version) throw new Error();
@@ -168,15 +168,25 @@ export async function seatDirectory() {
     const pid = /^([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(dir.name)?.[1];
     if (!dir.isDirectory() || !pid || processAlive(Number(pid))) continue;
     const path = join(root, dir.name);
-    let lock: string | undefined;
-    try {
-      lock = await readlink(join(path, 'profile', 'SingletonLock'));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+    if (process.platform !== 'win32') {
+      let lock: string | undefined;
+      try {
+        lock = await readlink(join(path, 'profile', 'SingletonLock'));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
+      const browserPid = lock && /-([1-9]\d*)$/.exec(lock)?.[1];
+      if (lock && (!browserPid || processAlive(Number(browserPid)))) continue;
     }
-    const browserPid = lock && /-([1-9]\d*)$/.exec(lock)?.[1];
-    if (lock && (!browserPid || processAlive(Number(browserPid)))) continue;
-    await rm(path, { recursive: true, force: true });
+    try {
+      // On Windows, Chrome locks `profile/lockfile` instead of a POSIX SingletonLock symlink;
+      // treat EBUSY/EPERM as an active browser seat and skip instead of failing new seat creation.
+      await rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (process.platform === 'win32' && ['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(code)) continue;
+      throw err;
+    }
   }
   return mkdtemp(join(root, process.pid + '-'));
 }

@@ -1,7 +1,10 @@
 import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
+import { guardrailStatusSchema } from './guardrail.js';
 import { identityUser } from './im-identity-http.js';
 import {
+  customAcpWorkerProbeInputSchema,
+  customAcpWorkerProbeResultSchema,
   customAcpWorkerRuntimeSchema,
   customAcpWorkerUpsertInputSchema,
   workerRuntimeCatalogItemSchema,
@@ -50,17 +53,35 @@ const browserInput = z.discriminatedUnion('action', [
 ]);
 const browserResult = z.object({browser, opened:z.enum(['store','token']).optional()});
 const environment = z.array(z.object({key:str, value:str}));
+const stateConflict = z.object({
+  code: str,
+  message: str,
+  config_path: str.optional(),
+});
+const diagnostics = z.object({
+  pid:int, quarantined:int.nonnegative(),
+  relay:z.enum(['retrying','recovering','rejected','upgrade_required']).optional(),
+  work:z.enum(['retrying','waiting','paused']).optional(),
+  inspections:z.array(z.object({
+    operation:z.enum(['catalog','preview','validation']),
+    reason:z.enum(['timeout','busy']), agent_id:str.optional(),
+  })),
+});
+export type HostDiagnostics = z.output<typeof diagnostics>;
 const inspect = z.object({
   ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
+  desktop_proxy_generation:str.optional(),
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
+  state_conflict:stateConflict.optional(), diagnostics:diagnostics.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
   proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
+  guardrail:guardrailStatusSchema.nullish(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput.optional(), tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
 });
 const empty = z.object({});
 const ok = z.literal(true);
@@ -122,6 +143,8 @@ export const localAdminCommands = {
   supervise: command(['inspect','supervision'], empty, inspect),
   'probe-workers': command(['probe-workers'], z.object({path:str.nullable().optional()}), z.object({workers:z.array(worker)})),
   'refresh-workers': command(['refresh-workers'], empty, z.object({workers:z.array(worker), worker_runtimes:catalog, delegated_to_daemon:bool})),
+  'acp-worker-probe': command(['acp-worker-probe'], customAcpWorkerProbeInputSchema,
+    z.object({probe:customAcpWorkerProbeResultSchema, delegated_to_daemon:bool})),
   'acp-worker-upsert': command(['acp-worker-upsert'], acpWorkerUpsert,
     z.object({workers:z.array(worker), worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema, delegated_to_daemon:bool})),
   'acp-worker-delete': command(['acp-worker-delete'], acpWorkerDelete,
@@ -167,6 +190,7 @@ export type DesktopBrowserProfileItem = z.output<typeof browserProfile>;
 export type DesktopBrowserStatus = z.output<typeof browser>;
 export type DesktopBrowserActionInput = z.output<typeof browserInput>;
 export type DesktopBrowserActionResponse = z.output<typeof browserResult>;
+export type DesktopLocalStateConflict = z.output<typeof stateConflict>;
 export type DesktopLocalInspectResponse = z.output<typeof inspect>;
 export type DesktopLocalConfigInput = z.output<typeof config>;
 export type DesktopSoloBridgeModelService = z.output<typeof soloBridgeModelService>;
@@ -182,9 +206,16 @@ export const desktopSoloStartupStates = z.enum(['ready','starting','failed']);
 export type DesktopWorkspaceMode = z.output<typeof desktopWorkspaceModes>;
 export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 
+export const desktopDisplayZoomPercent = int.min(80).max(150);
+export const desktopShellCapabilities = z.object({
+  imageViewer: bool.optional(),
+});
+export type DesktopShellCapabilities = z.output<typeof desktopShellCapabilities>;
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
 export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), appVersion:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
+  shellProtocol:int.min(1).optional(),
+  capabilities:desktopShellCapabilities.optional(),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({
     target_origin:str,
@@ -196,6 +227,7 @@ export const desktopBootPayload = z.object({
   workspaceMode:desktopWorkspaceModes.optional(), storageKey:str.optional(), soloAvailable:bool.optional(),
   soloStartupState:desktopSoloStartupStates.optional(), soloStartupError:str.nullable().optional(),
   lastRemoteImOrigin:str.nullable().optional(),
+  displayZoomPercent:desktopDisplayZoomPercent.optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 
@@ -208,13 +240,23 @@ export const desktopBridgeRequests = {
   attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
   request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),
   close:localRequest('local.trajectory.close', {observerId}),
+  workCheck:localRequest('local.work.check', {agentId:str.min(1), ownerId:str.min(1)}),
+  workPrepare:localRequest('local.work.prepare', {observerId, agentId:str.min(1), ownerId:str.min(1)}),
+  workRequest:localRequest('local.work.request', {
+    observerId, requestId:str.min(1), action:z.enum(['turns','item']),
+    sessionId:str.optional(), turnId:str.optional(), itemId:str.optional(),
+    beforeTurn:str.optional(), beforeSeq:int.optional(), limit:int.optional(),
+  }),
+  workClose:localRequest('local.work.close', {observerId}),
 };
 export const nodeAdminBridgeRequests = {
+  diagnostics:localRequest('local.diagnostics', {ownerId:str.min(1), nodeId:str.min(1), pid:int}),
   workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
   importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
   syncAgentKnowledge:localRequest('local.agents.sync_knowledge', {ownerId:str, target_agent_id:str, custom_knowledge:z.json()}),
+  probeAcpWorker:localRequest('local.acp_workers.probe', {ownerId:str, ...customAcpWorkerProbeInputSchema.shape}),
   upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
   deleteAcpWorker:localRequest('local.acp_workers.delete', {ownerId:str, runtime_id:customAcpWorkerRuntimeSchema}),
 };
@@ -235,17 +277,27 @@ export const desktopBridgeReplies = {
   error:z.object({type:z.literal('error'),observerId,requestId:str,code:str,message:str}),
   transportError:z.object({type:z.literal('bridge_error'),message:str}),
   fragment:viewerFragment,
+  workCheck:z.object({
+    id, type:z.literal('work_check'), ok,
+    result:z.object({available:bool, node_id:str, main_session_id:str.nullable().optional()}),
+  }),
+  workReady:z.object({type:z.literal('work_ready'), observerId, snapshot:z.json()}),
+  workEvent:z.object({type:z.literal('work_event'), observerId, event:z.json()}),
+  workResult:z.object({type:z.literal('work_result'), observerId, requestId:str, value:z.json()}),
+  workError:z.object({type:z.literal('work_error'), observerId, requestId:str.optional(), code:str, message:str}),
 };
 
 export const localBridgeReplies = {
   ...desktopBridgeReplies,
+  diagnostics:z.object({id, ok, result:diagnostics}),
   workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
-  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),
+  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish()})}),
   importModels:z.object({id, ok, result:z.object({
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),
   syncAgentKnowledge:z.object({id, ok, result:z.object({synced:bool})}),
+  probeAcpWorker:z.object({id, ok, result:z.object({probe:customAcpWorkerProbeResultSchema})}),
   upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema})}),
   deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
 };

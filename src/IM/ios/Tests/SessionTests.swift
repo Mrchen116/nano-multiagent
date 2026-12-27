@@ -159,7 +159,7 @@ final class SessionTests: XCTestCase {
             ("POST", "/im/v1/company/join", .binary(json, contentType: "application/json")),
             ("POST", "/im/v1/uploads", .json(json)),
             ("GET", "/im/v1/nodes", .json(json)),
-            ("GET", "/im/v1/agents/" + String(repeating: "a", count: 101) + "/role", .none),
+            ("GET", "/im/v1/agents/" + String(repeating: "a", count: IMHTTPRoute.maxParamLength + 1) + "/role", .none),
         ]
         for (method, path, payload) in calls {
             do {
@@ -171,6 +171,14 @@ final class SessionTests: XCTestCase {
         }
         let recorded = await transport.recorded()
         XCTAssertTrue(recorded.isEmpty)
+
+        let acceptedLongPath = "/im/v1/agents/" + String(repeating: "a", count: 150) + "/role"
+        _ = try await session.request(path: acceptedLongPath, method: "GET", body: .none)
+        let acceptedBoundaryPath = "/im/v1/agents/" + String(repeating: "a", count: IMHTTPRoute.maxParamLength) + "/role"
+        _ = try await session.request(path: acceptedBoundaryPath, method: "GET", body: .none)
+        let dispatchedPaths = await transport.recorded().compactMap { $0.url?.path }
+        XCTAssertTrue(dispatchedPaths.contains(acceptedLongPath))
+        XCTAssertTrue(dispatchedPaths.contains(acceptedBoundaryPath))
     }
 
     func testEncodedParameterAndFileBytesSurviveTheProductionRequestBuilder() async throws {
@@ -440,8 +448,7 @@ extension SessionTests {
 
     func testLANSharedInputs() throws {
         struct Vector: Decodable { let input: String; let origin: String? }
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "shared/lan-address-vectors.json")
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "lan-address-vectors", withExtension: "json"))
         for vector in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: file)) {
             XCTAssertEqual(LANBinding.parse(vector.input)?.absoluteString, vector.origin, vector.input)
         }
@@ -490,6 +497,116 @@ extension SessionTests {
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
             XCTAssertFalse(request.httpShouldHandleCookies)
         }
+    }
+
+    func testLegacyStandaloneLANSessionBackfillsBindingOnRefreshWithoutMovingStorageOrigin() async throws {
+        let id = "21234567-89ab-4def-89ab-0123456789ab"
+        let old = try XCTUnwrap(LANBinding.parse("192.168.10.5:8011"))
+        let new = try XCTUnwrap(LANBinding.parse("192.168.10.25:8011"))
+        let file = attemptDirectory.appending(path: "legacy-backfill.json")
+        let vault = LockedMemoryCredentials()
+        try vault.save(StoredSession(refresh_token: "rt-1", user: user()))
+        let refreshReply = try TokenPair(lan_im_id: id, access_token: "at-2", refresh_token: "rt-2", user: user()).responseFixture()
+        let http = SessionTestTransport(refreshData: refreshReply)
+        let probe = LANTestProbe(id)
+        let session = Session(baseURL: old, transport: http, credentials: vault, sendAttempts: attemptStore,
+                              binding: nil, bindingFile: file, probe: probe)
+        XCTAssertTrue(session.canUpdateLANAddress)
+        XCTAssertEqual(session.storageOrigin, old)
+
+        _ = try await session.restore()
+        let saved = try XCTUnwrap(LANBinding.load(from: file))
+        XCTAssertEqual(saved.id, id)
+        XCTAssertEqual(saved.legacyScope, old)
+        XCTAssertEqual(session.storageOrigin, old)
+
+        try await session.updateLANAddress(new, userID: user().id)
+        XCTAssertEqual(session.baseURL, new)
+        XCTAssertEqual(session.storageOrigin, old)
+        XCTAssertEqual(LANBinding.load(from: file)?.origin, new)
+        XCTAssertEqual(LANBinding.load(from: file)?.scope, old)
+    }
+
+    func testLegacyUnboundStandaloneLANSessionVerifiesBeforeCommitAndProtectsSessionOnWrongServer() async throws {
+        actor LegacyCandidateProbe: HTTPTransport {
+            var lanID: String
+            var acceptRefresh = false
+            var refreshPayload: Data
+            init(lanID: String, refreshPayload: Data) {
+                self.lanID = lanID
+                self.refreshPayload = refreshPayload
+            }
+            func setAcceptRefresh(_ value: Bool) { acceptRefresh = value }
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                if url.path == "/im/v1/lan/identity" {
+                    let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (try JSONEncoder().encode(["lan_im_id": lanID]), res)
+                }
+                if url.path == "/im/v1/auth/refresh" {
+                    if !acceptRefresh {
+                        let res = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
+                        return (Data(#"{"detail":"unauthorized"}"#.utf8), res)
+                    }
+                    let res = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (refreshPayload, res)
+                }
+                throw URLError(.badServerResponse)
+            }
+        }
+
+        let id = "31234567-89ab-4def-89ab-0123456789ab"
+        let old = try XCTUnwrap(LANBinding.parse("192.168.10.5:8011"))
+        let new = try XCTUnwrap(LANBinding.parse("192.168.10.25:8011"))
+        let file = attemptDirectory.appending(path: "legacy-unbound.json")
+        let vault = LockedMemoryCredentials()
+        try vault.save(StoredSession(refresh_token: "rt-orig", user: user()))
+        let refreshReply = try TokenPair(lan_im_id: id, access_token: "at-new", refresh_token: "rt-new", user: user()).responseFixture()
+        let probe = LegacyCandidateProbe(lanID: id, refreshPayload: refreshReply)
+        let http = SessionTestTransport(refreshData: refreshReply)
+        let session = Session(baseURL: old, transport: http, credentials: vault, sendAttempts: attemptStore,
+                              binding: nil, bindingFile: file, probe: probe)
+        _ = try await session.storedUser()
+        XCTAssertTrue(session.canUpdateLANAddress)
+
+        // Wrong server returns 401 on refresh: rejects without wiping credentials or mutating baseURL.
+        do {
+            try await session.updateLANAddress(new, userID: user().id)
+            XCTFail("Wrong standalone LAN server accepted")
+        } catch is LANIdentityMismatch {}
+        XCTAssertEqual(session.baseURL, old)
+        XCTAssertNil(LANBinding.load(from: file))
+        XCTAssertEqual(try vault.load()?.refresh_token, "rt-orig")
+
+        // Right server confirms session: updates origin, preserves legacy storageOrigin, locks LANBinding.
+        await probe.setAcceptRefresh(true)
+        try await session.updateLANAddress(new, userID: user().id)
+        XCTAssertEqual(session.baseURL, new)
+        XCTAssertEqual(session.storageOrigin, old)
+        XCTAssertEqual(try vault.load()?.refresh_token, "rt-new")
+        let saved = try XCTUnwrap(LANBinding.load(from: file))
+        XCTAssertEqual(saved.id, id)
+        XCTAssertEqual(saved.origin, new)
+        XCTAssertEqual(saved.scope, old)
+
+        // Start a hung background refresh against the unreachable old IP and verify that
+        // legacy unbound recovery cancels it rather than discarding the rotated token.
+        let hungOld = SessionTestTransport(refreshData: refreshReply, held: ["/im/v1/auth/refresh"])
+        let hungFile = attemptDirectory.appending(path: "legacy-unbound-hung.json")
+        let hungVault = LockedMemoryCredentials()
+        try hungVault.save(StoredSession(refresh_token: "rt-orig", user: user()))
+        let hungSession = Session(baseURL: old, transport: hungOld, credentials: hungVault, sendAttempts: attemptStore,
+                                  binding: nil, bindingFile: hungFile, probe: probe)
+        let bgRefresh = Task { try? await hungSession.restore() }
+        await hungOld.waitFor("/im/v1/auth/refresh")
+        await probe.setAcceptRefresh(true)
+        try await hungSession.updateLANAddress(new, userID: user().id)
+        await hungOld.release("/im/v1/auth/refresh")
+        _ = await bgRefresh.value
+        XCTAssertEqual(hungSession.baseURL, new)
+        XCTAssertEqual(hungSession.storageOrigin, old)
+        XCTAssertEqual(try hungVault.load()?.refresh_token, "rt-new")
+        XCTAssertEqual(LANBinding.load(from: hungFile)?.origin, new)
     }
 }
 

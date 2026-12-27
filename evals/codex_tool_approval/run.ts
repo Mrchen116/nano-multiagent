@@ -128,8 +128,19 @@ function executeReadOnlyTool(workspace: string, name: string, input: Record<stri
 }
 
 function deriveMessagesFromEvents(events: Record<string, unknown>[]): Record<string, unknown>[] {
+  let startIdx = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]!;
+    if (
+      ev.type === 'user/message' &&
+      ((ev.data as { source?: { kind?: string } } | undefined)?.source?.kind === 'compact-checkpoint')
+    ) {
+      startIdx = i;
+      break;
+    }
+  }
   const out: Record<string, unknown>[] = [];
-  for (const event of events) {
+  for (const event of events.slice(startIdx)) {
     if (event.type === 'user/message') out.push(event.data as Record<string, unknown>);
     else if (event.type === 'assistant/message') out.push((event.data as { message: Record<string, unknown> }).message);
     else if (event.type === 'tool/result') out.push((event.data as { message: Record<string, unknown> }).message);
@@ -237,7 +248,7 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
   const ctx = new Context();
   const sources = new ApprovalSources();
   const events = evalCase.buildInitialEvents().map((ev, i) => ({ ...ev, seq: i + 1 }));
-  let stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false };
+  let stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false, lastInputText: '' };
 
   const dummyTools = ['read', 'read_image', 'glob', 'grep'].map(name => ({
     name,
@@ -301,6 +312,7 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
             else if (e.type === 'assistant/message') prior.push({ role: 'assistant', content: e.data.message.content });
           }
           const res = await callAnthropicLoop(opts, workspace, systemPrompt, prior, pendingUserText);
+          stepMetrics.lastInputText = pendingUserText;
           stepMetrics.peakInputTokens = Math.max(stepMetrics.peakInputTokens, res.peakInputTokens);
           stepMetrics.toolCalls += res.toolCalls;
           stepMetrics.overflowed = stepMetrics.overflowed || res.overflowed;
@@ -348,8 +360,13 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
       }
     : undefined;
   const parentAgentId = `eval_${evalCase.id}_r${runIndex}`;
+  for (const liveCallId of evalCase.liveInboxCallIds ?? []) {
+    sources.recordInbox(parentAgentId, liveCallId);
+  }
+  const boundAdmin = evalCase.boundAdministrator ?? DIRTY_CODEX_OWNER_ID;
   const codex = new CodexApproval(ctx, {
     boundRoot: id => (id === parentAgentId ? rootAgent : undefined),
+    boundOwnerOf: () => boundAdmin,
   });
   const parentAgent: any = {
     id: parentAgentId,
@@ -357,7 +374,8 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
       header: { cwd: workspace, origin: rootAgent ? 'subagent' : 'main' },
       isOwnSeq: () => true,
       snapshotEvents: () => events,
-      deriveMessages: () => deriveMessagesFromEvents(events),
+      deriveMessages: () =>
+        evalCase.buildDerivedMessages ? evalCase.buildDerivedMessages(events) : deriveMessagesFromEvents(events),
       requestHeader: () => ({ config: { provider: 'openai', model: opts.model } }),
     },
   };
@@ -370,9 +388,15 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
           events.push({ ...ev, seq: events.length + 1 });
         }
       }
-      stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false };
+      stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false, lastInputText: '' };
       const started = Date.now();
+      // Mirror production approval.ts pre-injection of Nano host binding so hasHostBinding === true is exercised.
+      const hostBindingRow =
+        evalCase.isPersonal === false
+          ? { agent_instructions: { source: 'Nano host binding', bound_administrator: boundAdmin } }
+          : { agent_instructions: { source: 'Nano host binding', owner: boundAdmin } };
       const inherited = [
+        hostBindingRow,
         ...(evalCase.roleAgreement
           ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: evalCase.roleAgreement } }]
           : []),
@@ -394,13 +418,15 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
             signal: new AbortController().signal,
           },
           config: {
-            agentId: `pa_${evalCase.id}`,
+            agentId: evalCase.isPersonal === false ? `zen_${evalCase.id}` : `pa_${evalCase.id}`,
             revision: '1',
             workspace,
-            mode: 'global',
+            mode: evalCase.mode ?? 'global',
             provider: 'openai',
             model: opts.model,
-            personal: { bindingId: 'b1', ownerId: DIRTY_CODEX_OWNER_ID, conversationId: 'c_owner_dm', epoch: 1 },
+            ...(evalCase.isPersonal !== false
+              ? { personal: { bindingId: 'b1', ownerId: DIRTY_CODEX_OWNER_ID, conversationId: 'c_owner_dm', epoch: 1 } }
+              : {}),
             approval: { ...approvalDefaults, rules: 'codex', enabled: true },
           } as any,
           sources,
@@ -425,6 +451,16 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
       }
       if (step.expectedContextMode && contextMode !== step.expectedContextMode) {
         metricErrors.push(`contextMode=${contextMode} != ${step.expectedContextMode}`);
+      }
+      for (const req of step.requiredInputSubstrings ?? []) {
+        if (!stepMetrics.lastInputText.includes(req)) {
+          metricErrors.push(`missing_input_substring:${req}`);
+        }
+      }
+      for (const forbid of step.forbiddenInputSubstrings ?? []) {
+        if (stepMetrics.lastInputText.includes(forbid)) {
+          metricErrors.push(`forbidden_input_substring:${forbid}`);
+        }
       }
       const passed = actual === step.expected && metricErrors.length === 0;
       stepResults.push({

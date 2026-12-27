@@ -2,7 +2,6 @@ use crate::generated_desktop_local::LocalAdminCommand;
 use crate::autostart::get_desktop_login_autostart;
 use crate::config::{
     append_host_log, random_hex_token, show_error_dialog, show_fatal_startup_dialog_async,
-    DesktopPaths,
 };
 use crate::host_server::{desktop_http, register_login, set_managed_login, HostSharedState};
 use crate::local_node::{
@@ -10,19 +9,20 @@ use crate::local_node::{
 };
 use crate::notifications::{DesktopUiBridge, WindowAttentionState};
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalSize, WebviewUrl, Window,
+    WindowEvent,
 };
 
-const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WEBVIEW_LABEL: &str = "main-ui";
 const TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray.png");
 const TRAY_COLOR_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
@@ -49,7 +49,7 @@ struct MainWindowMinimum {
 }
 
 impl MainWindowMinimum {
-    fn update(&self, window: &WebviewWindow) -> tauri::Result<()> {
+    fn update(&self, window: &Window) -> tauri::Result<()> {
         // Tao reapplies the current window size on Windows when setting a minimum.
         // Defer across display changes until the user restores the normal window.
         if window.is_maximized()? || window.is_minimized()? || window.is_fullscreen()? {
@@ -96,6 +96,9 @@ pub struct TauriUiCoordinator {
     pub explicit_quit: AtomicBool,
     tray_unread: Mutex<u64>,
     locale: Mutex<String>,
+    display_zoom_percent: Mutex<u16>,
+    #[cfg(target_os = "macos")]
+    display_zoom_menu: Mutex<Option<crate::display_zoom::DisplayZoomMenuHandles>>,
     updater_phase: Mutex<String>,
     updater_target_version: Mutex<Option<String>>,
     tray_icon: Mutex<Option<TrayIcon>>,
@@ -110,7 +113,12 @@ impl TauriUiCoordinator {
         if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
         crate::quit::begin();
         let handle = app.clone();
-        let window = handle.get_webview_window(MAIN_WINDOW_LABEL);
+        let window = handle.get_window(MAIN_WINDOW_LABEL);
+        let main_webview = handle.get_webview(MAIN_WEBVIEW_LABEL);
+        let handle_for_iv = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&handle_for_iv);
+        });
         if let Some(w) = window.clone() {
             let _ = handle.run_on_main_thread(move || {
                 // AppKit can keep drawing the order-out animation after isVisible
@@ -126,10 +134,10 @@ impl TauriUiCoordinator {
         }
         tauri::async_runtime::spawn(async move {
             crate::quit::finish(&state, async {
-                let Some(window) = window else { return; };
+                let Some(webview) = main_webview else { return; };
                 loop {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-                    let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
+                    let sent = webview.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
                         let _ = tx.try_send(result == "true");
                     });
                     if sent.is_err() || matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(false))) { break; }
@@ -144,6 +152,19 @@ impl TauriUiCoordinator {
         let coord = Self::default();
         coord.attention.write().unwrap().window_visible = window_visible;
         coord
+    }
+
+    pub fn set_initial_display_preferences(&self, zoom_percent: u16, locale: Option<&str>) {
+        *self.display_zoom_percent.lock().unwrap() =
+            crate::display_zoom::clamp_display_zoom(zoom_percent);
+        if let Some(loc) = locale.and_then(crate::display_zoom::normalize_display_locale) {
+            *self.locale.lock().unwrap() = loc.to_string();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_display_zoom_menu(&self, handles: Option<crate::display_zoom::DisplayZoomMenuHandles>) {
+        *self.display_zoom_menu.lock().unwrap() = handles;
     }
 }
 
@@ -162,6 +183,9 @@ impl Default for TauriUiCoordinator {
             explicit_quit: AtomicBool::new(false),
             tray_unread: Mutex::new(0),
             locale: Mutex::new("zh".to_string()),
+            display_zoom_percent: Mutex::new(crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT),
+            #[cfg(target_os = "macos")]
+            display_zoom_menu: Mutex::new(None),
             updater_phase: Mutex::new("idle".to_string()),
             updater_target_version: Mutex::new(None),
             tray_icon: Mutex::new(None),
@@ -270,7 +294,7 @@ fn format_tray_tooltip(zh: bool, total_unread: u64) -> String {
     }
 }
 
-fn is_loopback_host_url(url: &url::Url, expected_port: Option<u16>) -> bool {
+pub(crate) fn is_loopback_host_url(url: &url::Url, expected_port: Option<u16>) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && expected_port.map(|port| url.port() == Some(port)).unwrap_or(true)
@@ -306,7 +330,11 @@ impl TauriUiCoordinator {
         self.attention.write().unwrap().current_route = route;
     }
 
-    fn build_bootstrap_url(&self, next_route: &str) -> Option<url::Url> {
+    pub(crate) fn expected_loopback_port(&self) -> Option<u16> {
+        self.bootstrap_base.lock().unwrap().as_ref().map(|(p, _)| *p)
+    }
+
+    pub(crate) fn build_bootstrap_url(&self, next_route: &str) -> Option<url::Url> {
         self.build_bootstrap_url_with_cache_bust(next_route, None)
     }
 
@@ -329,7 +357,7 @@ impl TauriUiCoordinator {
         &self,
         app: &AppHandle,
         target_route: Option<&str>,
-    ) -> Result<WebviewWindow, String> {
+    ) -> Result<Window, String> {
         if self.explicit_quit.load(Ordering::SeqCst) {
             return Err("Desktop is quitting".into());
         }
@@ -345,7 +373,7 @@ impl TauriUiCoordinator {
             .clone()
             .or_else(|| target_route.map(str::to_string));
 
-        if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if let Some(win) = app.get_window(MAIN_WINDOW_LABEL) {
             let _ = win.show();
             if win.is_minimized().unwrap_or(false) {
                 let _ = win.unminimize();
@@ -358,7 +386,9 @@ impl TauriUiCoordinator {
                         "if (window.{ready}) {{ window.dispatchEvent(new CustomEvent('{event}', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
                         encoded, ready = desktop_http::SHELL_READY, event = desktop_http::WINDOW_NAVIGATE
                     );
-                    let _ = win.eval(&js);
+                    if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
+                        let _ = wv.eval(&js);
+                    }
                 }
             }
             self.set_window_shown();
@@ -386,19 +416,39 @@ impl TauriUiCoordinator {
         let paths_for_new_win = paths_for_nav.clone();
         let coord_for_new_win = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
 
-        let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
-            // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
-            .disable_drag_drop_handler()
+        let win_builder = WindowBuilder::new(app, MAIN_WINDOW_LABEL)
             .title("Crewden")
             .inner_size(1280.0, 840.0)
-            .prevent_overflow();
+            .prevent_overflow()
+            .visible(true)
+            .focused(true);
         #[cfg(target_os = "windows")]
-        let window = window.center().data_directory(
+        let win_builder = win_builder.center();
+        let win = win_builder.build().map_err(|e| {
+            let msg = format!("无法创建主窗口（窗口初始化失败）：{}", e);
+            append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
+            msg
+        })?;
+
+        #[cfg(target_os = "macos")]
+        if let Err(e) = crate::macos_window_host::install_webview_host_content_view(&win) {
+            let _ = win.close();
+            let msg = format!("无法初始化 macOS 主窗口视图容器：{}", e);
+            append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
+            return Err(msg);
+        }
+
+        let main_wv_builder = WebviewBuilder::new(MAIN_WEBVIEW_LABEL, WebviewUrl::External(url))
+            // Let the chat and thread drop zones receive DOM File events on both desktop platforms,
+            // and disable WebView2 built-in zoom hotkeys so all zoom goes through host state.
+            .disable_drag_drop_handler()
+            .zoom_hotkeys_enabled(false)
+            .auto_resize();
+        #[cfg(target_os = "windows")]
+        let main_wv_builder = main_wv_builder.data_directory(
             app.state::<Arc<HostSharedState>>().paths.webview_data_dir.clone(),
         );
-        let win = window
-            .visible(true)
-            .focused(true)
+        let main_wv_builder = main_wv_builder
             .on_navigation(move |nav_url| {
                 if matches!(nav_url.scheme(), "about" | "blob")
                     || is_loopback_host_url(nav_url, expected_port)
@@ -429,13 +479,30 @@ impl TauriUiCoordinator {
                     }
                 }
                 NewWindowResponse::Deny
+            });
+
+        let initial_size = win
+            .inner_size()
+            .ok()
+            .map(|phys| {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                LogicalSize::new(
+                    (phys.width as f64 / scale).max(1.0),
+                    (phys.height as f64 / scale).max(1.0),
+                )
             })
-            .build()
+            .unwrap_or_else(|| LogicalSize::new(1280.0, 840.0));
+        win.add_child(main_wv_builder, LogicalPosition::new(0.0, 0.0), initial_size)
             .map_err(|e| {
-                let msg = format!("无法创建主窗口（WebView 初始化失败）：{}", e);
+                let msg = format!("无法创建主界面视图（WebView 初始化失败）：{}", e);
                 append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
                 msg
             })?;
+
+        let initial_zoom = *self.display_zoom_percent.lock().unwrap();
+        if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
+            crate::display_zoom::apply_zoom_to_webview(&wv, initial_zoom);
+        }
 
         let minimum = MainWindowMinimum::default();
         let _ = minimum.update(&win);
@@ -453,7 +520,7 @@ impl TauriUiCoordinator {
         let app_for_window = app.clone();
         win.on_window_event(move |event| match event {
             WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(window) = app_for_window.get_webview_window(MAIN_WINDOW_LABEL) {
+                if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
                     let _ = minimum.update(&window);
                 }
             }
@@ -461,7 +528,7 @@ impl TauriUiCoordinator {
                 if !coord_clone.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_close();
                     if let Some(ref handle) = *coord_clone.app_handle.lock().unwrap() {
-                        if let Some(w) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                        if let Some(w) = handle.get_window(MAIN_WINDOW_LABEL) {
                             let _ = w.hide();
                         }
                     }
@@ -497,7 +564,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
     fn window_attention(&self) -> WindowAttentionState {
         let mut attention = self.attention.read().unwrap().clone();
         let app = self.app_handle.lock().unwrap().clone();
-        if let Some(window) = app.and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
+        if let Some(window) = app.and_then(|app| app.get_window(MAIN_WINDOW_LABEL)) {
             // Focus events alone can leave a stale "focused" snapshot after an OS app switch
             // or minimization. Notification decisions must use the actual native window.
             if let (Ok(visible), Ok(minimized), Ok(focused)) =
@@ -537,8 +604,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
                 let _ = m.check_update.set_text(&label);
                 let _ = m.auto_update.set_checked(auto_update);
             }
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
             }
         });
     }
@@ -567,7 +634,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
+            if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
                 let badge = if total_unread > 0 {
                     Some(total_unread as i64)
                 } else {
@@ -585,12 +652,25 @@ impl DesktopUiBridge for TauriUiCoordinator {
     }
 
     fn login_autostart_changed(&self, enabled: bool) {
-        if let Some(item) = self.autostart_item.lock().unwrap().clone() {
-            let _ = item.set_checked(enabled);
-        }
-        if let Some(win) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
-            let _ = win.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
-        }
+        let item = self.autostart_item.lock().unwrap().clone();
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            if let Some(item) = item {
+                let _ = item.set_checked(enabled);
+            }
+            return;
+        };
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(item) = item {
+                let _ = item.set_checked(enabled);
+            }
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!(
+                    "window.dispatchEvent(new Event('{}'))",
+                    desktop_http::WINDOW_AUTOSTART
+                ));
+            }
+        });
     }
 
     fn set_locale(&self, locale: &str) {
@@ -608,9 +688,15 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let items = self.menu_items.lock().unwrap().clone();
+        #[cfg(target_os = "macos")]
+        let zoom_menu = self.display_zoom_menu.lock().unwrap().clone();
         let upd_phase = self.updater_phase.lock().unwrap().clone();
         let upd_target = self.updater_target_version.lock().unwrap().clone();
         let _ = app.run_on_main_thread(move || {
+            #[cfg(target_os = "macos")]
+            if let Some(handles) = zoom_menu {
+                crate::display_zoom::update_menu_locale(&handles, zh);
+            }
             if let Some(status) = status_item {
                 let _ = status.set_text(format_status_label(zh, total_unread));
             }
@@ -669,8 +755,35 @@ impl DesktopUiBridge for TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
+            }
+        });
+    }
+
+    fn apply_display_zoom(&self, zoom_percent: u16) {
+        let clamped = crate::display_zoom::clamp_display_zoom(zoom_percent);
+        *self.display_zoom_percent.lock().unwrap() = clamped;
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let zoom_menu = self.display_zoom_menu.lock().unwrap().clone();
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let applied = crate::display_zoom::apply_zoom_to_webview(&wv, clamped);
+                let _ = wv.eval(&format!(
+                    "window.{}={};window.dispatchEvent(new CustomEvent('{}',{{detail:{{zoom_percent:{}}}}}));",
+                    crate::display_zoom::DISPLAY_ZOOM_GLOBAL,
+                    applied,
+                    desktop_http::WINDOW_ZOOM,
+                    applied,
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(handles) = zoom_menu {
+                crate::display_zoom::update_menu_enabled(&handles, clamped);
             }
         });
     }
@@ -693,14 +806,17 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let busted_route = append_reload_cache_buster(&preserved);
         let bust = random_hex_token(8);
         let boot_url = self.build_bootstrap_url_with_cache_bust(&busted_route, Some(&bust));
+        let zoom = *self.display_zoom_percent.lock().unwrap();
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
+            crate::image_viewer_window::close_image_viewer_window(&app_clone);
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                crate::display_zoom::apply_zoom_to_webview(&wv, zoom);
                 if let Some(url) = boot_url {
                     let navigated_via_js = serde_json::to_string(url.as_str())
                         .ok()
                         .map(|encoded| {
-                            win.eval(&format!(
+                            wv.eval(&format!(
                                 "window.dispatchEvent(new Event('{}')); window.location.replace({});",
                                 desktop_http::WINDOW_RELOAD, encoded
                             ))
@@ -708,12 +824,48 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         })
                         .unwrap_or(false);
                     if !navigated_via_js {
-                        let _ = win.navigate(url);
+                        let _ = wv.navigate(url);
                     }
                 } else {
-                    let _ = win.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
+                    let _ = wv.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
                 }
             }
+        });
+    }
+
+    fn open_image_viewer_window(&self, viewer_id: &str, title: &str) {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        let coord = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
+        let app_clone = app.clone();
+        let vid = viewer_id.to_string();
+        let title_owned = title.to_string();
+        // Run off the main thread: Tauri's `WebviewWindowBuilder::build()` dispatches
+        // `Message::CreateWindow` to the main event loop and synchronously awaits completion,
+        // so invoking it inside `run_on_main_thread` would deadlock the event loop.
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = crate::image_viewer_window::ensure_image_viewer_window(
+                &coord,
+                &app_clone,
+                &vid,
+                &title_owned,
+            ) {
+                let paths = app_clone
+                    .try_state::<Arc<HostSharedState>>()
+                    .map(|s| s.paths.clone());
+                append_host_log(paths.as_ref(), "ERROR", &format!("open_image_viewer_window failed: {}", err));
+            }
+        });
+    }
+
+    fn close_image_viewer_window(&self) {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            return;
+        };
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::image_viewer_window::close_image_viewer_window(&app_clone);
         });
     }
 }
@@ -838,20 +990,20 @@ pub fn install_system_tray(
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             "manual_install" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                             }
                             "installer_ready" => {
                                 let result = crate::updater::open_downloaded_installer(st).await;
                                 if result.is_err() || result.is_ok_and(|s| s.error_code.is_some()) {
-                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 }
                             }
                             "available" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             _ => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
                                 let _ = crate::updater::check_for_updates(st, true).await;
                             }
                         }
@@ -870,23 +1022,7 @@ pub fn install_system_tray(
                         "node_restart" => "restart",
                         _ => "stop",
                     };
-                    let (storage_key, runtime_origin, owner) = {
-                        let config = state_for_menu.host_config.read().unwrap();
-                        let key = config.storage_key();
-                        let sessions = state_for_menu.sessions.read().unwrap();
-                        let owner = sessions.by_origin.get(&key).map(|s| s.owner_id.clone());
-                        (key, config.runtime_im_origin(), owner)
-                    };
-                    let lock = state_for_menu.node_lifecycle_lock(&storage_key);
-                    spawn_tray_lifecycle_action(
-                        state_for_menu.paths.clone(),
-                        state_for_menu.dev_repo_root.clone(),
-                        storage_key,
-                        runtime_origin,
-                        owner,
-                        action,
-                        lock,
-                    );
+                    spawn_tray_lifecycle_action(state_for_menu.clone(), action);
                 }
                 "toggle_autostart" => {
                     spawn_tray_login_toggle(state_for_menu.clone());
@@ -904,36 +1040,63 @@ pub fn install_system_tray(
     Ok(())
 }
 
-fn spawn_tray_lifecycle_action(
-    paths: DesktopPaths,
-    dev_repo_root: Option<PathBuf>,
-    storage_key: String,
-    runtime_origin: String,
-    owner_id: Option<String>,
-    action: &'static str,
-    lock: Arc<Mutex<()>>,
-) {
-    let Some(owner) = owner_id else {
-        return;
+fn execute_tray_lifecycle_action(state: &HostSharedState, action: &str) -> Result<(), String> {
+    let (storage_key, runtime_origin, owner) = {
+        let config = state.host_config.read().unwrap();
+        let key = config.storage_key();
+        let sessions = state.sessions.read().unwrap();
+        let owner = sessions
+            .by_origin
+            .get(&key)
+            .map(|s| s.owner_id.clone())
+            .filter(|id| !id.trim().is_empty());
+        (key, config.runtime_im_origin(), owner)
     };
+    let Some(owner) = owner else {
+        return Err("请先登录本机节点所属账号".into());
+    };
+    let lock = state.node_lifecycle_lock(&storage_key);
+    let _guard = lock.lock().unwrap();
+    let bundle = resolve_active_bundle(
+        &state.paths,
+        &storage_key,
+        state.dev_repo_root.as_deref(),
+    )?;
+    let out = run_local_admin_sync(
+        &state.paths,
+        &bundle,
+        &runtime_origin,
+        LocalAdminCommand::Lifecycle,
+        Some(&owner),
+        None,
+        Some(&json!({ "action": action })),
+        Some(&storage_key),
+    );
+    state.ui_bridge.notify_host_context_updated();
+    match out {
+        Ok(res) if res.ok => Ok(()),
+        Ok(res) => Err(res.body["detail"]
+            .as_str()
+            .unwrap_or("本机后台节点操作失败")
+            .to_owned()),
+        Err(err) => Err(err),
+    }
+}
+
+fn spawn_tray_lifecycle_action(state: Arc<HostSharedState>, action: &'static str) {
     std::thread::spawn(move || {
-        let _guard = lock.lock().unwrap();
-        if let Ok(bundle) = resolve_active_bundle(&paths, &storage_key, dev_repo_root.as_deref()) {
-            let _ = run_local_admin_sync(
-                &paths,
-                &bundle,
-                &runtime_origin,
-                LocalAdminCommand::Lifecycle,
-                Some(&owner),
-                None,
-                Some(&json!({ "action": action })),
-                Some(&storage_key),
+        if let Err(error) = execute_tray_lifecycle_action(&state, action) {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Tray node {action} failed: {error}"),
             );
+            show_error_dialog(&error);
         }
     });
 }
 
-fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
+fn execute_tray_login_toggle(state: &HostSharedState) -> Result<(), String> {
     let (storage_key, runtime_origin) = {
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
@@ -944,46 +1107,60 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
         .unwrap()
         .by_origin
         .get(&storage_key)
-        .map(|s| s.owner_id.clone());
-    std::thread::spawn(move || {
-        let result = {
-            let lock = state.node_lifecycle_lock(&storage_key);
-            let _guard = lock.lock().unwrap();
-            let enabled = !get_desktop_login_autostart(&state.paths);
-            (|| {
-                if !state.paths.desktop_active_path(&storage_key)?.is_file() {
-                    let result = register_login(&state, enabled);
-                    state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
-                    return result;
-                }
-                let Some(owner) = owner.as_deref() else {
-                    state.ui_bridge.login_autostart_changed(!enabled);
-                    return Err("请先登录本机节点所属账号".into());
-                };
-                let bundle = resolve_active_bundle(
-                    &state.paths,
-                    &storage_key,
-                    state.dev_repo_root.as_deref(),
-                )?;
-                let out = set_managed_login(
-                    &state,
-                    &bundle,
-                    &storage_key,
-                    &runtime_origin,
-                    owner,
-                    None,
-                )?;
-                if out.ok {
-                    Ok(())
-                } else {
-                    Err(out.body["detail"]
-                        .as_str()
-                        .unwrap_or("本机设置失败")
-                        .to_owned())
-                }
-            })()
+        .map(|s| s.owner_id.clone())
+        .filter(|id| !id.trim().is_empty());
+    let lock = state.node_lifecycle_lock(&storage_key);
+    let _guard = lock.lock().unwrap();
+    let enabled = !get_desktop_login_autostart(&state.paths);
+    let result = (|| -> Result<(), String> {
+        if !state.paths.desktop_active_path(&storage_key)?.is_file() {
+            let result = register_login(state, enabled);
+            state
+                .ui_bridge
+                .login_autostart_changed(get_desktop_login_autostart(&state.paths));
+            return result;
+        }
+        let Some(owner) = owner.as_deref() else {
+            return Err("请先登录本机节点所属账号".into());
         };
-        if let Err(error) = result {
+        let bundle = resolve_active_bundle(
+            &state.paths,
+            &storage_key,
+            state.dev_repo_root.as_deref(),
+        )?;
+        let out = set_managed_login(
+            state,
+            &bundle,
+            &storage_key,
+            &runtime_origin,
+            owner,
+            None,
+        )?;
+        if out.ok {
+            Ok(())
+        } else {
+            Err(out.body["detail"]
+                .as_str()
+                .unwrap_or("本机设置失败")
+                .to_owned())
+        }
+    })();
+    if result.is_err() {
+        state
+            .ui_bridge
+            .login_autostart_changed(get_desktop_login_autostart(&state.paths));
+    }
+    result
+}
+
+fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
+    std::thread::spawn(move || {
+        if let Err(error) = execute_tray_login_toggle(&state) {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Tray autostart toggle failed: {error}"),
+            );
             show_error_dialog(&error);
         }
     });
@@ -1054,5 +1231,141 @@ mod tests {
             .unwrap();
         assert!(busted.as_str().contains("_cb=reload123"), "{busted}");
         assert!(busted.as_str().contains("next=%2Fsettings%2Fnodes"), "{busted}");
+    }
+
+    #[derive(Default)]
+    struct RecordingTrayBridge {
+        autostart_updates: Mutex<Vec<bool>>,
+        context_updates: Mutex<u64>,
+    }
+
+    impl DesktopUiBridge for RecordingTrayBridge {
+        fn login_autostart_changed(&self, enabled: bool) {
+            self.autostart_updates.lock().unwrap().push(enabled);
+        }
+
+        fn notify_host_context_updated(&self) {
+            *self.context_updates.lock().unwrap() += 1;
+        }
+
+        fn window_attention(&self) -> WindowAttentionState {
+            WindowAttentionState::default()
+        }
+
+        fn update_current_route(&self, _route: &str) -> Option<String> {
+            None
+        }
+
+        fn update_unread_badge(&self, _total_unread: u64) {}
+
+        fn activate_route(&self, _target_route: &str) {}
+
+        fn reload_webview(&self, _target_route: Option<&str>) {}
+    }
+
+    #[tokio::test]
+    async fn tray_lifecycle_and_login_toggle_surface_errors_revert_checkmark_and_notify_context() {
+        use crate::config::{
+            write_private_json, DesktopCliOptions, DesktopPaths, StoredSessionEntry,
+        };
+        use crate::host_server::start_host_server_full;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let fake_repo = tmp.path().join("fake-repo");
+        std::fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let mode_file = tmp.path().join("cli-mode.txt");
+        let cli_script = format!(
+            r#"const fs = require('node:fs');
+const mode = fs.existsSync({mode:?}) ? fs.readFileSync({mode:?}, 'utf8').trim() : 'ok';
+const sub = process.argv[3];
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  if (mode === 'supervise_fail' && sub === 'inspect') {{
+    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'node_locked', message: '本机节点正在切换中' }}) + '\n');
+    process.exit(2);
+  }}
+  if (mode === 'lifecycle_fail' && sub === 'lifecycle') {{
+    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'not_managed', message: '请先连接本机节点' }}) + '\n');
+    process.exit(2);
+  }}
+  if (sub === 'lifecycle') {{
+    process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true, autostart: true, running: true, active_tasks: 0 }} }}) + '\n');
+    return;
+  }}
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ownership: 'managed_online', node_id: 'n1', autostart: false, running: true, active_tasks: 0 }} }}) + '\n');
+}});
+"#,
+            mode = mode_file.to_string_lossy()
+        );
+        std::fs::write(fake_repo.join("apps/node/lib/cli.js"), cli_script).unwrap();
+
+        let origin = "https://team.example.com";
+        let bridge = Arc::new(RecordingTrayBridge::default());
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(origin),
+            None,
+            Some(fake_repo),
+            None,
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
+
+        // 1. Signed-out tray lifecycle returns explicit prompt instead of silent no-op.
+        let signed_out_err = execute_tray_lifecycle_action(&host.state, "start").unwrap_err();
+        assert_eq!(signed_out_err, "请先登录本机节点所属账号");
+
+        // 2. Managed active pointer exists while signed out -> login toggle reverts CheckMenuItem checkmark.
+        let active_path = paths.desktop_active_path(origin).unwrap();
+        std::fs::create_dir_all(active_path.parent().unwrap()).unwrap();
+        write_private_json(&active_path, &json!({ "managed_by": "crewden-desktop" })).unwrap();
+        let toggle_signed_out = execute_tray_login_toggle(&host.state).unwrap_err();
+        assert_eq!(toggle_signed_out, "请先登录本机节点所属账号");
+        assert_eq!(*bridge.autostart_updates.lock().unwrap(), vec![false]);
+
+        // 3. Sign in owner: failed Supervise precheck reverts CheckMenuItem checkmark and surfaces message.
+        host.state.sessions.write().unwrap().by_origin.insert(
+            origin.to_string(),
+            StoredSessionEntry {
+                user_id: "u-owner".to_string(),
+                owner_id: "u-owner".to_string(),
+                username: "owner".to_string(),
+                refresh_token: "rt".to_string(),
+                cached_user: None,
+                updated_at: 1,
+            },
+        );
+        bridge.autostart_updates.lock().unwrap().clear();
+        std::fs::write(&mode_file, "supervise_fail").unwrap();
+        let supervise_err = execute_tray_login_toggle(&host.state).unwrap_err();
+        assert_eq!(supervise_err, "本机节点正在切换中");
+        assert!(
+            bridge
+                .autostart_updates
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|&v| !v)
+                && !bridge.autostart_updates.lock().unwrap().is_empty(),
+            "failed Supervise precheck must revert tray CheckMenuItem to actual autostart state"
+        );
+
+        // 4. Lifecycle failure surfaces detail & notifies context; success notifies context.
+        std::fs::write(&mode_file, "lifecycle_fail").unwrap();
+        let life_err = execute_tray_lifecycle_action(&host.state, "restart").unwrap_err();
+        assert_eq!(life_err, "请先连接本机节点");
+        assert_eq!(*bridge.context_updates.lock().unwrap(), 1);
+
+        std::fs::write(&mode_file, "ok").unwrap();
+        execute_tray_lifecycle_action(&host.state, "start").unwrap();
+        assert_eq!(*bridge.context_updates.lock().unwrap(), 2);
     }
 }

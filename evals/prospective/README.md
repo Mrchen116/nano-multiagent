@@ -51,6 +51,8 @@
 
 ## 5. Nano 接线架构与产品差异
 
+平台入口和实例隔离见[本机评测控制通道](../README.md#本机评测控制通道)。
+
 每次改动评测接线必须同步更新下表：
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
@@ -166,6 +168,8 @@ python3 evals/prospective/run.py \
 | 2026-12-13 | [`prospective-d7-preview-1cd6b96f4`](runs/2026-12-13-1cd6b96-d7-preview.md) | `1cd6b96f4` | 7 天（overnight + D5 cold） | GPT-6.2 Sol high / GPT-6 Luna | **93.6%** (44/47) / 90.6% (29/32) / 100% (15/15) | 100% (17/17) / 66.7% (2/3) / 100% (2/2) | 6 / 5 | 89 / 11 | 0% / 0% / 100% / 100% → **100%** | preview 的 DSH 正式基线。Codex 回放 43/47，外部连接器未隔离，仅作诊断 |
 
 ## 9. 接线与口径变更记录
+
+- `bugfix-1098` 适配 Windows 控制管道与 Python Worker 启停，保留现有任务、工具可见范围与计分口径。
 
 - **2026-12-09（`bugfix-906` 评测底座时钟与沙盒可见面修复）**：[service.ts](service.ts) 移除局部重复的 `drainClockTo` 实现并将 `rolloverWindow` 及 Phase 2 `coldRig` 统一收口到共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 的离散事件逐点步进 `advanceLogicalClock`（严格 `< targetMs`、下界钳制、分源防停滞与无条件 `idle()` 结算），修复跨夜跳点把 `21:00` 定时延至 `03:05` 并击穿跨夜 Dreaming `quietMs` 的问题；同时由 `halo-runtime.ts` 通过原生 `tools.restrict({ deny })` 隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`（零 `tool-removal`、消除无效 `disallowed_tool` 探测）。
 - **2026-12-08（补齐 `pa-eval-rig.ts` `schedule.delete` 宿主路由）**：在 [pa-eval-rig.ts](../pa-eval-rig.ts) 的 `createProduct.call` 中对齐生产 `apps/node/src/main.ts`，通过 `executeScheduleDeleteProductCall` 拦截 `schedule.delete`（校验根会话身份与 `toolAllowlist` 后转发 `runtime.request('schedule.command', { action: 'delete' })`），修复离线评测中 `schedule_delete` 透传至 `GlobalAgent.call` 返回 `internal_error` 的问题，并在 [service.test.ts](service.test.ts) 增加单元与逻辑时钟端到端回归测试。

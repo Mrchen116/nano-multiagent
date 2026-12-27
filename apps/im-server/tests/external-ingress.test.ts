@@ -69,4 +69,4 @@ it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapte
     await external?.stop();
     await close();
   }
-});
+}, 30_000); // Includes real HTTP, SQLite close/reopen and recovery after a lost receipt.

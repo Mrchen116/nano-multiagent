@@ -281,14 +281,25 @@ it("fixes personal-space cross-owner observation, external shadow owner_direct, 
   });
   expect(prepared.state).toBe("prepared");
 
-  // 6) event-sources notifyOwnerFailure broadcasts once (not twice)
+  // 6) event-sources recordStatus broadcasts status change for settings UI without emitting a chat message.created alert
   const broadcastSpy = ctx.gateway.broadcast as ReturnType<typeof vi.fn>;
   broadcastSpy.mockClear();
   db.prepare("INSERT INTO agent_event_sources(source_id,owner_id,node_id,agent_id,source_type,display_name,enabled,config_json,created_at,updated_at) VALUES('es1','o1','n','a','gmail','Mail',1,'{}',?,?)").run(now, now);
   const es = new EventSourceService(ctx);
-  (es as any).notifyOwnerFailure(one(db, "SELECT * FROM agent_event_sources WHERE source_id='es1'")!, { runtime_state: "auth_expired", error_message: "token expired" });
+  es.recordStatus("n", {
+    source_id: "es1",
+    agent_id: "a",
+    observed_revision: 1,
+    runtime_incarnation: "inc-1",
+    status_sequence: 1,
+    runtime_state: "auth_expired",
+    error_code: "invalid_grant",
+    error_message: "token expired",
+  });
   const createdBroadcasts = broadcastSpy.mock.calls.filter(call => call[1]?.event_type === "message.created");
-  expect(createdBroadcasts).toHaveLength(1);
+  expect(createdBroadcasts).toHaveLength(0);
+  const statusBroadcasts = broadcastSpy.mock.calls.filter(call => call[1]?.event_type === "agent.event_source.status_changed");
+  expect(statusBroadcasts).toHaveLength(1);
 });
 
 it("creates a PA-owned direct chat when only the owner's observed chat matches the peer", () => {

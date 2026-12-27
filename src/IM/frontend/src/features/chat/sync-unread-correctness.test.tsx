@@ -216,6 +216,14 @@ describe("bugfix-990: Web message.delta idempotency, local unread & cache sync",
       queryClient.getQueryData<Conversation>(["chat", "conversation-detail", "c-room", "user-1"])?.title,
     ).toBe("Renamed Room");
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["work-conversation-names"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["task-graphs"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["task-write-conversations"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["task-conversation", "c-room"] });
+    const previewPredicate = invalidateSpy.mock.calls
+      .map(args => args[0] as { predicate?: (q: { queryKey: readonly unknown[] }) => boolean } | undefined)
+      .find(arg => typeof arg?.predicate === "function")?.predicate;
+    expect(previewPredicate?.({ queryKey: ["message-preview", "user-1", "c-room", "m1"] })).toBe(true);
+    expect(previewPredicate?.({ queryKey: ["message-preview", "user-1", "c-other", "m1"] })).toBe(false);
 
     // 4. conversation.preference_updated patches 4-tuple conversation-detail as well as list.
     act(() => {

@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>feat-1170 原型：统一设置中心与团队管理信息架构</title>
+<style>
+  :root {
+    --im-bg: #f6f6f7;
+    --im-surface: #ffffff;
+    --im-surface-2: #f9fafb;
+    --im-border: #e6e8ec;
+    --im-border-soft: #eef0f3;
+    --im-text: #1c1f26;
+    --im-text-2: #5b6270;
+    --im-text-3: #8a92a1;
+    --im-accent: #6c47ff;
+    --im-accent-soft: #f2eeff;
+    --im-accent-border: #d7cbff;
+    --im-green: #16a34a;
+    --im-green-soft: #ecfdf3;
+    --im-amber: #b45309;
+    --im-amber-soft: #fffbeb;
+    --im-red: #dc2626;
+    --im-red-soft: #fef2f2;
+    --im-anno: #ff6b00;
+    --im-anno-soft: #fff4eb;
+    --radius-lg: 16px;
+    --radius-md: 12px;
+    --radius-sm: 8px;
+    --shadow-pop: 0 12px 32px rgba(17, 24, 39, 0.14), 0 2px 6px rgba(17, 24, 39, 0.06);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    color: var(--im-text);
+    background: var(--im-bg);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  body { display: flex; flex-direction: column; overflow: hidden; }
+
+  /* Demo control bar (external to product UI) */
+  .demo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 14px;
+    background: #1c1f26;
+    color: #e5e7eb;
+    font-size: 12px;
+    border-bottom: 1px solid #2d323d;
+    flex-shrink: 0;
+    z-index: 40;
+  }
+  .demo-bar-title { font-weight: 600; color: #fff; margin-right: 2px; }
+  .demo-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #282d37;
+    padding: 3px;
+    border-radius: 8px;
+  }
+  .demo-btn {
+    border: 0;
+    background: transparent;
+    color: #cbd5e1;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .demo-btn:hover { color: #fff; background: #363d4a; }
+  .demo-btn.active { background: var(--im-accent); color: #fff; font-weight: 500; }
+  .demo-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+    color: #cbd5e1;
+    font-size: 11.5px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: #282d37;
+  }
+  .demo-toggle input { accent-color: var(--im-accent); margin: 0; }
+  .demo-toggle.anno-toggle input { accent-color: var(--im-anno); }
+
+  /* Stage wrapper */
+  .stage-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    justify-content: center;
+    align-items: stretch;
+    background: #e9ecf1;
+    overflow: auto;
+  }
+  .app-frame {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    background: var(--im-bg);
+    position: relative;
+    overflow: hidden;
+    transition: width 0.16s ease;
+  }
+  .app-frame.medium-sim {
+    width: 960px;
+    box-shadow: 0 0 0 1px #cbd5e1, 0 16px 40px rgba(0, 0, 0, 0.12);
+  }
+  .app-frame.mobile-sim {
+    width: 390px;
+    height: 760px;
+    margin: auto;
+    border-radius: 26px;
+    box-shadow: 0 0 0 1px #cbd5e1, 0 20px 50px rgba(0, 0, 0, 0.18);
+    flex-direction: column;
+  }
+
+  /* Left primary rail — real 88px width */
+  .rail {
+    width: 88px;
+    flex-shrink: 0;
+    background: #f5f4f8;
+    border-right: 1px solid var(--im-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 16px 5px 14px;
+    gap: 8px;
+    position: relative;
+    z-index: 20;
+  }
+  .app-frame.mobile-sim .rail { display: none; }
+
+  .brand-badge {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: #fef3b4;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    color: var(--im-accent);
+    font-size: 18px;
+  }
+
+  /* Widened 78px workspace pill inside 88px rail */
+  .workspace-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 78px;
+    padding: 3px 4px;
+    border-radius: 999px;
+    background: #fff;
+    border: 1px solid var(--im-border);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--im-text);
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+    position: relative;
+  }
+  .workspace-pill:hover { border-color: var(--im-accent-border); background: #faf8ff; }
+  .workspace-pill .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--im-green);
+    flex-shrink: 0;
+  }
+  .workspace-pill .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+    text-align: center;
+  }
+  .workspace-pill .chev {
+    color: var(--im-text-3);
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .rail-nav {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    width: 100%;
+  }
+  .rail-item {
+    width: 68px;
+    padding: 8px 4px;
+    border-radius: 12px;
+    border: 0;
+    background: transparent;
+    color: var(--im-text-2);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    font-size: 11px;
+    position: relative;
+  }
+  .rail-item:hover { background: rgba(108, 71, 255, 0.07); color: var(--im-text); }
+  .rail-item.active { background: var(--im-accent-soft); color: var(--im-accent); font-weight: 600; }
+  .rail-badge {
+    position: absolute;
+    top: 3px;
+    right: 12px;
+    background: var(--im-accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 15px;
+  }
+
+  .rail-spacer { flex: 1; }
+
+  .rail-update-pill {
+    width: 74px;
+    padding: 4px 5px;
+    border-radius: 999px;
+    border: 1px solid var(--im-accent-border);
+    background: var(--im-accent-soft);
+    color: var(--im-accent);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    display: none;
+  }
+  .rail-update-pill.show { display: block; }
+
+  .avatar-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    border: 2px solid transparent;
+    background: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(17, 24, 39, 0.08);
+    position: relative;
+    transition: border-color 0.14s, box-shadow 0.14s;
+  }
+  /* R1-R1: Active accent ring when inside Settings Center */
+  .avatar-btn.in-settings {
+    border-color: var(--im-accent);
+    box-shadow: 0 0 0 3px rgba(108, 71, 255, 0.15);
+  }
+  .avatar-circle {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #bae6fd;
+    color: #0f172a;
+    font-weight: 700;
+    font-size: 14px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  /* Slimmed Avatar Popover */
+  .user-popover {
+    position: absolute;
+    left: 96px;
+    bottom: 14px;
+    width: 248px;
+    background: #fff;
+    border: 1px solid var(--im-border);
+    border-radius: 18px;
+    box-shadow: var(--shadow-pop);
+    padding: 8px;
+    z-index: 30;
+    display: none;
+  }
+  .user-popover.open { display: block; }
+  .user-popover-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: #fef9df;
+    border-radius: 12px;
+    margin-bottom: 6px;
+  }
+  .user-popover-name { font-weight: 700; font-size: 14px; color: var(--im-text); line-height: 1.25; }
+  .user-popover-sub { font-size: 12px; color: var(--im-text-2); margin-top: 2px; }
+  .pop-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border: 0;
+    background: transparent;
+    border-radius: 10px;
+    color: var(--im-text);
+    font-size: 13.5px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .pop-item:hover { background: var(--im-surface-2); }
+  .pop-item.danger { color: var(--im-red); }
+  .pop-item .pop-right { margin-left: auto; color: var(--im-text-3); font-size: 12px; }
+  .pop-sep { height: 1px; background: var(--im-border-soft); margin: 5px 8px; }
+
+  /* Settings Center Shell */
+  .settings-shell {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    height: 100%;
+    background: var(--im-bg);
+  }
+  .settings-shell.hidden-on-me { display: none !important; }
+
+  /* Medium viewport (768–1023px): collapse left sidebar into top horizontal grouped bar */
+  .app-frame.medium-sim .settings-shell {
+    flex-direction: column;
+  }
+  .settings-nav {
+    width: 224px;
+    flex-shrink: 0;
+    background: #fbfbfc;
+    border-right: 1px solid var(--im-border);
+    padding: 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+  }
+  .app-frame.medium-sim .settings-nav {
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--im-border);
+    padding: 10px 18px;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    overflow-x: auto;
+    overflow-y: visible;
+    flex-shrink: 0;
+  }
+  .app-frame.mobile-sim .settings-nav { display: none; }
+
+  .settings-nav-title {
+    font-size: 16px;
+    font-weight: 700;
+    padding: 0 10px;
+    color: var(--im-text);
+    flex-shrink: 0;
+  }
+  .app-frame.medium-sim .settings-nav-title {
+    font-size: 14px;
+    padding: 0 4px 0 0;
+  }
+
+  .nav-group { display: flex; flex-direction: column; gap: 2px; }
+  .app-frame.medium-sim .nav-group {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .app-frame.medium-sim .nav-group + .nav-group {
+    padding-left: 12px;
+    border-left: 1px solid var(--im-border);
+  }
+
+  .nav-group-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--im-text-3);
+    letter-spacing: 0.04em;
+    padding: 4px 10px 5px;
+    white-space: nowrap;
+  }
+  .app-frame.medium-sim .nav-group-label {
+    padding: 0 4px 0 0;
+    font-size: 11px;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    background: transparent;
+    border-radius: 10px;
+    color: var(--im-text-2);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    position: relative;
+    white-space: nowrap;
+  }
+  .app-frame.medium-sim .nav-item {
+    width: auto;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+  .nav-item:hover { background: #f1f2f6; color: var(--im-text); }
+  .nav-item.active { background: var(--im-accent-soft); color: var(--im-accent); font-weight: 600; }
+  .nav-pill {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--im-green);
+    background: var(--im-green-soft);
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .app-frame.medium-sim .nav-pill { display: none; }
+
+  /* Right content scroll area */
+  .settings-main {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 26px 32px 44px;
+  }
+  .app-frame.medium-sim .settings-main { padding: 20px 22px 36px; }
+  .app-frame.mobile-sim .settings-main { padding: 14px 14px 28px; }
+  .settings-inner { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .app-frame.medium-sim .settings-inner { max-width: 820px; }
+
+  .mobile-back {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--im-accent);
+    font-weight: 600;
+    font-size: 13.5px;
+    padding: 2px 0 6px;
+    cursor: pointer;
+  }
+  .app-frame.mobile-sim .mobile-back { display: inline-flex; }
+
+  .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .page-title { margin: 0; font-size: 22px; font-weight: 700; color: var(--im-text); }
+  .page-sub { margin: 4px 0 0; font-size: 13px; color: var(--im-text-2); }
+
+  /* Cards */
+  .card {
+    background: var(--im-surface);
+    border: 1px solid var(--im-border);
+    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    position: relative;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .card-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--im-text); }
+  .card-desc { margin: 2px 0 0; font-size: 12.5px; color: var(--im-text-2); }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--im-border-soft);
+  }
+  .row:first-of-type { border-top: 0; padding-top: 0; }
+  .row-label { font-weight: 600; font-size: 13.5px; color: var(--im-text); }
+  .row-help { font-size: 12.5px; color: var(--im-text-2); margin-top: 2px; }
+
+  .btn {
+    border: 1px solid var(--im-border);
+    background: #fff;
+    color: var(--im-text);
+    padding: 6px 13px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--im-surface-2); border-color: #d0d5dd; }
+  .btn.primary { background: var(--im-accent); border-color: var(--im-accent); color: #fff; }
+  .btn.primary:hover { background: #5a35f0; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--im-surface-2);
+    color: var(--im-text-2);
+    border: 1px solid var(--im-border);
+    white-space: nowrap;
+  }
+  .badge.green { background: var(--im-green-soft); color: var(--im-green); border-color: #bbf7d0; }
+  .badge.purple { background: var(--im-accent-soft); color: var(--im-accent); border-color: var(--im-accent-border); }
+
+  .switch {
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    background: #d1d5db;
+    position: relative;
+    border: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .switch.on { background: var(--im-accent); }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.14s;
+  }
+  .switch.on::after { transform: translateX(18px); }
+
+  .select {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--im-border);
+    background: #fff;
+    font-size: 13px;
+    color: var(--im-text);
+  }
+
+  .meta-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--im-text-2);
+    margin-top: 4px;
+  }
+  .meta-dot { color: #cbd5e1; }
+
+  .banner-info {
+    background: #f8f7ff;
+    border: 1px solid var(--im-accent-border);
+    border-radius: 12px;
+    padding: 11px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+    color: var(--im-text);
+  }
+
+  .route-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border-soft);
+    border-radius: 10px;
+    padding: 10px 13px;
+  }
+
+  /* Table for Company Members & Usage */
+  .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .data-table th {
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--im-text-3);
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--im-border);
+    white-space: nowrap;
+  }
+  .data-table td {
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--im-border-soft);
+    vertical-align: middle;
+  }
+  .data-table tr:last-child td { border-bottom: 0; }
+
+  /* Storage bar */
+  .bar-track { height: 8px; border-radius: 999px; background: #eef0f4; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--im-accent); border-radius: 999px; }
+  .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .metric-box {
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border-soft);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .metric-label { font-size: 11.5px; color: var(--im-text-3); }
+  .metric-val { font-size: 19px; font-weight: 700; margin-top: 3px; }
+
+  /* Mobile /me Full Context */
+  .mobile-me { display: none; flex: 1; overflow-y: auto; padding: 16px 14px 28px; flex-direction: column; gap: 14px; }
+  .app-frame.mobile-sim .mobile-me.show { display: flex; }
+  .me-identity {
+    background: #fff;
+    border: 1px solid var(--im-border);
+    border-radius: 16px;
+    padding: 14px 15px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .lang-pill {
+    margin-left: auto;
+    display: inline-flex;
+    border: 1px solid var(--im-border);
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .lang-pill button {
+    border: 0;
+    background: #fff;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--im-text-2);
+    cursor: pointer;
+  }
+  .lang-pill button.active { background: var(--im-accent-soft); color: var(--im-accent); }
+  .me-group-title { font-size: 11.5px; font-weight: 700; color: var(--im-text-3); padding: 0 6px; margin-bottom: 5px; }
+  .me-list { background: #fff; border: 1px solid var(--im-border); border-radius: 14px; overflow: hidden; }
+  .me-row {
+    width: 100%;
+    border: 0;
+    background: #fff;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    color: var(--im-text);
+    border-bottom: 1px solid var(--im-border-soft);
+    cursor: pointer;
+    text-align: left;
+  }
+  .me-row:last-child { border-bottom: 0; }
+  .me-row.danger { color: var(--im-red); }
+  .me-row .sub { font-size: 12px; color: var(--im-text-3); margin-left: auto; margin-right: 6px; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(17, 24, 39, 0.35);
+    display: none;
+    place-items: center;
+    z-index: 50;
+  }
+  .modal-backdrop.open { display: grid; }
+  .modal {
+    width: min(440px, 92%);
+    background: #fff;
+    border-radius: 16px;
+    border: 1px solid var(--im-border);
+    box-shadow: var(--shadow-pop);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Agents standalone page (verifying NO settings sidebar) */
+  .agents-standalone {
+    flex: 1;
+    display: none;
+    flex-direction: column;
+    padding: 26px 32px;
+    gap: 14px;
+    overflow-y: auto;
+  }
+  .agents-standalone.show { display: flex; }
+
+  /* Annotation tags (only visible when demo checkbox is ON) */
+  .anno-tag {
+    display: none;
+    position: absolute;
+    top: -10px;
+    right: 12px;
+    background: var(--im-anno);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(255, 107, 0, 0.3);
+    z-index: 5;
+    pointer-events: none;
+  }
+  .anno-tag.inline { position: static; margin-left: 6px; }
+  body.show-anno .anno-tag { display: inline-flex; align-items: center; }
+  body.show-anno .anno-outline { outline: 2px dashed rgba(255, 107, 0, 0.55); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <div class="demo-bar">
+    <span class="demo-bar-title">feat-1170 原型</span>
+    <div class="demo-group" id="modeGroup">
+      <button class="demo-btn active" data-mode="desktop-admin">桌面 · 管理员</button>
+      <button class="demo-btn" data-mode="desktop-member">桌面 · 普通成员</button>
+      <button class="demo-btn" data-mode="desktop-solo">Solo 个人</button>
+      <button class="demo-btn" data-mode="desktop-solo-team">Solo 小团队</button>
+      <button class="demo-btn" data-mode="desktop-chat-only">纯聊天(未绑节点)</button>
+      <button class="demo-btn" data-mode="web-admin">浏览器 Web</button>
+    </div>
+    <label class="demo-toggle">
+      <input type="checkbox" id="telemetryToggle" />
+      <span>集中统计接收端</span>
+    </label>
+    <div class="demo-group" id="viewportGroup">
+      <button class="demo-btn active" data-vp="desktop">桌面 1280</button>
+      <button class="demo-btn" data-vp="medium">中等 960</button>
+      <button class="demo-btn" data-vp="mobile">移动 390</button>
+    </div>
+    <label class="demo-toggle anno-toggle">
+      <input type="checkbox" id="annoToggle" />
+      <span>标出本次新增</span>
+    </label>
+  </div>
+
+  <div class="stage-wrap">
+    <div class="app-frame" id="appFrame">
+      <!-- Primary 88px Rail -->
+      <aside class="rail">
+        <div class="brand-badge">C</div>
+        <button class="workspace-pill anno-outline" id="workspacePill" title="点击切换团队">
+          <span class="dot"></span>
+          <span class="name" id="pillName">星火团队</span>
+          <span class="chev">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+
+        <nav class="rail-nav">
+          <button class="rail-item" data-main="chat">
+            <span>💬</span><span>聊天</span>
+            <span class="rail-badge">3</span>
+          </button>
+          <button class="rail-item" id="railPeople" data-main="people">
+            <span>👥</span><span>同事</span>
+          </button>
+          <button class="rail-item" data-main="tasks">
+            <span>☑</span><span>任务</span>
+          </button>
+          <button class="rail-item" id="railAgents" data-main="agents">
+            <span>◈</span><span>智能体</span>
+          </button>
+        </nav>
+
+        <div class="rail-spacer"></div>
+
+        <button class="rail-update-pill show" id="railUpdatePill" title="前往通用与桌面查看更新">
+          ↑ v2.15
+        </button>
+
+        <button class="avatar-btn in-settings anno-outline" id="avatarBtn" title="个人与设置菜单">
+          <span class="avatar-circle">J</span>
+        </button>
+      </aside>
+
+      <!-- Slimmed Avatar Popover -->
+      <div class="user-popover anno-outline" id="userPopover">
+        <span class="anno-tag">瘦身菜单（无更新大卡/红点）</span>
+        <div class="user-popover-head">
+          <span class="avatar-circle">J</span>
+          <div>
+            <div class="user-popover-name" id="popUserName">Jesse</div>
+            <div class="user-popover-sub" id="popTeamName">星火团队</div>
+          </div>
+        </div>
+        <button class="pop-item" id="popSettings">
+          <span>⚙</span><span>设置</span><span class="pop-right">›</span>
+        </button>
+        <button class="pop-item" id="popTeam">
+          <span>🏢</span><span>团队管理</span><span class="pop-right">›</span>
+        </button>
+        <button class="pop-item" id="popSwitch">
+          <span>⇄</span><span id="popSwitchText">切换团队</span><span class="pop-right">›</span>
+        </button>
+        <button class="pop-item" id="popDownload" style="display:none">
+          <span>⬇</span><span>下载桌面端</span><span class="pop-right">›</span>
+        </button>
+        <div class="pop-sep" id="popLogoutSep"></div>
+        <button class="pop-item danger" id="popLogout">
+          <span>↪</span><span>退出登录</span>
+        </button>
+      </div>
+
+      <!-- Mobile /me Full Context -->
+      <div class="mobile-me" id="mobileMe">
+        <div class="me-identity">
+          <span class="avatar-circle" style="width:42px;height:42px;font-size:16px">J</span>
+          <div style="min-width:0">
+            <div style="font-weight:700;font-size:15px" id="meUserName">Jesse</div>
+            <div style="font-size:12px;color:var(--im-text-2)" id="meRoleLine">@jesse · 星火团队 · 管理员</div>
+          </div>
+          <div class="lang-pill" id="meLangPill" title="快捷切换界面语言">
+            <button data-lang="en">EN</button>
+            <button data-lang="zh" class="active">中</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="me-group-title">个人与本机</div>
+          <div class="me-list">
+            <button class="me-row" data-me-tab="account"><span>账号与安全</span><span class="sub">资料与登录</span><span>›</span></button>
+            <button class="me-row" data-me-tab="general"><span id="meGeneralLabel">通用与桌面</span><span class="sub">语言与偏好</span><span>›</span></button>
+            <button class="me-row" data-me-tab="nodes"><span>节点</span><span class="sub" id="meNodeSub">2 在线</span><span>›</span></button>
+            <button class="me-row" data-me-tab="models"><span>AI 模型与 API</span><span>›</span></button>
+            <button class="me-row" data-me-tab="remote" id="meRemoteRow" style="display:none"><span>多设备与远程</span><span>›</span></button>
+          </div>
+        </div>
+
+        <div id="meTeamGroup">
+          <div class="me-group-title">团队管理</div>
+          <div class="me-list">
+            <button class="me-row" data-me-tab="company"><span>团队与成员</span><span>›</span></button>
+            <button class="me-row" data-me-tab="policies"><span>存储容量</span><span>›</span></button>
+            <button class="me-row" data-me-tab="usage" id="meUsageRow" style="display:none"><span>产品使用统计</span><span>›</span></button>
+          </div>
+        </div>
+
+        <div class="me-list">
+          <button class="me-row" id="meSwitchRow"><span id="meSwitchLabel">切换团队</span><span class="sub" id="meTeamVal">星火团队</span><span>›</span></button>
+          <button class="me-row" id="meDownloadRow" style="display:none"><span>下载桌面端</span><span>›</span></button>
+          <button class="me-row danger" id="meLogoutRow"><span>退出登录</span></button>
+        </div>
+      </div>
+
+      <!-- Unified Settings Center Shell -->
+      <div class="settings-shell" id="settingsShell">
+        <aside class="settings-nav anno-outline" id="settingsNav">
+          <div class="settings-nav-title">设置</div>
+          <div class="nav-group">
+            <div class="nav-group-label">个人与本机</div>
+            <button class="nav-item" data-tab="account">账号与安全</button>
+            <button class="nav-item active" data-tab="general" id="navGeneral">通用与桌面</button>
+            <button class="nav-item" data-tab="nodes">节点 <span class="nav-pill" id="navNodePill">2 在线</span></button>
+            <button class="nav-item" data-tab="models">AI 模型与 API</button>
+            <button class="nav-item" data-tab="remote" id="navRemote" style="display:none">多设备与远程</button>
+          </div>
+          <div class="nav-group" id="navTeamGroup">
+            <div class="nav-group-label">团队管理</div>
+            <button class="nav-item" data-tab="company">团队与成员</button>
+            <button class="nav-item" data-tab="policies">存储容量</button>
+            <button class="nav-item" data-tab="usage" id="navUsage" style="display:none">产品使用统计</button>
+          </div>
+        </aside>
+
+        <main class="settings-main">
+          <div class="settings-inner">
+            <button class="mobile-back" id="mobileBackBtn">‹ 我的</button>
+            <div id="pageContent"></div>
+          </div>
+        </main>
+      </div>
+
+      <!-- Standalone Agents Top-Level View (No Settings Sidebar) -->
+      <div class="agents-standalone" id="agentsView">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">智能体</h1>
+            <p class="page-sub">一级主导航下的智能体列表与详情页保持全宽工作区，不展示设置中心二级导航。</p>
+          </div>
+          <button class="btn primary" id="backToSettingsBtn">返回设置中心</button>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">小助手（个人助手）</div><div class="row-help">本机节点 · 运行中 · 全局模式</div></div>
+            <span class="badge green">在线</span>
+          </div>
+          <div class="row">
+            <div><div class="row-label">代码审查助手</div><div class="row-help">云端节点 · 团队公开 · 全局模式</div></div>
+            <span class="badge green">在线</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Network Proxy Modal -->
+      <div class="modal-backdrop" id="proxyModal">
+        <div class="modal">
+          <div class="card-head">
+            <h3 class="card-title">网络代理</h3>
+            <button class="btn" id="closeProxyModal">关闭</button>
+          </div>
+          <p class="card-desc" style="margin:0">修改后立即生效，无需重启本机节点或中断正在进行的任务。</p>
+          <div class="row">
+            <div><div class="row-label">代理模式</div><div class="row-help">当前生效：跟随系统代理（直连）</div></div>
+            <select class="select" id="proxyModeSelect">
+              <option value="system">跟随系统代理</option>
+              <option value="manual">手动代理</option>
+              <option value="direct">直接连接</option>
+            </select>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+            <button class="btn" id="cancelProxyBtn">取消</button>
+            <button class="btn primary" id="saveProxyBtn">保存并应用</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Switch Team Modal -->
+      <div class="modal-backdrop" id="switchModal">
+        <div class="modal">
+          <div class="card-head">
+            <h3 class="card-title">切换团队</h3>
+            <button class="btn" id="closeSwitchModal">关闭</button>
+          </div>
+          <div class="row">
+            <div><div class="row-label">星火团队</div><div class="row-help">jesse · 远端团队 · 本机节点在线</div></div>
+            <span class="badge purple">当前团队</span>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Jesse 的团队</div><div class="row-help">本机托管 · 后台保活</div></div>
+            <button class="btn">切换</button>
+          </div>
+          <div style="display:flex;justify-content:flex-end">
+            <button class="btn" id="joinTeamBtn">通过邀请链接加入团队</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const state = {
+  mode: "desktop-admin",
+  telemetryEnabled: false,
+  viewport: "desktop",
+  tab: "general",
+  inAgents: false,
+  mobileOnMe: true,
+  popoverOpen: false,
+  lang: "zh",
+  zoom: "100%",
+  proxySummary: "跟随系统代理（直连）",
+  autoUpdate: true,
+  updateStatus: "当前版本 v2.14.0 · 检测到 v2.15.0 可更新",
+  browserPref: "sidebar"
+};
+
+function modeInfo() {
+  const m = state.mode;
+  const isDesktop = m !== "web-admin";
+  const isSolo = m === "desktop-solo" || m === "desktop-solo-team";
+  const isSoloPersonal = m === "desktop-solo";
+  const isSoloTeam = m === "desktop-solo-team";
+  const isChatOnly = m === "desktop-chat-only";
+  const isAdmin = m === "desktop-admin" || m === "web-admin" || isSoloTeam || isChatOnly;
+  const showTeamGroup = isAdmin && !isSoloPersonal;
+  const showUsage = showTeamGroup && state.telemetryEnabled;
+  const teamName = isSolo ? "Jesse 的团队" : "星火团队";
+  const roleLabel = isSolo ? "所有者" : (isAdmin ? "管理员" : "普通成员");
+  const nodeCount = isChatOnly ? 0 : (isSolo ? 1 : 2);
+  return { isDesktop, isSolo, isSoloPersonal, isSoloTeam, isChatOnly, isAdmin, showTeamGroup, showUsage, teamName, roleLabel, nodeCount };
+}
+
+function renderPage() {
+  const info = modeInfo();
+  const el = document.getElementById("pageContent");
+  const tab = state.tab;
+
+  if (tab === "account") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">账号与安全</h1>
+          <p class="page-sub">管理个人资料、登录安全与隐私偏好</p>
+        </div>
+      </div>
+      ${info.nodeCount === 0 ? `
+        <div class="banner-info anno-outline">
+          <span>尚未连接执行节点，连接后即可使用本机或云端助手。</span>
+          <button class="btn" onclick="alert('进入 /onboarding 继续助手设置')">继续助手设置 →</button>
+        </div>
+      ` : ""}
+      <div class="card anno-outline">
+        <span class="anno-tag">紧凑保留团队角色元信息</span>
+        <div style="display:flex;align-items:center;gap:14px">
+          <span class="avatar-circle" style="width:52px;height:52px;font-size:20px">J</span>
+          <div>
+            <div style="font-size:16px;font-weight:700">Jesse</div>
+            <div class="meta-line">
+              <span>@jesse</span>
+              <span class="meta-dot">·</span>
+              <span>${info.teamName}</span>
+              <span class="meta-dot">·</span>
+              <span class="badge">${info.roleLabel}</span>
+            </div>
+          </div>
+          <button class="btn" style="margin-left:auto">更换头像</button>
+        </div>
+        <div class="row">
+          <div><div class="row-label">显示名称</div><div class="row-help">团队成员与助手看到的名字</div></div>
+          <button class="btn">编辑</button>
+        </div>
+        <div class="row">
+          <div><div class="row-label">个人签名</div><div class="row-help">展示在你的名片中</div></div>
+          <button class="btn">编辑</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div><h2 class="card-title">登录与安全</h2><p class="card-desc">密码、邮箱绑定与第三方登录账号</p></div>
+        </div>
+        <div class="row">
+          <div><div class="row-label">登录密码</div><div class="row-help">已设置</div></div>
+          <button class="btn">修改密码</button>
+        </div>
+        <div class="row">
+          <div><div class="row-label">邮箱验证</div><div class="row-help">jesse@example.com</div></div>
+          <button class="btn">更换邮箱</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div><h2 class="card-title">隐私与使用统计</h2><p class="card-desc">仅在你明确同意后采集匿名使用统计，可随时关闭</p></div>
+          <button class="switch on" aria-label="帮助改进 Crewden"></button>
+        </div>
+        ${info.showUsage ? `
+          <div class="row">
+            <div><div class="row-label">团队产品使用统计</div><div class="row-help">查看匿名活跃与功能使用概览</div></div>
+            <button class="btn" onclick="goTab('usage')">查看统计看板 →</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+    return;
+  }
+
+  if (tab === "general") {
+    const title = info.isDesktop ? "通用与桌面" : "通用与显示";
+    const sub = info.isDesktop ? "界面显示、全局网络代理、客户端更新与本机偏好" : "管理界面语言与显示偏好";
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${title}</h1>
+          <p class="page-sub">${sub}</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2 class="card-title">界面与显示</h2><p class="card-desc">调整界面语言${info.isDesktop ? "与桌面端缩放比例" : ""}</p></div></div>
+        <div class="row">
+          <div><div class="row-label">界面语言</div><div class="row-help">切换后立即应用</div></div>
+          <select class="select" id="langSelect">
+            <option value="zh" ${state.lang === "zh" ? "selected" : ""}>简体中文</option>
+            <option value="en" ${state.lang === "en" ? "selected" : ""}>English</option>
+          </select>
+        </div>
+        ${info.isDesktop ? `
+          <div class="row">
+            <div><div class="row-label">界面缩放</div><div class="row-help">支持 80%–150%，快捷键 ⌘+ / ⌘- / ⌘0</div></div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="btn" onclick="setZoom('90%')">-</button>
+              <span class="badge">${state.zoom}</span>
+              <button class="btn" onclick="setZoom('110%')">+</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+
+      ${info.isDesktop ? `
+        <div class="card anno-outline">
+          <span class="anno-tag">全局网络代理（次级按钮权重）</span>
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">网络代理</h2>
+              <p class="card-desc">统一管理客户端联网、模型请求与本机节点出站路线，修改后即时生效</p>
+            </div>
+          </div>
+          <div class="route-box">
+            <div>
+              <div class="row-label">当前生效路线</div>
+              <div class="row-help">${state.proxySummary}</div>
+            </div>
+            <button class="btn" id="openProxyFromGeneral">配置网络代理</button>
+          </div>
+        </div>
+
+        <div class="card anno-outline">
+          <span class="anno-tag">客户端更新唯一主落点（托盘/胶囊同步指向此页）</span>
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Crewden 桌面端</h2>
+              <p class="card-desc">${state.updateStatus}</p>
+            </div>
+            <button class="btn" id="checkUpdateBtn">检查更新</button>
+          </div>
+          <div class="row">
+            <div><div class="row-label">自动保持最新</div><div class="row-help">后台静默准备新版本，空闲或下次启动时平滑切换</div></div>
+            <button class="switch ${state.autoUpdate ? "on" : ""}" id="autoUpdateSwitch"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div><h2 class="card-title">链接与离线缓存</h2><p class="card-desc">控制聊天外链打开方式与本地已读文字缓存</p></div></div>
+          <div class="row">
+            <div><div class="row-label">聊天外部链接打开方式</div><div class="row-help">按住 ⌘ 点击可临时在系统浏览器打开</div></div>
+            <select class="select">
+              <option value="sidebar" selected>右侧工作台内打开</option>
+              <option value="external">系统默认浏览器</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">本地已读聊天文字缓存</div><div class="row-help">已占用 1.8 MB（最近 12 个会话），断网时优先可读</div></div>
+            <button class="btn">清除缓存</button>
+          </div>
+        </div>
+      ` : ""}
+    `;
+    const proxyBtn = document.getElementById("openProxyFromGeneral");
+    if (proxyBtn) proxyBtn.onclick = openProxyModal;
+    const updBtn = document.getElementById("checkUpdateBtn");
+    if (updBtn) updBtn.onclick = () => {
+      state.updateStatus = "已是最新版本 v2.14.0（刚刚检查）";
+      renderPage();
+    };
+    const autoSw = document.getElementById("autoUpdateSwitch");
+    if (autoSw) autoSw.onclick = () => {
+      state.autoUpdate = !state.autoUpdate;
+      renderPage();
+    };
+    const langSel = document.getElementById("langSelect");
+    if (langSel) langSel.onchange = (e) => { state.lang = e.target.value; renderAll(); };
+    return;
+  }
+
+  if (tab === "nodes") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">节点 <span class="anno-tag inline">统一称「节点」· 顶部无更新卡</span></h1>
+          <p class="page-sub">${info.nodeCount === 0 ? "尚未连接任何运行节点" : `共 ${info.nodeCount} 个节点 · ${info.nodeCount} 个在线`}</p>
+        </div>
+        <button class="btn primary">连接节点</button>
+      </div>
+
+      ${info.nodeCount === 0 ? `
+        <div class="card">
+          <div class="card-head"><div><h2 class="card-title">还没有已连接的节点</h2><p class="card-desc">在你的设备上安装 Crewden 桌面端或后台节点即可运行助手。</p></div></div>
+          <div style="display:flex;gap:8px">
+            <button class="btn primary" onclick="alert('进入 /onboarding')">继续助手设置</button>
+            <button class="btn">查看连接节点指引</button>
+          </div>
+        </div>
+      ` : `
+        ${info.isDesktop ? `
+          <div class="card anno-outline">
+            <span class="anno-tag">单视图 · 代理改摘要弹窗</span>
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">本机节点 <span class="badge green" style="margin-left:6px">在线</span></h2>
+                <p class="card-desc">MacBook Pro · 后台常驻运行中 · 开机自启已开启</p>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="btn">查看日志</button>
+                <button class="btn">停止节点</button>
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">开放执行引擎</div><div class="row-help">内置默认引擎、Codex CLI、Claude Code</div></div>
+              <button class="btn">刷新可用模型</button>
+            </div>
+            <div class="route-box">
+              <div>
+                <div class="row-label">本机网络代理</div>
+                <div class="row-help">当前生效：${state.proxySummary}</div>
+              </div>
+              <button class="btn" id="openProxyFromNodes">配置网络代理</button>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button class="btn primary">保存运行设置</button>
+            </div>
+          </div>
+        ` : ""}
+        ${info.nodeCount > 1 || !info.isDesktop ? `
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">远端工作节点 <span class="badge green" style="margin-left:6px">在线</span></h2>
+                <p class="card-desc">Linux 服务器 · v2.14.0</p>
+              </div>
+              <button class="btn">节点详情</button>
+            </div>
+          </div>
+        ` : ""}
+      `}
+    `;
+    const proxyNodesBtn = document.getElementById("openProxyFromNodes");
+    if (proxyNodesBtn) proxyNodesBtn.onclick = openProxyModal;
+    return;
+  }
+
+  if (tab === "models") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">AI 模型与 API</h1>
+          <p class="page-sub">为已连接的节点配置模型服务与连接路线</p>
+        </div>
+        <button class="btn primary">添加模型服务</button>
+      </div>
+      <div class="card">
+        <div class="row">
+          <div><div class="row-label">所属节点</div><div class="row-help">${info.nodeCount === 0 ? "先连接节点后再管理该节点的模型服务" : "本机节点（在线）"}</div></div>
+          ${info.nodeCount === 0 ? `<button class="btn" onclick="goTab('nodes')">连接节点 →</button>` : `<span class="badge green">已连接</span>`}
+        </div>
+        <div class="row">
+          <div><div class="row-label">OpenAI / Anthropic API</div><div class="row-help">如遇网络不可达，请前往「设置 → 通用与桌面 → 网络代理」调整路线</div></div>
+          <button class="btn" id="openProxyFromModels">配置网络代理</button>
+        </div>
+      </div>
+    `;
+    const pm = document.getElementById("openProxyFromModels");
+    if (pm) pm.onclick = openProxyModal;
+    return;
+  }
+
+  if (tab === "remote") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">多设备与远程</h1>
+          <p class="page-sub">用手机随时连接本机团队，按需邀请同事或导出 7×24 自部署包</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2 class="card-title">1. 对外访问入口</h2><p class="card-desc">开启局域网访问或 Tailscale HTTPS 后可生成手机配对码</p></div></div>
+        <div class="row">
+          <div><div class="row-label">局域网访问</div><div class="row-help">http://192.168.1.24:8021</div></div>
+          <button class="switch on"></button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2 class="card-title">2. 配对我的手机或其他节点</h2><p class="card-desc">10 分钟一次性配对码，免密接入同一账号</p></div><button class="btn">生成配对码</button></div>
+      </div>
+      <div class="card anno-outline">
+        <span class="anno-tag">${info.isSoloTeam ? "Solo 小团队去重：统一由团队与成员管理" : "一键原地升级小团队"}</span>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">3. 成员邀请与小团队</h2>
+            <p class="card-desc">${info.isSoloTeam ? "已开启小团队协作，团队名称、成员角色与邀请链接统一在「团队与成员」管理。" : "开启后可生成邀请链接让同事加入当前团队。"}</p>
+          </div>
+          <button class="switch ${info.isSoloTeam ? "on" : ""}"></button>
+        </div>
+        ${info.isSoloTeam ? `
+          <div class="route-box">
+            <div><div class="row-label">当前团队：Jesse 的团队</div><div class="row-help">团队设置、成员列表与邀请链接已集中至团队管理</div></div>
+            <button class="btn" onclick="goTab('company')">前往团队与成员 →</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+    return;
+  }
+
+  if (tab === "company") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">团队与成员</h1>
+          <p class="page-sub">管理团队名称、成员角色、公开申请与邀请链接</p>
+        </div>
+        <button class="btn primary">创建邀请链接</button>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2 class="card-title">团队成员（4）</h2><p class="card-desc">在宽屏与中等视口下表格保持完整可读</p></div></div>
+        <table class="data-table">
+          <thead>
+            <tr><th>成员</th><th>账号</th><th>角色</th><th>状态</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Jesse</strong></td><td>@jesse</td><td><span class="badge purple">所有者</span></td><td><span class="badge green">有效</span></td></tr>
+            <tr><td><strong>林晓</strong></td><td>@linxiao</td><td><span class="badge">管理员</span></td><td><span class="badge green">有效</span></td></tr>
+            <tr><td><strong>陈默</strong></td><td>@chenmo</td><td><span class="badge">普通成员</span></td><td><span class="badge green">有效</span></td></tr>
+            <tr><td><strong>王策</strong></td><td>@wangce</td><td><span class="badge">普通成员</span></td><td><span class="badge green">有效</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  if (tab === "policies") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">存储容量</h1>
+          <p class="page-sub">查看当前服务的真实附件存储占用与各成员使用明细</p>
+        </div>
+        <button class="btn">刷新容量</button>
+      </div>
+      <div class="card anno-outline">
+        <span class="anno-tag">管理员专属真实容量视图</span>
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="metric-label">已使用</div><div class="metric-val">1.42 GB</div></div>
+          <div class="metric-box"><div class="metric-label">可用剩余</div><div class="metric-val">18.58 GB</div></div>
+          <div class="metric-box"><div class="metric-label">总容量上限</div><div class="metric-val">20.0 GB</div></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:7.1%"></div></div>
+        <table class="data-table">
+          <thead><tr><th>成员</th><th>文件数</th><th>占用空间</th></tr></thead>
+          <tbody>
+            <tr><td>Jesse</td><td>64</td><td>820 MB</td></tr>
+            <tr><td>林晓</td><td>39</td><td>410 MB</td></tr>
+            <tr><td>陈默</td><td>18</td><td>190 MB</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  if (tab === "usage") {
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">产品使用统计</h1>
+          <p class="page-sub">按日查看匿名活跃安装、前台活跃与功能使用趋势</p>
+        </div>
+        <button class="btn">近 7 天</button>
+      </div>
+      ${state.telemetryEnabled ? `
+        <div class="card anno-outline">
+          <span class="anno-tag">仅启用集中统计接收端可见</span>
+          <div class="metrics-grid">
+            <div class="metric-box"><div class="metric-label">近 7 天活跃账号</div><div class="metric-val">128</div></div>
+            <div class="metric-box"><div class="metric-label">累计已授权安装</div><div class="metric-val">342</div></div>
+            <div class="metric-box"><div class="metric-label">助手执行轮次</div><div class="metric-val">4,910</div></div>
+          </div>
+        </div>
+      ` : `
+        <div class="card">
+          <div class="card-head"><div><h2 class="card-title">当前服务未开启产品使用统计</h2><p class="card-desc">仅配置了集中统计接收端的服务提供此看板；个人或普通自建团队默认不采集集中统计。</p></div></div>
+        </div>
+      `}
+    `;
+  }
+}
+
+function renderAll() {
+  const info = modeInfo();
+  const frame = document.getElementById("appFrame");
+  frame.classList.toggle("medium-sim", state.viewport === "medium");
+  frame.classList.toggle("mobile-sim", state.viewport === "mobile");
+
+  // Workspace pill visibility & text
+  const pill = document.getElementById("workspacePill");
+  pill.style.display = info.isDesktop ? "inline-flex" : "none";
+  document.getElementById("pillName").textContent = info.teamName;
+
+  // Rail People tab hidden in pure Solo personal
+  document.getElementById("railPeople").style.display = info.isSoloPersonal ? "none" : "flex";
+
+  // Rail Update Pill suppressed when on /settings/general (R1-C2!)
+  const showRailUpdate = info.isDesktop && !( !state.inAgents && state.tab === "general" );
+  document.getElementById("railUpdatePill").classList.toggle("show", showRailUpdate);
+
+  // Avatar active ring when in Settings Center (R1-R1)
+  document.getElementById("avatarBtn").classList.toggle("in-settings", !state.inAgents);
+  document.getElementById("railAgents").classList.toggle("active", state.inAgents);
+
+  // Popover items
+  document.getElementById("popTeamName").textContent = info.teamName;
+  document.getElementById("popTeam").style.display = info.showTeamGroup ? "flex" : "none";
+  document.getElementById("popSwitch").style.display = info.isDesktop ? "flex" : "none";
+  document.getElementById("popSwitchText").textContent = info.isSolo ? "加入团队" : "切换团队";
+  document.getElementById("popDownload").style.display = info.isDesktop ? "none" : "flex";
+  document.getElementById("popLogout").style.display = info.isSolo ? "none" : "flex";
+  document.getElementById("popLogoutSep").style.display = info.isSolo ? "none" : "block";
+  document.getElementById("userPopover").classList.toggle("open", state.popoverOpen && state.viewport !== "mobile");
+
+  // Settings nav items
+  document.getElementById("navGeneral").textContent = info.isDesktop ? "通用与桌面" : "通用与显示";
+  document.getElementById("navNodePill").textContent = info.nodeCount > 0 ? `${info.nodeCount} 在线` : "未连接";
+  document.getElementById("navRemote").style.display = info.isSolo ? "flex" : "none";
+  document.getElementById("navTeamGroup").style.display = info.showTeamGroup ? "flex" : "none";
+  document.getElementById("navUsage").style.display = info.showUsage ? "flex" : "none";
+
+  // Auto-fallback if current tab became hidden under new mode
+  if (state.tab === "remote" && !info.isSolo) state.tab = "account";
+  if ((state.tab === "company" || state.tab === "policies") && !info.showTeamGroup) state.tab = "account";
+  if (state.tab === "usage" && !info.showUsage) state.tab = "account";
+
+  document.querySelectorAll(".nav-item").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.tab === state.tab);
+  });
+
+  // Mobile /me context
+  document.getElementById("meRoleLine").textContent = `@jesse · ${info.teamName} · ${info.roleLabel}`;
+  document.getElementById("meGeneralLabel").textContent = info.isDesktop ? "通用与桌面" : "通用与显示";
+  document.getElementById("meNodeSub").textContent = info.nodeCount > 0 ? `${info.nodeCount} 在线` : "未连接";
+  document.getElementById("meRemoteRow").style.display = info.isSolo ? "flex" : "none";
+  document.getElementById("meTeamGroup").style.display = info.showTeamGroup ? "block" : "none";
+  document.getElementById("meUsageRow").style.display = info.showUsage ? "flex" : "none";
+  document.getElementById("meSwitchRow").style.display = info.isDesktop ? "flex" : "none";
+  document.getElementById("meSwitchLabel").textContent = info.isSolo ? "加入团队" : "切换团队";
+  document.getElementById("meTeamVal").textContent = info.teamName;
+  document.getElementById("meDownloadRow").style.display = info.isDesktop ? "none" : "flex";
+  document.getElementById("meLogoutRow").style.display = info.isSolo ? "none" : "flex";
+  document.querySelectorAll("#meLangPill button").forEach(b => {
+    b.classList.toggle("active", b.dataset.lang === state.lang);
+  });
+
+  // Show either mobileMe, agentsView, or settingsShell
+  const mobileMeEl = document.getElementById("mobileMe");
+  const shellEl = document.getElementById("settingsShell");
+  const agentsEl = document.getElementById("agentsView");
+
+  if (state.viewport === "mobile" && state.mobileOnMe) {
+    mobileMeEl.classList.add("show");
+    shellEl.classList.add("hidden-on-me");
+    agentsEl.classList.remove("show");
+  } else if (state.inAgents && state.viewport !== "mobile") {
+    mobileMeEl.classList.remove("show");
+    shellEl.classList.add("hidden-on-me");
+    agentsEl.classList.add("show");
+  } else {
+    mobileMeEl.classList.remove("show");
+    shellEl.classList.remove("hidden-on-me");
+    agentsEl.classList.remove("show");
+    renderPage();
+  }
+}
+
+function goTab(tab) {
+  state.inAgents = false;
+  state.tab = tab;
+  state.popoverOpen = false;
+  state.mobileOnMe = false;
+  renderAll();
+}
+function setZoom(z) { state.zoom = z; renderPage(); }
+function openProxyModal() { document.getElementById("proxyModal").classList.add("open"); }
+function closeProxyModal() { document.getElementById("proxyModal").classList.remove("open"); }
+function openSwitchModal() { state.popoverOpen = false; document.getElementById("switchModal").classList.add("open"); renderAll(); }
+function closeSwitchModal() { document.getElementById("switchModal").classList.remove("open"); }
+
+// Wire controls
+document.querySelectorAll("#modeGroup .demo-btn").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("#modeGroup .demo-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.mode = btn.dataset.mode;
+    renderAll();
+  };
+});
+document.querySelectorAll("#viewportGroup .demo-btn").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("#viewportGroup .demo-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.viewport = btn.dataset.vp;
+    if (state.viewport === "mobile") state.mobileOnMe = true;
+    renderAll();
+  };
+});
+document.getElementById("telemetryToggle").onchange = (e) => { state.telemetryEnabled = e.target.checked; renderAll(); };
+document.getElementById("annoToggle").onchange = (e) => { document.body.classList.toggle("show-anno", e.target.checked); };
+document.getElementById("avatarBtn").onclick = () => { state.popoverOpen = !state.popoverOpen; renderAll(); };
+document.getElementById("workspacePill").onclick = openSwitchModal;
+document.getElementById("popSwitch").onclick = openSwitchModal;
+document.getElementById("meSwitchRow").onclick = openSwitchModal;
+document.getElementById("popSettings").onclick = () => goTab("account");
+document.getElementById("popTeam").onclick = () => goTab("company");
+document.getElementById("railUpdatePill").onclick = () => goTab("general");
+document.getElementById("railAgents").onclick = () => { state.inAgents = true; state.popoverOpen = false; renderAll(); };
+document.getElementById("backToSettingsBtn").onclick = () => goTab("general");
+document.querySelectorAll(".nav-item").forEach(btn => { btn.onclick = () => goTab(btn.dataset.tab); });
+document.querySelectorAll("[data-me-tab]").forEach(btn => { btn.onclick = () => goTab(btn.dataset.meTab); });
+document.getElementById("mobileBackBtn").onclick = () => { state.mobileOnMe = true; renderAll(); };
+document.querySelectorAll("#meLangPill button").forEach(b => { b.onclick = () => { state.lang = b.dataset.lang; renderAll(); }; });
+document.getElementById("closeProxyModal").onclick = closeProxyModal;
+document.getElementById("cancelProxyBtn").onclick = closeProxyModal;
+document.getElementById("saveProxyBtn").onclick = () => {
+  const v = document.getElementById("proxyModeSelect").value;
+  state.proxySummary = v === "manual" ? "手动代理（http://127.0.0.1:7890）" : (v === "direct" ? "直接连接" : "跟随系统代理（直连）");
+  closeProxyModal();
+  renderPage();
+};
+document.getElementById("closeSwitchModal").onclick = closeSwitchModal;
+
+renderAll();
+</script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { decodeWorkEvent } from './work-event-codec.js';
+import { decodeWorkEvent, WORK_EVENT_ERRORS } from './work-event-codec.js';
 import type { WorkJournalEvent } from './work-events.js';
 import { imJsonOperation } from './im-json-operation.js';
 
@@ -17,6 +17,21 @@ export const workSyncLimits = {
   requestTimeoutMs: 30_000,
   partialTtlMs: 24 * 60 * 60 * 1000,
 } as const;
+
+/** The same detail can have different recovery semantics across HTTP statuses. */
+export const WORK_SYNC_ERRORS = {
+  400: [...WORK_EVENT_ERRORS, 'invalid_work_redactions', 'invalid_journal', 'invalid_work_progress',
+    'invalid_part', 'part_hash_mismatch', 'event_hash_mismatch'],
+  401: ['invalid_runtime_token'],
+  403: ['node_not_registered', 'scope_not_allowed'],
+  404: ['scope_not_allowed'],
+  409: ['event_identity_conflict', 'part_identity_conflict', 'invalid_worker_parent',
+    'session_identity_conflict', 'retired_main_session', 'main_session_conflict', 'work_redaction_required'],
+  413: ['event_too_large'],
+  429: ['work_sync_busy', 'work_sync_quota'],
+} as const;
+export type WorkSyncStatus = keyof typeof WORK_SYNC_ERRORS;
+export type WorkSyncErrorCode<S extends WorkSyncStatus = WorkSyncStatus> = typeof WORK_SYNC_ERRORS[S][number];
 
 /** Required journal ACK for all activity, or only the settled main execution. */
 export type WorkReadyCut = number | { main: number };

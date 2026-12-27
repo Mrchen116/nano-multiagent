@@ -130,6 +130,7 @@ export class ChatScope {
             (m.role === 'tool' && inboxCalls.has(m.toolCallId)) ||
             (m.role === 'user' &&
               (('nanoTeamChat' in m.source && m.source.nanoTeamChat === true) ||
+                ('trackReceipt' in m.source && m.source.trackReceipt === true) ||
                 (m.source.kind === 'nano-system' &&
                   ['inbox', 'inbox-background'].includes(m.source.channel))))
           )

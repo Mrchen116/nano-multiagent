@@ -611,6 +611,317 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       store.close();
     }
   });
+
+  it('InboxStore health SSOT normalizes ISO occurred_at, deduplicates confirmed healthy writes, derives CLI pause strictly, and notifies listeners only on substantive transitions', () => {
+    const { store, inbox } = agentSessionStores({
+      agentId: 'cli-a',
+      sessionId: 'main-cli',
+      conversationId: 'global:cli-a',
+      ownerId: 'owner',
+      cwd: '/tmp',
+      revision: '1',
+    });
+    const observed: Array<{ agentId: string; state: string; category?: string | null }> = [];
+    const unsubscribe = inbox.onHealthChanged((agentId, health) => {
+      observed.push({ agentId, state: health.state, category: health.failure_category });
+    });
+
+    try {
+      // Cold-start null -> healthy queues one self-healing report without noisy UI broadcast
+      const cold = inbox.saveHealthReport('cli-a', { state: 'healthy', occurred_at: 1_700_000_000_000 });
+      expect(cold).toEqual({ changed: false, queued: true });
+      const pendingCold = inbox.pendingHealthReports();
+      expect(pendingCold).toHaveLength(1);
+      expect(typeof pendingCold[0]!.payload.occurred_at).toBe('string');
+      expect(observed).toHaveLength(0);
+      inbox.confirmHealthReport('cli-a', pendingCold[0]!.updated_at);
+
+      // Repeated confirmed healthy -> healthy is a zero-cost no-op
+      const dupHealthy = inbox.saveHealthReport('cli-a', { state: 'healthy', occurred_at: '2026-12-25T07:00:00.000Z' });
+      expect(dupHealthy).toEqual({ changed: false, queued: false });
+      expect(inbox.pendingHealthReports()).toHaveLength(0);
+
+      // Non-CLI failure does NOT pause CLI background scheduler
+      const authFailed = inbox.saveHealthReport('cli-a', {
+        state: 'degraded',
+        failure_category: 'auth_failed',
+        failed_model: 'gpt-6',
+        turn_id: '10',
+        detail: 'downstream 401',
+        occurred_at: '2026-12-25T07:10:00.000Z',
+      });
+      expect(authFailed).toEqual({ changed: true, queued: true });
+      expect(inbox.readAgentHealth('cli-a')).toMatchObject({
+        state: 'degraded',
+        failure_category: 'auth_failed',
+        failed_model: 'gpt-6',
+        last_failure_turn_id: '10',
+      });
+      expect(inbox.isCliPausedDegraded('cli-a')).toBe(false);
+
+      // Probe-verified cli_auth_required pauses CLI background scheduler
+      inbox.saveHealthReport('cli-a', {
+        state: 'degraded',
+        failure_category: 'cli_auth_required',
+        failed_model: 'codex',
+        turn_id: '11',
+        occurred_at: '2026-12-25T07:11:00.000Z',
+      });
+      expect(inbox.isCliPausedDegraded('cli-a')).toBe(true);
+
+      // Stale older healthy report is rejected monotonically
+      const stale = inbox.saveHealthReport('cli-a', { state: 'healthy', occurred_at: '2026-12-25T07:05:00.000Z' });
+      expect(stale).toEqual({ changed: false, queued: false });
+      expect(inbox.readAgentHealth('cli-a')?.state).toBe('degraded');
+
+      // Newer recovery clears degraded and unpauses CLI scheduler
+      const recovered = inbox.saveHealthReport('cli-a', { state: 'healthy', occurred_at: '2026-12-25T07:12:00.000Z' });
+      expect(recovered).toEqual({ changed: true, queued: true });
+      expect(inbox.readAgentHealth('cli-a')).toEqual({ state: 'healthy' });
+      expect(inbox.isCliPausedDegraded('cli-a')).toBe(false);
+      expect(observed).toEqual([
+        { agentId: 'cli-a', state: 'degraded', category: 'auth_failed' },
+        { agentId: 'cli-a', state: 'degraded', category: 'cli_auth_required' },
+        { agentId: 'cli-a', state: 'healthy', category: undefined },
+      ]);
+
+      // purgeAgent cleans persisted health SSOT
+      inbox.deletionWork('cli-a');
+      inbox.purgeAgent('cli-a', ['main-cli']);
+      expect(inbox.readAgentHealth('cli-a')).toBeNull();
+    } finally {
+      unsubscribe();
+      inbox.close();
+      store.close();
+    }
+  });
+
+  it('recovers degraded health mid-turn on first verified model output/tool call without flickering on turn/start or catch-up failures, preserves healthy on /stop, and re-degrades on later failure', async () => {
+    const { store, inbox, binding } = agentSessionStores({
+      agentId: 'pa',
+      sessionId: 'main-pa',
+      conversationId: 'global:pa',
+      ownerId: 'owner',
+      cwd: '/tmp',
+      revision: '1',
+    });
+    const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const liveChanges: Array<{ state: string }> = [];
+    inbox.onHealthChanged((_id, health) => liveChanges.push({ state: health.state }));
+
+    let events: RuntimeEvent[] = [];
+    let modelRuns: ModelRunProjection[] = [];
+    let progress: Record<string, unknown> | undefined;
+
+    const agent = createGlobalAgent({
+      nodeId: 'node-1',
+      ownerId: 'owner',
+      store,
+      inbox,
+      agents: [{ agentId: 'pa', revision: '1', mode: 'global', provider: 'codexOAuth', model: 'gpt-6.3-astra', workspace: '/tmp' }],
+      runtime: {
+        async request(method, args: { afterSeq?: number } = {}) {
+          if (method === 'session.work.root') {
+            return {
+              durable: true,
+              events: events.filter(e => e.seq > (args.afterSeq ?? -1)),
+              modelRuns,
+              modelVersion: String(modelRuns.length),
+              throughSeq: events.at(-1)?.seq ?? 0,
+              more: false,
+              ...(progress ? { progress } : {}),
+            };
+          }
+          if (method === 'session.work.children') return { children: [] };
+          if (method === 'session.work.check') return { rootSettled: false };
+          return { accepted: true };
+        },
+      },
+      relay: {
+        async request(type, payload) {
+          sent.push({ type, payload });
+          return { type: 'ack', payload: {} };
+        },
+      },
+    });
+
+    try {
+      // 1. Turn 929 fails with idle timeout -> degraded
+      events = [
+        { seq: 1, type: 'turn/start', time: 1_798_182_388_000, data: { turn: 929 } },
+        { seq: 2, type: 'turn/end', time: 1_798_183_910_887, data: { turn: 929, reason: { kind: 'failed', error: { message: 'pi-ai stream idle timeout after 300000ms' } } } },
+      ];
+      modelRuns = [{ id: 'run-929', sessionId: binding.sessionId, turn: 929, state: 'completed', terminal: { kind: 'error', message: 'pi-ai stream idle timeout after 300000ms' }, attempts: [{ turn: 929, route: { provider: 'codexOAuth', model: 'gpt-6.3-astra' }, error: { message: 'pi-ai stream idle timeout after 300000ms' } }] }];
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+      expect(liveChanges).toEqual([{ state: 'degraded' }]);
+
+      // 2. Turn 930 starts (turn/start only, no model output yet) -> MUST stay degraded (zero green flicker)
+      events.push({ seq: 3, type: 'turn/start', time: 1_798_184_064_049, data: { turn: 930 } });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+      expect(liveChanges).toEqual([{ state: 'degraded' }]);
+
+      // 3. Turn 930 produces first tool/call while STILL running (no turn/end!) -> immediately healthy
+      events.push({
+        seq: 4,
+        type: 'tool/call',
+        time: 1_798_184_079_659,
+        data: { turn: 930, callId: 'c1', name: 'bash', input: { command: 'ls' } },
+      });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')).toEqual({ state: 'healthy' });
+      expect(liveChanges).toEqual([{ state: 'degraded' }, { state: 'healthy' }]);
+      expect(sent.filter(s => s.type === 'agent.health.report').at(-1)?.payload.state).toBe('healthy');
+
+      // 4. Turn 930 is manually stopped (/stop -> cancelled) -> stays healthy!
+      events.push({ seq: 5, type: 'turn/end', time: 1_798_184_100_000, data: { turn: 930, reason: { kind: 'cancelled' } } });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')).toEqual({ state: 'healthy' });
+
+      // 5. Turn 931 fails -> degraded; Turn 932 fast-path assistant/attempt with first_output_ms -> immediately healthy
+      events.push(
+        { seq: 6, type: 'turn/start', time: 1_798_184_200_000, data: { turn: 931 } },
+        { seq: 7, type: 'turn/end', time: 1_798_184_210_000, data: { turn: 931, reason: { kind: 'failed', error: { code: '503', message: '503 unavailable' } } } },
+      );
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+
+      events.push({ seq: 8, type: 'turn/start', time: 1_798_184_220_000, data: { turn: 932 } });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+
+      progress = { turn: 932, phase: 'streaming', since_ms: 1_798_184_220_000 };
+      events.push({ seq: 9, type: 'assistant/attempt', time: 1_798_184_225_000, data: { turn: 932, first_output_ms: 1_798_184_225_000 } });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')).toEqual({ state: 'healthy' });
+      progress = undefined;
+
+      // 6. Turn 932 later fails -> back to degraded
+      events.push({ seq: 10, type: 'turn/end', time: 1_798_184_240_000, data: { turn: 932, reason: { kind: 'failed', error: { message: 'stream timeout' } } } });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+
+      // 7. Catch-up single page containing assistant/message AND turn/end(failed) must NOT flash healthy
+      const countBeforeCatchup = liveChanges.length;
+      events.push(
+        { seq: 11, type: 'turn/start', time: 1_798_184_250_000, data: { turn: 933 } },
+        { seq: 12, type: 'assistant/message', time: 1_798_184_255_000, data: { turn: 933, message: { id: 'm-933', content: [{ type: 'text', text: 'partial' }] } } },
+        { seq: 13, type: 'turn/end', time: 1_798_184_260_000, data: { turn: 933, reason: { kind: 'failed', error: { code: '503', message: 'mid-turn failure' } } } },
+      );
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('pa')?.state).toBe('degraded');
+      expect(liveChanges.slice(countBeforeCatchup).some(c => c.state === 'healthy')).toBe(false);
+    } finally {
+      await agent.stop();
+      inbox.close();
+      store.close();
+    }
+  });
+
+  it('does not bypass CliMainRuntime zero-token auth probe for external CLI Global Agents and retries transient health reports with backoff', async () => {
+    const { store, inbox, binding } = agentSessionStores({
+      agentId: 'cli-global',
+      sessionId: 'main-cli-global',
+      conversationId: 'global:cli-global',
+      ownerId: 'owner',
+      cwd: '/tmp',
+      revision: '1',
+    });
+    let healthAttempts = 0;
+    let events: RuntimeEvent[] = [];
+    let modelRuns: ModelRunProjection[] = [];
+
+    const agent = createGlobalAgent({
+      nodeId: 'node-1',
+      ownerId: 'owner',
+      store,
+      inbox,
+      agents: [{ agentId: 'cli-global', revision: '1', mode: 'global', mainRuntime: 'codex', provider: 'codex', model: 'codex', workspace: '/tmp' }],
+      runtime: {
+        async request(method, args: { afterSeq?: number } = {}) {
+          if (method === 'session.work.root') {
+            return {
+              durable: true,
+              events: events.filter(e => e.seq > (args.afterSeq ?? -1)),
+              modelRuns,
+              modelVersion: String(modelRuns.length),
+              throughSeq: events.at(-1)?.seq ?? 0,
+              more: false,
+            };
+          }
+          if (method === 'session.work.children') return { children: [] };
+          if (method === 'session.work.check') return { rootSettled: false };
+          return { accepted: true };
+        },
+      },
+      relay: {
+        async request(type) {
+          if (type === 'agent.health.report') {
+            healthAttempts += 1;
+            if (healthAttempts === 1) throw new Error('transient socket blip');
+          }
+          return { type: 'ack', payload: {} };
+        },
+      },
+      onError: () => {},
+    });
+
+    try {
+      // Probe-rejected downstream 401 (code='failed') must classify as auth_failed, NOT cli_auth_required
+      events = [
+        { seq: 1, type: 'turn/start', time: 1_798_185_000_000, data: { turn: 1 } },
+        { seq: 2, type: 'turn/end', time: 1_798_185_005_000, data: { turn: 1, reason: { kind: 'error', message: 'HTTP 401 Unauthorized from external tool' } } },
+      ];
+      modelRuns = [{
+        id: 't1',
+        sessionId: binding.sessionId,
+        turn: 1,
+        state: 'completed',
+        terminal: { kind: 'error', message: 'HTTP 401 Unauthorized from external tool' },
+        attempts: [{ turn: 1, route: { provider: 'codex', model: 'codex' }, error: { code: 'failed', message: 'HTTP 401 Unauthorized from external tool' } }],
+      }];
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('cli-global')?.failure_category).toBe('auth_failed');
+      expect(inbox.isCliPausedDegraded('cli-global')).toBe(false);
+      // First attempt failed transiently -> backoff retry must confirm the outbox row even with empty pendingRelays
+      await new Promise(resolve => setTimeout(resolve, 1_150));
+      expect(healthAttempts).toBeGreaterThanOrEqual(2);
+      expect(inbox.pendingHealthReports()).toHaveLength(0);
+
+      // Probe-verified cli_auth_required (code='cli_auth_required') sets isCliPausedDegraded = true
+      events.push(
+        { seq: 3, type: 'turn/start', time: 1_798_185_010_000, data: { turn: 2 } },
+        { seq: 4, type: 'turn/end', time: 1_798_185_015_000, data: { turn: 2, reason: { kind: 'error', message: 'codex login required' } } },
+      );
+      modelRuns.push({
+        id: 't2',
+        sessionId: binding.sessionId,
+        turn: 2,
+        state: 'completed',
+        terminal: { kind: 'error', message: 'codex login required' },
+        attempts: [{ turn: 2, route: { provider: 'codex', model: 'codex' }, error: { code: 'cli_auth_required', message: 'codex login required' } }],
+      });
+      await agent.recover();
+      await flushAsync();
+      expect(inbox.readAgentHealth('cli-global')?.failure_category).toBe('cli_auth_required');
+      expect(inbox.isCliPausedDegraded('cli-global')).toBe(true);
+    } finally {
+      await agent.stop();
+      inbox.close();
+      store.close();
+    }
+  });
 });
 
 it('continues the interrupted turn without deriving an instruction from unrelated inbox reads', async () => {

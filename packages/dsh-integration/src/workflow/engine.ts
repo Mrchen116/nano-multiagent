@@ -1,4 +1,4 @@
-import { isHumanSource } from "../input-source.js";
+import { isHumanSource, isPrincipalSource } from "../input-source.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import {
@@ -316,8 +316,9 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     const budgetId =
       modelRun?.id ??
       `${request.parent.id}:${turn?.type === "turn/start" ? turn.data.turn : 0}`;
+    const parentPersonal = Boolean(this.options.configuration(request.parent)?.personal);
     const targetMatch = /(?<!\w)\+(\d+)([km])\b/i.exec(
-      this.host.nanoApproval.sources.humanText(request.parent),
+      this.host.nanoApproval.sources.humanText(request.parent, { personal: parentPersonal }),
     );
     const tokenTarget =
       request.outputTokenTarget ??
@@ -363,7 +364,8 @@ export class NanoWorkflowEngine extends WorkflowEngine {
               (event) =>
                 event.type === "user/message" &&
                 event.seq > (turn?.seq ?? -1) &&
-                (isHumanSource(event.data.source) || event.data.source.kind === "nano-system"),
+                ((parentPersonal ? isHumanSource(event.data.source) : isPrincipalSource(event.data.source)) ||
+                  event.data.source.kind === "nano-system"),
             )
             .map((event) => (event.data as { id: string }).id),
         ]),
@@ -752,7 +754,19 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   catalog(parent: Agent) {
     const config = this.options.configuration(parent);
     const cwd = parent.session.header.cwd!;
-    const agentHome = resolveAgentHome(config, cwd) ?? cwd;
+    return this.catalogForConfig(config, cwd);
+  }
+  /** Build a workflow catalog directly from configuration without creating an Agent or Session.
+   *
+   * Args:
+   *   config: Target Agent configuration.
+   *   cwd: Effective workspace directory.
+   *   options: Set `isolatedPreviewHome` when previewing a fresh/new Agent home without inheriting workspace workflows.
+   * Returns:
+   *   WorkflowCatalog scoped to the target configuration.
+   */
+  catalogForConfig(config: AgentConfiguration, cwd: string, options?: { isolatedPreviewHome?: boolean }) {
+    const agentHome = options?.isolatedPreviewHome ? undefined : (resolveAgentHome(config, cwd) ?? cwd);
     return new WorkflowCatalog(
       agentHome,
       process.env.NANO_OWNER_CONFIG_ROOT,

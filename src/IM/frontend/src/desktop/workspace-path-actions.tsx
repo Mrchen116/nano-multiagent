@@ -4,7 +4,7 @@ import { useOptionalArtifactWorkspace } from "../features/chat/artifacts/artifac
 import { baseNameFromPath } from "../features/chat/artifacts/artifact-types";
 import { useTranslation } from "../i18n";
 import { DesktopApiError, openDesktopWorkspacePath } from "./desktop-api";
-import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
+import { isDesktopClient } from "./desktop-context";
 import { useDesktopLocalAgentMap, useWorkspaceAgentId } from "./use-desktop-local-agents";
 import "./desktop.css";
 
@@ -31,72 +31,63 @@ function localizeWorkspaceError(err: unknown, zh: boolean): string {
   return raw || (zh ? "无法打开本地路径" : "Could not open local path");
 }
 
-/** Render compact Open / Reveal buttons next to a workspace file path when authorized on this local node. */
-export function WorkspacePathActions({
+/**
+ * Render a local workspace file path inside tool call cards or Work detail views.
+ * On Desktop for an Agent belonging to the local node, the path itself is clickable
+ * with zero trailing buttons or icons (opening the right-side Artifact Workspace when
+ * available, or falling back to OS open/reveal in standalone Settings Work views).
+ * On Web or remote-node Agents, renders plain `<code>` or text unchanged.
+ */
+export function WorkspacePathLink({
   path,
   agentId: explicitAgentId,
+  code = false,
 }: {
   path: string;
   agentId?: string | null;
+  code?: boolean;
 }) {
-  if (!isDesktopClient() || !path.trim()) {
+  if (!path.trim()) {
     return null;
   }
-  return <WorkspacePathActionsInner path={path} explicitAgentId={explicitAgentId} />;
+  if (!isDesktopClient()) {
+    return code ? <code>{path}</code> : <span>{path}</span>;
+  }
+  return <WorkspacePathLinkInner path={path} explicitAgentId={explicitAgentId} code={code} />;
 }
 
-function WorkspacePathActionsInner({
+function WorkspacePathLinkInner({
   path,
   explicitAgentId,
-  blocked = isBlockedDesktopOpenPath(path),
+  code,
 }: {
   path: string;
   explicitAgentId?: string | null;
-  blocked?: boolean;
+  code: boolean;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const contextAgentId = useWorkspaceAgentId();
   const agentId = explicitAgentId ?? contextAgentId;
   const localAgents = useDesktopLocalAgentMap();
-  const [busy, setBusy] = useState<"open" | "reveal" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!agentId || !localAgents.has(agentId)) {
-    return null;
-  }
-
-  const boot = getDesktopBootContext();
-  const revealLabel =
-    boot?.platform === "win32-x64"
-      ? text("在资源管理器中显示", "Show in Explorer")
-      : text("在 Finder 中显示", "Show in Finder");
-
-  async function trigger(action: "open" | "reveal") {
-    if (!agentId) return;
-    setBusy(action);
-    setError(null);
-    try {
-      await openDesktopWorkspacePath({ agent_id: agentId, path, action });
-    } catch (err) {
-      setError(localizeWorkspaceError(err, zh));
-    } finally {
-      setBusy(null);
-    }
+    return code ? <code>{path}</code> : <span>{path}</span>;
   }
 
   return (
-    <span className="desktop-path-actions" data-testid="workspace-path-actions">
-      {artifactWorkspace && (
-        <button
-          type="button"
-          className="desktop-btn primary compact"
-          data-testid="workspace-path-preview-btn"
-          disabled={busy !== null}
-          onClick={(e) => {
-            e.stopPropagation();
+    <>
+      <button
+        type="button"
+        className={code ? "desktop-workspace-path-link desktop-workspace-path-link--code" : "desktop-workspace-path-link"}
+        disabled={busy}
+        onClick={(event) => {
+          event.stopPropagation();
+          setError(null);
+          if (artifactWorkspace) {
             artifactWorkspace.openArtifact({
               kind: "desktop_workspace",
               agentId,
@@ -104,50 +95,31 @@ function WorkspacePathActionsInner({
               fileName: baseNameFromPath(path),
               conversationId: artifactWorkspace.conversationId ?? undefined,
             });
-          }}
-        >
-          {text("预览", "Preview")}
-        </button>
-      )}
-      {!blocked && (
-        <button
-          type="button"
-          className={`desktop-btn${artifactWorkspace ? "" : " primary"} compact`}
-          disabled={busy !== null}
-          onClick={(e) => {
-            e.stopPropagation();
-            void trigger("open");
-          }}
-        >
-          {text("打开文件", "Open file")}
-        </button>
-      )}
-      <button
-        type="button"
-        className="desktop-btn compact"
-        disabled={busy !== null}
-        title={
-          blocked
-            ? text("可执行脚本或应用仅支持在文件管理器中定位，避免误运行", "Executable files can only be revealed in the file manager")
-            : undefined
-        }
-        onClick={(e) => {
-          e.stopPropagation();
-          void trigger("reveal");
+            return;
+          }
+          const action: "open" | "reveal" = isBlockedDesktopOpenPath(path) ? "reveal" : "open";
+          setBusy(true);
+          void openDesktopWorkspacePath({ agent_id: agentId, path, action })
+            .catch((err) => {
+              setError(localizeWorkspaceError(err, zh));
+            })
+            .finally(() => {
+              setBusy(false);
+            });
         }}
       >
-        {revealLabel}
+        {code ? <code>{path}</code> : path}
       </button>
       {error && (
         <span className="desktop-path-feedback" role="alert">
           {error}
         </span>
       )}
-    </span>
+    </>
   );
 }
 
-/** Render a Markdown `file://` link inside Desktop chat messages with safe local workspace actions. */
+/** Render a Markdown `file://` link inside Desktop chat messages as a single clean clickable link. */
 export function DesktopWorkspaceFileLink({
   href,
   children,
@@ -159,9 +131,13 @@ export function DesktopWorkspaceFileLink({
     try {
       const url = new URL(href);
       if (url.protocol === "file:" && url.pathname) {
-        // Decode only for the button policy. The host resolves the complete URL on its own OS.
+        // Decode only for the standalone fallback policy. The host resolves the complete URL on its own OS.
         const blocked = isBlockedDesktopOpenPath(decodeURIComponent(url.pathname));
-        return <DesktopWorkspaceFileLinkInner href={href} blocked={blocked}>{children}</DesktopWorkspaceFileLinkInner>;
+        return (
+          <DesktopWorkspaceFileLinkInner href={href} blocked={blocked}>
+            {children}
+          </DesktopWorkspaceFileLinkInner>
+        );
       }
     } catch {
       // Malformed file links render as plain text.
@@ -181,7 +157,6 @@ function DesktopWorkspaceFileLinkInner({
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const agentId = useWorkspaceAgentId();
   const localAgents = useDesktopLocalAgentMap();
@@ -194,7 +169,7 @@ function DesktopWorkspaceFileLinkInner({
   const action: "open" | "reveal" = blocked ? "reveal" : "open";
 
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
+    <>
       <a
         href={href}
         className="im-md-link"
@@ -218,12 +193,11 @@ function DesktopWorkspaceFileLinkInner({
       >
         {children}
       </a>
-      <WorkspacePathActionsInner path={href} explicitAgentId={agentId} blocked={blocked} />
       {error && (
         <span className="desktop-path-feedback" role="alert">
           {error}
         </span>
       )}
-    </span>
+    </>
   );
 }

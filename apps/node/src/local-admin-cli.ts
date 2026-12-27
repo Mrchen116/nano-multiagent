@@ -51,6 +51,20 @@ const handlers = {
     const {refreshLocalNodeWorkers} = await import('./local-admin.js');
     return refreshLocalNodeWorkers({...opts, ownerId:opts.ownerId ?? ''});
   }),
+  'acp-worker-probe': handle('acp-worker-probe', async (input, opts) => {
+    const {probeLocalNodeAcpWorker} = await import('./local-admin.js');
+    return probeLocalNodeAcpWorker({
+      ...opts,
+      ownerId: opts.ownerId ?? '',
+      input: {
+        runtime_id: input.runtime_id,
+        command: input.command,
+        args: input.args,
+        mode: input.mode,
+        env_updates: input.env_updates,
+      },
+    });
+  }),
   'acp-worker-upsert': handle('acp-worker-upsert', async (input, opts) => {
     const {upsertLocalNodeAcpWorker} = await import('./local-admin.js');
     return upsertLocalNodeAcpWorker({
@@ -64,6 +78,9 @@ const handlers = {
         mode: input.mode,
         env_updates: input.env_updates,
         enable: input.enable,
+        skip_probe: input.skip_probe,
+        draft_probe_outcome: input.draft_probe_outcome,
+        draft_probe_detail: input.draft_probe_detail,
       },
     });
   }),

@@ -386,14 +386,14 @@ final class ChatReadingContinuityUITests: XCTestCase {
         // A tall Markdown message can fill the viewport with its numbered body
         // while its header is offscreen.
         let pattern = #"(H763-(?!300)[0-9]{3} · .*|引用块 (?!300)[0-9]{3}：.*|fixture_763_(?!300)[0-9]{3})"#
-        let markers = driver.app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", pattern))
+        let markers = NativeChatFixture.messageLabels(in: driver.app).matching(NSPredicate(format: "label MATCHES %@", pattern))
         for attempt in 0...additionalSwipes {
             if attempt > 0 { driver.swipe(history: true) }
             let viewport = driver.viewport
             for element in markers.allElementsBoundByIndex {
                 guard let snapshot = try? element.snapshot(), !snapshot.frame.isEmpty,
                       viewport.contains(snapshot.frame) else { continue }
-                let anchor = driver.app.staticTexts.matching(NSPredicate(format: "label == %@", snapshot.label)).firstMatch
+                let anchor = NativeChatFixture.messageLabels(in: driver.app).matching(NSPredicate(format: "label == %@", snapshot.label)).firstMatch
                 return (anchor, snapshot.label)
             }
         }

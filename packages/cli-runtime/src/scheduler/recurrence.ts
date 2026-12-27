@@ -619,19 +619,100 @@ function daysOfMonthMatching(rule: ParsedRRule, year: number, month: number): Ar
   return days.map(day => ({ year, month, day }));
 }
 
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInCalendarYear(year: number): number {
+  return isLeapYear(year) ? 366 : 365;
+}
+
+/**
+ * Compute the 0-based day offset from Jan 1 of `year` where RFC 5545 Week 1 begins
+ * (the first `wkst`-aligned week containing at least 4 days in `year`, in `[-3, 3]`).
+ */
+function week1StartOffset(year: number, wkst: number): number {
+  const jan1Dow = dayOfWeek(year, 1, 1);
+  const offset = (jan1Dow - wkst + 7) % 7;
+  return offset <= 3 ? -offset : 7 - offset;
+}
+
+/**
+ * Test whether 0-based `dayIndex` (`0` = Jan 1) of calendar `year` falls in any of the
+ * positive (`1..53`) or negative (`-53..-1`) RFC 5545 week numbers in `byWeekNoSet`.
+ */
+function dayMatchesByWeekNo(
+  year: number,
+  dayIndex: number,
+  wkst: number,
+  byWeekNoSet: ReadonlySet<number>,
+): boolean {
+  const yearDays = daysInCalendarYear(year);
+  const w1Curr = week1StartOffset(year, wkst);
+  const w1Next = yearDays + week1StartOffset(year + 1, wkst);
+
+  let weekNo: number;
+  let totalWeeks: number;
+  if (dayIndex < w1Curr) {
+    const prevYearDays = daysInCalendarYear(year - 1);
+    const w1Prev = week1StartOffset(year - 1, wkst);
+    const w1CurrFromPrev = prevYearDays + w1Curr;
+    totalWeeks = (w1CurrFromPrev - w1Prev) / 7;
+    weekNo = Math.floor((prevYearDays + dayIndex - w1Prev) / 7) + 1;
+  } else if (dayIndex >= w1Next) {
+    const w1NextRel = week1StartOffset(year + 1, wkst);
+    const w1Next2Rel = daysInCalendarYear(year + 1) + week1StartOffset(year + 2, wkst);
+    totalWeeks = (w1Next2Rel - w1NextRel) / 7;
+    weekNo = Math.floor((dayIndex - w1Next) / 7) + 1;
+  } else {
+    totalWeeks = (w1Next - w1Curr) / 7;
+    weekNo = Math.floor((dayIndex - w1Curr) / 7) + 1;
+  }
+
+  const negWeekNo = weekNo - totalWeeks - 1;
+  return byWeekNoSet.has(weekNo) || byWeekNoSet.has(negWeekNo);
+}
+
 function daysOfYearMatching(rule: ParsedRRule, year: number): Array<{ year: number; month: number; day: number }> {
-  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const totalDays = isLeap ? 366 : 365;
+  const totalDays = daysInCalendarYear(year);
   const months = rule.byMonth ?? (rule.byYearDay || rule.byWeekNo ? undefined : [rule.dtstart.month]);
+  const weekNoSet = rule.byWeekNo ? new Set(rule.byWeekNo) : undefined;
 
   if (rule.byYearDay) {
     const out: Array<{ year: number; month: number; day: number }> = [];
+    const seen = new Set<number>();
     for (const yd of rule.byYearDay) {
       const idx = yd > 0 ? yd : totalDays + 1 + yd;
-      if (idx < 1 || idx > totalDays) continue;
-      const d = addDays(year, 1, 1, idx - 1);
+      if (idx < 1 || idx > totalDays || seen.has(idx)) continue;
+      const dayIndex = idx - 1;
+      if (weekNoSet && !dayMatchesByWeekNo(year, dayIndex, rule.wkst, weekNoSet)) continue;
+      const d = addDays(year, 1, 1, dayIndex);
       if (months && !months.includes(d.month)) continue;
+      if (rule.byMonthDay) {
+        const mTotal = daysInMonth(d.year, d.month);
+        const matchesMd = rule.byMonthDay.some(md => (md > 0 ? md : mTotal + 1 + md) === d.day);
+        if (!matchesMd) continue;
+      }
       if (rule.byDay && !rule.byDay.some(bd => bd.dow === dayOfWeek(d.year, d.month, d.day))) continue;
+      seen.add(idx);
+      out.push(d);
+    }
+    return out.sort((a, b) => a.month - b.month || a.day - b.day);
+  }
+
+  if (weekNoSet) {
+    const allowedDows = rule.byDay ? new Set(rule.byDay.map(d => d.dow)) : undefined;
+    const out: Array<{ year: number; month: number; day: number }> = [];
+    for (let dayIndex = 0; dayIndex < totalDays; dayIndex++) {
+      if (!dayMatchesByWeekNo(year, dayIndex, rule.wkst, weekNoSet)) continue;
+      const d = addDays(year, 1, 1, dayIndex);
+      if (months && !months.includes(d.month)) continue;
+      if (rule.byMonthDay) {
+        const mTotal = daysInMonth(d.year, d.month);
+        const matchesMd = rule.byMonthDay.some(md => (md > 0 ? md : mTotal + 1 + md) === d.day);
+        if (!matchesMd) continue;
+      }
+      if (allowedDows && !allowedDows.has(dayOfWeek(d.year, d.month, d.day))) continue;
       out.push(d);
     }
     return out;
@@ -857,7 +938,9 @@ export function nextOccurrenceForRecord(record: HostScheduleRecord, afterMs: num
 
 /**
  * Resolve missed occurrences when advancing from `record.scheduledAt` to `nowMs`.
- * Coalesces multiple missed occurrences into only the LATEST missed instant (matching DSH semantics).
+ * Coalesces multiple missed occurrences into only the LATEST missed instant (matching DSH semantics),
+ * using closed-form arithmetic for `every` and exact monotonic binary search for calendar/RRULE kinds
+ * so arbitrarily long offline sleeps never stall at a fixed iteration cap.
  */
 export function resolveDueOccurrence(
   record: HostScheduleRecord,
@@ -870,19 +953,46 @@ export function resolveDueOccurrence(
     return { dueScheduledAt: record.scheduledAt, nextScheduledAt: undefined };
   }
 
-  // Walk forward to find the latest occurrence <= nowMs and the first occurrence > nowMs.
-  let latestDue = record.scheduledAt;
-  let cursor = currentMs;
-  for (let guard = 0; guard < 10_000; guard++) {
-    const nextIso = nextOccurrenceForRecord(record, cursor);
-    if (!nextIso) return { dueScheduledAt: latestDue, nextScheduledAt: undefined };
-    const nextMs = Date.parse(nextIso);
-    if (nextMs > nowMs) {
-      return { dueScheduledAt: latestDue, nextScheduledAt: nextIso };
-    }
-    latestDue = nextIso;
-    cursor = nextMs;
+  if (record.kind === 'every') {
+    const stepMs = Math.max(1, record.everySeconds) * 1000;
+    const steps = Math.floor((nowMs - currentMs) / stepMs);
+    const dueMs = currentMs + steps * stepMs;
+    const nextMs = dueMs + stepMs;
+    return {
+      dueScheduledAt: new Date(dueMs).toISOString(),
+      nextScheduledAt: isFourDigitYearInstant(nextMs) ? new Date(nextMs).toISOString() : undefined,
+    };
   }
-  const after = nextOccurrenceForRecord(record, nowMs);
-  return { dueScheduledAt: latestDue, nextScheduledAt: after };
+
+  // Fast path: 0 or 1 missed occurrence covers the common case with a single probe.
+  const firstNextIso = nextOccurrenceForRecord(record, currentMs);
+  if (!firstNextIso) {
+    return { dueScheduledAt: record.scheduledAt, nextScheduledAt: undefined };
+  }
+  const firstNextMs = Date.parse(firstNextIso);
+  if (!Number.isFinite(firstNextMs) || firstNextMs > nowMs) {
+    return { dueScheduledAt: record.scheduledAt, nextScheduledAt: firstNextIso };
+  }
+
+  // Invariant: `bestMs` is a valid occurrence in [currentMs, nowMs], `lo === bestMs <= hi <= nowMs`,
+  // and no occurrence exists in `(hi, nowMs]`. Monotonicity of `nextOccurrenceForRecord` guarantees
+  // exact convergence in O(log(nowMs - currentMs)) probes.
+  let bestMs = firstNextMs;
+  let lo = firstNextMs;
+  let hi = nowMs;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    const candIso = nextOccurrenceForRecord(record, mid);
+    const candMs = candIso ? Date.parse(candIso) : Number.NaN;
+    if (Number.isFinite(candMs) && candMs <= nowMs) {
+      bestMs = candMs;
+      lo = candMs;
+    } else {
+      hi = mid;
+    }
+  }
+  return {
+    dueScheduledAt: new Date(bestMs).toISOString(),
+    nextScheduledAt: nextOccurrenceForRecord(record, bestMs),
+  };
 }

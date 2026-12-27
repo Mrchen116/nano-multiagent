@@ -27,6 +27,10 @@ on:
         options:
           - unnotarized
           - developer-id-notarized
+      promote_latest:
+        description: 同步已通过匿名校验的同版 IM 镜像到 latest
+        type: boolean
+        default: false
       changes:
         description: 相对上一发行版的用户可见变化（Markdown）
         type: string
@@ -37,7 +41,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: node-release-${{ inputs.version }}
@@ -116,16 +120,136 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
-  desktop:
+  desktop-windows:
     needs: source
     if: needs.source.outputs.desktop == 'true'
     uses: ./.github/workflows/desktop-candidate.yml
     with:
+      package_mac: false
       im_image: ${{ needs.source.outputs.im_image }}
       usage_distribution: ${{ inputs.usage_distribution }}
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
+  mini-mac:
+    needs: source
+    if: needs.source.outputs.desktop == 'true'
+    name: MiniMac ${{ inputs.commit }} ${{ inputs.version }} ${{ inputs.usage_distribution }} ${{ needs.source.outputs.im_image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Draft assets require write access. Never checkout or execute candidate code here.
+    permissions:
+      contents: write
+      statuses: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      KEY: Mini release ${{ github.run_id }}/${{ github.run_attempt }}
+    steps:
+      - name: Wait for Mini
+        id: wait
+        if: github.ref == 'refs/heads/develop' && github.sha == inputs.commit && github.actor_id == '45305047'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          until (( SECONDS >= 120 )); do
+            result=$(timeout 15 gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100" |
+              jq -r --arg key "$KEY" 'first(.[]|select(.creator.id==45305047 and .context==$key)|.description) // empty') || { sleep 5; continue; }
+            case "$result" in
+              claimed) echo mini=true >> "$GITHUB_OUTPUT"; exit 0 ;;
+              cloud) exit 0 ;;
+              '') sleep 5 ;;
+              *) exit 1 ;;
+            esac
+          done
+      - name: Receive Mini build
+        id: receive
+        if: steps.wait.outputs.mini == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="repos/$GITHUB_REPOSITORY"
+          while (( SECONDS < 2100 )); do
+            result=$(timeout 15 gh api "$base/commits/$GITHUB_SHA/statuses?per_page=100" |
+              jq -r --arg key "$KEY" 'first(.[]|select(.creator.id==45305047 and .context==$key)|.description) // empty') || { sleep 10; continue; }
+            case "$result" in
+              claimed|'') sleep 10 ;;
+              cloud) exit 0 ;;
+              asset:*)
+                [[ "$result" =~ ^asset:([0-9]+):([a-f0-9]{64})$ ]]
+                id=${BASH_REMATCH[1]}
+                digest=${BASH_REMATCH[2]}
+                gh api -H 'Accept: application/octet-stream' "$base/releases/assets/$id" > candidate.tar
+                echo "$digest  candidate.tar" | sha256sum -c -
+                echo received=true >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: steps.receive.outputs.received == 'true'
+        with:
+          name: mini-mac-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate.tar
+          compression-level: 0
+          if-no-files-found: error
+
+  desktop:
+    needs: [source, mini-mac]
+    if: needs.source.outputs.desktop == 'true'
+    uses: ./.github/workflows/desktop-candidate.yml
+    with:
+      package_win: false
+      mini_artifact: ${{ needs.mini-mac.outputs.artifact }}
+      im_image: ${{ needs.source.outputs.im_image }}
+      usage_distribution: ${{ inputs.usage_distribution }}
+      commit: ${{ inputs.commit }}
+      version: ${{ inputs.version }}
+  mac-15:
+    name: Release wire contracts (macos-15)
+    needs: source
+    if: needs.source.outputs.desktop == 'true'
+    permissions:
+      contents: read
+    runs-on: macos-15
+    steps:
+      # Use the workflow's checks even when releasing a commit predating this script.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: cp .github/scripts/mac-wire.sh "$RUNNER_TEMP/mac-wire.sh"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
+          restore-keys: npm-frontend-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Run Mac wire contracts
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: bash "$RUNNER_TEMP/mac-wire.sh" true
+
   sign-macos:
+    outputs:
+      mac_id: ${{ steps.mac_upload.outputs.artifact-id }}
     needs: [source, desktop]
     if: needs.source.outputs.desktop == 'true' && inputs.macos_distribution == 'developer-id-notarized'
     environment: macos-distribution
@@ -141,9 +265,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: mac_id
+        env:
+          CANDIDATE: ${{ needs.desktop.outputs.mac_id }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$CANDIDATE" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: unnotarized-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: candidate
       - name: Install Mac disk image builder
         run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
@@ -153,12 +284,15 @@ jobs:
           MACOS_NOTARY_PROFILE: ${{ vars.MACOS_NOTARY_PROFILE }}
         run: python3 packaging/desktop/macos/distribution.py sign candidate signed
       - uses: actions/upload-artifact@v4
+        id: mac_upload
         with:
-          name: signed-desktop-darwin-arm64-${{ inputs.commit }}
+          name: signed-desktop-darwin-arm64-${{ inputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: signed/
           if-no-files-found: error
           compression-level: 0
   verify-macos:
+    outputs:
+      mac_id: ${{ steps.mac_upload.outputs.artifact-id }}
     needs: sign-macos
     runs-on: macos-15
     permissions:
@@ -170,26 +304,97 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: mac_id
+        env:
+          CANDIDATE: ${{ needs.sign-macos.outputs.mac_id }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$CANDIDATE" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: signed-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: signed
       - name: Check tickets, publisher, Gatekeeper, seed and first startup from the final DMG
         env:
           MACOS_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
         run: python3 packaging/desktop/macos/distribution.py verify signed --mode developer-id-notarized
       - uses: actions/upload-artifact@v4
+        id: mac_upload
         with:
-          name: verified-notarized-desktop-darwin-arm64-${{ inputs.commit }}
+          name: verified-notarized-desktop-darwin-arm64-${{ inputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: signed/
           if-no-files-found: error
           compression-level: 0
+  node-candidate:
+    needs: source
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      package_sha: ${{ steps.built.outputs.package_sha }}
+      manifest_sha: ${{ steps.built.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the YAML dependency for the Python evaluation client
+        run: python -m pip install "PyYAML>=6,<7"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - run: pnpm install --frozen-lockfile
+      - name: Install Web dependencies for client to IM wire tests
+        run: npm --prefix src/IM/frontend ci
+      - name: Build candidate exactly once
+        run: pnpm build
+      - name: Record the package before testing
+        id: built
+        env:
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          cd dist/node-release
+          package=$(sha256sum nano-node.tgz)
+          manifest=$(sha256sum manifest.candidate.json)
+          echo "package_sha=${package%% *}" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha=${manifest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Verify runtime and installer
+        run: pnpm typecheck && pnpm test
+      - name: Check the tested checkout and package
+        env:
+          PACKAGE_SHA: ${{ steps.built.outputs.package_sha }}
+          MANIFEST_SHA: ${{ steps.built.outputs.manifest_sha }}
+        run: |
+          git diff --quiet HEAD --
+          cd dist/node-release
+          printf '%s  %s\n' "$PACKAGE_SHA" nano-node.tgz "$MANIFEST_SHA" manifest.candidate.json | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: node-candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.commit }}
+          path: |
+            dist/node-release/nano-node.tgz
+            dist/node-release/manifest.candidate.json
+          compression-level: 0
+          if-no-files-found: error
+
   publish:
-    needs: [source, windows, desktop, verify-macos]
+    permissions:
+      contents: write
+    needs: [source, node-candidate, windows, desktop, desktop-windows, mac-15, verify-macos]
     if: >-
-      always() && needs.source.result == 'success' &&
+      always() && needs.source.result == 'success' && needs.node-candidate.result == 'success' &&
       (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
+      (needs.desktop-windows.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop-windows.result == 'skipped')) &&
       (needs.desktop.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop.result == 'skipped')) &&
+      (needs.mac-15.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.mac-15.result == 'skipped')) &&
       ((inputs.macos_distribution == 'unnotarized' && needs.verify-macos.result == 'skipped') ||
        (inputs.macos_distribution == 'developer-id-notarized' && needs.verify-macos.result == 'success'))
     runs-on: ubuntu-latest
@@ -204,25 +409,58 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
-      - uses: pnpm/action-setup@v4
+      - name: Require the successful producer's artifact ID
+        env:
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          ARTIFACT_ID: ${{ needs.node-candidate.outputs.artifact_id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Rerun node-candidate and its dependents"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+      - uses: actions/download-artifact@v4
         with:
-          version: 11.7.0
-      - run: pnpm install --frozen-lockfile
-      - name: Install Web dependencies for client to IM wire tests
-        run: npm --prefix src/IM/frontend ci
-      - name: Build candidate exactly once
-        run: pnpm build
-      - name: Verify runtime and installer
-        run: pnpm typecheck && pnpm test
+          artifact-ids: ${{ needs.node-candidate.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/node-release
+      - name: Verify the tested Node package before collecting platform installers
+        id: verify_node
+        env:
+          PACKAGE_SHA: ${{ needs.node-candidate.outputs.package_sha }}
+          MANIFEST_SHA: ${{ needs.node-candidate.outputs.manifest_sha }}
+        run: |
+          cd dist/node-release
+          shopt -s dotglob nullglob
+          files=(*)
+          [[ ${#files[@]} == 2 ]] || exit 1
+          for file in nano-node.tgz manifest.candidate.json; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          [[ "$PACKAGE_SHA" =~ ^[a-f0-9]{64}$ && "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          printf '%s  %s\n' "$PACKAGE_SHA" nano-node.tgz "$MANIFEST_SHA" manifest.candidate.json | sha256sum -c -
       - uses: actions/download-artifact@v4
         if: needs.windows.result == 'success'
         with:
           name: windows-x64-${{ inputs.commit }}
           path: dist/node-release/windows
+      - id: mac_id
+        if: needs.desktop.result == 'success'
+        env:
+          CANDIDATE: ${{ needs.desktop.outputs.mac_id }}
+          SIGNED: ${{ needs.verify-macos.outputs.mac_id }}
+          MODE: ${{ inputs.macos_distribution }}
+        run: |
+          # A missing verified artifact must never select the unsigned build.
+          case "$MODE" in
+            unnotarized) id="$CANDIDATE" ;;
+            developer-id-notarized) id="$SIGNED" ;;
+            *) exit 1 ;;
+          esac
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         if: needs.desktop.result == 'success'
         with:
-          name: ${{ inputs.macos_distribution == 'developer-id-notarized' && 'verified-notarized' || 'unnotarized' }}-desktop-darwin-arm64-${{ inputs.commit }}
+          artifact-ids: ${{ steps.mac_id.outputs.id }}
+          merge-multiple: true
           path: dist/node-release/desktop-darwin-arm64
       - uses: actions/download-artifact@v4
         if: needs.desktop.result == 'success'
@@ -248,3 +486,26 @@ jobs:
             dist/node-release/manifest.desktop-darwin-arm64.json
             dist/node-release/manifest.desktop-win32-x64.json
           if-no-files-found: error
+
+
+  promote-latest:
+    if: always() && !cancelled() && inputs.promote_latest && needs.source.result == 'success' && needs.publish.result == 'success'
+    needs: [source, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Promote the verified multi-platform digest without rebuilding
+        env:
+          IMAGE: ${{ needs.source.outputs.im_image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^ghcr.io/mrchen116/crewden-im@sha256:[0-9a-f]{64}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          target="${IMAGE%@*}:latest"
+          skopeo copy --all --preserve-digests "docker://$IMAGE" "docker://$target"
+          skopeo inspect --no-creds --raw "docker://$target" > index.json
+          echo "${IMAGE##*:}  index.json" | sha256sum -c -

@@ -34,12 +34,7 @@ final class CredentialHandoffTests: XCTestCase {
     }
 
     func testCrossLanguageX25519VectorsMatchByteForByte() throws {
-        let testFileURL = URL(fileURLWithPath: #filePath)
-        let sharedURL = testFileURL
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // ios
-            .deletingLastPathComponent() // IM
-            .appendingPathComponent("shared/credential-handoff-vectors.json")
+        let sharedURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "credential-handoff-vectors", withExtension: "json"))
         let data = try Data(contentsOf: sharedURL)
         let file = try JSONDecoder().decode(VectorFile.self, from: data)
         XCTAssertGreaterThanOrEqual(file.vectors.count, 2)
@@ -245,12 +240,12 @@ final class CredentialHandoffTests: XCTestCase {
         expiredCard.resolved_at = "2026-12-06T03:05:00.000Z"
         await store.convergeCredentialRequest(message: msg, updated: expiredCard)
 
-        let inMem = store.timelines["c_pa_1"]?.compactMap { $0.message }.first { $0.id == "m_sqlite_1" }
+        let inMem = store.history.timelines["c_pa_1"]?.compactMap { $0.message }.first { $0.id == "m_sqlite_1" }
         XCTAssertEqual(inMem?.credential_requests?.first?.status, "expired")
 
         // Stale pending snapshot cannot regress converged terminal card!
         await store.convergeCredentialRequest(message: msg, updated: pendingCard)
-        let afterStale = store.timelines["c_pa_1"]?.compactMap { $0.message }.first { $0.id == "m_sqlite_1" }
+        let afterStale = store.history.timelines["c_pa_1"]?.compactMap { $0.message }.first { $0.id == "m_sqlite_1" }
         XCTAssertEqual(afterStale?.credential_requests?.first?.status, "expired")
 
         // Cold reload directly from SQLite verifies durable persistence across restarts.

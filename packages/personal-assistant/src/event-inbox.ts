@@ -87,6 +87,7 @@ export class EventInboxStore {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec(`
+      PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS external_events (

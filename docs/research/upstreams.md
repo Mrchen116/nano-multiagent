@@ -12,6 +12,8 @@
 | Better Harness | `~/Repos/opensource-hub/better-harness` | Repository Harness 的工作循环、环境、反馈、门禁与变更安全 |
 | dsh-superagent-prototype | `~/Repos/opensource-hub/dsh-superagent-prototype` | Global Agent 内部派工设计可参考其主会话路由、按 Ticket 分配独立执行会话、执行结果回报和中断恢复。 |
 | Raft | `~/Repos/opensource-hub/raft-source` | 内部子 Agent 的分工与交付，以及共享工作区中具名 Agent 的任务分配、领取和消息触达。 |
+| Linger | `~/Repos/opensource-hub/linger` | 本地个人助手（Another Me）、三层记忆与实体 Wiki、主动性隐式规则学习、Meta/AlterEgo 任务委派与内部记忆评测。 |
+| Orca | `~/Repos/opensource-hub/orca` | Agent IDE（桌面 + 移动端伴侣 + 远程/SSH/云端执行）、多 Agent 编排与并行 worktree、Chat UI 与原生 CLI 切换、Bot（Slack/Linear/GitHub）协作与 Diff 行级批注反馈。 |
 
 ## 记录一次比较
 

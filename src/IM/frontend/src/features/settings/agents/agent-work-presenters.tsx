@@ -1,6 +1,6 @@
 import { useContext, useState, type ReactNode, type Ref } from "react";
-import { WorkspacePathActions } from "../../../desktop/workspace-path-actions";
-import { useTranslation } from "../../../i18n";
+import { WorkspacePathLink } from "../../../desktop/workspace-path-actions";
+import { i18n, useTranslation } from "../../../i18n";
 import type { BackgroundReturn, TokenUsage, ToolCall } from "../../chat/chat-types";
 import { ConversationToolCard } from "../../chat/components/conversation-tool-card";
 import { ToolDetailBody } from "../../chat/components/tool-detail-renderers";
@@ -12,6 +12,22 @@ import type { WorkItem } from "./agent-work-api";
 const text = (v: unknown) => typeof v === "string" ? v : "";
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
 const icons: Record<string, string> = { inbox: "↓", conversations: "☰", read_messages: "▤", search_messages: "⌕", threads: "↳", send_message: "↗", agent: "◇", bash: "⌘", read: "▤", edit: "✎", write: "✎" };
+
+/** Identify Dreaming maintenance turns consistently across Work surfaces. */
+export function isDreamingTurn(turn: { origin?: unknown; maintenance_stage?: unknown }): boolean {
+  return Boolean(turn.origin === "dreaming" || (typeof turn.maintenance_stage === "string" && turn.maintenance_stage));
+}
+
+/** Resolve the localized Dreaming stage title shared by settings Work and chat sidebar Work. */
+export function dreamingTurnTitle(turn: {
+  maintenance_stage?: string | null;
+  maintenance_title?: string | null;
+  trigger?: Record<string, unknown> | null;
+}): string {
+  const stage = turn.maintenance_stage || (typeof turn.trigger?.stage === "string" ? turn.trigger.stage : "");
+  const maintenanceLabel = stage === "extract" ? "提取任务摘要" : stage === "consolidate" ? "整合长期记忆" : "自动整理记忆";
+  return (!stage && turn.maintenance_title) || `Dreaming · ${tr(maintenanceLabel)}`;
+}
 
 /** Match chat delivery: repeated reasoning snapshots belong to a run/output group. */
 export function withVisibleReasoning(items: WorkItem[]): WorkItem[] {
@@ -51,8 +67,22 @@ function WorkToolSection({title, children}: {title: string; children: ReactNode}
   return <section className="im-work-tool-section"><h4>{tr(title)}</h4>{children}</section>;
 }
 
+/** Gentle read-only hint for offline skeleton previews and 32 KiB storage truncation. */
+export function WorkItemOmissionHint({ offlineOmitted, truncated, originalBytes }: { offlineOmitted?: boolean; truncated?: boolean; originalBytes?: number }) {
+  useTranslation();
+  if (!offlineOmitted && !truncated) return null;
+  const kb = typeof originalBytes === "number" && originalBytes > 0 ? Math.max(1, Math.round(originalBytes / 1024)) : null;
+  const truncatedLabel = kb
+    ? i18n.t("agents.work.内容已截断（原大小 {{kb}} KB）", { kb, defaultValue: `内容已截断（原大小 ${kb} KB）` })
+    : tr("内容已截断");
+  return <>
+    {offlineOmitted && <p className="im-work-muted im-work-omission-hint" data-testid="work-offline-omitted-hint">{tr("节点当前离线，仅展示轻量预览；节点上线后可查看完整内容")}</p>}
+    {truncated && <p className="im-work-muted im-work-omission-hint" data-testid="work-truncated-hint">{truncatedLabel}</p>}
+  </>;
+}
+
 /** Work cards share presenter data and detail rendering, with their own visual hierarchy. */
-export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailFooter, childLink, originalLinks, observedAt, previewOnly, itemRef, timeline }: { call: ToolCall; workerTool?: boolean; expanded?: boolean; onExpandedChange?: (open: boolean) => void; detailFooter?: ReactNode; childLink?: ReactNode; originalLinks?: ReactNode[]; observedAt?: string; previewOnly?: boolean; itemRef?: Ref<HTMLLIElement>; timeline?: boolean }) {
+export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailFooter, childLink, originalLinks, observedAt, previewOnly, offlineOmitted, truncated, originalBytes, itemRef, timeline }: { call: ToolCall; workerTool?: boolean; expanded?: boolean; onExpandedChange?: (open: boolean) => void; detailFooter?: ReactNode; childLink?: ReactNode; originalLinks?: ReactNode[]; observedAt?: string; previewOnly?: boolean; offlineOmitted?: boolean; truncated?: boolean; originalBytes?: number; itemRef?: Ref<HTMLLIElement>; timeline?: boolean }) {
   useTranslation();
   const navigation = useContext(WorkNavigationContext);
   const names = navigation?.names ?? {};
@@ -137,11 +167,12 @@ export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailF
           </>}
         </WorkToolSection>
         <WorkToolSection title="结果">
+          <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
           {workerTool ? <WorkFields value={detail.content ?? call.detail ?? call.output} /> : delegation ? <>
             {detail.error && <p className="im-work-error">{text(detail.error) || text(record(detail.error).message)}</p>}
             {!pending && <p><span className="im-work-status-label">{tr(labels[business] || (error ? "失败" : "已完成"))}</span> {text(detail.agent_id)}</p>}
             {text(detail.content) && <pre>{text(detail.content)}</pre>}
-            {text(detail.output_file) && <p className="im-work-muted desktop-path-row"><span>{tr("结果文件")}：<code>{text(detail.output_file)}</code></span><WorkspacePathActions path={text(detail.output_file)} /></p>}
+            {text(detail.output_file) && <p className="im-work-muted">{tr("结果文件")}：<WorkspacePathLink path={text(detail.output_file)} code /></p>}
           </> : internalMessage ? <>
             {text(detail.content) && <pre>{text(detail.content)}</pre>}
             {messageId && <WorkFields value={{[tr("消息 ID")]: messageId}} />}
@@ -160,6 +191,7 @@ export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailF
         </WorkToolSection>
         {detailFooter && <WorkToolSection title="来源">{detailFooter}</WorkToolSection>}
       </>}
+      {previewOnly && <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />}
     </div>}{!timeline && childLink && <footer className="im-work-link-footer">{childLink}</footer>}</div>
   </li>;
 }

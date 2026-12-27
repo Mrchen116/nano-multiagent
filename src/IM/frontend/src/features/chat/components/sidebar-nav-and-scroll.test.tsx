@@ -311,9 +311,13 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
     fireEvent.scroll(scroller);
     expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
 
-    // Reversing upward cancels smooth scroll tracking and shows pill again.
+    // A bare scrollTop dip without a user gesture must NOT interrupt smooth scroll tracking.
     scroller.scrollTop = 300;
     fireEvent.scroll(scroller);
+    expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+    // A real upward wheel gesture cancels smooth scroll tracking and shows pill again.
+    fireEvent.wheel(scroller, { deltaY: -120 });
     expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
   });
 
@@ -379,8 +383,8 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
       .filter(([url]) => String(url).endsWith("/read"))
       .map(([, init]) => JSON.parse(String(init?.body)));
     expect(readBodies).toEqual([
-      { last_read_message_id: "m-latest" },
-      { last_read_message_id: "reply-9" },
+      { last_read_message_id: "m-latest", receipt_message_ids: [] },
+      { last_read_message_id: "reply-9", receipt_message_ids: [] },
     ]);
     fetchMock.mockRestore();
   });

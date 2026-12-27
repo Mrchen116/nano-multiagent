@@ -14,7 +14,12 @@ struct ThreadReplyWindow {
 
     private(set) var root: ChatMessage?
     var following: Bool?
+    var title: String?
+    var titleSource: String?
     private(set) var nextBefore: String?
+    private(set) var initialFirstUnreadMessageID: String?
+    private(set) var initialUnreadCount: Int = 0
+    private(set) var hasCapturedInitialUnread = false
     private(set) var range = LiveRange.latest
     private var earlier: [ChatMessage] = []
     private var live: [ChatMessage] = []
@@ -46,8 +51,20 @@ struct ThreadReplyWindow {
         guard requested == range else { return false }
         root = head.root
         following = head.following
+        if let pageTitle = head.title, !pageTitle.isEmpty {
+            title = pageTitle
+            titleSource = head.title_source
+        } else if let rootTitle = head.root.thread?.title, !rootTitle.isEmpty {
+            title = rootTitle
+            titleSource = head.root.thread?.title_source
+        }
         if range == .latest {
             nextBefore = head.next_before
+            if !hasCapturedInitialUnread {
+                hasCapturedInitialUnread = true
+                initialFirstUnreadMessageID = head.first_unread_message_id
+                initialUnreadCount = max(0, head.unread_count ?? 0)
+            }
         } else if let lower = head.next_before {
             earlier += bridge
             // Older live pages are now fixed history; later refreshes stay bounded by the new edge.
@@ -62,6 +79,16 @@ struct ThreadReplyWindow {
         earlier.insert(contentsOf: page.replies, at: 0)
         nextBefore = page.next_before
         return true
+    }
+
+    mutating func updateTitle(_ newTitle: String, source: String) {
+        title = newTitle
+        titleSource = source
+        if var summary = root?.thread {
+            summary.title = newTitle
+            summary.title_source = source
+            root?.thread = summary
+        }
     }
 
     /// Merge a confirmed live thread reply in place without triggering a full page reload.

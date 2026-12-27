@@ -42,9 +42,6 @@ jobs:
           pnpm install --frozen-lockfile --config.package-import-method=copy
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm --filter '@nano/node...' -r --if-present build
-      - name: Exercise desktop-discovered CLI workers
-        working-directory: src
-        run: node --test tests/integration/windows-worker-launch.test.mjs
       - name: Exercise Windows update publication, workspace recovery and plugin paths
         working-directory: src
         run: >-
@@ -60,6 +57,9 @@ jobs:
       - name: Build installer and locked archives
         working-directory: src
         run: ./scripts/build-windows-installer.ps1
+      - name: Exercise desktop-discovered CLI workers with compiled Job Runner
+        working-directory: src
+        run: node --test tests/integration/windows-worker-launch.test.mjs
       - name: Exercise relocated archives and native bootstrap
         working-directory: src
         run: ./packaging/windows/smoke.ps1

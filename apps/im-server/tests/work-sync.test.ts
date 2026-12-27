@@ -54,6 +54,18 @@ test('an offline machine reads its durable journal with runtime credentials, wit
   expect((await f.request('GET', prefix, undefined, 'wrong-token')).statusCode).toBe(401);
   expect((await f.request('GET', '/im/v1/conversations')).statusCode).toBe(401);
 });
+
+test('missing parent and revoked scope share a detail but keep distinct statuses without advancing the cursor', async () => {
+  const f = await fixture();
+  for (const [root, status] of [['root', 404], ['outsider', 403]] as const) {
+    const child = { ...event(1, { scope: 'subagent', parent_session_id: 'missing' }), root_agent_id: root };
+    const response = await f.request('POST', `${prefix}/events`, { from_seq: 1, events: [child] });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toMatchObject({ detail: 'scope_not_allowed' });
+    expect((await f.request('GET')).json()).toMatchObject({ through_seq: 0 });
+  }
+});
+
 test('advancing a cursor never rewrites previously committed hash receipts',async()=>{
  const f=await fixture();await f.request('POST',`${prefix}/events`,{from_seq:1,events:[event(1)]});
  const original=f.db.prepare('SELECT * FROM work_sync_uploads LIMIT 1').get() as any;
@@ -471,4 +483,29 @@ test.each([true,false])('retains the recorded ACP runtime after retirement despi
   const closed = await request('POST',prefix + '/events',{from_seq:2, events:[{...event(2,retired),type:'session_registered'}]});
   expect(closed.statusCode, closed.body).toBe(200);
   expect(work.session('root','main')).toMatchObject({...registration,...retired});
+});
+
+test('a chunked upload on a rolled-over journal supersedes an orphaned 403 partial from the previous journal', async () => {
+  const f = await fixture();
+  const badChunks = parts({ ...event(1, { scope: 'global_main', text: 'x'.repeat(40000) }), root_agent_id: 'ghost' });
+  for (let index = 0; index < badChunks.length; index++) {
+    const result = await f.request('PUT', `${prefix}/events/1/parts/${index}`, badChunks[index]);
+    expect(result.statusCode, result.body).toBe(index === badChunks.length - 1 ? 403 : 200);
+  }
+  expect(f.db.prepare('SELECT journal_id,committed FROM work_sync_uploads WHERE committed=0').all()).toEqual([
+    { journal_id: 'journal', committed: 0 },
+  ]);
+
+  const nextPrefix = '/im/v1/gateway/work-sync/journals/journal-2';
+  const goodChunks = parts(event(1, { scope: 'global_main', text: 'y'.repeat(40000) }));
+  // Same-journal mismatch must still fail with 409 after the new journal starts uploading.
+  expect((await f.request('PUT', `${nextPrefix}/events/1/parts/0`, goodChunks[0])).statusCode).toBe(200);
+  expect((await f.request('PUT', `${nextPrefix}/events/1/parts/0`, { ...goodChunks[0]!, sha256: 'f'.repeat(64) })).statusCode).toBe(409);
+  for (let index = 1; index < goodChunks.length; index++) {
+    const result = await f.request('PUT', `${nextPrefix}/events/1/parts/${index}`, goodChunks[index]);
+    expect(result.statusCode, result.body).toBe(200);
+  }
+  expect((await f.request('GET', nextPrefix)).json().through_seq).toBe(1);
+  expect(f.db.prepare('SELECT count(*) n FROM work_sync_uploads WHERE committed=0').get()).toMatchObject({ n: 0 });
+  expect(f.db.prepare("SELECT root_agent_id FROM agent_work_events WHERE journal_id='journal-2' AND seq=1").get()).toEqual({ root_agent_id: 'root' });
 });

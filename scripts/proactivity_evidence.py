@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -20,13 +21,25 @@ def at_shanghai(day: date, hour: int, minute: int, second: int = 0) -> datetime:
     return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=SHANGHAI)
 
 
+async def _pipe_exchange(address: str, payload: bytes) -> bytes:
+    reader = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().create_pipe_connection(
+        lambda: asyncio.StreamReaderProtocol(reader), address
+    )
+    try:
+        transport.write(payload)
+        return await reader.readline()
+    finally:
+        transport.close()
+
+
 class ClockClient:
-    """JSON-RPC client over the node's isolated 0600 logical clock Unix socket."""
+    """JSON-RPC client over the node's isolated private logical clock endpoint."""
 
     advance_timeout = 300.0
 
     def __init__(self, socket_path: Path) -> None:
-        """Initialize the Unix domain socket client.
+        """Initialize the local clock endpoint client.
 
         Args:
             socket_path: Path to `NANO_E2E_LOGICAL_CLOCK_SOCKET`.
@@ -37,7 +50,7 @@ class ClockClient:
     def call(
         self, method: str, params: dict[str, Any] | None = None, timeout: float = 240.0
     ) -> dict[str, Any]:
-        """Execute one JSON-RPC call over the Unix domain socket.
+        """Execute one JSON-RPC call over the local clock endpoint.
 
         Args:
             method: RPC method (`clock.status` or `clock.advance`).
@@ -55,20 +68,25 @@ class ClockClient:
             "method": method,
             "params": params or {},
         }
-        payload = json.dumps(request) + "\n"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            sock.connect(str(self.socket_path))
-            sock.sendall(payload.encode("utf-8"))
-            chunks: list[bytes] = []
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
-        raw = b"".join(chunks).decode("utf-8").splitlines()[0]
+        if sys.platform == "win32":
+            endpoint = json.loads(
+                (self.socket_path / "endpoint.json").read_text(encoding="utf-8")
+            )
+            address = endpoint["address"]
+            if not address.startswith("\\\\.\\pipe\\nano-clock-"):
+                raise ValueError("Expected a local logical clock pipe")
+            request["token"] = endpoint["token"]
+            payload = (json.dumps(request) + "\n").encode("utf-8")
+            raw = asyncio.run(
+                asyncio.wait_for(_pipe_exchange(address, payload), timeout)
+            )
+        else:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(str(self.socket_path))
+                sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
+                with sock.makefile("rb") as reply:
+                    raw = reply.readline()
         parsed = json.loads(raw)
         if "error" in parsed and parsed["error"]:
             raise RuntimeError(f"Logical clock {method} failed: {parsed['error']}")

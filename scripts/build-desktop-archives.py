@@ -24,10 +24,12 @@ from pathlib import Path
 # Direct execution and file-based imports both need the helper next to this script.
 if __package__ == "scripts":
     from . import desktop_archive_graph as graph
+    from . import private_git_bundle as private_git
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import desktop_archive_graph as graph
+        import private_git_bundle as private_git
     finally:
         sys.path.pop(0)
 
@@ -42,10 +44,41 @@ ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "node_modules/.pnpm"
 NODE_VERSION = "24.22.1"
 NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
+CUA_DRIVER_VERSION = "0.38.0"
+CUA_DRIVER_DARWIN_ARM64_SHA256 = (
+    "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72"
+)
+CUA_DRIVER_DARWIN_ARM64_ARCHIVE = "desktop-cua-driver-darwin-arm64.tar.gz"
+CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR = "desktop-cua-driver-darwin-arm64.json"
+
+DESKTOP_SHELL_PROTOCOL_PATH = (
+    ROOT / "packages/product-contracts/src/desktop-shell-protocol.json"
+)
+
+
+def _load_desktop_shell_protocols() -> dict[str, int]:
+    """Load canonical Desktop shell_protocol versions from the shared contract SSOT."""
+    raw = json.loads(DESKTOP_SHELL_PROTOCOL_PATH.read_text(encoding="utf-8"))
+    platforms = raw.get("platforms")
+    if not isinstance(platforms, dict):
+        raise ValueError(f"Missing platforms table in {DESKTOP_SHELL_PROTOCOL_PATH}")
+    resolved: dict[str, int] = {}
+    for platform in ("desktop-darwin-arm64", "desktop-win32-x64"):
+        entry = platforms.get(platform)
+        version = entry.get("shell_protocol") if isinstance(entry, dict) else None
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ValueError(
+                f"Invalid shell_protocol for {platform} in {DESKTOP_SHELL_PROTOCOL_PATH}"
+            )
+        resolved[platform] = version
+    return resolved
+
+
+_SHELL_PROTOCOLS = _load_desktop_shell_protocols()
 
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
-        "shell_protocol": 6,
+        "shell_protocol": _SHELL_PROTOCOLS["desktop-darwin-arm64"],
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -64,7 +97,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
-        "shell_protocol": 7,
+        "shell_protocol": _SHELL_PROTOCOLS["desktop-win32-x64"],
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",
@@ -330,11 +363,11 @@ def download_url_to_file(url: str, dest: Path) -> None:
     raise last_err or RuntimeError(f"Failed to download {url}")
 
 
-def ensure_official_node(platform: str, cache_dir: Path) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
-    cfg = PLATFORM_CONFIG[platform]
-    archive_name = cfg["node_archive"]
-    extracted_root = cache_dir / cfg["node_subdir"]
+def ensure_official_node_archive(
+    archive_name: str, node_subdir: str, cache_dir: Path
+) -> Path:
+    """Download and SHA-256 verify official Node.js v24.22.1 for an explicit archive name."""
+    extracted_root = cache_dir / node_subdir
     marker = extracted_root / ".verified-sha256"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -377,6 +410,14 @@ def ensure_official_node(platform: str, cache_dir: Path) -> Path:
     return extracted_root
 
 
+def ensure_official_node(platform: str, cache_dir: Path) -> Path:
+    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
+    cfg = PLATFORM_CONFIG[platform]
+    return ensure_official_node_archive(
+        str(cfg["node_archive"]), str(cfg["node_subdir"]), cache_dir
+    )
+
+
 def ensure_locked_pnpm(cache_dir: Path) -> Path:
     """Fetch the locked pnpm@11.7.0 package tarball for self-contained runtime tooling."""
     pnpm_root = cache_dir / "pnpm-11.7.0" / "package"
@@ -392,6 +433,34 @@ def ensure_locked_pnpm(cache_dir: Path) -> Path:
     with tarfile.open(tgz, "r:gz") as tar:
         tar.extractall(dest)
     return pnpm_root
+
+
+def ensure_official_cua_driver(
+    cache_dir: Path, explicit_archive: Path | None = None
+) -> tuple[Path, str]:
+    """Download and SHA-256 verify the official signed macOS CuaDriver.app tarball."""
+    if explicit_archive is not None:
+        resolved = explicit_archive.resolve()
+        if not resolved.is_file() or resolved.stat().st_size <= 0:
+            raise ValueError(
+                f"--cua-driver-archive '{explicit_archive}' must exist and have non-zero size"
+            )
+        return resolved, digest_file(resolved)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = cache_dir / f"cua-driver-rs-{CUA_DRIVER_VERSION}-darwin-arm64.tar.gz"
+    if (
+        not archive_path.is_file()
+        or digest_file(archive_path) != CUA_DRIVER_DARWIN_ARM64_SHA256
+    ):
+        archive_path.unlink(missing_ok=True)
+        download_url_to_file("https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz", archive_path)  # fmt: skip
+        actual_sha = digest_file(archive_path)
+        if actual_sha != CUA_DRIVER_DARWIN_ARM64_SHA256:
+            archive_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"SHA-256 mismatch for CuaDriver archive: {actual_sha} != {CUA_DRIVER_DARWIN_ARM64_SHA256}"
+            )
+    return archive_path, CUA_DRIVER_DARWIN_ARM64_SHA256
 
 
 def store_path(package: Path) -> str:
@@ -422,7 +491,7 @@ def write_tar_gz(
                 else:
                     stat = source.stat()
                     is_exec = bool(stat.st_mode & 0o111) or relative.endswith(
-                        (".exe", "bin/node", "spawn-helper")
+                        (".exe", "bin/node", "bin/git", "spawn-helper")
                     )
                     info.size = stat.st_size
                     info.mode = 0o755 if is_exec else 0o644
@@ -457,6 +526,49 @@ class gzip_deterministic:
             self.gz.close()
         if self.raw is not None:
             self.raw.close()
+
+
+def attach_platform_runtime_and_host(
+    platform: str,
+    app: dict[str, object],
+    runtime: dict[str, object],
+    node_root: Path,
+    root: Path = ROOT,
+) -> None:
+    """Populate platform-specific Node runtime binaries and required Windows gateway host executable."""
+    if platform == "desktop-darwin-arm64":
+        runtime["bin/node"] = node_root / "bin/node"
+        runtime["NODE-LICENSE"] = node_root / "LICENSE"
+        return
+
+    runtime["node.exe"] = node_root / "node.exe"
+    runtime["NODE-LICENSE"] = node_root / "LICENSE"
+    desktop_host_exe = root / "dist/desktop-windows-build/DesktopGatewayHost.exe"
+    if not desktop_host_exe.is_file():
+        raise RuntimeError(
+            f"Missing compiled Windows gateway host at {desktop_host_exe}; "
+            "compile packaging/desktop/windows/DesktopGatewayHost.cs before building desktop-win32-x64 archives"
+        )
+    job_runner_exe = root / "dist/desktop-windows-build/WindowsJobRunner.exe"
+    if not job_runner_exe.is_file():
+        raise RuntimeError(
+            f"Missing compiled Windows job runner at {job_runner_exe}; "
+            "compile packaging/windows-host/WindowsJobRunner.cs before building desktop-win32-x64 archives"
+        )
+    app["apps/node/lib/DesktopGatewayHost.exe"] = desktop_host_exe
+    app["packages/cli-runtime/lib/WindowsJobRunner.exe"] = job_runner_exe
+    desktop_host_config = (
+        root / "dist/desktop-windows-build/DesktopGatewayHost.exe.config"
+    )
+    if not desktop_host_config.is_file():
+        desktop_host_config = (
+            root / "packaging/desktop/windows/DesktopGatewayHost.exe.config"
+        )
+    if not desktop_host_config.is_file():
+        desktop_host_config = (
+            ROOT / "packaging/desktop/windows/DesktopGatewayHost.exe.config"
+        )
+    app["apps/node/lib/DesktopGatewayHost.exe.config"] = desktop_host_config
 
 
 def main() -> None:
@@ -504,6 +616,28 @@ def main() -> None:
     parser.add_argument(
         "--usage-write-token", default=os.environ.get("CREWDEN_USAGE_WRITE_TOKEN", "")
     )
+    parser.add_argument(
+        "--cua-driver-archive",
+        type=Path,
+        default=None,
+        help="Optional local CuaDriver darwin-arm64 tarball for offline builds or tests",
+    )
+    parser.add_argument(
+        "--skip-cua-driver",
+        action="store_true",
+        help="Skip bundling CuaDriver seed archive (for offline test fixtures only)",
+    )
+    parser.add_argument(
+        "--private-git-dir",
+        type=Path,
+        default=None,
+        help="Optional local prepared private Git directory for offline builds or tests",
+    )
+    parser.add_argument(
+        "--skip-private-git",
+        action="store_true",
+        help="Skip bundling private Git (for offline test fixtures only)",
+    )
     args = parser.parse_args()
     usage_defaults = usage_distribution_defaults(
         args.usage_receiver_url,
@@ -536,7 +670,11 @@ def main() -> None:
         "data_epoch": 1,
         "shell_protocol": cfg["shell_protocol"],
     }
-    nano_release_meta: dict[str, object] = {"version": version, **metadata}
+    nano_release_meta: dict[str, object] = {
+        "version": version,
+        **metadata,
+        **({} if args.skip_private_git else {"bundled_private_git": True}),
+    }
     if image := os.environ.get("CREWDEN_RELEASE_IM_IMAGE"):
         if not re.fullmatch(
             r"ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64}", image
@@ -584,15 +722,29 @@ def main() -> None:
             "Build the Node workspace (`pnpm build`) before creating desktop archives"
         )
 
-    if args.platform == "desktop-darwin-arm64":
-        runtime["bin/node"] = node_root / "bin/node"
-        runtime["NODE-LICENSE"] = node_root / "LICENSE"
-    else:
-        runtime["node.exe"] = node_root / "node.exe"
-        runtime["NODE-LICENSE"] = node_root / "LICENSE"
-        desktop_host_exe = ROOT / "dist/desktop-windows-build/DesktopGatewayHost.exe"
-        if desktop_host_exe.is_file():
-            app["apps/node/lib/DesktopGatewayHost.exe"] = desktop_host_exe
+    attach_platform_runtime_and_host(args.platform, app, runtime, node_root, ROOT)
+
+    if not args.skip_private_git:
+        if args.platform == "desktop-darwin-arm64":
+            min_macos = json.loads(
+                (ROOT / "apps/desktop/tauri.conf.json").read_text(encoding="utf-8")
+            )["bundle"]["macOS"]["minimumSystemVersion"]
+            runtime.update(
+                private_git.ensure_macos_private_git(
+                    args.cache_dir,
+                    min_macos,
+                    explicit_dir=args.private_git_dir,
+                    downloader=download_url_to_file,
+                )
+            )
+        else:
+            runtime.update(
+                private_git.ensure_windows_private_git(
+                    args.cache_dir,
+                    explicit_dir=args.private_git_dir,
+                    downloader=download_url_to_file,
+                )
+            )
 
     runtime["layout.mjs"] = ROOT / "packaging/desktop/layout.mjs"
     runtime.update(collect_files(pnpm_root, "tooling/node_modules/pnpm", foreign_parts))
@@ -635,6 +787,26 @@ def main() -> None:
         {"download_url": base + installer_name, **installer_fields},
     )
 
+    cua_driver_meta: dict[str, object] | None = None
+    if args.platform == "desktop-darwin-arm64" and not args.skip_cua_driver:
+        cua_src, cua_sha = ensure_official_cua_driver(
+            args.cache_dir, args.cua_driver_archive
+        )
+        cua_dest = out_dir / CUA_DRIVER_DARWIN_ARM64_ARCHIVE
+        if cua_src.resolve() != cua_dest.resolve():
+            shutil.copy2(cua_src, cua_dest)
+        cua_driver_meta = {
+            "version": CUA_DRIVER_VERSION,
+            "archive": CUA_DRIVER_DARWIN_ARM64_ARCHIVE,
+            "sha256": cua_sha,
+            "size": cua_dest.stat().st_size,
+            "bundle_id": "com.trycua.driver",
+            "app_name": "Cua Driver",
+        }
+        (out_dir / CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR).write_bytes(
+            encoded(cua_driver_meta)
+        )
+
     defaults_path = out_dir / "desktop-defaults.json"
     if preset_im_origin is not None or custom_base_url is not None or usage_defaults:
         desktop_defaults: dict[str, object] = dict(usage_defaults)
@@ -662,6 +834,11 @@ def main() -> None:
                 "app_sha256": app_info["sha256"],
                 "descriptor_sha256": manifest["sha256"],
                 "manifest_path": str(manifest_path),
+                **(
+                    {"cua_driver_sha256": cua_driver_meta["sha256"]}
+                    if cua_driver_meta is not None
+                    else {}
+                ),
             },
             indent=2,
         )

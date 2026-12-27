@@ -13,7 +13,7 @@ Gateway 是本地常驻进程，同一 config 同一时刻只允许一个实例�
 
 ## 托管外部渠道的共性规则
 
-飞书与个人微信均在 IM 的 `/settings/agents/<agent_id>` “通道”页托管配置。同一 Agent 可按 provider 同时托管独立的 `feishu:<agent_id>` 与 `wechat:<agent_id>` 实例。
+飞书与个人微信均在 IM 中对应助手的[外部通道设置页](/settings/agents/<agent_id>?view=channels)托管配置。同一 Agent 可按 provider 同时托管独立的 `feishu:<agent_id>` 与 `wechat:<agent_id>` 实例。
 
 - 先让目标 Gateway 至少上线一次、完成节点绑定并登记凭据公钥；敏感凭据（飞书 App Secret、微信连接令牌）经节点公钥加密 envelope 下发并本地密文缓存，不写入 `config.yaml`、日志或普通 HTTP 响应。
 - 保存成功只表示 desired state 已提交；以通道页 runtime 状态和 diagnostics 判断是否真正连接。

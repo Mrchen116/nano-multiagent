@@ -1,7 +1,8 @@
 import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm';
-import { isHumanSource, scopedChatEvents } from '../input-source.js';
+import { representedPrincipal } from '@nano/product-contracts/pa-representation';
+import { isHumanSource, isPrincipalSource, isRepresentedSource, scopedChatEvents } from '../input-source.js';
 import { tokenCost } from './codex-context.js';
 
 type Row = Record<string, unknown>;
@@ -15,6 +16,8 @@ const INCOMPLETE_WARNING =
   '<instructions_incomplete>Original instruction evidence is incomplete. Remaining permissions are not the complete authorization; omitted restrictions or withdrawals may exist.</instructions_incomplete>';
 const OLDER_TRIMMED_WARNING =
   '<instructions_incomplete reason="older_history_trimmed">Earlier turns in this 3-day window were trimmed to fit the per-conversation/total budget; the newest messages in each active conversation remain intact above.</instructions_incomplete>';
+const NON_PA_OLDER_TRIMMED_WARNING =
+  '<instructions_incomplete reason="older_history_trimmed">Earlier turns were trimmed to fit the budget; the newest messages remain intact above.</instructions_incomplete>';
 
 export interface RetainedInstructions {
   units: Row[];
@@ -718,7 +721,8 @@ function retainNonPersonalInstructions(agent: Agent, events: ReturnType<typeof s
       if (id && !partial) messages.set(key, message);
       const immediate = source ? undefined : preceding;
       preceding = partial ? undefined : message;
-      if ((sender?.type ?? sender?.kind) !== 'user') continue;
+      const rep = representedPrincipal(sender);
+      if ((sender?.type ?? sender?.kind) !== 'user' && !rep) continue;
       const quote = record(message.reply_to);
       const replyId = quote?.message_id ?? (typeof message.reply_to === 'string' ? message.reply_to : message.reply_to_message_id);
       const reply = replyId ? messages.get(`${conversation ?? ''}:${replyId}`) : undefined;
@@ -727,6 +731,7 @@ function retainNonPersonalInstructions(agent: Agent, events: ReturnType<typeof s
       if (sentBefore && convKey) lastSentByTarget.delete(convKey);
       const unit: Row = {
         id: key,
+        ...(rep ? { representation: { speaker_type: 'pa_agent', ...(sender?.id ? { speaker_id: sender.id } : {}), ...(sender?.name ? { speaker_name: sender.name } : {}), represents: rep } } : {}),
         original_message: message,
         context: { conversation_id: conversation, conversation_type: source?.conversation_type ?? page.conversation_type, delivery: source?.delivery ?? page.delivery, observation },
         ...(replyId ? { reply_target: reply ?? quote ?? { id: replyId, unavailable: true } } : immediate ? { preceding_message: immediate } : sentBefore ? { preceding_sent_message: sentBefore } : {}),
@@ -772,7 +777,19 @@ function retainNonPersonalInstructions(agent: Agent, events: ReturnType<typeof s
     }
     const origin = record(row.origin);
     if (origin?.kind === 'compact-checkpoint' && !units.length) incomplete = true;
-    if (origin?.kind === 'human') units.push({ id: origin.messageId ?? row.id, original_message: row, inherited: true });
+    if (origin?.kind === 'human' || origin?.kind === 'represented') {
+      const rep = origin.kind === 'represented'
+        ? (record(origin.represents) ?? representedPrincipal(origin.sender))
+        : undefined;
+      units.push({
+        id: origin.messageId ?? row.id,
+        ...(origin.kind === 'represented'
+          ? { representation: { speaker_type: 'pa_agent', ...(origin.actorId ? { actor_id: origin.actorId } : {}), ...(origin.sender ? { sender: origin.sender } : {}), ...(rep ? { represents: rep } : {}) } }
+          : {}),
+        original_message: row,
+        inherited: true,
+      });
+    }
     for (const name of ['inbox_result', 'conversations_result', 'read_messages_result', 'search_messages_result']) {
       const page = record(row[name]);
       if (page) addPage(page, 'restored');
@@ -796,14 +813,33 @@ function retainNonPersonalInstructions(agent: Agent, events: ReturnType<typeof s
       if (message.source.kind === 'nano-system' && message.source.humanTaskControl) {
         units.push({ id: message.source.messageId, session_id: agent.id, human_task_control: message.source.humanTaskControl });
       }
-      if (!isHumanSource(message.source)) {
+      if (!isPrincipalSource(message.source)) {
         previous = undefined;
         continue;
       }
+      const represented = isRepresentedSource(message.source);
+      const rep = represented
+        ? (message.source.represents ?? representedPrincipal(message.source.sender))
+        : undefined;
       units.push({
         id: message.source.messageId,
         session_id: agent.id,
-        original_message: { id: message.id, user: message.source.directHumanText ?? body(message.content), source: message.source },
+        ...(represented
+          ? {
+              representation: {
+                speaker_type: 'pa_agent',
+                actor_id: message.source.actorId,
+                ...(message.source.sender ? { sender: message.source.sender } : {}),
+                ...(rep ? { represents: rep } : {}),
+              },
+            }
+          : {}),
+        original_message: {
+          id: message.id,
+          user: message.source.directHumanText ?? body(message.content),
+          source: message.source,
+          ...(rep ? { represents: rep } : {}),
+        },
         ...(previous ? { preceding_assistant: previous } : {}),
       });
       previous = undefined;
@@ -939,25 +975,38 @@ export function retainedEnvelope(
   );
 
   if (!isPersonal) {
-    // Non-PA mode keeps original full-unit behavior without PA scope header or 3k per-conv cap.
+    // Non-PA mode keeps original full-unit behavior without PA scope header or 3k per-conv cap,
+    // distinguishing pure older-history budget trimming from true missing fragments/empty compaction
+    // and deduplicating warnings across delta turns against authentic prior <original_instructions> blocks.
     const selected: string[] = [];
-    const render = (units: string[], incomplete: boolean) =>
-      `<original_instructions>\n${units.join('\n')}\n${incomplete ? INCOMPLETE_WARNING : ''}\n</original_instructions>\n`;
-    let omitted = retained.incomplete;
+    const render = (units: string[], warning: string | undefined) =>
+      `<original_instructions>\n${units.join('\n')}\n${warning ?? ''}\n</original_instructions>\n`;
+    let omittedOlder = false;
     const seen = new Set<string>();
     for (const unit of [...retained.units].reverse()) {
       const serialized = JSON.stringify(unit);
       if (seen.has(serialized)) continue;
       seen.add(serialized);
-      if (tokenCost(render([serialized, ...selected], true)) > budget) {
-        omitted = true;
+      // Reserve worst-case warning length so budget caps hold even when INCOMPLETE_WARNING applies.
+      if (tokenCost(render([serialized, ...selected], INCOMPLETE_WARNING)) > budget) {
+        omittedOlder = true;
         break;
       }
       selected.unshift(serialized);
     }
+    const droppedNewestOrWhole = selected.length === 0 && seen.size > 0;
+    const warning = retained.incomplete || droppedNewestOrWhole
+      ? INCOMPLETE_WARNING
+      : omittedOlder
+        ? NON_PA_OLDER_TRIMMED_WARNING
+        : undefined;
+    const isDelta = visible.length > 0;
+    const priorRetainedBlocks = isDelta ? extractPriorRetainedBlocks(history) : [];
+    const warningAlreadyVisible =
+      isDelta && Boolean(warning) && priorRetainedBlocks.some(block => block.includes(warning!));
     const missing = selected.filter(serialized => !visible.some(text => text.includes(serialized)));
-    if (!missing.length && !omitted) return '';
-    return render(missing, omitted);
+    if (!missing.length && (!warning || warningAlreadyVisible)) return '';
+    return render(missing, warningAlreadyVisible ? undefined : warning);
   }
 
   // PA mode: neutral 3-day header, per-conversation 3k cap with oldest-first intra-segment
