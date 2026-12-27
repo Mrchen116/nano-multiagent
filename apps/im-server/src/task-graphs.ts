@@ -897,8 +897,24 @@ export class TaskGraphService {
       if (n.assignee?.type!=='agent')
         fail('task_wait_schedule_invalid','Scheduled waiting requires an Agent assignee');
       if (!this.execution) fail('task_wait_schedule_unavailable','Native schedule verification is unavailable');
+      const boundSessionId =
+        old?.status === 'waiting' &&
+        old.wait?.schedule_id === n.wait.schedule_id &&
+        sameActor(old.assignee, n.assignee) &&
+        typeof old.wait?.session_id === 'string'
+          ? old.wait.session_id
+          : undefined;
       let proof:TaskWaitInspection;
-      try { proof=await this.execution.inspect({agent_id:n.assignee.id,conversation_id:next.conversation_id,graph_id:before?.graph_id ?? next.graph_id,node_id:n.id,schedule_id:n.wait.schedule_id}); }
+      try {
+        proof=await this.execution.inspect({
+          agent_id:n.assignee.id,
+          conversation_id:next.conversation_id,
+          graph_id:before?.graph_id ?? next.graph_id,
+          node_id:n.id,
+          schedule_id:n.wait.schedule_id,
+          ...(boundSessionId ? { bound_session_id: boundSessionId } : {}),
+        });
+      }
       catch { fail('task_wait_schedule_unavailable','Native schedule verification is unavailable'); }
       if (!proof!.valid || proof!.owner_agent_id!==n.assignee.id || !proof!.session_id || !proof!.next_check_at || !(Date.parse(proof!.next_check_at)>this.nowMs()))
         fail('task_wait_schedule_invalid','Waiting requires an active future schedule for this task owner');
