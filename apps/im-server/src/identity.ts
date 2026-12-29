@@ -1,5 +1,5 @@
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
-import { one } from "./context.js";
+import { one, prepared } from "./context.js";
 import {
   identityHttp,
   identityUser,
@@ -110,13 +110,19 @@ export function defaultSpace(_user?: Row): string {
 export function canAccessSpace(user: Row | undefined, space: string): boolean {
   return accountEnabled(user) && space === TEAM_SPACE;
 }
+const managerByOwner = "FROM users WHERE owner_id=? AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' LIMIT 1";
 /** Resolve the human manager; runtime users never confer account eligibility. */
 export function ownerAccount(db: DatabaseSync, owner: string): Row | undefined {
-  return one(db,"SELECT * FROM users WHERE owner_id=? AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' LIMIT 1",owner);
+  return one(db,"SELECT * " + managerByOwner,owner);
+}
+
+/** Check a runtime owner without loading credentials or the full user profile. */
+export function ownerEnabled(db: DatabaseSync, owner: string): boolean {
+  return accountEnabled(one(db, "SELECT membership_status " + managerByOwner, owner));
 }
 /** A runtime actor stays inside its fixed scope, including after owner approval. */
 export function agentAvailable(db: DatabaseSync, profile: Row | undefined): boolean {
-  return !!profile && !profile.is_stale && canAccessSpace(ownerAccount(db, profile.owner_id), profile.space_id);
+  return !!profile && !profile.is_stale && canAccessSpace(one(db,"SELECT membership_status " + managerByOwner,profile.owner_id), profile.space_id);
 }
 /** Return whether an Agent ID is bound as a Personal Assistant. */
 export function isPersonalAgent(db: DatabaseSync, agentId: string): boolean {
@@ -448,10 +454,10 @@ export class Identity {
     if (!jwtSecret) throw new Error("jwt_secret must be non-empty");
   }
   get(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return prepared(this.db,sql).get(...params) as Row | undefined;
   }
   all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return prepared(this.db,sql).all(...params) as Row[];
   }
   run(sql: string, ...params: SQLInputValue[]) {
     return this.db.prepare(sql).run(...params);
@@ -476,7 +482,7 @@ export class Identity {
     );
     return first ? String(first.id) : undefined;
   }
-  user(id: string): User | undefined {
+  user(id: string, projection: 'profile' | 'principal' = 'profile'): User | undefined {
     const row = this.get("SELECT * FROM users WHERE id=?", id);
     if (!row) return undefined;
     const owned = this.all(
@@ -489,7 +495,7 @@ export class Identity {
       owner_id: row.owner_id,
       membership_status: row.membership_status,
       team_role: this.teamRole(row),
-      ...(accountEnabled(row) ? (() => {
+      ...(projection === 'profile' && accountEnabled(row) ? (() => {
         const team = this.teamSettings();
         return {
           team: {
@@ -1151,8 +1157,9 @@ export class Identity {
   accessSession(token: string) {
     return this.decode(token, "access");
   }
-  authenticateRequest(request: Pick<FastifyRequest, "headers">, requireActive = true): User {
-    const user = this.user(this.accessSession(bearer(request)).sub)!;
+  authenticateRequest(request: Pick<FastifyRequest, "headers">, requireActive = true, projection: 'profile' | 'principal' = 'profile'): User {
+    // Recheck current authority at both gates without assembling the team overview.
+    const user = this.user(this.accessSession(bearer(request)).sub, projection)!;
     if (requireActive && !accountEnabled(user))
       throw new IdentityError(403, {
         code: "company_membership_required",
@@ -1165,7 +1172,7 @@ export class Identity {
   }
   /** Remember accessed scopes so the response gate also covers revocation during awaits. */
   requireSpace(user: Row, space: string): void {
-    const fresh = this.user(user.id);
+    const fresh = this.get('SELECT membership_status FROM users WHERE id=?', user.id);
     if (!canAccessSpace(fresh, space)) throw new IdentityError(404, "resource not accessible");
     const request = this.principalRequests.get(user);
     if (request) {
@@ -1308,6 +1315,9 @@ export class Identity {
     return sid;
   }
   issueTicket(sid: string): string {
+    return this.transaction(() => this.storeTicket(sid));
+  }
+  private storeTicket(sid: string): string {
     const ticket = secret();
     const current = now();
     this.run("DELETE FROM auth_ws_tickets WHERE expires_at<=?", current);

@@ -66,3 +66,63 @@
 ### Verdict
 
 Approved — 0 CRITICAL / 0 WARNING
+
+## Round 3
+
+- reviewer target 为独立接手的 /root/revision，工作树 im1256，HEAD 8216f88fe 加未提交的 design.md Changelog 和 M5 混合写入调整。原 reviewer 已参与 M3 实施，本轮独立读取 motivation v1、R1–R2、设计差异及实际装配入口。
+- review_mode 为 delta。mode_reason 为单中心 IM 内部的提交范围变化，覆盖 M1、M3、M4 与 M5 的交界，用户目标、公开协议、里程碑与交付分支均不变。
+- started_at 为 2026-12-30T01:28:20+08:00，completed_at 为 2026-12-30T01:29:37+08:00，duration 为 78 秒。
+
+### Coverage 与证据
+
+- retained_from: Round 2。沿用 R2 已核实的 M2、来源配额、平台和迁移边界。新增调度不引入界面或模型交互，不涉及一次性迁移，仍可用真实收发和恢复验证，无需新原型或录屏。
+- main.ts:127 → server.ts:330,458–459 按中心实例装配 Messaging、Gateway。delta-commits.ts 已有同步外层事务、逐项保存点、按条数和字节限批及提交后发布，gateway.ts:385,697–699 在非增量和关闭前冲刷。由 Messaging 持有共享队列可以覆盖该实例下两类入口，复用相同刷盘和隔离机制，不跨库合批。M5 新窗口针对共用队列，原 M4 上限针对原有增量专队列。关闭仍需在 server.ts:1002–1008 停通知及关闭库之前排空。
+- messaging.ts:1315–1415,2449–2480 与 receipt-notifications.ts:35–68 显示普通发送、批量回执目前各自开事务，且伴随发布或定时调度。混合队列应统一拥有事务，沿用发送者、权限、幂等指纹、当前参与者与回执单调条件，保留额外语义的直接路径。identity.ts:1154–1176 的身份及空间复核可独立于团队资料投影。设计已要求同一轮重验、提交前无发布、逐项隔离、外层失败全回滚与有序发布，覆盖上述约束。对照 conversations-messages.md:126–158,763–770,970–982，另一个逐请求落盘且等价的实现仍满足原契约，no spec delta 合理。
+- performance-review 与 product-journey-review 按设计阶段核对。648 次提交耗时是作者的瓶颈线索。M5 延续 1000 独立身份、真实双向 WS 与 HTTP 回执、文件库、持续混合负载、含排队分位值、排空对账与重连，新增混合错误、撤权、重试与持久化重放，能覆盖扩大提交范围的风险。本轮只审查设计，未验证实现或容量达标。
+
+### 历史问题闭环
+
+- R1-W1 closed。Author Resolution 采用事务待办。M5 保留回执资格和持久化，未变更合并提示及恢复策略。
+- R1-W2 closed。Author Resolution 区分认证前配额与有效身份。M5 只缩减资料投影，仍要求在写入时复核身份与资格。
+- R1-W3 closed。Author Resolution 确定最低混合档、就绪与排空条件。M5 沿用相同 Runbook，未用早期采样替代验收。
+
+### Issues
+
+无新增问题。
+
+### Recommendations
+
+- R3-R1。混合测试可在同一批中穿插真人消息、回执和增量，触发 messaging.ts:1838–1851 的后续派发并核对在线游标与重放。外层提交失败时同时检查延迟取消隐藏的暂存与通知定时器，防止回滚后残留。
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+## Round 4
+
+- reviewer target 为独立 reviewer /root/revision，工作树 im1256，HEAD 8216f88fe 加未提交的 design.md「M5 存储与访问投影」。
+- review_mode 为 delta。mode_reason 为已有单中心文件库及同次调用读取调整，检查范围包括数据库打开、索引读写者、鉴权及时区重试，沿用既有混合负载和延迟门槛。
+- started_at 为 2026-12-30T02:05:56+08:00，completed_at 为 2026-12-30T02:06:55+08:00，duration 为 60 秒。
+
+### Coverage 与证据
+
+- retained_from: Round 3。共享提交队列的逐项隔离、提交后发布、关闭与恢复要求不变。没有新增跨包依赖、模型、客户端或可见旅程变化，无需新增原型、录屏或 spec delta。
+- server.ts:379 → db.ts:18–21,46–47 在打开中心库时设置连接参数、执行 schema.sql。schema.sql:566–567,877–878 的消息类型索引并非唯一约束。message-records.ts:160,167 对每帧落事件，只在按消息读取创建事件时指定精确类型。保留消息时间与会话游标索引，可分别服务 server.ts:923 的最新进展、message-search.ts:63–64 的历史读取和 gateway-user-events.ts:301–331 的重放。新索引先建再移除旧索引，原版 schema 可补回旧索引，无需人工迁移。缓存和自动检查点留在主连接，保持 FULL，不动事件事实。
+- chat-streaming.ts:43–61,197、messaging.ts:396–403 和 conversation-access.ts:154–174 给出会话、Agent 范围、成员、已转移私聊的校验位置。复用限定在同次同步操作，不可跨同批请求沿用权限。Web chat-api.ts:260–276 发送 sender、timezone 及幂等键，messaging.ts:1410–1423,1499–1507 在重试命中后保留原消息时区，时区改变才写入并通知节点。相同值混批、改变走独立路径符合 auth-tenancy.md:279–296。
+- performance-review、product-journey-review 仅核对设计及已有材料。.tmp/trial4.log 记录 60334 ms、1000 用户连接、100 节点、3000 发送和送达、30000 增量、120 次列表读取。正文、偏移和重连回放核对通过，发送 P95 209 ms 触发预算失败。该结果支持继续调优，未证明检查点是唯一瓶颈。沿用真实 HTTP/WS、文件库、排队计时和原预算，对齐 Web 载荷后仍须复测。本轮未跑测试或压力脚本。
+
+### 历史问题闭环
+
+R1-W1、R1-W2、R1-W3 的 Author Resolutions 分别为事务回执待办、明确接入预算及固定混合负载。R4 不改回执、准入、就绪和排空要求，trial4 仍按原预算判失败，均保持 closed。
+
+### Issues
+
+无新增问题。
+
+### Recommendations
+
+- R4-R1。比较检查点设置时使用相同 Web 载荷和账号初始时区，记录多轮尾延迟与 WAL 峰值，避免把负载差异或一次磁盘抖动归因给索引调整。
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING

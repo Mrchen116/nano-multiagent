@@ -19,6 +19,9 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+  // Keep the working set of concurrently updated streams in the pager. Limit
+  // checkpoint frequency without weakening synchronous commits or disabling WAL recycling.
+  if (path !== ":memory:") db.exec("PRAGMA cache_size=-65536; PRAGMA wal_autocheckpoint=2450;");
   const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(r=>r.name));
   if (tables.has("task_graphs")) {
     const required: Record<string,string[]> = {task_graphs:["conversation_id"],conversations:["visibility","dissolved_at"],task_graph_mutation_receipts:["conversation_id"]};

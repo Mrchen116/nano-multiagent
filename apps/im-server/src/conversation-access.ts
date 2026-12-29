@@ -23,7 +23,7 @@ export function qualifiedUser(db: DatabaseSync, userId: string): Row | undefined
   return user;
 }
 
-const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,c.external_source,u.id user_id,u.username,
+const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,c.external_source,u.id user_id,u.username,u.membership_status,
     ${humanUserSql()} AS is_human,a.work_mode,
     a.agent_id,a.owner_id,a.space_id,a.collaboration_scope,a.is_stale,b.owner_user_id pa_owner
   FROM conversation_participants p JOIN conversations c ON c.id=p.conversation_id JOIN users u ON u.id=p.user_id
@@ -138,6 +138,26 @@ export function conversationAccess(db: DatabaseSync, id: string, userId: string)
   return conversation && conversationRowAccess(db,conversation,userId);
 }
 
+function agentRights(c: Row, profile: Row, member: boolean, archivedDirect: boolean): Row | undefined {
+  if (!member && !(c.type === 'group' && c.visibility === 'public' && (profile.collaboration_scope ?? 'team') === 'team')) return;
+  return {
+    ...c,
+    is_member: member,
+    is_observer: false,
+    can_write: member && !c.dissolved_at && !archivedDirect,
+    write_blocked_reason: archivedDirect ? 'agent_transferred' : null,
+    can_join: !member && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at && (profile.collaboration_scope ?? 'team') === 'team',
+    can_change_visibility: false,
+  };
+}
+
+/** Resolve membership after the caller has checked this Agent's scope in the same snapshot. */
+export function authorizedAgentRights(db: DatabaseSync, c: Row, profile: Row, userId: string): Row | undefined {
+  const member = !!one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', c.id, userId);
+  const archived = c.type === 'direct' && !!one(db, 'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=?', c.id);
+  return agentRights(c, profile, member, archived);
+}
+
 /** Evaluate access using the conversation row read for this operation. */
 export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, list?: {
   user: Row; members: Row[]; archived: boolean; historical: boolean;
@@ -150,16 +170,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, 
   if (isAgent) {
     const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', user.username.slice(6));
     if (!canAgentAccessConversation(db, profile, c)) return;
-    if (!member && !(c.type === 'group' && c.visibility === 'public' && (profile!.collaboration_scope ?? 'team') === 'team')) return;
-    return {
-      ...c,
-      is_member: member,
-      is_observer: false,
-      can_write: member && !c.dissolved_at && !archivedDirect,
-      write_blocked_reason: archivedDirect ? 'agent_transferred' : null,
-      can_join: !member && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at && (profile!.collaboration_scope ?? 'team') === 'team',
-      can_change_visibility: false,
-    };
+    return agentRights(c, profile!, member, archivedDirect);
   }
   if (!currentActorCanAccess(db,user,c.space_id)) return;
   const historicalReader = list?.historical ?? !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=? AND user_id=?',c.id,userId);
@@ -207,21 +218,26 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, 
  *   Unique eligible member and owner user IDs; public-group visitors keep polling.
  */
 export function conversationReaderIds(db: DatabaseSync, id: string, candidates?: Pick<ReadonlySet<string>, 'has'>): string[] {
-  const c = one(db,'SELECT * FROM conversations WHERE id=?',id);
+  const c = one(db,'SELECT id,type,space_id,visibility,external_source,external_chat_id,config_agent_id,owner_id FROM conversations WHERE id=?',id);
   if (!c) return [];
-  const members = all(db, `SELECT u.id,u.username,u.owner_id,u.membership_status
-    FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?`, id);
+  // Direct-message observer eligibility depends on exactly these two participants.
+  // Read both roles from one snapshot instead of joining membership twice per delta.
+  const direct = c.type === 'direct';
+  const members = direct
+    ? all(db, `${observerParticipants} WHERE p.conversation_id=?`, id)
+    : all(db, `SELECT u.id user_id,u.username,u.membership_status
+        FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?`, id);
   const readers = new Set<string>();
   for (const member of members) {
-    if (candidates && !candidates.has(member.id)) continue;
+    if (candidates && !candidates.has(member.user_id)) continue;
     if (member.username.startsWith('agent:')) {
       const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', member.username.slice(6));
-      if (canAgentAccessConversation(db, profile, c)) readers.add(member.id);
+      if (canAgentAccessConversation(db, profile, c)) readers.add(member.user_id);
     } else if (currentActorCanAccess(db,member,c.space_id)) {
-      readers.add(member.id);
+      readers.add(member.user_id);
     }
   }
-  const missingOwners = directAgentOwners(db, c).filter(
+  const missingOwners = (direct ? observerOwners(db, members, c.space_id) : []).filter(
     uid => !readers.has(uid) && (!candidates || candidates.has(uid)),
   );
   if (missingOwners.length) {

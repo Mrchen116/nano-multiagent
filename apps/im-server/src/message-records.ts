@@ -137,9 +137,9 @@ export class MessageRecords {
     return entry;
   }
   /** Read the fixed storage row; return undefined when the identity is absent. */
-  find(id:string):MessageRecord|undefined {return this.db.prepare('SELECT * FROM messages WHERE id=?').get(id) as unknown as MessageRecord|undefined;}
+  find(id:string):MessageRecord|undefined {return prepared(this.db,'SELECT * FROM messages WHERE id=?').get(id) as unknown as MessageRecord|undefined;}
   /** Read a scoped send attempt without comparing or normalizing its immutable payload. */
-  attempt(cid:string,key:string):MessageRecord|undefined {return this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND caller_idempotency_key=?').get(cid,key) as unknown as MessageRecord|undefined;}
+  attempt(cid:string,key:string):MessageRecord|undefined {return prepared(this.db,'SELECT * FROM messages WHERE conversation_id=? AND caller_idempotency_key=?').get(cid,key) as unknown as MessageRecord|undefined;}
   /** Project the stored author while preserving personal-Agent attribution. */
   actor(u:MessageUser, loadedProfile?: {avatar_variant?: unknown; binding_id?: unknown}):ChatActor {
     const profile = loadedProfile ?? (u.username.startsWith('agent:')
@@ -164,17 +164,22 @@ export class MessageRecords {
   /** Persist a selected chat event with its type-associated data. */
   chatEvent(cid:string,mid:string|null,event:ChatEvent,status='completed',publish=true):MessageEventFrame {return this.event(cid,mid,event.type,event.data,status,publish);}
   /** Read the event committed with an existing message for post-commit publication. */
-  createdEvent(id:string):MessageEventRecord {return this.db.prepare("SELECT * FROM conversation_events WHERE message_id=? AND event_type='message.created'").get(id) as unknown as MessageEventRecord;}
+  createdEvent(id:string):MessageEventRecord {return prepared(this.db,"SELECT * FROM conversation_events WHERE message_id=? AND event_type='message.created'").get(id) as unknown as MessageEventRecord;}
   /** Read already queued deliveries; recipient eligibility is checked by RelayDelivery. */
-  queuedRelays(id:string):MessageRelayRecord[] {return this.db.prepare("SELECT * FROM relay_tasks WHERE message_id=? AND status='queued'").all(id) as unknown as MessageRelayRecord[];}
+  queuedRelays(id:string):MessageRelayRecord[] {return prepared(this.db,"SELECT * FROM relay_tasks WHERE message_id=? AND status='queued'").all(id) as unknown as MessageRelayRecord[];}
   /** Read the immutable receipt used by explicit Agent publication retries. */
   publication(key:string):PublicationRecord|undefined {return this.db.prepare('SELECT * FROM agent_message_dispatch_log WHERE dispatch_request_key=?').get(key) as unknown as PublicationRecord|undefined;}
   /** Persist an explicit publication receipt inside the caller's message transaction. */
   savePublication(record:PublicationRecord):void {this.db.prepare('INSERT INTO agent_message_dispatch_log VALUES(?,?,?,?,?,?,?)').run(record.dispatch_request_key,record.source_agent_id,record.target_kind,record.target_id,record.conversation_id,record.message_id,record.created_at);}
   /** Freeze the ordinary-send fingerprint within the message transaction. */
-  saveAttempt(id:string,payload:string):void {this.db.prepare('UPDATE messages SET caller_payload_json=? WHERE id=?').run(payload,id);}
+  saveAttempt(id:string,payload:string):void {prepared(this.db,'UPDATE messages SET caller_payload_json=? WHERE id=?').run(payload,id);}
   /** Preserve native background results without normalizing provider contents. */
   background(id:string,items:unknown[]):void {this.db.prepare('UPDATE messages SET background_returns_json=? WHERE id=?').run(JSON.stringify(items),id);}
+  /** Include stale and private Agents so ambiguous membership always uses the full policy. */
+  hasAgentMember(id: string): boolean {
+    return !!one(this.db, `SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
+      WHERE cp.conversation_id=? AND u.username GLOB 'agent:*' LIMIT 1`, id);
+  }
   /** Keep deltas independent of the growing process history. */
   streamIdentity(id:string):StreamMessageIdentity {
     const row=prepared(this.db,`SELECT m.id,m.conversation_id,m.sender_user_id,m.sender_type,m.lifecycle_revision,m.delivery_status,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?`).get(id) as unknown as Omit<StreamMessageIdentity,'sender'> & {username:string}|undefined;
@@ -207,7 +212,7 @@ export class MessageRecords {
       });
       attachmentsJson = JSON.stringify(verified);
     }
-    this.db.prepare('UPDATE messages SET content=?,attachments_json=coalesce(?,attachments_json),delivery_status=?,token_usage_json=?,elapsed_ms=?,kernel_message_id=?,awaiting_permission_at=NULL WHERE id=?').run(p.final_content??m.content,attachmentsJson??null,p.delivery_status??'completed',p.token_usage?JSON.stringify(p.token_usage):null,p.elapsed_ms??null,p.kernel_message_id??null,m.id);
+    prepared(this.db,'UPDATE messages SET content=?,attachments_json=coalesce(?,attachments_json),delivery_status=?,token_usage_json=?,elapsed_ms=?,kernel_message_id=?,awaiting_permission_at=NULL WHERE id=?').run(p.final_content??m.content,attachmentsJson??null,p.delivery_status??'completed',p.token_usage?JSON.stringify(p.token_usage):null,p.elapsed_ms??null,p.kernel_message_id??null,m.id);
     if (m.sender_type === 'agent' && !m.thread_root_message_id && (p.delivery_status ?? 'completed') === 'completed') {
       const row = this.db.prepare(`
         SELECT m.rowid AS row_id FROM messages m
@@ -543,7 +548,7 @@ export class MessageRecords {
       id:row.id, sender_user_id:row.sender_user_id, display_name:row.display_name,
       preview:rowPreview(row).replace(/\s+/g, ' ').slice(0, 160),
     }));
-    const participants = this.db.prepare(`
+    const participants = prepared(this.db,`
       SELECT m.sender_user_id, m.sender_source_id, m.conversation_id, u.username, a.avatar_variant, b.binding_id,
         COALESCE(m.sender_display_name, u.display_name, m.sender_user_id) AS display_name
       FROM messages m JOIN users u ON u.id=m.sender_user_id
@@ -570,9 +575,9 @@ export class MessageRecords {
   }
   private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>, loaded?:HistoryFacts):ChatMessage {
     const {id}=m;
-    const u=loaded ?? this.db.prepare('SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
-    const delegation=loaded && !loaded.has_delegation ? undefined : this.db.prepare('SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
-    const deletedWork=m.sender_type==='agent' && (loaded ? loaded.deleted_work : this.db.prepare(`SELECT 1 FROM deleted_agent_work_links w
+    const u=loaded ?? prepared(this.db,'SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
+    const delegation=loaded && !loaded.has_delegation ? undefined : prepared(this.db,'SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
+    const deletedWork=m.sender_type==='agent' && (loaded ? loaded.deleted_work : prepared(this.db,`SELECT 1 FROM deleted_agent_work_links w
       JOIN agent_profiles a ON a.agent_id=w.agent_id AND a.work_mode='global'
       WHERE w.agent_id=? AND w.kind='message' AND w.target_id=?`).get(u.username.slice(6),id));
     const updateWait=this.ports.messageWait?.(id, loaded && !!loaded.has_relay),permissions:ChatPermission[]=JSON.parse(m.permission_request_json??'[]');
@@ -585,7 +590,7 @@ export class MessageRecords {
         ...(m.sender_source_id ? {avatar_id:externalAvatarId(`external:${m.conversation_id}:${m.sender_source_id}`)} : {})},
       ...(deletedWork ? {work_record_deleted:true} : {}),
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
-      ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
+      ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(prepared(this.db,'SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
       ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
       ...(m.attachment_annotation_json
         ? (() => {
@@ -603,9 +608,9 @@ export class MessageRecords {
       reply_process:JSON.parse(m.reply_process_json??'[]'),permission_requests:permissions,
       token_usage:JSON.parse(m.token_usage_json??'null'),system_notice:JSON.parse(m.system_notice_json??'null'),interaction_reply:publicSnapshot(m.interaction_reply_json),
     };
-    if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
+    if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : prepared(this.db,'SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
-    const proposals = loaded && !loaded.has_proposals ? [] : this.db.prepare(
+    const proposals = loaded && !loaded.has_proposals ? [] : prepared(this.db,
       `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
        FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
     ).all(id) as unknown as Array<{
@@ -629,7 +634,7 @@ export class MessageRecords {
         created_source_id: row.created_source_id,
       }));
     }
-    const credRows = loaded && !loaded.has_credentials ? [] : this.db.prepare(
+    const credRows = loaded && !loaded.has_credentials ? [] : prepared(this.db,
       `SELECT r.*, k.key_id AS live_key_id, k.public_key AS live_public_key
        FROM credential_requests r
        LEFT JOIN node_credential_keys k ON k.node_id=r.node_id AND k.owner_id=r.owner_id
@@ -692,9 +697,8 @@ export class MessageRecords {
     if (old) return this.message(old.id);
     const id = randomUUID().replaceAll("-", "");
     const at = extra.created_at ?? now();
-    const sourceAgent=type==='agent'?(this.db.prepare("SELECT agent_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE u.id=?").get(sender) as MessageAgent|undefined):undefined;
-    const insertResult = this.db
-      .prepare(
+    const sourceAgent=type==='agent'?(prepared(this.db,"SELECT agent_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE u.id=?").get(sender) as MessageAgent|undefined):undefined;
+    const insertResult = prepared(this.db,
         `INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,lifecycle_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
@@ -712,7 +716,7 @@ export class MessageRecords {
         extra.timezone ?? null,
         sourceAgent?lifecycle(this.db,sourceAgent.agent_id).revision:null,
       );
-    const convRow = this.db.prepare('SELECT * FROM conversations WHERE id=?').get(cId) as Record<string, unknown> | undefined;
+    const convRow = prepared(this.db,'SELECT * FROM conversations WHERE id=?').get(cId) as Record<string, unknown> | undefined;
     if (
       type === 'agent' &&
       !extra.thread_root_id &&
@@ -728,15 +732,14 @@ export class MessageRecords {
     if (!extra.thread_root_id) {
       const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
       const stickerPreview = extra.sticker ? formatStickerPreview(extra.sticker, 'zh') : '';
-      this.db
-        .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
+      prepared(this.db,"UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
         .run(sanitizedPreview.slice(0, 120) || stickerPreview || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
     }
     if (extra.sticker) {
-      this.db.prepare("UPDATE messages SET sticker_json=? WHERE id=?").run(JSON.stringify(extra.sticker), id);
+      prepared(this.db,"UPDATE messages SET sticker_json=? WHERE id=?").run(JSON.stringify(extra.sticker), id);
     }
     if (extra.task_cards?.length) {
-      this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
+      prepared(this.db,"UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
     }
     if (!isInternalThread && !extra.skipThreadDelivery) {
       const externalPeer = isExternalPeerInboundMessage(
@@ -747,8 +750,7 @@ export class MessageRecords {
         extra.provider_facts?.context_only === true,
         id,
       ) ? 1 : 0;
-      this.db
-        .prepare(
+      prepared(this.db,
           "UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND (user_id!=? OR ?=1)",
         )
         .run(cId, sender, externalPeer);
@@ -783,7 +785,12 @@ export class MessageRecords {
       status='completed';
       this.db.prepare("UPDATE messages SET delivery_status='completed' WHERE id=?").run(id);
     }
-    if (extra.trackReceipts) this.db.prepare(`
+    // Local human-only DMs cannot have provider, PA, group-thread or Agent exceptions.
+    if (extra.trackReceipts && convRow?.type === 'direct' && convRow.external_source == null && !this.hasAgentMember(cId)) {
+      prepared(this.db,`INSERT INTO message_receipts(message_id,recipient_id)
+        SELECT ?,p.user_id FROM conversation_participants p JOIN users u ON u.id=p.user_id
+        WHERE p.conversation_id=? AND p.user_id<>? AND u.username NOT LIKE 'agent:%'`).run(id,cId,sender);
+    } else if (extra.trackReceipts) prepared(this.db,`
       INSERT INTO message_receipts(message_id,recipient_id)
       SELECT ?,p.user_id FROM conversation_participants p
       JOIN conversations c ON c.id=p.conversation_id

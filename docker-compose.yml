@@ -27,6 +27,7 @@ services:
       IM_USAGE_ALLOW_PRIVATE_HTTP: "${IM_USAGE_ALLOW_PRIVATE_HTTP:-0}"
       IM_USAGE_ACCEPT_TOKEN: "${IM_USAGE_ACCEPT_TOKEN:-}"
       IM_TRUSTED_PROXY: "${IM_TRUSTED_PROXY:-}"
+      IM_SHARED_EGRESS_IPS: "${IM_SHARED_EGRESS_IPS:-}"
     volumes:
       - crewden-data:/data
 

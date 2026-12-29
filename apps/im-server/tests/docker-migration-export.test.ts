@@ -709,6 +709,7 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     expect(readme).not.toContain(adminPassword);
 
     const compose = await readFile(join(migRoot, "docker-compose.yml"), "utf8");
+    expect(compose).toContain('IM_SHARED_EGRESS_IPS: "${IM_SHARED_EGRESS_IPS:-}"');
     expect(compose).not.toContain("IM_REGISTRATION_MODE");
     expect(compose).not.toContain(":latest");
     expect(compose.match(/image: .*CREWDEN_IM_IMAGE:\?/g)).toHaveLength(2);

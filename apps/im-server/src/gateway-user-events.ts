@@ -243,7 +243,7 @@ export class UserEvents {
     }
     if (!eligibleBrowsers.length) return;
     const outbound =
-      frame.data && frame.event_type !== 'user.profile_updated'
+      frame.data && frame.event_type !== 'message.delta' && frame.event_type !== 'user.profile_updated'
         ? { ...frame, data: attachHumanAvatars(db, frame.data) }
         : frame;
     const hints = projectBroadcastNotificationHints(db, [...new Set(eligibleBrowsers.map((b) => b.userId))], frame, {

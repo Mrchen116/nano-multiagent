@@ -18,7 +18,7 @@ import type { AgentConfigUpdatedEvent } from './control.js';
 import { reportAgentDeletion, reportOrphanIncompleteDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
-import { accountEnabled, ownerAccount, agentAvailable } from './identity.js';
+import { ownerEnabled, agentAvailable } from './identity.js';
 import { isTrustedBrowserOrigin } from './server.js';
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
@@ -114,7 +114,7 @@ export class Gateway {
         ctx.usageFacts?.chatEnd(agent, message, outcome, error, elapsed),
       workerPermissions: ctx.messaging?.workerPermissions,
       requireAgent: (connection, id) => {
-        const agent = this.requireAgent(connection, id);
+        const agent = this.requireAgent(connection, id, 'stream');
         return { agent_id: agent.agent_id, work_mode: agent.work_mode };
       },
       requirePersonalConversation: (agentId, cid) => {
@@ -132,7 +132,7 @@ export class Gateway {
       wakePersonalEvent: (eventId) => ctx.messaging.wakePersonalEvent(eventId),
       onThreadReply: (messageId) => ctx.threadTitles?.onThreadReply(messageId),
       deliverRelays: (relays) => ctx.messaging.deliverRelays(relays),
-    });
+    }, ctx.messaging?.commits);
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
     const runtimeReads = new Map<string, { connection: Connection; read: Promise<TaskExecutionState> }>();
@@ -195,7 +195,7 @@ export class Gateway {
       !!r &&
       r.owner_id === c.owner_id &&
       r.node_epoch === c.node_epoch &&
-      accountEnabled(ownerAccount(this.ctx.db, r.owner_id))
+      ownerEnabled(this.ctx.db, r.owner_id)
     );
   }
   write(socket: WebSocket, frame: Row) {
@@ -362,11 +362,15 @@ export class Gateway {
   }
   validBrowserSessionIds(sessionIds: string[]): Set<string> {
     if (!sessionIds.length) return new Set();
+    const single = sessionIds.length === 1;
+    const match = single ? '= ?' : 'IN (SELECT value FROM json_each(?))';
     return new Set(
       all(
         this.ctx.db,
-        "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND u.membership_status='active'",
-        JSON.stringify(sessionIds),
+        `SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id
+          WHERE s.session_id ${match} AND s.revoked=0 AND s.epoch=u.auth_epoch
+            AND s.expires_at>? AND u.membership_status='active'`,
+        single ? sessionIds[0] : JSON.stringify(sessionIds),
         Math.floor(Date.now() / 1000),
       ).map((r) => String(r.session_id)),
     );
@@ -621,10 +625,11 @@ export class Gateway {
     if (type === 'agent.config.boundary') return ack(recordConfigBoundary(this, c, p));
     fail(400, 'unsupported_message_type');
   }
-  requireAgent(c: Connection, id: string): Row {
+  requireAgent(c: Connection, id: string, projection: 'stream' | 'full' = 'full'): Row {
+    const fields = projection === 'stream' ? 'agent_id,work_mode,space_id,is_stale,owner_id' : '*';
     const a = one(
       this.ctx.db,
-      'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0',
+      `SELECT ${fields} FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0`,
       id,
       c.node_id,
       c.owner_id,

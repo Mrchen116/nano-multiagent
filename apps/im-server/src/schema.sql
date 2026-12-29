@@ -563,7 +563,10 @@ CREATE INDEX IF NOT EXISTS relay_tasks_active_node
 ON relay_tasks(target_node_id,message_id,conversation_id,status)
 WHERE status IN ('queued','sent','accepted');
 CREATE INDEX IF NOT EXISTS relay_tasks_message ON relay_tasks(message_id,status);
-CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(message_id,event_type);
+-- Only message creation is looked up by type. Keep the latest index for the
+-- watchdog and FK lookups, without indexing every delta twice by message.
+CREATE INDEX IF NOT EXISTS conversation_events_created ON conversation_events(message_id) WHERE event_type='message.created';
+DROP INDEX IF EXISTS conversation_events_message;
 CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(message_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
 CREATE INDEX IF NOT EXISTS profiles_by_owner ON agent_profiles(owner_id,agent_id);

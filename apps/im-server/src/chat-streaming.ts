@@ -5,7 +5,7 @@ import { MessageRecords, withHumanApproval, type MessageEventFrame, type StreamM
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { threadRootOrFail } from './threads.js';
 import { fail, transaction } from './context.js';
-import { DeltaCommits } from './delta-commits.js';
+import { ChatCommits } from './chat-commits.js';
 
 export interface ChatConnection {node_id:string; owner_id:string; node_epoch:number}
 interface Ports<C extends ChatConnection> {
@@ -31,10 +31,8 @@ interface Ports<C extends ChatConnection> {
 }
 /** Apply authenticated stream facts without owning transport or the application container. */
 export class ChatStreaming<C extends ChatConnection> {
-  private readonly commits: DeltaCommits;
-  constructor(private readonly db:DatabaseSync,private readonly records:MessageRecords,private readonly ports:Ports<C>) {
-    this.commits = new DeltaCommits(db, frame => ports.publishCommitted(frame));
-  }
+  constructor(private readonly db:DatabaseSync,private readonly records:MessageRecords,private readonly ports:Ports<C>,
+    private readonly commits = new ChatCommits(db)) {}
 
   /** Preserve frame order when leaving a stream or shutting down the gateway. */
   flush(): void {
@@ -47,8 +45,12 @@ export class ChatStreaming<C extends ChatConnection> {
     if (p.kind !== 'message_delta') fail(400, 'invalid_message');
     return this.commits.enqueue(bytes ?? Buffer.byteLength(JSON.stringify(value)), () => {
       validateConnection();
-      return this.append(c, p);
-    }, {kind:p.kind,run_id:p.run_id,message_id:p.message_id});
+      const frame = this.append(c, p);
+      return () => {
+        if (frame) this.ports.publishCommitted(frame);
+        return {kind:p.kind,run_id:p.run_id,message_id:p.message_id};
+      };
+    });
   }
 
   private append(c: C, p: Extract<ChatStreamFact,{kind:'message_delta'}>): MessageEventFrame | undefined {
