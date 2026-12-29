@@ -261,9 +261,11 @@ describe('IM Server Event Sources Reliability (feat-1248)', () => {
       const statuses = [c1.statusCode, c2.statusCode].sort();
       expect(statuses).toEqual([200, 409]);
 
-      // Muted fallback service card upsert: never relays to Agent Inbox, updates in place on recovery.
+      // Muted fallback service card upsert through full Gateway.handle() dispatch: never relays to Agent Inbox, updates in place on recovery.
       const beforeRelayCount = sentFrames.filter(f => f.type === 'relay.message').length;
-      const up1 = await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.service_card.upsert', {
+      const up1 = await app.im.gateway.handle(nodeConn, 'event_source.service_card.upsert', {
+        request_id: 'req-sc-1',
+        node_id: 'node-a',
         card_key: 'agent:pa-a:source:es:inc-42',
         agent_id: 'pa-a',
         source_id: sourceId,
@@ -274,7 +276,9 @@ describe('IM Server Event Sources Reliability (feat-1248)', () => {
         reason_code: 'llm_unavailable',
         settings_path: '/settings/agents/pa-a?view=events',
       });
-      const up2 = await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.service_card.upsert', {
+      const up2 = await app.im.gateway.handle(nodeConn, 'event_source.service_card.upsert', {
+        request_id: 'req-sc-2',
+        node_id: 'node-a',
         card_key: 'agent:pa-a:source:es:inc-42',
         agent_id: 'pa-a',
         source_id: sourceId,

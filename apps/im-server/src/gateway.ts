@@ -593,7 +593,8 @@ export class Gateway {
       type === 'event_source.status' ||
       type === 'event.delivery.ack' ||
       type === 'event.recent_report' ||
-      type === 'event_source.proposal.create'
+      type === 'event_source.proposal.create' ||
+      type === 'event_source.service_card.upsert'
     ) {
       if (!this.eventSourceHandler) fail(400, 'event source control unavailable');
       return this.eventSourceHandler(c, type, p);
