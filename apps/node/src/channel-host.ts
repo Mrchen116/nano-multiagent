@@ -22,6 +22,7 @@ import {
 } from '@nano/personal-assistant';
 import { type AgentConfiguration, type GmailEventSourceConfig } from '@nano/product-contracts';
 import { createLocalPluginRuntime } from './event-plugin-host.js';
+import { gcManagedArtifacts } from './event-plugin-artifacts.js';
 import { mergeCliEnvironment } from '@nano/cli-runtime';
 import { type NodeConfigurationFile } from './configuration.js';
 import { type RelaySession } from './relay-session.js';
@@ -149,6 +150,8 @@ export function createChannelHost(options: ChannelOptions) {
     purgeSource: async ({ agentId, sourceId }) => {
       eventInbox.purgeSource(agentId, sourceId);
       await rm(join(eventSourceStateRoot, sourceId), { recursive: true, force: true });
+      const agentHome = agents.find((agent) => agent.agentId === agentId)?.agentHome ?? join(home, 'agents', agentId);
+      await gcManagedArtifacts(agentHome, managedEventSources.activeArtifactDigests(agentId)).catch(() => {});
     },
     onEvent: async (source, event) =>
       options.globalProduct.ingestExternalEvent({

@@ -75,7 +75,6 @@ function buildSummaryItems(
 ): { label: string; value: string }[] {
   const items: { label: string; value: string }[] = [
     { label: '类型', value: sourceTypeLabel(draft.source_type) },
-    { label: '名称', value: draft.display_name },
   ];
   if (action === 'disable' || action === 'delete') {
     items.push({ label: '操作', value: action === 'disable' ? '停用事件源' : '永久删除事件源' });
@@ -282,6 +281,7 @@ export class EventSourceProposals {
         );
         if (!target) fail(404, 'event_source_not_found');
         if (target.source_type !== sourceType) fail(422, 'source_type_immutable');
+        if (target.source_type !== 'local_plugin') fail(422, 'fault_repair_requires_local_plugin');
         const statusRow = one(db, 'SELECT incident_id, health_phase, runtime_state FROM agent_event_source_status WHERE source_id=?', target.source_id);
         const activeIncident = statusRow && statusRow.incident_id === faultIncidentId
           && (statusRow.health_phase === 'paused_error' || statusRow.health_phase === 'auth_expired'

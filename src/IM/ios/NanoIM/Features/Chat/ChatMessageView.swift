@@ -1335,17 +1335,26 @@ struct ChatEventSourceProposalCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else if !proposal.summary_items.isEmpty {
+                let filtered = proposal.summary_items.filter { item in
+                    !((item.label == "名称" || item.label == "Name") && item.value.trimmingCharacters(in: .whitespacesAndNewlines) == proposal.display_name.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                let isTech: (ChatEventSourceProposalItem) -> Bool = { item in
+                    ["启动命令", "启动参数", "工作目录", "Command", "Args", "Working directory"].contains(item.label)
+                }
+                let humanItems = filtered.filter { !isTech($0) }
+                let primaryItems = Array(humanItems.prefix(3))
+                let extraItems = Array(humanItems.dropFirst(3)) + filtered.filter { isTech($0) }
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(proposal.summary_items.prefix(3).enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(primaryItems.enumerated()), id: \.offset) { _, item in
                         HStack(alignment: .top, spacing: 8) {
                             Text(item.label).font(.caption).foregroundStyle(NanoTheme.muted).frame(width: 72, alignment: .leading)
                             Text(item.value).font(.caption).foregroundStyle(NanoTheme.ink).textSelection(.enabled)
                         }
                     }
-                    if proposal.summary_items.count > 3 {
+                    if !extraItems.isEmpty {
                         DisclosureGroup(L("查看技术细节", "Technical details")) {
                             VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(proposal.summary_items.dropFirst(3).enumerated()), id: \.offset) { _, item in
+                                ForEach(Array(extraItems.enumerated()), id: \.offset) { _, item in
                                     HStack(alignment: .top, spacing: 8) {
                                         Text(item.label).font(.caption2).foregroundStyle(NanoTheme.muted).frame(width: 72, alignment: .leading)
                                         Text(item.value).font(.caption2).foregroundStyle(NanoTheme.ink).textSelection(.enabled)

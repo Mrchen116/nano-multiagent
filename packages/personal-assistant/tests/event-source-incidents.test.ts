@@ -244,14 +244,61 @@ describe('EventSourceIncidentStore & ManagedEventSources storm protection', () =
       const b = inbox.selectFairWakeBatch('a1', { nowMs: nowMs + i * 1_000, maxPerSource: 3 });
       if (i < 3) {
         expect(b.events.some(e => e.source_id === 's2')).toBe(true);
-        inbox.recordWakeDispatched('a1', b.selectedSourceIds, b.maxSeq, nowMs + i * 1_000);
+        inbox.recordWakeDispatched(
+          'a1',
+          b.selectedSourceIds,
+          b.maxSeq,
+          nowMs + i * 1_000,
+          b.events.map(e => e.event_id),
+        );
       } else {
         expect(b.events.filter(e => e.source_id === 's2')).toHaveLength(0);
         expect(b.deferredByQuota).toBe(true);
       }
     }
+    // Sibling source s3 arrives with a higher seq while s2's 4th event is still deferred:
+    // dispatching s3 must NOT advance a global watermark that permanently drops s2's lower-seq event!
+    inbox.ingest({
+      agent_id: 'a1',
+      source_id: 's3',
+      source_name: 'S3',
+      source_type: 'webhook',
+      external_event_id: 'sibling-higher-seq',
+      delivery_mode: 'immediate_wake',
+      title: 'Sibling',
+      summary: 'higher seq',
+    });
+    const bSibling = inbox.selectFairWakeBatch('a1', { nowMs: nowMs + 4_000, maxPerSource: 3 });
+    expect(bSibling.events.map(e => e.source_id)).toEqual(['s3']);
+    inbox.recordWakeDispatched('a1', bSibling.selectedSourceIds, bSibling.maxSeq, nowMs + 4_000, bSibling.events.map(e => e.event_id));
+
     const batchAfter5m = inbox.selectFairWakeBatch('a1', { nowMs: nowMs + 6 * 60_000, maxPerSource: 3 });
-    expect(batchAfter5m.events.some(e => e.source_id === 's2')).toBe(true);
+    expect(batchAfter5m.events.some(e => e.source_id === 's2' && e.external_event_id === 'noisy-3')).toBe(true);
+
+    // 25-item overlapping pagination dedupe + scope_generation isolation (M1-R6)
+    const page1 = Array.from({ length: 15 }, (_, idx) => ({
+      external_event_id: `pg-${idx + 1}`,
+      delivery_mode: 'silent_inbox' as const,
+      title: `Item ${idx + 1}`,
+    }));
+    const page2Overlap = Array.from({ length: 15 }, (_, idx) => ({
+      external_event_id: `pg-${idx + 11}`,
+      delivery_mode: 'silent_inbox' as const,
+      title: `Item ${idx + 11}`,
+    }));
+    inbox.commitPollBatch({
+      agent_id: 'a1', source_id: 's-page', source_name: 'Paged', source_type: 'local_plugin',
+      scope_generation: 1, cursor: 'c1', coverage_complete: false, covered_through: new Date(nowMs).toISOString(), events: page1,
+    });
+    const r2 = inbox.commitPollBatch({
+      agent_id: 'a1', source_id: 's-page', source_name: 'Paged', source_type: 'local_plugin',
+      scope_generation: 1, cursor: 'c2', coverage_complete: true, covered_through: new Date(nowMs + 1000).toISOString(), events: page2Overlap,
+    });
+    expect(r2.outcomes.filter(o => o.deduped)).toHaveLength(5);
+    expect(r2.outcomes.filter(o => !o.deduped)).toHaveLength(10);
+    const p1 = inbox.list('a1', { source_id: 's-page', status: 'all', limit: 20 });
+    const p2 = inbox.list('a1', { source_id: 's-page', status: 'all', limit: 20, cursor: p1.next_cursor ?? undefined });
+    expect(p1.events.length + p2.events.length).toBe(25);
 
     inbox.close();
   });

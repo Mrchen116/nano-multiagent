@@ -179,6 +179,30 @@ export class EventInboxStore {
       CREATE INDEX IF NOT EXISTS idx_event_wake_log_agent_time ON event_wake_log(agent_id, woken_at);
     `);
     this.migrateScopeGeneration();
+    this.migrateWokenAt();
+  }
+
+  private migrateWokenAt(): void {
+    const cols = this.db.prepare('PRAGMA table_info(external_events)').all() as { name: string }[];
+    if (cols.some(col => col.name === 'woken_at')) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec('ALTER TABLE external_events ADD COLUMN woken_at INTEGER');
+      // Preserve legacy agent-wide watermark so pre-migration already-woken events are never re-woken.
+      this.db.exec(`
+        UPDATE external_events
+        SET woken_at = ingested_at
+        WHERE woken_at IS NULL
+          AND EXISTS (
+            SELECT 1 FROM event_wakes w
+            WHERE w.agent_id = external_events.agent_id AND external_events.seq <= w.watermark
+          )
+      `);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   private migrateScopeGeneration(): void {
@@ -434,9 +458,9 @@ export class EventInboxStore {
     const wm = this.wakeWatermark(agentId);
     const rows = this.db.prepare(`
       SELECT * FROM external_events
-      WHERE agent_id=? AND status='unread' AND delivery_mode='immediate_wake' AND seq>?
+      WHERE agent_id=? AND status='unread' AND delivery_mode='immediate_wake' AND woken_at IS NULL
       ORDER BY seq ASC LIMIT 100
-    `).all(agentId, wm) as unknown as RawRow[];
+    `).all(agentId) as unknown as RawRow[];
     if (rows.length === 0) {
       return { events: [], selectedSourceIds: [], maxSeq: wm, deferredByQuota: false, retryAfterMs: null };
     }
@@ -534,10 +558,24 @@ export class EventInboxStore {
     };
   }
 
-  /** Record a dispatched wake batch against per-source sliding window quotas and advance watermark. */
-  recordWakeDispatched(agentId: string, sourceIds: readonly string[], maxSeq: number, nowMs = Date.now()): void {
+  /** Record a dispatched wake batch against per-source sliding window quotas and mark exact events as woken. */
+  recordWakeDispatched(
+    agentId: string,
+    sourceIds: readonly string[],
+    maxSeq: number,
+    nowMs = Date.now(),
+    eventIds?: readonly string[],
+  ): void {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (eventIds && eventIds.length > 0) {
+        const mark = this.db.prepare('UPDATE external_events SET woken_at=? WHERE agent_id=? AND event_id=?');
+        for (const eventId of eventIds) mark.run(nowMs, agentId, eventId);
+      } else {
+        this.db.prepare(
+          'UPDATE external_events SET woken_at=? WHERE agent_id=? AND delivery_mode=\'immediate_wake\' AND woken_at IS NULL AND seq<=?',
+        ).run(nowMs, agentId, maxSeq);
+      }
       this.advanceWakeWatermark(agentId, maxSeq);
       const insert = this.db.prepare('INSERT INTO event_wake_log(agent_id, source_id, woken_at) VALUES(?, ?, ?)');
       for (const sourceId of new Set(sourceIds)) {

@@ -713,6 +713,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
   let inbox!: InboxStore;
   let eventInbox!: EventInboxStore;
   let managedEventSources!: ManagedEventSources;
+  let managedEventSourcesSeeded: Promise<void> = Promise.resolve();
   let paRuntime!: PersonalAssistantRuntime<ProactiveCoordinator>;
   let globalAgent!: GlobalAgent;
   let proactive!: ProactiveCoordinator;
@@ -818,7 +819,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         onError: error => console.error(`[${logPrefix}-event-sources-error]`, error),
       });
       if (diagnosticSources.length > 0) {
-        void managedEventSources.reconcile({
+        managedEventSourcesSeeded = managedEventSources.reconcile({
           request_id: 'eval-seed',
           node_id: params.identity.nodeId,
           owner_id: params.identity.ownerId,
@@ -984,6 +985,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     appServer: params.appServer,
     includeMcpTools: params.includeMcpTools ?? Boolean(params.appServer),
   });
+  await managedEventSourcesSeeded;
 
   const advanceLogicalClock = async (
     targetMs: number,

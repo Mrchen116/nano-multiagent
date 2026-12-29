@@ -5,7 +5,7 @@
 ## 1. 变更范围与前置前提
 
 - **旧状态**：旧版节点在 `event-sources.sqlite3` 中按动态 `report.code` 记录 `alert_state`、无跨重启单调 `observed_seq`；`event-inbox.sqlite3` 无 `poll_cursors` 表与 `scope_generation` 列；旧版运行中的 DSH / CLI 队列可能残留未消费的 `event-source-diagnostic` 诊断消息；旧版节点在 `node.register.capabilities` 中未声明 `event_source_poll_v1`；存量 `local_plugin` 可能指向用户工作区 `./event-plugins/` 下的常驻脚本。
-- **目标状态**：IM 服务端与节点均已升级至包含 `feat-1248` 的版本；IM 数据库已完成幂等迁列（补齐 `agent_event_sources`、`agent_event_source_status`、`event_source_proposals` 新列并新建 `event_source_service_cards` 表）；节点数据库已完成幂等迁列（`event-sources.sqlite3` 补齐故障期 `incident_id` / `agent_notified_at` / `fallback_card_sent_at` 与 `observed_seq`；`event-inbox.sqlite3` 补齐 `scope_generation` 列并新建 `poll_cursors` 表）；重启后旧 `event-source-diagnostic` 残留排队项被按 channel 精准过滤且同批真人/业务消息无损保留；节点上报 `capabilities.event_source_poll_v1 = true`，灰度窗口内 IM 侧主动拦截未升级旧节点上的受管 `poll` 创建与下发。
+- **目标状态**：IM 服务端与节点均已升级至包含 `feat-1248` 的版本；IM 数据库已完成幂等迁列（补齐 `agent_event_source_status`、`event_source_proposals` 新列并新建 `event_source_service_cards` 表）；节点数据库已完成幂等迁列（`event-sources.sqlite3` 补齐故障期 `incident_id` / `agent_notified_at` / `fallback_card_sent_at` 与 `observed_seq`；`event-inbox.sqlite3` 补齐 `scope_generation` / `woken_at` 列并新建 `poll_cursors` 表）；重启后旧 `event-source-diagnostic` 残留排队项被按 channel 精准过滤且同批真人/业务消息无损保留；节点上报 `capabilities.event_source_poll_v1 = true`，灰度窗口内 IM 侧主动拦截未升级旧节点上的受管 `poll` 创建与下发。
 - **适用范围**：托管 IM 服务端（`apps/im-server`）与已启用外部事件源的全局模式用户节点（`apps/node`）。
 - **必须具备的前提**：先完成 `feat-1248` 合入后的同版 IM Server 与 Node 构建及隔离环境功能/幂等/恢复验收，再安排线上升级。
 - **重复执行防重判据**：将每次部署的 `unit_id`、`commit_sha`、目标环境、备份路径与核对结果写入受保护本地部署记录；重入时先查本地部署记录与目标库 schema 版本/节点上报 `event_source_poll_v1`，若目标环境已处于同版或更高版本且已完成迁列，直接跳过备份与迁移步骤，仅做只读健康核对。
@@ -16,7 +16,7 @@
    - 记录当前在线节点的活跃事件源数量、待决提案数量与受影响 Agent ID（写入受保护本地部署日志，不入仓）。
    - 对 IM 主库与目标节点 `~/.nanoassistant/` 下的 `event-sources.sqlite3`、`event-inbox.sqlite3` 做停写前副本备份。
 2. **先升 IM 服务端，再停旧节点、启新节点**：
-   - 升级并重启 `apps/im-server`（幂等补齐 `agent_event_sources`、`agent_event_source_status`、`event_source_proposals` 列并新建 `event_source_service_cards` 表；灰度期自动凭 `node.register.capabilities.event_source_poll_v1` 保护尚未升级的旧节点）。
+   - 升级并重启 `apps/im-server`（幂等补齐 `agent_event_source_status`、`event_source_proposals` 列并新建 `event_source_service_cards` 表；灰度期自动凭 `node.register.capabilities.event_source_poll_v1` 保护尚未升级的旧节点）。
    - 优雅停止旧版节点进程（确认旧 `local_plugin` 子进程组全部退出，无孤儿监听）。
    - 启动新版节点进程：启动自动执行 `event-sources.sqlite3` 与 `event-inbox.sqlite3` 幂等迁列，注册 `event_source_poll_v1: true`，并在恢复公开队列时通过 `agent.inbox.remove()` 按 `channel === 'event-source-diagnostic'` 自动过滤历史积压诊断，**零强搬存量 `./event-plugins/` 脚本、零自动改写授权或凭据**。
 3. **受影响存量脚本处置**：

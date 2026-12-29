@@ -193,6 +193,79 @@ describe("AgentEventSourcesPanel & EventSourceProposalCard", () => {
     expect(screen.getByTestId("event-source-gap-es-paused")).toBeInTheDocument();
   });
 
+  it("edits a managed poll local_plugin without requiring command and preserves managed artifact fields", async () => {
+    const managedSource = {
+      source_id: "es-managed-1",
+      agent_id: "pa-1",
+      node_id: "node-1",
+      source_type: "local_plugin" as const,
+      display_name: "Feed Watcher",
+      enabled: true,
+      config: {
+        runtime: "node",
+        entry_filename: "poll.mjs",
+        artifact_ref: "stage:stg_1",
+        artifact_digest: "a".repeat(64),
+        poll_interval_seconds: 15,
+        summary_note: "每 15 秒检查",
+      },
+      secret_configured: false,
+      source_revision: 1,
+      secret_revision: 0,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+      observed: { runtime_state: "running" as const, health_phase: "healthy" as const, observed_revision: 1, rejected_count: 0 },
+    };
+    vi.mocked(api.listAgentEventSources).mockResolvedValue({
+      agent_id: "pa-1", node_id: "node-1", node_online: true, capabilities: { gmail_oauth_configured: false },
+      sources: [managedSource],
+    });
+    vi.mocked(api.updateAgentEventSource).mockResolvedValue({ source: managedSource });
+
+    renderWithProviders(<AgentEventSourcesPanel agentId="pa-1" nodeStatus="online" />);
+    await waitFor(() => expect(screen.getByTestId("event-source-more-es-managed-1")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("event-source-more-es-managed-1"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /edit|编辑/i }));
+    fireEvent.click(screen.getByTestId("event-source-modal-submit"));
+
+    await waitFor(() => expect(api.updateAgentEventSource).toHaveBeenCalledWith(
+      "pa-1",
+      "es-managed-1",
+      expect.objectContaining({
+        config: expect.objectContaining({
+          runtime: "node",
+          entry_filename: "poll.mjs",
+          artifact_digest: "a".repeat(64),
+          poll_interval_seconds: 15,
+        }),
+      }),
+    ));
+  });
+
+  it("preserves summary_note in top 3 items while filtering duplicate Name on ordinary proposal card", () => {
+    renderWithProviders(
+      <EventSourceProposalCard
+        proposal={{
+          proposal_id: "esp-ord-1",
+          agent_id: "pa-1",
+          action: "create",
+          source_type: "local_plugin",
+          display_name: "Feed Watcher",
+          summary_items: [
+            { label: "类型", value: "节点本地监听 (Local Plugin)" },
+            { label: "名称", value: "Feed Watcher" },
+            { label: "检查频率", value: "每 15 秒" },
+            { label: "启动命令", value: "node poll.mjs" },
+            { label: "说明", value: "发现新条目立即私聊提醒" },
+          ],
+          status: "pending",
+          expires_at: "2026-12-02T00:00:00Z",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("event-source-proposal-card-esp-ord-1")).toHaveTextContent("发现新条目立即私聊提醒");
+  });
+
   it("renders fault_repair proposal card details and muted fallback service card updates", () => {
     renderWithProviders(
       <div>

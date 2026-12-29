@@ -55,8 +55,8 @@ Classify the upstream system before writing code:
 ## 4. Stage (Zero-Credential Dry-Run) & Propose Activation
 
 1. Call `events({ action: "stage", runtime: "node" | "python3", entry_filename: "poll.mjs", script_content: "...", poll_interval_seconds?: 60, sample_cursor?: "...", sample_env?: { ... } })`:
-   - The host writes `script_content` into Agent Home `.staging/<stage_id>/<entry_filename>`, runs a **zero-credential isolated sample dry-run** (sensitive env keys like `TOKEN`/`SECRET`/`API_KEY`/`COOKIE` are blocked in `sample_env`), validates NDJSON + trailing `checkpoint`, and returns `{ ok, artifact_ref, artifact_digest, runtime, entry_filename, poll_interval_seconds, dry_run_ok, sample_events, next_cursor, coverage_complete }`.
-   - Design your script so when running with sample/mock input (e.g. a non-secret `sample_env` flag like `DRY_RUN=1` or a mock endpoint URL in `sample_env`), it exercises the exact parsing & `checkpoint` output path without real credentials.
+   - The host writes `script_content` into Agent Home `.staging/<stage_id>/<entry_filename>`, injects `NANO_EVENT_DRY_RUN=1` automatically, runs a **zero-credential isolated sample dry-run** (sensitive env keys like `TOKEN`/`SECRET`/`API_KEY`/`COOKIE` are blocked in `sample_env`), validates NDJSON + trailing `checkpoint`, and returns `{ ok, artifact_ref, artifact_digest, runtime, entry_filename, poll_interval_seconds, dry_run_ok, sample_events, next_cursor, coverage_complete }`.
+   - Check `process.env.NANO_EVENT_DRY_RUN === "1"` (or a non-secret `sample_env` payload) inside your script so the dry-run exercises your exact parsing & `checkpoint` output path without real credentials.
 2. Call `propose_event_source`:
    - `action: "create"` (or `"update"` / `"disable"` / `"delete"` with `target_source_id`)
    - `request_key`: stable idempotency key
@@ -79,7 +79,7 @@ When you receive a host diagnostic wake (`error_message` is untrusted diagnostic
    - **Script code bug / upstream response schema drift** (fixable by updating this exact source's script):
      1. Stage the fixed script with `events({ action: "stage", ... })` and verify zero-credential dry-run passes.
      2. Submit a **same-source in-place repair confirmation card** via `propose_event_source({ action: "update", target_source_id: "<failing_source_id>", request_key: "repair:<incident_id>", diagnosis_summary: "<plain-language cause>", change_summary: "<plain-language fix>", diff_preview: "<compact unified diff>", draft: { source_type: "local_plugin", display_name: "...", local_plugin: { runtime, entry_filename, artifact_ref, artifact_digest, poll_interval_seconds, summary_note } } })`.
-     3. Keep `source_type`, `secret_mode: "keep"`, `cwd`, and `scope_generation` unchanged (host rejects any widening or cross-source mutation; max 1 repair card per incident). Do **not** spam extra messages; let the owner confirm on the repair card.
+     3. Same-source repair is strictly for `local_plugin` only; the host automatically preserves existing secrets (do NOT pass `secret_mode` or secrets in `draft`), keeps `source_type`, `cwd`, and `scope_generation` unchanged, and enforces max 1 repair card per incident. Do **not** spam extra messages; let the owner confirm on the repair card.
    - **Upstream outage, auth expiry, or external environment issue**:
      - Send ONE concise, plain-language private DM to the owner (`owner_target`) explaining: what stopped working, what time window may have a coverage gap, whether the owner needs to reauthorize or wait, any immediate workaround, and a clickable `[事件源设置页](settings_url)` link (strictly in Crewden IM private DM — never in external channels or non-owner chats).
      - Never dump raw stack traces or internal infrastructure jargon.

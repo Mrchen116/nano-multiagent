@@ -278,7 +278,7 @@ External events (from Gmail, webhooks, or custom local listeners) are arrival-ti
         sample_env: { type: 'object', additionalProperties: { type: 'string' } },
       }, required: ['action'], additionalProperties: false,
     } },
-    { name: 'propose_event_source', description: 'Propose event source create/update/disable/delete on owner request (no secrets). Untainted fault turns allow only same-source update (diagnosis_summary+change_summary). Load nano-event-source-development first.', parameters: {
+    { name: 'propose_event_source', description: 'Propose event source change (no secrets). Untainted fault turns: same-source local_plugin update only. Load nano-event-source-development.', parameters: {
       type: 'object', properties: {
         action: { type: 'string', enum: ['create', 'update', 'disable', 'delete'] },
         request_key: { type: 'string' },
@@ -301,7 +301,7 @@ External events (from Gmail, webhooks, or custom local listeners) are arrival-ti
             local_plugin: {
               type: 'object',
               additionalProperties: true,
-              description: '{command,args?,poll_interval_seconds?,artifact_ref?,artifact_digest?,entry_filename?,runtime?}',
+              description: '{command?,args?,poll_interval_seconds?,artifact_ref?,artifact_digest?,entry_filename?,runtime?,summary_note?}',
             },
             gmail: {
               type: 'object',

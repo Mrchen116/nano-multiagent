@@ -1820,7 +1820,14 @@ export class CliMainRuntime {
       if (runtime === 'codex' && mode === 'steer' && slot.driver && !slot.driver.ended) {
         if (slot.activeTurn) {
           if (srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
-          if (srcInfo.isExternalEvent) slot.activeTurn.isExternalEvent = true;
+          if (srcInfo.isExternalEvent) {
+            slot.activeTurn.isExternalEvent = true;
+            if (!srcInfo.isDiagnosticWake) {
+              // Steered untrusted external_event immediately taints the turn and revokes diagnostic repair exemptions.
+              slot.activeTurn.externalEventReadTainted = true;
+              slot.activeTurn.isDiagnosticWake = false;
+            }
+          }
           const nextRoute = mergeTurnRoutes(resolveTurnRoute(slot.activeTurn), srcInfo.route);
           slot.activeTurn.route = nextRoute;
           slot.activeTurn.interactive = nextRoute === 'interactive';

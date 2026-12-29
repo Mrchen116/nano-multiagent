@@ -258,7 +258,13 @@ export class GlobalAgent {
         }),
       );
       if (submitted.accepted) {
-        this.eventInbox.recordWakeDispatched(config.agentId, batch.selectedSourceIds, batch.maxSeq, nowMs);
+        this.eventInbox.recordWakeDispatched(
+          config.agentId,
+          batch.selectedSourceIds,
+          batch.maxSeq,
+          nowMs,
+          batch.events.map(item => item.event_id),
+        );
         const lastSource = batch.selectedSourceIds[batch.selectedSourceIds.length - 1];
         if (lastSource) this.lastExternalWakeSource.set(config.agentId, lastSource);
       }
@@ -305,6 +311,12 @@ export class GlobalAgent {
     if (!pending.length) {
       clearTimeout(this.diagnosticRetryTimers.get(config.agentId));
       this.diagnosticRetryTimers.delete(config.agentId);
+      return;
+    }
+    // Check DSH/host agent health before submitting: degraded LLM skips retries and tracks 5m fallback window.
+    if (this.options.inbox.readAgentHealth?.(config.agentId)?.state === 'degraded') {
+      this.eventSources.recordLlmUnavailable(config.agentId);
+      this.scheduleDiagnosticRetry(config);
       return;
     }
     const binding = await this.options.store.lifecycle.run(config.agentId, undefined, () => this.main(config));
@@ -1872,8 +1884,6 @@ export class GlobalAgent {
         if (agentConfig?.mode !== 'global') throw new Error('External events require a global mode Agent');
         const action = String(call.args.action ?? '');
         if (action === 'sources') {
-          const activeDiag = this.activeDiagnosticTurns.get(call.agentId);
-          if (activeDiag) activeDiag.acted = true;
           const filterSourceId = typeof call.args.source_id === 'string' && call.args.source_id.trim()
             ? call.args.source_id.trim()
             : undefined;
@@ -1967,25 +1977,23 @@ export class GlobalAgent {
           if (!existing || existing.agent_id !== call.agentId) {
             throw new Error('fault_repair target source not found on this node');
           }
-          if (draftObj.source_type !== existing.source_type) {
-            throw new Error('fault_repair cannot change source_type');
+          if (existing.source_type !== 'local_plugin' || draftObj.source_type !== 'local_plugin') {
+            throw new Error('fault_repair proposals are restricted to local_plugin sources');
           }
           if (!diagnosisSummary || !changeSummary) {
             throw new Error('fault_repair requires non-empty diagnosis_summary and change_summary');
           }
-          if (existing.source_type === 'local_plugin') {
-            if (!lpDraft || !artifactDigest || typeof lpDraft.artifact_ref !== 'string' || !lpDraft.artifact_ref.trim()) {
-              throw new Error('fault_repair for local_plugin requires a staged managed artifact_ref and SHA-256 artifact_digest');
-            }
-            if (lpDraft.cwd !== undefined && lpDraft.cwd !== existing.config.cwd) {
-              throw new Error('fault_repair cannot change cwd');
-            }
-            if (lpDraft.scope_generation !== undefined && lpDraft.scope_generation !== existing.config.scope_generation) {
-              throw new Error('fault_repair cannot change scope_generation');
-            }
-            if (lpDraft.runtime !== 'node' && lpDraft.runtime !== 'python3') {
-              throw new Error('fault_repair requires controlled runtime (node or python3)');
-            }
+          if (!lpDraft || !artifactDigest || typeof lpDraft.artifact_ref !== 'string' || !lpDraft.artifact_ref.trim()) {
+            throw new Error('fault_repair for local_plugin requires a staged managed artifact_ref and SHA-256 artifact_digest');
+          }
+          if (lpDraft.cwd !== undefined && lpDraft.cwd !== existing.config.cwd) {
+            throw new Error('fault_repair cannot change cwd');
+          }
+          if (lpDraft.scope_generation !== undefined && lpDraft.scope_generation !== existing.config.scope_generation) {
+            throw new Error('fault_repair cannot change scope_generation');
+          }
+          if (lpDraft.runtime !== 'node' && lpDraft.runtime !== 'python3') {
+            throw new Error('fault_repair requires controlled runtime (node or python3)');
           }
           origin = 'fault_repair';
           faultIncidentId = trustedIncidentId;
@@ -2182,7 +2190,14 @@ export class GlobalAgent {
       if (call.method === 'worker.thread.report') return await this.reportDelegatedThread(binding, call);
       if (call.method === 'worker.thread.handback') return await this.handbackDelegatedThread(binding, call);
       if (call.method === 'send_message.context') return await this.messageContext(binding, call.args);
-      if (call.method === 'send_message' || call.method === 'send_user_message') return await this.send(binding, call, controller.signal);
+      if (call.method === 'send_message' || call.method === 'send_user_message') {
+        const sent = await this.send(binding, call, controller.signal);
+        const activeDiag = this.activeDiagnosticTurns.get(call.agentId);
+        if (activeDiag && sent && typeof sent === 'object' && (sent as { status?: unknown }).status === 'sent') {
+          activeDiag.acted = true;
+        }
+        return sent;
+      }
       throw new Error(`Unknown product method: ${call.method}`);
     } finally { this.calls.delete(call.operationId);this.callAgents.delete(call.operationId); }
   }

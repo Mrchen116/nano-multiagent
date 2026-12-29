@@ -336,7 +336,9 @@ export class HostToolSecurityGate {
 
     // 5. events(stage) & propose_event_source
     if (toolName === 'events' && args.action === 'stage') {
-      if (externalTainted) {
+      const blockedByExternal = effectiveTurn.externalEventReadTainted
+        || (effectiveTurn.isExternalEvent && !effectiveTurn.isDiagnosticWake);
+      if (blockedByExternal) {
         return {
           allow: false,
           code: 'fail_closed',

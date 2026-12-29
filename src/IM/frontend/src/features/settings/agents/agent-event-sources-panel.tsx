@@ -139,6 +139,19 @@ export function AgentEventSourcesPanel({
 
   const editModalState = (source: EventSourceView): SourceModalState => {
     const cfg = source.config ?? {};
+    const managedArtifact =
+      source.source_type === "local_plugin"
+      && typeof cfg.artifact_digest === "string"
+      && typeof cfg.runtime === "string"
+      && typeof cfg.entry_filename === "string"
+        ? {
+            runtime: cfg.runtime,
+            entry_filename: cfg.entry_filename,
+            ...(typeof cfg.artifact_ref === "string" ? { artifact_ref: cfg.artifact_ref } : {}),
+            artifact_digest: cfg.artifact_digest,
+            ...(typeof cfg.scope_generation === "number" ? { scope_generation: cfg.scope_generation } : {}),
+          }
+        : undefined;
     return {
       mode: "edit",
       editing: source,
@@ -156,6 +169,7 @@ export function AgentEventSourcesPanel({
       pollIntervalSeconds: String(cfg.poll_interval_seconds ?? 60),
       wakeKeywordsText: Array.isArray(cfg.wake_keywords) ? cfg.wake_keywords.join(", ") : "",
       wakeSendersText: Array.isArray(cfg.wake_senders) ? cfg.wake_senders.join(", ") : "",
+      managedArtifact,
     };
   };
 
@@ -190,15 +204,32 @@ export function AgentEventSourcesPanel({
           ...(state.webhookNote.trim() ? { note: state.webhookNote.trim() } : {}),
         };
       } else if (state.sourceType === "local_plugin") {
-        const command = state.command.trim();
-        if (!command) throw new Error(t("agents.eventSources.modal.pluginCommandRequired"));
-        const args = state.argsText.split("\n").map(line => line.trim()).filter(Boolean);
-        config = {
-          command,
-          args,
-          ...(state.cwd.trim() ? { cwd: state.cwd.trim() } : {}),
-          ...(state.summaryNote.trim() ? { summary_note: state.summaryNote.trim() } : {}),
-        };
+        if (state.mode === "edit" && state.managedArtifact) {
+          const interval = Math.max(15, Math.min(3600, Number.parseInt(state.pollIntervalSeconds, 10) || 60));
+          config = {
+            runtime: state.managedArtifact.runtime,
+            entry_filename: state.managedArtifact.entry_filename,
+            artifact_digest: state.managedArtifact.artifact_digest,
+            ...(state.managedArtifact.artifact_ref ? { artifact_ref: state.managedArtifact.artifact_ref } : {}),
+            ...(state.managedArtifact.scope_generation !== undefined
+              ? { scope_generation: state.managedArtifact.scope_generation }
+              : {}),
+            ...(state.command.trim() ? { command: state.command.trim() } : {}),
+            poll_interval_seconds: interval,
+            args: [],
+            ...(state.summaryNote.trim() ? { summary_note: state.summaryNote.trim() } : {}),
+          };
+        } else {
+          const command = state.command.trim();
+          if (!command) throw new Error(t("agents.eventSources.modal.pluginCommandRequired"));
+          const args = state.argsText.split("\n").map(line => line.trim()).filter(Boolean);
+          config = {
+            command,
+            args,
+            ...(state.cwd.trim() ? { cwd: state.cwd.trim() } : {}),
+            ...(state.summaryNote.trim() ? { summary_note: state.summaryNote.trim() } : {}),
+          };
+        }
         if (state.mode === "create" || state.secretMode === "replace") {
           secret = parseSecretLines(state.secretText);
         }

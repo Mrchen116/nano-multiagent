@@ -4,12 +4,18 @@ import { copyText } from "../../../clipboard";
 import { useTranslation } from "../../../i18n";
 import { listEventSourceRecent, type EventSourceView } from "./event-sources-api";
 
-export function formatEventTime(value: string | null | undefined, locale: string): string {
+export function formatEventTime(value: string | null | undefined, locale: string, withSeconds = false): string {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleString(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+    : date.toLocaleString(locale, {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(withSeconds ? { second: "2-digit" } : {}),
+      });
 }
 
 export function resolveHealthPhase(source: EventSourceView): EventSourceHealthPhase {
@@ -167,10 +173,14 @@ export function EventSourceRow({
             ) : null}
             {gap ? (
               <span className="text-amber-700" data-testid={`event-source-gap-${source.source_id}`}>
-                {t("agents.eventSources.meta.coverageGap", {
-                  from: formatEventTime(gap.from, i18n.language),
-                  to: formatEventTime(gap.to, i18n.language),
-                })}
+                {(() => {
+                  const sameMinute =
+                    formatEventTime(gap.from, i18n.language) === formatEventTime(gap.to, i18n.language);
+                  return t("agents.eventSources.meta.coverageGap", {
+                    from: formatEventTime(gap.from, i18n.language, sameMinute),
+                    to: formatEventTime(gap.to, i18n.language, sameMinute),
+                  });
+                })()}
               </span>
             ) : null}
             {phase === "reconnecting" ? (

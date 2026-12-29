@@ -20,6 +20,13 @@ export interface SourceModalState {
   pollIntervalSeconds: string;
   wakeKeywordsText: string;
   wakeSendersText: string;
+  managedArtifact?: {
+    runtime: string;
+    entry_filename: string;
+    artifact_ref?: string;
+    artifact_digest: string;
+    scope_generation?: number;
+  };
 }
 
 export interface EventSourceModalProps {
@@ -292,45 +299,86 @@ export function EventSourceModal({
 
           {modal.sourceType === "local_plugin" && (modal.mode === "edit" || advancedOpen) ? (
             <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-              <div>
-                <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-command">
-                  {t("agents.eventSources.modal.pluginCommandLabel")}
-                </label>
-                <input
-                  id="es-plugin-command"
-                  type="text"
-                  placeholder={t("agents.eventSources.modal.pluginCommandPlaceholder")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[13px] text-slate-900"
-                  value={modal.command}
-                  onChange={e => onChange(prev => (prev ? { ...prev, command: e.target.value } : prev))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-args">
-                  {t("agents.eventSources.modal.pluginArgsLabel")}
-                </label>
-                <textarea
-                  id="es-plugin-args"
-                  rows={2}
-                  placeholder="./poll.mjs"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[12px] text-slate-900"
-                  value={modal.argsText}
-                  onChange={e => onChange(prev => (prev ? { ...prev, argsText: e.target.value } : prev))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-cwd">
-                  {t("agents.eventSources.modal.pluginCwdLabel")}
-                </label>
-                <input
-                  id="es-plugin-cwd"
-                  type="text"
-                  placeholder={t("agents.eventSources.modal.pluginCwdPlaceholder")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[13px] text-slate-900"
-                  value={modal.cwd}
-                  onChange={e => onChange(prev => (prev ? { ...prev, cwd: e.target.value } : prev))}
-                />
-              </div>
+              {modal.mode === "edit" && modal.managedArtifact ? (
+                <>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] text-slate-600">
+                    <div className="font-medium text-slate-800">
+                      {modal.managedArtifact.runtime} {modal.managedArtifact.entry_filename}
+                    </div>
+                    <div className="mt-0.5 break-all font-mono text-[11px] text-slate-400">
+                      SHA-256: {modal.managedArtifact.artifact_digest.slice(0, 16)}…
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-interval">
+                      {t("agents.eventSources.modal.pollIntervalLabel")}
+                    </label>
+                    <input
+                      id="es-plugin-interval"
+                      type="number"
+                      min={15}
+                      max={3600}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] text-slate-900"
+                      value={modal.pollIntervalSeconds}
+                      onChange={e => onChange(prev => (prev ? { ...prev, pollIntervalSeconds: e.target.value } : prev))}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-note">
+                      {t("agents.eventSources.modal.webhookNoteLabel")}
+                    </label>
+                    <input
+                      id="es-plugin-note"
+                      type="text"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] text-slate-900"
+                      value={modal.summaryNote}
+                      onChange={e => onChange(prev => (prev ? { ...prev, summaryNote: e.target.value } : prev))}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-command">
+                      {t("agents.eventSources.modal.pluginCommandLabel")}
+                    </label>
+                    <input
+                      id="es-plugin-command"
+                      type="text"
+                      placeholder={t("agents.eventSources.modal.pluginCommandPlaceholder")}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[13px] text-slate-900"
+                      value={modal.command}
+                      onChange={e => onChange(prev => (prev ? { ...prev, command: e.target.value } : prev))}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-args">
+                      {t("agents.eventSources.modal.pluginArgsLabel")}
+                    </label>
+                    <textarea
+                      id="es-plugin-args"
+                      rows={2}
+                      placeholder="./poll.mjs"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[12px] text-slate-900"
+                      value={modal.argsText}
+                      onChange={e => onChange(prev => (prev ? { ...prev, argsText: e.target.value } : prev))}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-700" htmlFor="es-plugin-cwd">
+                      {t("agents.eventSources.modal.pluginCwdLabel")}
+                    </label>
+                    <input
+                      id="es-plugin-cwd"
+                      type="text"
+                      placeholder={t("agents.eventSources.modal.pluginCwdPlaceholder")}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[13px] text-slate-900"
+                      value={modal.cwd}
+                      onChange={e => onChange(prev => (prev ? { ...prev, cwd: e.target.value } : prev))}
+                    />
+                  </div>
+                </>
+              )}
               {modal.mode === "edit" ? (
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
                   <span className="block text-[12px] font-semibold text-slate-700">

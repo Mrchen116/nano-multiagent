@@ -14,10 +14,11 @@ describe('CLI runtime event-source security gates (feat-1248)', () => {
       turnId: 't-diag',
       sessionId: 's-1',
       conversationId: 'c-1',
-      inputSource: 'system',
+      inputSource: 'external_event',
       route: 'unattended',
       interactive: false,
-      isExternalEvent: false,
+      // Matches classifyInputSource('event-source-diagnostic'): isExternalEvent=true + isDiagnosticWake=true!
+      isExternalEvent: true,
       isDiagnosticWake: true,
       faultIncidentBySource: { 'es-broken': 'inc-99' },
       hasDirectOwnerRequest: false,
@@ -28,7 +29,13 @@ describe('CLI runtime event-source security gates (feat-1248)', () => {
     expect(gate.evaluate('propose_event_source', { action: 'update', target_source_id: 'es-broken' }, turn).allow).toBe(true);
     expect(gate.evaluate('propose_event_source', { action: 'update', target_source_id: 'es-other' }, turn).allow).toBe(false);
     expect(gate.evaluate('propose_event_source', { action: 'create', target_source_id: 'es-broken' }, turn).allow).toBe(false);
+    // Untainted diagnostic wake MUST allow events(action="stage") even when isExternalEvent=true!
     expect(gate.evaluate('events', { action: 'stage' }, turn).allow).toBe(true);
+
+    // Pure non-diagnostic external_event turn MUST block events(stage) and propose_event_source.
+    const extTurn: ActiveTurnContext = { ...turn, isDiagnosticWake: false, faultIncidentBySource: undefined };
+    expect(gate.evaluate('events', { action: 'stage' }, extTurn).allow).toBe(false);
+    expect(gate.evaluate('propose_event_source', { action: 'update', target_source_id: 'es-broken' }, extTurn).allow).toBe(false);
 
     const onProductCall = vi.fn(async (method: string, args: Record<string, unknown>) => {
       if (method === 'events' && args.action === 'list') {

@@ -67,9 +67,9 @@ struct AgentEventSourceItem: Codable, Sendable, Identifiable {
     var stateTitle: String {
         switch resolvedHealthPhase {
         case "disabled": return L("已停用", "Disabled")
-        case "reconnecting": return L("重连中", "Reconnecting")
+        case "reconnecting": return L("网络重连中", "Reconnecting")
         case "auth_expired": return L("需重新授权", "Reauth required")
-        case "paused_error": return L("已暂停重试", "Paused (error)")
+        case "paused_error": return L("已暂停 · 需处理", "Paused · action needed")
         case "starting": return L("启动中", "Starting")
         default: return L("运行中", "Running")
         }
@@ -336,7 +336,15 @@ struct AgentEventSourcesView: View {
                 Text(L("连续出错已暂停重试，可立即重试或在网页端/桌面端查看详情。", "Paused after repeated errors. Retry now or inspect diagnostics on Web or Desktop."))
                     .font(.caption).foregroundStyle(.red)
                 if let msg = source.observed.error_message, !msg.isEmpty {
-                    Text(msg).font(.caption2).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
+                    DisclosureGroup(L("查看诊断详情", "View diagnostics")) {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(NanoTheme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    }
+                    .font(.caption2.weight(.medium))
                 }
                 Button(L("立即重试", "Retry now")) {
                     Task { await retry(source) }

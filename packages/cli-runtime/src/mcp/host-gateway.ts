@@ -319,7 +319,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
             local_plugin: {
               type: 'object',
               additionalProperties: true,
-              description: '{command,args?,poll_interval_seconds?,artifact_ref?,artifact_digest?,entry_filename?,runtime?,summary_note?}',
+              description: '{command?,args?,poll_interval_seconds?,artifact_ref?,artifact_digest?,entry_filename?,runtime?,summary_note?}',
             },
             gmail: {
               type: 'object',

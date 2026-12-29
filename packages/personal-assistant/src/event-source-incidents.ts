@@ -202,6 +202,8 @@ export class EventSourceIncidentStore {
       );
       CREATE INDEX IF NOT EXISTS idx_source_incidents_agent ON source_incidents(agent_id, agent_notify_pending);
     `);
+    // Clear persisted tick anchors on process startup so downtime never counts toward 15m online failure budget.
+    this.db.exec('UPDATE source_incidents SET last_fail_tick_at = NULL WHERE last_fail_tick_at IS NOT NULL');
   }
 
   /** Detect host sleep-resume jumps (> 90s wall jump between ticks) and open a 60s grace window. */
@@ -210,6 +212,7 @@ export class EventSourceIncidentStore {
     this.lastTickWallMs = nowMs;
     if (jump > 90_000) {
       this.sleepGraceUntilMs = nowMs + this.sleepGraceMs;
+      this.db.exec('UPDATE source_incidents SET last_fail_tick_at = NULL WHERE last_fail_tick_at IS NOT NULL');
       return true;
     }
     return nowMs < this.sleepGraceUntilMs;
@@ -219,6 +222,7 @@ export class EventSourceIncidentStore {
   armSleepGrace(nowMs: number): void {
     this.lastTickWallMs = nowMs;
     this.sleepGraceUntilMs = nowMs + this.sleepGraceMs;
+    this.db.exec('UPDATE source_incidents SET last_fail_tick_at = NULL WHERE last_fail_tick_at IS NOT NULL');
   }
 
   isSleepGraceActive(nowMs: number): boolean {
@@ -343,10 +347,13 @@ export class EventSourceIncidentStore {
         row.gap_from = row.last_success_at ?? (row.first_failed_at ? new Date(row.first_failed_at).toISOString() : nowIso);
         row.gap_to = nowIso;
         row.gap_reason = report.code === 'cursor_reset' ? 'cursor_reset' : (row.incident_reason ?? 'interrupted');
-      } else if (report.coverageComplete === true && !hadFailure) {
+      } else if (report.coverageComplete === true) {
         row.gap_from = null;
         row.gap_to = null;
         row.gap_reason = null;
+      } else if (hadFailure && row.gap_from) {
+        // Update gap end to actual recovery time rather than leaving first_failed_at frozen.
+        row.gap_to = nowIso;
       }
 
       row.first_failed_at = null;
@@ -414,7 +421,8 @@ export class EventSourceIncidentStore {
       row.runtime_state = 'error';
       if (!sleepGrace && ctx.isOnline) {
         if (row.last_fail_tick_at !== null && nowMs > row.last_fail_tick_at) {
-          row.online_failed_ms += nowMs - row.last_fail_tick_at;
+          // Bound single-tick increment so unobserved sleep/clock jumps cannot blow the 15m budget in one step.
+          row.online_failed_ms += Math.min(nowMs - row.last_fail_tick_at, 5 * 60_000);
         }
         row.last_fail_tick_at = nowMs;
       } else {

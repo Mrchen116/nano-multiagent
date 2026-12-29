@@ -74,8 +74,15 @@ export function EventSourceProposalCard({
               ? t("agents.eventSources.proposal.confirmWebhook")
               : t("agents.eventSources.proposal.confirmPlugin");
 
-  const primaryItems = effective.summary_items.filter(item => !TECHNICAL_LABELS.test(item.label)).slice(0, 3);
-  const technicalItems = effective.summary_items.filter(item => TECHNICAL_LABELS.test(item.label));
+  const nonRedundant = effective.summary_items.filter(
+    item => !((item.label === "名称" || item.label === "Name") && item.value.trim() === effective.display_name.trim()),
+  );
+  const humanItems = nonRedundant.filter(item => !TECHNICAL_LABELS.test(item.label));
+  const primaryItems = humanItems.slice(0, 3);
+  const technicalItems = [
+    ...humanItems.slice(3),
+    ...nonRedundant.filter(item => TECHNICAL_LABELS.test(item.label)),
+  ];
   const settingsLink = `/settings/agents/${encodeURIComponent(effective.agent_id)}?view=events`;
 
   const handleConfirm = async () => {
