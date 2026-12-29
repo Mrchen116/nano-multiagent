@@ -561,6 +561,7 @@ CREATE INDEX IF NOT EXISTS relay_tasks_message ON relay_tasks(message_id,status)
 CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(message_id,event_type);
 CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(message_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
+CREATE INDEX IF NOT EXISTS profiles_by_owner ON agent_profiles(owner_id,agent_id);
 CREATE INDEX IF NOT EXISTS public_groups ON conversations(id) WHERE type='group' AND visibility='public';
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id);
 CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(sender_user_id,sender_type);
@@ -589,6 +590,7 @@ CREATE TABLE IF NOT EXISTS personal_agent_bindings (
  conversation_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, request_key TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', initial_goal TEXT, created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS pa_by_owner_user ON personal_agent_bindings(owner_user_id,agent_id);
 CREATE TABLE IF NOT EXISTS pa_binding_scopes (
  binding_id TEXT PRIMARY KEY REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
  collaboration_scope TEXT NOT NULL DEFAULT 'team' CHECK (collaboration_scope IN ('team','owner_only'))
@@ -667,9 +669,11 @@ BEGIN
  INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at,dedupe_key)
  SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at,
    CASE WHEN NEW.message_id IS NOT NULL THEN 'message:'||NEW.message_id END
- FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id
+ FROM conversation_participants cp
+ JOIN personal_agent_bindings b ON b.owner_user_id=cp.user_id
+ JOIN pa_policies p ON p.binding_id=b.binding_id
  JOIN agent_profiles a ON a.agent_id=b.agent_id
- WHERE b.status='active' AND NEW.conversation_id!=b.conversation_id
+ WHERE cp.conversation_id=NEW.conversation_id AND b.status='active' AND NEW.conversation_id!=b.conversation_id
  AND (
    NEW.message_id IS NULL
    OR NOT EXISTS (
@@ -683,7 +687,6 @@ BEGIN
  -- System-generated teardown completions (disabling an Agent or tightening collaboration scope)
  -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
  AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
- AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
  -- For a Task, sender_user_id is a storage association. A human /stop can use the Agent's row.
  AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND
     CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
@@ -695,7 +698,9 @@ BEGIN
    OR EXISTS (
      SELECT 1 FROM messages tm
      JOIN thread_follows f ON f.conversation_id=tm.conversation_id AND f.root_message_id=tm.thread_root_id AND f.following=1
-     JOIN users fu ON fu.id=f.user_id AND (fu.username='agent:'||b.agent_id OR f.user_id=b.owner_user_id)
+       -- Probe both follow keys instead of walking the thread roster once for every PA.
+       AND f.user_id IN (b.owner_user_id, (SELECT id FROM users WHERE username='agent:'||b.agent_id))
+     JOIN users fu ON fu.id=f.user_id
      WHERE tm.id=NEW.message_id)
    OR EXISTS (SELECT 1 FROM conversations c WHERE c.id=NEW.conversation_id AND c.type='direct'))
  AND NOT EXISTS(SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=NEW.message_id AND d.agent_id=b.agent_id AND d.representation_operation_id IS NOT NULL)
@@ -1345,6 +1350,7 @@ CREATE TABLE IF NOT EXISTS conversation_historical_readers (
     archived_at TEXT NOT NULL,
     PRIMARY KEY (conversation_id, user_id)
 );
+CREATE INDEX IF NOT EXISTS history_by_reader ON conversation_historical_readers(user_id,conversation_id);
 
 -- Public text is separate from the owner's historical private description.
 CREATE TABLE IF NOT EXISTS agent_signatures (

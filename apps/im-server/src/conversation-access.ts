@@ -52,6 +52,36 @@ export function directAgentOwners(db: DatabaseSync, conversation: Row): string[]
   return observerOwners(db, participants, conversation.space_id);
 }
 
+// Profile ownership and PA binding ownership can refer to different account keys.
+// This is only a candidate set. Observation rights still depend on both participants.
+const observerAgentUsers = `SELECT id FROM users WHERE username IN (
+  SELECT 'agent:'||agent_id FROM agent_profiles WHERE owner_id=?
+  UNION ALL SELECT 'agent:'||agent_id FROM personal_agent_bindings WHERE owner_user_id=?)`;
+
+/** Select joined-list candidates without visiting unrelated conversations.
+ *
+ * Args:
+ *   db: Current IM database.
+ *   userId: Reader whose own, historical and observed chats are requested.
+ *   filterHidden: Whether to honor the reader's hidden-chat preferences.
+ * Returns:
+ *   Unique ordered rows that must still pass conversationRowAccess.
+ */
+export function joinedConversationCandidates(db: DatabaseSync, userId: string, filterHidden: boolean): Row[] {
+  return all(db, `SELECT c.* FROM conversations c
+    LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
+    WHERE c.dissolved_at IS NULL
+      AND c.id IN (
+        SELECT conversation_id FROM conversation_participants WHERE user_id=?
+        UNION ALL SELECT conversation_id FROM conversation_historical_readers WHERE user_id=?
+        UNION ALL SELECT cp.conversation_id FROM conversation_participants cp
+          JOIN conversations direct ON direct.id=cp.conversation_id
+          WHERE direct.type='direct' AND cp.user_id IN (${observerAgentUsers}))
+      ${filterHidden ? 'AND NOT EXISTS (SELECT 1 FROM conversation_user_hidden h WHERE h.conversation_id=c.id AND h.user_id=?)' : ''}
+    ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC,c.rowid`,
+    userId, userId, userId, userId, userId, ...(filterHidden ? [userId] : []));
+}
+
 /** Find chats readable by a signed-in user, including dissolved history.
  *
  * Args:
@@ -87,10 +117,8 @@ export function readableConversationIds(db: DatabaseSync, user: Row): Set<string
   // both participants so owner, pair cardinality and PA eligibility stay shared.
   const participants = all(db, `${observerParticipants} WHERE p.conversation_id IN (
     SELECT cp.conversation_id FROM conversation_participants cp JOIN conversations c ON c.id=cp.conversation_id
-    WHERE c.type='direct' AND c.space_id IN (SELECT value FROM json_each(?)) AND cp.user_id IN (
-      SELECT id FROM users WHERE username IN (
-        SELECT 'agent:'||agent_id FROM agent_profiles WHERE owner_id=?
-        UNION ALL SELECT 'agent:'||agent_id FROM personal_agent_bindings WHERE owner_user_id=?)))`, spaceList, user.id, user.id);
+    WHERE c.type='direct' AND c.space_id IN (SELECT value FROM json_each(?))
+      AND cp.user_id IN (${observerAgentUsers}))`, spaceList, user.id, user.id);
   const directs = new Map<string, Row[]>();
   for (const participant of participants) {
     if (readable.has(participant.conversation_id)) continue;
@@ -142,7 +170,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, 
   if (canWrite && c.type === 'direct' && !c.external_source) {
     const peer = list ? list.members.find(m => m.id !== userId && m.agent_id) : one(db, `SELECT ap.* FROM conversation_participants cp
       JOIN users u ON u.id=cp.user_id
-      JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
+      JOIN agent_profiles ap ON u.username GLOB 'agent:*' AND ap.agent_id=substr(u.username,7)
       WHERE cp.conversation_id=? AND cp.user_id!=? LIMIT 1`, c.id, userId);
     if (peer && peer.owner_id !== user.owner_id) {
       const peerScope = peer.collaboration_scope ?? 'team';

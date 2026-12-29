@@ -788,7 +788,7 @@ export class MessageRecords {
       SELECT ?,p.user_id FROM conversation_participants p
       JOIN conversations c ON c.id=p.conversation_id
       JOIN users u ON u.id=p.user_id
-      LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+      LEFT JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
       WHERE c.id=? AND p.user_id<>?
         AND (u.username NOT LIKE 'agent:%' OR (a.agent_id IS NOT NULL AND a.is_stale=0))
         AND (a.agent_id IS NULL OR NOT EXISTS (
@@ -805,7 +805,7 @@ export class MessageRecords {
           OR EXISTS (SELECT 1 FROM owner_direct_agent_messages d WHERE d.message_id=? AND d.agent_id=a.agent_id)
           OR (c.external_source IS NULL AND c.visibility!='public' AND NOT EXISTS (
             SELECT 1 FROM conversation_participants cp2 JOIN users u2 ON u2.id=cp2.user_id
-            LEFT JOIN agent_profiles a2 ON u2.username='agent:'||a2.agent_id
+            LEFT JOIN agent_profiles a2 ON u2.username GLOB 'agent:*' AND a2.agent_id=substr(u2.username,7)
             WHERE cp2.conversation_id=c.id AND COALESCE(a2.owner_id, u2.owner_id)!=a.owner_id)))
         AND (? IS NULL OR c.type<>'group' OR EXISTS (
           SELECT 1 FROM thread_follows f WHERE f.conversation_id=c.id AND f.root_message_id=? AND f.user_id=p.user_id AND f.following=1))
