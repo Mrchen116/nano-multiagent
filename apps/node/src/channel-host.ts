@@ -22,7 +22,7 @@ import {
 } from '@nano/personal-assistant';
 import { type AgentConfiguration, type GmailEventSourceConfig } from '@nano/product-contracts';
 import { createLocalPluginRuntime } from './event-plugin-host.js';
-import { gcManagedArtifacts } from './event-plugin-artifacts.js';
+import { bindStageLocalPlugin, gcManagedArtifacts } from './event-plugin-artifacts.js';
 import { mergeCliEnvironment } from '@nano/cli-runtime';
 import { type NodeConfigurationFile } from './configuration.js';
 import { type RelaySession } from './relay-session.js';
@@ -240,5 +240,10 @@ export function createChannelHost(options: ChannelOptions) {
       })),
   );
 
-  return { external, managed, managedEventSources, wechatLogin };
+  const stageLocalPlugin = bindStageLocalPlugin(
+    (agentId) => agents.find((a) => a.agentId === agentId)?.agentHome ?? join(home, 'agents', agentId),
+    mergeCliEnvironment(process.env, env),
+  );
+
+  return { external, managed, managedEventSources, stageLocalPlugin, wechatLogin };
 }
