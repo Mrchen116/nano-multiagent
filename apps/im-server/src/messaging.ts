@@ -100,7 +100,7 @@ import {
   type Row,
   type ImContext,
 } from "./context.js";
-import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
+import { conversationAccess, conversationRowAccess, joinedConversationCandidates, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import {
   assertCanHardDeleteDirectConversation,
   hiddenConversationSet,
@@ -594,15 +594,7 @@ export class Messaging {
     if (!user) fail(403,"account access required");
     const filterHidden = scope === "joined" && !options?.includeHidden && !user.username.startsWith("agent:");
     const rows = scope === "public" ? all(this.db,"SELECT * FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
-      : all(this.db, `SELECT c.* FROM conversations c
-      LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
-      WHERE c.dissolved_at IS NULL
-        ${filterHidden ? "AND NOT EXISTS (SELECT 1 FROM conversation_user_hidden h WHERE h.conversation_id=c.id AND h.user_id=?)" : ""}
-        AND (p.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id AND h.user_id=?) OR (c.type='direct' AND EXISTS (
-        SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
-        JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
-      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,
-        ...(filterHidden ? [userId, userId, userId, userId, userId] : [userId, userId, userId, userId]));
+      : joinedConversationCandidates(this.db, userId, filterHidden);
     if (!rows.length) return [];
     const ids = rows.map(c => c.id);
     const members = this.listMembers(ids);
