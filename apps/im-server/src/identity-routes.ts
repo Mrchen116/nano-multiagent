@@ -983,7 +983,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({
     ...chatRelayHttp.wsTicket.route,
     handler: async (request) => {
-      identity.authenticateRequest(request);
+      identity.authenticateRequest(request,true,"principal");
       const session = identity.accessSession(bearer(request));
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
       // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients

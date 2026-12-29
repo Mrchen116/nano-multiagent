@@ -33,30 +33,35 @@ export class ReceiptNotifications {
    *   change: Synchronous transaction body returning only changed message IDs.
    */
   update(change: () => Row[]): void {
+    const publish = transaction(this.ctx.db, () => this.stage(change));
+    publish();
+  }
+
+  /** Stage in the caller's transaction. Start timers and publish only after durable commit. */
+  stage(change: () => Row[]): () => void {
     const { db, messaging } = this.ctx;
     let queued = false;
-    const frames = transaction(db, () => {
-      const changes = change();
-      if (!changes.length) return [];
-      const chats = all(db, `
-        SELECT conversation_id, json_group_array(DISTINCT sender_user_id) AS authors
-        FROM messages WHERE id IN (SELECT value FROM json_each(?))
-        GROUP BY conversation_id
-      `, JSON.stringify(changes.map(row => row.message_id)));
-      const immediate = [];
-      for (const { conversation_id: id, authors } of chats) {
-        if (one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? LIMIT 1 OFFSET ?', id, BATCH_AT - 1)) {
-          db.prepare(`INSERT OR IGNORE INTO pending_receipt_notifications(conversation_id,sender_user_id)
-            SELECT ?, value FROM json_each(?)`).run(id, authors);
-          queued = true;
-        } else {
-          immediate.push(messaging.event(id, null, 'message.receipts_changed', {}, 'completed', false));
-        }
+    const changes = change();
+    if (!changes.length) return () => {};
+    const chats = all(db, `
+      SELECT conversation_id, json_group_array(DISTINCT sender_user_id) AS authors
+      FROM messages WHERE id IN (SELECT value FROM json_each(?))
+      GROUP BY conversation_id
+    `, JSON.stringify(changes.map(row => row.message_id)));
+    const immediate: ReturnType<typeof messaging.event>[] = [];
+    for (const { conversation_id: id, authors } of chats) {
+      if (one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? LIMIT 1 OFFSET ?', id, BATCH_AT - 1)) {
+        db.prepare(`INSERT OR IGNORE INTO pending_receipt_notifications(conversation_id,sender_user_id)
+          SELECT ?, value FROM json_each(?)`).run(id, authors);
+        queued = true;
+      } else {
+        immediate.push(messaging.event(id, null, 'message.receipts_changed', {}, 'completed', false));
       }
-      return immediate;
-    });
-    if (queued) this.schedule();
-    for (const frame of frames) messaging.publishCommitted(frame);
+    }
+    return () => {
+      if (queued) this.schedule();
+      for (const frame of immediate) messaging.publishCommitted(frame);
+    };
   }
 
   private schedule(delay = WINDOW_MS): void {

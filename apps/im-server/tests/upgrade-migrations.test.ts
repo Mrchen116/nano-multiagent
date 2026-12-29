@@ -169,3 +169,31 @@ it('keeps schema.sql synchronized with migrated user and message columns on fres
     db.close();
   }
 });
+
+it('upgrades the message event index without losing creation, latest activity or replay data', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nano-event-index-'));
+  const path = join(dir, 'im.db');
+  let db = openDatabase(path);
+  try {
+    db.exec(`
+      DROP INDEX IF EXISTS conversation_events_created;
+      CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(message_id,event_type);
+      INSERT INTO conversations(id,title,created_at) VALUES('chat','chat','2026-01-01');
+      INSERT INTO conversation_events(conversation_id,event_type,delivery_status,payload_json,created_at)
+        VALUES('chat','message.created','running','{}','2026-01-01'),('chat','message.delta','running','{}','2026-01-02');
+    `);
+    for (let i=0; i<2; i++) {
+      db.close();
+      db = openDatabase(path);
+      const indexes = db.prepare("PRAGMA index_list('conversation_events')").all().map(index=>index.name);
+      expect(indexes).not.toContain('conversation_events_message');
+      expect(indexes).toEqual(expect.arrayContaining(['conversation_events_created','conversation_events_latest','conversation_events_by_chat']));
+      expect(db.prepare("SELECT event_type FROM conversation_events ORDER BY event_id").all().map(r=>r.event_type))
+        .toEqual(['message.created','message.delta']);
+      expect(db.prepare("PRAGMA synchronous").get()?.synchronous).toBe(2);
+    }
+  } finally {
+    db.close();
+    rmSync(dir, {recursive:true,force:true});
+  }
+});

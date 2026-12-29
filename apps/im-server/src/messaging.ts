@@ -59,6 +59,7 @@ import {
   type MessageSticker,
   type TaskCardRef,
 } from '@nano/product-contracts';
+import { ChatCommits } from './chat-commits.js';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
@@ -100,7 +101,7 @@ import {
   type Row,
   type ImContext,
 } from "./context.js";
-import { conversationAccess, conversationRowAccess, joinedConversationCandidates, qualifiedUser, readableConversationIds } from "./conversation-access.js";
+import { authorizedAgentRights, conversationAccess, conversationRowAccess, joinedConversationCandidates, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import {
   assertCanHardDeleteDirectConversation,
   hiddenConversationSet,
@@ -239,8 +240,10 @@ export class Messaging {
   readonly interactions: Interactions;
   readonly background: InteractionBackground;
   readonly delivery:RelayDelivery;
+  readonly commits: ChatCommits;
   readonly receipts: ReceiptNotifications;
   constructor(readonly ctx: ImContext) {
+    this.commits = new ChatCommits(ctx.db);
     this.receipts = new ReceiptNotifications(ctx);
     this.workerPermissions=new WorkerPermissionCards(ctx);
     this.interactions=new Interactions(ctx);this.delivery=new RelayDelivery(ctx);
@@ -318,7 +321,7 @@ export class Messaging {
   principal(req: FastifyRequest): Row {
     const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const gateway = this.ctx.gateway.authenticate(token);
-    return gateway ? { ...gateway, kind: "gateway" } : this.ctx.identity.authenticateRequest(req);
+    return gateway ? { ...gateway, kind: "gateway" } : this.ctx.identity.authenticateRequest(req,true,'principal');
   }
   agentUser(agentId: string | undefined): Row {
     if (!agentId) fail(404, "agent not found");
@@ -367,7 +370,7 @@ export class Messaging {
   access(principal: Row, id: string, agentId?: string, mode: "read" | "write" = "read"): Row {
     const c = one(this.db, "SELECT * FROM conversations WHERE id=?", id);
     if (!c) fail(404, "conversation_id not found");
-    let uid = principal.id;
+    let access: Row | undefined;
     if (principal.kind === "gateway") {
       const agent = agentId
         ? one(
@@ -396,10 +399,12 @@ export class Messaging {
         }
         fail(404, "conversation_id not found");
       }
-      uid = this.agentUser(agentId!).id;
+      const uid = one(this.db, "SELECT id FROM users WHERE username=?", 'agent:'+agentId)?.id ?? this.agentUser(agentId!).id;
+      access = authorizedAgentRights(this.db, c, agent, uid);
+    } else {
+      this.ctx.identity.requireSpace(principal, c.space_id);
+      access = conversationRowAccess(this.db, c, principal.id);
     }
-    if (principal.kind !== "gateway") this.ctx.identity.requireSpace(principal, c.space_id);
-    const access = conversationRowAccess(this.db,c,uid);
     if (!access || (mode === "write" && !access.is_member)) fail(404,"conversation_id not found");
     if (mode === "write" && access.dissolved_at) fail(409,{code:"conversation_dissolved",message:"This conversation is read-only after dissolution"});
     if (mode === "write" && !access.can_write) {
@@ -1322,9 +1327,38 @@ export class Messaging {
       && typeof rawLogicalNow === 'string' && Number.isFinite(Date.parse(rawLogicalNow))
       ? new Date(Date.parse(rawLogicalNow)).toISOString()
       : undefined;
-    return this.send({principal,conversationId:id,agentId:q.agent_id,key:key??null,input:messageInput(req.body)}, e2eLogicalNow);
+    const input = messageInput(req.body);
+    const command = {principal,conversationId:id,agentId:q.agent_id,key:key??null,input};
+    // Only plain human messages with no relay or external effect may join pending stream writes.
+    // Interactive submissions, thread side effects and gateway sends retain their original boundary.
+    if (this.commits.pending && principal.kind !== 'gateway' &&
+        !input.interaction_reply && !input.thread_root_message_id && !input.in_thread_of &&
+        !input.attachments?.length && !input.task_cards?.length && !this.records.hasAgentMember(id)) {
+      let staged: string | undefined;
+      try {
+        const result = await this.commits.enqueue(Buffer.byteLength(JSON.stringify(input)), () => {
+          const fresh = sendPrincipal(this.principal(req));
+          if (fresh.kind === 'gateway' || fresh.id !== principal.id) fail(403,'sender changed');
+          if (this.records.hasAgentMember(id)) return () => undefined;
+          // A changed timezone must also notify nodes, outside a shared transaction.
+          if (input.timezone !== undefined &&
+              input.timezone !== one(this.db, "SELECT timezone FROM users WHERE id=?", fresh.id)?.timezone) {
+            return () => undefined;
+          }
+          return this.stageSend({...command,principal:fresh}, e2eLogicalNow, message => { staged = message; });
+        });
+        if (result) return result;
+        command.principal = sendPrincipal(this.principal(req));
+      } catch (error) {
+        if (staged) this.records.takeDeferredUnhidden(staged);
+        throw error;
+      }
+    }
+    this.commits.flush();
+    return this.stageSend(command, e2eLogicalNow)();
   }
-  private send(command:SendMessageCommand, e2eLogicalNow?:string):ChatMessage {
+
+  private stageSend(command:SendMessageCommand, e2eLogicalNow?:string, staged?: (id: string) => void): () => ChatMessage {
     const {principal:p,conversationId:id,agentId,key,input:b}=command,c=this.access(p,id,agentId,'write');
     let sender = p.kind!=='gateway'?p.id:p.owner_id,
       type = "user";
@@ -1348,7 +1382,7 @@ export class Messaging {
     if (b.interaction_reply !== undefined && (b.reply_to_message_id !== undefined || Boolean(b.reply_quoted_text?.trim()))) fail(422, 'Send quoted replies separately from card actions');
     if (b.interaction_reply !== undefined && (b.attachment_annotation !== undefined || b.attachment_annotations !== undefined)) fail(422, 'Send attachment annotations separately from card actions');
     if (b.attachment_annotation !== undefined && b.attachment_annotations !== undefined) fail(422, 'Provide either attachment_annotation or attachment_annotations, not both');
-    if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
+    if (b.interaction_reply !== undefined) return () => this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
     if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
@@ -1373,7 +1407,7 @@ export class Messaging {
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
     for (const a of attachments) a.url = this.validateReferences(p, id, a.url!, agentId);
     const old=key?this.records.attempt(id,key):undefined;
-    if (old) {assertMessageAttempt(old,sender,type,messageAttemptPayload(b));return this.message(old.id);}
+    if (old) {assertMessageAttempt(old,sender,type,messageAttemptPayload(b));return () => this.message(old.id);}
     const threadRoot=threadRootOrFail(this.db,id,b.thread_root_message_id ?? b.in_thread_of);
     const replyTo=this.replyReference(id,b.reply_to_message_id,b.reply_quoted_text);
     const attachmentAnnotation=this.attachmentAnnotationReference(id,b.attachment_annotation,threadRoot);
@@ -1387,30 +1421,38 @@ export class Messaging {
     const timezone = p.kind === "gateway" ? b.timezone ?? null
       : b.timezone === undefined ? one(this.db, "SELECT timezone FROM users WHERE id=?", p.id)?.timezone ?? null
       : this.updateUserTimezone(p.id, b.timezone);
-    const agents = b.suppress_relay ? [] : this.relayAgents(id).filter(a=>type!=='agent' || a.agent_id!==agentId);
+    const agents = staged || b.suppress_relay ? [] : this.relayAgents(id).filter(a=>type!=='agent' || a.agent_id!==agentId);
     const origin = p.kind==='gateway' && (c.external_source==='feishu' || c.external_source==='wechat') && c.config_agent_id===agentId && type==='user' && b.sender_source_id
       ? providerFacts(b.provider_facts) : undefined;
     // Freeze private background with its message; publish only after both are durable.
-    const {m, relays} = transaction(this.db, () => {
+    const insert = () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
         agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+      staged?.(m.id);
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
-      const relays = this.enqueueRelays(m,key,agents,contexts);
+      const relays = staged ? [] : this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
       return {m,relays};
-    });
-    this.publishMessages([m]);
-    if (threadRoot) {
-      const relayedAgentIds = relays
-        .map((relay) => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
-        .filter(Boolean);
-      this.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds });
-    }
-    if (!b.suppress_relay) {
-      const wait = this.ctx.updates?.messageWait(m.id);
-      if (wait) this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending');
-    }
-    return this.message(m.id);
+    };
+    const {m, relays} = staged ? insert() : transaction(this.db, insert);
+    if (staged) return () => {
+      this.publishMessages([m], {deferDelivery:true});
+      return m;
+    };
+    return () => {
+      this.publishMessages([m]);
+      if (threadRoot) {
+        const relayedAgentIds = relays
+          .map((relay) => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
+          .filter(Boolean);
+        this.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds });
+      }
+      if (!b.suppress_relay) {
+        const wait = this.ctx.updates?.messageWait(m.id);
+        if (wait) this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending');
+      }
+      return this.message(m.id);
+    };
   }
   private sendInteraction(p:SendPrincipal,id:string,b:MessageInput,rawKey:string|null):ChatMessage {
     if(p.kind==='gateway')fail(403,'Human viewer required');
@@ -2447,13 +2489,13 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     });
     return attachHumanAvatars(db, updated);
   } });
-  app.route({ ...chatRelayHttp.receipts.route, handler: req => {
-    const p = ctx.identity.authenticateRequest(req);
+  app.route({ ...chatRelayHttp.receipts.route, handler: async req => {
     const input = chatRelayHttp.receipts.body.safeParse(body(req));
     if (!input.success) fail(400,'invalid message IDs');
     const ids = input.data.message_ids;
     const readIds = input.data.read_message_ids ?? [];
-    s.receipts.update(() => {
+    const change = () => {
+      const p = ctx.identity.authenticateRequest(req,true,'principal');
       const delivered = ids.length ? all(db, `
         UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
           AND message_id IN (SELECT value FROM json_each(?))
@@ -2469,7 +2511,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         RETURNING message_id
       `, p.id, JSON.stringify(readIds), p.id) : [];
       return [...delivered, ...read];
-    });
+    };
+    if (s.commits.pending) {
+      await s.commits.enqueue(Buffer.byteLength(JSON.stringify(input.data)), () => s.receipts.stage(change));
+    } else {
+      s.receipts.update(change);
+    }
     return chatRelayHttp.receipts.response.parse({ok:true});
   } });
   app.route({ ...chatRoute('createMessage'), handler: async (req, reply) => {

@@ -132,7 +132,7 @@ export class Gateway {
       wakePersonalEvent: (eventId) => ctx.messaging.wakePersonalEvent(eventId),
       onThreadReply: (messageId) => ctx.threadTitles?.onThreadReply(messageId),
       deliverRelays: (relays) => ctx.messaging.deliverRelays(relays),
-    });
+    }, ctx.messaging?.commits);
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
     const runtimeReads = new Map<string, { connection: Connection; read: Promise<TaskExecutionState> }>();
@@ -362,11 +362,15 @@ export class Gateway {
   }
   validBrowserSessionIds(sessionIds: string[]): Set<string> {
     if (!sessionIds.length) return new Set();
+    const single = sessionIds.length === 1;
+    const match = single ? '= ?' : 'IN (SELECT value FROM json_each(?))';
     return new Set(
       all(
         this.ctx.db,
-        "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND u.membership_status='active'",
-        JSON.stringify(sessionIds),
+        `SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id
+          WHERE s.session_id ${match} AND s.revoked=0 AND s.epoch=u.auth_epoch
+            AND s.expires_at>? AND u.membership_status='active'`,
+        single ? sessionIds[0] : JSON.stringify(sessionIds),
         Math.floor(Date.now() / 1000),
       ).map((r) => String(r.session_id)),
     );
