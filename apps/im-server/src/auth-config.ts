@@ -1,4 +1,5 @@
 import type { AuthConfig, OAuthProviderName, RegistrationMode } from '@nano/product-contracts/im-identity-http';
+import { isIP } from 'node:net';
 
 export type MailerProvider = 'none' | 'resend' | 'smtp';
 
@@ -16,6 +17,7 @@ export interface OAuthProviderCredentials {
 }
 
 export interface AuthServerConfig {
+  sharedEgressIps?: ReadonlySet<string>;
   registrationMode: RegistrationMode;
   mailerProvider: MailerProvider;
   mailFrom?: string;
@@ -65,6 +67,11 @@ export function resolveAuthConfig(
   env: NodeJS.ProcessEnv = process.env,
   override?: Partial<AuthServerConfig>,
 ): AuthServerConfig {
+  const sharedEgressIps = new Set(override?.sharedEgressIps ??
+    (env.IM_SHARED_EGRESS_IPS?.trim() ? env.IM_SHARED_EGRESS_IPS.split(',').map(ip => ip.trim()) : []));
+  for (const ip of sharedEgressIps) {
+    if (!isIP(ip) || ip.includes('%')) throw new Error('IM_SHARED_EGRESS_IPS requires comma-separated IP addresses');
+  }
   const registrationMode = override?.registrationMode ?? 'open';
   const mailerProvider = override?.mailerProvider ?? parseMailerProvider(env.IM_MAILER_PROVIDER);
   const mailFrom = (override?.mailFrom ?? env.IM_MAIL_FROM)?.trim() || undefined;
@@ -102,6 +109,7 @@ export function resolveAuthConfig(
   if (github) oauth.github = github;
 
   return {
+    sharedEgressIps,
     registrationMode,
     mailerProvider,
     mailFrom,

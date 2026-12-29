@@ -976,8 +976,10 @@ export async function createServer(options: ServerOptions = {}) {
       }
     }
     const nowMs = Date.now();
+    const sessions = new Set(Array.from(ctx.gateway.browsers, b => b.sessionId));
+    const validSessions = ctx.gateway.validBrowserSessionIds([...sessions]);
     for (const b of ctx.gateway.browsers) {
-      if (!ctx.gateway.browserValid(b)) {
+      if (!validSessions.has(b.sessionId)) {
         closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
         continue;
       }

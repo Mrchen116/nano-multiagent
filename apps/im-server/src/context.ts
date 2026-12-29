@@ -55,6 +55,30 @@ export function rateLimitSource(request: FastifyRequest): string {
     : peer;
 }
 
+const admissionLimits = {
+  ws: { standard: 30, shared: 3000, seconds: 60 },
+  login: { standard: 30, shared: 1200, seconds: 300 },
+  refresh: { standard: 60, shared: 3000, seconds: 60 },
+};
+
+/** Check the source budget for a handshake, login or refresh.
+ *
+ * Args:
+ *   ctx: IM instance owning the configured egress list and persisted buckets.
+ *   request: Incoming request, subject to normal proxy trust rules.
+ *   action: Ticket requests only inspect the handshake budget.
+ */
+export function limitAdmissionBySource(
+  ctx: ImContext, request: FastifyRequest, action: keyof typeof admissionLimits | "ws-ticket",
+): void {
+  const source = rateLimitSource(request);
+  // A missing or malformed forwarding header must never pool all clients under a privileged proxy.
+  const shared = source !== process.env.IM_TRUSTED_PROXY && ctx.authConfig?.sharedEgressIps?.has(source);
+  const bucket = action === "ws-ticket" ? "ws" : action;
+  const { standard, shared: expanded, seconds } = admissionLimits[bucket];
+  ctx.identity.rateLimit(`${bucket}:source:${source}`, shared ? expanded : standard, seconds, action !== "ws-ticket");
+}
+
 export const now = () => new Date().toISOString();
 export const body = (request: FastifyRequest): Row => (request.body ?? {}) as Row;
 export const params = (request: FastifyRequest): Row => request.params as Row;

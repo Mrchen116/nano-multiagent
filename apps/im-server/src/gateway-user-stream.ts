@@ -10,7 +10,7 @@ import {
 } from '@nano/product-contracts/im-chat-http';
 import nodeProcess from 'node:process';
 import type WebSocket from 'ws';
-import { query, rateLimitSource, type ImContext } from './context.js';
+import { limitAdmissionBySource, query, type ImContext } from './context.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
 export type Browser = {
@@ -75,7 +75,7 @@ export function userStreamAdmission(
       return reply.code(403).send({ detail: 'browser origin not allowed' });
     }
     try {
-      ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
+      limitAdmissionBySource(ctx, req, 'ws');
     } catch (err) {
       const retryAfter = Math.max(1, Number((err as { retry_after?: number }).retry_after ?? BUSY_RETRY_AFTER_SECONDS));
       return reply
@@ -96,7 +96,7 @@ export function userStreamAdmission(
     }
     if (!checkedInPreHandler) {
       try {
-        ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
+        limitAdmissionBySource(ctx, req, 'ws');
       } catch {
         closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater);
         return;

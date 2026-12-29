@@ -15,7 +15,9 @@ function filter(scope: Scope): [string, string[]] {
     case 'people':
       return ['a.owner_id IN (SELECT value FROM json_each(?)) AND agent.id IS NOT NULL', [JSON.stringify(scope.ownerIds)]];
     case 'replay':
-      return ['a.node_id IS NOT NULL', []];
+      // Skip unrelated private profiles before joining health and runtime state. directoryAccess
+      // still checks each candidate, including active PA and shared-project visibility.
+      return ["a.node_id IS NOT NULL AND (a.owner_id=? OR a.collaboration_scope!='owner_only')", [scope.viewer.owner_id]];
     case 'health':
     case 'runtime':
       return ['a.agent_id=?', [scope.agentId]];
