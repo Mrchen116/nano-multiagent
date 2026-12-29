@@ -743,6 +743,7 @@
         "nameLabel": "Event source name",
         "nameRequired": "Please enter a name for this event source",
         "gmailIntervalLabel": "Check interval (seconds)",
+        "pollIntervalLabel": "Check interval (seconds)",
         "gmailIntervalHelp": "Your node polls incremental history changes and only fetches summaries for new mail.",
         "gmailKeywordsLabel": "Immediate-wake keywords (comma-separated)",
         "gmailKeywordsHelp": "Matching mail wakes immediately; other inbox mail goes to silent inbox; promotions and spam are ignored.",

@@ -743,6 +743,7 @@
         "nameLabel": "事件源名称",
         "nameRequired": "请填写事件源名称",
         "gmailIntervalLabel": "检查间隔（秒）",
+        "pollIntervalLabel": "检查间隔（秒）",
         "gmailIntervalHelp": "节点按增量变化定期检查新邮件，仅在有新变化时拉取摘要。",
         "gmailKeywordsLabel": "及时唤醒关键词（逗号分隔）",
         "gmailKeywordsHelp": "命中则立即唤醒；其余常规收件箱邮件静默入箱；推广与垃圾邮件自动忽略。",
