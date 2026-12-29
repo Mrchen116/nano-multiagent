@@ -18,7 +18,7 @@ import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
-import { body, params, query, rateLimitSource as source } from "./context.js";
+import { body, limitAdmissionBySource, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
 import { captureDynamicGroupTitles } from "./conversation-name.js";
 import {
@@ -308,11 +308,11 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.rateLimit("register:source:" + source(request), 5, 900);
       identity.rateLimit("register:service", 100, 3600);
     } else if (path === identityHttp.login.route.url) {
-      identity.rateLimit("login:source:" + source(request), 30, 300);
+      limitAdmissionBySource(ctx, request, "login");
     } else if (path === identityHttp.pairRedeem.route.url) {
       identity.rateLimit("pair-redeem:source:" + source(request), 10, 300);
     } else if (path === identityHttp.refresh.route.url) {
-      identity.rateLimit("refresh:source:" + source(request), 60, 60);
+      limitAdmissionBySource(ctx, request, "refresh");
     } else if (path === identityHttp.sendEmailCode.route.url) {
       identity.rateLimit("email-code:source:" + source(request), 10, 900);
     } else if (path === identityHttp.confirmPasswordReset.route.url) {
@@ -988,7 +988,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
       // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients
       // enter steady cooldown via HTTP 429 instead of seeing an opaque WS 1006 close.
-      identity.rateLimit(`ws:source:${source(request)}`, 30, 60, false);
+      limitAdmissionBySource(ctx, request, "ws-ticket");
       return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
     },
   });

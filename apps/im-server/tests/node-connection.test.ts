@@ -76,6 +76,8 @@ test('browser resume includes current owner presence when registration happened 
   // non-owner teammates never receive node.status_changed or owner_only agent status, while
   // feat-989 intentionally replays team-scoped agent status on resume.
   f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,node_id,collaboration_scope,is_stale,created_at,updated_at) VALUES('private-assistant','alice','Private','node','owner_only',0,datetime('now'),datetime('now'))").run();
+  const secondDevice = await f.browser('alice');
+  expect((await secondDevice.next(frame => frame.event_type === 'agent.status_changed' && frame.data.agent_id === 'private-assistant')).data.status).toBe('online');
   const outsider = await f.browser('admin');
   expect((await outsider.next(frame => frame.event_type === 'agent.status_changed' && frame.data.agent_id === 'assistant')).data).toMatchObject({ agent_id: 'assistant', status: 'online' });
   await pause(50);

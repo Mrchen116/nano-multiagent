@@ -1,11 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import net from 'node:net';
 import WebSocket from 'ws';
 import { createServerFixture } from './server-fixture.js';
+import { digest } from '../src/identity.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { resolveAuthConfig } from '../src/auth-config.js';
 
 const originalTrustedProxy = process.env.IM_TRUSTED_PROXY;
 
+function seedBudget(db: DatabaseSync, key: string, used: number) {
+  db.prepare('INSERT INTO auth_rate_limits(bucket,count,expires_at) VALUES(?,?,?)')
+    .run(digest(key), used, Math.floor(Date.now() / 1000) + 60);
+}
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (originalTrustedProxy === undefined) delete process.env.IM_TRUSTED_PROXY;
   else process.env.IM_TRUSTED_PROXY = originalTrustedProxy;
 });
@@ -77,6 +86,73 @@ function connectExpectHttpRejection(url: string, headers: Record<string, string>
 }
 
 describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready ack, and zombie eviction', () => {
+  it('admits a listed egress through a trusted proxy up to its WS budget without waiving ticket checks', async () => {
+    vi.stubEnv('IM_TRUSTED_PROXY', '127.0.0.1');
+    vi.stubEnv('IM_SHARED_EGRESS_IPS', '2001:db8::1, 203.0.113.8');
+    const origin = 'http://127.0.0.1';
+    const { app, register, request, db } = await createServerFixture(origin);
+    const alice = await register('alice');
+    const base = (await app.listen({ host: '127.0.0.1', port: 0 })).replace(/^http/, 'ws');
+    const headers = { 'cf-connecting-ip': '203.0.113.8' };
+    const mint = () => request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {}, headers);
+    seedBudget(db, 'ws:source:203.0.113.8', 2998);
+    const ticket = await mint();
+    expect(ticket.statusCode).toBe(200);
+    const url = base + '/im/ws/user?ticket=' + encodeURIComponent(ticket.json().ticket);
+    const active = await connectRawUserWs(url, { ...headers, origin });
+    try {
+      expect(await active.firstFrame).toMatchObject({ event_type: 'stream.ready' });
+      const reused = await connectRawUserWs(url, { ...headers, origin });
+      expect((await reused.closed).code).toBe(1008);
+      expect((await mint()).statusCode).toBe(429);
+      const throttled = await connectExpectHttpRejection(url, { ...headers, origin });
+      expect(throttled.statusCode).toBe(429);
+      expect(Number(throttled.retryAfter)).toBeGreaterThan(0);
+    } finally {
+      active.ws.terminate();
+    }
+  });
+
+  it('keeps default limits for the proxy itself and ignores untrusted forwarding headers', async () => {
+    vi.stubEnv('IM_TRUSTED_PROXY', '127.0.0.1');
+    vi.stubEnv('IM_SHARED_EGRESS_IPS', '127.0.0.1,203.0.113.8');
+    const { app, register } = await createServerFixture();
+    const alice = await register('alice');
+    for (const ip of ['127.0.0.1', '203.0.113.80']) {
+      seedBudget(app.im.db, 'ws:source:' + ip, 30);
+      const result = await app.inject({
+        method: 'POST', url: '/im/v1/auth/ws-ticket', remoteAddress: ip, payload: {},
+        headers: { authorization: 'Bearer ' + alice.access_token, ...(ip === '127.0.0.1' ? {} : { 'cf-connecting-ip': '203.0.113.8' }) },
+      });
+      expect(result.statusCode).toBe(429);
+    }
+  });
+
+  it('applies shared login and refresh budgets without removing per-credential controls', async () => {
+    vi.stubEnv('IM_SHARED_EGRESS_IPS', '127.0.0.1');
+    vi.stubEnv('IM_TRUSTED_PROXY', undefined);
+    const { app, register, db } = await createServerFixture();
+    await register('alice');
+    seedBudget(db, 'login:source:127.0.0.1', 30);
+    seedBudget(db, 'refresh:source:127.0.0.1', 60);
+    seedBudget(db, 'refresh:credential:spent', 20);
+    const login = await app.inject({
+      method: 'POST', url: '/im/v1/auth/login', payload: { username: 'alice', password: 'password-123' },
+    });
+    expect(login.statusCode).toBe(200);
+    const refresh = (token: string) => app.inject({
+      method: 'POST', url: '/im/v1/auth/refresh', payload: { refresh_token: token },
+    });
+    expect((await refresh(login.json().refresh_token)).statusCode).toBe(200);
+    expect((await refresh('spent')).statusCode).toBe(429);
+  });
+
+  it('rejects a wildcard or subnet instead of widening a shared egress list', () => {
+    for (const raw of ['*', '127.0.0.1,203.0.113.0/24']) {
+      expect(() => resolveAuthConfig({ IM_SHARED_EGRESS_IPS: raw })).toThrow('IM_SHARED_EGRESS_IPS');
+    }
+  });
+
   it('keys WS rate limits by rateLimitSource(req) behind IM_TRUSTED_PROXY and rejects over-limit before HTTP 101 with 429', async () => {
     const fixture = await createServerFixture('http://127.0.0.1');
     const alice = await fixture.register('alice', 'Alice');
@@ -260,6 +336,33 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       for (const ws of sockets) ws.terminate();
     }
   });
+
+  it('closes only revoked and expired idle sessions among the same user’s sockets', async () => {
+    const origin = 'http://127.0.0.1';
+    const { app, db, register, request } = await createServerFixture(origin);
+    const alice = await register('alice');
+    const base = (await app.listen({ host: '127.0.0.1', port: 0 })).replace(/^http/, 'ws');
+    const sockets: WebSocket[] = [];
+    const open = async (token: string) => {
+      const ticket = await request(token, 'POST', '/im/v1/auth/ws-ticket', {});
+      const stream = await connectRawUserWs(base + '/im/ws/user?ticket=' + encodeURIComponent(ticket.json().ticket), { origin });
+      sockets.push(stream.ws);
+      expect(await stream.firstFrame).toMatchObject({ event_type: 'stream.ready' });
+      return { ...stream, sid: app.im.identity.accessSession(token).sid };
+    };
+    try {
+      const live = await open(alice.access_token);
+      const revoked = await open((await app.im.identity.login('alice', 'password-123')).access_token);
+      const expired = await open((await app.im.identity.login('alice', 'password-123')).access_token);
+      db.prepare('UPDATE auth_sessions SET revoked=1 WHERE session_id=?').run(revoked.sid);
+      db.prepare('UPDATE auth_sessions SET expires_at=0 WHERE session_id=?').run(expired.sid);
+      expect((await revoked.closed).code).toBe(1008);
+      expect((await expired.closed).code).toBe(1008);
+      expect(live.ws.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      for (const socket of sockets) socket.terminate();
+    }
+  }, 20_000);
 
   it('evicts idle zombie browser entries after 90s while keeping active ping/pong sockets alive', async () => {
     const fixture = await createServerFixture('http://127.0.0.1');
