@@ -9,6 +9,7 @@ import {
   resolveRecipientDeliveryStatus,
 } from './agent-health.js';
 import { readHistoryItems } from './read-history.js';
+import { ReceiptNotifications } from './receipt-notifications.js';
 import {
   chatAllowed,
   canAgentAccessConversation,
@@ -238,7 +239,9 @@ export class Messaging {
   readonly interactions: Interactions;
   readonly background: InteractionBackground;
   readonly delivery:RelayDelivery;
+  readonly receipts: ReceiptNotifications;
   constructor(readonly ctx: ImContext) {
+    this.receipts = new ReceiptNotifications(ctx);
     this.workerPermissions=new WorkerPermissionCards(ctx);
     this.interactions=new Interactions(ctx);this.delivery=new RelayDelivery(ctx);
     this.background=new InteractionBackground(ctx.db, this.interactions);
@@ -2411,23 +2414,29 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const receiptMessageIds = boundary.data.receipt_message_ids;
     const isMember = Boolean(one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', id, p.id));
     let remainingThreadUnread: number | undefined;
-    const changed = transaction(db, () => {
+    s.receipts.update(() => {
       if (topic) remainingThreadUnread = markThreadRead(db, id, topic, p.id, lastRead, m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
         WHERE conversation_id=? AND user_id=? AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<=?`)
         .run(lastRead, listUnread(db, id, p.id, m.rowid), id, p.id, m.rowid);
-      if (!isMember) return 0;
+      if (!isMember) return [];
       if (receiptMessageIds !== undefined) {
-        if (!receiptMessageIds.length) return 0;
-        return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
-          (SELECT id FROM messages WHERE conversation_id=? AND id IN (SELECT value FROM json_each(?))${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
-          .run(p.id, id, JSON.stringify(receiptMessageIds), ...(tracksThreads ? [topic] : [])).changes;
+        if (!receiptMessageIds.length) return [];
+        return all(db, `UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
+          (SELECT id FROM messages WHERE conversation_id=? AND id IN (SELECT value FROM json_each(?))${tracksThreads ? ' AND thread_root_id IS ?' : ''})
+          RETURNING message_id`, p.id, id, JSON.stringify(receiptMessageIds), ...(tracksThreads ? [topic] : []));
       }
-      return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
-        (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
-        .run(p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])).changes;
+      // A legacy watermark can cover the entire history. Project only one
+      // changed message per author instead of returning every ID to Node.
+      const through = `FROM message_receipts r JOIN messages m ON m.id=r.message_id
+        WHERE r.recipient_id=? AND r.status<2 AND m.conversation_id=? AND m.rowid<=?
+        ${tracksThreads ? 'AND m.thread_root_id IS ?' : ''}`;
+      const args = [p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])];
+      const authors = all(db, `SELECT MIN(m.id) message_id ${through} GROUP BY m.sender_user_id`, ...args);
+      if (authors.length) db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=?
+        AND message_id IN (SELECT m.id ${through})`).run(p.id, ...args);
+      return authors;
     });
-    if(changed) s.event(id,null,'message.receipts_changed',{});
     const updated = s.conversation(id, p.id);
     ctx.gateway.broadcast([p.id], {
       op: "event",
@@ -2452,7 +2461,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!input.success) fail(400,'invalid message IDs');
     const ids = input.data.message_ids;
     const readIds = input.data.read_message_ids ?? [];
-    const changed = transaction(db, () => {
+    s.receipts.update(() => {
       const delivered = ids.length ? all(db, `
         UPDATE message_receipts SET status=1 WHERE recipient_id=? AND status=0
           AND message_id IN (SELECT value FROM json_each(?))
@@ -2469,8 +2478,6 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       `, p.id, JSON.stringify(readIds), p.id) : [];
       return [...delivered, ...read];
     });
-    const conversations = new Set(changed.map(row=>s.records.find(row.message_id)?.conversation_id));
-    for (const id of conversations) if (id) s.event(id,null,'message.receipts_changed',{});
     return chatRelayHttp.receipts.response.parse({ok:true});
   } });
   app.route({ ...chatRoute('createMessage'), handler: async (req, reply) => {

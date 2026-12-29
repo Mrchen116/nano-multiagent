@@ -458,6 +458,7 @@ export async function createServer(options: ServerOptions = {}) {
   ctx.messaging = new Messaging(ctx);
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
+  ctx.messaging.receipts.start();
   ctx.personal = new PersonalAgents(ctx);
   ctx.threadTitles = new ThreadTitleJobs(ctx);
   app.decorate("im", ctx);
@@ -1001,6 +1002,7 @@ export async function createServer(options: ServerOptions = {}) {
     clearInterval(watchdog);
     officialReleases?.close();
     eventDeliveries.stop();
+    ctx.messaging.receipts.stop();
     db.close();
   });
   await app.ready();
