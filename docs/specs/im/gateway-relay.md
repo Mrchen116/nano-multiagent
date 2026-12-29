@@ -375,9 +375,9 @@ IM 接收 Gateway 的自进化 system notification 时，校验来源 AgentProfi
 - **WHEN** 大量历史记录积压或节点同时重连
 - **THEN** 节点的正常消息与必要控制仍有处理机会，单节点补传不使其他用户的通信等待其清空历史。
 
-### Requirement: IM 与节点通过独立事件源调和、提案发布与带代际校验的持久事件投递帧完成同步
+### Requirement: IM 与节点通过独立事件源调和、提案发布、静音兜底服务卡与带代际校验的持久事件投递帧完成同步
 
-IM 与节点复用既有 `/im/ws/gateway` 长连接承载外部事件源的期望状态加密清单调和、节点状态/诊断与近期事件回执、对话事件源提案发布（`event_source.proposal.create`），以及公网 Webhook 事件的持久化投递与显式回执确认；公网事件中继使用独立于聊天消息的持久队列，入队时记录目标 Agent 当前生命周期代际，节点离线时暂存、上线补投，并在目标 Agent 停用时立即清理待投递队列，防止重新启用后补跑停用前的旧事件。
+IM 与节点复用既有 `/im/ws/gateway` 长连接承载外部事件源的期望状态加密清单调和、携带跨重启单调 `observed_seq` / 覆盖进度 / 缺口（`coverage_gap`）与 `incident_id` 的节点状态与近期事件回执、对话事件源提案发布（`event_source.proposal.create`，含普通提案与同源故障修复提案）、LLM 不可用时的宿主静音兜底服务卡幂等更新（`event_source.service_card.upsert` / `event_source.service_card.upsert.result`）、节点注册能力位协商（`node.register.capabilities.event_source_poll_v1`），以及公网 Webhook 事件的持久化投递与显式回执确认；公网事件中继使用独立于聊天消息的持久队列，入队时记录目标 Agent 当前生命周期代际，节点离线时暂存、上线补投，并在目标 Agent 停用时立即清理待投递队列，防止重新启用后补跑停用前的旧事件。
 
 #### Scenario: 节点临时离线后恢复连接自动补投公网推送事件，Agent 停用重启用不回放旧事件
 - **GIVEN** 目标全局模式 Agent 处于启用状态并启用了自定义外部推送事件源，所属节点临时离线

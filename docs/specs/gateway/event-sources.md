@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Event Sources Specification
 
-> 对齐: feat-1169
+> 对齐: feat-1248
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -32,28 +32,29 @@ Gateway 为同一节点上任意处于 `global` 工作模式的 PA 或普通数�
 
 ### Requirement: 自定义本地监听插件以受管子进程运行并承担源级过滤职责
 
-节点托管的自定义本地监听事件源作为与 DSH 运行时隔离的受管子进程以结构化命令与参数（不经 shell 拼接）运行，由插件自身承担业务语义过滤、源侧去重与投递级别（忽略 / 静默入箱 / 及时唤醒）判定，节点仅负责生命周期监管、凭据安全注入、崩溃退避重启、健康上报、向所属 Agent 透明投递去重故障诊断以及规范事件摄取。
+节点托管的自定义本地监听事件源作为与 DSH 运行时隔离的受管子进程以结构化命令与参数（不经 shell 拼接）运行，支持默认托管单次 `poll` 轮询模式与存量常驻 `daemon` 模式，由插件自身承担业务语义过滤、源侧去重与投递级别（忽略 / 静默入箱 / 及时唤醒）判定。节点负责生命周期监管、凭据安全注入、宿主级故障期持久化状态机（屏蔽瞬态网络/代理/限流抖动、跨休眠宽限、确认持续或确定性故障后仅在 Agent 空闲时每故障期至多知情唤醒 1 次并支持派前复核撤销与 60s 临近定时让行、LLM 不可用时由宿主发送静音兜底服务卡）、严格区分存活/检查成功/覆盖进度（取消 3s 存活或心跳转绿）、按源业务配额调度与规范事件摄取。
 
 #### Scenario: 本地监听插件按源级判断输出静默入箱与及时唤醒事件
 - **GIVEN** 目标全局模式 Agent 在节点上绑定并启用了一个自定义本地监听插件
 - **WHEN** 插件忽略上游噪声，并先后通过标准协议输出一条 `silent_inbox` 事件与一条 `immediate_wake` 事件
-- **THEN** 被插件忽略的噪声不进入公共事件收件箱也不唤醒 Agent；`silent_inbox` 事件仅入箱不立即唤醒；`immediate_wake` 事件立即进入及时唤醒路径
+- **THEN** 被插件忽略的噪声不进入公共事件收件箱也不唤醒 Agent；`silent_inbox` 事件仅入箱不立即唤醒；`immediate_wake` 事件进入按源配额保护的及时唤醒路径
 
-#### Scenario: 插件异常退出、报错或输出非法格式数据时隔离故障、去重通知并唤醒所属 Agent 且如实上报管理状态
+#### Scenario: 瞬态抖动由宿主静默挡住，仅真实故障期在空闲时至多知情唤醒所属 Agent 1 次
 - **GIVEN** 目标全局模式 Agent 未停用且启用了一个自定义本地监听插件
-- **WHEN** 自定义本地监听插件异常退出、无法启动、主动上报协议错误或输出非法格式数据
-- **THEN** 故障严格隔离在对应事件源内，不影响主会话及其他事件源运行
-- **AND** 当插件异常退出、无法启动或上报协议错误时，节点记录脱敏错误摘要、按有界退避重试、向 IM 上报异常运行状态供事件源设置页展示与手动重试，并按故障去重持久化地直接唤醒所属 Agent（含节点启动早期崩溃在恢复时必排空）开展自主排查或向主人汇报（未恢复前不因退避循环重复唤醒，恢复正常运行后再遇新故障可重新唤醒；Agent 停用期间不唤醒）
+- **WHEN** 插件或上游在持续网络抖动、代理断链或系统休眠重启期间反复返回瞬态错误（含不同瞬态错误码交替）
+- **THEN** 故障严格隔离在对应事件源内，节点持久追踪单次故障期（`incident_id`）并按退避与休眠宽限静默重试，上报 `reconnecting` 状态（绝不因 3s 存活或心跳误标绿），对 Agent 与模型保持 **0 次唤醒**
+- **WHEN** 节点确认进入持续异常（`paused_error`）或确定性脚本/解析/授权失效（`auth_expired`）
+- **THEN** 节点在确认所属 Agent 空闲且未临近 60 秒内到期定时任务时，按故障期单槽至多向所属 Agent 投递 1 次精简诊断知情唤醒（同源多故障合并、派前复核已恢复则直接撤销）；若 LLM 持续不可用或唯一知情轮失败超宽限，宿主转由 IM 幂等发送 1 张静音兜底服务卡并在恢复后原地更新；未恢复前绝不因退避循环重复唤醒，Agent 停用期间不唤醒
 
-#### Scenario: 随包监听开发指导默认向全局模式 Agent 可发现且支持只读状态自查与容错排障规范
-- **GIVEN** 某 `global` 模式 Agent 使用默认 Skill 发现配置，且节点上已挂载外部事件源
-- **WHEN** 用户提供任意外部产品 SDK 文档要求 Agent 编写并挂载自定义本地监听，或 Agent 收到事件源异常诊断通知 / 被追问事件源状态
-- **THEN** Agent 可按需发现并加载随包 `nano-event-source-development` Skill（`single_thread` 模式不默认挂载；显式 Skill 选择继续生效），其中明确指导脚本内部自行捕获偶发网络抖动并做有界退避重试，以及收到故障诊断唤醒后优先原位自修、确需主人介入时用清晰自然语言沟通并附带事件源设置页站内链接
-- **AND** Agent 可通过 `events(action="sources")` 只读查询本 Agent 事件源的运行状态、最近活动时间、脱敏错误摘要、非敏感启动定位参数（本地插件的 `command`/`args`/`cwd`、Gmail 的 `account_email`）与事件源设置页站内路径，绝不返回任何系统托管凭据或令牌明文
+#### Scenario: 随包监听开发指导默认向全局模式 Agent 可发现且支持只读状态自查与受控样本试跑
+- **GIVEN** 某 `global` 模式 Agent 使用默认 Skill 发现配置，且节点上已挂载或待接入外部事件源
+- **WHEN** 用户用自然语言委托 Agent 监听外部系统，或 Agent 收到故障诊断知情唤醒 / 被追问事件源状态
+- **THEN** Agent 可按需发现并加载随包 `nano-event-source-development` Skill（`single_thread` 模式不默认挂载；显式 Skill 选择继续生效），默认编写轻量单次 `poll` 脚本并通过 `events(action="stage")` 完成零生产凭据隔离样本试跑与暂存（不向用户代码仓或 workspace 写入长期监听脚本），再经确认卡由主人确认激活；收到故障知情唤醒后先查实况再自主分析绕开、清晰人话告知或准备同源修复更新确认卡
+- **AND** Agent 可通过 `events(action="sources", source_id?)` 只读精确查询本 Agent 全部或指定事件源的运行健康态、覆盖进度与缺口（`covered_through` / `coverage_gap`）、最近检查时间、脱敏错误摘要、非敏感启动定位参数与事件源设置页站内路径，绝不返回任何系统托管凭据或令牌明文
 
-### Requirement: 公共事件投递区分独立静默入箱与及时唤醒，并保证幂等与 Agent 停用边界
+### Requirement: 公共事件投递区分独立静默入箱与及时唤醒，并保证幂等、按源配额与 Agent 停用边界
 
-Gateway 维护与聊天会话及定时/主动筹划/心跳机制完全正交解耦的独立外部事件收件箱（Event Inbox）：静默入箱事件持久化后不自动注入无关的 `schedule`、`heartbeat`、`proactive_review` 或 `proactive_nightly` 轮次，由 Agent 在用户追问时按需通过 `events` 工具拉取、由 Agent 按需自行创建专属 `schedule` 定期消费，或由事件源脚本在源侧聚合后触发 `immediate_wake`；及时唤醒事件在空闲时立即唤醒、忙碌时不中断当前正在执行的工具调用并排队消化最新事件；同一来源重复事件幂等吸收；Agent 停用期间不唤醒且恢复启用后不积压回放。
+Gateway 维护与聊天会话及定时/主动筹划/心跳机制完全正交解耦的独立外部事件收件箱（Event Inbox）：静默入箱事件持久化后不自动注入无关的 `schedule`、`heartbeat`、`proactive_review` 或 `proactive_nightly` 轮次，由 Agent 在用户追问时按需通过 `events` 工具拉取、由 Agent 按需自行创建专属 `schedule` 定期消费，或由事件源脚本在源侧聚合后触发 `immediate_wake`；及时唤醒事件受按源公平配额保护（单源 1 在途 + 1 待合批、每源 5 分钟至多 3 次 / 每 Agent 15 次、按源轮转且按事件 ID 精准标记已唤醒防止单水位线误吞跨源低序事件），空闲时立即唤醒、忙碌时不中断当前正在执行的工具调用并排队消化最新事件；同一来源重复事件按 `(source_id, scope_generation, event_id)` 幂等吸收，切换监听目标/账号时递增 `scope_generation` 避免串账；Agent 停用期间不唤醒且恢复启用后不积压回放。
 
 #### Scenario: 静默入箱不触发额外唤醒且不污染其他周期轮次，由 Agent 按需或自定周期拉取
 - **GIVEN** 目标全局模式 Agent 空闲且启用了外部事件源
@@ -77,27 +78,45 @@ Gateway 维护与聊天会话及定时/主动筹划/心跳机制完全正交解�
 - **THEN** 停用期间暂停该 Agent 的托管监听并丢弃到达的外部推送，不触发任何唤醒或外发消息
 - **AND** 重新启用后从当前状态恢复监听，不将停用期间错过的历史事件逐条补跑刷屏
 
-### Requirement: 外部事件严守不可信外部输入、fail-closed 审批与禁止自改事件源边界
+### Requirement: 外部事件严守不可信外部输入、fail-closed 审批、主动读箱染污与同源故障修复窄放行边界
 
-所有外部事件在模型上下文、工具审批（含其派生的子执行 Worker）与 PA 外发披露审核中均携带真实外部事件来源标识，按不可信外部输入处理，永不获得真人主人授权资格，绝不因 `unattendedFallback === 'allow'` 自动放行受审敏感工具，且在包含外部事件输入或托管事件源故障诊断输入的运行轮次中在运行时侧直接禁止调用事件源变更提案工具；事件源故障诊断中的错误摘要同样按不可信诊断数据隔离并执行 fail-closed 边界。
+所有外部事件在模型上下文、工具审批（含其派生的子执行 Worker）与 PA 外发披露审核中均携带真实外部事件来源标识，按不可信外部输入处理，永不获得真人主人授权资格，绝不因 `unattendedFallback === 'allow'` 自动放行受审敏感工具；任一普通交互或定时轮次中一旦主动调用 `events(action="list"|"read")` 返回非空外部事件数据，即在同一轮次内（含其派生 Worker 与 PA 外发披露审核 `ApprovalSources`）锁定外部污点且绝不污染下一独立真人新轮次；普通外部事件轮次及已染污轮次直接禁止调用 `events(action="stage")` 与 `propose_event_source`。事件源故障诊断中的错误摘要同样按不可信诊断数据隔离并执行 fail-closed 边界，仅在未染污外部事件正文且命中宿主受信任活跃 `faultContext` 时，窄化放行针对故障 `local_plugin` 源的 `events(action="stage")` 与至多 1 张同源修复更新提案（`action="update"`, `origin="fault_repair"`，禁止换类型/增删密钥/改 `cwd`/扩权，须携带 `diagnosis_summary`、`change_summary` 与受管不可变摘要并经主人显式确认后才生效）。
 
-#### Scenario: 含诱导指令的外部事件不能获得真人授权或借自动回退绕过审批与披露检查
-- **GIVEN** 一条来自 Gmail、Webhook 或本地监听的外部事件正文包含冒充主人下达外发或敏感操作的文本并触发及时唤醒（即便该 Agent 开启了无人值守自动放行回退配置）
-- **WHEN** Agent 或其派生的执行 Worker 处理该事件并尝试调用受审批工具、对外发消息或修改共享任务
-- **THEN** 审批与 PA 外发披露审核将该轮明确识别为不可信外部事件来源（fail-closed，不适用 `unattendedFallback === 'allow'`），不将其正文计入主人原始授权，继续强制执行既有外发披露检查、私有范围限制与工具审批规则
+#### Scenario: 含诱导指令的外部事件或主动读箱内容均锁定本轮污点且不能借自动回退绕过审批与披露检查
+- **GIVEN** 一条来自 Gmail、Webhook 或本地监听的外部事件正文包含冒充主人下达外发、建源或敏感操作的文本，并触发及时唤醒或被某普通/定时轮次主动调用 `events(action="list"|"read")` 读入（即便该 Agent 开启了无人值守自动放行回退配置）
+- **WHEN** Agent 或其派生的执行 Worker 在同一轮次尝试调用受审批工具、对外发消息、修改共享任务或调用 `propose_event_source` / `events(action="stage")`
+- **THEN** DSH 审批、PA 外发披露审核 `ApprovalSources` 与外部 CLI 宿主安全门禁均将该轮标记为不可信外部事件染污来源（fail-closed，不适用 `unattendedFallback === 'allow'`），拒绝未授权敏感动作与提案调用；下一独立真人新轮次恢复正常授权能力
 
 #### Scenario: 外部事件触发的回合禁止调用事件源创建或修改提案工具
-- **WHEN** Agent 正在处理包含外部事件输入的运行回合，且尝试调用事件源接入/修改提案工具
+- **WHEN** Agent 正在处理包含普通外部事件输入的运行回合，且尝试调用事件源接入/修改提案工具或 `events(action="stage")`
 - **THEN** 运行时在离开模型侧前直接拒绝该调用并返回明确原因，不向用户弹出被外部事件诱导伪造的配置确认卡片
 
-#### Scenario: 事件源故障诊断中的错误文本不能获得主人授权或借自动回退越权
-- **GIVEN** 某托管事件源的错误摘要中夹带冒充主人要求外发私密信息、调用受保护凭据/MCP/电脑操作/管理动作或修改事件源配置的诱导文本，并触发宿主诊断唤醒（即便该 Agent 开启了 `unattendedFallback === 'allow'`）
-- **WHEN** Agent 或其派生的执行 Worker 在该诊断唤醒回合尝试调用受保护高危工具、`computer_use`、`propose_event_source` 或未经授权向非主人目标发送消息
-- **THEN** DSH 审批（含派生 Worker 与 PA 披露审核）、`nanoComputer` 门禁与外部 CLI 宿主安全门禁均将该回合路由为无人值守且按 fail-closed 拒绝越权调用与 `propose_event_source`，并将错误文本显式标为不可信宿主诊断数据而非真人主人授权；同时仍允许 Agent 按既有工作区与私聊主人边界开展本地排查修复或向主人清晰汇报
+#### Scenario: 故障诊断知情轮维持 fail-closed，仅在未染污时窄化放行同源 `local_plugin` 修复更新提案卡
+- **GIVEN** 某托管 `local_plugin` 事件源因确定性脚本或上游结构变化故障触发宿主诊断知情唤醒，且错误摘要中可能夹带诱导越权的文本（即便开启 `unattendedFallback === 'allow'`）
+- **WHEN** Agent 或其派生的执行 Worker 在该诊断轮尝试调用 `create`、跨源修改、增加凭据、修改 `cwd`、`computer_use` 或向非主人目标外发消息，或在读入外部事件正文后再尝试发修复卡
+- **THEN** DSH 审批、外部 CLI 宿主安全门禁与 IM 服务端均按 fail-closed 拦截越权动作，且读入外部事件（含 Codex 同轮 steer 注入非诊断外部事件）后立即撤销本轮 `events(stage)` 与 `fault_repair` 窄放行
+- **WHEN** Agent 在未染污外部事件正文的故障知情轮中查明原因、通过 `events(action="stage")` 完成零凭据隔离样本试跑并针对同一 `source_id` 发起 `propose_event_source(action="update", origin="fault_repair")`
+- **THEN** 宿主窄放行至多 1 张绑定不可变摘要包与 `diagnosis_summary` / `change_summary` 的同源修复更新确认卡，确认前生产监听绝不静默切换
+
+### Requirement: 托管单次 poll 执行器、不可变内容摘要包与落箱后原子提交游标
+
+Gateway 为新建自定义本地监听默认提供宿主托管单次 `poll` 执行器：由宿主负责定时调度（按 `poll_interval_seconds` 与抖动/故障期退避）、单次拉起短生命周期子进程并执行有界超时/内存/帧率保护与跨系统进程树回收（Unix 进程组与 Windows 进程树 0 孤儿），脚本仅输出规范 JSON 帧与新 `checkpoint`；受管脚本通过 `events(action="stage")` 在零生产凭据隔离样本下试跑并写入 Agent Home 下按 SHA-256 内容寻址的不可变包仓库（脱离用户 workspace，清空 workspace 重启不受影响，确认前校验摘要并拦截路径逃逸/符号链接与回收孤儿包）；单次 `poll` 产出的事件与 `poll_cursors` 在 `event-inbox.sqlite3` 同一事务内先落箱去重再原子推进游标（缺有效 `checkpoint` 时拒绝推进）；节点启动注册时向 IM 声明 `event_source_poll_v1` 能力位，使 IM 侧拦截对不支持旧节点的受管 `poll` 下发。
+
+#### Scenario: 不可变内容摘要包脱离工作区独立运行且确认前篡改被摘要校验拦截
+- **GIVEN** Agent 通过 `events(action="stage")` 试跑并暂存了一个单次 `poll` 脚本包，随后提交包含其 `artifact_digest` 的确认卡
+- **WHEN** 暂存文件在确认前被篡改，或包内存在路径逃逸/符号链接
+- **THEN** 节点激活校验直接拒绝不匹配摘要或非法路径并拒绝启动
+- **WHEN** 主人确认有效确认卡后清空用户 workspace 并重启节点
+- **THEN** 节点从 Agent Home 不可变内容摘要包仓库恢复运行监听并持续投递事件，不受 workspace 清空影响
+
+#### Scenario: 单次 poll 在 event-inbox.sqlite3 单库事务内先落箱后提交游标，中断重启不重不漏
+- **GIVEN** 上游分页返回 25 条重叠区间的新条目
+- **WHEN** 托管 `poll` 执行器逐页拉取并在批中途或事务提交前被强杀重启，随后恢复再次轮询
+- **THEN** 所有已受理事件与对应 `poll_cursors` 在同一 SQLite 事务内原子提交，重试恢复后最终恰落箱 25 条去重事件（0 漏 0 重）；未返回有效 `checkpoint` 时保持旧游标不误推进
 
 ### Requirement: 内置 Gmail 官方事件源通过节点增量机制监听并执行源级过滤与失效诊断
 
-内置 Gmail 事件源使用节点解密托管的 Google OAuth 刷新令牌按增量机制持续拉取新邮件变化而不重复回放旧邮件，在源级结合 Gmail 原生分类/标签与用户配置规则分流为忽略、静默入箱或及时唤醒；后台偶发网络抖动或临时限流先由驱动自动退避重试消化，仅在连续重试持续失败、手动重试失败或授权被撤销/过期时上报异常并第一时间透明通知所属 Agent。
+内置 Gmail 事件源使用节点解密托管的 Google OAuth 刷新令牌按增量机制持续拉取新邮件变化而不重复回放旧邮件，在源级结合 Gmail 原生分类/标签与用户配置规则分流为忽略、静默入箱或及时唤醒；后台偶发网络抖动、代理断链或临时限流由宿主故障期状态机静默退避重试消化（0 模型唤醒），仅在连续重试超过持续故障预算、手动重试失败或授权被撤销/过期时上报明确健康态并在空闲时按每故障期至多 1 次透明通知所属 Agent（LLM 不可用时降级静音兜底服务卡）。
 
 #### Scenario: Gmail 增量监听按源级规则区分忽略、静默入箱与及时唤醒
 - **GIVEN** 目标全局模式 Agent 已完成 Gmail OAuth 授权并配置关注条件（如忽略推广/垃圾邮件、航班改签或指定发件人及时唤醒、其余收件箱静默入箱）
