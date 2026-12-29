@@ -315,6 +315,11 @@ CREATE TABLE IF NOT EXISTS message_receipts (
     PRIMARY KEY (message_id, recipient_id)
 );
 CREATE INDEX IF NOT EXISTS message_receipts_recipient ON message_receipts(recipient_id, status, message_id);
+CREATE TABLE IF NOT EXISTS pending_receipt_notifications (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    sender_user_id TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, sender_user_id)
+);
 CREATE TABLE IF NOT EXISTS agent_message_dispatch_log (
     dispatch_request_key TEXT PRIMARY KEY,
     source_agent_id TEXT NOT NULL,
