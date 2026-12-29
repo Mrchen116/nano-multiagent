@@ -98,16 +98,17 @@ export class UserEvents {
     }
   }
   broadcast(audience: string[] | 'conversation-readers', frame: Row) {
-    const ready = Array.from(this.gateway.browsers).filter(
-      (b) => b.ready && !(frame.event_id && frame.event_id <= b.cursor),
-    );
-    if (!ready.length) return;
+    const { connected } = this.gateway.browsers;
+    if (!connected.size) return;
     const db = this.gateway.ctx.db;
     const chat = audience === 'conversation-readers';
-    const readers = new Set(
-      chat ? conversationReaderIds(db, frame.conversation_id, new Set(ready.map((b) => b.userId))) : audience,
-    );
-    const recipients = ready.filter((b) => readers.has(b.userId));
+    const readers = chat ? conversationReaderIds(db, frame.conversation_id, connected) : new Set(audience);
+    const recipients: Browser[] = [];
+    for (const id of readers) {
+      for (const b of connected.get(id) ?? []) {
+        if (b.ready && !(frame.event_id && frame.event_id <= b.cursor)) recipients.push(b);
+      }
+    }
     if (!recipients.length) return;
 
     const validSessions = this.gateway.validBrowserSessionIds([...new Set(recipients.map((b) => b.sessionId))]);

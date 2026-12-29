@@ -68,7 +68,7 @@ export function connectNodeStream(ctx: ImContext, socket: WebSocket, authorizati
               : 'invalid_message',
           );
         }
-        const result = await g.handle(c, frame.type, frame.payload);
+        const result = await g.handle(c, frame.type, frame.payload, bytes);
         if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
         g.write(socket, { ...result, payload: { ...result.payload, request_id: frame.payload?.request_id } });
         if (frame.type === 'node.register' && result.type === 'ack') {

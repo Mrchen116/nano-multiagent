@@ -178,7 +178,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, 
  * Returns:
  *   Unique eligible member and owner user IDs; public-group visitors keep polling.
  */
-export function conversationReaderIds(db: DatabaseSync, id: string, candidates?: ReadonlySet<string>): string[] {
+export function conversationReaderIds(db: DatabaseSync, id: string, candidates?: Pick<ReadonlySet<string>, 'has'>): string[] {
   const c = one(db,'SELECT * FROM conversations WHERE id=?',id);
   if (!c) return [];
   const members = all(db, `SELECT u.id,u.username,u.owner_id,u.membership_status

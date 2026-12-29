@@ -1,4 +1,5 @@
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
+import { one } from "./context.js";
 import {
   identityHttp,
   identityUser,
@@ -111,7 +112,7 @@ export function canAccessSpace(user: Row | undefined, space: string): boolean {
 }
 /** Resolve the human manager; runtime users never confer account eligibility. */
 export function ownerAccount(db: DatabaseSync, owner: string): Row | undefined {
-  return db.prepare("SELECT * FROM users WHERE owner_id=? AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' LIMIT 1").get(owner) as Row | undefined;
+  return one(db,"SELECT * FROM users WHERE owner_id=? AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' LIMIT 1",owner);
 }
 /** A runtime actor stays inside its fixed scope, including after owner approval. */
 export function agentAvailable(db: DatabaseSync, profile: Row | undefined): boolean {
