@@ -72,7 +72,7 @@ def capacity(root, active=False):
     internal, external, normal = admission.resources()
     safe = (
         normal
-        and internal > (25 if active else 28)
+        and internal >= (15 if active else 20)
         and external > (50 if active else 100)
         and not (root / "maintenance").exists()
     )

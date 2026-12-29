@@ -3,6 +3,7 @@ import Foundation
 
 struct LocalCapabilityOperation: Sendable {
     enum Phase: Equatable, Sendable { case queued, applying, waitingIdle, verifying, error }
+    var id: UUID = UUID()
     var targetKey: String
     var kind: String
     var name: String
@@ -12,12 +13,15 @@ struct LocalCapabilityOperation: Sendable {
     var operationId: String? = nil
     var baseVersion: Int = 0
     var message: String? = nil
+    var diagnostic: String? = nil
+    var recoveryAction: AgentConfigErrorRecoveryAction? = nil
     var retryActions: [CapabilityAction] = []
 }
 
 struct AgentCapabilityQueueOutcome: Sendable {
     let status: String
     let message: String?
+    let errorCode: String?
 }
 
 /// App-scoped per-agent FIFO capability queue so rapid switches drain serially without sibling
@@ -164,31 +168,47 @@ final class AgentCapabilityQueueStore: ObservableObject {
         runtimes[agentID] = rt
     }
 
-    func recordServerOutcome(operationID: String?, status: String, message: String?) {
+    func recordServerOutcome(operationID: String?, status: String, message: String?, errorCode: String? = nil) {
         guard let operationID, !operationID.isEmpty else { return }
-        outcomesByOperationID[operationID] = AgentCapabilityQueueOutcome(status: status, message: message)
+        outcomesByOperationID[operationID] = AgentCapabilityQueueOutcome(status: status, message: message, errorCode: errorCode)
         if outcomesByOperationID.count > 64, let oldest = outcomesByOperationID.keys.first {
             outcomesByOperationID.removeValue(forKey: oldest)
         }
     }
 
-    func markRejected(agentID: String, operationID: String?, message: String?) {
-        recordServerOutcome(operationID: operationID, status: "rejected", message: message)
-        var list = items(for: agentID)
+    func markRejected(agentID: String, operationID: String?, message: String?, errorCode: String? = nil) {
+        recordServerOutcome(operationID: operationID, status: "rejected", message: message, errorCode: errorCode)
+        let list = items(for: agentID)
         var changed = false
-        for idx in list.indices where list[idx].phase == .waitingIdle || list[idx].phase == .applying {
-            if operationID == nil || list[idx].operationId == nil || list[idx].operationId == operationID {
-                list[idx].phase = .error
-                list[idx].showBusy = true
-                list[idx].operationId = nil
-                list[idx].message = message ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
+        var updated: [LocalCapabilityOperation] = []
+        let computerName = runtimes[agentID]?.computerName
+        let formatted = formatAgentConfigError(code: errorCode, detail: message, computerName: computerName)
+        for var entry in list {
+            let matchesInFlight = (entry.phase == .waitingIdle || entry.phase == .applying)
+                && (operationID == nil || entry.operationId == nil || entry.operationId == operationID)
+            if matchesInFlight {
                 changed = true
+                // Silently discard a superseded in-flight failure when the user already queued a newer intent.
+                let superseded = list.contains { $0.id != entry.id && $0.targetKey == entry.targetKey && $0.phase == .queued }
+                if superseded {
+                    continue
+                }
+                entry.phase = .error
+                entry.showBusy = true
+                entry.operationId = nil
+                entry.message = formatted.summary
+                entry.diagnostic = formatted.diagnostic
+                entry.recoveryAction = formatted.recoveryAction
             }
+            updated.append(entry)
         }
         if changed {
-            setItems(list, for: agentID)
+            setItems(updated, for: agentID)
             if let base = runtimes[agentID]?.serverBase {
                 runtimes[agentID]?.onStateChanged?(base)
+            }
+            if updated.contains(where: { $0.phase == .queued }) && !updated.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }) {
+                Task { await self.drain(agentID: agentID) }
             }
         }
     }
@@ -281,6 +301,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
         var changed = false
         var settledKeys = Set<String>()
         var nextList: [LocalCapabilityOperation] = []
+        let hostName = Self.firstNonEmpty(rt.computerName, confirmed.node_name, confirmed.node_id)
 
         for var entry in existing {
             if entry.phase == .waitingIdle {
@@ -296,14 +317,22 @@ final class AgentCapabilityQueueStore: ObservableObject {
                     capabilities: effectiveCaps,
                     personal: rt.personal
                 )
-                if applied && settled?.status != "rejected" {
+                let superseded = existing.contains { $0.id != entry.id && $0.targetKey == entry.targetKey && $0.phase == .queued }
+                if (applied && settled?.status != "rejected") || superseded {
                     settledKeys.insert(entry.targetKey)
                     continue
                 }
+                let formatted = formatAgentConfigError(
+                    code: settled?.errorCode,
+                    detail: settled?.message ?? entry.message,
+                    computerName: hostName
+                )
                 entry.phase = .error
                 entry.showBusy = true
                 entry.operationId = nil
-                entry.message = settled?.message ?? entry.message ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
+                entry.message = formatted.summary
+                entry.diagnostic = formatted.diagnostic
+                entry.recoveryAction = formatted.recoveryAction
                 nextList.append(entry)
                 continue
             }
@@ -325,7 +354,8 @@ final class AgentCapabilityQueueStore: ObservableObject {
                     continue
                 }
                 changed = true
-                if Self.configMatchesItem(confirmed, item: entry, capabilities: effectiveCaps, personal: rt.personal) {
+                let superseded = existing.contains { $0.id != entry.id && $0.targetKey == entry.targetKey && $0.phase == .queued }
+                if Self.configMatchesItem(confirmed, item: entry, capabilities: effectiveCaps, personal: rt.personal) || superseded {
                     settledKeys.insert(entry.targetKey)
                     continue
                 }
@@ -453,7 +483,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
                 runtimes[agentID] = latestRt
 
                 let filtered = items(for: agentID).filter {
-                    !($0.targetKey == item.targetKey && ($0.phase == .applying || $0.phase == .error))
+                    $0.id != item.id && !($0.targetKey == item.targetKey && $0.phase == .error)
                 }
                 setItems(filtered, for: agentID)
                 latestRt.onConfirmed?(updated)
@@ -483,7 +513,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
                     )
                     var list = items(for: agentID)
                     for idx in list.indices {
-                        if list[idx].targetKey == item.targetKey && list[idx].phase == .applying {
+                        if list[idx].id == item.id && list[idx].phase == .applying {
                             list[idx].phase = belongs ? .waitingIdle : .queued
                             list[idx].showBusy = true
                             list[idx].operationId = belongs ? opId : nil
@@ -496,21 +526,26 @@ final class AgentCapabilityQueueStore: ObservableObject {
                     if let currentBase = latestRt.serverBase { latestRt.onStateChanged?(currentBase) }
                 } else if let api = error as? APIError {
                     runtimes[agentID] = latestRt
-                    if !api.blocks.isEmpty {
-                        let filtered = items(for: agentID).filter { !($0.targetKey == item.targetKey && $0.phase == .applying) }
+                    let current = items(for: agentID)
+                    let superseded = current.contains { $0.id != item.id && $0.targetKey == item.targetKey && $0.phase == .queued }
+                    if superseded {
+                        let filtered = current.filter { $0.id != item.id }
+                        setItems(filtered, for: agentID)
+                    } else if !api.blocks.isEmpty {
+                        let filtered = current.filter { $0.id != item.id }
                         setItems(filtered, for: agentID)
                         latestRt.onBlocksRejected?(api.blocks)
                     } else {
                         let computerName = Self.firstNonEmpty(latestRt.computerName, base.node_name, base.node_id)
-                        let msg = api.code == "agent_node_offline"
-                            ? L("\(computerName.isEmpty ? "运行电脑" : computerName) 当前离线，暂无法生效", "\(computerName.isEmpty ? "Computer" : computerName) is offline")
-                            : agentError(error)
-                        var list = items(for: agentID)
-                        for idx in list.indices where list[idx].targetKey == item.targetKey && list[idx].phase == .applying {
+                        let formatted = formatAgentConfigError(api, computerName: computerName)
+                        var list = current
+                        for idx in list.indices where list[idx].id == item.id && list[idx].phase == .applying {
                             list[idx].phase = .error
                             list[idx].showBusy = true
                             list[idx].operationId = nil
-                            list[idx].message = msg
+                            list[idx].message = formatted.summary
+                            list[idx].diagnostic = formatted.diagnostic
+                            list[idx].recoveryAction = formatted.recoveryAction
                         }
                         setItems(list, for: agentID)
                     }
@@ -519,7 +554,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
                     // Unknown transport/disconnect outcome: verify from server instead of falsely reverting.
                     runtimes[agentID] = latestRt
                     var list = items(for: agentID)
-                    for idx in list.indices where list[idx].targetKey == item.targetKey && list[idx].phase == .applying {
+                    for idx in list.indices where list[idx].id == item.id && list[idx].phase == .applying {
                         list[idx].phase = .verifying
                         list[idx].showBusy = true
                     }

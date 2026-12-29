@@ -711,16 +711,29 @@ struct AgentLifecycleControls: View {
 }
 
 struct AgentDeletionSnapshot: Decodable, Sendable, IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.settingsDeleteAgent, .settingsDeletion, .settingsRetryDeletion]
+    static let imReplies: Set<IMNativeOperation> = [.settingsDeleteAgent, .settingsDeletion, .settingsRetryDeletion, .settingsDismissDeletion]
     struct Workspace: Decodable, Sendable { let path: String; let witness: String }
     struct Operation: Decodable, Sendable {
         let operation_id: String
         let state: String
         let failure_stage: String?
+        let purged: Bool?
         let error_detail: String?
+
+        var isBlocking: Bool {
+            if state != "failed" { return true }
+            if purged == false { return false }
+            if purged == nil && (failure_stage == "stop" || failure_stage == "plan") { return false }
+            return true
+        }
+
+        var isPrePurgeFailure: Bool {
+            state == "failed" && !isBlocking
+        }
     }
     let eligible: Bool
     let requires_stop: Bool?
+    let has_pending_config: Bool?
     let reason: String?
     let revision: Int
     let profile_version: Int
@@ -760,7 +773,7 @@ private struct AgentDeletionControl: View {
     private var path: String { agentPath(agentID) + "/deletion" }
 
     private var unavailableReason: String? {
-        if snapshot?.operation != nil { return nil }
+        if snapshot?.operation?.isBlocking == true { return nil }
         if !online || snapshot?.reason == "node_offline" {
             return L("电脑离线，重新上线后可删除。", "Computer is offline. Deletion is available when it reconnects.")
         }
@@ -781,13 +794,39 @@ private struct AgentDeletionControl: View {
         VStack(alignment: .leading, spacing: 8) {
             if let operation = snapshot?.operation {
                 Text(statusTitle(operation)).font(.subheadline.weight(.semibold))
-                if let detail = operation.error_detail { CrewdenFeedbackBanner(error: detail) }
                 if operation.state == "failed" {
-                    Button(operation.failure_stage == "stop" ? L("重试停止并删除", "Retry stop and delete") : L("重试清理", "Retry cleanup")) {
-                        Task { await retry(operation) }
+                    let failure = formatDeletionFailure(operation)
+                    if let summary = failure.summary, !summary.isEmpty {
+                        CrewdenFeedbackBanner(error: summary)
                     }
-                    .buttonStyle(.crewdenSecondary)
-                    .disabled(!online || busy)
+                    if let diagnostic = failure.diagnostic, !diagnostic.isEmpty {
+                        DisclosureGroup(L("查看技术详情", "Technical details")) {
+                            Text(diagnostic)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(NanoTheme.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .font(.caption)
+                    }
+                } else if let detail = operation.error_detail, !detail.isEmpty {
+                    CrewdenFeedbackBanner(error: detail)
+                }
+                if operation.state == "failed" {
+                    HStack(spacing: 8) {
+                        Button(operation.isPrePurgeFailure ? L("重试删除", "Retry deletion") : L("重试完成清理", "Retry cleanup")) {
+                            Task { await retry(operation) }
+                        }
+                        .buttonStyle(.crewdenSecondary)
+                        .disabled(!online || busy)
+                        if operation.isPrePurgeFailure {
+                            Button(L("关闭提示", "Dismiss")) {
+                                Task { await dismissFailedDeletion() }
+                            }
+                            .buttonStyle(.crewdenSecondary)
+                            .disabled(busy)
+                        }
+                    }
                 }
             } else {
                 Button(L("删除助手", "Delete assistant"), role: .destructive) {
@@ -827,6 +866,8 @@ private struct AgentDeletionControl: View {
         case "node_offline": return L("电脑离线，重新上线后可删除。", "Computer is offline. Deletion is available when it reconnects.")
         case "node_upgrade_required": return L("更新电脑端后可删除。", "Update the computer to enable deletion.")
         case "stop_not_confirmed": return L("确认停止后可删除。", "Deletion is available once stop is confirmed.")
+        case "agent_configuration_pending_unsafe":
+            return L("当前有尚未确认的创建或配置变更，暂不能确认安全删除范围。助手与文件均未被删除，请稍后刷新状态重试。", "An unconfirmed creation or configuration change prevents verifying a safe deletion scope. Neither the assistant nor its files were deleted.")
         default: return L("当前无法删除此助手。", "This assistant cannot be deleted right now.")
         }
     }
@@ -853,6 +894,12 @@ private struct AgentDeletionControl: View {
                         .font(.caption)
                         .foregroundStyle(NanoTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                    if confirmed.scope.has_pending_config == true {
+                        Text(L("确认删除后，将一并取消或清理尚未确认的设置更改，无需先修好配置。", "Confirming will also cancel or clear unconfirmed configuration changes without requiring repairs first."))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.warmText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 CrewdenSection(L("工作区文件", "Workspace files")) {
@@ -904,15 +951,58 @@ private struct AgentDeletionControl: View {
         switch operation.state {
         case "stopping": L("正在停止运行中的任务…", "Stopping running tasks…")
         case "waiting_node": L("等待电脑恢复在线", "Waiting for the computer")
-        case "failed": operation.failure_stage == "stop" ? L("停止未完成", "Stop did not finish") : L("清理失败", "Cleanup failed")
+        case "failed":
+            if operation.isPrePurgeFailure {
+                L("未能删除助手，当前仍可正常使用", "Could not delete assistant; it remains usable")
+            } else {
+                L("删除未完成，助手已无法使用", "Deletion incomplete; assistant is unavailable")
+            }
         case "deleted": L("已删除", "Deleted")
         default: L("正在永久删除…", "Deleting permanently…")
         }
     }
 
+    private func formatDeletionFailure(_ operation: AgentDeletionSnapshot.Operation) -> (summary: String?, diagnostic: String?) {
+        let trimmed = operation.error_detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            return operation.isPrePurgeFailure
+                ? (nil, nil)
+                : (L("部分本地数据已清理，无法恢复。请关闭可能占用文件的程序后，点击「重试完成清理」彻底移除。", "Part of the local data was already cleared and cannot be restored. Close any app using those files, then tap Retry cleanup to finish removing it."), nil)
+        }
+        let lower = trimmed.lowercased()
+        let hasCJK = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        let looksTechnical = !hasCJK && (
+            lower.contains("eperm") || lower.contains("ebusy") || lower.contains("enoent") || lower.contains("eacces")
+                || lower.contains("error:") || lower.contains("historical") || lower.contains("pre-delete")
+                || lower.contains("workspace") || lower.contains("session") || lower.contains("conflict")
+                || lower.contains("timeout") || lower.contains("failed") || lower.contains("not permitted")
+                || lower.contains("not confirmed") || lower.contains("not be confirmed")
+                || lower.contains("did not finish") || lower.contains("deletion cleanup")
+        )
+        if !looksTechnical {
+            return (trimmed, nil)
+        }
+        if lower.contains("eperm") || lower.contains("ebusy") || lower.contains("eacces")
+            || lower.contains("not permitted") || lower.contains("busy") || lower.contains("locked") {
+            return (
+                operation.isPrePurgeFailure
+                    ? L("电脑上的相关文件正被其他程序占用，请关闭后再试。", "Files on the computer are in use by another app. Close it and try again.")
+                    : L("部分本地数据已清理，无法恢复。电脑上的相关文件正被其他程序占用，请关闭后点击「重试完成清理」彻底移除。", "Part of the local data was already cleared and cannot be restored. Close any app using those files, then tap Retry cleanup to finish removing it."),
+                trimmed
+            )
+        }
+        if operation.isPrePurgeFailure && (operation.failure_stage == "stop" || lower.contains("stop")) {
+            return (L("助手未能及时停止，已取消本次删除，可稍后重试。", "The assistant did not stop in time. Deletion was cancelled; try again later."), trimmed)
+        }
+        if operation.isPrePurgeFailure {
+            return (L("电脑上该助手的数据目录与记录不一致或正在变动，为防误删其他文件已取消本次删除，原有文件不受影响。", "The assistant's data directory does not match its records or is changing. Deletion was cancelled to keep other files safe."), trimmed)
+        }
+        return (L("部分本地数据已清理，无法恢复。请关闭可能占用文件的程序后，点击「重试完成清理」彻底移除。", "Part of the local data was already cleared and cannot be restored. Close any app using those files, then tap Retry cleanup to finish removing it."), trimmed)
+    }
+
     private func apply(_ value: AgentDeletionSnapshot) {
         snapshot = value
-        deleting = value.operation != nil
+        deleting = value.operation?.isBlocking == true
         if deleting { pendingConfirmation = nil }
         if value.operation?.state == "deleted" {
             NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
@@ -946,6 +1036,20 @@ private struct AgentDeletionControl: View {
     private func retry(_ operation: AgentDeletionSnapshot.Operation) async {
         guard online, !busy else { return }
         await send(path + "/retry", ["operation_id": operation.operation_id])
+    }
+
+    private func dismissFailedDeletion() async {
+        guard !busy else { return }
+        generation += 1
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let result: AgentDeletionSnapshot = try await client.delete(path)
+            apply(result)
+        } catch {
+            self.error = agentError(error)
+        }
     }
 
     private func send<T: IMHTTPBody>(_ endpoint: String, _ body: T) async {

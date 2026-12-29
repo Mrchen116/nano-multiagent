@@ -165,6 +165,15 @@ export class NodeConfiguration {
     }
     return config;
   }
+  /** Ensure workspace and agent skills directories exist after rolling back an unpurged orphan fence. */
+  async ensureAgentDirectories(agentId: string): Promise<void> {
+    const entry = this.value.agents.find((item) => item.agent_id === agentId);
+    if (!entry) return;
+    const workspaceRoot = resolve(entry.workspace_root ?? this.defaultWorkspace(agentId));
+    entry.workspace_root = workspaceRoot;
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(this.agentSkillsDir(agentId), { recursive: true });
+  }
   /** Return normalized custom ACP worker definitions stored in config.yaml, sorted deterministically. */
   configuredAcpWorkers(candidate: NodeConfigurationFile = this.value): StoredAcpWorkerConfig[] {
     const raw = candidate.gateway?.acp_workers;

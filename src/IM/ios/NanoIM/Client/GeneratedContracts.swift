@@ -199,7 +199,7 @@ extension IMHTTPRoute {
         "GET /im/ws/agent-trajectory": .init(required: ["ticket", "agent_id", "session_id"], optional: []),
         "GET /im/ws/node-trajectory": .init(required: ["ticket"], optional: []),
         "GET /im/v1/agents/:agent_id/event-sources/:source_id/recent": .init(required: [], optional: ["limit"]),
-        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
+        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale", "desktop_nonce"]),
         "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
     ]
     static let maxParamLength = 512
@@ -305,7 +305,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/capability-usage", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/channels", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/agents/:agent_id/config", ["GET": .none, "HEAD": .none, "PATCH": .json]),
-        .init("/im/v1/agents/:agent_id/deletion", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/agents/:agent_id/deletion", ["GET": .none, "HEAD": .none, "POST": .json, "DELETE": .none]),
         .init("/im/v1/agents/:agent_id/event-sources", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/confirm", ["POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/cancel", ["POST": .json]),
@@ -643,6 +643,7 @@ extension IMNativeOperation {
     static let settingsDeletion = Self("settings.deletion", "GET", "/im/v1/agents/:agent_id/deletion")
     static let settingsDeleteAgent = Self("settings.deleteAgent", "POST", "/im/v1/agents/:agent_id/deletion")
     static let settingsRetryDeletion = Self("settings.retryDeletion", "POST", "/im/v1/agents/:agent_id/deletion/retry")
+    static let settingsDismissDeletion = Self("settings.dismissDeletion", "DELETE", "/im/v1/agents/:agent_id/deletion")
     static let nodeUpdateBegin = Self("nodeUpdate.begin", "POST", "/im/v1/nodes/:node_id/update")
     static let nodeUpdateCancel = Self("nodeUpdate.cancel", "POST", "/im/v1/nodes/:node_id/update/cancel")
     static let tasksFocus = Self("tasks.focus", "GET", "/im/v1/task-graphs/focus")

@@ -43,7 +43,10 @@ pub use seed::{ensure_seed_bundle_installed, reconcile_ready_seed_bundle};
 use serde_json::{json, Value};
 #[cfg(target_os = "windows")]
 pub(crate) use shell::{open_or_reveal_windows_path, shell_execute_windows_sta};
-pub use shell::{open_external_scheme_url, open_external_url, open_or_reveal_workspace_path};
+pub use shell::{
+    open_external_scheme_url, open_external_url, open_external_url_redacted,
+    open_or_reveal_workspace_path,
+};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};

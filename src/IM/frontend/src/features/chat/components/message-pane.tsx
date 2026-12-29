@@ -47,6 +47,7 @@ import { useMessageIdentities } from "./use-message-identities";
 import { useMessageScroll } from "./use-message-scroll";
 import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { MessagePaneComposerHost } from "./message-pane-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
 import { useBubbleActions } from "./use-bubble-actions";
@@ -197,8 +198,8 @@ export function MessagePane({
   onRecoveredRef.current = onRecovered;
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const threadInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const threadInputRef = useRef<ChatComposerHandle | null>(null);
   const [mainPickerOpen, setMainPickerOpen] = useState(false);
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const {
@@ -224,7 +225,7 @@ export function MessagePane({
   const composerBusy = Boolean(conversation.can_write === false || conversation.dissolved_at);
 
   const {
-    composerBlocksCooperationStart, editDraft, insertMention, commit, sendSticker, retrySend,
+    composerBlocksCooperationStart, attachmentError, clearAttachmentError, editDraft, insertMention, commit, sendSticker, retrySend,
     handleReeditOptimistic, pendingReeditKey, confirmReeditOptimistic, cancelReeditOptimistic,
     handleAdd, removeUpload, retryUpload
   } = useMainComposer({
@@ -360,7 +361,10 @@ export function MessagePane({
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
         // Never intercept Escape when targeting a composer with an open mention/slash picker or a portaled menu/dialog.
-        if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
+        if (
+          (mainPickerOpen && composerRef.current?.contains(event.target)) ||
+          (threadPickerOpen && threadInputRef.current?.contains(event.target))
+        ) return;
         if (hasBlockingOverlayOpen()) return;
         if (workspaceLayout && workspaceLayout.isDesktopFourPane && workspaceLayout.focusMode !== "normal") {
           event.preventDefault();
@@ -689,6 +693,8 @@ export function MessagePane({
           onSubmit={onlyText => void commit(onlyText)}
           onSendSticker={sendSticker}
           onPickerOpenChange={setMainPickerOpen}
+          attachmentError={attachmentError}
+          onClearAttachmentError={clearAttachmentError}
         />
       )}
 

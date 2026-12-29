@@ -26,6 +26,7 @@ pub fn apply_server_switch(
     write_private_json(&state.paths.host_config_path(), &next_cfg)?;
     *config = next_cfg.clone();
     state.auth_cache.lock().unwrap().clear();
+    state.pending_oauth_flows.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
     state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();
@@ -138,6 +139,7 @@ pub(super) async fn handle_put_server(
                 next
             };
             state.auth_cache.lock().unwrap().clear();
+            state.pending_oauth_flows.lock().unwrap().clear();
             state.trajectory_tickets.lock().unwrap().clear();
             state.work_tickets.lock().unwrap().clear();
             state.workspace_html_tickets.lock().unwrap().clear();
@@ -218,6 +220,7 @@ pub(super) async fn handle_put_server(
             next
         };
         state.auth_cache.lock().unwrap().clear();
+        state.pending_oauth_flows.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
         state.work_tickets.lock().unwrap().clear();
         state.workspace_html_tickets.lock().unwrap().clear();

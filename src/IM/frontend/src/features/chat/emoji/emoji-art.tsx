@@ -26,6 +26,11 @@ function toSvgDataUri(cacheKey: string, svg: string | undefined): string | null 
   return uri;
 }
 
+/** Return the cached SVG data URI for a built-in Crewden inline emoji id. */
+export function inlineEmojiDataUri(id: string): string | null {
+  return toSvgDataUri(`inline:${id}`, INLINE_SVG_MAP[id]);
+}
+
 /** Render one built-in Crewden inline emoji icon with clipboard-preserving token metadata. */
 export function InlineEmojiIcon({
   emoji,

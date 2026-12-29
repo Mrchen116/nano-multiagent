@@ -9,6 +9,7 @@ import { draftWatermark, flushInteractionDrafts, resetInteractionBackground } fr
 import type { InteractionDraft } from '../interactive/types';
 import { MessagePane } from './message-pane';
 import type { ComposerSnapshot } from './composer-draft-store';
+import { readComposerSnapshot, setComposerText } from './composer-test-helpers';
 // Preload the lazy explorer module so the first test does not race its dynamic import.
 import '../interactive/interactive-card';
 
@@ -37,7 +38,8 @@ form = Form([TextArea($body, "消息草稿", "编辑草稿"), Button("继续修�
   }
 } as Message;
 
-const composerBox = () => screen.getByPlaceholderText(/给 Planner 发消息|Message Planner/) as HTMLTextAreaElement;
+const composerBox = () =>
+  within(document.querySelector('form.chat-pane-composer') as HTMLElement).getByRole('textbox');
 const sendButton = () => screen.getByRole('button', { name: 'Send' });
 const composerForm = () => composerBox().closest('form') as HTMLElement;
 // The card is lazy-loaded, so the first mount in this file pays the renderer's import cost.
@@ -63,7 +65,7 @@ describe('private card drafts in the ordinary send flow', () => {
     fireEvent.change(local, {target:{value:'本机改动'}});
     let finishRead!: (draft: InteractionDraft) => void;
     vi.mocked(readInteractionDraft).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
-    fireEvent.change(composerBox(), {target:{value:'  发送这条  '}});
+    setComposerText(composerBox(), '  发送这条  ');
     fireEvent.click(sendButton());
     await waitFor(() => expect(local).toBeDisabled());
     expect(send).not.toHaveBeenCalled();
@@ -87,10 +89,10 @@ describe('private card drafts in the ordinary send flow', () => {
     const field = await openCard();
     if (stage === 'refresh') vi.mocked(readInteractionDraft).mockRejectedValueOnce(new Error('offline'));
     fireEvent.change(field, {target:{value:'本机改动'}});
-    fireEvent.change(composerBox(), {target:{value:'正文也保留'}});
+    setComposerText(composerBox(), '正文也保留');
     fireEvent.click(sendButton());
     // 0ms optimistic send clears the composer immediately while preserving card edits and offering Retry on the bubble.
-    expect(composerBox()).toHaveValue('');
+    expect(readComposerSnapshot(composerBox()).draft).toBe('');
     expect(await screen.findByText('正文也保留')).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: /重试|Retry/i })).toBeInTheDocument();
     expect(send).not.toHaveBeenCalled();
@@ -109,7 +111,7 @@ describe('private card drafts in the ordinary send flow', () => {
     const send = vi.fn().mockRejectedValueOnce(new Error('receipt lost')).mockResolvedValue(undefined);
     render(<MessagePane conversation={conversation} messages={[card]} selfUserId="u1" mentionCandidates={[]} onSend={send} />);
     const field = await openCard();
-    fireEvent.change(composerBox(), {target:{value:'同一条消息'}});
+    setComposerText(composerBox(), '同一条消息');
     fireEvent.click(sendButton());
     const retryBtn = await screen.findByRole('button', { name: /重试|Retry/i });
     vi.mocked(saveInteractionDraft).mockRejectedValue(new Error('offline while saving a later edit'));
@@ -165,7 +167,7 @@ describe('private card drafts in the ordinary send flow', () => {
     const send = vi.fn().mockResolvedValue(undefined);
     render(<MessagePane conversation={conversation} messages={[card]} selfUserId="u1" mentionCandidates={[]} onSend={send} />);
     await waitFor(() => expect(screen.getByPlaceholderText('编辑草稿')).toHaveValue('周日见'), { timeout: 5000 });
-    fireEvent.change(composerBox(), { target: { value: ' 没有改动也要发 ' } });
+    setComposerText(composerBox(), ' 没有改动也要发 ');
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));

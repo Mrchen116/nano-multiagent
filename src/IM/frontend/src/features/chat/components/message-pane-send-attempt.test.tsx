@@ -8,6 +8,7 @@ import { lookupMessageAttempt } from '../chat-api';
 import { MessagePane } from './message-pane';
 import { listSendAttempts, prepareSendAttempt, removeSendAttempt } from './send-attempt-store';
 import type { ComposerSnapshot } from './composer-draft-store';
+import { readComposerSnapshot } from './composer-test-helpers';
 
 vi.mock('../chat-api', () => ({ lookupMessageAttempt: vi.fn() }));
 const conversation: Conversation = testConversation('chat', 'Assistant', 'u1');
@@ -32,8 +33,9 @@ describe('ordinary composer send identity', () => {
     await user.type(screen.getByRole('textbox'), 'hello');
     await user.keyboard('{Enter}');
     // 0ms optimistic send clears and unlocks the composer immediately.
-    expect(screen.getByRole('textbox')).toHaveValue('');
-    expect(screen.getByRole('textbox')).not.toBeDisabled();
+    expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('');
+    expect(screen.getByRole('textbox')).toHaveAttribute('contenteditable', 'true');
+    expect(screen.getByRole('textbox')).not.toHaveAttribute('aria-disabled', 'true');
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     const retryBtn = await screen.findByRole('button', { name: /Retry|重试/i });
 
@@ -64,7 +66,7 @@ describe('ordinary composer send identity', () => {
     render(pane({ onSend }));
     await waitFor(() => expect(lookupMessageAttempt).toHaveBeenCalledWith('chat', frozen.key, expect.anything()));
     expect(onSend).not.toHaveBeenCalled();
-    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('');
     expect(await screen.findByText('persist me')).toBeInTheDocument();
     const retryBtn = await screen.findByRole('button', { name: /Retry|重试/i });
     await user.click(retryBtn);
@@ -84,7 +86,7 @@ describe('ordinary composer send identity', () => {
     const message = { id: 'original-message', conversation_id: 'chat', content: 'old' } as Message;
     await act(async () => confirm(message));
     await waitFor(() => expect(onRecovered).toHaveBeenCalledWith(message));
-    expect(screen.getByRole('textbox')).toHaveValue('new draft');
+    expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('new draft');
     await waitFor(async () => expect(await listSendAttempts('u1', 'chat')).toEqual([]));
   });
 
@@ -100,7 +102,7 @@ describe('ordinary composer send identity', () => {
     expect(screen.getByRole('img', { name: 'new.png' })).toBeInTheDocument();
     await act(async () => confirm(null));
     expect(screen.getByRole('img', { name: 'new.png' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('');
   });
 
   it('gives two successfully submitted identical messages distinct keys', async () => {
@@ -110,7 +112,7 @@ describe('ordinary composer send identity', () => {
     for (let index = 0; index < 2; index++) {
       await user.type(screen.getByRole('textbox'), 'same');
       await user.keyboard('{Enter}');
-      await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+      await waitFor(() => expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe(''));
     }
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
     expect(onSend.mock.calls[0]![3]).toEqual(expect.any(String));
@@ -128,7 +130,7 @@ describe('ordinary composer send identity', () => {
       expect(await screen.findByText('keep this bubble')).toBeInTheDocument();
       expect(await screen.findByRole('button', { name: /Retry|重试/i })).toBeInTheDocument();
       expect(onSend).not.toHaveBeenCalled();
-      expect(screen.getByRole('textbox')).toHaveValue('');
+      expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('');
     } finally { storage.mockRestore(); }
   });
 });

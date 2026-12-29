@@ -183,7 +183,7 @@ Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
-首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。CI 仅读取机器资源和自身的任务状态，不探测 IM、Bridge 或 Gateway，不读取业务数据库。构建进程在执行器 nice 12 基础上再加 3，CPU 繁忙本身不会中断已启动的 CI 任务。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 10% 才接单，采样异常拒接。NanoCI 外盘上的 iOS 测试和 Desktop 执行器要求系统盘可用空间大于 28 GiB，Archive 和内部存储执行器仍要求大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。CI 仅读取机器资源和自身的任务状态，不探测 IM、Bridge 或 Gateway，不读取业务数据库。构建进程在执行器 nice 12 基础上再加 3，CPU 繁忙本身不会中断已启动的 CI 任务。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 10% 才接单，采样异常拒接。iOS、Desktop、Archive 和 Release 单任务要求系统盘可用空间至少 20 GiB，低于 15 GiB 时停止运行中的任务，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
 
 ### 定位 CI 重跑和 Mini 失败
 
@@ -227,9 +227,9 @@ Mini 每 3 分钟检查一次[托管容量](../../scripts/mini_ios/capacity_retr
 
 第二个 Desktop 复用 nanodesktop 的工具链和服务。主账号创建 /Users/Shared/nano-desktop2-live，按原 Desktop 控制根配置 out 写入权限与同卷 volume-uuid，重新加载控制器。两个工作进程分别使用 NanoCI/desktop/a 和 b，独立 HOME、工作区、缓存和租约。日志在原 Desktop 的 out/last.log 和 out/second.log。移除 dual-enabled 后不再启动第二项。
 
-第二个任务启动前要求内盘剩余大于 28 GiB、外盘大于 100 GiB、系统内存压力正常、最近 5 秒 CPU 空闲至少 10%、近一分钟平均空闲至少 25% 且无新增换出。预算缺失或过期时只接单任务。
+第二个任务启动前要求内盘剩余至少 25 GiB、外盘大于 100 GiB、系统内存压力正常、最近 5 秒 CPU 空闲至少 10%、近一分钟平均空闲至少 25% 且无新增换出。预算缺失或过期时只接单任务。
 
-双槽运行期间，最近一分钟换出量达到 256 MiB 且从首次观察到换出起至少 15 秒后仍有新增（窗口值下降重新计时），或系统盘剩余不超过 25 GiB、外盘不超过 50 GiB 时，撤回后启动的任务，原任务继续受单任务保护。冷却 30 秒后按实时资源重新判断。内存压力异常、双槽关键采样丢失或维护时全退。移除 dual-enabled 停止新双槽，紧急退出使用 maintenance。
+双槽运行期间，最近一分钟换出量达到 256 MiB 且从首次观察到换出起至少 15 秒后仍有新增（窗口值下降重新计时），或外盘不超过 50 GiB 时，撤回后启动的任务，原任务继续受单任务保护。冷却 30 秒后按实时资源重新判断。系统盘低于 15 GiB、内存压力异常、双槽关键采样丢失或维护时全退。移除 dual-enabled 停止新双槽，紧急退出使用 maintenance。
 
 调度器在 iOS 控制根保存 `guard.jsonl`，满 4 MiB 后轮换到 `guard.jsonl.1`，只留上一份。按 `jobs` 中的 PR、合并 SHA 和运行编号查找 `begin`、双槽每 5 秒的 `sample`、`stop` 和 `end`。时间为 Unix 秒。`stop` 的 `lane` 和 `reason` 记录撤回哪个任务及原因。资源决策同时记录内外盘可用 GiB、内存压力是否正常，以及有效采样的时间、CPU 空闲百分比和最近一分钟换出字节数。`low_idle_seconds` 表示连续低空闲时长。退出原因以当时的记录为准，当前的 `budget.json` 无法还原历史。日志不含租约令牌或构建输出。
 

@@ -186,8 +186,11 @@ pub fn open_or_reveal_workspace_path(
     Ok(())
 }
 
-/// Safely open an external `http(s)://` link in the OS default browser with zero IM credentials.
-pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), String> {
+fn open_external_url_inner(
+    paths: &DesktopPaths,
+    raw_url: &str,
+    redact_query_and_fragment: bool,
+) -> Result<(), String> {
     let parsed = url::Url::parse(raw_url.trim()).map_err(|_| "Invalid external URL".to_string())?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return Err("Only http:// and https:// URLs may be opened externally".to_string());
@@ -196,13 +199,27 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
         return Err("External URL must include a valid host without embedded credentials".to_string());
     }
     let clean = parsed.as_str().to_string();
-    append_private_jsonl(
-        &paths.open_actions_log_path(),
-        &json!({
-            "action": "external_url",
-            "url": &clean,
-        }),
-    );
+    if redact_query_and_fragment {
+        let mut redacted = parsed.clone();
+        redacted.set_query(None);
+        redacted.set_fragment(None);
+        append_private_jsonl(
+            &paths.open_actions_log_path(),
+            &json!({
+                "action": "external_url",
+                "url": redacted.as_str(),
+                "redacted": true,
+            }),
+        );
+    } else {
+        append_private_jsonl(
+            &paths.open_actions_log_path(),
+            &json!({
+                "action": "external_url",
+                "url": &clean,
+            }),
+        );
+    }
     if std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() == Ok("1") {
         return Ok(());
     }
@@ -228,6 +245,16 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
 
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// Safely open an external `http(s)://` link in the OS default browser with zero IM credentials.
+pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), String> {
+    open_external_url_inner(paths, raw_url, false)
+}
+
+/// Open an external `http(s)://` link (such as an OAuth URL) while stripping query and fragment from `open-actions.jsonl`.
+pub fn open_external_url_redacted(paths: &DesktopPaths, raw_url: &str) -> Result<(), String> {
+    open_external_url_inner(paths, raw_url, true)
 }
 
 const BLOCKED_EXTERNAL_APP_SCHEMES: &[&str] = &[
@@ -289,4 +316,34 @@ pub fn open_external_scheme_url(paths: &DesktopPaths, raw_url: &str) -> Result<(
 
     #[allow(unreachable_code)]
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DesktopCliOptions;
+
+    #[test]
+    fn open_external_url_redacted_strips_query_and_fragment_from_open_actions_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
+
+        open_external_url_redacted(
+            &paths,
+            "https://im.example.test/im/v1/auth/oauth/google/start?client=desktop&desktop_nonce=secret_nonce_123456&invite_code=INV-999#frag",
+        )
+        .unwrap();
+
+        let log = std::fs::read_to_string(paths.open_actions_log_path()).unwrap();
+        assert!(log.contains("https://im.example.test/im/v1/auth/oauth/google/start"));
+        assert!(log.contains("\"redacted\":true"));
+        assert!(!log.contains("secret_nonce_123456"));
+        assert!(!log.contains("INV-999"));
+        assert!(!log.contains("#frag"));
+    }
 }

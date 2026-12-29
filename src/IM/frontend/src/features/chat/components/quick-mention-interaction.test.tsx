@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import type { Conversation, Message } from "../chat-types";
 import type { Contact } from "../contacts-api";
+import { insertComposerText, readComposerSnapshot } from "./composer-test-helpers";
 import { MessagePane } from "./message-pane";
 
 const GROUP_CONV: Conversation = {
@@ -105,17 +106,17 @@ describe("Quick @mention interactions in MessagePane and ThreadColumn", () => {
       ),
     );
 
-    const composer = screen.getByPlaceholderText(/Message Product Daily/);
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "Quick check:");
 
     await user.click(screen.getByRole("button", { name: "Mention Lin Xia" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(composer).toHaveValue("Quick check: @Lin Xia ");
+    expect(readComposerSnapshot(composer).draft).toBe("Quick check: @Lin Xia ");
 
     await user.click(screen.getByRole("button", { name: "Mention QA Bot" }));
-    expect(composer).toHaveValue("Quick check: @Lin Xia @QA Bot ");
+    expect(readComposerSnapshot(composer).draft).toBe("Quick check: @Lin Xia @QA Bot ");
 
-    await user.type(composer, "ready?");
+    insertComposerText(composer, "ready?");
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
@@ -166,10 +167,10 @@ describe("Quick @mention interactions in MessagePane and ThreadColumn", () => {
     const senderBtn = await within(threadCol).findByRole("button", { name: "Mention Lin Xia" });
     await user.click(senderBtn);
 
-    const mainComposer = screen.getByPlaceholderText(/Message Product Daily/);
-    const threadComposer = within(threadCol).getByPlaceholderText(/Reply in thread/);
-    expect(mainComposer).toHaveValue("");
-    expect(threadComposer).toHaveValue("@Lin Xia ");
+    const threadComposer = within(threadCol).getByRole("textbox");
+    const mainComposer = screen.getAllByRole("textbox").find((el) => el !== threadComposer)!;
+    expect(readComposerSnapshot(mainComposer).draft).toBe("");
+    expect(readComposerSnapshot(threadComposer).draft).toBe("@Lin Xia ");
   });
 
   it("supports mobile 450ms long-press avatar to @mention without opening card, cancelling on >6px move", () => {
@@ -192,13 +193,13 @@ describe("Quick @mention interactions in MessagePane and ThreadColumn", () => {
     );
 
     const trigger = screen.getByRole("button", { name: "View Lin Xia’s card" });
-    const composer = screen.getByPlaceholderText(/Message Product Daily/);
+    const composer = screen.getByRole("textbox");
 
     fireEvent.pointerDown(trigger, { button: 0, clientX: 20, clientY: 20 });
     fireEvent.pointerMove(trigger, { clientX: 20, clientY: 32 });
     act(() => { vi.advanceTimersByTime(500); });
     fireEvent.pointerCancel(trigger);
-    expect(composer).toHaveValue("");
+    expect(readComposerSnapshot(composer).draft).toBe("");
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // Keyboard activation (detail === 0) after scroll-cancelled drag must still open the card.
@@ -212,7 +213,7 @@ describe("Quick @mention interactions in MessagePane and ThreadColumn", () => {
     act(() => { vi.advanceTimersByTime(450); });
     fireEvent.pointerUp(trigger);
     fireEvent.click(trigger, { detail: 1 });
-    expect(composer).toHaveValue("@Lin Xia ");
+    expect(readComposerSnapshot(composer).draft).toBe("@Lin Xia ");
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // Short tap still opens the unified identity card.

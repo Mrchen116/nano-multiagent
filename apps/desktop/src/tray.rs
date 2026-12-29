@@ -388,6 +388,13 @@ impl TauriUiCoordinator {
         Some(u)
     }
 
+    pub(crate) fn consume_delivered_pending_route(&self, delivered_route: &str) {
+        let mut pending = self.pending_route.lock().unwrap();
+        if pending.as_deref() == Some(delivered_route) {
+            pending.take();
+        }
+    }
+
     pub fn ensure_main_window(
         &self,
         app: &AppHandle,
@@ -440,6 +447,7 @@ impl TauriUiCoordinator {
                     );
                     if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
                         let _ = wv.eval(&js);
+                        self.consume_delivered_pending_route(route);
                     }
                 }
             }
@@ -553,6 +561,10 @@ impl TauriUiCoordinator {
                 append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
                 msg
             })?;
+
+        if let Some(ref route) = effective_route {
+            self.consume_delivered_pending_route(route);
+        }
 
         let initial_zoom = *self.display_zoom_percent.lock().unwrap();
         if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
@@ -1512,6 +1524,38 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
             show_error_dialog(&error);
         }
     });
+}
+
+#[cfg(test)]
+mod pending_route_tests {
+    use super::*;
+    use crate::notifications::DesktopUiBridge;
+
+    #[test]
+    fn consumed_pending_route_is_not_replayed_by_attention_after_hash_strip() {
+        let coord = TauriUiCoordinator::with_window_visible(false);
+        let oauth_route = "/auth/oauth/complete#code=one-time-code";
+        *coord.pending_route.lock().unwrap() = Some(oauth_route.to_string());
+
+        // Simulates both existing-window (`wv.eval`) and cold-created (`win.add_child`) delivery consumption.
+        coord.consume_delivered_pending_route(oauth_route);
+        assert!(coord.pending_route.lock().unwrap().is_none());
+
+        // Subsequent attention report without hash must NOT trigger replay navigation.
+        assert_eq!(coord.update_current_route("/auth/oauth/complete"), None);
+    }
+
+    #[test]
+    fn consume_delivered_pending_route_preserves_newer_queued_route() {
+        let coord = TauriUiCoordinator::with_window_visible(false);
+        *coord.pending_route.lock().unwrap() = Some("/settings/account?oauth_linked=github".to_string());
+
+        coord.consume_delivered_pending_route("/auth/oauth/complete#code=old");
+        assert_eq!(
+            coord.pending_route.lock().unwrap().as_deref(),
+            Some("/settings/account?oauth_linked=github")
+        );
+    }
 }
 
 pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], bool) {

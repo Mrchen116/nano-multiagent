@@ -76,6 +76,7 @@ mod im_websocket;
 mod local_bridge;
 mod node_admin;
 mod node_lifecycle;
+mod oauth;
 mod server_switch;
 mod sessions;
 mod sidebar;
@@ -110,7 +111,8 @@ pub(crate) use work::LocalWorkTicket;
 use asset_cache::{StaticAssetByteCache, CachedUiBundleEntry};
 use auth_routes::{
     handle_im_auth_login, handle_im_auth_register, handle_im_auth_setup,
-    handle_im_auth_pair_redeem, handle_im_auth_refresh, handle_im_auth_logout,
+    handle_im_auth_pair_redeem, handle_im_auth_oauth_exchange, handle_im_auth_refresh,
+    handle_im_auth_logout,
 };
 use diagnostics::{handle_internal_status, handle_get_context};
 use history::{
@@ -242,6 +244,7 @@ pub struct HostSharedState {
     lan: lan::LanState,
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
+    pub(crate) pending_oauth_flows: Mutex<HashMap<String, oauth::PendingOAuthFlow>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub(crate) work_tickets: Mutex<HashMap<String, LocalWorkTicket>>,
     pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
@@ -464,6 +467,7 @@ pub async fn start_host_server_full(
         lan: lan::LanState::load(&paths),
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
+        pending_oauth_flows: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
         work_tickets: Mutex::new(HashMap::new()),
         workspace_html_tickets: Mutex::new(HashMap::new()),

@@ -262,11 +262,53 @@ enum ComposerTaskLink {
         let nextLen = nextNS.length
         let minLen = min(prevLen, nextLen)
         let delta = nextLen - prevLen
-        let prefixCap = nextCursor.map { min(minLen, max(0, min($0, nextLen) - max(0, delta))) } ?? minLen
 
-        var prefixLen = 0
-        while prefixLen < prefixCap && prevNS.character(at: prefixLen) == nextNS.character(at: prefixLen) {
-            prefixLen += 1
+        var rawCommonPrefix = 0
+        while rawCommonPrefix < minLen && prevNS.character(at: rawCommonPrefix) == nextNS.character(at: rawCommonPrefix) {
+            rawCommonPrefix += 1
+        }
+
+        var prefixLen = rawCommonPrefix
+        if let cursor = nextCursor {
+            let candidateCap = min(minLen, max(0, min(cursor, nextLen) - max(0, delta)))
+            if candidateCap < rawCommonPrefix {
+                // Only cap below the natural common prefix when the remaining tail aligns identically;
+                // otherwise a stale or composition-start cursor would slice into a preceding task link.
+                let tailMatches: Bool
+                if delta >= 0 {
+                    let tailLen = prevLen - candidateCap
+                    var matched = true
+                    var idx = 0
+                    while idx < tailLen {
+                        if prevNS.character(at: candidateCap + idx) != nextNS.character(at: candidateCap + delta + idx) {
+                            matched = false
+                            break
+                        }
+                        idx += 1
+                    }
+                    tailMatches = matched
+                } else {
+                    let prevStart = candidateCap - delta
+                    if prevStart <= prevLen {
+                        let tailLen = nextLen - candidateCap
+                        var matched = true
+                        var idx = 0
+                        while idx < tailLen {
+                            if prevNS.character(at: prevStart + idx) != nextNS.character(at: candidateCap + idx) {
+                                matched = false
+                                break
+                            }
+                            idx += 1
+                        }
+                        tailMatches = matched
+                    } else {
+                        tailMatches = false
+                    }
+                }
+                if tailMatches {
+                    prefixLen = candidateCap
+                }
+            }
         }
 
         var suffixLen = 0

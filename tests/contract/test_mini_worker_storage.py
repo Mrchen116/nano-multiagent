@@ -432,15 +432,15 @@ def test_desktop_sandboxes_cannot_read_or_clean_other_slot(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "task,second,floor",
+    "task,second",
     [
-        ("ios", False, 28),
-        ("desktop", False, 28),
-        ("desktop", True, 28),
-        ("archive", False, 32),
+        ("ios", False),
+        ("desktop", False),
+        ("desktop", True),
+        ("archive", False),
     ],
 )
-def test_external_slot_system_disk_limits(slot, monkeypatch, task, second, floor):
+def test_external_slot_system_disk_limits(slot, monkeypatch, task, second):
     monkeypatch.setattr(worker, "TASK", task)
     monkeypatch.setattr(worker, "SECOND", second)
     monkeypatch.setattr(worker, "BASE", worker.external_slot(task))
@@ -448,8 +448,22 @@ def test_external_slot_system_disk_limits(slot, monkeypatch, task, second, floor
     monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: b"1")
     disk = Mock()
     monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: disk)
-    for active, threshold in [(False, floor), (True, 25)]:
-        disk.free = threshold * 2**30
+    for active, threshold in [(False, 20), (True, 15)]:
+        disk.free = threshold * 2**30 - 1
         assert worker.pressure_reason(active) == "disk"
         disk.free += 1
         assert worker.pressure_reason(active) == ""
+
+
+def test_low_system_disk_preserves_external_build_cache(slot, monkeypatch):
+    monkeypatch.setattr(worker, "TASK", "ios")
+    cache = worker.BASE / "DerivedData"
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: Mock(free=19 * 2**30))
+    worker.trim_cache()
+    assert cache.exists()
+    monkeypatch.setattr(
+        worker.subprocess, "check_output", lambda *_: b"5242881 DerivedData"
+    )
+    worker.trim_cache()
+    assert not cache.exists()

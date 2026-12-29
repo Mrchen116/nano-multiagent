@@ -2238,97 +2238,97 @@ body {
   position: relative;
 }
 
-.chat-composer-highlight-wrapper > .chat-pane-composer-input {
+.chat-composer-editor-wrapper {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-composer-editor-host {
   width: 100%;
 }
 
-/* Native editing and the visible mirror must wrap at the same width, even
-   when only the textarea displays a scrollbar. */
-.chat-composer-highlight-mirror,
-.chat-composer-highlight-input {
-  scrollbar-gutter: stable;
+.chat-composer-editor {
+  width: 100%;
+  outline: none;
+  white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: normal;
-}
-
-.chat-composer-highlight-mirror {
-  position: absolute;
-  inset: 0;
-  border: 1px solid transparent;
-  border-radius: 0.6rem;
-  padding: 0.5625rem 0.625rem 0.4375rem 0.375rem;
-  font: inherit;
-  font-size: 0.9rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow: hidden;
-  overflow-y: auto;
-  pointer-events: none;
+  caret-color: var(--im-text);
   color: var(--im-text);
 }
 
+.chat-composer-editor p {
+  margin: 0;
+}
+
+.chat-composer-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--im-text-muted);
+  pointer-events: none;
+}
+
+.chat-composer-mention-node,
 .chat-composer-mention-highlight {
   color: oklch(0.50 0.18 255);
   background: transparent;
   font-style: normal;
   text-decoration: none;
+  user-select: all;
 }
 
 .chat-composer-task-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22em;
   color: oklch(0.38 0.17 255);
   background: color-mix(in srgb, oklch(0.50 0.18 255) 10%, transparent);
   border-radius: 0.35rem;
-  padding: 0.08em 0;
-  box-shadow:
-    -0.22em 0 0 color-mix(in srgb, oklch(0.50 0.18 255) 10%, transparent),
-    0.22em 0 0 color-mix(in srgb, oklch(0.50 0.18 255) 10%, transparent);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
+  padding: 0.04em 0.32em;
+  vertical-align: baseline;
+  line-height: 1.35;
   text-decoration: none;
+  cursor: pointer;
+  user-select: all;
 }
 
-.chat-composer-task-link-icon-slot {
-  position: relative;
-  display: inline;
-  color: transparent;
+.chat-composer-task-link:hover {
+  background: color-mix(in srgb, oklch(0.50 0.18 255) 16%, transparent);
 }
 
-.chat-composer-task-link-icon {
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 0.82em;
-  height: 0.82em;
-  transform: translateY(-50%);
+.chat-composer-task-link:hover .chat-composer-task-link-title {
+  color: oklch(0.32 0.18 255);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.chat-composer-task-link-icon-inline {
+  flex: none;
+  width: 0.85em;
+  height: 0.85em;
   color: oklch(0.50 0.10 255);
   opacity: 0.84;
 }
 
-.chat-composer-emoji-slot {
-  position: relative;
-  display: inline;
-  color: transparent;
-}
-
-.chat-composer-emoji-slot .chat-composer-emoji-art {
-  position: absolute;
-  left: 50%;
-  top: 50%;
+.chat-composer-emoji-node {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1em;
-  height: 1em;
-  transform: translate(-50%, -48%);
-  pointer-events: none;
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -0.2em;
+  line-height: 1;
+  user-select: all;
 }
 
-.chat-composer-emoji-slot .chat-composer-emoji-art .chat-inline-emoji,
-.chat-composer-emoji-slot .chat-composer-emoji-art .chat-inline-emoji img {
+.chat-composer-emoji-node .chat-composer-emoji-img {
   width: 100%;
   height: 100%;
-  margin: 0;
-  vertical-align: 0;
+  display: block;
+  object-fit: contain;
 }
 
 .chat-composer-task-link-prefix {
@@ -2338,20 +2338,6 @@ body {
 .chat-composer-task-link-title {
   color: oklch(0.38 0.17 255);
   -webkit-text-stroke: 0.18px currentColor;
-}
-
-.chat-composer-task-link--hovered {
-  background: color-mix(in srgb, oklch(0.50 0.18 255) 16%, transparent);
-  box-shadow:
-    -0.22em 0 0 color-mix(in srgb, oklch(0.50 0.18 255) 16%, transparent),
-    0.22em 0 0 color-mix(in srgb, oklch(0.50 0.18 255) 16%, transparent);
-}
-
-.chat-composer-task-link--hovered .chat-composer-task-link-title {
-  color: oklch(0.32 0.18 255);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
 }
 
 /* bugfix-358: 已发送消息里的 mention chip 与 composer 高亮同色,
@@ -2386,32 +2372,13 @@ body {
 }
 
 @media (max-width: 767px) {
-  .chat-pane-composer-input,
-  .chat-composer-highlight-mirror {
-    padding: 0.5625rem 0.625rem 0.5625rem 0.375rem;
-  }
   .chat-pane-composer-input {
+    padding: 0.5625rem 0.625rem 0.5625rem 0.375rem;
     min-height: calc(1.5em + 1.125rem + 2px);
     max-height: calc((1.5em * 4) + 1.125rem);
     background: var(--im-surface);
     border: 1px solid transparent;
   }
-}
-
-.chat-composer-highlight-input {
-  width: 100%;
-  position: relative;
-  background: transparent;
-  caret-color: var(--im-text);
-  color: transparent;
-}
-
-.chat-composer-highlight-input--link-hover {
-  cursor: pointer;
-}
-
-.chat-composer-highlight-input::placeholder {
-  color: var(--im-text-sub);
 }
 
 .chat-pane-composer-input:focus-visible {
@@ -7970,14 +7937,14 @@ a.im-md-link--in-app:hover {
 .group-settings-mobile .group-settings-controls { margin: 0 0 18px; padding: 4px 14px; background: white; border: 1px solid var(--im-border); border-radius: 12px; }
 @media(max-width:767px) { .group-settings-control--visibility { align-items: stretch; flex-direction: column; gap: 8px; padding-block: 12px; } .group-settings-select { width: 100%; max-width: none; } }
 
-/* iOS auto-zooms smaller editable text; the mention mirror must use the same metrics. */
+/* iOS auto-zooms smaller editable text below 16px. */
 @media (max-width: 767px) {
   #root {
     position: relative;
     top: var(--im-viewport-offset, 0px);
   }
 
-  input, textarea, select, [contenteditable="true"], .chat-composer-highlight-mirror {
+  input, textarea, select, [contenteditable="true"] {
     font-size: 16px !important;
   }
 

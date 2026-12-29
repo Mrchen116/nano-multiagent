@@ -4,11 +4,16 @@ import type { Context } from '@deepseek-ai/cordis';
 import { SESSION_FORMAT_VERSION, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session/types';
 import { name as jsonlPersistenceName, type Config as JsonlPersistenceConfig } from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
+import { normalizeWorkspacePathForMatch } from '@nano/product-contracts';
 import { z } from 'zod';
 import { renameWithRetry, WINDOWS_RM_RETRY_OPTIONS } from './fs-retry.js';
 import type { SessionBinding } from './index.js';
 
-const retirement = z.object({ revision: z.number().int(), sessionIds: z.array(z.string()) });
+const retirement = z.object({
+  revision: z.number().int(),
+  sessionIds: z.array(z.string()),
+  purged: z.boolean().optional(),
+});
 const domain = defineDomain({ name: 'nano_agent_deletion', version: 1, layout: 'per-record', tables: { owners: domainTable(retirement), reviewers: domainTable(z.string()) } });
 const safeId = z.string().regex(/^(?!\.{1,2}$)[a-zA-Z0-9._-]+$/);
 const generationPattern = /^session(?:\.v([1-9]\d*))?\.jsonl(?:\.zstd)?$/;
@@ -29,6 +34,47 @@ type Entry = SessionDeletionPlan['entries'][number];
 function isGeneration(name: string): boolean {
   const match = generationPattern.exec(name);
   return !!match && Number(match[1] ?? 0) <= SESSION_FORMAT_VERSION;
+}
+
+/**
+ * Resolve a path through symlinks when possible, falling back to the nearest existing ancestor
+ * when the leaf directory has been moved or removed.
+ */
+async function canonicalizePathWithAncestorFallback(rawPath: string): Promise<string> {
+  const normalized = normalizeWorkspacePathForMatch(rawPath);
+  if (!normalized) return '';
+  let current = rawPath;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const resolved = await realpath(current);
+      const combined = suffix.length ? join(resolved, ...suffix.reverse()) : resolved;
+      return normalizeWorkspacePathForMatch(combined);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return normalized;
+      }
+      suffix.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Compare two workspace paths allowing equivalent symlinks, separators, and Windows case folding. */
+export async function sameWorkspacePath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): Promise<boolean> {
+  const leftNorm = normalizeWorkspacePathForMatch(left);
+  const rightNorm = normalizeWorkspacePathForMatch(right);
+  if (!leftNorm || !rightNorm) return leftNorm === rightNorm;
+  if (leftNorm === rightNorm) return true;
+  const [leftReal, rightReal] = await Promise.all([
+    canonicalizePathWithAncestorFallback(left!),
+    canonicalizePathWithAncestorFallback(right!),
+  ]);
+  return leftReal === rightReal;
 }
 
 async function entries(path: string) {
@@ -121,7 +167,7 @@ export class SessionDeletion {
           throw new Error('Unverified historical session artifacts');
         continue;
       }
-      if (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd)
+      if (header.agentPreset !== `nano:${agentId}:${binding.revision}` || !(await sameWorkspacePath(header.cwd, binding.cwd)))
         throw new Error('Historical session identity conflicts with binding');
       roots.push(id);
     }
@@ -157,9 +203,31 @@ export class SessionDeletion {
   async begin(agentId: string, revision: number): Promise<void> {
     const existing = this.owners.get(agentId);
     if (existing && existing.revision !== revision) throw new Error('Stale Agent deletion revision');
-    const saved = existing ?? { revision, sessionIds: [] };
+    const saved = existing ?? { revision, sessionIds: [], purged: false };
     this.owners.set(agentId, saved);
     await (await this.state).table('owners').put(agentId, saved);
+  }
+
+  /**
+   * Remove a pre-purge deletion fence for an Agent when deletion failed before touching data.
+   *
+   * Never removes a fence that has already recorded `purged: true`. Legacy fences without a
+   * `purged` flag require `forceUnpurged: true` proven by the node ledger and inbox state.
+   */
+  async rollback(
+    agentId: string,
+    options: { revision?: number; forceUnpurged?: boolean } = {},
+  ): Promise<boolean> {
+    const saved = this.owners.get(agentId);
+    if (!saved) return false;
+    if (options.revision !== undefined && saved.revision !== options.revision) {
+      throw new Error('Stale Agent deletion revision');
+    }
+    if (saved.purged === true) return false;
+    if (saved.purged === undefined && options.forceUnpurged !== true) return false;
+    this.owners.delete(agentId);
+    await (await this.state).table('owners').delete(agentId);
+    return true;
   }
 
   /**
@@ -205,7 +273,7 @@ export class SessionDeletion {
       if ((binding && binding.agentId !== agentId) || (otherOwner && otherOwner !== agentId) ||
         (header?.agentPreset?.startsWith('nano:') && !ownsPreset(header.agentPreset)))
         throw new Error(`Conflicting Agent ownership for session ${id}`);
-      if (binding && header && (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd))
+      if (binding && header && (header.agentPreset !== `nano:${agentId}:${binding.revision}` || !(await sameWorkspacePath(header.cwd, binding.cwd))))
         throw new Error(`Persisted session identity conflicts with binding: ${id}`);
       owned.add(id);
       for (const linked of [...(links.get(id) ?? []), ...(reviewChildren.get(id) ?? [])]) {
@@ -246,7 +314,7 @@ export class SessionDeletion {
         throw new Error(`Session changed during deletion planning: ${id}`);
       manifest.push({ header, directory: relative(await realpath(this.root), directory), artifacts });
     }
-    const next = { revision, sessionIds };
+    const next = { revision, sessionIds, purged: saved.purged ?? false };
     this.owners.set(agentId, next);
     await (await this.state).table('owners').put(agentId, next);
     return { version: 1, agentId, revision, sessionIds, entries: manifest };
@@ -260,6 +328,11 @@ export class SessionDeletion {
       JSON.stringify(saved.sessionIds) !== JSON.stringify(plan.sessionIds) ||
       plan.entries.some(entry => !ids.has(entry.header.id))) throw new Error('Session deletion plan does not match the durable fence');
     if (typeof operationId !== 'string' || !operationId || operationId.length > 160) throw new Error('Invalid deletion operation identity');
+    if (saved.purged !== true) {
+      const purgedRecord = { ...saved, purged: true };
+      this.owners.set(agentId, purgedRecord);
+      await (await this.state).table('owners').put(agentId, purgedRecord);
+    }
     const staging = join(this.home, 'deletion-staging', Buffer.from(operationId).toString('base64url'));
     const directories = await this.locate(plan.sessionIds);
     const selected = new Map(plan.entries.map(entry => [entry.header.id, entry]));
@@ -275,7 +348,7 @@ export class SessionDeletion {
             throw new Error(`Session artifacts changed after deletion planning: ${id}`);
           if (artifacts.length) {
             const header = (await this.storage.stat(sessionId))?.header;
-            if (!header || header.cwd !== entry.header.cwd || header.createdAt !== entry.header.createdAt)
+            if (!header || !(await sameWorkspacePath(header.cwd, entry.header.cwd)) || header.createdAt !== entry.header.createdAt)
               throw new Error(`Could not verify session under its writer lease: ${id}`);
           }
           if (artifacts.length) await mkdir(staging, { recursive: true, mode: 0o700 });

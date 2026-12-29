@@ -1,6 +1,6 @@
+import { desktopNavigation, desktopShellReady, desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import { reportDesktopAttention } from "./desktop-api";
 import {
   getDesktopBootContext,
@@ -389,9 +389,30 @@ function useDesktopGlobalLinkNavigation() {
   return { linkMenu, closeLinkMenu };
 }
 
+function useDesktopShellNavigation(): void {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!isDesktopClient()) return;
+    (window as Window & { [desktopShellReady]?: boolean })[desktopShellReady] = true;
+    const onNavigate = (event: Event) => {
+      const target = desktopNavigation.safeParse((event as CustomEvent<unknown>).detail);
+      if (target.success && target.data.startsWith("/")) {
+        navigate(target.data);
+      }
+    };
+    window.addEventListener(desktopWindowEvents.navigate, onNavigate);
+    return () => {
+      (window as Window & { [desktopShellReady]?: boolean })[desktopShellReady] = false;
+      window.removeEventListener(desktopWindowEvents.navigate, onNavigate);
+    };
+  }, [navigate]);
+}
+
 /** Root router layout wrapper ensuring standalone routes outside `AppShell` report Desktop route & dirty form state. */
 export function DesktopRouteAttentionLayout() {
   useDesktopAttentionReporter();
+  useDesktopShellNavigation();
   useDesktopDisplayZoom();
   const { linkMenu, closeLinkMenu } = useDesktopGlobalLinkNavigation();
   return (

@@ -2160,6 +2160,14 @@ export default class NanoRuntime {
     });
     this.peer.handle('agent.deletion.plan', value => removeAgentExecution(value, false));
     this.peer.handle('agent.deletion.purge', value => removeAgentExecution(value, true));
+    this.peer.handle('agent.deletion.rollback', async value => {
+      if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
+      const {agentId, revision, forceUnpurged} = value as {agentId: string; revision?: number; forceUnpurged?: boolean};
+      if (!agentId) throw new Error('Invalid Agent deletion identity');
+      if (deleting.has(agentId)) throw new Error('Agent deletion is already in progress');
+      const rolledBack = await deletion.rollback(agentId, { revision, forceUnpurged });
+      return { rolledBack };
+    });
     handle('credential.handoff.submit_and_verify', async value => {
       const input = value as {
         agentId: string;

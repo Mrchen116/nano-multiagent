@@ -248,7 +248,20 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
       );
     },
     resolve: async (candidate, creating, intent) => {
-      if (deletionLedger.read(candidate.agent_id)) throw new Error('Agent deletion requested');
+      const deletion = deletionLedger.read(candidate.agent_id);
+      if (deletion || inbox.isDeletedAgent(candidate.agent_id)) {
+        const incomplete = Boolean(deletion?.purgeStarted || deletion?.runtimePurged) || inbox.isDeletedAgent(candidate.agent_id);
+        throw Object.assign(
+          new Error(
+            incomplete
+              ? 'Agent deletion cleanup did not finish on this computer.'
+              : 'Agent deletion requested',
+          ),
+          {
+            error_code: incomplete ? 'agent_deletion_cleanup_incomplete' : 'agent_deletion_requested',
+          },
+        );
+      }
       const workerCatalog = await workerModelCatalog.snapshot().catch(() => undefined);
       const confirmExistingWorkspace = creating
         ? (intent?.agent as { confirm_existing_workspace?: boolean } | undefined)?.confirm_existing_workspace === true

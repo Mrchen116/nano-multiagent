@@ -1,14 +1,22 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { checkDesktopRole, checkMacDesktopNameRole, checkWindowsDesktopRole } from './desktop-app-policy.js';
-import { evaluateWindowsDoctorOutput } from './desktop-windows-doctor.js';
+import {
+  type ExtractBundledCuaDriverOptions,
+  extractBundledCuaDriverFromSeed,
+  hasWindowsBundledFiles,
+} from './desktop-driver-extract.js';
+import {
+  evaluateWindowsDoctorOutput,
+  evaluateWindowsDoctorResult,
+  isWindowsSessionZeroText,
+} from './desktop-windows-doctor.js';
 
-export { checkDesktopRole, checkMacDesktopNameRole, checkWindowsDesktopRole };
+export { checkDesktopRole, checkMacDesktopNameRole, checkWindowsDesktopRole, evaluateWindowsDoctorOutput };
+export type { ExtractBundledCuaDriverOptions };
 
 export type DesktopPermissionState =
   | 'ready'
@@ -32,11 +40,6 @@ export interface DesktopPermissionsStatus {
 export const CUA_DRIVER_VERSION = '0.87.0';
 export const cuaDriver = '/Applications/CuaDriver.app/Contents/MacOS/cua-driver';
 export const CUA_DRIVER_APP_DISPLAY_NAME = 'Cua Driver';
-const CUA_DRIVER_MACOS_DESCRIPTOR_NAME = 'desktop-cua-driver-darwin-arm64.json';
-const CUA_DRIVER_WIN32_DESCRIPTOR_NAME = 'desktop-cua-driver-win32-x64.json';
-const CUA_DRIVER_READY_MARKER = '.cua-driver-ready.json';
-const CUA_DRIVER_LOCK_DIR = '.cua-driver-extract.lock';
-const WINDOWS_TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
 const exec = promisify(execFile);
 
 export type DesktopInstallSource = 'system' | 'bundled' | 'missing';
@@ -98,10 +101,12 @@ const defaultHooks: DesktopDriverRuntimeHooks = {
 };
 
 let runtimeHooks: DesktopDriverRuntimeHooks = defaultHooks;
+let lastVerifiedDriver: { platform: NodeJS.Platform; driver: ResolvedCuaDriver } | null = null;
 
 /** Override command execution, platform, and launch hooks in unit tests. */
 export function setDesktopDriverHooksForTest(overrides?: Partial<DesktopDriverRuntimeHooks>): void {
   runtimeHooks = overrides ? { ...defaultHooks, ...overrides } : defaultHooks;
+  lastVerifiedDriver = null;
 }
 
 function activePlatform(): NodeJS.Platform {
@@ -132,6 +137,14 @@ function binaryForCandidate(candidate: string): { appPath: string; binaryPath: s
 
 function systemAppPath(): string {
   return process.env.CREWDEN_SYSTEM_CUA_DRIVER_APP?.trim() || '/Applications/CuaDriver.app';
+}
+
+function explicitDriverOverride(): string | null {
+  const value =
+    process.env.CREWDEN_CUA_DRIVER_APP?.trim() ||
+    process.env.NANO_CUA_DRIVER_APP?.trim() ||
+    process.env.CREWDEN_CUA_DRIVER_PATH?.trim();
+  return value || null;
 }
 
 function configuredHelpersDir(): string | null {
@@ -184,16 +197,64 @@ function windowsBundledHelpersDir(): string {
   return join(localAppData, 'CrewdenDesktop', 'helpers');
 }
 
-function hasWindowsBundledFiles(dirPath: string): boolean {
-  return existsSync(join(dirPath, 'cua-driver.exe')) && existsSync(join(dirPath, 'cua-driver-uia.exe'));
+function hasCompleteWindowsDriverAtExe(exePath: string): boolean {
+  return existsSync(exePath) && hasWindowsBundledFiles(dirname(exePath));
 }
 
-/** Resolve the installed macOS `CuaDriver.app` or Windows `cua-driver.exe`, preferring existing system installs. */
+function resolveWindowsCuaDriverCandidates(): { candidates: ResolvedCuaDriver[]; hasExplicitOverride: boolean } {
+  const helpersDir = windowsBundledHelpersDir();
+  const bundledDir = join(helpersDir, 'cua-driver');
+  const bundledExe = join(bundledDir, 'cua-driver.exe');
+  const bundledNorm = normalizeWinPath(resolve(bundledExe));
+  const explicit = explicitDriverOverride();
+  if (explicit) {
+    const exePath = explicit.toLowerCase().endsWith('.exe') ? explicit : join(explicit, 'cua-driver.exe');
+    if (existsSync(exePath)) {
+      const isBundled = normalizeWinPath(resolve(exePath)) === bundledNorm;
+      return {
+        candidates: [
+          {
+            appPath: dirname(exePath),
+            binaryPath: exePath,
+            installSource: isBundled ? 'bundled' : 'system',
+          },
+        ],
+        hasExplicitOverride: true,
+      };
+    }
+  }
+
+  const candidates: ResolvedCuaDriver[] = [];
+  const seen = new Set<string>();
+  for (const candidate of windowsSystemCandidates()) {
+    const normalized = normalizeWinPath(resolve(candidate));
+    if (normalized === bundledNorm || seen.has(normalized)) continue;
+    seen.add(normalized);
+    // Require sibling cua-driver-uia.exe for system candidates so incomplete/legacy binaries do not mask bundled 0.87.0.
+    if (hasCompleteWindowsDriverAtExe(candidate)) {
+      candidates.push({
+        appPath: dirname(candidate),
+        binaryPath: candidate,
+        installSource: 'system',
+      });
+    }
+  }
+  if (hasWindowsBundledFiles(bundledDir)) {
+    candidates.push({
+      appPath: bundledDir,
+      binaryPath: bundledExe,
+      installSource: 'bundled',
+    });
+  }
+  return { candidates, hasExplicitOverride: false };
+}
+
+/** Resolve the installed macOS `CuaDriver.app` or Windows `cua-driver.exe`, preferring complete system installs. */
 export function resolveCuaDriverApp(): ResolvedCuaDriver {
   const platform = activePlatform();
   if (platform === 'darwin') {
     const sysPath = systemAppPath();
-    const explicit = process.env.CREWDEN_CUA_DRIVER_APP?.trim() || process.env.NANO_CUA_DRIVER_APP?.trim();
+    const explicit = explicitDriverOverride();
     if (explicit) {
       const candidate = binaryForCandidate(explicit);
       if (existsSync(candidate.binaryPath)) {
@@ -221,241 +282,162 @@ export function resolveCuaDriverApp(): ResolvedCuaDriver {
   }
 
   if (platform === 'win32') {
-    const helpersDir = windowsBundledHelpersDir();
-    const bundledDir = join(helpersDir, 'cua-driver');
-    const bundledExe = join(bundledDir, 'cua-driver.exe');
-    const explicit = process.env.CREWDEN_CUA_DRIVER_APP?.trim() || process.env.NANO_CUA_DRIVER_APP?.trim();
-    if (explicit) {
-      const exePath = explicit.toLowerCase().endsWith('.exe') ? explicit : join(explicit, 'cua-driver.exe');
-      if (existsSync(exePath)) {
-        const isBundled = normalizeWinPath(resolve(exePath)) === normalizeWinPath(resolve(bundledExe));
-        return {
-          appPath: dirname(exePath),
-          binaryPath: exePath,
-          installSource: isBundled ? 'bundled' : 'system',
-        };
-      }
-    }
-    for (const candidate of windowsSystemCandidates()) {
-      if (normalizeWinPath(resolve(candidate)) === normalizeWinPath(resolve(bundledExe))) continue;
-      if (existsSync(candidate)) {
-        return {
-          appPath: dirname(candidate),
-          binaryPath: candidate,
-          installSource: 'system',
-        };
-      }
-    }
-    if (hasWindowsBundledFiles(bundledDir)) {
-      return {
-        appPath: bundledDir,
-        binaryPath: bundledExe,
-        installSource: 'bundled',
-      };
-    }
-    return { appPath: null, binaryPath: null, installSource: 'missing' };
+    const { candidates } = resolveWindowsCuaDriverCandidates();
+    return candidates[0] ?? { appPath: null, binaryPath: null, installSource: 'missing' };
   }
 
   return { appPath: null, binaryPath: null, installSource: 'missing' };
 }
 
-async function sha256File(filePath: string): Promise<string> {
-  const bytes = await readFile(filePath);
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-async function renameWithWindowsRetry(src: string, dst: string, signal: AbortSignal): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    signal.throwIfAborted();
-    try {
-      await rename(src, dst);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (activePlatform() !== 'win32' || attempt >= 6 || !WINDOWS_TRANSIENT_FS_CODES.has(code)) {
-        throw error;
-      }
-      await runtimeHooks.sleep(50 * (attempt + 1), signal);
-    }
+/** Return the most recently probe-verified CuaDriver binary when it still exists and matches current candidates. */
+export function getLastVerifiedCuaDriver(preferredSource?: DesktopInstallSource): ResolvedCuaDriver | null {
+  const platform = activePlatform();
+  if (!lastVerifiedDriver || lastVerifiedDriver.platform !== platform) return null;
+  const { driver } = lastVerifiedDriver;
+  if (!driver.binaryPath || !existsSync(driver.binaryPath)) return null;
+  if (preferredSource && driver.installSource !== preferredSource) return null;
+  if (platform === 'win32') {
+    const { candidates } = resolveWindowsCuaDriverCandidates();
+    const targetNorm = normalizeWinPath(resolve(driver.binaryPath));
+    const match = candidates.find(
+      (candidate) => candidate.binaryPath && normalizeWinPath(resolve(candidate.binaryPath)) === targetNorm,
+    );
+    return match ?? null;
   }
+  return driver;
 }
 
-async function acquireExtractLock(helpersDir: string, signal: AbortSignal): Promise<() => Promise<void>> {
-  const lockDir = join(helpersDir, CUA_DRIVER_LOCK_DIR);
-  const deadline = Date.now() + 10_000;
-  while (true) {
-    signal.throwIfAborted();
-    try {
-      await mkdir(lockDir);
-      return async () => {
-        await rmdir(lockDir).catch(() => {});
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const info = await stat(lockDir).catch(() => undefined);
-      if (info && Date.now() - info.mtimeMs > 60_000) {
-        await rmdir(lockDir).catch(() => {});
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error('Timed out waiting for CuaDriver extraction lock.');
-      }
-      await runtimeHooks.sleep(80, signal);
-    }
-  }
-}
-
-async function findExtractedApp(stageRoot: string): Promise<string | null> {
-  const direct = join(stageRoot, 'CuaDriver.app');
-  if (existsSync(join(direct, 'Contents/MacOS/cua-driver'))) return direct;
-  const entries = await readdir(stageRoot).catch(() => []);
-  for (const entry of entries) {
-    const nested = join(stageRoot, entry, 'CuaDriver.app');
-    if (existsSync(join(nested, 'Contents/MacOS/cua-driver'))) return nested;
-  }
-  return null;
-}
-
-async function findExtractedWindowsDir(stageRoot: string): Promise<string | null> {
-  if (hasWindowsBundledFiles(stageRoot)) return stageRoot;
-  const entries = await readdir(stageRoot).catch(() => []);
-  for (const entry of entries) {
-    const nested = join(stageRoot, entry);
-    if (hasWindowsBundledFiles(nested)) return nested;
-  }
-  return null;
-}
-
-function windowsTarExecutable(): string {
-  const sysRoot = process.env.SystemRoot?.trim() || process.env.WINDIR?.trim() || 'C:\\Windows';
-  const candidate = join(sysRoot, 'System32', 'tar.exe');
-  return existsSync(candidate) ? candidate : 'tar.exe';
-}
-
-/** Extract the SHA-256-verified seed archive into `<helpers>/` when no system/bundled copy exists. */
-export async function extractBundledCuaDriverIfSeedPresent(signal: AbortSignal): Promise<ResolvedCuaDriver | null> {
+/** Extract the SHA-256-verified seed archive into `<helpers>/`, verifying extracted file hashes or forcing repair. */
+export async function extractBundledCuaDriverIfSeedPresent(
+  signal: AbortSignal,
+  opts?: ExtractBundledCuaDriverOptions,
+): Promise<ResolvedCuaDriver | null> {
   const platform = activePlatform();
   if (!isSupportedDesktopPlatform(platform)) return null;
   const seedDir = process.env.CREWDEN_DESKTOP_SEED_ARCHIVES_DIR?.trim();
   const helpersDir = configuredHelpersDir();
   if (!seedDir || !helpersDir) return null;
-  const descriptorName =
-    platform === 'darwin' ? CUA_DRIVER_MACOS_DESCRIPTOR_NAME : CUA_DRIVER_WIN32_DESCRIPTOR_NAME;
-  const descriptorPath = join(seedDir, descriptorName);
-  if (!existsSync(descriptorPath)) return null;
-  const rawDesc = JSON.parse(await readFile(descriptorPath, 'utf8')) as {
-    version?: string;
-    archive?: string;
-    sha256?: string;
-  };
-  if (
-    !rawDesc.archive ||
-    rawDesc.archive === '.' ||
-    rawDesc.archive === '..' ||
-    rawDesc.archive.includes('/') ||
-    rawDesc.archive.includes('\\') ||
-    !rawDesc.sha256 ||
-    !/^[a-f0-9]{64}$/i.test(rawDesc.sha256)
-  ) {
-    return null;
-  }
-  const expectedSha = rawDesc.sha256.toLowerCase();
-  const archivePath = join(seedDir, rawDesc.archive);
-  if (!existsSync(archivePath)) return null;
+  return extractBundledCuaDriverFromSeed(
+    {
+      platform,
+      defaultVersion: CUA_DRIVER_VERSION,
+      helpersDir,
+      seedDir,
+      hooks: runtimeHooks,
+      resolveExisting: resolveCuaDriverApp,
+    },
+    signal,
+    opts,
+  );
+}
 
-  await mkdir(helpersDir, { recursive: true });
-  const release = await acquireExtractLock(helpersDir, signal);
+interface ProbeOutcome {
+  status: DesktopPermissionsStatus;
+  resolved: ResolvedCuaDriver;
+  isSessionZero: boolean;
+}
+
+async function probeWindowsCandidate(candidate: ResolvedCuaDriver, signal: AbortSignal): Promise<ProbeOutcome> {
+  const binaryPath = candidate.binaryPath!;
   try {
-    const existing = resolveCuaDriverApp();
-    if (existing.binaryPath) {
-      if (existing.installSource === 'system') return existing;
-      const markerPath = join(helpersDir, CUA_DRIVER_READY_MARKER);
-      const marker = await readFile(markerPath, 'utf8')
-        .then((text) => JSON.parse(text) as { sha256?: string })
-        .catch(() => null);
-      if (marker?.sha256?.toLowerCase() === expectedSha) return existing;
-    }
-
-    const actualSha = (await sha256File(archivePath)).toLowerCase();
-    if (actualSha !== expectedSha) {
-      throw new Error('Bundled CuaDriver archive SHA-256 mismatch.');
-    }
-
-    const stage = await mkdtemp(join(helpersDir, '.cua-driver-stage-'));
-    try {
-      if (platform === 'darwin') {
-        await runtimeHooks.execFile('/usr/bin/tar', ['-xzf', archivePath, '-C', stage], { signal, timeout: 30_000 });
-        const stagedApp = await findExtractedApp(stage);
-        if (!stagedApp) throw new Error('Extracted CuaDriver archive is missing CuaDriver.app.');
-
-        // Preserve macOS Gatekeeper / quarantine attributes; never strip com.apple.quarantine.
-        const targetApp = join(helpersDir, 'CuaDriver.app');
-        const backupApp = join(stage, 'previous.app');
-        const hadPrev = existsSync(targetApp);
-        if (hadPrev) await rename(targetApp, backupApp);
-        try {
-          await rename(stagedApp, targetApp);
-        } catch (err) {
-          if (hadPrev) await rename(backupApp, targetApp).catch(() => {});
-          throw err;
-        }
-        await writeFile(
-          join(helpersDir, CUA_DRIVER_READY_MARKER),
-          JSON.stringify({ version: rawDesc.version ?? CUA_DRIVER_VERSION, sha256: expectedSha, app_path: targetApp }) +
-            '\n',
-          { mode: 0o600 },
-        );
-        return {
-          appPath: targetApp,
-          binaryPath: join(targetApp, 'Contents/MacOS/cua-driver'),
-          installSource: 'bundled',
-        };
-      }
-
-      // Windows: extract zip using inbox bsdtar (`tar.exe -xf`, without `-z`), verifying both executables.
-      const extractDir = join(stage, 'unpacked');
-      await mkdir(extractDir, { recursive: true });
-      await runtimeHooks.execFile(windowsTarExecutable(), ['-xf', archivePath, '-C', extractDir], {
-        signal,
-        timeout: 30_000,
-        windowsHide: true,
-      });
-      const stagedDir = await findExtractedWindowsDir(extractDir);
-      if (!stagedDir) {
-        throw new Error('Extracted CuaDriver archive is missing cua-driver.exe or cua-driver-uia.exe.');
-      }
-      const targetDir = join(helpersDir, 'cua-driver');
-      const backupDir = join(stage, 'previous');
-      const hadPrev = existsSync(targetDir);
-      if (hadPrev) await renameWithWindowsRetry(targetDir, backupDir, signal);
-      try {
-        await renameWithWindowsRetry(stagedDir, targetDir, signal);
-      } catch (err) {
-        if (hadPrev) await renameWithWindowsRetry(backupDir, targetDir, signal).catch(() => {});
-        throw err;
-      }
-      const binaryPath = join(targetDir, 'cua-driver.exe');
-      await writeFile(
-        join(helpersDir, CUA_DRIVER_READY_MARKER),
-        JSON.stringify({
-          version: rawDesc.version ?? CUA_DRIVER_VERSION,
-          sha256: expectedSha,
-          app_path: targetDir,
-          binary_path: binaryPath,
-        }) + '\n',
-        { mode: 0o600 },
-      );
+    const { stdout } = await runtimeHooks.execFile(binaryPath, ['doctor', '--json'], {
+      signal,
+      timeout: 5000,
+      windowsHide: true,
+    });
+    const evaluated = evaluateWindowsDoctorResult(stdout, candidate.installSource, CUA_DRIVER_APP_DISPLAY_NAME);
+    return { status: evaluated.status, resolved: candidate, isSessionZero: evaluated.isSessionZero };
+  } catch (error) {
+    signal.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
-        appPath: targetDir,
-        binaryPath,
-        installSource: 'bundled',
+        status: {
+          platform: 'win32',
+          available: false,
+          state: 'not_installed',
+          app_name: CUA_DRIVER_APP_DISPLAY_NAME,
+          install_source: 'missing',
+          message: 'Desktop control component is not installed on this Windows PC.',
+        },
+        resolved: { appPath: null, binaryPath: null, installSource: 'missing' },
+        isSessionZero: false,
       };
-    } finally {
-      await rm(stage, { recursive: true, force: true }).catch(() => {});
     }
-  } finally {
-    await release();
+    const errText = error instanceof Error ? error.message : String(error);
+    const errStdout =
+      typeof (error as { stdout?: unknown }).stdout === 'string' ? (error as { stdout: string }).stdout : '';
+    const errStderr =
+      typeof (error as { stderr?: unknown }).stderr === 'string' ? (error as { stderr: string }).stderr : '';
+    if (errStdout.trim().startsWith('{')) {
+      const evaluated = evaluateWindowsDoctorResult(errStdout, candidate.installSource, CUA_DRIVER_APP_DISPLAY_NAME);
+      return { status: evaluated.status, resolved: candidate, isSessionZero: evaluated.isSessionZero };
+    }
+    if (isWindowsSessionZeroText(errText) || isWindowsSessionZeroText(errStdout) || isWindowsSessionZeroText(errStderr)) {
+      return {
+        status: {
+          platform: 'win32',
+          available: false,
+          state: 'start_failed',
+          app_name: CUA_DRIVER_APP_DISPLAY_NAME,
+          install_source: candidate.installSource,
+          message: 'Desktop control requires an interactive Windows user session (Session 0 is unsupported).',
+        },
+        resolved: candidate,
+        isSessionZero: true,
+      };
+    }
+    const incompatible = /unexpected argument|unrecognized|unknown option/i.test(`${errText}\n${errStderr}`);
+    return {
+      status: {
+        platform: 'win32',
+        available: false,
+        state: 'start_failed',
+        app_name: CUA_DRIVER_APP_DISPLAY_NAME,
+        install_source: candidate.installSource,
+        message: incompatible
+          ? 'Installed desktop control driver is incompatible (missing `doctor --json` support).'
+          : errText || 'Unable to reach desktop control component.',
+      },
+      resolved: candidate,
+      isSessionZero: false,
+    };
   }
+}
+
+async function probeWindowsDesktopStatus(signal: AbortSignal): Promise<ProbeOutcome & { hasExplicitOverride: boolean }> {
+  const { candidates, hasExplicitOverride } = resolveWindowsCuaDriverCandidates();
+  if (candidates.length === 0) {
+    lastVerifiedDriver = null;
+    return {
+      status: {
+        platform: 'win32',
+        available: false,
+        state: 'not_installed',
+        app_name: CUA_DRIVER_APP_DISPLAY_NAME,
+        install_source: 'missing',
+        message: 'Desktop control component is not installed on this Windows PC.',
+      },
+      resolved: { appPath: null, binaryPath: null, installSource: 'missing' },
+      isSessionZero: false,
+      hasExplicitOverride,
+    };
+  }
+
+  let lastFailure: ProbeOutcome | null = null;
+  for (const candidate of candidates) {
+    const outcome = await probeWindowsCandidate(candidate, signal);
+    if (outcome.status.available) {
+      lastVerifiedDriver = { platform: 'win32', driver: candidate };
+      return { ...outcome, hasExplicitOverride };
+    }
+    if (outcome.isSessionZero) {
+      lastVerifiedDriver = null;
+      return { ...outcome, hasExplicitOverride };
+    }
+    lastFailure = outcome;
+  }
+  lastVerifiedDriver = null;
+  return { ...lastFailure!, hasExplicitOverride };
 }
 
 /** Query the platform desktop control component without requesting macOS grants or spawning background daemons on Windows. */
@@ -470,87 +452,21 @@ export async function desktopStatus(signal: AbortSignal): Promise<DesktopPermiss
     };
   }
 
+  if (platform === 'win32') {
+    return (await probeWindowsDesktopStatus(signal)).status;
+  }
+
   const resolved = resolveCuaDriverApp();
   if (!resolved.binaryPath) {
+    lastVerifiedDriver = null;
     return {
       platform,
       available: false,
       state: 'not_installed',
       app_name: CUA_DRIVER_APP_DISPLAY_NAME,
       install_source: 'missing',
-      message:
-        platform === 'darwin'
-          ? 'Desktop control component is not installed on this Mac.'
-          : 'Desktop control component is not installed on this Windows PC.',
+      message: 'Desktop control component is not installed on this Mac.',
     };
-  }
-
-  if (platform === 'win32') {
-    try {
-      const { stdout } = await runtimeHooks.execFile(resolved.binaryPath, ['doctor', '--json'], {
-        signal,
-        timeout: 5000,
-        windowsHide: true,
-      });
-      return evaluateWindowsDoctorOutput(stdout, resolved.installSource, CUA_DRIVER_APP_DISPLAY_NAME);
-    } catch (error) {
-      signal.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return {
-          platform: 'win32',
-          available: false,
-          state: 'not_installed',
-          app_name: CUA_DRIVER_APP_DISPLAY_NAME,
-          install_source: 'missing',
-          message: 'Desktop control component is not installed on this Windows PC.',
-        };
-      }
-      const errText = error instanceof Error ? error.message : String(error);
-      const errStdout =
-        typeof (error as { stdout?: unknown }).stdout === 'string'
-          ? (error as { stdout: string }).stdout
-          : '';
-      if (errStdout.trim().startsWith('{')) {
-        return evaluateWindowsDoctorOutput(errStdout, resolved.installSource, CUA_DRIVER_APP_DISPLAY_NAME);
-      }
-      if (/unexpected argument|unrecognized|unknown option/i.test(errText)) {
-        try {
-          await runtimeHooks.execFile(resolved.binaryPath, ['--version'], {
-            signal,
-            timeout: 3000,
-            windowsHide: true,
-          });
-          return {
-            platform: 'win32',
-            available: true,
-            state: 'ready',
-            app_name: CUA_DRIVER_APP_DISPLAY_NAME,
-            install_source: resolved.installSource,
-          };
-        } catch (fallbackError) {
-          signal.throwIfAborted();
-          return {
-            platform: 'win32',
-            available: false,
-            state: 'start_failed',
-            app_name: CUA_DRIVER_APP_DISPLAY_NAME,
-            install_source: resolved.installSource,
-            message:
-              fallbackError instanceof Error
-                ? fallbackError.message
-                : 'Unable to reach desktop control component.',
-          };
-        }
-      }
-      return {
-        platform: 'win32',
-        available: false,
-        state: 'start_failed',
-        app_name: CUA_DRIVER_APP_DISPLAY_NAME,
-        install_source: resolved.installSource,
-        message: errText || 'Unable to reach desktop control component.',
-      };
-    }
   }
 
   // macOS path: query `CuaDriver.app` daemon & TCC permission grants.
@@ -562,6 +478,7 @@ export async function desktopStatus(signal: AbortSignal): Promise<DesktopPermiss
     }));
   } catch (error) {
     signal.throwIfAborted();
+    lastVerifiedDriver = null;
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
         platform: 'darwin',
@@ -590,6 +507,7 @@ export async function desktopStatus(signal: AbortSignal): Promise<DesktopPermiss
   try {
     status = JSON.parse(stdout) as typeof status;
   } catch {
+    lastVerifiedDriver = null;
     return {
       platform: 'darwin',
       available: false,
@@ -600,6 +518,7 @@ export async function desktopStatus(signal: AbortSignal): Promise<DesktopPermiss
     };
   }
   if (status.daemon_running === false || status.status === 'unknown') {
+    lastVerifiedDriver = null;
     return {
       platform: 'darwin',
       available: false,
@@ -611,6 +530,7 @@ export async function desktopStatus(signal: AbortSignal): Promise<DesktopPermiss
   }
   const accessibility = status.accessibility === true;
   const screenRecording = status.screen_recording === true;
+  lastVerifiedDriver = { platform: 'darwin', driver: resolved };
   return {
     platform: 'darwin',
     available: true,
@@ -635,14 +555,67 @@ async function runEnsureDesktopDriver(
       recovered: false,
     };
   }
+
+  if (platform === 'win32') {
+    const initial = await probeWindowsDesktopStatus(signal);
+    if (initial.isSessionZero) {
+      return { status: initial.status, recovered: false };
+    }
+    if (initial.status.available && !opts?.repair) {
+      return { status: initial.status, recovered: false };
+    }
+    if (initial.status.available && opts?.repair && initial.resolved.installSource === 'system') {
+      return { status: initial.status, recovered: true };
+    }
+    if (initial.hasExplicitOverride) {
+      return { status: initial.status, recovered: initial.status.available };
+    }
+
+    const shouldExtractBundled = !initial.status.available || (opts?.repair === true && initial.resolved.installSource === 'bundled');
+    if (shouldExtractBundled) {
+      try {
+        await extractBundledCuaDriverIfSeedPresent(signal, {
+          force: opts?.repair === true,
+          allowBundledOverSystem: true,
+        });
+      } catch (error) {
+        return {
+          status: {
+            platform: 'win32',
+            available: false,
+            state: 'start_failed',
+            app_name: CUA_DRIVER_APP_DISPLAY_NAME,
+            install_source: initial.resolved.installSource,
+            message: error instanceof Error ? error.message : 'Failed to prepare desktop control component.',
+          },
+          recovered: false,
+        };
+      }
+    }
+
+    // Windows uses direct in-process MCP runtimes per interactive session; verify readiness directly.
+    const verified = await probeWindowsDesktopStatus(signal);
+    return { status: verified.status, recovered: verified.status.available };
+  }
+
   const initial = await desktopStatus(signal);
   if (initial.available && !opts?.repair) {
     return { status: initial, recovered: false };
   }
   let resolved = resolveCuaDriverApp();
-  if (!resolved.binaryPath || (opts?.repair && resolved.installSource !== 'system')) {
+  let stoppedForRepair = false;
+  if (opts?.repair && resolved.binaryPath && resolved.installSource === 'bundled') {
+    // Stop any wedged bundled LaunchServices instance before forced archive replacement.
+    await runtimeHooks
+      .execFile(resolved.binaryPath, ['stop'], { signal, timeout: 1500 })
+      .catch(() => {});
+    stoppedForRepair = true;
+  }
+  if (!resolved.binaryPath || resolved.installSource === 'bundled') {
     try {
-      const extracted = await extractBundledCuaDriverIfSeedPresent(signal);
+      const extracted = await extractBundledCuaDriverIfSeedPresent(signal, {
+        force: opts?.repair === true,
+      });
       if (extracted) resolved = extracted;
       else resolved = resolveCuaDriverApp();
     } catch (error) {
@@ -667,22 +640,13 @@ async function runEnsureDesktopDriver(
         state: 'not_installed',
         app_name: CUA_DRIVER_APP_DISPLAY_NAME,
         install_source: 'missing',
-        message:
-          platform === 'darwin'
-            ? 'Desktop control component is not installed on this Mac.'
-            : 'Desktop control component is not installed on this Windows PC.',
+        message: 'Desktop control component is not installed on this Mac.',
       },
       recovered: false,
     };
   }
 
-  if (platform === 'win32') {
-    // Windows uses direct in-process MCP runtimes per interactive session; verify readiness directly.
-    const verified = await desktopStatus(signal);
-    return { status: verified, recovered: verified.available };
-  }
-
-  if (opts?.repair) {
+  if (opts?.repair && !stoppedForRepair) {
     // Clear any wedged/non-serving LaunchServices instance so `open --args serve` takes effect.
     await runtimeHooks
       .execFile(resolved.binaryPath, ['stop'], { signal, timeout: 1500 })
@@ -758,7 +722,8 @@ export async function ensureDesktopDriverRunning(
     await raceWithSignal(inFlightEnsure.catch(() => undefined), signal);
   }
   if (!inFlightEnsure) {
-    const internalSignal = AbortSignal.timeout(Math.max(8_000, (opts?.timeoutMs ?? 3500) + 4_500));
+    const minBudgetMs = opts?.repair ? 12_000 : 8_000;
+    const internalSignal = AbortSignal.timeout(Math.max(minBudgetMs, (opts?.timeoutMs ?? 3500) + 4_500));
     const task = runEnsureDesktopDriver(internalSignal, opts).finally(() => {
       if (inFlightEnsure === task) inFlightEnsure = null;
     });

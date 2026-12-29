@@ -1810,7 +1810,9 @@ export function SidebarAgentWorkView({
                 <Eye size={20} strokeWidth={1.6} aria-hidden="true" />
                 <p className="saw-empty-title">{zh ? "暂时还没有工作记录" : "No work activity yet"}</p>
                 <p className="saw-empty-sub">
-                  {isDrawer
+                  {activeConversation?.is_observer
+                    ? zh ? "助手开始工作后，这里会实时显示执行过程。" : "Activity will appear here when the agent starts working."
+                    : isDrawer
                     ? zh
                       ? "在聊天中发消息后，这里的思考、工具调用与中间文字会实时呈现。"
                       : "Send a message in chat to watch thinking, tool calls, and output appear live here."
@@ -1925,12 +1927,11 @@ export function SidebarAgentWorkView({
                     <Eye size={12} aria-hidden="true" />
                     <span>
                       {canManage && stopState === "stopped"
-                        ? isDrawer
-                          ? zh ? "已停止本轮 · 返回聊天发言" : "Turn stopped · Reply in chat"
-                          : zh ? "已停止本轮 · 请在左侧聊天发言" : "Turn stopped · Reply in chat on the left"
-                        : isDrawer
-                          ? zh ? "只读工作流 · 返回聊天发言" : "Read-only stream · Reply in chat"
-                          : zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only stream · Reply in chat on the left"}
+                        ? zh ? "已停止本轮" : "Turn stopped"
+                        : zh ? "只读工作流" : "Read-only stream"}
+                      {!activeConversation?.is_observer && (isDrawer
+                        ? zh ? " · 返回聊天发言" : " · Reply in chat"
+                        : zh ? " · 请在左侧聊天发言" : " · Reply in chat on the left")}
                     </span>
                   </>
                 )}

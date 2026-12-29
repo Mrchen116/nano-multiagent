@@ -1,6 +1,7 @@
 import { GitHub, Google, decodeIdToken } from 'arctic';
 import type { OAuthProviderName } from '@nano/product-contracts/im-identity-http';
 import type { AuthServerConfig } from './auth-config.js';
+import { IdentityError } from './identity.js';
 
 export interface OAuthProfile {
   provider: OAuthProviderName;
@@ -21,6 +22,60 @@ export interface OAuthClient {
 export function oauthNonceCookieName(publicUrl: string): string {
   const port = new URL(publicUrl).port;
   return port ? `im_oauth_nonce_${port}` : 'im_oauth_nonce';
+}
+
+const DESKTOP_NONCE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** Check whether a value is a valid 16-128 character URL-safe Desktop OAuth nonce. */
+export function isValidDesktopNonce(raw: unknown): raw is string {
+  return typeof raw === 'string' && DESKTOP_NONCE_RE.test(raw);
+}
+
+/** Validate a Desktop OAuth nonce supplied by the Desktop host, rejecting missing or malformed values with 422. */
+export function validateDesktopNonce(raw: unknown): string {
+  if (!isValidDesktopNonce(raw)) {
+    throw new IdentityError(422, {
+      code: 'invalid_desktop_nonce',
+      message: 'desktop_nonce must be 16-128 URL-safe characters',
+    });
+  }
+  return raw;
+}
+
+/** Build the `crewden-desktop://auth/callback` redirect URL with strict query encoding. */
+export function buildDesktopOAuthCallbackUrl(input: {
+  origin: string;
+  desktopNonce: string;
+  code?: string;
+  error?: string;
+  provider?: OAuthProviderName;
+  returnTo?: string;
+}): string {
+  const params = new URLSearchParams();
+  if (input.code) params.set('code', input.code);
+  if (input.error) params.set('error', input.error);
+  if (input.provider) params.set('provider', input.provider);
+  params.set('origin', input.origin.replace(/\/$/, ''));
+  params.set('desktop_nonce', input.desktopNonce);
+  if (input.returnTo) params.set('return_to', sanitizeReturnTo(input.returnTo, '/chat'));
+  return `crewden-desktop://auth/callback?${params.toString()}`;
+}
+
+/** Build the `crewden-desktop://auth/link` redirect URL with strict query encoding. */
+export function buildDesktopOAuthLinkUrl(input: {
+  origin: string;
+  desktopNonce: string;
+  provider: OAuthProviderName;
+  status: 'linked' | 'error';
+  error?: string;
+}): string {
+  const params = new URLSearchParams();
+  params.set('provider', input.provider);
+  params.set('status', input.status);
+  if (input.error) params.set('error', input.error);
+  params.set('origin', input.origin.replace(/\/$/, ''));
+  params.set('desktop_nonce', input.desktopNonce);
+  return `crewden-desktop://auth/link?${params.toString()}`;
 }
 
 /** Restrict post-auth navigation targets to safe same-origin relative paths. */

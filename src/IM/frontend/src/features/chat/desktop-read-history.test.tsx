@@ -7,6 +7,7 @@ import { testAuthUser } from "../../test/auth-user";
 import { conversationFixture } from "../../test/conversation";
 import { useAuthStore } from "../auth/auth-store";
 import { ChatWorkspacePage } from "./chat-workspace-page";
+import { readComposerSnapshot, setComposerText } from "./components/composer-test-helpers";
 import { DesktopHistoryProvider } from "./desktop-history-view";
 
 const user = testAuthUser("user-a", "alice", "Alice");
@@ -34,8 +35,8 @@ it("opens read text and replies from an offline cold start, including a topic wi
   // Saved-only conversation without list metadata keeps peer speaker labels and avoids a bogus "?" header avatar.
   expect(document.querySelector(".chat-pane-header .chat-avatar")).toBeNull();
   const offlineComposer = screen.getByRole("textbox");
-  fireEvent.change(offlineComposer, { target: { value: "Offline draft note" } });
-  expect(offlineComposer).toHaveValue("Offline draft note");
+  setComposerText(offlineComposer, "Offline draft note");
+  expect(readComposerSnapshot(offlineComposer).draft).toBe("Offline draft note");
   expect(document.querySelector(".chat-pane-pending-composer")).toBeNull();
   fireEvent.click(screen.getByText("Read response"));
   expect(await screen.findByText("Saved reply body")).toBeVisible();
@@ -407,7 +408,7 @@ it("keeps the same composer DOM element, focus, and draft intact when detail res
   expect(await screen.findByText("Cached greeting")).toBeVisible();
   const initialComposer = screen.getByRole("textbox");
   initialComposer.focus();
-  fireEvent.change(initialComposer, { target: { value: "Typing while switching" } });
+  setComposerText(initialComposer, "Typing while switching");
   expect(document.activeElement).toBe(initialComposer);
 
   await vi.waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
@@ -424,7 +425,7 @@ it("keeps the same composer DOM element, focus, and draft intact when detail res
 
   expect(await screen.findByText("Live greeting")).toBeVisible();
   expect(screen.getByRole("textbox")).toBe(initialComposer);
-  expect(initialComposer).toHaveValue("Typing while switching");
+  expect(readComposerSnapshot(initialComposer).draft).toBe("Typing while switching");
   expect(document.activeElement).toBe(initialComposer);
   unmount();
 
@@ -486,7 +487,7 @@ it("keeps cached desktop messages visible when sending an optimistic message whi
 
   expect(await screen.findByText("Earlier cached reply")).toBeVisible();
   const composer = screen.getByRole("textbox");
-  fireEvent.change(composer, { target: { value: "Queued offline note" } });
+  setComposerText(composer, "Queued offline note");
   fireEvent.keyDown(composer, { key: "Enter" });
 
   expect(await screen.findByText("Queued offline note")).toBeVisible();
@@ -554,7 +555,7 @@ it("keeps thread composer mounted across remoteEnabled false->true while thread 
   const textboxesBefore = screen.getAllByRole("textbox");
   const threadComposer = textboxesBefore.at(-1)!;
   threadComposer.focus();
-  fireEvent.change(threadComposer, { target: { value: "Replying before thread loads" } });
+  setComposerText(threadComposer, "Replying before thread loads");
   expect(document.activeElement).toBe(threadComposer);
 
   // Conversation detail resolves -> ThreadColumn remoteEnabled flips false -> true while thread fetch stays in flight.
@@ -564,7 +565,7 @@ it("keeps thread composer mounted across remoteEnabled false->true while thread 
 
   // Thread composer must stay the exact same DOM node with focus and draft preserved.
   expect(screen.getAllByRole("textbox").at(-1)).toBe(threadComposer);
-  expect(threadComposer).toHaveValue("Replying before thread loads");
+  expect(readComposerSnapshot(threadComposer).draft).toBe("Replying before thread loads");
   expect(document.activeElement).toBe(threadComposer);
 });
 

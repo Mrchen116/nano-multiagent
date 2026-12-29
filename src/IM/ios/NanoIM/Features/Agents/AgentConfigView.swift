@@ -189,6 +189,9 @@ struct AgentConfigView: View {
     @State private var nodeOnline = false
     @State private var nodeState: String? = nil
     @State private var error: String?
+    @State private var errorDiagnostic: String?
+    @State private var errorRecoveryAction: AgentConfigErrorRecoveryAction?
+    @State private var jumpToDeletionTrigger = 0
     @State private var capabilityError: String?
     @State private var loadingCapabilities = false
     @State private var timeoutRetryCount = 0
@@ -345,7 +348,7 @@ struct AgentConfigView: View {
     var body: some View {
         ScrollViewReader { proxy in
             CrewdenFormPage {
-                if entry == .settings { heroCard }
+                if entry == .settings { heroCard.id("hero-deletion-section") }
                 if let config {
                     if let settingsRead, settingsRead.source != "current", !nodeOnline {
                         offlineDetails(settingsRead)
@@ -407,6 +410,9 @@ struct AgentConfigView: View {
                 }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: jumpToDeletionTrigger) { _, _ in
+                withAnimation { proxy.scrollTo("hero-deletion-section", anchor: .top) }
+            }
             .onChange(of: conflicted) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: currentConfig?.profile_version) { _, value in
                 if value != nil { proxy.scrollTo("configuration-status", anchor: .top) }
@@ -534,11 +540,12 @@ struct AgentConfigView: View {
             let eventOpId = data["operation_id"].stringValue
             let eventStatus = data["status"].stringValue
             let eventMessage = data["message"].stringValue
+            let eventErrorCode = data["error_code"].stringValue
             if let eventStatus {
-                capQueueStore.recordServerOutcome(operationID: eventOpId, status: eventStatus, message: eventMessage)
+                capQueueStore.recordServerOutcome(operationID: eventOpId, status: eventStatus, message: eventMessage, errorCode: eventErrorCode)
             }
             if eventStatus == "rejected" {
-                capQueueStore.markRejected(agentID: agentID, operationID: eventOpId, message: eventMessage)
+                capQueueStore.markRejected(agentID: agentID, operationID: eventOpId, message: eventMessage, errorCode: eventErrorCode)
             }
             if eventStatus == "rejected" && !pending && pendingOperation == nil && capQueue.isEmpty {
                 return
@@ -1085,6 +1092,13 @@ struct AgentConfigView: View {
                     capQueueStore.dismissItem(agentID: agentID, targetKey: "feature:" + key)
                     reprojectCapabilityDraft()
                 },
+                onViewDeletionStatus: {
+                    if entry == .settings {
+                        jumpToDeletionTrigger += 1
+                    } else {
+                        dismiss()
+                    }
+                },
                 onCapabilityChange: changeCapabilities
             )
             if entry == .abilities,
@@ -1105,9 +1119,17 @@ struct AgentConfigView: View {
     private var derivedFeatureStatuses: [String: LocalCapabilityOperation] {
         let hasWaitingIdle = capQueue.contains { $0.phase == .waitingIdle } || (pendingOperation != nil && pendingOperation?.reason != "applying")
         var map: [String: LocalCapabilityOperation] = [:]
-        for item in capQueue where item.kind == "feature" && (item.showBusy || item.phase == .error) {
+        for item in capQueue where item.kind == "feature" {
+            let existing = map[item.name]
+            if item.phase == .error && existing != nil && existing?.phase != .error {
+                continue
+            }
+            guard item.showBusy || item.phase == .error || existing != nil else { continue }
             var display = item
-            if display.phase == .queued { display.phase = hasWaitingIdle ? .waitingIdle : .applying }
+            if display.phase == .queued {
+                display.phase = existing?.phase == .waitingIdle || hasWaitingIdle ? .waitingIdle : .applying
+                display.showBusy = true
+            }
             map[item.name] = display
         }
         let localTrackedKeys = Set(capQueue.map(\.targetKey))
@@ -1513,6 +1535,30 @@ struct AgentConfigView: View {
                 error: error,
                 notice: saved ? switchMessage ?? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
             )
+            if error != nil && (errorRecoveryAction == .viewDeletion || errorDiagnostic != nil) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if errorRecoveryAction == .viewDeletion && entry == .settings {
+                        Button(L("查看删除状态", "View deletion status")) {
+                            jumpToDeletionTrigger += 1
+                        }
+                        .font(.caption.weight(.semibold))
+                        .tint(NanoTheme.accent)
+                    }
+                    if let errorDiagnostic {
+                        DisclosureGroup(L("查看技术详情", "Technical details")) {
+                            Text(errorDiagnostic)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(NanoTheme.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 4)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
 
             if pending && entry == .settings {
                 CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
@@ -1905,7 +1951,7 @@ struct AgentConfigView: View {
             if !fromSubpage { confirmScopeWiden = true }
             return .needsScopeWiden
         }
-        saved = false; error = nil; switchMessage = nil
+        saved = false; error = nil; errorDiagnostic = nil; errorRecoveryAction = nil; switchMessage = nil
         let switching = changesEngine
         var payload = draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities)
         if switching {
@@ -1937,10 +1983,19 @@ struct AgentConfigView: View {
                     conflicted = true
                     return .conflicted
                 }
+                let formatted = formatAgentConfigError(error, computerName: resolvedComputerName)
+                errorDiagnostic = formatted.diagnostic
+                errorRecoveryAction = formatted.recoveryAction
                 if (error as? APIError)?.code == "agent_busy" {
                     self.error = agentError(error)
                 } else if switching, let api = error as? APIError, api.status < 500 {
-                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
+                    let specificReason = (api.code != nil && api.code != "invalid_agent_config")
+                        ? knownRuntimeRecoveryReason(api.code)
+                        : nil
+                    let reasonText = specificReason ?? formatted.summary
+                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + reasonText
+                } else if (error as? APIError)?.code != nil || inferAgentConfigErrorCode(from: (error as? APIError)?.detail) != nil {
+                    self.error = formatted.summary
                 } else {
                     self.error = agentError(error)
                 }
@@ -2003,6 +2058,7 @@ private struct AgentFeatureRows: View {
     var itemStates: [String: LocalCapabilityOperation] = [:]
     var onRetryItem: ((String) -> Void)? = nil
     var onDismissError: ((String) -> Void)? = nil
+    var onViewDeletionStatus: (() -> Void)? = nil
     let onCapabilityChange: ([CapabilityAction]) -> Void
 
     var body: some View {
@@ -2015,7 +2071,6 @@ private struct AgentFeatureRows: View {
                     let unavailableText = feature.available ? nil : L("当前节点暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this node (missing required tools or skills).")
                     let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
                     let itemStatus = itemStates[feature.key]
-                    let isItemWaiting = itemStatus?.phase == .waitingIdle || itemStatus?.phase == .verifying
                     let needsPerm = isOn && itemStatus == nil && needsPermissionKeys.contains(feature.key)
                     let needsRecovery = isOn && itemStatus == nil && !needsPerm && needsRecoveryKeys.contains(feature.key)
                     VStack(alignment: .leading, spacing: 4) {
@@ -2028,37 +2083,55 @@ private struct AgentFeatureRows: View {
                             )
                         )
                         .accessibilityIdentifier("agent-feature-" + feature.key)
-                        .disabled(disabled || isItemWaiting || (!feature.available && !isOn))
+                        .disabled(disabled || (!feature.available && !isOn))
                         .capabilityAnchor("feature:" + feature.key)
 
                         if let itemStatus {
-                            HStack(spacing: 8) {
-                                switch itemStatus.phase {
-                                case .queued, .waitingIdle:
-                                    Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(Color.orange)
-                                case .applying:
-                                    Text(L("生效中", "Applying"))
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(NanoTheme.accent)
-                                case .verifying:
-                                    Text(L("正在核对是否生效…", "Checking whether this took effect…"))
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(NanoTheme.muted)
-                                case .error:
-                                    Text(L("未生效", "Not applied") + (itemStatus.message.map { " · \($0)" } ?? ""))
-                                        .font(.caption)
-                                        .foregroundStyle(Color.red)
-                                    if let onRetryItem {
-                                        Button(L("重试", "Retry")) { onRetryItem(feature.key) }
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    if let onDismissError {
-                                        Button(L("取消", "Cancel")) { onDismissError(feature.key) }
-                                            .font(.caption)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    switch itemStatus.phase {
+                                    case .queued, .waitingIdle:
+                                        Text(L("等待生效 · 当前回复结束后生效，可先离开", "Waiting · Takes effect after current reply, you can leave"))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color.orange)
+                                    case .applying:
+                                        Text(L("生效中", "Applying"))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(NanoTheme.accent)
+                                    case .verifying:
+                                        Text(L("正在核对是否生效…", "Checking whether this took effect…"))
+                                            .font(.caption.weight(.medium))
                                             .foregroundStyle(NanoTheme.muted)
+                                    case .error:
+                                        Text(L("未生效", "Not applied") + (itemStatus.message.map { " · \($0)" } ?? ""))
+                                            .font(.caption)
+                                            .foregroundStyle(Color.red)
+                                        if itemStatus.recoveryAction == .viewDeletion, let onViewDeletionStatus {
+                                            Button(L("查看删除状态", "View deletion status"), action: onViewDeletionStatus)
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        if let onRetryItem {
+                                            Button(L("重试", "Retry")) { onRetryItem(feature.key) }
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        if let onDismissError {
+                                            Button(L("取消", "Cancel")) { onDismissError(feature.key) }
+                                                .font(.caption)
+                                                .foregroundStyle(NanoTheme.muted)
+                                        }
                                     }
+                                }
+                                if itemStatus.phase == .error, let diagnostic = itemStatus.diagnostic {
+                                    DisclosureGroup(L("查看技术详情", "Technical details")) {
+                                        Text(diagnostic)
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(NanoTheme.muted)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.top, 2)
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(NanoTheme.muted)
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -2418,6 +2491,9 @@ struct AgentHeartbeatFields: View {
     var disabled = false
     @State private var document: AgentPrompt?
     @State private var error: String?
+    @State private var errorDiagnostic: String?
+    @State private var errorRecoveryAction: AgentConfigErrorRecoveryAction?
+    @State private var jumpToDeletionTrigger = 0
 
     var body: some View {
         CrewdenSection(

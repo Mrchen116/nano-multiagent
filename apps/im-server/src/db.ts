@@ -87,6 +87,15 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
     migrate("stable-browser-sessions-v1", () => {
       addColumn("auth_sessions", "browser_session", "INTEGER NOT NULL DEFAULT 0");
     });
+    migrate("agent-deletion-two-stage-v1", () => {
+      addColumn("agent_deletions", "purged", "INTEGER NOT NULL DEFAULT 0");
+      addColumn("agent_deletions", "failure_stage", "TEXT");
+      addColumn("agent_deletions", "auto_stopped", "INTEGER NOT NULL DEFAULT 0");
+      // Conservatively mark historical deleting/deleted/failed rows as purged so legacy partial cleanups are never restored.
+      db.exec(
+        "UPDATE agent_deletions SET purged=1, failure_stage=CASE WHEN state='failed' THEN COALESCE(failure_stage,'cleanup') ELSE failure_stage END WHERE state IN ('deleting','deleted','failed')",
+      );
+    });
     migrate("interactive-replies-v1", () => {
       addColumn("interaction_drafts", "updated_at", "TEXT");
       addColumn("messages", "interaction_reply_json", "TEXT");
@@ -434,6 +443,55 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
         );
         CREATE INDEX IF NOT EXISTS event_source_service_cards_message ON event_source_service_cards(message_id);
       `);
+    });
+    // Allow Desktop external-browser OAuth relay tickets (`client_type = 'desktop'` and `desktop_nonce`).
+    migrate("desktop-oauth-client-v1", () => {
+      const statesSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='auth_oauth_states'").get() as { sql?: string } | undefined)?.sql ?? "";
+      const exchangesSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='auth_oauth_exchanges'").get() as { sql?: string } | undefined)?.sql ?? "";
+      const stateCols = new Set((db.prepare("PRAGMA table_info(auth_oauth_states)").all() as { name: string }[]).map((c) => c.name));
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!statesSql.includes("'desktop'") || !stateCols.has("desktop_nonce")) {
+        db.exec(`CREATE TABLE auth_oauth_states_v2 (
+          state_hash TEXT PRIMARY KEY,
+          provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+          intent TEXT NOT NULL CHECK(intent IN ('login','link')),
+          client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
+          code_verifier TEXT,
+          user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+          return_to TEXT,
+          invite_code TEXT,
+          locale TEXT NOT NULL DEFAULT 'en',
+          nonce_hash TEXT,
+          desktop_nonce TEXT,
+          expires_at INTEGER NOT NULL,
+          consumed_at INTEGER,
+          created_at INTEGER NOT NULL
+        )`);
+        db.prepare(
+          `INSERT INTO auth_oauth_states_v2(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,expires_at,consumed_at,created_at)
+           SELECT state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,expires_at,consumed_at,created_at
+           FROM auth_oauth_states WHERE consumed_at IS NULL AND expires_at > ?`,
+        ).run(nowSec);
+        db.exec("DROP TABLE auth_oauth_states; ALTER TABLE auth_oauth_states_v2 RENAME TO auth_oauth_states;");
+      }
+      if (!exchangesSql.includes("'desktop'")) {
+        db.exec(`CREATE TABLE auth_oauth_exchanges_v2 (
+          code_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
+          is_new_user INTEGER NOT NULL DEFAULT 0,
+          return_to TEXT,
+          expires_at INTEGER NOT NULL,
+          consumed_at INTEGER,
+          created_at INTEGER NOT NULL
+        )`);
+        db.prepare(
+          `INSERT INTO auth_oauth_exchanges_v2(code_hash,user_id,client_type,is_new_user,return_to,expires_at,consumed_at,created_at)
+           SELECT code_hash,user_id,client_type,is_new_user,return_to,expires_at,consumed_at,created_at
+           FROM auth_oauth_exchanges WHERE consumed_at IS NULL AND expires_at > ?`,
+        ).run(nowSec);
+        db.exec("DROP TABLE auth_oauth_exchanges; ALTER TABLE auth_oauth_exchanges_v2 RENAME TO auth_oauth_exchanges;");
+      }
     });
     db.exec("COMMIT");
   } catch (error) {

@@ -5,6 +5,7 @@ import type { MentionCandidate } from "../chat-types";
 import { Avatar } from "./avatar";
 import { agentStatusLabel, avatarDotForStatus } from "../agent-presence";
 import { filterMentionCandidates } from "./composer-mentions";
+import { ownerContainsNode, type ChatComposerHandle } from "./composer-focus-registry";
 
 export interface MentionPickerProps {
   candidates: MentionCandidate[];
@@ -12,7 +13,7 @@ export interface MentionPickerProps {
   /** Keep mobile keyboard Enter as newline; selection happens via tap on mobile. */
   isMobile?: boolean;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
-  ownerInputRef?: RefObject<HTMLElement | null>;
+  ownerInputRef?: RefObject<ChatComposerHandle | HTMLElement | null>;
   onSelect(candidate: MentionCandidate): void;
   onClose(): void;
 }
@@ -76,7 +77,8 @@ export function MentionPicker({
         target === document.documentElement;
       const activeIsGlobal =
         !active || active === document.body || active === document.documentElement;
-      const ownedBySelf = Boolean(owner) && (target === owner || active === owner);
+      const ownedBySelf =
+        Boolean(owner) && (ownerContainsNode(owner, target) || ownerContainsNode(owner, active));
 
       // Allow Escape to dismiss a visible restored picker even when focus is on a non-text
       // control (e.g. sidebar chat button after switching chats), while never hijacking
@@ -85,8 +87,8 @@ export function MentionPicker({
         const ownedByOtherInput =
           Boolean(owner) &&
           !ownedBySelf &&
-          ((isEditableTextTarget(target) && target !== owner) ||
-            (isEditableTextTarget(active) && active !== owner));
+          ((isEditableTextTarget(target) && !ownerContainsNode(owner, target)) ||
+            (isEditableTextTarget(active) && !ownerContainsNode(owner, active)));
         if (!ownedByOtherInput) {
           e.preventDefault();
           onClose();
@@ -106,6 +108,7 @@ export function MentionPicker({
         setHighlighted((i) => (i - 1 + filtered.length) % filtered.length);
       } else if (
         !isMobile &&
+        !e.repeat &&
         (e.key === "Enter" || e.key === "Tab") &&
         !e.shiftKey &&
         !e.metaKey &&
@@ -126,7 +129,7 @@ export function MentionPicker({
     function isOutsidePickerAndOwner(target: Node | null): boolean {
       if (!target) return false;
       if (pickerRef.current?.contains(target)) return false;
-      if (ownerInputRef?.current?.contains(target)) return false;
+      if (ownerContainsNode(ownerInputRef?.current, target)) return false;
       return true;
     }
     function onPointerDown(e: MouseEvent) {

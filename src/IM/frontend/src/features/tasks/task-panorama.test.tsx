@@ -12,6 +12,7 @@ import {
   writeComposerSnapshot,
   EMPTY_COMPOSER_SNAPSHOT,
 } from "../chat/components/composer-draft-store";
+import { readComposerSnapshot } from "../chat/components/composer-test-helpers";
 import type { Message } from "../chat/chat-types";
 import { TaskGraphsPage } from "./task-graphs-page";
 import { layoutTaskScope } from "./task-graph-layout";
@@ -76,7 +77,7 @@ describe("panorama, focus pagination, and chat return context", () => {
     await userEvent.click(screen.getByRole("button", { name: "Discuss this task in chat" }));
     expect(router.state.location.pathname).toBe("/chat/home");
     const expectedToken = "\u2003\u2060Task · Z Hybrid";
-    expect(screen.getByRole("textbox")).toHaveValue(`@Nano Please check\n\n${expectedToken}`);
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe(`@Nano Please check\n\n${expectedToken}`);
     expect(screen.getByText("design.pdf")).toBeInTheDocument();
     expect(composerStoreFor("user-1").get("home")?.draftMentions).toEqual([{ label: "@Nano", type: "agent", target_id: "nano", start: 0, end: 5 }]);
     expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
@@ -95,14 +96,18 @@ describe("panorama, focus pagination, and chat return context", () => {
     onSend.mockImplementation(() => new Promise<void>(resolve => { confirm = resolve; }));
     fireEvent.submit(screen.getByRole("textbox").closest("form")!);
     // 0ms optimistic send clears the composer immediately while keeping the send in flight.
-    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     await act(() => router.navigate("/tasks/tg-1?scope=A&node=Z"));
     await userEvent.click(await screen.findByRole("button", { name: "Discuss this task in chat" }));
     await act(async () => { confirm(); });
-    await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+    await waitFor(() => {
+      const textbox = screen.getByRole("textbox");
+      expect(textbox).not.toHaveAttribute("aria-disabled", "true");
+      expect(textbox).toHaveAttribute("contenteditable", "true");
+    });
     const expectedToken = "\u2003\u2060Task · Z Hybrid";
-    expect(screen.getByRole("textbox")).toHaveValue(expectedToken);
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe(expectedToken);
     expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
       { label: expectedToken, title: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 0, end: expectedToken.length },
     ]);

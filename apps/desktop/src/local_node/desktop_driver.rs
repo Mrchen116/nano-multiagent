@@ -4,8 +4,9 @@ use super::assets::{default_seed_archives_dir, file_sha256};
 use crate::config::{append_host_log, append_private_jsonl, write_private_json, DesktopPaths};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,6 +18,8 @@ pub const CUA_DRIVER_APP_NAME: &str = "CuaDriver.app";
 pub const CUA_DRIVER_WIN32_DIR_NAME: &str = "cua-driver";
 const CUA_DRIVER_READY_MARKER: &str = ".cua-driver-ready.json";
 const CUA_DRIVER_LOCK_DIR: &str = ".cua-driver-extract.lock";
+const WINDOWS_REQUIRED_DRIVER_FILES: &[&str] = &["cua-driver.exe", "cua-driver-uia.exe"];
+const MACOS_REQUIRED_DRIVER_FILES: &[&str] = &["Contents/MacOS/cua-driver"];
 
 static ACTIVE_SEED_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -49,6 +52,85 @@ struct CuaDriverReadyMarker {
     app_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     binary_path: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    files: BTreeMap<String, String>,
+}
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_relative_marker_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\0') || rel.contains(':') {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut has_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            _ => return false,
+        }
+    }
+    has_normal
+}
+
+fn non_empty_file_sha256(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    file_sha256(path).ok().map(|s| s.to_ascii_lowercase())
+}
+
+fn hash_required_driver_files(
+    target_root: &Path,
+    required_rel_paths: &[&str],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for rel in required_rel_paths {
+        let digest = non_empty_file_sha256(&target_root.join(rel))
+            .ok_or_else(|| format!("Extracted CuaDriver file is missing or empty: {rel}"))?;
+        files.insert((*rel).to_string(), digest);
+    }
+    Ok(files)
+}
+
+fn verify_ready_marker_files(
+    ready_marker: &Path,
+    target_root: &Path,
+    expected_archive_sha: &str,
+    required_rel_paths: &[&str],
+) -> bool {
+    let Ok(marker_raw) = fs::read_to_string(ready_marker) else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_str::<CuaDriverReadyMarker>(&marker_raw) else {
+        return false;
+    };
+    if !marker.sha256.eq_ignore_ascii_case(expected_archive_sha) || marker.files.is_empty() {
+        return false;
+    }
+    for req in required_rel_paths {
+        if !marker.files.contains_key(*req) {
+            return false;
+        }
+    }
+    for (rel, expected_file_sha) in &marker.files {
+        if !is_safe_relative_marker_path(rel) || !is_valid_sha256_hex(expected_file_sha) {
+            return false;
+        }
+        let Some(actual_file_sha) = non_empty_file_sha256(&target_root.join(rel)) else {
+            return false;
+        };
+        if !actual_file_sha.eq_ignore_ascii_case(expected_file_sha) {
+            return false;
+        }
+    }
+    true
 }
 
 struct ExtractLockGuard(PathBuf);
@@ -113,8 +195,7 @@ fn windows_system_cua_candidates() -> Vec<PathBuf> {
     out
 }
 
-/// Resolve an already-installed system `CuaDriver.app` (macOS) or `cua-driver.exe` (Windows).
-pub fn resolve_existing_system_cua_driver() -> Option<PathBuf> {
+fn resolve_existing_system_cua_driver_excluding(excluded_root: Option<&Path>) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let app_path = std::env::var("CREWDEN_SYSTEM_CUA_DRIVER_APP")
             .ok()
@@ -129,13 +210,24 @@ pub fn resolve_existing_system_cua_driver() -> Option<PathBuf> {
     }
     if cfg!(target_os = "windows") {
         for candidate in windows_system_cua_candidates() {
-            if candidate.is_file() {
+            if let Some(root) = excluded_root {
+                if candidate.starts_with(root) {
+                    continue;
+                }
+            }
+            // Require sibling cua-driver-uia.exe so incomplete/legacy binaries do not skip bundled 0.87.0.
+            if candidate.is_file() && candidate.parent().is_some_and(has_windows_driver_files) {
                 return Some(candidate);
             }
         }
         return None;
     }
     None
+}
+
+/// Resolve an already-installed system `CuaDriver.app` (macOS) or complete `cua-driver.exe` (Windows).
+pub fn resolve_existing_system_cua_driver() -> Option<PathBuf> {
+    resolve_existing_system_cua_driver_excluding(None)
 }
 
 fn find_extracted_app(stage_root: &Path) -> Option<PathBuf> {
@@ -204,14 +296,15 @@ pub(crate) fn extract_bundled_windows_cua_driver(
 
     let target_dir = helpers_dir.join(CUA_DRIVER_WIN32_DIR_NAME);
     let ready_marker = helpers_dir.join(CUA_DRIVER_READY_MARKER);
-    if has_windows_driver_files(&target_dir) {
-        if let Ok(marker_raw) = fs::read_to_string(&ready_marker) {
-            if let Ok(marker) = serde_json::from_str::<CuaDriverReadyMarker>(&marker_raw) {
-                if marker.sha256.eq_ignore_ascii_case(&expected_sha) {
-                    return Ok(Some(target_dir.join("cua-driver.exe")));
-                }
-            }
-        }
+    if has_windows_driver_files(&target_dir)
+        && verify_ready_marker_files(
+            &ready_marker,
+            &target_dir,
+            &expected_sha,
+            WINDOWS_REQUIRED_DRIVER_FILES,
+        )
+    {
+        return Ok(Some(target_dir.join("cua-driver.exe")));
     }
 
     let actual_sha = file_sha256(&archive_path)
@@ -233,6 +326,7 @@ pub(crate) fn extract_bundled_windows_cua_driver(
     extract_zip(&archive_path, &unpacked)?;
     let staged_dir = find_extracted_windows_dir(&unpacked)
         .ok_or_else(|| "Extracted Windows CuaDriver archive missing cua-driver.exe or cua-driver-uia.exe".to_string())?;
+    let extracted_files = hash_required_driver_files(&staged_dir, WINDOWS_REQUIRED_DRIVER_FILES)?;
 
     let backup_dir = stage.path().join("previous");
     let had_previous = target_dir.exists();
@@ -254,6 +348,7 @@ pub(crate) fn extract_bundled_windows_cua_driver(
             sha256: expected_sha,
             app_path: target_dir.to_string_lossy().to_string(),
             binary_path: Some(binary_path.to_string_lossy().to_string()),
+            files: extracted_files,
         },
     )?;
     Ok(Some(binary_path))
@@ -268,13 +363,13 @@ pub fn ensure_bundled_cua_driver_extracted(
     if !cfg!(target_os = "macos") && !cfg!(target_os = "windows") {
         return Ok(None);
     }
-    if let Some(system_driver) = resolve_existing_system_cua_driver() {
+    let helpers_dir = paths.desktop_home.join("helpers");
+    if let Some(system_driver) = resolve_existing_system_cua_driver_excluding(Some(&helpers_dir)) {
         return Ok(Some(system_driver));
     }
     let Some(seed_root) = resolved_seed_archives_dir(seed_dir) else {
         return Ok(None);
     };
-    let helpers_dir = paths.desktop_home.join("helpers");
 
     if cfg!(target_os = "windows") {
         return extract_bundled_windows_cua_driver(&helpers_dir, &seed_root);
@@ -306,19 +401,20 @@ pub fn ensure_bundled_cua_driver_extracted(
         .map_err(|e| format!("Create helpers dir {}: {e}", helpers_dir.display()))?;
     let _lock = acquire_extract_lock(&helpers_dir)?;
 
-    if let Some(system_app) = resolve_existing_system_cua_driver() {
+    if let Some(system_app) = resolve_existing_system_cua_driver_excluding(Some(&helpers_dir)) {
         return Ok(Some(system_app));
     }
     let target_app = helpers_dir.join(CUA_DRIVER_APP_NAME);
     let ready_marker = helpers_dir.join(CUA_DRIVER_READY_MARKER);
-    if target_app.join("Contents/MacOS/cua-driver").is_file() {
-        if let Ok(marker_raw) = fs::read_to_string(&ready_marker) {
-            if let Ok(marker) = serde_json::from_str::<CuaDriverReadyMarker>(&marker_raw) {
-                if marker.sha256.eq_ignore_ascii_case(&expected_sha) {
-                    return Ok(Some(target_app));
-                }
-            }
-        }
+    if target_app.join("Contents/MacOS/cua-driver").is_file()
+        && verify_ready_marker_files(
+            &ready_marker,
+            &target_app,
+            &expected_sha,
+            MACOS_REQUIRED_DRIVER_FILES,
+        )
+    {
+        return Ok(Some(target_app));
     }
 
     let actual_sha = file_sha256(&archive_path)
@@ -349,6 +445,7 @@ pub fn ensure_bundled_cua_driver_extracted(
     }
     let staged_app = find_extracted_app(stage.path())
         .ok_or_else(|| "Extracted CuaDriver archive missing CuaDriver.app executable".to_string())?;
+    let extracted_files = hash_required_driver_files(&staged_app, MACOS_REQUIRED_DRIVER_FILES)?;
 
     // Preserve macOS extended attributes / Gatekeeper assessment without stripping com.apple.quarantine.
     let backup_app = stage.path().join("previous.app");
@@ -370,6 +467,7 @@ pub fn ensure_bundled_cua_driver_extracted(
             sha256: expected_sha,
             app_path: target_app.to_string_lossy().to_string(),
             binary_path: Some(target_app.join("Contents/MacOS/cua-driver").to_string_lossy().to_string()),
+            files: extracted_files,
         },
     )?;
     Ok(Some(target_app))
@@ -469,19 +567,57 @@ pub fn open_macos_desktop_permissions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     use std::sync::Mutex;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn make_paths(root: &Path) -> DesktopPaths {
         DesktopPaths::resolve(&crate::config::DesktopCliOptions {
             isolated_root: Some(root.to_path_buf()),
             ..Default::default()
         })
         .unwrap()
+    }
+
+    fn create_windows_seed_fixture(tmp: &Path) -> (PathBuf, String) {
+        let seed_dir = tmp.join("seed-archives");
+        fs::create_dir_all(&seed_dir).unwrap();
+        let src_dir = tmp.join("src/cua-driver-rs-0.87.0-windows-x86_64-cli");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("cua-driver.exe"), b"MZ-driver").unwrap();
+        fs::write(src_dir.join("cua-driver-uia.exe"), b"MZ-uia").unwrap();
+
+        let archive = seed_dir.join("desktop-cua-driver-win32-x64.zip");
+        // Create a real zip archive with Python zipfile (avoiding the Windows Store python3 alias stub).
+        let python_bin = if cfg!(windows) { "python" } else { "python3" };
+        let py_status = Command::new(python_bin)
+            .args([
+                "-c",
+                "import sys, zipfile, pathlib; root=pathlib.Path(sys.argv[1]); out=sys.argv[2]; z=zipfile.ZipFile(out,'w'); [z.write(p, p.relative_to(root).as_posix()) for p in root.rglob('*') if p.is_file()]; z.close()",
+            ])
+            .arg(tmp.join("src"))
+            .arg(&archive)
+            .status()
+            .unwrap();
+        assert!(py_status.success());
+
+        let sha = file_sha256(&archive).unwrap();
+        fs::write(
+            seed_dir.join(CUA_DRIVER_WIN32_DESCRIPTOR_NAME),
+            serde_json::to_vec(&json!({
+                "version": CUA_DRIVER_VERSION,
+                "archive": "desktop-cua-driver-win32-x64.zip",
+                "sha256": sha,
+                "size": fs::metadata(&archive).unwrap().len(),
+                "app_name": "Cua Driver",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (seed_dir, sha)
     }
 
     #[test]
@@ -503,57 +639,80 @@ mod tests {
     }
 
     #[test]
-    fn extracts_bundled_windows_zip_and_verifies_both_executables() {
+    fn extracts_bundled_windows_zip_and_heals_corrupted_binary_under_matching_archive_sha() {
         let tmp = tempfile::tempdir().unwrap();
         let helpers_dir = tmp.path().join("helpers");
-        let seed_dir = tmp.path().join("seed-archives");
-        fs::create_dir_all(&seed_dir).unwrap();
-
-        let src_dir = tmp.path().join("src/cua-driver-rs-0.87.0-windows-x86_64-cli");
-        fs::create_dir_all(&src_dir).unwrap();
-        fs::write(src_dir.join("cua-driver.exe"), b"MZ-driver").unwrap();
-        fs::write(src_dir.join("cua-driver-uia.exe"), b"MZ-uia").unwrap();
-
-        let archive = seed_dir.join("desktop-cua-driver-win32-x64.zip");
-        // Create a real zip archive with Python zipfile (avoiding the Windows Store python3 alias stub).
-        let python_bin = if cfg!(windows) { "python" } else { "python3" };
-        let py_status = Command::new(python_bin)
-            .args([
-                "-c",
-                "import sys, zipfile, pathlib; root=pathlib.Path(sys.argv[1]); out=sys.argv[2]; z=zipfile.ZipFile(out,'w'); [z.write(p, p.relative_to(root).as_posix()) for p in root.rglob('*') if p.is_file()]; z.close()",
-            ])
-            .arg(tmp.path().join("src"))
-            .arg(&archive)
-            .status()
-            .unwrap();
-        assert!(py_status.success());
-
-        let sha = file_sha256(&archive).unwrap();
-        fs::write(
-            seed_dir.join(CUA_DRIVER_WIN32_DESCRIPTOR_NAME),
-            serde_json::to_vec(&json!({
-                "version": CUA_DRIVER_VERSION,
-                "archive": "desktop-cua-driver-win32-x64.zip",
-                "sha256": sha,
-                "size": fs::metadata(&archive).unwrap().len(),
-                "app_name": "Cua Driver",
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        let (seed_dir, sha) = create_windows_seed_fixture(tmp.path());
 
         let extracted = extract_bundled_windows_cua_driver(&helpers_dir, &seed_dir)
             .unwrap()
             .expect("windows bundled driver extracted");
-        assert_eq!(extracted, helpers_dir.join("cua-driver/cua-driver.exe"));
-        assert!(helpers_dir.join("cua-driver/cua-driver.exe").is_file());
-        assert!(helpers_dir.join("cua-driver/cua-driver-uia.exe").is_file());
+        let driver_exe = helpers_dir.join("cua-driver/cua-driver.exe");
+        let uia_exe = helpers_dir.join("cua-driver/cua-driver-uia.exe");
+        assert_eq!(extracted, driver_exe);
+        assert!(driver_exe.is_file());
+        assert!(uia_exe.is_file());
         let marker: Value = serde_json::from_str(
             &fs::read_to_string(helpers_dir.join(CUA_DRIVER_READY_MARKER)).unwrap(),
         )
         .unwrap();
         assert_eq!(marker["version"], CUA_DRIVER_VERSION);
         assert_eq!(marker["sha256"], sha);
+        assert_eq!(marker["files"]["cua-driver.exe"], file_sha256(&driver_exe).unwrap());
+        assert_eq!(marker["files"]["cua-driver-uia.exe"], file_sha256(&uia_exe).unwrap());
+
+        // Corrupt extracted exe while archive sha marker still matches -> must re-extract and restore bytes.
+        fs::write(&driver_exe, b"CORRUPTED-BYTES").unwrap();
+        extract_bundled_windows_cua_driver(&helpers_dir, &seed_dir)
+            .unwrap()
+            .expect("re-extracted corrupted bundled driver");
+        assert_eq!(fs::read(&driver_exe).unwrap(), b"MZ-driver");
+
+        // Legacy marker without `files` field + corrupted exe -> must also re-extract and upgrade marker.
+        fs::write(&driver_exe, b"STALE-CORRUPT").unwrap();
+        fs::write(
+            helpers_dir.join(CUA_DRIVER_READY_MARKER),
+            serde_json::to_vec(&json!({ "version": CUA_DRIVER_VERSION, "sha256": sha, "app_path": helpers_dir.join("cua-driver") })).unwrap(),
+        )
+        .unwrap();
+        extract_bundled_windows_cua_driver(&helpers_dir, &seed_dir)
+            .unwrap()
+            .expect("upgraded legacy marker and restored driver");
+        assert_eq!(fs::read(&driver_exe).unwrap(), b"MZ-driver");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn incomplete_windows_system_driver_does_not_skip_bundled_extraction() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = make_paths(&tmp.path().join("home"));
+        let (seed_dir, _sha) = create_windows_seed_fixture(tmp.path());
+
+        let sys_dir = tmp.path().join("sys");
+        fs::create_dir_all(&sys_dir).unwrap();
+        let sys_exe = sys_dir.join("cua-driver.exe");
+        fs::write(&sys_exe, b"MZ-old-system").unwrap();
+        unsafe { std::env::set_var("CREWDEN_SYSTEM_CUA_DRIVER_EXE", &sys_exe); }
+
+        // Missing sibling cua-driver-uia.exe -> system candidate ignored, bundled driver extracted.
+        assert!(resolve_existing_system_cua_driver().is_none());
+        let extracted = ensure_bundled_cua_driver_extracted(&paths, Some(&seed_dir))
+            .unwrap()
+            .expect("bundled driver extracted despite incomplete system exe");
+        assert_eq!(extracted, paths.desktop_home.join("helpers/cua-driver/cua-driver.exe"));
+
+        // Adding sibling cua-driver-uia.exe completes the system install -> recognized and reused.
+        fs::write(sys_dir.join("cua-driver-uia.exe"), b"MZ-sys-uia").unwrap();
+        assert_eq!(resolve_existing_system_cua_driver(), Some(sys_exe.clone()));
+        let fresh_paths = make_paths(&tmp.path().join("fresh-home"));
+        let reused = ensure_bundled_cua_driver_extracted(&fresh_paths, Some(&seed_dir))
+            .unwrap()
+            .expect("complete system driver reused");
+        assert_eq!(reused, sys_exe);
+        assert!(!fresh_paths.desktop_home.join("helpers/cua-driver").exists());
+
+        unsafe { std::env::remove_var("CREWDEN_SYSTEM_CUA_DRIVER_EXE"); }
     }
 
     #[cfg(target_os = "macos")]

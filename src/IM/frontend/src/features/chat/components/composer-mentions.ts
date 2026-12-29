@@ -1,8 +1,7 @@
 import type { MentionCandidate } from "../chat-types";
-import type { DraftTaskLink } from "./composer-task-links";
 
 export type DraftMention = {
-  /** Visible text inserted into the composer textarea, e.g. `@Personal Assistant`. */
+  /** Visible text representing the mention in snapshots, e.g. `@Personal Assistant`. */
   label: string;
   type: "agent" | "user";
   target_id: string;
@@ -17,21 +16,11 @@ export type ResolvedDraftMention = DraftMention & {
   end: number;
 };
 
-export interface MentionTriggerMatch {
-  /** Index of `@` or full-width `＠` in `draft`. */
-  start: number;
-  /** Current collapsed caret offset (`selectionStart`). */
-  end: number;
-  /** Query characters typed between `@`/`＠` and caret. */
-  query: string;
-}
-
 const EMAIL_LOCAL_CHAR_RE = /^[A-Za-z0-9._%+-]$/;
-const ASCII_WORD_CHAR_RE = /^[A-Za-z0-9_]$/;
 const LEGACY_RIGHT_BOUNDARY_RE = /^[\s\p{P}\p{S}]/u;
 
 /**
- * Matches a half-width `@` or full-width `＠` trigger at the end of the caret prefix,
+ * Matches a half-width `@` or full-width `＠` trigger at the end of a contiguous text prefix,
  * blocking email/ASCII-word prefixes (`alice@`, `first.last@`) while allowing line-start,
  * whitespace, CJK, punctuation, brackets, and emoji directly before `@`.
  */
@@ -40,11 +29,6 @@ export const MENTION_TRIGGER_RE = /(?:^|(?<![A-Za-z0-9._%+-]))[@＠]([^@＠\s]*)
 function isValidLeftBoundary(text: string, start: number): boolean {
   if (start <= 0) return true;
   return !EMAIL_LOCAL_CHAR_RE.test(text[start - 1]!);
-}
-
-function isValidLiveRightBoundary(text: string, end: number): boolean {
-  if (end >= text.length) return true;
-  return !ASCII_WORD_CHAR_RE.test(text[end]!);
 }
 
 function isValidLegacyRightBoundary(text: string, end: number): boolean {
@@ -122,225 +106,6 @@ export function resolveMentionSpans(
 
   occupied.sort((a, b) => a.start - b.start);
   return occupied;
-}
-
-/**
- * Detect an active `@` / `＠` mention trigger at a collapsed caret position.
- *
- * Returns `null` when text is selected, when `@` follows an email/ASCII-word character,
- * or when the caret sits inside/at the end of an already-bound mention span.
- */
-export function matchMentionTrigger(
-  text: string,
-  selectionStart: number,
-  selectionEnd: number,
-  mentions: readonly DraftMention[] = [],
-  taskLinks: readonly DraftTaskLink[] = [],
-): MentionTriggerMatch | null {
-  if (selectionStart !== selectionEnd) return null;
-  const cursor = Math.max(0, Math.min(selectionStart, text.length));
-  const prefix = text.slice(0, cursor);
-  const match = MENTION_TRIGGER_RE.exec(prefix);
-  if (!match) return null;
-
-  const start = match.index;
-  const resolved = resolveMentionSpans(text, mentions);
-  if (resolved.some((span) => cursor > span.start && cursor <= span.end)) {
-    return null;
-  }
-  if (
-    taskLinks.some(
-      (span) =>
-        Boolean(span.label) &&
-        Boolean(span.url) &&
-        Number.isInteger(span.start) &&
-        Number.isInteger(span.end) &&
-        span.start >= 0 &&
-        span.end <= text.length &&
-        span.end - span.start === span.label.length &&
-        text.slice(span.start, span.end) === span.label &&
-        ((cursor > span.start && cursor <= span.end) || overlaps(start, cursor, span.start, span.end)),
-    )
-  ) {
-    return null;
-  }
-
-  return {
-    start,
-    end: cursor,
-    query: match[1] ?? "",
-  };
-}
-
-/**
- * Reconcile tracked mention spans across a single textarea edit (`prevText -> nextText`).
- *
- * Preserves untouched spans before the edit, shifts spans after the edit, drops spans whose
- * interior was mutated, and also invalidates spans whose adjacent boundaries became an email
- * prefix (`foo@Alice`) or joined ASCII word (`@Alices`).
- */
-export function reconcileDraftMentions(
-  prevText: string,
-  nextText: string,
-  prevMentions: readonly DraftMention[],
-  nextCursor?: number,
-): DraftMention[] {
-  const spans = resolveMentionSpans(prevText, prevMentions);
-  if (spans.length === 0) return [];
-  if (prevText === nextText) return spans;
-
-  const minLen = Math.min(prevText.length, nextText.length);
-  const delta = nextText.length - prevText.length;
-  // On insertions (delta > 0), `nextCursor` sits at the END of the inserted slice,
-  // so the edit began at `nextCursor - delta`; capping `prefixLen` there prevents
-  // typing `@` directly before an existing `@Al` from eating the existing `@`.
-  const prefixCap =
-    typeof nextCursor === "number"
-      ? Math.min(minLen, Math.max(0, Math.min(nextCursor, nextText.length) - Math.max(0, delta)))
-      : minLen;
-
-  let prefixLen = 0;
-  while (prefixLen < prefixCap && prevText[prefixLen] === nextText[prefixLen]) {
-    prefixLen += 1;
-  }
-
-  let suffixLen = 0;
-  const maxSuffix = minLen - prefixLen;
-  while (
-    suffixLen < maxSuffix &&
-    prevText[prevText.length - 1 - suffixLen] === nextText[nextText.length - 1 - suffixLen]
-  ) {
-    suffixLen += 1;
-  }
-
-  const prevEditEnd = prevText.length - suffixLen;
-
-  const nextSpans: ResolvedDraftMention[] = [];
-  for (const span of spans) {
-    let nextStart: number;
-    let nextEnd: number;
-    if (span.end <= prefixLen) {
-      nextStart = span.start;
-      nextEnd = span.end;
-    } else if (span.start >= prevEditEnd) {
-      nextStart = span.start + delta;
-      nextEnd = span.end + delta;
-    } else {
-      continue;
-    }
-
-    if (
-      nextStart >= 0 &&
-      nextEnd <= nextText.length &&
-      nextText.slice(nextStart, nextEnd) === span.label &&
-      isValidLeftBoundary(nextText, nextStart) &&
-      isValidLiveRightBoundary(nextText, nextEnd)
-    ) {
-      nextSpans.push({
-        label: span.label,
-        type: span.type,
-        target_id: span.target_id,
-        start: nextStart,
-        end: nextEnd,
-      });
-    }
-  }
-
-  nextSpans.sort((a, b) => a.start - b.start);
-  return nextSpans;
-}
-
-/**
- * Insert a selected mention at `[match.start, match.end)` while preserving trailing draft text
- * and shifting all subsequent mention spans.
- */
-export function applyMentionSelection(
-  draft: string,
-  mentions: readonly DraftMention[],
-  match: MentionTriggerMatch,
-  candidate: Pick<MentionCandidate, "user_id" | "display_name">,
-): { draft: string; mentions: DraftMention[]; cursor: number } {
-  const label = `@${candidate.display_name}`;
-  const resolved = resolveMentionSpans(draft, mentions);
-  const hasTrailingSpace = draft[match.end] === " ";
-  const replacement = hasTrailingSpace ? label : `${label} `;
-  const nextDraft = draft.slice(0, match.start) + replacement + draft.slice(match.end);
-  const delta = replacement.length - (match.end - match.start);
-
-  const nextMentions: ResolvedDraftMention[] = [];
-  for (const span of resolved) {
-    if (span.end <= match.start) {
-      nextMentions.push(span);
-    } else if (span.start >= match.end) {
-      nextMentions.push({
-        ...span,
-        start: span.start + delta,
-        end: span.end + delta,
-      });
-    }
-  }
-
-  nextMentions.push({
-    label,
-    type: "user",
-    target_id: candidate.user_id,
-    start: match.start,
-    end: match.start + label.length,
-  });
-  nextMentions.sort((a, b) => a.start - b.start);
-
-  return {
-    draft: nextDraft,
-    mentions: nextMentions,
-    cursor: match.start + label.length + 1,
-  };
-}
-
-/**
- * Atomically delete a bound mention when Backspace is pressed with a collapsed caret
- * immediately at `span.end`. Trailing whitespace is deleted as normal text first so
- * backspacing prose does not accidentally nuke a mention chip.
- */
-export function tryAtomicMentionBackspace(
-  draft: string,
-  mentions: readonly DraftMention[],
-  selectionStart: number,
-  selectionEnd: number,
-): { draft: string; mentions: DraftMention[]; cursor: number } | null {
-  if (selectionStart !== selectionEnd) return null;
-  const resolved = resolveMentionSpans(draft, mentions);
-  const target = resolved.find((span) => span.end === selectionStart);
-  if (!target) return null;
-
-  const nextDraft = draft.slice(0, target.start) + draft.slice(target.end);
-  const removedLen = target.end - target.start;
-  const nextMentions: ResolvedDraftMention[] = [];
-
-  for (const span of resolved) {
-    if (span === target) continue;
-    const nextStart = span.start >= target.end ? span.start - removedLen : span.start;
-    const nextEnd = span.end >= target.end ? span.end - removedLen : span.end;
-    if (
-      nextStart >= 0 &&
-      nextEnd <= nextDraft.length &&
-      nextDraft.slice(nextStart, nextEnd) === span.label &&
-      isValidLeftBoundary(nextDraft, nextStart) &&
-      isValidLiveRightBoundary(nextDraft, nextEnd)
-    ) {
-      nextMentions.push({
-        ...span,
-        start: nextStart,
-        end: nextEnd,
-      });
-    }
-  }
-
-  nextMentions.sort((a, b) => a.start - b.start);
-  return {
-    draft: nextDraft,
-    mentions: nextMentions,
-    cursor: target.start,
-  };
 }
 
 /**

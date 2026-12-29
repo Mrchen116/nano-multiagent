@@ -16,6 +16,7 @@ import { safeReturnPath } from "./membership-page";
 import { OAuthButtons } from "./oauth-buttons";
 import { DEFAULT_AUTH_CONFIG, effectiveAdmissionMode, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
+import { resolveOAuthClientMode, useDesktopOAuthFlow } from "./use-desktop-oauth-flow";
 
 type LoginField = "username" | "password";
 
@@ -37,6 +38,8 @@ export function LoginPage() {
   }, []);
   const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(hydrated || signOut);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
+  const oauthMode = resolveOAuthClientMode(config.oauth_providers, config.desktop_oauth_supported);
+  const desktopOAuth = useDesktopOAuthFlow();
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -51,9 +54,10 @@ export function LoginPage() {
 
   useEffect(() => {
     if (state?.oauthError) {
+      desktopOAuth.clearPending();
       setFormError(oauthErrorToFeedbackCode(state.oauthError));
     }
-  }, [state?.oauthError]);
+  }, [desktopOAuth.clearPending, state?.oauthError]);
 
   useEffect(() => {
     if (signOut) {
@@ -79,6 +83,16 @@ export function LoginPage() {
   }
 
   function handleOAuth(provider: OAuthProviderName) {
+    if (oauthMode === "desktop_relay") {
+      setFormError(null);
+      void desktopOAuth.startLogin({
+        provider,
+        returnTo: from,
+        locale: getCurrentLanguage(),
+      });
+      return;
+    }
+    if (oauthMode !== "web") return;
     window.location.assign(
       oauthStartUrl(provider, { returnTo: from, locale: getCurrentLanguage() }),
     );
@@ -180,10 +194,16 @@ export function LoginPage() {
         </div>
       )}
       <OAuthButtons
-        providers={config.oauth_providers}
+        providers={oauthMode === "none" ? [] : config.oauth_providers}
         mode="login"
         disabled={submitting}
         onSelect={handleOAuth}
+        unsupportedMessage={oauthMode === "desktop_unsupported" ? t("auth.oauth.desktopUnsupported") : undefined}
+        pendingProvider={desktopOAuth.pending?.provider ?? null}
+        pendingBusy={Boolean(desktopOAuth.startingProvider)}
+        pendingError={desktopOAuth.error}
+        onReopen={desktopOAuth.reopen}
+        onCancel={desktopOAuth.cancel}
       />
       <form
         className="im-auth-form"

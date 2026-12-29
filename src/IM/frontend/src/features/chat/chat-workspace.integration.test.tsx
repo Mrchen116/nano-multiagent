@@ -19,6 +19,7 @@ import "./interactive/interactive-card";
 import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, registerDraftHandle, resetInteractionBackground } from "./interaction-background";
 import type { Conversation, Message } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
+import { insertComposerText, readComposerSnapshot, setComposerText } from "./components/composer-test-helpers";
 import type { UserStreamEvent, UserStreamSync } from "../../realtime/user-stream";
 import { settingsNode } from "../../test/agent-settings-fixtures";
 
@@ -358,6 +359,12 @@ function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>
       { initialEntries: [initial] },
     )
   );
+}
+
+function getChatComposer(): HTMLElement {
+  const form = document.querySelector<HTMLFormElement>(".chat-pane-composer");
+  if (!form) throw new Error("Expected .chat-pane-composer form");
+  return within(form).getByRole("textbox");
 }
 
 function pasteImages(composer: HTMLElement, names: string[]) {
@@ -806,13 +813,13 @@ describe("ChatWorkspacePage — integration", () => {
     });
     renderAtRoute("/chat/c1", new QueryClient());
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
-    const composer = screen.getByPlaceholderText(/^Message/);
+    const composer = getChatComposer();
     await userEvent.type(composer, "Keep this draft safe");
 
     unavailable = true;
     await act(async () => { await capturedResyncHandler!(); });
     expect(screen.getByText("Hi Planner")).toBeVisible();
-    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Keep this draft safe");
+    expect(readComposerSnapshot(getChatComposer()).draft).toBe("Keep this draft safe");
     expect(screen.queryByText("Conversation unavailable")).not.toBeInTheDocument();
 
     // Recovery must not wedge membershipReady=false; next recovery catches up new messages automatically.
@@ -820,7 +827,7 @@ describe("ChatWorkspacePage — integration", () => {
     recovered = true;
     await act(async () => { await capturedResyncHandler!(); });
     expect(await screen.findByText("Caught up after recovery")).toBeVisible();
-    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Keep this draft safe");
+    expect(readComposerSnapshot(getChatComposer()).draft).toBe("Keep this draft safe");
   });
 
   it.each(['active', 'unavailable'])('opens the existing Agent configuration directly for an already-created %s PA', async (status) => {
@@ -872,7 +879,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(store.get('c1')).toEqual(newer);
     writable = true;
     fireEvent.click(await requestReplacement());
-    await waitFor(() => expect((screen.getByPlaceholderText(/^Message/) as HTMLTextAreaElement).value).toMatch(/^Help me plan/));
+    await waitFor(() => expect(readComposerSnapshot(getChatComposer()).draft).toMatch(/^Help me plan/));
     expect(store.get('c1')?.uploads).toEqual([]);
     expect(requests.mock.calls.some(([url,init]) => String(url).endsWith('/messages') && init?.method === 'POST')).toBe(false);
   });
@@ -911,9 +918,9 @@ describe("ChatWorkspacePage — integration", () => {
       const field=await screen.findByPlaceholderText('Reply draft', {}, {timeout:10000});
       await waitFor(()=>expect(field).toHaveValue('Saved reply'));
       fireEvent.change(field,{target:{value:'Edited reply'}});
-      if(target==='c1') fireEvent.change(screen.getByPlaceholderText(/^Message/),{target:{value:'Existing reply'}});
+      if(target==='c1') setComposerText(getChatComposer(),'Existing reply');
       if (target === 'c1') {
-        pasteImages(screen.getByPlaceholderText(/^Message/), ['late.png']);
+        pasteImages(getChatComposer(), ['late.png']);
         await waitFor(() => expect(customFetch.sent.some(call => call.url.includes('/im/v1/uploads'))).toBe(true));
       }
       checkingDestination=true;
@@ -938,7 +945,7 @@ describe("ChatWorkspacePage — integration", () => {
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
       fireEvent.click(within(await dialog()).getByRole('button', { name: 'Replace draft' }));
       await screen.findByRole('heading',{name:target==='c1'?'Planner':'Research Squad'});
-      await waitFor(()=>expect(screen.getByPlaceholderText(/^Message/)).toHaveValue('Edited reply'));
+      await waitFor(()=>expect(readComposerSnapshot(getChatComposer()).draft).toBe('Edited reply'));
       if (target === 'c1') {
         await act(async () => {
           upload.resolve(jsonResponse({url:'http://im.local/im/uploads/late.png',file_name:'late.png',content_type:'image/png'}, {status:201}));
@@ -955,7 +962,7 @@ describe("ChatWorkspacePage — integration", () => {
       const adopt = screen.getByRole('button',{name:'Adopt'});
       adopt.focus();
       fireEvent.click(adopt);
-      await waitFor(() => expect(screen.getByPlaceholderText(/^Message/)).toHaveFocus());
+      await waitFor(() => expect(getChatComposer()).toHaveFocus());
       expect(composerStoreFor('u-self').get(target)).toBe(adopted);
       expect(screen.queryByRole('dialog')).toBeNull();
     } finally {view.unmount();}
@@ -999,7 +1006,7 @@ describe("ChatWorkspacePage — integration", () => {
       ).toMatchObject({ commands: [] });
     });
 
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "/");
     expect(screen.queryByText("/workflows")).not.toBeInTheDocument();
     expect(screen.queryByText("/effort")).not.toBeInTheDocument();
@@ -1017,7 +1024,7 @@ describe("ChatWorkspacePage — integration", () => {
       screen.getByText("Set session reasoning effort: low, medium, high, max"),
     ).toBeInTheDocument();
     await user.click(screen.getByText("/workflows"));
-    expect(composer.value).toBe("/workflows ");
+    expect(readComposerSnapshot(composer).draft).toBe("/workflows ");
   });
 
   it("renders cached route history after client-side navigation without requiring refresh", async () => {
@@ -1203,12 +1210,13 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
-    const composer = await screen.findByRole("textbox") as HTMLTextAreaElement;
-    await waitFor(() => expect(composer.value).toContain("/skill:conversation-skill-distiller"));
-    expect(composer.value).toContain("source_jsonl_paths:");
-    expect(composer.value).toContain("  /gateway-owned/sessions/session.jsonl");
-    expect(composer.value).toContain("execution_agent_id: a-planner");
-    expect(composer.value).toContain("target_scope: agent");
+    const composer = await screen.findByRole("textbox");
+    await waitFor(() => expect(readComposerSnapshot(composer).draft).toContain("/skill:conversation-skill-distiller"));
+    const draft = readComposerSnapshot(composer).draft;
+    expect(draft).toContain("source_jsonl_paths:");
+    expect(draft).toContain("  /gateway-owned/sessions/session.jsonl");
+    expect(draft).toContain("execution_agent_id: a-planner");
+    expect(draft).toContain("target_scope: agent");
     const distillRequest = fetchSpy.sent.find(
       (request) => request.url.endsWith("/im/v1/conversations/distill-prompt")
     );
@@ -1255,10 +1263,11 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("radio", { name: "Global" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
-    const composer = await screen.findByRole("textbox") as HTMLTextAreaElement;
-    await waitFor(() => expect(composer.value).toContain("execution_agent_id: a-reviewer"));
-    expect(composer.value).toContain("target_scope: global");
-    expect(composer.value).toContain("  /gateway-owned/sessions/session.jsonl");
+    const composer = await screen.findByRole("textbox");
+    await waitFor(() => expect(readComposerSnapshot(composer).draft).toContain("execution_agent_id: a-reviewer"));
+    const draft = readComposerSnapshot(composer).draft;
+    expect(draft).toContain("target_scope: global");
+    expect(draft).toContain("  /gateway-owned/sessions/session.jsonl");
   });
 
   it("does not prefill the distiller command when the execution agent cannot see the skill", async () => {
@@ -1299,7 +1308,10 @@ describe("ChatWorkspacePage — integration", () => {
       (item) => item.url.endsWith("/im/v1/conversations/distill-prompt") && item.init?.method === "POST"
     );
     expect(request).toBeUndefined();
-    expect(screen.queryByDisplayValue(/conversation-skill-distiller/)).not.toBeInTheDocument();
+    const composer = document.querySelector<HTMLElement>(".chat-pane-composer [role='textbox']");
+    if (composer) {
+      expect(readComposerSnapshot(composer).draft).not.toContain("conversation-skill-distiller");
+    }
   });
 
   it("does not create the distill conversation when the execution agent lacks skill", async () => {
@@ -1823,7 +1835,7 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(readHistory.mock.calls.length).toBeGreaterThan(before));
 
     const user = userEvent.setup();
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "optimistic survives stale history");
     await user.click(screen.getByRole("button", { name: /Send/i }));
     await waitFor(() => {
@@ -1994,7 +2006,7 @@ describe("ChatWorkspacePage — integration", () => {
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "hello");
     await user.click(screen.getByRole("button", { name: /Send/i }));
     await waitFor(() => {
@@ -2002,7 +2014,7 @@ describe("ChatWorkspacePage — integration", () => {
       const posted = sent.find((r) => /messages$/.test(r.url) && r.init?.method === "POST");
       expect(posted).toBeDefined();
     });
-    await waitFor(()=>expect(composer.value).toBe(""));
+    await waitFor(()=>expect(readComposerSnapshot(composer).draft).toBe(""));
   });
 
   it("drops an image into the composer, uploads it, and sends with attachments in the payload", async () => {
@@ -2010,7 +2022,7 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
 
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     const dropZone = composer.closest("[data-dragging]") as HTMLElement;
     expect(dropZone).toBeTruthy();
 
@@ -2046,7 +2058,7 @@ describe("ChatWorkspacePage — integration", () => {
     // composer + chip strip both reset after send. (M18 R9-3: the user's bubble
     // is now rendered optimistically with its attachments, so we scope this
     // assertion to the composer chip strip rather than the whole document.)
-    await waitFor(()=>expect(composer.value).toBe(""));
+    await waitFor(()=>expect(readComposerSnapshot(composer).draft).toBe(""));
     const composerChipStrip = composer.closest("form")?.querySelector(".chat-composer-chip-strip");
     expect(composerChipStrip?.querySelector("img[alt='dropped.png']")).toBeFalsy();
   });
@@ -2278,7 +2290,7 @@ describe("ChatWorkspacePage — integration", () => {
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "Say hello briefly");
     await user.click(screen.getByRole("button", { name: /Send/i }));
 
@@ -2366,7 +2378,7 @@ describe("ChatWorkspacePage — integration", () => {
     await screen.findByText(message.content, { selector: "span" });
     await act(async () => { finishPost(jsonResponse(message)); });
     expect(await screen.findByText("Waiting for node update")).toBeInTheDocument();
-    await waitFor(()=>expect(screen.getByRole("textbox")).toHaveValue(""));
+    await waitFor(()=>expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe(""));
     expect(screen.getAllByText(message.content,{selector:"span"})).toHaveLength(1);
   });
 
@@ -2991,7 +3003,7 @@ describe("ChatWorkspacePage — integration", () => {
     const names = options.map((el) => el.querySelector(".chat-mention-picker-name")?.textContent);
     expect(names).toContain("Planner");
     expect(names).not.toContain("You");
-    await user.type(composer, "a-planner");
+    insertComposerText(composer, "a-planner");
     expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Planner"]);
   });
 

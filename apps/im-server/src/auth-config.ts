@@ -127,5 +127,6 @@ export function publicAuthCapabilities(
     password_reset_mode: emailEnabled ? 'email' : 'admin',
     oauth_providers: providers,
     setup_required: false,
+    desktop_oauth_supported: true,
   };
 }

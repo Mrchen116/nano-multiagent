@@ -157,6 +157,7 @@ pub(crate) fn persist_auth_session_from_im(
     *sessions = updated;
     if user["membership_status"] != "active" { state.usage.invalidate(storage_key); }
     if replaces_active {
+        state.pending_oauth_flows.lock().unwrap().clear();
         state.work_tickets.lock().unwrap().clear();
         state.sidebar_events_tickets.lock().unwrap().clear();
         state.sidebar_terminal_tickets.lock().unwrap().clear();
@@ -208,6 +209,14 @@ pub(crate) fn persist_auth_session_from_im(
         .filter(|k| matches!(*k, "client" | "node"))
     {
         out["kind"] = json!(kind);
+    }
+    if let Some(is_new_user) = upstream_json.get("is_new_user").and_then(Value::as_bool) {
+        out["is_new_user"] = json!(is_new_user);
+    }
+    if let Some(return_to) = upstream_json.get("return_to") {
+        if return_to.is_string() || return_to.is_null() {
+            out["return_to"] = return_to.clone();
+        }
     }
     Ok(out)
 }
@@ -298,6 +307,7 @@ fn clear_auth_session_for_origin_with_outcome(
         return (removed_stored, false);
     }
     state.auth_cache.lock().unwrap().clear();
+    state.pending_oauth_flows.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
     state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();

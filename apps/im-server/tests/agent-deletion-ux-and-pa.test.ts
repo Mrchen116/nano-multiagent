@@ -139,17 +139,22 @@ describe('feat-1216 one-step stop-and-delete and PA deletion', () => {
     });
     const opId = post.json().operation.operation_id;
 
-    // 1. Stop fails -> failure_stage === 'stop'
+    // 1. Stop fails -> non-blocking pre-purge failure (purged=false, failure_stage='stop') and auto-restores lifecycle
     await f.reportLifecycle('a', 2, 'stop_unconfirmed', 'child process busy');
     const stopFailed = await f.app.inject({ method: 'GET', url: '/im/v1/agents/a/deletion', headers: { 'x-user': 'u1' } });
     expect(stopFailed.json().operation).toMatchObject({
       operation_id: opId,
       state: 'failed',
       failure_stage: 'stop',
+      purged: false,
       error_detail: 'child process busy',
     });
+    expect(f.db.prepare('SELECT desired, observed FROM agent_lifecycle WHERE agent_id=?').get('a')).toEqual({
+      desired: 'enabled',
+      observed: 'enabling',
+    });
 
-    // Retry resets lifecycle observed to 'stopping' and re-sends agent.lifecycle.apply
+    // Retry re-stops cleanly and re-sends agent.lifecycle.apply
     f.frames.length = 0;
     const retryStop = await f.app.inject({
       method: 'POST',
@@ -159,12 +164,13 @@ describe('feat-1216 one-step stop-and-delete and PA deletion', () => {
     });
     expect(retryStop.statusCode).toBe(202);
     expect(retryStop.json().operation.state).toBe('stopping');
+    const retryRevision = retryStop.json().revision;
     expect(f.db.prepare('SELECT observed FROM agent_lifecycle WHERE agent_id=?').get('a')).toEqual({ observed: 'stopping' });
     expect(f.frames).toContainEqual(expect.objectContaining({ type: 'agent.lifecycle.apply' }));
 
     // Stop confirms -> auto dispatches agent.deletion.apply
     f.frames.length = 0;
-    await f.reportLifecycle('a', 2, 'disabled');
+    await f.reportLifecycle('a', retryRevision, 'disabled');
     expect(f.frames).toContainEqual(expect.objectContaining({ type: 'agent.deletion.apply' }));
 
     // 2. Cleanup fails -> failure_stage === 'cleanup'

@@ -171,7 +171,7 @@ describe("Sidebar Agent Work & Popover integration", () => {
     vi.clearAllMocks();
   });
 
-  it("supports T3-style 2-level folding, humanized conversation names, owner Stop, sub-executions, and artifact tabs", async () => {
+  it.each([false, true])("supports folding, owner Stop, sub-executions and files (observer=%s)", async (observer) => {
     const viewPayload = makeWorkView();
     const cancelCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const childPage = {
@@ -217,7 +217,12 @@ describe("Sidebar Agent Work & Popover integration", () => {
       initialEntries: ["/chat"],
       routes: [{
         path: "/chat",
-        element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness openFileOnClick /></ArtifactWorkspaceProvider>,
+        element: (
+          <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}
+            activeConversation={observer ? { id: "c1", type: "direct", is_observer: true, can_write: false } as never : undefined}>
+            <Harness openFileOnClick />
+          </ArtifactWorkspaceProvider>
+        ),
       }],
     });
 
@@ -265,6 +270,7 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(await screen.findByTestId("sidebar-work-sub-breadcrumb")).toBeVisible();
     expect(screen.queryByTestId("sidebar-work-stop-btn")).not.toBeInTheDocument();
     expect(await screen.findByText("子执行排查完成。")).toBeVisible();
+    if (observer) expect(screen.getByTestId("sidebar-work-readonly-footer")).not.toHaveTextContent("发言");
     fireEvent.click(screen.getByRole("button", { name: "主执行" }));
     expect(await screen.findByText("正在检查服务端日志，马上定位超时原因。")).toBeVisible();
 

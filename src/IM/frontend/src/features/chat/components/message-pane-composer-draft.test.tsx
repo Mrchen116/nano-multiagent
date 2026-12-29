@@ -8,6 +8,7 @@ import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import { setLanguage } from "../../../i18n";
 import type { Conversation } from "../chat-types";
 import { composerStoreFor, forgetComposerConversation, resetComposerStores, restoreComposerMembership, subscribeComposerStore, type ComposerSnapshot } from "./composer-draft-store";
+import { insertComposerText, readComposerSnapshot, setComposerText } from "./composer-test-helpers";
 import type { MessagePaneProps } from "./message-pane";
 import { pane, plannerConversation } from "./message-pane-test-fixture";
 import { registerDraftHandle, unregisterDraftHandle } from '../interaction-background';
@@ -29,12 +30,12 @@ describe("MessagePane composer drafts are per conversation", () => {
   it("does not carry an unsent draft into another conversation", async () => {
     const user = userEvent.setup();
     const { rerender } = render(pane(CONV_A));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "only for planner");
 
     rerender(pane(CONV_B));
 
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
   });
 
   it("restores the unsent draft after switching away and back", async () => {
@@ -46,10 +47,10 @@ describe("MessagePane composer drafts are per conversation", () => {
     await user.type(screen.getByRole("textbox"), "only for writer");
     rerender(pane(CONV_A));
 
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("only for planner");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("only for planner");
 
     rerender(pane(CONV_B));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("only for writer");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("only for writer");
   });
 
   it("keeps pending attachments with the conversation that added them", async () => {
@@ -59,7 +60,7 @@ describe("MessagePane composer drafts are per conversation", () => {
       file_name: "shot.png"
     });
     const { rerender } = render(pane(CONV_A, { uploadAttachment }));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     fireEvent.drop(composer.closest("[data-dragging]") as HTMLElement, {
       dataTransfer: { files: [new File(["img"], "shot.png", { type: "image/png" })], types: ["Files"] }
     });
@@ -91,7 +92,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     });
 
     render(pane(CONV_A, { onSend, composerStore: store }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
   });
 
   it("keeps the optimistic bubble across unmount and clears it when send succeeds", async () => {
@@ -104,12 +105,12 @@ describe("MessagePane composer drafts are per conversation", () => {
     const { unmount } = render(pane(CONV_A, { onSend, composerStore: store }));
     await user.type(screen.getByRole("textbox"), "send then come back");
     await user.keyboard("{Enter}");
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     unmount();
 
     render(pane(CONV_A, { onSend, composerStore: store }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
     expect(screen.getByText("send then come back")).toBeInTheDocument();
     resolveSend();
     await waitFor(() => {
@@ -122,15 +123,16 @@ describe("MessagePane composer drafts are per conversation", () => {
     const first = vi.fn(() => new Promise<void>(resolve => { confirm = resolve; }));
     const second = vi.fn().mockResolvedValue(undefined);
     const view = render(pane(CONV_A, {selfUserId: "alice", onSend: first}));
-    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Alice's message"}});
+    setComposerText(screen.getByRole("textbox"), "Alice's message");
     fireEvent.submit(screen.getByRole("textbox").closest("form")!);
     await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
     view.rerender(pane(CONV_A, {selfUserId: "bob", onSend: second}));
-    expect(screen.getByRole("textbox")).toBeEnabled();
-    expect(screen.getByRole("textbox")).toHaveValue("");
-    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Bob's message"}});
+    expect(screen.getByRole("textbox")).toHaveAttribute("contenteditable", "true");
+    expect(screen.getByRole("textbox")).not.toHaveAttribute("aria-disabled", "true");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
+    setComposerText(screen.getByRole("textbox"), "Bob's message");
     await act(async () => { confirm(); });
-    expect(screen.getByRole("textbox")).toHaveValue("Bob's message");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("Bob's message");
     fireEvent.submit(screen.getByRole("textbox").closest("form")!);
     await waitFor(() => expect(second).toHaveBeenCalledWith("Bob's message", [], undefined, expect.any(String)));
   });
@@ -148,7 +150,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     });
     const props = {composerStore: store, uploadAttachment};
     const { rerender } = render(pane(CONV_A, props));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     fireEvent.drop(composer.closest("[data-dragging]") as HTMLElement, {
       dataTransfer: { files: [new File(["img"], "shot.png", { type: "image/png" })], types: ["Files"] }
     });
@@ -176,7 +178,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     setDesktopBootContextForTest({ imOrigin: "https://drafts.test", contextEpoch: 2, platform: "darwin-arm64" });
     try {
       const view = render(pane(CONV_A, {selfUserId: "me"}));
-      fireEvent.change(screen.getByRole("textbox"), {target: {value: "/"}});
+      setComposerText(screen.getByRole("textbox"), "/");
       const revision = composerStoreFor("me").get(CONV_A.id)!.revision;
       expect(revision).toEqual(expect.any(String));
       fireEvent.keyDown(window, {key: "Escape"});
@@ -187,7 +189,7 @@ describe("MessagePane composer drafts are per conversation", () => {
       resetComposerStores();
       sessionStorage.setItem(key, saved);
       render(pane(CONV_A, {selfUserId: "me"}));
-      expect(screen.getByRole("textbox")).toHaveValue("/");
+      expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("/");
       expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     } finally { setDesktopBootContextForTest(undefined); }
   });
@@ -200,13 +202,13 @@ describe("MessagePane composer drafts are per conversation", () => {
     try {
       const send = vi.fn().mockResolvedValue(undefined);
       render(pane(CONV_A, { onSend: send }));
-      fireEvent.change(screen.getByRole('textbox'), {target: {value: 'first submitted text'}});
+      setComposerText(screen.getByRole('textbox'), 'first submitted text');
       fireEvent.click(screen.getByRole('button', {name: 'Send'}));
       await waitFor(() => expect(flush).toHaveBeenCalled());
-      fireEvent.change(screen.getByRole('textbox'), {target: {value: 'keep this newer draft'}});
+      setComposerText(screen.getByRole('textbox'), 'keep this newer draft');
       await act(async () => { finish(); });
       await waitFor(() => expect(send).toHaveBeenCalledWith('first submitted text', [], undefined, expect.any(String)));
-      expect(screen.getByRole('textbox')).toHaveValue('keep this newer draft');
+      expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe('keep this newer draft');
     } finally { unregisterDraftHandle(CONV_A.id, 'slow-card'); }
   });
 
@@ -222,10 +224,11 @@ describe("MessagePane composer drafts are per conversation", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
 
     rerender(pane(CONV_B, { onSend }));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-    expect(composer).not.toBeDisabled();
+    const composer = screen.getByRole("textbox");
+    expect(composer).toHaveAttribute("contenteditable", "true");
+    expect(composer).not.toHaveAttribute("aria-disabled", "true");
     await user.type(composer, "writer can still type");
-    expect(composer.value).toBe("writer can still type");
+    expect(readComposerSnapshot(composer).draft).toBe("writer can still type");
     resolveSend();
   });
 
@@ -240,15 +243,15 @@ describe("MessagePane composer drafts are per conversation", () => {
     await user.type(screen.getByRole("textbox"), "unrelated planner draft");
 
     rerender(pane(CONV_A, { draftSeed: seed }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unrelated planner draft");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("unrelated planner draft");
 
     rerender(pane(CONV_B, { draftSeed: seed }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe(
       "/skill:conversation-skill-distiller"
     );
 
     rerender(pane(CONV_A, { draftSeed: seed }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unrelated planner draft");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("unrelated planner draft");
   });
 
   it("does not apply a leftover distill seed after remounting another conversation", async () => {
@@ -264,7 +267,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     unmount();
 
     render(pane(CONV_A, { composerStore: store, draftSeed: seed }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("keep planner draft");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("keep planner draft");
   });
 
   it("does not clear another conversation's draft when a previous send succeeds", async () => {
@@ -283,10 +286,10 @@ describe("MessagePane composer drafts are per conversation", () => {
     resolveSend();
 
     await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("keep writer draft");
+      expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("keep writer draft");
     });
     rerender(pane(CONV_A, { onSend }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
   });
 
   it("keeps a failed optimistic bubble scoped to the original conversation without blocking composer", async () => {
@@ -295,7 +298,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     const { rerender } = render(pane(CONV_A, { onSend }));
     await user.type(screen.getByRole("textbox"), "retry later");
     await user.keyboard("{Enter}");
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
 
@@ -314,7 +317,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     unmount();
 
     render(pane(CONV_A, { composerStore: store }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("survives leaving the chat");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("survives leaving the chat");
   });
 
   it("restores the draft after remount under StrictMode", async () => {
@@ -325,7 +328,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     unmount();
 
     render(<StrictMode>{pane(CONV_A, { composerStore: store })}</StrictMode>);
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("survives leaving the chat");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("survives leaving the chat");
   });
 });
 
@@ -344,7 +347,7 @@ it("does not restore a removed conversation's draft after unmount or a late uplo
   expect(store.has(CONV_A.id)).toBe(false);
   restoreComposerMembership(store, [CONV_A.id]);
   render(pane(CONV_A, {composerStore:store}));
-  expect(screen.getByRole("textbox")).toHaveValue("");
+  expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
 });
 
 it("keeps failed files across chats and sends only text without consuming attachments", async () => {
@@ -365,7 +368,7 @@ it("keeps failed files across chats and sends only text without consuming attach
   await waitFor(() => expect(onSend).toHaveBeenCalledWith("keep my text", [], undefined, expect.any(String)));
   expect(screen.getByRole("button", { name: "Remove failed.png" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send text only" })).toBeDisabled();
-  expect(screen.getByRole("textbox")).toHaveValue("");
+  expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("");
   uploadAttachment.mockResolvedValue({ url: "/im/v1/conversations/c1/attachments/file", content_type: "image/png", file_name: "failed.png" });
   await user.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
@@ -382,15 +385,15 @@ it("fills a first PA example without sending or replacing an existing draft", as
   const {rerender,unmount} = render(withGuide(CONV_A, { cooperationAgent, onSend}));
   const example='I have an idea I haven’t quite figured out. Help me think it through. Start by asking what I want to do, one question at a time.';
   await userEvent.click(await screen.findByRole('button',{name:/Untangle an idea/}));
-  expect(screen.getByRole('textbox')).toHaveValue(example);
+  expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe(example);
   expect(screen.getByRole('textbox')).toHaveFocus();
   expect(onSend).not.toHaveBeenCalled();
   expect(screen.getByRole('button',{name:/Untangle an idea/})).toBeDisabled();
-  await userEvent.type(screen.getByRole('textbox'),' Keep Friday free.');
+  insertComposerText(screen.getByRole('textbox'), ' Keep Friday free.');
   rerender(withGuide(CONV_B));
   expect(screen.queryByText('Let Planner get to know you')).not.toBeInTheDocument();
   rerender(withGuide(CONV_A,{cooperationAgent,onSend}));
-  expect(screen.getByRole('textbox')).toHaveValue(example+' Keep Friday free.');
+  expect(readComposerSnapshot(screen.getByRole('textbox')).draft).toBe(example+' Keep Friday free.');
   expect(onSend).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('button',{name:'Send'}));
   await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(1));

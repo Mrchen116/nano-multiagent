@@ -135,7 +135,7 @@ class Guard:
         internal, external, normal = resources()
         return (
             normal
-            and internal > 28
+            and internal >= 25
             and external > 100
             and data["idle"] >= 10
             and data["idle_60s"] >= 25
@@ -244,8 +244,12 @@ class Guard:
         elif self.swap_start is None or swap < self.last_swap:
             self.swap_start = (data["captured_at"], swap)
         reason = ""
-        if internal <= 25 or external <= 50:
-            reason = "internal_disk" if internal <= 25 else "external_disk"
+        if internal < 15:
+            self.stop(self.live, "internal_disk", **metrics)
+            self.cooldown.write_text(str(int(now)))
+            return
+        if external <= 50:
+            reason = "external_disk"
         elif self.swap_start is not None:
             start, initial = self.swap_start
             metrics.update(

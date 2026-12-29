@@ -20,6 +20,7 @@ pub(super) fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cf
         "capabilities": {
             "imageViewer": true,
             "directoryPicker": true,
+            "externalOAuth": true,
         },
         "seedReady": state.is_seed_ready(),
         "seedError": state.seed_error(),

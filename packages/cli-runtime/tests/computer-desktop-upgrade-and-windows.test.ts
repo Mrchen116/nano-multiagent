@@ -71,6 +71,7 @@ describe('feat-1218: desktop 0.87.0 protocol, Windows support, and foreground se
       const officialExe = join(localAppData, 'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe');
       mkdirSync(join(localAppData, 'Programs', 'Cua', 'cua-driver', 'bin'), { recursive: true });
       writeFileSync(officialExe, 'MZ');
+      writeFileSync(join(localAppData, 'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver-uia.exe'), 'MZ-uia');
 
       delete process.env.CREWDEN_CUA_DRIVER_APP;
       delete process.env.NANO_CUA_DRIVER_APP;
@@ -84,11 +85,12 @@ describe('feat-1218: desktop 0.87.0 protocol, Windows support, and foreground se
       expect(resolved.installSource).toBe('system');
       expect(resolved.binaryPath).toBe(officialExe);
 
-      // Remove 0.87.0 path and verify legacy install.ps1 path is still discovered.
+      // Remove 0.87.0 path and verify legacy install.ps1 path is still discovered when complete.
       rmSync(officialExe);
       const legacyExe = join(localAppData, 'Programs', 'trycua', 'cua-driver-rs', 'bin', 'cua-driver.exe');
       mkdirSync(join(localAppData, 'Programs', 'trycua', 'cua-driver-rs', 'bin'), { recursive: true });
       writeFileSync(legacyExe, 'MZ');
+      writeFileSync(join(localAppData, 'Programs', 'trycua', 'cua-driver-rs', 'bin', 'cua-driver-uia.exe'), 'MZ-uia');
       const legacyResolved = resolveCuaDriverApp();
       expect(legacyResolved.installSource).toBe('system');
       expect(legacyResolved.binaryPath).toBe(legacyExe);
@@ -100,6 +102,7 @@ describe('feat-1218: desktop 0.87.0 protocol, Windows support, and foreground se
       const sysExe = join(dir, 'sys', 'cua-driver.exe');
       mkdirSync(join(dir, 'sys'), { recursive: true });
       writeFileSync(sysExe, 'MZ');
+      writeFileSync(join(dir, 'sys', 'cua-driver-uia.exe'), 'MZ-uia');
 
       delete process.env.CREWDEN_CUA_DRIVER_APP;
       delete process.env.NANO_CUA_DRIVER_APP;

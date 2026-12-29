@@ -72,7 +72,8 @@
   font-weight: 500;
 }
 
-.desktop-proxy-fields .desktop-proxy-inline-btn,
+/* Keep inline proxy actions self-contained outside .desktop-proxy-fields (e.g. .dnp-editor system auth box). */
+.desktop-proxy-inline-btn,
 .model-services button.desktop-proxy-inline-btn {
   border: 0;
   border-radius: 4px;
@@ -80,7 +81,7 @@
   min-height: auto;
   height: auto;
   padding: 2px 4px;
-  font: inherit;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
@@ -89,13 +90,18 @@
   white-space: nowrap;
 }
 
-.desktop-proxy-fields .desktop-proxy-inline-btn.danger,
+.desktop-proxy-inline-btn.danger,
 .model-services button.desktop-proxy-inline-btn.danger {
   color: #b42318;
 }
 
-.desktop-proxy-fields .desktop-proxy-inline-btn:hover:not(:disabled),
+.desktop-proxy-inline-btn:hover:not(:disabled),
 .model-services button.desktop-proxy-inline-btn:hover:not(:disabled) {
   background: transparent;
   text-decoration: underline;
+}
+
+.desktop-proxy-inline-btn:focus-visible {
+  outline: 2px solid var(--im-accent, #6b43d8);
+  outline-offset: 2px;
 }

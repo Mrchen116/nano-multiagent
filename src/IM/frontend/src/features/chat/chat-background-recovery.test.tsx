@@ -13,6 +13,7 @@ import { TEST_AUTH_USER } from "../../test/render-router";
 import { useAuthStore } from "../auth/auth-store";
 import type { Conversation, Message } from "./chat-types";
 import { ChatWorkspacePage } from "./chat-workspace-page";
+import { readComposerSnapshot } from "./components/composer-test-helpers";
 
 const streamSubscribers = new Set<{
   onEvent: (event: UserStreamEvent) => void;
@@ -193,7 +194,7 @@ describe("ChatWorkspacePage background, offline, and recovery resilience", () =>
     renderWorkspace("/chat/c-zen", client);
 
     expect(await screen.findByText("Visible Zen message")).toBeVisible();
-    await userEvent.type(screen.getByPlaceholderText(/^Message/), "Draft stays intact");
+    await userEvent.type(screen.getByRole("textbox"), "Draft stays intact");
     const callsBeforeFocus = detailCalls;
 
     failDetail = true;
@@ -209,7 +210,7 @@ describe("ChatWorkspacePage background, offline, and recovery resilience", () =>
 
     expect(detailCalls).toBeGreaterThan(callsBeforeFocus);
     expect(screen.getByText("Visible Zen message")).toBeVisible();
-    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Draft stays intact");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("Draft stays intact");
     expect(screen.queryByText("Conversation unavailable")).not.toBeInTheDocument();
   });
 
@@ -291,7 +292,7 @@ describe("ChatWorkspacePage background, offline, and recovery resilience", () =>
 
     renderWorkspace("/chat/c-zen");
     expect(await screen.findByText("Still here after 401 refresh blip")).toBeVisible();
-    await userEvent.type(screen.getByPlaceholderText(/^Message/), "Unsent message");
+    await userEvent.type(screen.getByRole("textbox"), "Unsent message");
 
     expireToken = true;
     await act(async () => {
@@ -299,7 +300,7 @@ describe("ChatWorkspacePage background, offline, and recovery resilience", () =>
     });
 
     expect(screen.getByText("Still here after 401 refresh blip")).toBeVisible();
-    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Unsent message");
+    expect(readComposerSnapshot(screen.getByRole("textbox")).draft).toBe("Unsent message");
     expect(screen.queryByText("This conversation is no longer accessible.")).not.toBeInTheDocument();
   });
 

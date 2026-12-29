@@ -10,6 +10,7 @@ import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import * as desktopAgents from "../../../desktop/use-desktop-local-agents";
 import type { Attachment, Conversation, MentionCandidate, Message, PermissionRequest } from "../chat-types";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
+import { insertComposerText, readComposerSnapshot } from "./composer-test-helpers";
 import { MentionDirectory } from "./mention-directory";
 import { MessagePane, type ReadingPosition } from "./message-pane";
 import { pane, plannerConversation } from "./message-pane-test-fixture";
@@ -968,7 +969,7 @@ describe("MessagePane", () => {
       }));
 
       // Send while isLoadingHistory is still true -> must jump straight to bottom immediately.
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "jump on send");
       await user.keyboard("{Enter}");
       expect(metrics.scrollTop).toBe(900);
@@ -1313,26 +1314,26 @@ describe("MessagePane", () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: true, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "first line");
       await user.keyboard("{Enter}");
-      await user.type(composer, "second line");
+      insertComposerText(composer, "second line");
       expect(onSend).not.toHaveBeenCalled();
-      expect(composer.value).toBe("first line\nsecond line");
+      expect(readComposerSnapshot(composer).draft).toBe("first line\nsecond line");
       await user.click(screen.getByRole("button", { name: "Send" }));
       expect(onSend).toHaveBeenCalledWith("first line\nsecond line", [], undefined, expect.any(String));
-      expect(composer.value).toBe("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
     });
 
     it("sends on desktop Enter without Shift and clears the composer", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: false, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "desktop send");
       await user.keyboard("{Enter}");
       expect(onSend).toHaveBeenCalledWith("desktop send", [], undefined, expect.any(String));
-      expect(composer.value).toBe("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
     });
 
     it.each([
@@ -1350,23 +1351,23 @@ describe("MessagePane", () => {
         fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
       });
       expect(onSend).not.toHaveBeenCalled();
-      expect(composer).toHaveValue("confirmed draft");
+      expect(readComposerSnapshot(composer).draft).toBe("confirmed draft");
 
       fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
       await user.keyboard("{Enter}");
       expect(onSend).toHaveBeenCalledExactlyOnceWith("confirmed draft", [], undefined, expect.any(String));
-      expect(composer).toHaveValue("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
     });
 
     it("clears the composer at 0ms and shows a retryable failed bubble when the asynchronous send fails", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "retry this draft");
       await user.keyboard("{Enter}");
 
-      expect(composer.value).toBe("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
       expect(await screen.findByText("retry this draft")).toBeInTheDocument();
       expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
@@ -1376,12 +1377,12 @@ describe("MessagePane", () => {
       const user = userEvent.setup();
       const onSend = vi.fn(() => new Promise<void>(() => {}));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "one pending send");
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
 
-      expect(composer.value).toBe("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(onSend).toHaveBeenCalledTimes(1);
@@ -1402,7 +1403,7 @@ describe("MessagePane", () => {
         });
       const onSend = vi.fn(() => new Promise<void>(() => {}));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend, uploadAttachment }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       const dropZone = composer.closest("[data-dragging]") as HTMLElement;
       fireEvent.drop(dropZone, {
         dataTransfer: { files: [new File(["first"], "first.png", { type: "image/png" })], types: ["Files"] }
@@ -1429,7 +1430,7 @@ describe("MessagePane", () => {
       setScrollMetrics(scroller, metrics);
       fireEvent.scroll(scroller);
 
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "send optimistic bubble");
       await user.keyboard("{Enter}");
       await waitFor(() => expect(onSend).toHaveBeenCalledWith("send optimistic bubble", [], undefined, expect.any(String)));
@@ -1465,7 +1466,7 @@ describe("MessagePane", () => {
       setScrollMetrics(scroller, metrics);
       fireEvent.scroll(scroller);
 
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "local append");
       await user.keyboard("{Enter}");
       metrics.scrollHeight = 1400;
@@ -1491,12 +1492,12 @@ describe("MessagePane", () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "line one");
       await user.keyboard("{Shift>}{Enter}{/Shift}");
-      await user.type(composer, "line two");
+      insertComposerText(composer, "line two");
       expect(onSend).not.toHaveBeenCalled();
-      expect(composer.value).toBe("line one\nline two");
+      expect(readComposerSnapshot(composer).draft).toBe("line one\nline two");
     });
 
     it("keeps mobile Enter as newline while slash candidates are open", async () => {
@@ -1508,12 +1509,12 @@ describe("MessagePane", () => {
         isMobile: true,
         onSend,
       }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "/");
       expect(await screen.findByText("/stop")).toBeInTheDocument();
       await user.keyboard("{Enter}");
       expect(onSend).not.toHaveBeenCalled();
-      expect(composer.value).toBe("/\n");
+      expect(readComposerSnapshot(composer).draft).toBe("/\n");
     });
 
     it("does not let a held IME confirmation Enter select a chat mention", async () => {
@@ -1525,11 +1526,11 @@ describe("MessagePane", () => {
 
       expect(fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 })).toBe(true);
       fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
-      expect(composer).toHaveValue("@Pla");
+      expect(readComposerSnapshot(composer).draft).toBe("@Pla");
 
       fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
       await user.keyboard("{Enter}");
-      expect(composer).toHaveValue("@Planner ");
+      expect(readComposerSnapshot(composer).draft).toBe("@Planner ");
       expect(onSend).not.toHaveBeenCalled();
     });
 
@@ -1537,20 +1538,22 @@ describe("MessagePane", () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
       render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, isMobile: true, onSend }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const composer = screen.getByRole("textbox");
       await user.type(composer, "@Pla");
       await user.keyboard("{Enter}");
       expect(onSend).not.toHaveBeenCalled();
-      expect(composer.value).toBe("@Pla\n");
+      expect(readComposerSnapshot(composer).draft).toBe("@Pla\n");
     });
 
     it("auto-grows the mobile composer up to four rows", async () => {
       const user = userEvent.setup();
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: true }));
-      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-      expect(composer.rows).toBe(1);
+      const composer = screen.getByRole("textbox");
+      expect(composer).toHaveClass("chat-composer-editor");
+      expect(composer.querySelectorAll("p")).toHaveLength(1);
       await user.type(composer, "one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three{Shift>}{Enter}{/Shift}four{Shift>}{Enter}{/Shift}five");
-      expect(composer.rows).toBe(4);
+      expect(composer.querySelectorAll("p")).toHaveLength(5);
+      expect(readComposerSnapshot(composer).draft).toBe("one\ntwo\nthree\nfour\nfive");
     });
   });
 
@@ -2284,7 +2287,7 @@ describe("MessagePane", () => {
       input: { items: DataTransferItem[]; files: File[] }
     ): ClipboardEvent {
       const event = createEvent.paste(composer, {
-        clipboardData: input
+        clipboardData: { ...input, getData: () => "" }
       }) as ClipboardEvent;
       fireEvent(composer, event);
       return event;
@@ -2312,7 +2315,7 @@ describe("MessagePane", () => {
       await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(2));
       expect(uploadAttachment.mock.calls.map(([file]) => file.name)).toEqual(["first.png", "second.jpeg"]);
       expect(screen.getAllByRole("img").map((img) => img.getAttribute("alt"))).toEqual(["first.png", "second.jpeg"]);
-      expect((composer as HTMLTextAreaElement).value).toBe("");
+      expect(readComposerSnapshot(composer).draft).toBe("");
 
       await user.click(screen.getByRole("button", { name: "Remove first.png" }));
       await user.type(composer, "caption");
@@ -2335,7 +2338,7 @@ describe("MessagePane", () => {
       expect(event.defaultPrevented).toBe(true);
       expect(await screen.findByRole("img", { name: "fallback.png" })).toBeInTheDocument();
       expect(uploadAttachment).toHaveBeenCalledTimes(1);
-      expect(uploadAttachment).toHaveBeenCalledWith(fallbackImage);
+      expect(uploadAttachment).toHaveBeenCalledWith(fallbackImage, { signal: expect.any(AbortSignal) });
     });
 
     it("uploads regular pasted files like PDFs into the pending queue once", async () => {
@@ -2354,8 +2357,9 @@ describe("MessagePane", () => {
       });
 
       expect(event.defaultPrevented).toBe(true);
+      expect(await screen.findByRole("link", { name: "notes.pdf" })).toBeInTheDocument();
       expect(uploadAttachment).toHaveBeenCalledTimes(1);
-      expect(uploadAttachment).toHaveBeenCalledWith(pdf);
+      expect(uploadAttachment).toHaveBeenCalledWith(pdf, { signal: expect.any(AbortSignal) });
     });
 
     it.each([
@@ -2380,7 +2384,7 @@ describe("MessagePane", () => {
 
       expect(event.defaultPrevented).toBe(false);
       expect(uploadAttachment).not.toHaveBeenCalled();
-      expect((composer as HTMLTextAreaElement).value).toBe("keep draft");
+      expect(readComposerSnapshot(composer).draft).toBe("keep draft");
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
     });
 
@@ -2497,20 +2501,21 @@ describe("MessagePane", () => {
   it("inserts visible @DisplayName text into textarea (not raw XML)", async () => {
     const user = userEvent.setup();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "ping @P");
     await user.click(await screen.findByRole("option", { name: /Planner/ }));
-    // textarea 应该装可见形式 `@Planner`,不应含 wire XML 字符
-    expect(composer.value).toContain("@Planner");
-    expect(composer.value).not.toContain("<mention");
-    expect(composer.value).not.toContain('target_id="');
+    // composer 应该装可见形式 `@Planner`,不应含 wire XML 字符
+    const draft = readComposerSnapshot(composer).draft;
+    expect(draft).toContain("@Planner");
+    expect(draft).not.toContain("<mention");
+    expect(draft).not.toContain('target_id="');
   });
 
   it("reconstructs wire <mention/> XML in onSend when picker-tracked label is present", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "ping @P");
     await user.click(await screen.findByRole("option", { name: /Planner/ }));
     await user.type(composer, "hi");
@@ -2525,7 +2530,7 @@ describe("MessagePane", () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
-    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const composer = screen.getByRole("textbox");
     await user.type(composer, "@P");
     await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // User regrets, removes whole `@Planner ` and types plain text instead
@@ -2946,21 +2951,21 @@ describe("MessagePane", () => {
         const user = userEvent.setup();
         const onSend = vi.fn();
         render(pane(DIRECT_CONV, { slashSkills: SLASH_SKILLS, onSend }));
-        const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+        const box = screen.getByRole("textbox");
         await user.type(box, command);
         await user.keyboard("{Enter}");
         expect(onSend).toHaveBeenCalledWith(command, [], undefined, expect.any(String));
-        expect(box.value).toBe("");
+        expect(readComposerSnapshot(box).draft).toBe("");
       }
     );
 
     it("inserts /skill:name when a skill is selected", async () => {
       const user = userEvent.setup();
       render(pane(DIRECT_CONV, { slashSkills: SLASH_SKILLS }));
-      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const box = screen.getByRole("textbox");
       await user.type(box, "/pr");
       await user.click(await screen.findByText("pr-review"));
-      expect(box.value).toBe("/skill:pr-review ");
+      expect(readComposerSnapshot(box).draft).toBe("/skill:pr-review ");
     });
 
     it("shows and inserts authoritative dynamic commands supplied by the active runtime", async () => {
@@ -2971,10 +2976,10 @@ describe("MessagePane", () => {
           { kind: "command", name: "workflows", description: "Inspect Workflow runs" },
         ],
       }));
-      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const box = screen.getByRole("textbox");
       await user.type(box, "/work");
       await user.click(await screen.findByText("/workflows"));
-      expect(box.value).toBe("/workflows ");
+      expect(readComposerSnapshot(box).draft).toBe("/workflows ");
     });
 
     it("addresses a group Agent when selecting its model-derived effort command", async () => {
@@ -2994,14 +2999,14 @@ describe("MessagePane", () => {
         ],
         onSend,
       }));
-      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const box = screen.getByRole("textbox");
       await user.type(box, "/eff");
       await user.click(await screen.findByText("/effort"));
 
-      expect(box.value).toBe("@Coder /effort ");
+      expect(readComposerSnapshot(box).draft).toBe("@Coder /effort ");
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      await user.type(box, "max");
-      await user.keyboard("{Enter}");
+      insertComposerText(box, "max");
+      fireEvent.keyDown(box, { key: "Enter" });
       expect(onSend).toHaveBeenCalledWith(
         '<mention type="user" target_id="a-coder"/> /effort max',
         [],

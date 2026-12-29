@@ -217,9 +217,9 @@ describe("feat-1216 deletion UX and PA recovery", () => {
     const user = userEvent.setup();
     render(withMemoryDataRouter(client, <DeletionHarness agentId="ag-1" name="Ops" online />));
     try {
-      expect(await screen.findByText("Stop did not finish")).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Retry stop and delete" }));
-      expect(await screen.findByText("Cleanup failed")).toBeVisible();
+      expect(await screen.findByText("Could not delete assistant; it remains usable")).toBeVisible();
+      await user.click(within(screen.getByTestId("agent-deletion-status")).getByRole("button", { name: "Retry deletion" }));
+      expect(await screen.findByText("Deletion incomplete; assistant is unavailable")).toBeVisible();
       expect(screen.getByRole("button", { name: "Retry cleanup" })).toBeVisible();
       expect(retries).toEqual([{ operation_id: "op-fail-1" }]);
     } finally {

@@ -18,6 +18,7 @@ import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
 import * as artifactTypes from "./artifacts/artifact-types";
 import type { Conversation, Message, TimelineItem } from "./chat-types";
 import { resetComposerStores } from "./components/composer-draft-store";
+import { insertComposerText, readComposerSnapshot } from "./components/composer-test-helpers";
 import { MessagePane, findLastReadableMessageId } from "./components/message-pane";
 import { splitStreamingMarkdownBlocks } from "./components/streaming-markdown-blocks";
 import { createDeltaBatcher } from "./delta-batcher";
@@ -142,13 +143,12 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     dividersSpy.mockClear();
 
     // 1. Type 12 keystrokes into ChatComposer: zero historical or live bubbles should re-render.
-    const textarea = screen.getByPlaceholderText(/Message Perf Room/i);
-    let draft = "";
+    const composer = screen.getByRole("textbox");
+    expect(composer).toHaveAttribute("aria-placeholder", expect.stringMatching(/Message Perf Room/i));
     for (const ch of "hello world!") {
-      draft += ch;
-      fireEvent.change(textarea, { target: { value: draft } });
+      insertComposerText(composer, ch);
     }
-    expect(textarea).toHaveValue("hello world!");
+    expect(readComposerSnapshot(composer).draft).toBe("hello world!");
     expect(deliverySpy).toHaveBeenCalledTimes(0);
     expect(dividersSpy).toHaveBeenCalledTimes(0);
 
@@ -268,12 +268,10 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     reconcileSpy.mockClear();
 
     const threadInput = screen.getByRole("textbox");
-    let text = "";
     for (const ch of "drafting reply") {
-      text += ch;
-      fireEvent.change(threadInput, { target: { value: text } });
+      insertComposerText(threadInput, ch);
     }
-    expect(threadInput).toHaveValue("drafting reply");
+    expect(readComposerSnapshot(threadInput).draft).toBe("drafting reply");
     expect(reconcileSpy).toHaveBeenCalledTimes(0);
   }, 15_000);
 

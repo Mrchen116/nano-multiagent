@@ -297,7 +297,9 @@ def test_exclusive_release_checks_live_pressure_during_dmg_mount(tmp_path, monke
     monkeypatch.setattr(release.admission, "resources", lambda: (36, 420, True))
     assert not release.capacity(tmp_path)
     assert release.capacity(tmp_path, active=True)
-    for sample in ((24, 420, True), (36, 49, True), (36, 420, False)):
+    monkeypatch.setattr(release.admission, "resources", lambda: (15, 420, True))
+    assert release.capacity(tmp_path, active=True)
+    for sample in ((14.99, 420, True), (36, 49, True), (36, 420, False)):
         monkeypatch.setattr(release.admission, "resources", lambda: sample)
         assert not release.capacity(tmp_path, active=True)
 
@@ -452,7 +454,8 @@ def test_release_exclusive_external_storage_limits(tmp_path, monkeypatch):
     )
     for sample, expected in [
         ((31.9, 431, True), True),
-        ((28, 431, True), False),
+        ((20, 431, True), True),
+        ((19.99, 431, True), False),
         ((31.9, 100, True), False),
         ((31.9, 431, False), False),
     ]:

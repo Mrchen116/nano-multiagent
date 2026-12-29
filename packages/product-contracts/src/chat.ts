@@ -4,28 +4,13 @@ import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal, ChatEventSourceServiceCard } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
-import { isVideoAttachment } from './attachment-media.js';
+import { isRasterImageMime, isVideoAttachment, RASTER_IMAGE_MIME_TYPES } from './attachment-media.js';
 import { formatStickerForAgent, type MessageSticker } from './default-emojis.js';
 export * from './thread-title.js';
+export { isRasterImageMime, RASTER_IMAGE_MIME_TYPES };
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
-
-/** Safe raster image MIME types eligible for inline preview and vision decoding. */
-export const RASTER_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-/** Check whether a declared MIME type is a safe raster image (excludes SVG and other active/non-raster formats).
- *
- * Args:
- *   contentType: Raw or parameterized MIME string.
- * Returns:
- *   True only for PNG, JPEG, GIF, or WebP.
- */
-export function isRasterImageMime(contentType: string | null | undefined): boolean {
-  if (typeof contentType !== 'string') return false;
-  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  return RASTER_IMAGE_MIME_TYPES.has(normalized);
-}
 export interface ChatToolCall {
   id: string;
   name?: string;

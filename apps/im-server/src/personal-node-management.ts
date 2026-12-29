@@ -87,7 +87,7 @@ export class PersonalNodeManagement {
        WHERE p.is_stale=0
          AND p.node_id=?
          AND p.owner_id=?
-         AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id)
+         AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id AND (d.state!='failed' OR d.purged=1))
        ORDER BY p.created_at, p.rowid`,
       nodeId,
       ownerId,

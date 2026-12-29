@@ -312,7 +312,7 @@ export function createNodeCommands(services: CommandServices) {
         };
       }
       try {
-        const result = await ensureDesktopDriverRunning(AbortSignal.timeout(10_000), {
+        const result = await ensureDesktopDriverRunning(AbortSignal.timeout(12_000), {
           repair: input.repair ?? true,
           timeoutMs: 4_000,
         });

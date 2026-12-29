@@ -11,7 +11,8 @@ const membership = z.enum(['pending', 'active', 'rejected', 'suspended']);
 export const registrationModes = z.enum(['open', 'invite', 'closed']);
 export const oauthProviders = z.enum(['google', 'github']);
 export const passwordResetModes = z.enum(['email', 'admin']);
-export const oauthClients = z.enum(['web', 'ios']);
+export const oauthClients = z.enum(['web', 'ios', 'desktop']);
+export type OAuthClient = z.output<typeof oauthClients>;
 
 export const teamRole = z.enum(['owner', 'admin', 'member']).nullable();
 export const authAdmissionModes = z.enum(['invite_only', 'approval_required', 'open_instant']);
@@ -175,6 +176,7 @@ export const authConfigResponse = z.object({
   public_application_enabled: z.boolean(),
   admission_mode: authAdmissionModes.optional(),
   open_join_capacity_reached: z.boolean().optional(),
+  desktop_oauth_supported: z.boolean().optional(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -223,6 +225,7 @@ export const accountSecurityResponse = z.object({
   oauth_providers: z.array(linkedOAuthAccount),
   available_oauth_providers: z.array(oauthProviders),
   email_enabled: z.boolean(),
+  desktop_oauth_supported: z.boolean().optional(),
 });
 export type AccountSecurity = z.output<typeof accountSecurityResponse>;
 
@@ -244,6 +247,7 @@ const confirmBindEmailBody = z.object({
 const startOAuthLinkBody = z.object({
   client: oauthClients,
   return_to: textField(0, 512).optional(),
+  desktop_nonce: textField(16, 128).optional(),
 });
 const startOAuthLinkResponse = z.object({ authorize_url: z.string().min(1) });
 
@@ -358,12 +362,15 @@ export interface IdentityRequest<T> {
 }
 
 function request<T>(endpoint: {url: string; method: string}, response: z.ZodType<T>, options: {
-  path?: string; body?: object; browser?: boolean;
+  path?: string; body?: object; browser?: boolean; credentials?: RequestCredentials;
 } = {}): IdentityRequest<T> {
   const init: RequestInit = {method: endpoint.method};
   if (options.body !== undefined) {
     init.headers = {'Content-Type':'application/json'};
     init.body = JSON.stringify(options.body);
+  }
+  if (options.credentials !== undefined) {
+    init.credentials = options.credentials;
   }
   if (options.browser) {
     init.credentials = 'include';
@@ -426,9 +433,12 @@ export const identityRequests = {
     const op = identityHttp.confirmResetLink;
     return request(op.route, op.response, {body: {token, new_password: newPassword}});
   },
-  oauthExchange(code: string) {
+  oauthExchange(code: string, client: 'web' | 'desktop' = 'web') {
     const op = identityHttp.oauthExchange;
-    return request(op.route, op.session.browser, {browser:true, body:{code, client:'web'}});
+    return request(op.route, op.session.browser, {
+      ...(client === 'web' ? {browser: true} : {credentials: 'include'}),
+      body: {code, client},
+    });
   },
   refresh() {
     const op = identityHttp.refresh;

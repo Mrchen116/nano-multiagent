@@ -7,8 +7,10 @@ import { jsonRouteOptions } from './json-response.js';
 import {
   browserSessionHeader,
   identityHttp,
+  oauthClients,
   oauthProviders,
   type IdentityBodySchema,
+  type OAuthClient,
   type OAuthProviderName,
 } from '@nano/product-contracts/im-identity-http';
 import { generateCodeVerifier } from 'arctic';
@@ -34,7 +36,14 @@ import {
   type User,
 } from "./identity.js";
 import { renderEmailCodeMessage, renderPasswordChangedNotice } from './mailer.js';
-import { oauthNonceCookieName, sanitizeReturnTo } from './oauth.js';
+import {
+  buildDesktopOAuthCallbackUrl,
+  buildDesktopOAuthLinkUrl,
+  isValidDesktopNonce,
+  oauthNonceCookieName,
+  sanitizeReturnTo,
+  validateDesktopNonce,
+} from './oauth.js';
 import { isRfc1918Ipv4, isTrustedBrowserOrigin } from './server.js';
 
 type Row = Record<string, any>;
@@ -229,13 +238,40 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   };
 
   const oauthErrorRedirect = (
-    clientType: "web" | "ios",
+    clientType: OAuthClient,
     intent: "login" | "link",
-    provider: string,
+    provider: OAuthProviderName,
     errorCode: string,
     returnTo?: string | null,
+    desktopNonce?: string | null,
   ) => {
     const base = ctx.publicUrl.replace(/\/$/, "");
+    if (clientType === "desktop") {
+      if (isValidDesktopNonce(desktopNonce)) {
+        const origin = effectivePublicOrigin().replace(/\/$/, "");
+        if (intent === "link") {
+          return buildDesktopOAuthLinkUrl({
+            origin,
+            desktopNonce,
+            provider,
+            status: "error",
+            error: errorCode,
+          });
+        }
+        return buildDesktopOAuthCallbackUrl({
+          origin,
+          desktopNonce,
+          error: errorCode,
+          provider,
+          returnTo: returnTo ?? undefined,
+        });
+      }
+      const fragment = new URLSearchParams({
+        error: "oauth_state_invalid",
+        provider,
+      });
+      return `${base}/auth/oauth/complete#${fragment.toString()}`;
+    }
     if (intent === "link") {
       if (clientType === "ios") {
         return `crewden://auth/link?error=${encodeURIComponent(errorCode)}&provider=${encodeURIComponent(provider)}`;
@@ -621,7 +657,15 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         throw new IdentityError(404, { code: "oauth_provider_disabled", message: "oauth provider is not enabled" });
       }
       const q = query(request, identityHttp.oauthStart.route);
-      const clientType: "web" | "ios" = q.client === "ios" ? "ios" : "web";
+      let clientType: OAuthClient = "web";
+      if (q.client !== undefined && q.client !== "") {
+        const parsedClient = oauthClients.safeParse(q.client);
+        if (!parsedClient.success) {
+          throw new IdentityError(422, "invalid oauth client");
+        }
+        clientType = parsedClient.data;
+      }
+      const desktopNonce = clientType === "desktop" ? validateDesktopNonce(q.desktop_nonce) : null;
       const returnTo = sanitizeReturnTo(q.return_to, "/chat");
       const codeVerifier = generateCodeVerifier();
       let nonceHash: string | null = null;
@@ -639,6 +683,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         inviteCode: q.invite_code,
         locale: q.locale ?? "en",
         nonceHash,
+        desktopNonce,
       });
       reply.header("Cache-Control", "no-store");
       return reply.redirect(oauthClient.createAuthorizationUrl(provider, state, codeVerifier));
@@ -664,23 +709,27 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (!stateRow) {
         return reply.redirect(oauthErrorRedirect("web", "login", provider, "oauth_state_invalid"));
       }
-      const clientType = stateRow.client_type as "web" | "ios";
+      const clientType = stateRow.client_type as OAuthClient;
       const intent = stateRow.intent as "login" | "link";
+      const desktopNonce = typeof stateRow.desktop_nonce === "string" ? stateRow.desktop_nonce : null;
+      if (clientType === "desktop" && !isValidDesktopNonce(desktopNonce)) {
+        return reply.redirect(oauthErrorRedirect("web", "login", provider, "oauth_state_invalid"));
+      }
       const returnTo = sanitizeReturnTo(stateRow.return_to, intent === "link" ? "/settings/account" : "/chat");
 
       if (rawError) {
         const code = rawError === "access_denied" ? "oauth_cancelled" : "provider_error";
-        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, code, returnTo));
+        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, code, returnTo, desktopNonce));
       }
       if (!rawCode) {
-        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, "provider_error", returnTo));
+        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, "provider_error", returnTo, desktopNonce));
       }
 
       let profile;
       try {
         profile = await oauthClient.exchangeProfile(provider, rawCode, stateRow.code_verifier ?? "");
       } catch {
-        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, "provider_error", returnTo));
+        return reply.redirect(oauthErrorRedirect(clientType, intent, provider, "provider_error", returnTo, desktopNonce));
       }
 
       if (intent === "link") {
@@ -688,12 +737,20 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         try {
           outcome = identity.completeOAuthLink(stateRow.user_id, profile);
         } catch {
-          return reply.redirect(oauthErrorRedirect(clientType, "link", provider, "provider_error", returnTo));
+          return reply.redirect(oauthErrorRedirect(clientType, "link", provider, "provider_error", returnTo, desktopNonce));
         }
         if (!outcome.ok) {
-          return reply.redirect(oauthErrorRedirect(clientType, "link", provider, outcome.errorCode, returnTo));
+          return reply.redirect(oauthErrorRedirect(clientType, "link", provider, outcome.errorCode, returnTo, desktopNonce));
         }
         const base = ctx.publicUrl.replace(/\/$/, "");
+        if (clientType === "desktop") {
+          return reply.redirect(buildDesktopOAuthLinkUrl({
+            origin: effectivePublicOrigin().replace(/\/$/, ""),
+            desktopNonce: desktopNonce!,
+            provider,
+            status: "linked",
+          }));
+        }
         if (clientType === "ios") {
           return reply.redirect(`crewden://auth/link?status=ok&provider=${encodeURIComponent(provider)}`);
         }
@@ -711,13 +768,20 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
           registrationMode: capabilities().registration_mode,
         });
       } catch {
-        return reply.redirect(oauthErrorRedirect(clientType, "login", provider, "provider_error", returnTo));
+        return reply.redirect(oauthErrorRedirect(clientType, "login", provider, "provider_error", returnTo, desktopNonce));
       }
       if (!outcome.ok) {
-        return reply.redirect(oauthErrorRedirect(clientType, "login", provider, outcome.errorCode, returnTo));
+        return reply.redirect(oauthErrorRedirect(clientType, "login", provider, outcome.errorCode, returnTo, desktopNonce));
       }
       broadcastApplications();
       broadcastContactDirectoryChange(ctx);
+      if (clientType === "desktop") {
+        return reply.redirect(buildDesktopOAuthCallbackUrl({
+          origin: effectivePublicOrigin().replace(/\/$/, ""),
+          desktopNonce: desktopNonce!,
+          code: outcome.code,
+        }));
+      }
       if (clientType === "ios") {
         return reply.redirect(`crewden://auth/callback?code=${encodeURIComponent(outcome.code)}`);
       }
@@ -734,8 +798,8 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (payload.client === "web" && !browser(request)) {
         throw new IdentityError(403, "web oauth exchange requires browser session mode");
       }
-      if (payload.client === "ios" && browser(request)) {
-        throw new IdentityError(403, "ios oauth exchange cannot use browser session mode");
+      if ((payload.client === "ios" || payload.client === "desktop") && browser(request)) {
+        throw new IdentityError(403, `${payload.client} oauth exchange cannot use browser session mode`);
       }
       const exchanged = identity.exchangeOAuthCode(payload.code, payload.client);
       reply.header("Cache-Control", "no-store");
@@ -875,6 +939,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (payload.client === "web" && !browser(request)) {
         throw new IdentityError(403, "web oauth link requires browser session mode");
       }
+      if ((payload.client === "ios" || payload.client === "desktop") && browser(request)) {
+        throw new IdentityError(403, `${payload.client} oauth link cannot use browser session mode`);
+      }
+      const desktopNonce = payload.client === "desktop" ? validateDesktopNonce(payload.desktop_nonce) : null;
       const codeVerifier = generateCodeVerifier();
       let nonceHash: string | null = null;
       if (payload.client === "web") {
@@ -891,6 +959,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         returnTo: sanitizeReturnTo(payload.return_to, "/settings/account"),
         locale: user.locale,
         nonceHash,
+        desktopNonce,
       });
       return identityHttp.startOAuthLink.response.parse({
         authorize_url: oauthClient.createAuthorizationUrl(provider, state, codeVerifier),
@@ -1036,7 +1105,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
              AND COALESCE(p.collaboration_scope, 'team') = 'team'
              AND COALESCE(l.desired, 'enabled') = 'enabled'
              AND b.agent_id IS NULL
-             AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id = p.agent_id)
+             AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id = p.agent_id AND (d.state != 'failed' OR d.purged = 1))
            LIMIT 1`,
           requestedAgent,
         );

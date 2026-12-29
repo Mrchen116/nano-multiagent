@@ -119,6 +119,7 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         password_reset_mode: 'email',
         oauth_providers: [],
         setup_required: true,
+        desktop_oauth_supported: true,
         solo_mode: false,
         team_name: 'Crewden',
         team_welcome_note: null,

@@ -57,7 +57,7 @@ export async function renameWithRetry(source: string, dest: string, beforeAttemp
       return await rename(source, dest);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
+      if (process.platform !== 'win32' || attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
       await delay(25 * 2 ** attempt);
     }
   }

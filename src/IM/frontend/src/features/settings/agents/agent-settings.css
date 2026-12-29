@@ -11,12 +11,16 @@
 .im-agent-panel-title-line > .im-agent-panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .im-agent-settings .im-agent-panel-subtitle { font-size: 12px; }
 .im-agent-settings .im-agent-panel-node { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.im-agent-settings :is(button, a, summary):focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
-.im-agent-settings :is(.im-btn, .im-settings-action) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 11px; border-radius: 6px; font-size: 13px; font-weight: 550; line-height: 20px; box-shadow: none; white-space: nowrap; }
+:is(.im-agent-settings, .im-agent-settings-rail) :is(button, a, summary):focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+/* Keep .im-settings-action self-contained outside .im-agent-settings (e.g. desktop rail or dialogs). */
+.im-settings-action,
+.im-agent-settings .im-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 11px; border-radius: 6px; font-size: 13px; font-weight: 550; line-height: 20px; box-shadow: none; white-space: nowrap; }
 .im-settings-action { border: 1px solid var(--im-border); background: var(--im-surface); color: var(--im-text); cursor: pointer; }
 .im-settings-action:hover { background: var(--im-surface-2); }
 .im-settings-action:disabled { opacity: .45; cursor: not-allowed; }
-.im-agent-settings .im-settings-action-primary { background: var(--im-accent); border-color: var(--im-accent); color: white; }
+.im-settings-action:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+.im-settings-action.im-settings-action-primary { background: var(--im-accent); border-color: var(--im-accent); color: white; }
+.im-settings-action.im-settings-action-primary:hover:not(:disabled) { background: var(--im-accent-2); border-color: var(--im-accent-2); }
 .im-settings-save-state { color: var(--im-text-muted); font-size: 12px; align-self: center; }
 .im-settings-availability { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 9px 28px; border-bottom: 1px solid var(--im-border); background: #fafbfc; font-size: 12px; color: var(--im-text-muted); }
 .im-settings-availability > p { margin: 0; }
@@ -118,7 +122,7 @@
 .im-settings-feature-name { font-size: 13px; color: var(--im-text); font-weight: 500; }
 .im-settings-feature .im-settings-feature-help { margin-top: 3px; font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--im-text-muted); }
 .im-settings-feature-state { font-size: 12px; color: var(--im-text-muted); }
-.im-settings-feature .im-feature-checkbox { width: 16px; height: 16px; border-radius: 4px; }
+.im-feature-checkbox { width: 16px; height: 16px; border-radius: 4px; accent-color: var(--im-accent); }
 .im-agent-settings [data-testid="features-section"] { padding-block: 4px; }
 .im-settings-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; margin: 0; }
 .im-settings-metadata div { min-width: 0; }
@@ -156,7 +160,9 @@
 .im-agent-settings-rail > header > span { font-size: 13px; font-weight: 650; }
 .im-agent-settings-rail .im-settings-create { color: var(--im-text-muted); background: transparent; border: 1px solid var(--im-border); border-radius: 5px; padding: 4px 7px; font-size: 12px; font-weight: 500; }
 .im-agent-settings-rail .chat-sidebar-search { width: calc(100% - 24px); margin: 0 12px 8px; min-height: 32px; padding: 7px 9px; border-radius: 6px; font-size: 12px; background: var(--im-surface); }
-.im-agent-settings-rail nav > button, .im-agent-settings-rail .agents-pa-section > button { border-radius: 6px; outline: none; }
+/* Scope row reset away from CTA cards so .agents-pa-create-btn keeps its focus-visible outline. */
+.im-agent-settings-rail nav > button,
+.im-agent-settings-rail .agents-pa-section:not(.agents-pa-create-card) > button { border-radius: 6px; outline: none; }
 .im-agent-settings-rail .im-agent-row-copy { overflow: hidden; }
 .im-agent-settings-rail .im-agent-row-device { font-family: var(--im-font-sans); }
 .im-agent-settings-rail .agents-pa-feedback { font-size: 12px; padding: 8px; }
@@ -178,7 +184,8 @@
   .im-agent-settings .im-agent-panel-body.im-agent-detail-body { padding: 0 16px 20px; }
   .im-agent-settings .im-agent-panel-body.im-agent-detail-body.im-agent-work-body { padding: 16px; }
   .im-settings-availability { padding: 8px 16px; gap: 4px 10px; }
-  .im-agent-settings :is(.im-btn, .im-settings-action) { min-height: 40px; }
+  .im-settings-action,
+  .im-agent-settings .im-btn { min-height: 40px; }
   .im-agent-settings :is(.im-input, .im-agent-textarea) { min-height: 42px; font-size: 16px; }
   .im-agent-settings .im-agent-detail-footer { padding-inline: 16px; }
   .im-settings-feature { min-height: 44px; }
@@ -507,7 +514,10 @@
   color: #fff;
   border-color: var(--im-accent);
 }
-.agents-pa-create-btn:hover { background: var(--im-accent-2); }
+.agents-pa-create-btn:hover:not(:disabled) {
+  background: var(--im-accent-2);
+  border-color: var(--im-accent-2);
+}
 
 .im-agent-delete-trigger {
   display: grid;
@@ -1105,6 +1115,8 @@
   color: #475569;
 }
 .im-feature-status-slot {
+  position: relative;
+  z-index: 2;
   margin-top: 4px;
   display: flex;
   align-items: center;
@@ -1119,8 +1131,18 @@
 }
 .im-feature-slot-text.is-waiting { color: #b45309; }
 .im-feature-slot-text.is-verifying { color: #475569; }
-.im-feature-slot-text.is-error { color: #b91c1c; }
+.im-feature-slot-text.is-error {
+  color: #b91c1c;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
 .im-feature-slot-text.is-muted { color: var(--im-text-muted); }
+.im-feature-diagnostic {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+}
 .im-feature-slot-error {
   display: inline-flex;
   align-items: center;

@@ -1,4 +1,5 @@
 import { MessageCircle } from "lucide-react";
+import { isBlockingAgentDeletionOperation } from "@nano/product-contracts/agent-deletion";
 import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, overviewPath } from "./agent-detail-navigation";
 import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionDialog, AgentDeletionStatus, deletionUnavailableReason, useAgentDeletion } from "./agent-deletion";
@@ -127,6 +128,7 @@ export function AgentProfilePage() {
     activeAgent,
     lifecycle.query.data ? lifecycleFlagsFromSnapshot(lifecycle.query.data) : undefined,
   );
+  const deletionBlocking = isBlockingAgentDeletionOperation(deletion.query.data?.operation);
   return <>
     {activeIsOwner && !work && <AgentDetailPage key={agentId} personal={activeAgent.role === "personal"} />}
     {(!activeIsOwner || work) && <div className="agents-overview">
@@ -152,7 +154,7 @@ export function AgentProfilePage() {
             </button>
         </AgentIdentity>
         {!work && signature && <OverviewSignature key={signature} text={signature} />}
-        {showLifecycleNotice && !deletionState && <AgentLifecycleStatus lifecycle={lifecycle} online={activeAgent.status === "online"} />}
+        {showLifecycleNotice && !deletionBlocking && <AgentLifecycleStatus lifecycle={lifecycle} online={activeAgent.status === "online"} />}
         {activeIsOwner && deletionState && <AgentDeletionStatus deletion={deletion} online={activeAgent.status === "online"} />}
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
@@ -162,12 +164,12 @@ export function AgentProfilePage() {
             <AgentLifecycleAction
               lifecycle={lifecycle}
               supportsRestart={canViewWork}
-              canManage={activeIsOwner && !deletionState}
+              canManage={activeIsOwner && !deletionBlocking}
               online={activeAgent.status === "online"}
               name={activeAgent.display_name || agentId}
               deletion={{
                 canDelete: true,
-                deleting: Boolean(deletionState),
+                deleting: deletionBlocking,
                 disabledReason: deletionUnavailableReason(
                   deletion.query.data,
                   activeAgent.status === "online",

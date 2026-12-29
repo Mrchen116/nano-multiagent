@@ -15,7 +15,9 @@ export type OptionalInvitePreview = {
   agentId: string;
 } & Awaited<ReturnType<typeof previewInvite>>;
 
-export type OptionalInviteResolution = { ok: true; code: string } | { ok: false };
+export type OptionalInviteResolution =
+  | { ok: true; code: string; agent?: OptionalInvitePreview["agent"] }
+  | { ok: false };
 
 export interface UseOptionalRegisterInviteOptions {
   invited: boolean;
@@ -185,7 +187,7 @@ export function useOptionalRegisterInvite({
         inputRef.current?.focus();
         return { ok: false };
       }
-      return { ok: true, code: parsed.code };
+      return { ok: true, code: parsed.code, agent: preview.agent };
     }
     try {
       setBusy(true);
@@ -197,7 +199,7 @@ export function useOptionalRegisterInvite({
         return { ok: false };
       }
       setError(null);
-      return { ok: true, code: parsed.code };
+      return { ok: true, code: parsed.code, agent: result.agent };
     } catch {
       setPreview(null);
       setError("teamJoin.tryAgain");

@@ -7,6 +7,7 @@ import {
   type SlashCommandCandidate,
   type SlashSkillCandidate,
 } from "./slash-candidates";
+import { ownerContainsNode, type ChatComposerHandle } from "./composer-focus-registry";
 
 export interface SlashPickerProps {
   /** Enabled skills for this conversation (single agent, or group union). */
@@ -26,7 +27,7 @@ export interface SlashPickerProps {
   /** Whether `/new` should be included for the active target agent(s). */
   allowNewCommand?: boolean;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
-  ownerInputRef?: RefObject<HTMLElement | null>;
+  ownerInputRef?: RefObject<ChatComposerHandle | HTMLElement | null>;
   /** Optional ref attached directly to the floating picker root (avoids in-flow wrapper jitter). */
   containerRef?: RefObject<HTMLDivElement | null>;
   onSelect(candidate: SlashCandidate): void;
@@ -116,7 +117,7 @@ export function SlashPicker({
         const active = document.activeElement;
         const targetIsGlobal = target === e.currentTarget || !(target instanceof Element) || target === document.body || target === document.documentElement;
         const activeIsGlobal = !active || active === document.body || active === document.documentElement;
-        const ownedBySelf = target === owner || active === owner;
+        const ownedBySelf = ownerContainsNode(owner, target) || ownerContainsNode(owner, active);
         if (!ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
           return;
         }
@@ -136,8 +137,9 @@ export function SlashPicker({
         e.preventDefault();
         setHighlighted((i) => (i - 1 + candidates.length) % candidates.length);
       } else if (
-        (e.key === "Enter" && !isMobile && noModifiers) ||
-        (e.key === "Tab" && noModifiers)
+        !e.repeat &&
+        ((e.key === "Enter" && !isMobile && noModifiers) ||
+          (e.key === "Tab" && noModifiers))
       ) {
         e.preventDefault();
         // fix-r2 (P1.3): guard against a stale/out-of-range highlight (content just

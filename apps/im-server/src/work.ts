@@ -1284,7 +1284,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
       id,
     );
     if (!p || (owner && p.owner_id !== user.owner_id) || !canViewAgentWork(db, user, p)) fail(404, "agent_not_accessible");
-    if (one(db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',id)) fail(409,'agent_deletion_requested');
+    if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",id)) fail(409,'agent_deletion_requested');
     return p;
   }
   function integer(value: unknown, fallback: number): number {

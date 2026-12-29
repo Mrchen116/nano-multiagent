@@ -443,7 +443,7 @@ export class PersonalAgentManagement {
         message: 'Personal Assistant cannot be viewed or modified through agent_management; use the PA settings page instead.',
       });
     }
-    if (one(this.pa.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', profile.agent_id)) {
+    if (one(this.pa.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", profile.agent_id)) {
       fail(409, {
         code: 'agent_deleting',
         message: 'This Agent is being deleted and cannot be managed.',
@@ -636,7 +636,7 @@ export class PersonalAgentManagement {
            AND p.node_id IS NOT NULL
            AND p.owner_id=?
            AND NOT EXISTS (SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id)
-           AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id)
+           AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id AND (d.state!='failed' OR d.purged=1))
          ORDER BY p.created_at, p.rowid`,
         ownerId,
       ).filter(row => canAccessSpace(owner, row.space_id));

@@ -26,6 +26,7 @@ import { OAuthButtons } from "./oauth-buttons";
 import { OptionalRegisterInviteField, useOptionalRegisterInvite } from "./optional-invite-field";
 import { DEFAULT_AUTH_CONFIG, effectiveAdmissionMode, invalidateAuthConfig, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
+import { resolveOAuthClientMode, useDesktopOAuthFlow } from "./use-desktop-oauth-flow";
 
 import "./team-join.css";
 
@@ -48,6 +49,8 @@ export function RegisterPage() {
   const codeRateLimit = useAuthCooldown();
   const { config: loadedConfig, loading: configLoading, error: configError, retry: retryConfig } = useAuthConfig(true, true);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
+  const oauthMode = resolveOAuthClientMode(config.oauth_providers, config.desktop_oauth_supported);
+  const desktopOAuth = useDesktopOAuthFlow();
 
   const [step, setStep] = useState<RegistrationStep>("email");
   const [lastSentEmail, setLastSentEmail] = useState<string>("");
@@ -160,22 +163,37 @@ export function RegisterPage() {
     }
   }, [inEmailDetailsStep]);
 
-  function handleOAuth(provider: OAuthProviderName) {
-    const oauthReturnTo = !from.startsWith("/bind/confirm") && previewAgent
-      ? `/chat?openAgent=${encodeURIComponent(previewAgent.agent_id)}`
+  async function handleOAuth(provider: OAuthProviderName) {
+    if (oauthMode === "none" || oauthMode === "desktop_unsupported") return;
+    const inviteResolution = await resolveInviteCodeForSubmission();
+    if (!inviteResolution.ok) return;
+    const resolvedAgent = invited ? previewAgent : (inviteResolution.agent ?? previewAgent);
+    const oauthReturnTo = !from.startsWith("/bind/confirm") && resolvedAgent
+      ? `/chat?openAgent=${encodeURIComponent(resolvedAgent.agent_id)}`
       : from;
+    const resolvedInviteCode = inviteResolution.code.trim() || undefined;
+    if (oauthMode === "desktop_relay") {
+      setFormError(null);
+      await desktopOAuth.startLogin({
+        provider,
+        returnTo: oauthReturnTo,
+        inviteCode: resolvedInviteCode,
+        locale: getCurrentLanguage(),
+      });
+      return;
+    }
     window.location.assign(
       oauthStartUrl(provider, {
         returnTo: oauthReturnTo,
-        inviteCode: effectiveInviteCode.trim() || undefined,
+        inviteCode: resolvedInviteCode,
         locale: getCurrentLanguage(),
       }),
     );
   }
 
   /** Resolve either the URL invite code or the optional inline invite input before submission. */
-  async function resolveInviteCodeForSubmission(): Promise<{ ok: true; code: string } | { ok: false }> {
-    if (invited) return { ok: true, code: inviteCode.trim() };
+  async function resolveInviteCodeForSubmission() {
+    if (invited) return { ok: true as const, code: inviteCode.trim(), agent: previewAgent };
     return optionalInvite.resolveForSubmission();
   }
 
@@ -492,10 +510,16 @@ export function RegisterPage() {
           </div>
         )}
         <OAuthButtons
-          providers={config.oauth_providers}
+          providers={oauthMode === "none" ? [] : config.oauth_providers}
           mode="register"
-          disabled={sendingCode}
-          onSelect={handleOAuth}
+          disabled={sendingCode || optionalInvite.busy || Boolean(optionalInvite.crossTarget)}
+          onSelect={(provider) => void handleOAuth(provider)}
+          unsupportedMessage={oauthMode === "desktop_unsupported" ? t("auth.oauth.desktopUnsupported") : undefined}
+          pendingProvider={desktopOAuth.pending?.provider ?? null}
+          pendingBusy={Boolean(desktopOAuth.startingProvider)}
+          pendingError={desktopOAuth.error}
+          onReopen={desktopOAuth.reopen}
+          onCancel={desktopOAuth.cancel}
         />
         <form
           className="im-auth-form"
@@ -570,10 +594,16 @@ export function RegisterPage() {
       )}
       {!inEmailDetailsStep && (
         <OAuthButtons
-          providers={config.oauth_providers}
+          providers={oauthMode === "none" ? [] : config.oauth_providers}
           mode="register"
-          disabled={submitting}
-          onSelect={handleOAuth}
+          disabled={submitting || optionalInvite.busy || Boolean(optionalInvite.crossTarget)}
+          onSelect={(provider) => void handleOAuth(provider)}
+          unsupportedMessage={oauthMode === "desktop_unsupported" ? t("auth.oauth.desktopUnsupported") : undefined}
+          pendingProvider={desktopOAuth.pending?.provider ?? null}
+          pendingBusy={Boolean(desktopOAuth.startingProvider)}
+          pendingError={desktopOAuth.error}
+          onReopen={desktopOAuth.reopen}
+          onCancel={desktopOAuth.cancel}
         />
       )}
       <form

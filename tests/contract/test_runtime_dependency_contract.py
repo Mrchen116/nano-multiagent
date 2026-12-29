@@ -131,6 +131,7 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
         "@nano/product-contracts/agent-health",
         "@nano/product-contracts/agent-lifecycle",
+        "@nano/product-contracts/agent-deletion",
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",
         "@nano/product-contracts/default-emojis",

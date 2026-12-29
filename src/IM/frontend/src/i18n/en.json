@@ -177,7 +177,12 @@
       "success": "Your password has been updated. Sign in with your new password."
     },
     "oauth": {
-      "completing": "Completing sign-in…"
+      "completing": "Completing sign-in…",
+      "desktopWaiting": "{{provider}} authorization opened in your browser. Complete sign-in there to continue.",
+      "desktopReopen": "Reopen",
+      "desktopCancel": "Cancel",
+      "desktopOpenFailed": "Could not open your system browser. Try again or sign in with password.",
+      "desktopUnsupported": "This team server or desktop app version does not support desktop third-party sign-in yet. Use password sign-in or update to the latest version."
     }
   },
   "shell": {
@@ -460,6 +465,7 @@
         "unlinkAction": "Disconnect",
         "oauthLinkedFeedback": "{{provider}} account connected.",
         "oauthUnlinkedFeedback": "{{provider}} account disconnected.",
+        "oauthDesktopUnsupported": "This team server or desktop app version does not support linking third-party accounts in Desktop yet. Update to the latest version or link from the web app.",
         "lastMethodHint": "Keep at least one sign-in method active."
       }
     },

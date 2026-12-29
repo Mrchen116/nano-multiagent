@@ -160,10 +160,8 @@ def pressure_reason(active=False, slot_fd=None):
     if reason:
         return reason
     free = shutil.disk_usage(HOME).free / 2**30
-    # External iOS and Desktop slots must honor the controller's pair threshold.
-    paired_slot = TASK in ("ios", "desktop") and BASE == external_slot(TASK)
-    admission_floor = 28 if paired_slot else 32
-    if free <= (25 if active else admission_floor):
+    # The controller checks the higher floor before admitting a second job.
+    if free < (15 if active else 20):
         return "disk"
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
@@ -528,7 +526,10 @@ def trim_cache():
     cache = BASE / "DerivedData"
     if cache.is_dir():
         size = subprocess.check_output(["du", "-sk", str(cache)]).split()[0]
-        if int(size) > 5 * 1024**2 or shutil.disk_usage(HOME).free <= 32 * 2**30:
+        # Clearing external DerivedData cannot free system disk space.
+        if int(size) > 5 * 1024**2 or (
+            BASE != external_slot(TASK) and shutil.disk_usage(HOME).free < 20 * 2**30
+        ):
             shutil.rmtree(cache)
 
 

@@ -7,12 +7,15 @@ import * as Label from "@radix-ui/react-label";
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { openSoloTeamInviteDialog } from "../../team-invite/solo-team-invite-store";
 import { useTranslation } from "../../../i18n";
+import type { AgentConfigErrorRecoveryAction } from "./agent-config-errors";
 import type { AgentConfig, AgentFeature } from "./im-agent-config-api";
 
 export interface FeatureItemStatus {
   phase: "applying" | "waiting_idle" | "verifying" | "error";
   enabled?: boolean;
   message?: string;
+  diagnostic?: string;
+  recoveryAction?: AgentConfigErrorRecoveryAction;
 }
 
 interface FeatureFieldProps {
@@ -28,6 +31,7 @@ interface FeatureFieldProps {
   needsRecoveryKeys?: string[];
   onRetryItem?: (key: string) => void;
   onDismissError?: (key: string) => void;
+  onViewDeletionStatus?: () => void;
   onToggle: (key: string, enabled: boolean) => void;
 }
 
@@ -84,6 +88,7 @@ export function AgentFeatureField({
   needsRecoveryKeys = [],
   onRetryItem,
   onDismissError,
+  onViewDeletionStatus,
   onToggle,
 }: FeatureFieldProps) {
   const { t, i18n } = useTranslation();
@@ -108,7 +113,8 @@ export function AgentFeatureField({
             const isItemBusy = status?.phase === "applying" || isItemWaiting;
             const needsPermission = checked && !isItemBusy && status?.phase !== "error" && needsPermissionKeys.includes(key);
             const needsRecovery = checked && !isItemBusy && status?.phase !== "error" && !needsPermission && needsRecoveryKeys.includes(key);
-            const disabled = Boolean(readOnly || isItemWaiting || (unavailable && !checked));
+            // Never lock the switch while applying/waiting_idle/verifying so users can flip back immediately (Optimistic UI).
+            const disabled = Boolean(readOnly || (unavailable && !checked));
 
             let pillText: string | null = null;
             let pillClass = "";
@@ -187,6 +193,11 @@ export function AgentFeatureField({
                       ) : status?.phase === "error" ? (
                         <span className="im-feature-slot-error">
                           <span className="im-feature-slot-text is-error">{status.message || t("agents.settings.itemFailedHint")}</span>
+                          {status.recoveryAction === "view_deletion" && onViewDeletionStatus && (
+                            <button type="button" className="im-feature-slot-btn" onClick={onViewDeletionStatus}>
+                              {zh ? "查看删除状态" : "View deletion status"}
+                            </button>
+                          )}
                           {onRetryItem && (
                             <button type="button" className="im-feature-slot-btn" onClick={() => onRetryItem(key)}>
                               {zh ? "重试" : "Retry"}
@@ -197,6 +208,13 @@ export function AgentFeatureField({
                               {t("common.cancel")}
                             </button>
                           )}
+                          {status.diagnostic && (
+                            <DiagnosticDisclosure
+                              diagnostic={status.diagnostic}
+                              zh={zh}
+                              testId={`feature-diagnostic-${key}`}
+                            />
+                          )}
                         </span>
                       ) : null}
                     </div>
@@ -206,6 +224,27 @@ export function AgentFeatureField({
             );
           })}
         </div>
+      )}
+    </div>
+  );
+}
+
+function DiagnosticDisclosure({ diagnostic, zh, testId }: { diagnostic: string; zh: boolean; testId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="im-feature-diagnostic" data-testid={testId}>
+      <button
+        type="button"
+        className="cursor-pointer text-xs text-slate-500 underline"
+        aria-expanded={open}
+        onClick={() => setOpen(v => !v)}
+      >
+        {zh ? "查看技术详情" : "Technical details"}
+      </button>
+      {open && (
+        <pre className="mt-1 whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-[11px] text-slate-700">
+          {diagnostic}
+        </pre>
       )}
     </div>
   );

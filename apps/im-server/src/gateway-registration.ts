@@ -9,7 +9,7 @@ import { readAgentProfile } from './configuration-records.js';
 import { catalogReads } from './catalog-reads.js';
 import { readNodeCreationCapabilities } from './agent-creation.js';
 import { settingsConnection } from './agent-settings.js';
-import { resumableAgentDeletions } from './agent-deletion.js';
+import { BLOCKING_AGENT_DELETION_SQL, knownBlockingDeletionAgentIds, resumableAgentDeletions } from './agent-deletion.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { ChatMessage } from '@nano/product-contracts';
@@ -103,7 +103,7 @@ export class NodeRegistration {
       });
       db.prepare(
         `UPDATE agent_profiles SET is_stale=1,staled_at=? WHERE node_id=? AND NOT EXISTS (
-      SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state!='deleted')`,
+      SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state!='deleted' AND ${BLOCKING_AGENT_DELETION_SQL.replace(/\b(state|purged)\b/g, 'd.$1')})`,
       ).run(now(), c.node_id);
       for (const id of p.agents) {
         const existed = readAgentProfile(db, id);
@@ -262,6 +262,7 @@ export class NodeRegistration {
             agent_deletions: resumableAgentDeletions(this.ctx, c.node_id, c.owner_id, c.node_epoch, {
               allowPersonal: c.pa_deletion_v1 === true,
             }),
+            known_deletion_agent_ids: knownBlockingDeletionAgentIds(this.ctx, c.node_id, c.owner_id, c.node_epoch),
           }
         : {}),
       im_user_url: this.ctx.publicUrl,

@@ -86,7 +86,7 @@ export class PersonalAgentCreation {
       const configuration=isSoloPersonalOnly(ctx)
         ? {...parsedConfiguration,collaboration_scope:'owner_only' as const}
         : parsedConfiguration;
-      if(one(ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',configuration.agent_id)) fail(409,'agent_id already exists');
+      if(one(ctx.db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",configuration.agent_id)) fail(409,'agent_id already exists');
       const frozen=sortedJsonUtf8(configuration);
       if(record) {
         if(record.node_id!==node||record.configuration_json!==frozen)fail(409,'creation_request_key_conflict');

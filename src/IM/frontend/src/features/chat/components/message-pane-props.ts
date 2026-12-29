@@ -116,7 +116,7 @@ export interface MessagePaneProps {
   /** Trigger loading the next older history page. */
   onLoadOlder?(): void;
   /** Test seam: overrides the real upload helper so vitest can stub uploads. */
-  uploadAttachment?(file: File): Promise<Attachment>;
+  uploadAttachment?(file: File, options?: { signal?: AbortSignal }): Promise<Attachment>;
   onReadMessage?(messageId: string): void | Promise<boolean | void>;
   configLabel?: string;
   onPreferenceChange?(patch: { is_pinned?: boolean; is_muted?: boolean }): Promise<unknown>;

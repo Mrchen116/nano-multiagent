@@ -28,10 +28,12 @@ export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRunti
   return engine + " · " + (modelName || text("默认模型", "Default model"));
 }
 
-/** Explain only known rejection codes without exposing runtime diagnostics. */
-export function runtimeRecoveryReason(code?: string | null) {
+/** Return a specific runtime/verification recovery reason when the code is known; otherwise null. */
+export function knownRuntimeRecoveryReason(code?: string | null): string | null {
   switch (code) {
     case "node_updating": return text("所属电脑正在更新，请等更新完成后重试。", "The computer is updating. Retry when the update finishes.");
+    case "agent_deletion_cleanup_incomplete": return text("该助手已删除，但本地清理未完成，已无法继续使用。请前往删除状态彻底清理。", "This assistant has been deleted, but local cleanup did not finish and it can no longer be used. Go to deletion status to finish removing it.");
+    case "agent_deletion_requested": return text("该助手正在删除中，无法修改设置。请前往删除状态查看进度。", "This assistant is being deleted and cannot be edited. Go to deletion status to check progress.");
     case "config_operation_pending": return text("正在应用配置，请等配置生效后重试。", "Configuration is being applied. Retry when it finishes.");
     case "agent_disabled": return text("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.");
     case "agent_node_offline": return text("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.");
@@ -52,8 +54,14 @@ export function runtimeRecoveryReason(code?: string | null) {
     case "network_unreachable": return text("无法连接模型服务，请检查电脑的网络和服务地址。", "Check the computer’s network and the service URL.");
     case "empty_response": return text("模型没有返回内容，请重试或换一个模型。", "No reply from the model. Retry or choose another model.");
     case "connection_failed": return text("引擎连接失败，请检查引擎设置后重试。", "Could not connect. Check the engine settings and retry.");
-    default: return text("请检查电脑连接和模型设置后重试。", "Check the computer connection and model settings, then retry.");
+    default: return null;
   }
+}
+
+/** Explain only known rejection codes without exposing runtime diagnostics. */
+export function runtimeRecoveryReason(code?: string | null) {
+  return knownRuntimeRecoveryReason(code)
+    ?? text("请检查电脑连接和模型设置后重试。", "Check the computer connection and model settings, then retry.");
 }
 
 /** Keep a verification and any exception bound to the exact draft that started it. */

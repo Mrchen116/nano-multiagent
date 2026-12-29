@@ -44,7 +44,7 @@ const routes = {
   '/im/v1/agents/:agent_id/config': route({ ...get, PATCH: 'json' }),
   '/im/v1/agents/:agent_id/cron/jobs': read,
   '/im/v1/agents/:agent_id/cron/jobs/:job_id': route({ DELETE: 'none' }),
-  '/im/v1/agents/:agent_id/deletion': route({ ...get, POST: 'json' }),
+  '/im/v1/agents/:agent_id/deletion': route({ ...get, POST: 'json', DELETE: 'none' }),
   '/im/v1/agents/:agent_id/deletion/retry': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/event-sources': route({ ...get, POST: 'json' }),
   '/im/v1/agents/:agent_id/event-sources/:source_id': route({ PUT: 'json', DELETE: 'none' }),

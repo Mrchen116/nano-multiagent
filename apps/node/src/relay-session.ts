@@ -42,6 +42,10 @@ interface SessionOptions {
   cancelInspections(): void;
   readonly agentLifecycle: NodeAgentLifecycle;
   readonly deletions: NodeAgentDeletions;
+  reconcileOrphanDeletions?(
+    knownDeletionAgentIds?: readonly string[],
+    pendingIntents?: readonly { agent_id: string }[],
+  ): Promise<void>;
   readonly managed: ManagedChannels;
   readonly managedEventSources: ManagedEventSources;
   recoverAfterReady(key: string, generation: string, current: () => boolean, restore: () => Promise<void>): void;
@@ -169,6 +173,13 @@ export function createRelaySession(options: SessionOptions) {
               return;
             }
             const snapshot = nodeRegistrationAck.runtime.parse(registration);
+            // Reconcile local orphan deletion fences BEFORE runtime.start() so unpurged orphans
+            // are admitted into partitions cleanly without needing a node restart, while dormant
+            // DSH partitions stay unstarted.
+            if (options.reconcileOrphanDeletions && snapshot.known_deletion_agent_ids !== undefined) {
+              await options.reconcileOrphanDeletions(snapshot.known_deletion_agent_ids, snapshot.agent_deletions);
+              if (!current()) return;
+            }
             const transitions = options.agentLifecycle.synchronize(snapshot.agent_lifecycles);
             lifecycleSync = transitions;
             // Target-specific Relay dispatch can proceed as soon as its transition

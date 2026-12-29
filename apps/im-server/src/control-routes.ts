@@ -375,12 +375,15 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         }
       }
     } else if (connection && view !== 'saved') {
-      if (pendingOperation && parsedQuery.refresh !== '1') {
-        // Return any cached live capabilities immediately while pending so clients keep
-        // the full Tools/Skills/Features catalog without blocking on a node RPC.
-        const cached = catalogs.peek(catalogScope(profile));
-        if (cached) {
-          live = agentCapabilities(profile, cached.capabilities);
+      const cachedDuringPending =
+        pendingOperation && parsedQuery.refresh !== '1'
+          ? catalogs.peek(catalogScope(profile))
+          : undefined;
+      if (pendingOperation && parsedQuery.refresh !== '1' && (cachedDuringPending || pendingOperation.reason !== 'waiting_idle')) {
+        // Return cached live capabilities immediately while pending, and never block recovering
+        // unconfirmed operations behind an extra node catalog RPC.
+        if (cachedDuringPending) {
+          live = agentCapabilities(profile, cachedDuringPending.capabilities);
           liveModels = projectLiveModels(live) ?? liveModels;
         }
       } else {

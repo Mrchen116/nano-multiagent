@@ -61,6 +61,7 @@ describe('feat-1218: Windows UWP launch/lookup, multi-window focus, and dirty-ti
     const dir = makeTmp();
     const sysExe = join(dir, 'cua-driver.exe');
     writeFileSync(sysExe, 'MZ');
+    writeFileSync(join(dir, 'cua-driver-uia.exe'), 'MZ-uia');
     process.env.CREWDEN_SYSTEM_CUA_DRIVER_EXE = sysExe;
 
     setDesktopDriverHooksForTest({

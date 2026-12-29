@@ -138,7 +138,7 @@ const gatewayResults = {
   'node.heartbeat':z.object({node_id:id}),
   'node.work.progress':z.object({}),
   // These operations return a plain acknowledgement after their side effects commit.
-  'agent.deletion.work':z.object({}), 'agent.deletion.report':z.object({}),
+  'agent.deletion.work':z.object({}), 'agent.deletion.report':z.object({}), 'agent.deletion.orphan_incomplete':z.object({}),
   'agent.lifecycle.report':z.object({}), 'node.capabilities.changed':z.object({}),
   'agent.health.report':agent.extend({state:agentHealthStateSchema}),
   'agent.message':publication,
@@ -211,6 +211,7 @@ const registerAck = z.looseObject({
   message_type:z.literal('node.register'),node_id:text.min(1),gateway_access_token:text.min(1),node_epoch:z.int().nonnegative(),
   relay_request_ids:z.literal(1),work_sync_http:z.literal(1),agent_lifecycle_v1:z.literal(1),work_edge_relay:z.literal(1),
   agent_lifecycles:z.array(nodeNotices['agent.lifecycle.apply']),agent_deletions:z.array(nodeNotices['agent.deletion.apply']).optional(),
+  known_deletion_agent_ids:z.array(id).optional(),
   owner_timezone:text.nullish(),server_time_ms:z.number().optional(),
 });
 const receivedRegistration=registerAck.partial().extend({

@@ -10,7 +10,14 @@ import { readHttpError } from "../../auth/http-error";
 import { authFetch } from "../../auth/auth-fetch";
 import type { Attachment } from "../chat-types";
 
-export type AttachmentUploadErrorCode = "unsupportedType" | "invalidImage" | "tooLarge" | "network" | "capacity" | "cooldown";
+export type AttachmentUploadErrorCode =
+  | "unsupportedType"
+  | "invalidImage"
+  | "tooLarge"
+  | "emptyFile"
+  | "network"
+  | "capacity"
+  | "cooldown";
 
 export class AttachmentUploadError extends Error {
   readonly code: AttachmentUploadErrorCode;
@@ -27,12 +34,17 @@ export class AttachmentUploadError extends Error {
   }
 }
 
-export async function uploadOneAttachment(file: File, conversationId: string): Promise<Attachment> {
+export async function uploadOneAttachment(
+  file: File,
+  conversationId: string,
+  options?: { signal?: AbortSignal },
+): Promise<Attachment> {
   const request = mediaHttp.upload.request({
     body: file, contentType: file.type || 'application/octet-stream',
-    query: { file_name:file.name, conversation_id:conversationId },
+    query: { file_name: file.name, conversation_id: conversationId },
   });
-  const res = await authFetch(request.path, request.init);
+  const init = options?.signal ? { ...request.init, signal: options.signal } : request.init;
+  const res = await authFetch(request.path, init);
   if (!res.ok) {
     const { detail } = await readHttpError(res);
     if (res.status === 507) throw new AttachmentUploadError("capacity", 507, detail);
@@ -40,14 +52,19 @@ export async function uploadOneAttachment(file: File, conversationId: string): P
     if (res.status === 415) throw new AttachmentUploadError(
       detail === "image content does not match content type" ? "invalidImage" : "unsupportedType", 415, detail);
     if (res.status === 413) throw new AttachmentUploadError("tooLarge", 413, detail);
+    if (res.status === 400 && detail === "empty attachment") throw new AttachmentUploadError("emptyFile", 400, detail);
     throw new AttachmentUploadError("network", res.status, detail);
   }
   return request.decode(await res.json());
 }
 
 /** Add pasted images or regular files once, leaving plain text without files to the native input. */
-export function pasteComposerFiles(event: ClipboardEvent<HTMLTextAreaElement>, addFiles: (files: File[]) => void) {
+export function pasteComposerFiles(
+  event: { clipboardData: DataTransfer | null; preventDefault(): void },
+  addFiles: (files: File[]) => void,
+) {
   const clipboard = event.clipboardData;
+  if (!clipboard) return;
   const itemFiles = Array.from(clipboard.items ?? [])
     .filter((item) => item.kind === "file")
     .map((item) => item.getAsFile())

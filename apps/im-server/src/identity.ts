@@ -6,6 +6,7 @@ import {
   type AuthUser,
   type CreateSoloPairingInput,
   type InviteCodeItem,
+  type OAuthClient,
   type OAuthProviderName,
   type PairRedeemInput,
   type RegistrationMode,
@@ -1655,25 +1656,27 @@ export class Identity {
       oauth_providers: linked,
       available_oauth_providers: availableOAuthProviders,
       email_enabled: emailEnabled,
+      desktop_oauth_supported: true,
     };
   }
   /** Persist a 10-minute single-use OAuth state record and return the raw state token. */
   createOAuthState(input: {
     provider: OAuthProviderName;
     intent: "login" | "link";
-    clientType: "web" | "ios";
+    clientType: OAuthClient;
     codeVerifier: string;
     userId?: string | null;
     returnTo?: string | null;
     inviteCode?: string | null;
     locale?: string;
     nonceHash?: string | null;
+    desktopNonce?: string | null;
   }): string {
     const rawState = secret(24);
     const current = now();
     this.run("DELETE FROM auth_oauth_states WHERE expires_at<=?", current);
     this.run(
-      "INSERT INTO auth_oauth_states(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO auth_oauth_states(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,desktop_nonce,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       digest(rawState),
       input.provider,
       input.intent,
@@ -1684,6 +1687,7 @@ export class Identity {
       input.inviteCode?.trim() || null,
       (input.locale ?? "en").trim() || "en",
       input.nonceHash ?? null,
+      input.desktopNonce ?? null,
       current + 10 * 60,
       current,
     );
@@ -1717,7 +1721,7 @@ export class Identity {
   /** Resolve an OAuth login/signup callback into a 30-second one-time session exchange code. */
   completeOAuthLogin(input: {
     profile: OAuthProfile;
-    clientType: "web" | "ios";
+    clientType: OAuthClient;
     returnTo: string;
     inviteCode?: string | null;
     locale: string;
@@ -1868,7 +1872,7 @@ export class Identity {
     });
   }
   /** Atomically exchange a 30-second one-time OAuth code for a session bound to the matching client_type. */
-  exchangeOAuthCode(rawCode: string, clientType: "web" | "ios") {
+  exchangeOAuthCode(rawCode: string, clientType: OAuthClient) {
     const codeHash = digest(rawCode.trim());
     const current = now();
     return this.transaction(() => {
@@ -2271,7 +2275,7 @@ export class Identity {
         (state?.node_epoch ?? 0) !== op.expected_epoch
       )
         throw new IdentityError(409, "node ownership changed");
-      if (op.expected_owner!==user.owner_id && this.get("SELECT 1 FROM agent_deletions WHERE node_id=? AND state!='deleted'",op.node_id))
+      if (op.expected_owner!==user.owner_id && this.get("SELECT 1 FROM agent_deletions WHERE node_id=? AND state!='deleted' AND (state!='failed' OR purged=1)",op.node_id))
         throw new IdentityError(409, "Agent deletion still pending");
       const snapshot = this.snapshot(op.node_id);
       if (serializeIdentityJson(snapshot) !== op.snapshot_json)

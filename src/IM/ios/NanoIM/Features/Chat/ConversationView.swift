@@ -2277,17 +2277,18 @@ struct ComposerTextView: UIViewRepresentable {
                 return
             }
             let nextText = textView.text ?? ""
+            let nextCursor = NSMaxRange(textView.selectedRange)
             let nextLinks = ComposerTaskLink.reconcile(
                 previousText: lastSettledText,
                 nextText: nextText,
                 links: lastSettledLinks,
-                nextCursor: textView.selectedRange.location
+                nextCursor: nextCursor
             )
             let nextEmojis = ComposerInlineEmoji.reconcile(
                 previousText: lastSettledText,
                 nextText: nextText,
                 emojis: lastSettledEmojis,
-                nextCursor: textView.selectedRange.location,
+                nextCursor: nextCursor,
                 nextTaskLinks: nextLinks
             )
             let hadRich = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty || !lastRenderedEmojis.isEmpty || !nextEmojis.isEmpty

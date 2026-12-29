@@ -1,6 +1,11 @@
 import { join } from 'node:path';
+import { reconcileDormantDeletionOwners, rollbackDormantDeletionOwner } from '@nano/dsh-integration/client';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
-import { type AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
+import {
+  type AgentDeletionLedger,
+  NodeAgentDeletions,
+  reconcileOrphanDeletionFences,
+} from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { type NodeConfiguration } from './configuration.js';
 import { type RuntimeRecovery } from './runtime-recovery.js';
@@ -96,7 +101,25 @@ export function createAgentLifecycle(options: LifecycleOptions) {
       }
     }
   }
+  const ordinaryDshHome = home || undefined;
+  const rollbackRuntimeFence = async (agentId: string, revision?: number, forceUnpurged = false) => {
+    const ordinaryPartition = runtime.partitions?.get('ordinary');
+    if (ordinaryPartition?.runtime.available) {
+      await ordinaryPartition.runtime.request('agent.deletion.rollback', {
+        agentId,
+        ...(revision !== undefined ? { revision } : {}),
+        ...(forceUnpurged ? { forceUnpurged: true } : {}),
+      });
+      return;
+    }
+    if (!ordinaryDshHome) return;
+    await rollbackDormantDeletionOwner(ordinaryDshHome, agentId, { revision, forceUnpurged });
+  };
   const deletions = new NodeAgentDeletions(deletionLedger, {
+    isTouched: (agentId) => inbox.isDeletedAgent?.(agentId) === true,
+    rollback: async (intent) => {
+      await rollbackRuntimeFence(intent.agent_id, intent.revision, true);
+    },
     assertStopped: (intent) => {
       const state = store.lifecycle.snapshot(intent.agent_id);
       if (
@@ -110,7 +133,6 @@ export function createAgentLifecycle(options: LifecycleOptions) {
         throw new Error('Unknown deletable Agent');
     },
     plan: async (intent) => {
-      localWorkHub.revokeAgent(intent.agent_id, 'deleted');
       const workspace = intent.workspace;
       if (workspace) {
         const current = await configuration.deletionWorkspace(
@@ -222,6 +244,20 @@ export function createAgentLifecycle(options: LifecycleOptions) {
       }
       inbox.purgeAgent(agentId, plan.sessionIds);
       workSync.redacted();
+      // Idempotently release agent-home handles even on crash-retried finalize after restart.
+      hostScheduler.purgeAgent(agentId);
+      handoffStore.purgeAgent(agentId);
+      hostCredentialVault.purgeAgent(agentId);
+      await hostDynamicMcp.closeAgent(agentId).catch(() => {});
+      await hosts.cliMainRuntime
+        ?.request('agent.deletion.purge', {
+          agentId,
+          revision: intent.revision,
+          operationId: intent.operation_id,
+          knownSessionIds: Array.isArray(plan.cli) ? plan.cli : [],
+          detachHome: true,
+        })
+        .catch(() => {});
       await managed.purgeAgent(agentId);
       await managedEventSources.purgeAgent(agentId);
       eventInbox.purgeAgent(agentId);
@@ -241,7 +277,7 @@ export function createAgentLifecycle(options: LifecycleOptions) {
       if (index !== -1) agents.splice(index, 1);
       await reclaimDormantOrdinary().catch(reportError);
     },
-    report: async (intent, state, errorDetail) => {
+    report: async (intent, state, errorDetail, meta) => {
       await relay.request(
         'agent.deletion.report',
         {
@@ -249,12 +285,51 @@ export function createAgentLifecycle(options: LifecycleOptions) {
           agent_id: intent.agent_id,
           operation_id: intent.operation_id,
           state,
+          ...(meta?.purged !== undefined ? { purged: meta.purged } : {}),
+          ...(meta?.failure_stage ? { failure_stage: meta.failure_stage } : {}),
           ...(errorDetail ? { error_detail: errorDetail.slice(0, 500) } : {}),
         },
         { priority: 'control' },
       );
     },
   });
+  const reconcileOrphanDeletions = async (
+    knownDeletionAgentIds?: readonly string[],
+    pendingIntents?: readonly { agent_id: string }[],
+  ) => {
+    const known = new Set<string>(knownDeletionAgentIds ?? []);
+    for (const intent of pendingIntents ?? []) known.add(intent.agent_id);
+    await reconcileOrphanDeletionFences({
+      ledger: deletionLedger,
+      knownDeletionAgentIds: known,
+      isTouched: (agentId) => inbox.isDeletedAgent?.(agentId) === true,
+      ensureDirectories: (agentId) => configuration.ensureAgentDirectories(agentId),
+      rollbackRuntimeFence: (agentId, revision, forceUnpurged) =>
+        rollbackRuntimeFence(agentId, revision, forceUnpurged),
+      reconcileDormantOwners: (knownIds, canForce) => {
+        const ordinaryPartition = runtime.partitions?.get('ordinary');
+        if (ordinaryPartition?.runtime.available || !ordinaryDshHome) {
+          return Promise.resolve({ removed: [], retainedPurged: [] });
+        }
+        return reconcileDormantDeletionOwners(ordinaryDshHome, knownIds, canForce);
+      },
+      reportOrphanIncomplete: async (receipt) => {
+        await relay.request(
+          'agent.deletion.orphan_incomplete',
+          {
+            node_id: config.node.node_id,
+            agent_id: receipt.intent.agent_id,
+            operation_id: receipt.intent.operation_id,
+            revision: receipt.intent.revision,
+            ...(receipt.intent.workspace ? { workspace: receipt.intent.workspace } : {}),
+            error_detail: 'Previous agent deletion cleanup did not finish on this computer.',
+          },
+          { priority: 'control' },
+        );
+      },
+      onError: reportError,
+    });
+  };
   const agentLifecycle = new NodeAgentLifecycle({
     nodeId: config.node.node_id,
     boot: machineBoot,
@@ -357,5 +432,5 @@ export function createAgentLifecycle(options: LifecycleOptions) {
     },
   });
 
-  return { agentLifecycle, deletions };
+  return { agentLifecycle, deletions, reconcileOrphanDeletions };
 }

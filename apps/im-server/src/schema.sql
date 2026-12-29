@@ -948,7 +948,10 @@ CREATE TABLE IF NOT EXISTS agent_deletions (
   operation_id TEXT UNIQUE NOT NULL, request_id TEXT NOT NULL,
   owner_id TEXT NOT NULL, node_id TEXT NOT NULL, node_epoch INTEGER NOT NULL,
   revision INTEGER NOT NULL, profile_version INTEGER NOT NULL, workspace_json TEXT,
-  state TEXT NOT NULL, error_detail TEXT
+  state TEXT NOT NULL, error_detail TEXT,
+  purged INTEGER NOT NULL DEFAULT 0,
+  failure_stage TEXT,
+  auto_stopped INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS agent_deletions_node ON agent_deletions(node_id,state);
 CREATE TABLE IF NOT EXISTS deleted_agent_work_links (
@@ -1265,13 +1268,14 @@ CREATE TABLE IF NOT EXISTS auth_oauth_states (
   state_hash TEXT PRIMARY KEY,
   provider TEXT NOT NULL CHECK(provider IN ('google','github')),
   intent TEXT NOT NULL CHECK(intent IN ('login','link')),
-  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
   code_verifier TEXT,
   user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   return_to TEXT,
   invite_code TEXT,
   locale TEXT NOT NULL DEFAULT 'en',
   nonce_hash TEXT,
+  desktop_nonce TEXT,
   expires_at INTEGER NOT NULL,
   consumed_at INTEGER,
   created_at INTEGER NOT NULL
@@ -1280,7 +1284,7 @@ CREATE TABLE IF NOT EXISTS auth_oauth_states (
 CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
   code_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
   is_new_user INTEGER NOT NULL DEFAULT 0,
   return_to TEXT,
   expires_at INTEGER NOT NULL,

@@ -167,7 +167,7 @@ export class EventSourceService {
     if (user.username.startsWith('agent:') || user.owner_id !== profile!.owner_id) {
       fail(403, 'agent_owner_required');
     }
-    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId)) {
+    if (one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", agentId)) {
       fail(409, 'agent_deletion_requested');
     }
     if (profile!.work_mode !== 'global') {
@@ -1005,7 +1005,7 @@ export class EventSourceService {
       recordRejection(source);
       fail(403, { code: 'event_source_disabled', message: '该事件源已停用' });
     }
-    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', source.agent_id)) {
+    if (one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", source.agent_id)) {
       fail(409, { code: 'agent_deletion_requested', message: '目标 Agent 正在删除' });
     }
     const lc = lifecycle(this.ctx.db, source.agent_id);

@@ -144,6 +144,15 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **AND** 已登录态在断网或服务不可达时冷启动或重载 Desktop 主窗口，直接以宿主持久化（零令牌）与本地缓存呈现完整主界面、上次缓存的会话列表及个人助手入口，仅在顶部展示轻量离线重连条并后台自动恢复；点击未缓存历史消息的会话保持在主界面内诚实提示离线而不伪装为空会话，恢复联网后无缝校正并移除已失权会话
 - **AND** 未登录状态下断网或服务不可达时打开 Desktop 主窗口，呈现完整 Crewden 视觉框架的连接恢复页（含明显可点击的重试按钮、联网自动恢复、当前连接服务地址与直接「切换服务」入口），绝不出现无样式裸文本白屏
 
+#### Scenario: Desktop 通过系统浏览器与受校验深链完成第三方 OAuth 登录、注册与账号绑定，并在旧版服务端/旧壳下优雅降级
+- **GIVEN** Crewden Desktop（macOS / Windows）连接已声明 `desktop_oauth_supported: true` 且启用 Google / GitHub 登录的远端 IM 团队服务器
+- **WHEN** 用户在登录页、注册页（含受邀链接或表内选填邀请码）或「设置 → 账号」安全卡片点击 Google / GitHub 登录或绑定
+- **THEN** Desktop 宿主签发高熵单次 `desktop_nonce` 并绑定 `(im_origin, context_epoch, purpose, provider, expected_user_id?, 10分钟TTL)` 后通过脱敏外链接口拉起系统默认浏览器（`open-actions.jsonl` 仅记录剥离 query/fragment 后的安全前缀，绝不落盘 `desktop_nonce`、`invite_code` 或 `state`），主窗口原地显示紧凑的外部浏览器等待条及「重新打开」/「取消」入口
+- **WHEN** 浏览器完成授权并经 `crewden-desktop://auth/callback` 或 `crewden-desktop://auth/link`（兼容 Windows 大写协议转发与后台托盘/最小化唤起）回跳 Desktop
+- **THEN** 宿主原子消费匹配的 `desktop_nonce` 并强校验来源 `origin`、`context_epoch`、流程意图与（绑定场景）当前登录 `user_id` 后前置主窗口并导航至 `/auth/oauth/complete#code=...` 或 `/settings/account?oauth_linked=...`（且送达后立即单次消费 `pending_route`，不因后续路由上报重放短码）；宿主拦截 `POST /im/v1/auth/oauth/exchange { client: "desktop" }` 持久化 `refresh_token` 至私有 `sessions.json` 并从返回 WebView 的响应中剥离 `refresh_token`
+- **AND** 任何未发起、超时、重复使用、用户取消后到达、切服/LAN 迁移/退出/换号后到达、跨服务、跨意图或冷启动传入的 `crewden-desktop://auth/*` 深链一律 fail-closed 拒绝并记录脱敏日志，不修改当前服务地址或会话
+- **AND** 连接尚未声明 `desktop_oauth_supported: true` 的旧版 IM 服务端或运行在未声明 `capabilities.externalOAuth: true` 的旧版桌面壳上时，登录/注册/账号安全页优雅降级提示使用密码或升级版本，不呈现触发 302/403/404 的坏按钮；Solo 模式不展示第三方登录入口
+
 #### Scenario: 聊天附件传输中断与大文本预览
 - **WHEN** 用户在桌面聊天中下载受保护附件，或预览超过 512 KiB 的文本附件，或预览 `.html`/`.htm` 附件并点击其中的外部链接
 - **THEN** 下载完成后才保存文件；若读取途中连接中断，界面提示失败，可重新下载

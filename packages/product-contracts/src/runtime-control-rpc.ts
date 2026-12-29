@@ -133,6 +133,7 @@ export const hostControl = {
   'agent.deletion.history':rpc(input({...agent,bindings:z.array(boundSession)}),z.object({sessionIds:ids})),
   'agent.deletion.plan':rpc(input({...agent,revision:count,knownSessionIds:ids.optional()}),deletionPlan),
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
+  'agent.deletion.rollback':rpc(input({...agent,revision:count.optional(),forceUnpurged:bool.optional()}),z.object({rolledBack:bool})),
   'agent.disable':rpc(input({...agent,revision:count,historicalBindings:z.array(boundSession).optional()}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
   'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),restart:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text,interruptedTurn:z.object({turn:count,channel:id}).optional()})),

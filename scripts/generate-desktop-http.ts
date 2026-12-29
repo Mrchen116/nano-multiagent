@@ -57,8 +57,11 @@ const handlers = {
   sidebarBrowserDownloadAction: 'handle_sidebar_browser_download_action', sidebarRecentDelete: 'handle_sidebar_recent_delete',
   sidebarConversationClose: 'handle_sidebar_conversation_close', sidebarTerminalCreate: 'handle_sidebar_terminal_create',
   sidebarTerminalSocket: 'handle_sidebar_terminal_ws', sidebarTerminalStatus: 'handle_sidebar_terminal_status',
-  sidebarTerminalClose: 'handle_sidebar_terminal_close', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
-  authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
+  sidebarTerminalClose: 'handle_sidebar_terminal_close',
+  authOAuthStart: 'oauth::handle_oauth_start', authOAuthLink: 'oauth::handle_oauth_link', authOAuthCancel: 'oauth::handle_oauth_cancel',
+  authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
+  authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authOAuthExchange: 'handle_im_auth_oauth_exchange',
+  authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
 } satisfies Record<DesktopHttpOperation, string>;
 
@@ -92,8 +95,9 @@ const constant = (name: string, route: Binding, testOnly = false) =>
   `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${route.body === 'json' || route.body === 'optional-json'}> = ${endpoint(route)};`;
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
-    'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
+    'authLogin','authRegister','authSetup','authPairRedeem','authOAuthExchange','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['displayUpdatePrefs','usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
+    'authOAuthStart','authOAuthLink','authOAuthCancel',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent','openDesktopPermissions','workspacePickDirectory','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
     'imageViewerOpen','imageViewerState','imageViewerInvalidate',
     'sidebarBootstrap','sidebarUpdatePrefs','sidebarEventsPrepare','sidebarBrowserOpen','sidebarBrowserAction','sidebarBrowserSnapshot','sidebarBrowserSnapshotBytes','sidebarBrowserDownloadAction','sidebarRecentDelete','sidebarConversationClose','sidebarTerminalCreate','sidebarTerminalStatus','sidebarTerminalClose'] as const).map(op => constant(op, desktopHttp[op], true)),

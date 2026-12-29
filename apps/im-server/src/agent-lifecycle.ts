@@ -8,7 +8,7 @@ import type { AgentLifecycleSnapshot } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable, canAccessSpace, canCollaborateWithAgent } from './identity.js';
 import { syncMessageFts } from './lexical-search.js';
-import { advanceStoppingDeletion, failStoppingDeletion } from './agent-deletion.js';
+import { advanceStoppingDeletion, clearNonBlockingFailedDeletion, failStoppingDeletion, hasBlockingAgentDeletion } from './agent-deletion.js';
 
 /** Read the persistent execution intent without consulting runtime availability.
  * Args:
@@ -82,7 +82,8 @@ export class AgentLifecycles {
     let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
     const state=transaction(this.ctx.db,()=>{
       const current=lifecycle(this.ctx.db,agentId);
-      if (one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',agentId)) fail(409,'agent_deletion_requested');
+      if (hasBlockingAgentDeletion(this.ctx.db, agentId)) fail(409,'agent_deletion_requested');
+      clearNonBlockingFailedDeletion(this.ctx.db, agentId);
       const prior=one(this.ctx.db,'SELECT * FROM agent_lifecycle_requests WHERE agent_id=? AND request_id=?',agentId,input.request_id);
       if(prior) {
         if(prior.intent!==intent)fail(409,'request_id_reused');
@@ -225,6 +226,37 @@ export class AgentLifecycles {
       failStoppingDeletion(this.ctx, agentId, saved.revision, saved.error_detail ?? 'Stop could not be confirmed');
     }
     return saved;
+  }
+
+  /**
+   * Recover agent lifecycle inside a caller-owned transaction after a pre-purge deletion failure.
+   *
+   * If one-step deletion automatically stopped a running agent (`autoStopped === true`), advances
+   * lifecycle back to `desired='enabled', observed='enabling'` so the node re-enables without restart.
+   * If the agent was already manually disabled (`autoStopped === false`), clears `stop_unconfirmed`
+   * so manual enable and edits are unblocked.
+   */
+  restoreAfterPrePurgeDeletionFailureInTransaction(agentId: string, autoStopped: boolean): AgentLifecycleSnapshot | null {
+    const current = one(this.ctx.db, 'SELECT * FROM agent_lifecycle WHERE agent_id=?', agentId) as AgentLifecycleSnapshot | undefined;
+    if (!current) return null;
+    if (autoStopped) {
+      const nextRevision = current.revision + 1;
+      this.ctx.db
+        .prepare(
+          "UPDATE agent_lifecycle SET desired='enabled',revision=?,observed='enabling',confirmed_at=NULL,error_code=NULL,error_detail=NULL WHERE agent_id=?",
+        )
+        .run(nextRevision, agentId);
+      return lifecycle(this.ctx.db, agentId);
+    }
+    if (current.desired === 'disabled' && current.observed === 'stop_unconfirmed') {
+      this.ctx.db
+        .prepare(
+          "UPDATE agent_lifecycle SET observed='disabled',applied_revision=revision,confirmed_at=COALESCE(confirmed_at,?),error_code=NULL,error_detail=NULL WHERE agent_id=?",
+        )
+        .run(now(), agentId);
+      return lifecycle(this.ctx.db, agentId);
+    }
+    return null;
   }
 }
 /** Register independent lifecycle resources using existing human identity and ACLs.

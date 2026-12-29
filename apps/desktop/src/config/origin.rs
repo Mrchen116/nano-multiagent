@@ -243,6 +243,189 @@ pub fn parse_deep_link_origin(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// Outcome of classifying a `crewden-desktop://auth/callback|link` external OAuth deep link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeepLinkOAuthOutcome {
+    NotOAuthUrl,
+    Callback {
+        origin: String,
+        desktop_nonce: String,
+        code: Option<String>,
+        error: Option<String>,
+        provider: Option<String>,
+        return_to: Option<String>,
+    },
+    Link {
+        origin: String,
+        desktop_nonce: String,
+        provider: String,
+        linked: bool,
+        error: Option<String>,
+    },
+    Invalid(String),
+}
+
+/// Validate a 16-128 character URL-safe Desktop OAuth nonce.
+pub fn is_valid_desktop_oauth_nonce(raw: &str) -> bool {
+    (16..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validate and normalize a safe same-origin relative path for OAuth `return_to`.
+pub fn sanitize_oauth_return_to(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().count() > 512
+    {
+        return None;
+    }
+    // Reject `/scheme:...` style paths that could be misread by browsers.
+    let after_slash = &trimmed[1..];
+    if let Some(colon_idx) = after_slash.find(':') {
+        let prefix = &after_slash[..colon_idx];
+        if !prefix.is_empty()
+            && prefix.as_bytes()[0].is_ascii_alphabetic()
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn is_valid_oauth_error_code(raw: &str) -> bool {
+    (1..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_valid_oauth_provider(raw: &str) -> bool {
+    matches!(raw, "google" | "github")
+}
+
+/// Classify `crewden-desktop://auth/callback?...` and `crewden-desktop://auth/link?...` (case-insensitive for Windows protocol forwarding).
+pub fn classify_deep_link_oauth(raw: &str) -> DeepLinkOAuthOutcome {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return DeepLinkOAuthOutcome::NotOAuthUrl;
+    };
+    if !parsed.scheme().eq_ignore_ascii_case("crewden-desktop") {
+        return DeepLinkOAuthOutcome::NotOAuthUrl;
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if !host.eq_ignore_ascii_case("auth") {
+        return DeepLinkOAuthOutcome::NotOAuthUrl;
+    }
+    let path_seg = parsed.path().trim_matches('/');
+    let is_callback = path_seg.eq_ignore_ascii_case("callback");
+    let is_link = path_seg.eq_ignore_ascii_case("link");
+    if !is_callback && !is_link {
+        return DeepLinkOAuthOutcome::Invalid("Unsupported OAuth deep-link path".to_string());
+    }
+
+    let mut raw_origin: Option<String> = None;
+    let mut desktop_nonce: Option<String> = None;
+    let mut code: Option<String> = None;
+    let mut error: Option<String> = None;
+    let mut provider: Option<String> = None;
+    let mut return_to: Option<String> = None;
+    let mut status: Option<String> = None;
+
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "origin" => raw_origin = Some(v.into_owned()),
+            "desktop_nonce" => desktop_nonce = Some(v.into_owned()),
+            "code" => code = Some(v.into_owned()),
+            "error" => error = Some(v.into_owned()),
+            "provider" => provider = Some(v.into_owned()),
+            "return_to" => return_to = Some(v.into_owned()),
+            "status" => status = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+
+    let Some(raw_origin) = raw_origin else {
+        return DeepLinkOAuthOutcome::Invalid("Missing origin parameter".to_string());
+    };
+    let origin = match normalize_im_origin(&raw_origin) {
+        Ok(norm) => norm,
+        Err(reason) => return DeepLinkOAuthOutcome::Invalid(reason),
+    };
+    let Some(desktop_nonce) = desktop_nonce.filter(|n| is_valid_desktop_oauth_nonce(n)) else {
+        return DeepLinkOAuthOutcome::Invalid("Missing or invalid desktop_nonce".to_string());
+    };
+    if let Some(ref p) = provider {
+        if !is_valid_oauth_provider(p) {
+            return DeepLinkOAuthOutcome::Invalid("Invalid OAuth provider".to_string());
+        }
+    }
+    if let Some(ref e) = error {
+        if !is_valid_oauth_error_code(e) {
+            return DeepLinkOAuthOutcome::Invalid("Invalid OAuth error code".to_string());
+        }
+    }
+
+    if is_callback {
+        let valid_code = code.and_then(|c| {
+            let trimmed = c.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > 256
+                || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        if valid_code.is_none() && error.is_none() {
+            return DeepLinkOAuthOutcome::Invalid("Missing OAuth code or error".to_string());
+        }
+        let safe_return_to = return_to.as_deref().and_then(sanitize_oauth_return_to);
+        return DeepLinkOAuthOutcome::Callback {
+            origin,
+            desktop_nonce,
+            code: valid_code,
+            error,
+            provider,
+            return_to: safe_return_to,
+        };
+    }
+
+    let Some(provider) = provider else {
+        return DeepLinkOAuthOutcome::Invalid("Missing OAuth link provider".to_string());
+    };
+    match status.as_deref() {
+        Some("linked") => DeepLinkOAuthOutcome::Link {
+            origin,
+            desktop_nonce,
+            provider,
+            linked: true,
+            error: None,
+        },
+        Some("error") => {
+            let Some(err_code) = error else {
+                return DeepLinkOAuthOutcome::Invalid("Missing OAuth link error code".to_string());
+            };
+            DeepLinkOAuthOutcome::Link {
+                origin,
+                desktop_nonce,
+                provider,
+                linked: false,
+                error: Some(err_code),
+            }
+        }
+        _ => DeepLinkOAuthOutcome::Invalid("Invalid OAuth link status".to_string()),
+    }
+}
+
 /// Extract the account/service scope and app-relative destination of a native notification.
 pub(crate) fn parse_notification_link(raw: &str) -> Result<Option<(String, String)>, String> {
     let parsed = Url::parse(raw.trim()).map_err(|_| "Malformed crewden-desktop:// URL".to_string())?;
@@ -412,5 +595,52 @@ mod tests {
         assert!(DesktopCliOptions::parse_from(["crewden-desktop", "--prepare-seed"]).unwrap().is_unattended());
         assert!(DesktopCliOptions::has_unattended_flag(&["crewden-desktop", "--stop", "--im-origin"]));
         assert!(!DesktopCliOptions::has_unattended_flag(&["crewden-desktop", "--background"]));
+
+        // OAuth deep-link parsing (including Windows uppercase forwarding) must not pollute connect classification.
+        let valid_nonce = "0123456789abcdef0123456789abcdef";
+        let cb_upper = format!(
+            "CREWDEN-DESKTOP://AUTH/CALLBACK?code=abc123&origin=https%3A%2F%2Fim.crewden.work&desktop_nonce={valid_nonce}"
+        );
+        assert_eq!(classify_deep_link_connect(&cb_upper), DeepLinkConnectOutcome::NotConnectUrl);
+        assert_eq!(
+            classify_deep_link_oauth(&cb_upper),
+            DeepLinkOAuthOutcome::Callback {
+                origin: "https://im.crewden.work".to_string(),
+                desktop_nonce: valid_nonce.to_string(),
+                code: Some("abc123".to_string()),
+                error: None,
+                provider: None,
+                return_to: None,
+            }
+        );
+
+        let link_upper = format!(
+            "CREWDEN-DESKTOP://AUTH/LINK?provider=github&status=linked&origin=https%3A%2F%2Fim.crewden.work&desktop_nonce={valid_nonce}"
+        );
+        assert_eq!(classify_deep_link_connect(&link_upper), DeepLinkConnectOutcome::NotConnectUrl);
+        assert_eq!(
+            classify_deep_link_oauth(&link_upper),
+            DeepLinkOAuthOutcome::Link {
+                origin: "https://im.crewden.work".to_string(),
+                desktop_nonce: valid_nonce.to_string(),
+                provider: "github".to_string(),
+                linked: true,
+                error: None,
+            }
+        );
+
+        // Public cleartext HTTP origin and missing/short desktop_nonce are rejected as Invalid.
+        assert!(matches!(
+            classify_deep_link_oauth(&format!(
+                "crewden-desktop://auth/callback?code=abc&origin=http%3A%2F%2Fim.crewden.work&desktop_nonce={valid_nonce}"
+            )),
+            DeepLinkOAuthOutcome::Invalid(_)
+        ));
+        assert!(matches!(
+            classify_deep_link_oauth(
+                "crewden-desktop://auth/callback?code=abc&origin=https%3A%2F%2Fim.crewden.work&desktop_nonce=short"
+            ),
+            DeepLinkOAuthOutcome::Invalid(_)
+        ));
     }
 }

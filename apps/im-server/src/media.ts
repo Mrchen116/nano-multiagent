@@ -29,25 +29,26 @@ import {
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { renameWithRetry, unlinkWithRetry } from "./windows-private.js";
 import { decodePersonalImages } from "./personal-images.js";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import {
   isHtmlAttachment,
   isRasterImageMime,
-  nativeAttachmentMimeType,
+  MAX_CONCURRENT_ATTACHMENT_UPLOADS,
+  MAX_IMAGE_BYTES,
+  normalizeUploadedAttachmentMime,
   RASTER_IMAGE_MIME_TYPES,
+  resolveAttachmentUploadByteLimit,
   resolvePlayableVideoMime,
 } from "@nano/product-contracts";
 import { all, one, fail, params, query, body, type Row, type ImContext } from "./context.js";
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
-  MAX_FILE_BYTES = 25 * 1024 * 1024,
-  OWNER_LIMIT = 1024 ** 3,
-  SERVICE_LIMIT = 10 * 1024 ** 3;
+const OWNER_LIMIT = 1024 ** 3,
+  SERVICE_LIMIT = 10 * 1024 ** 3,
+  CONCURRENT_UPLOAD_RETRY_AFTER_SECONDS = 2;
 const IMAGES = RASTER_IMAGE_MIME_TYPES;
-const MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
 const THUMBNAIL_SUFFIX = ".thumb480.webp";
 const THUMBNAIL_TMP_RE = /^\..+\.thumb480\.webp\.[^/\\]+\.tmp$/;
 
@@ -75,11 +76,13 @@ function screenshotKey(agent: string, key: string): string {
 function fileKey(agent: string, key: string): string {
   return `file:${agent}:${key}`;
 }
-function normalizeUploadedMime(fileName: string, rawHeader: string | undefined): string {
-  const declared = (rawHeader ?? "").split(";")[0]!.trim().toLowerCase();
-  const validDeclared = declared && MIME_TYPE_RE.test(declared) ? declared : "";
-  if (validDeclared && validDeclared !== "application/octet-stream") return validDeclared;
-  return nativeAttachmentMimeType(extname(fileName));
+function parseDeclaredContentLength(rawHeader: string | string[] | undefined): number | null {
+  const value = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
 }
 function asciiFallbackFilename(fileName: string): string {
   const safe = fileName
@@ -491,12 +494,24 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       const key = screenshot ? screenshotKey(gatewayAgent(), suppliedKey) : gatewayFile ? fileKey(gatewayAgent(), suppliedKey) : suppliedKey;
       let mime = isImage
         ? (req.headers["content-type"] ?? "application/octet-stream").split(";")[0]!.trim().toLowerCase()
-        : normalizeUploadedMime(fileName, req.headers["content-type"]);
+        : normalizeUploadedAttachmentMime(fileName, req.headers["content-type"]);
       if (isImage && !IMAGES.has(mime)) fail(415, "unsupported content_type");
-      const maxBytes = isImage || IMAGES.has(mime) ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+      const maxBytes = isImage ? MAX_IMAGE_BYTES : resolveAttachmentUploadByteLimit(fileName, mime);
+      const declaredBytes = parseDeclaredContentLength(req.headers["content-length"]);
+      if (declaredBytes !== null) {
+        if (declaredBytes > maxBytes) fail(413, "attachment too large");
+        if (declaredBytes === 0) fail(400, "empty attachment");
+      }
       const owner = p.kind === "gateway" ? p.owner_id : p.id;
       ctx.identity.rateLimit(`upload:${owner}`, 30, 60);
-      if ((slots.get(owner) ?? 0) >= 2) fail(429, "too many concurrent uploads");
+      if ((slots.get(owner) ?? 0) >= MAX_CONCURRENT_ATTACHMENT_UPLOADS) {
+        reply.header?.("Retry-After", String(CONCURRENT_UPLOAD_RETRY_AFTER_SECONDS));
+        throw Object.assign(new Error("too many concurrent uploads"), {
+          statusCode: 429,
+          detail: "too many concurrent uploads",
+          retry_after: CONCURRENT_UPLOAD_RETRY_AFTER_SECONDS,
+        });
+      }
       slots.set(owner, (slots.get(owner) ?? 0) + 1);
       const storage = randomUUID().replaceAll("-", ""),
         temporary = join(directory, `.${storage}.tmp`),

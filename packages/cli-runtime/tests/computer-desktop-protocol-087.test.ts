@@ -117,6 +117,7 @@ describe('feat-1218: DesktopBackend 0.87.0 extended actions, safety boundaries, 
     const dir = makeTmp();
     const sysExe = join(dir, 'cua-driver.exe');
     writeFileSync(sysExe, 'MZ');
+    writeFileSync(join(dir, 'cua-driver-uia.exe'), 'MZ-uia');
     process.env.CREWDEN_SYSTEM_CUA_DRIVER_EXE = sysExe;
 
     setDesktopDriverHooksForTest({

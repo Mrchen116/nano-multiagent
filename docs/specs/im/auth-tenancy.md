@@ -180,7 +180,7 @@
 
 ### Requirement: 数据面按登录身份、聊天成员与资源管理归属确定访问
 
-普通真人请求中，除 `/im/v1/auth/*` 外,所有数据面路由(`me` / conversations / messages / agents / nodes 等)要求合法 Bearer access token 和有效团队成员账号（`active`），待审批、已拒绝或已停用账号返回 `403 company_membership_required`;缺失或非法 token 返回 401。默认聊天列表按成员关系及双方 Agent owner 的只读观察资格；详情、消息、历史与受保护附件核对会话可见范围：有效团队成员可读公开群，私密群和普通私聊仅成员可读；恰含两个可协作 Agent 的私聊允许双方有效真人 owner 只读观察；一个 PA 与一个真人的私聊允许该 PA 主人按 [personal-agent](personal-agent.md) 只读观察，无资格返回 404；写入还须未解散会话的成员资格，且一对一对象为他人「私有」Agent 或当前无共同未解散私密群的他人「项目级」Agent 时禁止写入；Agent／Gateway 配置保持 owner 管理归属。联系人目录返回本人及本人名下全部可用助手，有效团队成员还可按 [统一权限矩阵](auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核) 发现其他有效团队成员、其设为「团队公开」的普通 Agent 与已激活 PA、以及与查看者共同处于至少一个未解散私密群的「项目级」普通 Agent（隐藏他人「私有」助手及圈外「项目级」助手）；全局 Agent Work 的完整读取以 [agent-work](agent-work.md) 为准，不因此放开原聊天或管理操作。Gateway 机器数据入口另接受绑定当前已注册连接的运行凭据，范围见 [gateway-relay](gateway-relay.md)，不能用于真人账号／配置管理。请求主体身份取自服务端验证的 token,不接受 `?user_id=` 之类的查询参数作为信任锚。
+普通真人请求中，除 `/im/v1/auth/*` 外,所有数据面路由(`me` / conversations / messages / agents / nodes 等)要求合法 Bearer access token 和有效团队成员账号（`active`），待审批、已拒绝或已停用账号返回 `403 company_membership_required`;缺失或非法 token 返回 401。默认聊天列表按成员关系及 Agent 主人的只读观察资格；详情、消息、历史与受保护附件核对会话可见范围：有效团队成员可读公开群，私密群和普通私聊仅成员可读；恰含两个可协作 Agent 的私聊允许双方有效真人 owner 只读观察；一个 PA 与一个真人的私聊允许该 PA 主人按 [personal-agent](personal-agent.md) 只读观察；站内真人与非 PA 全局 Agent 私聊时，该 Agent 的有效主人可只读观察，无资格返回 404；写入还须未解散会话的成员资格，且一对一对象为他人「私有」Agent 或当前无共同未解散私密群的他人「项目级」Agent 时禁止写入；Agent／Gateway 配置保持 owner 管理归属。联系人目录返回本人及本人名下全部可用助手，有效团队成员还可按 [统一权限矩阵](auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核) 发现其他有效团队成员、其设为「团队公开」的普通 Agent 与已激活 PA、以及与查看者共同处于至少一个未解散私密群的「项目级」普通 Agent（隐藏他人「私有」助手及圈外「项目级」助手）；全局 Agent Work 的完整读取以 [agent-work](agent-work.md) 为准，不因此放开原聊天或管理操作。Gateway 机器数据入口另接受绑定当前已注册连接的运行凭据，范围见 [gateway-relay](gateway-relay.md)，不能用于真人账号／配置管理。请求主体身份取自服务端验证的 token,不接受 `?user_id=` 之类的查询参数作为信任锚。
 
 #### Scenario: 无 token 的数据面请求返回 401
 - **WHEN** 浏览器前端未带 Bearer 调 `GET /im/v1/me` / `/im/v1/conversations` / `/im/v1/agents` / `/im/v1/nodes`
@@ -295,7 +295,12 @@ Web 原 `/settings/policies` 路由不再渲染 6 个不生效的占位策略预
 - **WHEN** 用户发送消息后改变时区或重试同一幂等发送
 - **THEN** 原消息保留创建时的发生时间和时区，不因当前账号时区改变而重写。
 
-### Requirement: 双方 Agent owner 对协作私聊有只读观察权
+### Requirement: Agent 主人对协作私聊有只读观察权
+
+#### Scenario: 他人与我的全局 Agent 私聊
+- **WHEN** 有效主人访问其他站内真人与自己名下可用全局 Agent 的一对一聊天
+- **THEN** 可读取已有及新增消息、搜索结果与受保护附件。收紧协作范围不取消主人回查资格，失去有效归属或访问资格后不再按此规则放行。该规则不覆盖单线程助手、外部渠道影子会话或交接时已隔离的原主人私聊。
+- **AND** 不新增成员、发言或上传权限，不将观察视为主人参与，不扩大个人助手可读取的来源。主人本人参与的直聊按成员权限处理。
 
 #### Scenario: 有效 owner 读取
 - **WHEN** 两个 Agent 的有效 owner 查看其私聊
@@ -311,7 +316,7 @@ Web 原 `/settings/policies` 路由不再渲染 6 个不生效的占位策略预
 
 ### Requirement: 实例能力发现驱动多端认证与找回入口
 
-IM SHALL 提供公开的认证能力发现入口（`GET /im/v1/auth/config`），向 Web 与原生客户端声明团队名称（`team_name`）、团队欢迎简介（`team_welcome_note`，可由管理员在团队设置中自定义或由非 Solo 中心服环境变量 `IM_TEAM_WELCOME_NOTE` 预设）、是否开启公开申请（`public_application_enabled`）、当前有效准入模式（`admission_mode`: `invite_only | approval_required | open_instant`）、是否已触发开放加入容量降级（`open_join_capacity_reached`）、已启用第三方登录列表、邮箱验证开关、找回密码模式与是否需要首次管理员初始化（`setup_required`）；普通用户界面 SHALL NOT 暴露服务器运维命令，且不向未登录访客暴露精确成员数或成员列表。
+IM SHALL 提供公开的认证能力发现入口（`GET /im/v1/auth/config`），向 Web 与原生客户端声明团队名称（`team_name`）、团队欢迎简介（`team_welcome_note`，可由管理员在团队设置中自定义或由非 Solo 中心服环境变量 `IM_TEAM_WELCOME_NOTE` 预设）、是否开启公开申请（`public_application_enabled`）、当前有效准入模式（`admission_mode`: `invite_only | approval_required | open_instant`）、是否已触发开放加入容量降级（`open_join_capacity_reached`）、已启用第三方登录列表、是否支持桌面端外部浏览器 OAuth 中继（`desktop_oauth_supported: true`，`GET /im/v1/me/security` 亦同步声明）、邮箱验证开关、找回密码模式与是否需要首次管理员初始化（`setup_required`）；普通用户界面 SHALL NOT 暴露服务器运维命令，且不向未登录访客暴露精确成员数或成员列表。
 
 #### Scenario: 完整托管实例与零配置自部署实例返回准确能力
 - **WHEN** 客户端读取 `GET /im/v1/auth/config`
@@ -325,13 +330,14 @@ IM SHALL 提供公开的认证能力发现入口（`GET /im/v1/auth/config`）�
 
 ### Requirement: Google 与 GitHub 第三方登录及已验证邮箱安全关联
 
-当实例启用 Google 或 GitHub 登录时，IM SHALL 通过服务端中转 OAuth 流程与限时一次性短码交换支持 Web 与原生 iPhone 登录，严格校验客户端模式绑定，并以双方已验证邮箱为自动关联前提。
+当实例启用 Google 或 GitHub 登录时，IM SHALL 通过服务端中转 OAuth 流程与限时一次性短码交换支持 Web、原生 iPhone 与 Desktop（macOS / Windows 外部浏览器中继）登录及账号绑定，严格校验客户端模式绑定，并以双方已验证邮箱为自动关联前提。
 
 #### Scenario: 新老用户通过 Google / GitHub 登录并经一次性短码换取会话
 - **GIVEN** 实例已启用 Google 或 GitHub 登录
-- **WHEN** 用户在 Web 或原生 iPhone 发起授权并在提供商确认
-- **THEN** 服务端校验一次性 state（Web 同时校验端口隔离的短时同站 nonce Cookie）后生成 30 秒单次有效短码并回跳客户端；客户端经 `POST /im/v1/auth/oauth/exchange` 换取会话（Web 端强制浏览器模式并写稳定 HttpOnly Cookie，iOS 端强制非浏览器模式得 JSON 令牌对），长效令牌不出现在 URL 中
-- **AND** 新用户按团队加入方式自动创建账号（含可用用户名与显示名；携带有效邀请时直接成为有效成员，团队开启公开申请时成为待审批申请人，否则拒绝且不建号），老用户直接回到原账号；重复使用、跨端混用或过期的短码被拒绝
+- **WHEN** 用户在 Web、原生 iPhone 或 Desktop（经系统浏览器携带 `client=desktop` 与 16–128 位 URL 安全 `desktop_nonce`）发起授权并在提供商确认
+- **THEN** 服务端校验一次性 state（Web 同时校验端口隔离的短时同站 nonce Cookie；Desktop 强校验并原样回传 `desktop_nonce` 且不写 Cookie）后生成 30 秒单次有效短码并回跳客户端（Web 落至 `/auth/oauth/complete#code=...`，iOS 回跳 `crewden://auth/callback?code=...`，Desktop 回跳 `crewden-desktop://auth/callback?code=...&origin=<public_origin>&desktop_nonce=<nonce>`）；客户端经 `POST /im/v1/auth/oauth/exchange` 换取会话（Web 端强制浏览器模式并写稳定 HttpOnly Cookie，iOS 与 Desktop 端强制非浏览器模式得程序 JSON 令牌对 `{ access_token, refresh_token, user, is_new_user, return_to, lan_im_id? }`），长效令牌不出现在 URL 中
+- **AND** 已登录用户通过 `POST /im/v1/me/oauth/:provider/start` 发起账号绑定时，`client="web"` 要求浏览器模式，`client="ios"` 与 `client="desktop"`（需携带有效 `desktop_nonce`）仅需 Bearer 鉴权且禁止 `X-IM-Session: browser`；Desktop 绑定回调重定向至 `crewden-desktop://auth/link?provider=...&status=linked|error&origin=...&desktop_nonce=...`
+- **AND** 新用户按团队加入方式自动创建账号（含可用用户名与显示名；携带有效邀请时直接成为有效成员，团队开启公开申请时成为待审批申请人，否则拒绝且不建号），老用户直接回到原账号；重复使用、跨端混用或过期的短码被拒绝；若 `desktop` 状态行缺失有效 `desktop_nonce`，防御性回退至 Web 错误页而不构造空 nonce 深链
 
 #### Scenario: 仅对双方已验证邮箱自动关联，拒绝静默合并未验证邮箱与缺失已验证邮箱
 - **GIVEN** 站内已有账号绑定了邮箱 `alice@example.com`

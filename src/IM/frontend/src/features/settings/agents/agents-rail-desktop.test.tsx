@@ -1,13 +1,16 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { testAuthUser } from "../../../test/auth-user";
 import { useAuthStore } from "../../auth/auth-store";
 import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { AGENTS_RAIL_WIDTH_STORAGE_KEY } from "../../../hooks/use-resizable-pane-width";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, vi } from "vitest";
 
-const apiMocks = vi.hoisted(() => ({ listContacts: vi.fn() }));
-vi.mock("../../chat/contacts-api", () => apiMocks);
+const apiMocks = vi.hoisted(() => ({ listContacts: vi.fn(), getPersonalAgent: vi.fn() }));
+vi.mock("../../chat/contacts-api", () => ({ listContacts: apiMocks.listContacts }));
+vi.mock("../../personal-agent/personal-agent-api", () => ({ getPersonalAgent: apiMocks.getPersonalAgent }));
 
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 
@@ -22,8 +25,17 @@ function renderRail(onSelectAgent = vi.fn()) {
   return render(withMemoryRouter(queryClient, <AgentsRailDesktop activeId="agent-one" onSelectAgent={onSelectAgent} />));
 }
 
-beforeEach(() => { window.localStorage.clear(); });
-afterEach(() => { apiMocks.listContacts.mockReset(); useAuthStore.getState().clear(); window.localStorage.clear(); });
+beforeEach(() => {
+  window.localStorage.clear();
+  apiMocks.getPersonalAgent.mockResolvedValue({ binding: null, policy: null, creation: null });
+});
+afterEach(() => {
+  cleanup();
+  apiMocks.listContacts.mockReset();
+  apiMocks.getPersonalAgent.mockReset();
+  useAuthStore.getState().clear();
+  window.localStorage.clear();
+});
 
 it("pairs public Agent manager names with their rows and selects the clicked Agent", async () => {
   apiMocks.listContacts.mockResolvedValue(SAMPLE_AGENTS);
@@ -68,4 +80,41 @@ it("remains a desktop-only rail and defaults to 280px with a draggable splitter"
   fireEvent.doubleClick(remountedSplitter);
   expect(remountedRail).toHaveStyle({ width: "280px", flexBasis: "280px" });
   expect(window.localStorage.getItem(AGENTS_RAIL_WIDTH_STORAGE_KEY)).toBe("280");
+});
+
+it("keeps .im-settings-action and PA create CTA self-contained inside the desktop rail without .im-agent-settings", async () => {
+  apiMocks.listContacts.mockResolvedValue([]);
+  apiMocks.getPersonalAgent.mockResolvedValue({ binding: null, policy: null, creation: null });
+
+  const cssText = readFileSync(resolve(__dirname, "agent-settings.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = cssText;
+  document.head.appendChild(styleEl);
+
+  try {
+    renderRail();
+    const rail = await screen.findByTestId("agents-rail-desktop");
+    const createBtn = await within(rail).findByRole("button", { name: "Create personal assistant" });
+
+    // The rail is a sibling of .im-agent-settings rather than a descendant.
+    expect(createBtn.closest(".im-agent-settings")).toBeNull();
+    expect(createBtn.closest(".im-agent-settings-rail")).toBe(rail);
+    expect(createBtn).toHaveClass("im-settings-action", "agents-pa-create-btn");
+
+    const computed = window.getComputedStyle(createBtn);
+    expect(computed.display).toBe("inline-flex");
+    expect(computed.padding).toBe("5px 11px");
+    expect(computed.minHeight).toBe("32px");
+    expect(computed.fontSize).toBe("13px");
+    expect(computed.lineHeight).toBe("20px");
+    expect(computed.borderRadius).toBe("6px");
+
+    // Guard against re-introducing ancestor-scoped .im-settings-action geometry or unguarded row outline resets.
+    expect(cssText).not.toMatch(/\.im-agent-settings\s+:is\(\.im-btn,\s*\.im-settings-action\)/);
+    expect(cssText).toMatch(/\.im-settings-action:focus-visible\s*\{[^}]*outline:/);
+    expect(cssText).toMatch(/\.im-agent-settings-rail\s+\.agents-pa-section:not\(\.agents-pa-create-card\)\s*>\s*button/);
+    expect(cssText).toMatch(/\.im-settings-action\.im-settings-action-primary\s*\{/);
+  } finally {
+    styleEl.remove();
+  }
 });

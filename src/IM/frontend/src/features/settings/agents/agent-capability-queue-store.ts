@@ -9,12 +9,12 @@ import {
   type CapabilityAction,
   type CapabilityDraft,
 } from "@nano/product-contracts/capabilities";
+import { formatAgentConfigError, formatAgentConfigRequestError, type AgentConfigErrorRecoveryAction } from "./agent-config-errors";
 import { normalizedAgentFields } from "./agent-draft-fields";
 import { useAgentConfigToastStore } from "./agent-config-toast-store";
 import { capabilityCatalog } from "./capability-editor";
 import {
   AgentConfigRequestError,
-  getAgentConfigRequestDetail,
   getAgentDetailState,
   isConfigApplyPendingError,
   updateAgentConfig,
@@ -26,6 +26,7 @@ import {
 export type CapabilityQueuePhase = "queued" | "applying" | "waiting_idle" | "verifying" | "error";
 
 export interface CapabilityQueueItem {
+  itemId: string;
   targetKey: string;
   kind: "feature" | "tool" | "skill";
   name: string;
@@ -37,6 +38,8 @@ export interface CapabilityQueueItem {
   operationId?: string;
   baseVersion?: number;
   message?: string;
+  diagnostic?: string;
+  recoveryAction?: AgentConfigErrorRecoveryAction;
 }
 
 interface AgentQueueRuntime {
@@ -90,6 +93,7 @@ interface AgentQueueStoreState {
 }
 
 const BUSY_REVEAL_DELAY_MS = 1500;
+let nextQueueItemSeq = 1;
 const runtimes = new Map<string, AgentQueueRuntime>();
 const busyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -284,7 +288,7 @@ async function drainAgentQueue(agentId: string): Promise<void> {
     itemsByAgent: {
       ...state.itemsByAgent,
       [agentId]: (state.itemsByAgent[agentId] ?? []).map(entry =>
-        entry === item ? { ...entry, phase: "applying", baseVersion: base.profile_version } : entry,
+        entry.itemId === item.itemId ? { ...entry, phase: "applying", baseVersion: base.profile_version } : entry,
       ),
     },
   }));
@@ -327,7 +331,9 @@ async function drainAgentQueue(agentId: string): Promise<void> {
       itemsByAgent: {
         ...state.itemsByAgent,
         [agentId]: (state.itemsByAgent[agentId] ?? []).filter(
-          entry => !(entry.targetKey === item.targetKey && (entry.phase === "applying" || entry.phase === "error")),
+          entry =>
+            entry.itemId !== item.itemId &&
+            !(entry.targetKey === item.targetKey && entry.phase === "error"),
         ),
       },
     }));
@@ -349,7 +355,7 @@ async function drainAgentQueue(agentId: string): Promise<void> {
         itemsByAgent: {
           ...state.itemsByAgent,
           [agentId]: (state.itemsByAgent[agentId] ?? []).map(entry => {
-            if (entry.targetKey === item.targetKey && entry.phase === "applying") {
+            if (entry.itemId === item.itemId) {
               return belongsToItem
                 ? { ...entry, phase: "waiting_idle", showBusy: true, operationId }
                 : { ...entry, phase: "queued", showBusy: true };
@@ -370,33 +376,48 @@ async function drainAgentQueue(agentId: string): Promise<void> {
       });
       if (rt.serverBase) rt.onStateChanged?.(rt.serverBase);
     } else if (error instanceof AgentConfigRequestError) {
-      const handledBlocks = rt.onBlocksRejected?.(error) ?? false;
-      if (handledBlocks) {
+      const hasNewerQueued = (useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? []).some(
+        entry => entry.targetKey === item.targetKey && entry.phase === "queued" && entry.itemId !== item.itemId,
+      );
+      if (hasNewerQueued) {
+        // User already superseded this switch while in flight; silently discard the stale failure and drain latest choice.
         useAgentCapabilityQueueStore.setState(state => ({
           itemsByAgent: {
             ...state.itemsByAgent,
-            [agentId]: (state.itemsByAgent[agentId] ?? []).filter(
-              entry => !(entry.targetKey === item.targetKey && entry.phase === "applying"),
-            ),
+            [agentId]: (state.itemsByAgent[agentId] ?? []).filter(entry => entry.itemId !== item.itemId),
           },
         }));
       } else {
-        const nodeLabel = base.node_name ?? capabilities.node_name ?? base.node_id ?? "";
-        const friendlyMessage = error.code === "agent_node_offline"
-          ? (rt.zh ? `${nodeLabel || "运行电脑"} 当前离线，暂无法生效` : `${nodeLabel || "Computer"} is offline`)
-          : error.code === "catalog_timeout" || error.code === "catalog_busy"
-            ? (rt.zh ? "电脑响应较慢，本次修改未生效" : "Computer did not respond in time")
-            : getAgentConfigRequestDetail(error);
-        useAgentCapabilityQueueStore.setState(state => ({
-          itemsByAgent: {
-            ...state.itemsByAgent,
-            [agentId]: (state.itemsByAgent[agentId] ?? []).map(entry =>
-              entry.targetKey === item.targetKey && entry.phase === "applying"
-                ? { ...entry, phase: "error", showBusy: true, operationId: undefined, message: friendlyMessage }
-                : entry,
-            ),
-          },
-        }));
+        const handledBlocks = rt.onBlocksRejected?.(error) ?? false;
+        if (handledBlocks) {
+          useAgentCapabilityQueueStore.setState(state => ({
+            itemsByAgent: {
+              ...state.itemsByAgent,
+              [agentId]: (state.itemsByAgent[agentId] ?? []).filter(entry => entry.itemId !== item.itemId),
+            },
+          }));
+        } else {
+          const nodeLabel = base.node_name ?? capabilities.node_name ?? base.node_id ?? "";
+          const formatted = formatAgentConfigRequestError(error, rt.zh, nodeLabel);
+          useAgentCapabilityQueueStore.setState(state => ({
+            itemsByAgent: {
+              ...state.itemsByAgent,
+              [agentId]: (state.itemsByAgent[agentId] ?? []).map(entry =>
+                entry.itemId === item.itemId
+                  ? {
+                      ...entry,
+                      phase: "error",
+                      showBusy: true,
+                      operationId: undefined,
+                      message: formatted.summary,
+                      diagnostic: formatted.diagnostic,
+                      recoveryAction: formatted.recoveryAction,
+                    }
+                  : entry,
+              ),
+            },
+          }));
+        }
       }
       if (rt.serverBase) rt.onStateChanged?.(rt.serverBase);
     } else {
@@ -405,7 +426,7 @@ async function drainAgentQueue(agentId: string): Promise<void> {
         itemsByAgent: {
           ...state.itemsByAgent,
           [agentId]: (state.itemsByAgent[agentId] ?? []).map(entry =>
-            entry.targetKey === item.targetKey && entry.phase === "applying"
+            entry.itemId === item.itemId
               ? { ...entry, phase: "verifying", showBusy: true }
               : entry,
           ),
@@ -478,15 +499,18 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
     const rt = getRuntime(agentId);
     const targetKey = `${primary.kind}:${primary.name}`;
     const existing = get().itemsByAgent[agentId] ?? [];
-    const hasWaiting = existing.some(entry => entry.phase === "waiting_idle" || entry.phase === "verifying") || rt.blockedByForeignPending;
+    const hasInFlight = existing.some(
+      entry => entry.phase === "applying" || entry.phase === "waiting_idle" || entry.phase === "verifying",
+    ) || rt.blockedByForeignPending;
     const nextEntry: CapabilityQueueItem = {
+      itemId: `cap-${nextQueueItemSeq++}`,
       targetKey,
       kind: primary.kind,
       name: primary.name,
       desiredEnabled: primary.enabled,
       actions,
       phase: "queued",
-      showBusy: hasWaiting,
+      showBusy: hasInFlight,
     };
 
     const updated: CapabilityQueueItem[] = [];
@@ -546,6 +570,10 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
     const settledKeys = new Set<string>();
     const nextList: CapabilityQueueItem[] = [];
 
+    const queuedKeys = new Set(
+      existing.filter(entry => entry.phase === "queued").map(entry => entry.targetKey),
+    );
+
     for (const entry of existing) {
       if (entry.phase === "waiting_idle") {
         if (pendingOperation) {
@@ -553,18 +581,35 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
           continue;
         }
         changed = true;
+        // If user already superseded this switch while waiting, drop the old item silently (whether applied or failed)
+        // so the newer queued choice never snaps back or flashes a stale error.
+        if (queuedKeys.has(entry.targetKey)) {
+          continue;
+        }
         const settled = entry.operationId ? outcomes[entry.operationId] : undefined;
         const applied = configMatchesItem(confirmed, entry, rt.capabilities, rt.personal);
         if (applied && settled?.status !== "rejected") {
           settledKeys.add(entry.targetKey);
           continue;
         }
+        const formatted = settled?.status === "rejected"
+          ? formatAgentConfigError({
+              code: settled.errorCode,
+              detail: settled.message,
+              zh: rt.zh,
+              nodeName: confirmed.node_name ?? confirmed.node_id,
+            })
+          : {
+              summary: rt.zh ? "本次修改未生效，可重试或取消" : "Change did not take effect. Retry or cancel.",
+            };
         nextList.push({
           ...entry,
           phase: "error",
           showBusy: true,
           operationId: undefined,
-          message: settled?.message || (rt.zh ? "本次修改未生效，可重试或取消" : "Change did not take effect. Retry or cancel."),
+          message: formatted.summary,
+          diagnostic: formatted.diagnostic,
+          recoveryAction: formatted.recoveryAction,
         });
         continue;
       }
@@ -588,6 +633,9 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
           continue;
         }
         changed = true;
+        if (queuedKeys.has(entry.targetKey)) {
+          continue;
+        }
         if (configMatchesItem(confirmed, entry, rt.capabilities, rt.personal)) {
           settledKeys.add(entry.targetKey);
           continue;

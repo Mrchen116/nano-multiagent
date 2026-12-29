@@ -507,7 +507,7 @@ export class EventSourceProposals {
       this.publishResolved(expired);
       fail(409, { code: 'proposal_expired', message: '该确认卡片已过期，请让助手重新发起。' });
     }
-    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', profile.agent_id)) {
+    if (one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", profile.agent_id)) {
       fail(409, 'agent_deletion_requested');
     }
     requireSettingsNodeOnline(this.ctx, profile);

@@ -119,7 +119,7 @@ export class DesktopApiError extends Error {
 
 type HostRequest<Result> = {path: string; init: RequestInit; response: {parse(value: unknown): Result}};
 
-async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>, options?: Pick<RequestInit, "cache" | "keepalive">): Promise<Result> {
+export async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>, options?: Pick<RequestInit, "cache" | "keepalive">): Promise<Result> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -137,7 +137,7 @@ async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>
   return response.parse(await res.json());
 }
 
-async function authedDesktopJson<Result>(
+export async function authedDesktopJson<Result>(
   {path, init, response}: HostRequest<Result>,
   signal?: AbortSignal,
 ): Promise<Result> {

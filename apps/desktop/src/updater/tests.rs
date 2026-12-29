@@ -163,7 +163,7 @@ fn sample_manifest(platform: &str, pkg: &str, inst_name: &str, shell_protocol: u
 fn validates_manifests_and_classifies_hot_bundle_vs_installer_across_platforms() {
     assert_eq!(
         CURRENT_DESKTOP_SHELL_PROTOCOL,
-        if cfg!(target_os = "windows") { 15 } else { 14 }
+        if cfg!(target_os = "windows") { 16 } else { 15 }
     );
     let trusted = TrustedReleaseConfig::default();
     let mac_v1 = sample_manifest("desktop-darwin-arm64", "desktop-darwin-arm64.json", "Crewden-Desktop-arm64.dmg", CURRENT_DESKTOP_SHELL_PROTOCOL);

@@ -15,7 +15,7 @@ import { NodeRpc } from './node-rpc.js';
 import { decodeNodeResult, isRecord } from './node-rpc-values.js';
 import { configurationOperations } from './configuration-assembly.js';
 import type { AgentConfigUpdatedEvent } from './control.js';
-import { reportAgentDeletion, requireDeletionOperation } from './agent-deletion.js';
+import { reportAgentDeletion, reportOrphanIncompleteDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
 import { accountEnabled, ownerAccount, agentAvailable } from './identity.js';
@@ -430,6 +430,11 @@ export class Gateway {
     if (type === 'agent.deletion.report') {
       if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
       reportAgentDeletion(this.ctx, requireDeletionOperation(this.ctx, c, p), p);
+      return ack();
+    }
+    if (type === 'agent.deletion.orphan_incomplete') {
+      if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
+      reportOrphanIncompleteDeletion(this.ctx, c, p);
       return ack();
     }
     if (type === 'agent.lifecycle.report') {
