@@ -375,7 +375,7 @@ export class Messaging {
       const agent = agentId
         ? one(
             this.db,
-            "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0",
+            "SELECT agent_id,owner_id,node_id,is_stale,space_id,collaboration_scope FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0",
             agentId,
             principal.node_id,
             principal.owner_id,
@@ -1436,7 +1436,7 @@ export class Messaging {
     };
     const {m, relays} = staged ? insert() : transaction(this.db, insert);
     if (staged) return () => {
-      this.publishMessages([m], {deferDelivery:true});
+      this.publishMessages([m], {deferDelivery:true, useInserted:true});
       return m;
     };
     return () => {
@@ -1877,13 +1877,13 @@ export class Messaging {
     return this.records.senderView(updatedMessage ?? existingMsg, String(viewer.id));
   }
   /** Publish committed system messages and attempt their already durable relay rows. */
-  publishMessages(messages: ChatMessage[], options: {deferDelivery?: boolean} = {}) {
+  publishMessages(messages: ChatMessage[], options: {deferDelivery?: boolean; useInserted?: boolean} = {}) {
     let delivered = false;
     for (const m of messages) {
       const e = this.records.createdEvent(m.id);
       this.ctx.usageFacts?.message({event_type:e.event_type,message_id:m.id,data:m,created_at:e.created_at});
       const data = JSON.parse(e.payload_json);
-      this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...this.message(m.id),message_id:m.id,event_id:e.event_id}});
+      this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...(options.useInserted ? m : this.message(m.id)),message_id:m.id,event_id:e.event_id}});
       const unhidden = this.records.takeDeferredUnhidden(m.id);
       if (unhidden) this.publishUnhidden(unhidden.conversationId, unhidden.userIds);
       this.wakePersonalEvent(e.event_id);

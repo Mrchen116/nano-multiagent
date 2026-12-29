@@ -115,6 +115,11 @@ const managerByOwner = "FROM users WHERE owner_id=? AND username NOT LIKE 'agent
 export function ownerAccount(db: DatabaseSync, owner: string): Row | undefined {
   return one(db,"SELECT * " + managerByOwner,owner);
 }
+
+/** Check a runtime owner without loading credentials or the full user profile. */
+export function ownerEnabled(db: DatabaseSync, owner: string): boolean {
+  return accountEnabled(one(db, "SELECT membership_status " + managerByOwner, owner));
+}
 /** A runtime actor stays inside its fixed scope, including after owner approval. */
 export function agentAvailable(db: DatabaseSync, profile: Row | undefined): boolean {
   return !!profile && !profile.is_stale && canAccessSpace(one(db,"SELECT membership_status " + managerByOwner,profile.owner_id), profile.space_id);

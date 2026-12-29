@@ -18,7 +18,7 @@ import type { AgentConfigUpdatedEvent } from './control.js';
 import { reportAgentDeletion, reportOrphanIncompleteDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
-import { accountEnabled, ownerAccount, agentAvailable } from './identity.js';
+import { ownerEnabled, agentAvailable } from './identity.js';
 import { isTrustedBrowserOrigin } from './server.js';
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
@@ -114,7 +114,7 @@ export class Gateway {
         ctx.usageFacts?.chatEnd(agent, message, outcome, error, elapsed),
       workerPermissions: ctx.messaging?.workerPermissions,
       requireAgent: (connection, id) => {
-        const agent = this.requireAgent(connection, id);
+        const agent = this.requireAgent(connection, id, 'stream');
         return { agent_id: agent.agent_id, work_mode: agent.work_mode };
       },
       requirePersonalConversation: (agentId, cid) => {
@@ -195,7 +195,7 @@ export class Gateway {
       !!r &&
       r.owner_id === c.owner_id &&
       r.node_epoch === c.node_epoch &&
-      accountEnabled(ownerAccount(this.ctx.db, r.owner_id))
+      ownerEnabled(this.ctx.db, r.owner_id)
     );
   }
   write(socket: WebSocket, frame: Row) {
@@ -625,10 +625,11 @@ export class Gateway {
     if (type === 'agent.config.boundary') return ack(recordConfigBoundary(this, c, p));
     fail(400, 'unsupported_message_type');
   }
-  requireAgent(c: Connection, id: string): Row {
+  requireAgent(c: Connection, id: string, projection: 'stream' | 'full' = 'full'): Row {
+    const fields = projection === 'stream' ? 'agent_id,work_mode,space_id,is_stale,owner_id' : '*';
     const a = one(
       this.ctx.db,
-      'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0',
+      `SELECT ${fields} FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0`,
       id,
       c.node_id,
       c.owner_id,

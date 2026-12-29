@@ -8,7 +8,7 @@ type Pending = {
 
 const MAX_BYTES = 512 * 1024;
 const MAX_WRITES = 64;
-const WINDOW_MS = 16;
+const WINDOW_MS = 6;
 
 /** Bound the number of independent writers sharing one WAL sync. Never await inside the transaction. */
 export class ChatCommits {

@@ -23,7 +23,7 @@ export function qualifiedUser(db: DatabaseSync, userId: string): Row | undefined
   return user;
 }
 
-const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,c.external_source,u.id user_id,u.username,
+const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,c.external_source,u.id user_id,u.username,u.membership_status,
     ${humanUserSql()} AS is_human,a.work_mode,
     a.agent_id,a.owner_id,a.space_id,a.collaboration_scope,a.is_stale,b.owner_user_id pa_owner
   FROM conversation_participants p JOIN conversations c ON c.id=p.conversation_id JOIN users u ON u.id=p.user_id
@@ -220,19 +220,24 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, 
 export function conversationReaderIds(db: DatabaseSync, id: string, candidates?: Pick<ReadonlySet<string>, 'has'>): string[] {
   const c = one(db,'SELECT id,type,space_id,visibility,external_source,external_chat_id,config_agent_id,owner_id FROM conversations WHERE id=?',id);
   if (!c) return [];
-  const members = all(db, `SELECT u.id,u.username,u.owner_id,u.membership_status
-    FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?`, id);
+  // Direct-message observer eligibility depends on exactly these two participants.
+  // Read both roles from one snapshot instead of joining membership twice per delta.
+  const direct = c.type === 'direct';
+  const members = direct
+    ? all(db, `${observerParticipants} WHERE p.conversation_id=?`, id)
+    : all(db, `SELECT u.id user_id,u.username,u.membership_status
+        FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?`, id);
   const readers = new Set<string>();
   for (const member of members) {
-    if (candidates && !candidates.has(member.id)) continue;
+    if (candidates && !candidates.has(member.user_id)) continue;
     if (member.username.startsWith('agent:')) {
       const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', member.username.slice(6));
-      if (canAgentAccessConversation(db, profile, c)) readers.add(member.id);
+      if (canAgentAccessConversation(db, profile, c)) readers.add(member.user_id);
     } else if (currentActorCanAccess(db,member,c.space_id)) {
-      readers.add(member.id);
+      readers.add(member.user_id);
     }
   }
-  const missingOwners = directAgentOwners(db, c).filter(
+  const missingOwners = (direct ? observerOwners(db, members, c.space_id) : []).filter(
     uid => !readers.has(uid) && (!candidates || candidates.has(uid)),
   );
   if (missingOwners.length) {

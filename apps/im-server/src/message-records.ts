@@ -698,8 +698,7 @@ export class MessageRecords {
     const id = randomUUID().replaceAll("-", "");
     const at = extra.created_at ?? now();
     const sourceAgent=type==='agent'?(prepared(this.db,"SELECT agent_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE u.id=?").get(sender) as MessageAgent|undefined):undefined;
-    const insertResult = this.db
-      .prepare(
+    const insertResult = prepared(this.db,
         `INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,lifecycle_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
@@ -733,8 +732,7 @@ export class MessageRecords {
     if (!extra.thread_root_id) {
       const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
       const stickerPreview = extra.sticker ? formatStickerPreview(extra.sticker, 'zh') : '';
-      this.db
-        .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
+      prepared(this.db,"UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
         .run(sanitizedPreview.slice(0, 120) || stickerPreview || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
     }
     if (extra.sticker) {
@@ -752,8 +750,7 @@ export class MessageRecords {
         extra.provider_facts?.context_only === true,
         id,
       ) ? 1 : 0;
-      this.db
-        .prepare(
+      prepared(this.db,
           "UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND (user_id!=? OR ?=1)",
         )
         .run(cId, sender, externalPeer);
