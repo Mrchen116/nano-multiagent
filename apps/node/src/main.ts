@@ -50,6 +50,7 @@ import {
   type ProductCalls,
 } from './runtime-product-bridge.js';
 import { createChannelHost } from './channel-host.js';
+import { bindStageLocalPlugin } from './event-plugin-artifacts.js';
 import { prepareConfiguredAgents, createAgentConfiguration } from './agent-configuration-service.js';
 import { createAgentLifecycle } from './agent-lifecycle-host.js';
 import { createLocalNodeService } from './local-node-service.js';
@@ -368,7 +369,14 @@ paRuntime = assemblePersonalAssistantRuntime({
   drain: async (sessionId) => {
     await Promise.allSettled([...productCalls.values()].filter((c) => c.sessionId === sessionId).map((c) => c.promise));
   },
-  eventSources: { eventInbox, managedEventSources },
+  eventSources: {
+    eventInbox,
+    managedEventSources,
+    stageLocalPlugin: bindStageLocalPlugin(
+      (agentId) => agents.find((a) => a.agentId === agentId)?.agentHome ?? join(home, 'agents', agentId),
+      { ...process.env, ...env },
+    ),
+  },
   proactive: {
     available: (agentId) =>
       !stopping &&

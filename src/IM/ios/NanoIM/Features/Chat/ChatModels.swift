@@ -482,6 +482,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?
+    var event_source_service_card: ChatEventSourceServiceCard?
     var credential_requests: [ChatCredentialRequest]?
     var token_usage: JSONValue?
     var elapsed_ms: Double?
@@ -511,15 +512,37 @@ struct ChatEventSourceProposal: Codable, Sendable, Identifiable {
     var proposal_id: String
     var agent_id: String
     var action: String
+    var origin: String?
     var target_source_id: String?
     var source_type: String
     var display_name: String
+    var diagnosis_summary: String?
+    var change_summary: String?
+    var diff_preview: String?
+    var artifact_digest: String?
     var summary_items: [ChatEventSourceProposalItem]
     var status: String
     var expires_at: String
     var resolved_at: String?
     var created_source_id: String?
     var id: String { proposal_id }
+}
+struct ChatEventSourceServiceCard: Codable, Sendable, Identifiable {
+    var card_id: String
+    var card_key: String
+    var agent_id: String
+    var source_id: String
+    var incident_id: String
+    var display_name: String
+    var source_type: String
+    var health_phase: String
+    var reason_code: String
+    var last_success_at: String?
+    var gap_from: String?
+    var gap_to: String?
+    var settings_path: String
+    var updated_at: String
+    var id: String { card_id }
 }
 struct ChatCredentialFieldDescriptor: Codable, Sendable, Identifiable, Hashable {
     var key: String

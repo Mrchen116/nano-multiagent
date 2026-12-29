@@ -606,13 +606,16 @@ export class MessageRecords {
     if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
     const proposals = loaded && !loaded.has_proposals ? [] : this.db.prepare(
-      `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
+      `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id,
+              origin,fault_incident_id,diagnosis_summary,change_summary,diff_preview,artifact_digest
        FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
     ).all(id) as unknown as Array<{
       proposal_id: string; agent_id: string; action: ChatEventSourceProposal['action'];
       target_source_id: string | null; source_type: ChatEventSourceProposal['source_type'];
       display_name: string; summary_items_json: string; status: ChatEventSourceProposal['status'];
       expires_at: string; resolved_at: string | null; created_source_id: string | null;
+      origin: string | null; fault_incident_id: string | null; diagnosis_summary: string | null;
+      change_summary: string | null; diff_preview: string | null; artifact_digest: string | null;
     }>;
     if (proposals.length) {
       result.event_source_proposals = proposals.map(row => ({
@@ -627,7 +630,38 @@ export class MessageRecords {
         expires_at: row.expires_at,
         resolved_at: row.resolved_at,
         created_source_id: row.created_source_id,
+        origin: row.origin === 'fault_repair' ? 'fault_repair' : 'owner_request',
+        fault_incident_id: row.fault_incident_id ?? null,
+        diagnosis_summary: row.diagnosis_summary ?? null,
+        change_summary: row.change_summary ?? null,
+        diff_preview: row.diff_preview ?? null,
+        artifact_digest: row.artifact_digest ?? null,
       }));
+    }
+    const serviceCardRow = m.sender_type === 'system'
+      ? this.db.prepare(
+          `SELECT card_id,card_key,agent_id,source_id,incident_id,display_name,source_type,health_phase,reason_code,
+                  last_success_at,gap_from,gap_to,settings_path,updated_at
+           FROM event_source_service_cards WHERE message_id=? LIMIT 1`,
+        ).get(id) as Record<string, unknown> | undefined
+      : undefined;
+    if (serviceCardRow) {
+      result.event_source_service_card = {
+        card_id: String(serviceCardRow.card_id),
+        card_key: String(serviceCardRow.card_key),
+        agent_id: String(serviceCardRow.agent_id),
+        source_id: String(serviceCardRow.source_id),
+        incident_id: String(serviceCardRow.incident_id),
+        display_name: String(serviceCardRow.display_name),
+        source_type: serviceCardRow.source_type as import('@nano/product-contracts').EventSourceType,
+        health_phase: serviceCardRow.health_phase as 'auth_expired' | 'paused_error' | 'healthy',
+        reason_code: serviceCardRow.reason_code as import('@nano/product-contracts').EventSourceServiceCardReasonCode,
+        last_success_at: (serviceCardRow.last_success_at as string | null) ?? null,
+        gap_from: (serviceCardRow.gap_from as string | null) ?? null,
+        gap_to: (serviceCardRow.gap_to as string | null) ?? null,
+        settings_path: String(serviceCardRow.settings_path),
+        updated_at: String(serviceCardRow.updated_at),
+      };
     }
     const credRows = loaded && !loaded.has_credentials ? [] : this.db.prepare(
       `SELECT r.*, k.key_id AS live_key_id, k.public_key AS live_public_key

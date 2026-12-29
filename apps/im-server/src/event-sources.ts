@@ -179,6 +179,31 @@ export class EventSourceService {
     return profile!;
   }
 
+  /** Whether the connected node advertises managed one-shot poll + artifact support (`event_source_poll_v1`). */
+  nodeSupportsPollV1(nodeId: string): boolean {
+    return this.ctx.gateway.nodes.get(nodeId)?.event_source_poll_v1 === true;
+  }
+
+  /** Whether a source config requires `event_source_poll_v1` on the executing node. */
+  requiresPollV1(sourceType: EventSourceType, config: Record<string, unknown>): boolean {
+    if (sourceType !== 'local_plugin') return false;
+    return (
+      config.poll_interval_seconds !== undefined
+      || config.artifact_digest !== undefined
+      || config.artifact_ref !== undefined
+    );
+  }
+
+  /** Reject managed poll/artifact configs when targeting a legacy node without `event_source_poll_v1`. */
+  assertNodeSupportsConfig(nodeId: string, sourceType: EventSourceType, config: Record<string, unknown>): void {
+    if (this.requiresPollV1(sourceType, config) && !this.nodeSupportsPollV1(nodeId)) {
+      fail(409, {
+        code: 'unsupported_poll_artifact',
+        message: '当前节点版本暂不支持托管单次轮询与不可变受管包，请先升级节点后再启用。',
+      });
+    }
+  }
+
   private view(row: Row): EventSourceView {
     const status = one(this.ctx.db, 'SELECT * FROM agent_event_source_status WHERE source_id=?', row.source_id);
     const config = JSON.parse(row.config_json || '{}');
@@ -186,6 +211,16 @@ export class EventSourceService {
     const defaultState: EventSourceRuntimeState = row.enabled
       ? (sourceType === 'webhook' ? 'running' : (sourceType === 'gmail' && !row.secret_envelope_json ? 'auth_expired' : 'starting'))
       : 'disabled';
+    const runtimeState = (status?.runtime_state as EventSourceRuntimeState | undefined) ?? defaultState;
+    const defaultPhase = runtimeState === 'running'
+      ? 'healthy'
+      : runtimeState === 'error'
+        ? 'paused_error'
+        : runtimeState;
+    let coverageGap = null;
+    if (typeof status?.coverage_gap_json === 'string' && status.coverage_gap_json) {
+      try { coverageGap = JSON.parse(status.coverage_gap_json); } catch { coverageGap = null; }
+    }
     return {
       source_id: row.source_id,
       agent_id: row.agent_id,
@@ -206,11 +241,19 @@ export class EventSourceService {
       created_at: row.created_at,
       updated_at: row.updated_at,
       observed: {
-        runtime_state: (status?.runtime_state as EventSourceRuntimeState | undefined) ?? defaultState,
+        runtime_state: runtimeState,
         observed_revision: Number(status?.observed_revision ?? 0),
+        observed_seq: Number(status?.observed_seq ?? 0),
+        health_phase: status?.health_phase ?? defaultPhase,
         error_code: status?.error_code ?? null,
         error_message: status?.error_message ?? null,
         last_activity_at: status?.last_activity_at ?? null,
+        last_success_at: status?.last_success_at ?? null,
+        covered_through: status?.covered_through ?? null,
+        coverage_gap: coverageGap,
+        incident_id: status?.incident_id ?? null,
+        next_probe_at: status?.next_probe_at ?? null,
+        agent_notified_at: status?.agent_notified_at ?? null,
         rejected_count: Number(status?.rejected_count ?? 0),
         last_rejected_at: status?.last_rejected_at ?? null,
         updated_at: status?.received_at ?? null,
@@ -222,7 +265,7 @@ export class EventSourceService {
     agent_id: string;
     node_id: string;
     node_online: boolean;
-    capabilities: { gmail_oauth_configured: boolean };
+    capabilities: { gmail_oauth_configured: boolean; event_source_poll_v1: boolean };
     sources: EventSourceView[];
   } {
     const rows = all(
@@ -239,7 +282,10 @@ export class EventSourceService {
       agent_id: profile.agent_id,
       node_id: profile.node_id,
       node_online: this.ctx.gateway.nodes.has(profile.node_id),
-      capabilities: { gmail_oauth_configured: gmailOAuthConfigured },
+      capabilities: {
+        gmail_oauth_configured: gmailOAuthConfigured,
+        event_source_poll_v1: this.nodeSupportsPollV1(profile.node_id),
+      },
       sources: rows.map(row => this.view(row)),
     };
   }
@@ -295,24 +341,28 @@ export class EventSourceService {
   private buildManifest(nodeId: string, ownerId: string): EventSourceManifest {
     const head = one(this.ctx.db, 'SELECT manifest_revision FROM event_source_manifest_heads WHERE node_id=?', nodeId);
     const manifestRevision = Number(head?.manifest_revision ?? 0);
+    const supportsPollV1 = this.nodeSupportsPollV1(nodeId);
     const sources: ManagedEventSourceItem[] = all(
       this.ctx.db,
       'SELECT * FROM agent_event_sources WHERE node_id=? AND owner_id=? ORDER BY created_at ASC, source_id ASC',
       nodeId,
       ownerId,
-    ).map(row => ({
-      source_id: row.source_id,
-      node_id: row.node_id,
-      agent_id: row.agent_id,
-      source_type: row.source_type as EventSourceType,
-      display_name: row.display_name,
-      enabled: row.enabled === 1,
-      config: JSON.parse(row.config_json || '{}'),
-      secret_key_id: row.secret_key_id ?? null,
-      secret_envelope: row.secret_envelope_json ? JSON.parse(row.secret_envelope_json) : null,
-      secret_revision: Number(row.secret_revision),
-      source_revision: Number(row.source_revision),
-    }));
+    )
+      .map(row => ({
+        source_id: row.source_id,
+        node_id: row.node_id,
+        agent_id: row.agent_id,
+        source_type: row.source_type as EventSourceType,
+        display_name: row.display_name,
+        enabled: row.enabled === 1,
+        config: JSON.parse(row.config_json || '{}'),
+        secret_key_id: row.secret_key_id ?? null,
+        secret_envelope: row.secret_envelope_json ? JSON.parse(row.secret_envelope_json) : null,
+        secret_revision: Number(row.secret_revision),
+        source_revision: Number(row.source_revision),
+      }))
+      // Protect legacy nodes without event_source_poll_v1 from mis-spawning managed poll packages as stream daemons.
+      .filter(item => supportsPollV1 || !this.requiresPollV1(item.source_type, item.config));
     const removals = all(
       this.ctx.db,
       "SELECT * FROM agent_event_source_removals WHERE node_id=? AND owner_id=? AND apply_state!='applied' AND expires_at>?",
@@ -400,10 +450,8 @@ export class EventSourceService {
     });
   }
 
-  create(
-    profile: Row,
-    input: Row,
-  ): { source: EventSourceView; webhook_token?: string } {
+  /** Execute create inside an active caller transaction (used by single-tx CAS proposal confirm). */
+  createInTransaction(profile: Row, input: Row): { row: Row; webhook_token?: string } {
     const sourceType = String(input.source_type ?? '') as EventSourceType;
     if (!EVENT_SOURCE_TYPES.includes(sourceType)) {
       fail(422, { code: 'unsupported_event_source_type', message: '不支持的事件源类型' });
@@ -413,100 +461,119 @@ export class EventSourceService {
       fail(422, { code: 'invalid_display_name', message: '事件源名称需为 1-80 个字符' });
     }
     const config = validateSourceConfig(sourceType, input.config);
+    this.assertNodeSupportsConfig(profile.node_id, sourceType, config);
     const secret = normalizeSecretMap(input.secret);
     const sourceId = `es_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
     const at = now();
     let webhookToken: string | undefined;
 
-    const row = transaction(this.ctx.db, () => {
-      let secretEnvelopeJson: string | null = null;
-      let secretKeyId: string | null = null;
-      let secretRevision = 0;
-      let tokenHash: string | null = null;
-      let tokenSalt: string | null = null;
-      let tokenPreview: string | null = null;
+    let secretEnvelopeJson: string | null = null;
+    let secretKeyId: string | null = null;
+    let secretRevision = 0;
+    let tokenHash: string | null = null;
+    let tokenSalt: string | null = null;
+    let tokenPreview: string | null = null;
 
-      if (sourceType === 'webhook') {
-        const generated = generateWebhookToken();
-        webhookToken = generated.token;
-        tokenHash = generated.hash;
-        tokenSalt = generated.salt;
-        tokenPreview = generated.preview;
-      } else if (secret && Object.keys(secret).length > 0) {
-        secretRevision = 1;
-        const sealed = this.sealForNode(
-          profile.node_id,
-          profile.owner_id,
-          profile.agent_id,
-          sourceId,
-          sourceType,
-          secretRevision,
-          secret,
-        );
-        secretKeyId = sealed.keyId;
-        secretEnvelopeJson = sealed.envelopeJson;
-      }
+    if (sourceType === 'webhook') {
+      const generated = generateWebhookToken();
+      webhookToken = generated.token;
+      tokenHash = generated.hash;
+      tokenSalt = generated.salt;
+      tokenPreview = generated.preview;
+    } else if (secret && Object.keys(secret).length > 0) {
+      secretRevision = 1;
+      const sealed = this.sealForNode(
+        profile.node_id,
+        profile.owner_id,
+        profile.agent_id,
+        sourceId,
+        sourceType,
+        secretRevision,
+        secret,
+      );
+      secretKeyId = sealed.keyId;
+      secretEnvelopeJson = sealed.envelopeJson;
+    }
 
-      const defaultEnabled = sourceType === 'gmail' && !secretEnvelopeJson ? 0 : 1;
-      const enabled = typeof input.enabled === 'boolean' ? (input.enabled ? 1 : 0) : defaultEnabled;
+    const defaultEnabled = sourceType === 'gmail' && !secretEnvelopeJson ? 0 : 1;
+    const enabled = typeof input.enabled === 'boolean' ? (input.enabled ? 1 : 0) : defaultEnabled;
 
-      this.ctx.db
-        .prepare(
-          `INSERT INTO agent_event_sources(
-            source_id, owner_id, agent_id, node_id, source_type, display_name, enabled,
-            config_json, secret_envelope_json, secret_key_id, secret_revision,
-            webhook_token_hash, webhook_token_salt, webhook_token_preview,
-            source_revision, created_at, updated_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-        )
-        .run(
-          sourceId,
-          profile.owner_id,
-          profile.agent_id,
-          profile.node_id,
-          sourceType,
-          displayName,
-          enabled,
-          JSON.stringify(config),
-          secretEnvelopeJson,
-          secretKeyId,
-          secretRevision,
-          tokenHash,
-          tokenSalt,
-          tokenPreview,
-          at,
-          at,
-        );
+    this.ctx.db
+      .prepare(
+        `INSERT INTO agent_event_sources(
+          source_id, owner_id, agent_id, node_id, source_type, display_name, enabled,
+          config_json, secret_envelope_json, secret_key_id, secret_revision,
+          webhook_token_hash, webhook_token_salt, webhook_token_preview,
+          source_revision, created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+      )
+      .run(
+        sourceId,
+        profile.owner_id,
+        profile.agent_id,
+        profile.node_id,
+        sourceType,
+        displayName,
+        enabled,
+        JSON.stringify(config),
+        secretEnvelopeJson,
+        secretKeyId,
+        secretRevision,
+        tokenHash,
+        tokenSalt,
+        tokenPreview,
+        at,
+        at,
+      );
 
-      const initialState: EventSourceRuntimeState = enabled
-        ? (sourceType === 'webhook' ? 'running' : 'starting')
-        : (sourceType === 'gmail' && !secretEnvelopeJson ? 'auth_expired' : 'disabled');
-      this.ctx.db
-        .prepare(
-          `INSERT INTO agent_event_source_status(
-            source_id, node_id, observed_revision, runtime_incarnation, status_sequence,
-            runtime_state, error_code, error_message, received_at
-          ) VALUES(?,?,1,'',0,?,?,?,?)`,
-        )
-        .run(
-          sourceId,
-          profile.node_id,
-          initialState,
-          sourceType === 'gmail' && !secretEnvelopeJson ? 'oauth_pending' : null,
-          sourceType === 'gmail' && !secretEnvelopeJson ? '尚未完成 Google 授权，请前往授权。' : null,
-          at,
-        );
+    const initialState: EventSourceRuntimeState = enabled
+      ? (sourceType === 'webhook' ? 'running' : 'starting')
+      : (sourceType === 'gmail' && !secretEnvelopeJson ? 'auth_expired' : 'disabled');
+    const initialPhase = initialState === 'running' ? 'healthy' : initialState;
+    this.ctx.db
+      .prepare(
+        `INSERT INTO agent_event_source_status(
+          source_id, node_id, observed_revision, runtime_incarnation, status_sequence,
+          observed_seq, runtime_state, health_phase, error_code, error_message, received_at
+        ) VALUES(?,?,1,'',0,0,?,?,?,?,?)`,
+      )
+      .run(
+        sourceId,
+        profile.node_id,
+        initialState,
+        initialPhase,
+        sourceType === 'gmail' && !secretEnvelopeJson ? 'oauth_pending' : null,
+        sourceType === 'gmail' && !secretEnvelopeJson ? '尚未完成 Google 授权，请前往授权。' : null,
+        at,
+      );
 
-      this.bumpManifestHead(profile.node_id, profile.owner_id);
-      return one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId)!;
-    });
-
-    this.pushManifest(profile.node_id, profile.owner_id);
-    this.broadcastStatusChanged(profile.owner_id, profile.agent_id, sourceId);
-    return { source: this.view(row), ...(webhookToken ? { webhook_token: webhookToken } : {}) };
+    this.bumpManifestHead(profile.node_id, profile.owner_id);
+    const row = one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId)!;
+    return { row, ...(webhookToken ? { webhook_token: webhookToken } : {}) };
   }
 
-  update(profile: Row, sourceId: string, input: Row): { source: EventSourceView } {
+  /** Notify node & connected browsers after a committed in-transaction mutation. */
+  notifyAfterMutation(profile: Row, sourceId: string): void {
+    this.pushManifest(profile.node_id, profile.owner_id);
+    this.broadcastStatusChanged(profile.owner_id, profile.agent_id, sourceId);
+  }
+
+  /** Project a committed DB row to EventSourceView (for callers using InTransaction helpers). */
+  viewRow(row: Row): EventSourceView {
+    return this.view(row);
+  }
+
+  create(
+    profile: Row,
+    input: Row,
+  ): { source: EventSourceView; webhook_token?: string } {
+    const created = transaction(this.ctx.db, () => this.createInTransaction(profile, input));
+    this.notifyAfterMutation(profile, created.row.source_id);
+    return { source: this.view(created.row), ...(created.webhook_token ? { webhook_token: created.webhook_token } : {}) };
+  }
+
+  /** Execute update inside an active caller transaction (used by single-tx CAS proposal confirm). */
+  updateInTransaction(profile: Row, sourceId: string, input: Row): Row {
     const existing = one(
       this.ctx.db,
       'SELECT * FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
@@ -532,6 +599,7 @@ export class EventSourceService {
     const config = input.config !== undefined
       ? validateSourceConfig(sourceType, input.config)
       : JSON.parse(existing.config_json || '{}');
+    this.assertNodeSupportsConfig(profile.node_id, sourceType, config);
     const enabled = typeof input.enabled === 'boolean' ? (input.enabled ? 1 : 0) : Number(existing.enabled);
     const secretMode = input.secret_mode ?? (input.secret !== undefined ? 'replace' : 'keep');
     if (!['keep', 'replace'].includes(String(secretMode))) {
@@ -540,82 +608,83 @@ export class EventSourceService {
     const replacementSecret = secretMode === 'replace' ? normalizeSecretMap(input.secret) : undefined;
     const at = now();
 
-    const updated = transaction(this.ctx.db, () => {
-      let secretEnvelopeJson: string | null = existing.secret_envelope_json ?? null;
-      let secretKeyId: string | null = existing.secret_key_id ?? null;
-      let secretRevision = Number(existing.secret_revision);
-      const nextSourceRevision = Number(existing.source_revision) + 1;
+    let secretEnvelopeJson: string | null = existing.secret_envelope_json ?? null;
+    let secretKeyId: string | null = existing.secret_key_id ?? null;
+    let secretRevision = Number(existing.secret_revision);
+    const nextSourceRevision = Number(existing.source_revision) + 1;
 
-      if (secretMode === 'replace') {
-        secretRevision += 1;
-        if (replacementSecret && Object.keys(replacementSecret).length > 0) {
-          const sealed = this.sealForNode(
-            profile.node_id,
-            profile.owner_id,
-            profile.agent_id,
-            sourceId,
-            sourceType,
-            secretRevision,
-            replacementSecret,
-          );
-          secretKeyId = sealed.keyId;
-          secretEnvelopeJson = sealed.envelopeJson;
-        } else {
-          secretKeyId = null;
-          secretEnvelopeJson = null;
-        }
+    if (secretMode === 'replace') {
+      secretRevision += 1;
+      if (replacementSecret && Object.keys(replacementSecret).length > 0) {
+        const sealed = this.sealForNode(
+          profile.node_id,
+          profile.owner_id,
+          profile.agent_id,
+          sourceId,
+          sourceType,
+          secretRevision,
+          replacementSecret,
+        );
+        secretKeyId = sealed.keyId;
+        secretEnvelopeJson = sealed.envelopeJson;
+      } else {
+        secretKeyId = null;
+        secretEnvelopeJson = null;
       }
+    }
 
+    this.ctx.db
+      .prepare(
+        `UPDATE agent_event_sources
+         SET display_name=?, enabled=?, config_json=?, secret_envelope_json=?, secret_key_id=?,
+             secret_revision=?, source_revision=?, updated_at=?
+         WHERE source_id=?`,
+      )
+      .run(
+        displayName,
+        enabled,
+        JSON.stringify(config),
+        secretEnvelopeJson,
+        secretKeyId,
+        secretRevision,
+        nextSourceRevision,
+        at,
+        sourceId,
+      );
+
+    if (enabled === 0) {
+      this.ctx.db
+        .prepare("UPDATE agent_event_deliveries SET status='dropped_disabled', delivered_at=? WHERE source_id=? AND status='queued'")
+        .run(at, sourceId);
       this.ctx.db
         .prepare(
-          `UPDATE agent_event_sources
-           SET display_name=?, enabled=?, config_json=?, secret_envelope_json=?, secret_key_id=?,
-               secret_revision=?, source_revision=?, updated_at=?
-           WHERE source_id=?`,
+          `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,health_phase,error_code,error_message,received_at)
+           VALUES(?,?,?,'',0,'disabled','disabled',NULL,NULL,?)
+           ON CONFLICT(source_id) DO UPDATE SET runtime_state='disabled', health_phase='disabled', error_code=NULL, error_message=NULL, received_at=excluded.received_at`,
         )
-        .run(
-          displayName,
-          enabled,
-          JSON.stringify(config),
-          secretEnvelopeJson,
-          secretKeyId,
-          secretRevision,
-          nextSourceRevision,
-          at,
-          sourceId,
-        );
+        .run(sourceId, profile.node_id, nextSourceRevision, at);
+    } else if (sourceType === 'webhook') {
+      this.ctx.db
+        .prepare(
+          `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,health_phase,error_code,error_message,received_at)
+           VALUES(?,?,?,'',0,'running','healthy',NULL,NULL,?)
+           ON CONFLICT(source_id) DO UPDATE SET runtime_state='running', health_phase='healthy', error_code=NULL, error_message=NULL, received_at=excluded.received_at`,
+        )
+        .run(sourceId, profile.node_id, nextSourceRevision, at);
+    }
 
-      if (enabled === 0) {
-        this.ctx.db
-          .prepare("UPDATE agent_event_deliveries SET status='dropped_disabled', delivered_at=? WHERE source_id=? AND status='queued'")
-          .run(at, sourceId);
-        this.ctx.db
-          .prepare(
-            `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,error_code,error_message,received_at)
-             VALUES(?,?,?,'',0,'disabled',NULL,NULL,?)
-             ON CONFLICT(source_id) DO UPDATE SET runtime_state='disabled', error_code=NULL, error_message=NULL, received_at=excluded.received_at`,
-          )
-          .run(sourceId, profile.node_id, nextSourceRevision, at);
-      } else if (sourceType === 'webhook') {
-        this.ctx.db
-          .prepare(
-            `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,error_code,error_message,received_at)
-             VALUES(?,?,?,'',0,'running',NULL,NULL,?)
-             ON CONFLICT(source_id) DO UPDATE SET runtime_state='running', error_code=NULL, error_message=NULL, received_at=excluded.received_at`,
-          )
-          .run(sourceId, profile.node_id, nextSourceRevision, at);
-      }
+    this.bumpManifestHead(profile.node_id, profile.owner_id);
+    return one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId)!;
+  }
 
-      this.bumpManifestHead(profile.node_id, profile.owner_id);
-      return one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId)!;
-    });
-
-    this.pushManifest(profile.node_id, profile.owner_id);
-    this.broadcastStatusChanged(profile.owner_id, profile.agent_id, sourceId);
+  update(profile: Row, sourceId: string, input: Row): { source: EventSourceView } {
+    const updated = transaction(this.ctx.db, () => this.updateInTransaction(profile, sourceId, input));
+    this.notifyAfterMutation(profile, sourceId);
     return { source: this.view(updated) };
   }
 
-  remove(profile: Row, sourceId: string): { deleted: true; source_id: string } {
+  /** Execute removal inside an active caller transaction (used by single-tx CAS proposal confirm). */
+  removeInTransaction(profile: Row, sourceId: string): { deleted: true; source_id: string } {
     const existing = one(
       this.ctx.db,
       'SELECT * FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
@@ -626,52 +695,52 @@ export class EventSourceService {
     if (!existing) fail(404, 'event_source_not_found');
     const at = now();
     const expiresAt = new Date(Date.now() + REMOVAL_TTL_MS).toISOString();
-
-    transaction(this.ctx.db, () => {
-      const manifestRev = this.bumpManifestHead(profile.node_id, profile.owner_id);
-      this.ctx.db
-        .prepare("UPDATE agent_event_deliveries SET status='dropped_disabled', delivered_at=? WHERE source_id=? AND status='queued'")
-        .run(at, sourceId);
-      this.ctx.db.prepare('DELETE FROM agent_event_recent WHERE source_id=?').run(sourceId);
-      this.ctx.db.prepare('DELETE FROM agent_event_source_status WHERE source_id=?').run(sourceId);
-      this.ctx.db.prepare('DELETE FROM oauth_pending_states WHERE source_id=?').run(sourceId);
-      this.ctx.db.prepare('DELETE FROM agent_event_sources WHERE source_id=?').run(sourceId);
-      this.ctx.db
-        .prepare(
-          `INSERT INTO agent_event_source_removals(
-            source_id, removal_token, owner_id, agent_id, node_id, source_type,
-            deleted_source_revision, deletion_manifest_revision, apply_state,
-            expires_at, created_at, updated_at
-          ) VALUES(?,?,?,?,?,?,?,?,'pending',?,?,?)
-          ON CONFLICT(source_id) DO UPDATE SET
-            removal_token=excluded.removal_token,
-            deleted_source_revision=excluded.deleted_source_revision,
-            deletion_manifest_revision=excluded.deletion_manifest_revision,
-            apply_state='pending',
-            apply_error_code=NULL,
-            apply_error_message=NULL,
-            applied_at=NULL,
-            expires_at=excluded.expires_at,
-            updated_at=excluded.updated_at`,
-        )
-        .run(
-          sourceId,
-          randomUUID(),
-          profile.owner_id,
-          profile.agent_id,
-          profile.node_id,
-          existing.source_type,
-          Number(existing.source_revision),
-          manifestRev,
-          expiresAt,
-          at,
-          at,
-        );
-    });
-
-    this.pushManifest(profile.node_id, profile.owner_id);
-    this.broadcastStatusChanged(profile.owner_id, profile.agent_id, sourceId);
+    const manifestRev = this.bumpManifestHead(profile.node_id, profile.owner_id);
+    this.ctx.db
+      .prepare("UPDATE agent_event_deliveries SET status='dropped_disabled', delivered_at=? WHERE source_id=? AND status='queued'")
+      .run(at, sourceId);
+    this.ctx.db.prepare('DELETE FROM agent_event_recent WHERE source_id=?').run(sourceId);
+    this.ctx.db.prepare('DELETE FROM agent_event_source_status WHERE source_id=?').run(sourceId);
+    this.ctx.db.prepare('DELETE FROM oauth_pending_states WHERE source_id=?').run(sourceId);
+    this.ctx.db.prepare('DELETE FROM agent_event_sources WHERE source_id=?').run(sourceId);
+    this.ctx.db
+      .prepare(
+        `INSERT INTO agent_event_source_removals(
+          source_id, removal_token, owner_id, agent_id, node_id, source_type,
+          deleted_source_revision, deletion_manifest_revision, apply_state,
+          expires_at, created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,'pending',?,?,?)
+        ON CONFLICT(source_id) DO UPDATE SET
+          removal_token=excluded.removal_token,
+          deleted_source_revision=excluded.deleted_source_revision,
+          deletion_manifest_revision=excluded.deletion_manifest_revision,
+          apply_state='pending',
+          apply_error_code=NULL,
+          apply_error_message=NULL,
+          applied_at=NULL,
+          expires_at=excluded.expires_at,
+          updated_at=excluded.updated_at`,
+      )
+      .run(
+        sourceId,
+        randomUUID(),
+        profile.owner_id,
+        profile.agent_id,
+        profile.node_id,
+        existing.source_type,
+        Number(existing.source_revision),
+        manifestRev,
+        expiresAt,
+        at,
+        at,
+      );
     return { deleted: true, source_id: sourceId };
+  }
+
+  remove(profile: Row, sourceId: string): { deleted: true; source_id: string } {
+    const res = transaction(this.ctx.db, () => this.removeInTransaction(profile, sourceId));
+    this.notifyAfterMutation(profile, sourceId);
+    return res;
   }
 
   rotateWebhookToken(profile: Row, sourceId: string): { source: EventSourceView; webhook_token: string } {
@@ -1084,14 +1153,20 @@ export class EventSourceService {
         ignored = true;
         return;
       }
-      if (
-        existing &&
-        Number(frame.observed_revision) === Number(existing.observed_revision) &&
-        existing.runtime_incarnation === frame.runtime_incarnation &&
-        Number(existing.status_sequence) > Number(frame.status_sequence)
-      ) {
-        ignored = true;
-        return;
+      if (existing && Number(frame.observed_revision) === Number(existing.observed_revision)) {
+        const existingObservedSeq = Number(existing.observed_seq ?? 0);
+        if (typeof frame.observed_seq === 'number') {
+          if (existingObservedSeq > frame.observed_seq) {
+            ignored = true;
+            return;
+          }
+        } else if (
+          existing.runtime_incarnation === frame.runtime_incarnation
+          && Number(existing.status_sequence) > Number(frame.status_sequence)
+        ) {
+          ignored = true;
+          return;
+        }
       }
       if (frame.account_email && source.source_type === 'gmail') {
         const cfg = JSON.parse(source.config_json || '{}');
@@ -1110,21 +1185,41 @@ export class EventSourceService {
         : frame.runtime_state === 'running'
           ? null
           : prevAlertKey;
+      const nextObservedSeq = typeof frame.observed_seq === 'number'
+        ? frame.observed_seq
+        : Number(existing?.observed_seq ?? 0);
+      const nextHealthPhase = frame.health_phase
+        ?? (frame.runtime_state === 'running' ? 'healthy' : frame.runtime_state === 'error' ? 'paused_error' : frame.runtime_state);
+      const coverageGapJson = frame.coverage_gap === undefined
+        ? (existing?.coverage_gap_json ?? null)
+        : frame.coverage_gap === null
+          ? null
+          : JSON.stringify(frame.coverage_gap);
 
       this.ctx.db
         .prepare(
           `INSERT INTO agent_event_source_status(
             source_id, node_id, observed_revision, runtime_incarnation, status_sequence,
-            runtime_state, error_code, error_message, last_activity_at, last_alert_key, received_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            observed_seq, runtime_state, health_phase, error_code, error_message,
+            last_activity_at, last_success_at, covered_through, coverage_gap_json,
+            incident_id, next_probe_at, agent_notified_at, last_alert_key, received_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(source_id) DO UPDATE SET
             observed_revision=excluded.observed_revision,
             runtime_incarnation=excluded.runtime_incarnation,
             status_sequence=excluded.status_sequence,
+            observed_seq=excluded.observed_seq,
             runtime_state=excluded.runtime_state,
+            health_phase=excluded.health_phase,
             error_code=excluded.error_code,
             error_message=excluded.error_message,
             last_activity_at=COALESCE(excluded.last_activity_at, agent_event_source_status.last_activity_at),
+            last_success_at=COALESCE(excluded.last_success_at, agent_event_source_status.last_success_at),
+            covered_through=COALESCE(excluded.covered_through, agent_event_source_status.covered_through),
+            coverage_gap_json=excluded.coverage_gap_json,
+            incident_id=excluded.incident_id,
+            next_probe_at=excluded.next_probe_at,
+            agent_notified_at=excluded.agent_notified_at,
             last_alert_key=excluded.last_alert_key,
             received_at=excluded.received_at`,
         )
@@ -1134,10 +1229,18 @@ export class EventSourceService {
           frame.observed_revision,
           frame.runtime_incarnation,
           frame.status_sequence,
+          nextObservedSeq,
           frame.runtime_state,
+          nextHealthPhase,
           frame.error_code ?? null,
           frame.error_message ?? null,
           frame.last_activity_at ?? null,
+          frame.last_success_at ?? null,
+          frame.covered_through ?? null,
+          coverageGapJson,
+          frame.incident_id ?? null,
+          frame.next_probe_at ?? null,
+          frame.agent_notified_at ?? null,
           alertKey,
           at,
         );

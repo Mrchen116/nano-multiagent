@@ -6,13 +6,19 @@ import type {
   EventSourceManifest,
   EventSourceReconcileResultFrame,
   EventSourceRuntimeState,
-  EventSourceStatusFrame,
+  EventSourceServiceCardUpsertFrame,
   EventSourceType,
   ManagedEventSourceItem,
 } from '@nano/product-contracts';
+import type { EventInboxStore } from './event-inbox.js';
+import { EventSourceIncidentStore } from './event-source-incidents.js';
 import {
-  nonSecretSourceMetadata,
+  buildEventSourceDiagnosticView,
+  buildEventSourceStatusFrame,
+  coalesceEventSourceStatusPayload,
   type EmittedSourceEvent,
+  type EventIngestOutcome,
+  type EventSourceCallbacks,
   type EventSourceDiagnosticView,
   type EventSourceFailureDiagnostic,
   type EventSourceRuntime,
@@ -21,6 +27,8 @@ import {
 
 export type {
   EmittedSourceEvent,
+  EventIngestOutcome,
+  EventSourceCallbacks,
   EventSourceDiagnosticView,
   EventSourceFailureDiagnostic,
   EventSourceRuntime,
@@ -34,15 +42,19 @@ interface Options {
   hasAgent(agentId: string): boolean;
   isAgentEnabled(agentId: string): boolean;
   relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  eventInbox?: EventInboxStore;
+  clockNow?(): number;
+  isOnline?(): boolean;
+  onlineFailureThresholdMs?: number;
+  sleepResumeGraceMs?: number;
+  llmUnavailableFallbackMs?: number;
   create(
     source: ManagedEventSourceItem,
     secret: Record<string, string>,
-    callbacks: {
-      status(report: EventSourceStatusUpdate): void;
-      emit(event: EmittedSourceEvent): Promise<void>;
-    },
+    callbacks: EventSourceCallbacks,
   ): EventSourceRuntime | null;
-  onEvent(source: ManagedEventSourceItem, event: EmittedSourceEvent): Promise<'inbox' | 'woken' | 'deduped' | 'dropped_disabled'>;
+  onEvent(source: ManagedEventSourceItem, event: EmittedSourceEvent): Promise<EventIngestOutcome>;
+  onPollBatchImmediateWake?(agentId: string): Promise<void> | void;
   onSourceFailure?(diagnostic: EventSourceFailureDiagnostic): Promise<void> | void;
   purgeSource?(info: { sourceId: string; agentId: string; sourceType: EventSourceType }): Promise<void> | void;
   onError(error: unknown): void;
@@ -59,9 +71,10 @@ interface ActiveInstance {
   lastActivityAt: string | null;
 }
 
-/** Manages encrypted multi-instance external event sources with offline autonomy and durable status outbox. */
+/** Manages encrypted multi-instance external event sources with offline autonomy and incident-bounded status outbox. */
 export class ManagedEventSources {
   private readonly db: DatabaseSync;
+  private readonly incidents: EventSourceIncidentStore;
   private readonly instances = new Map<string, ActiveInstance>();
   private readonly lastStatus = new Map<string, {
     state: EventSourceRuntimeState;
@@ -75,8 +88,10 @@ export class ManagedEventSources {
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private revoked = false;
+  private clockNowFn: () => number;
 
   constructor(path: string, private readonly options: Options) {
+    this.clockNowFn = options.clockNow ?? (() => Date.now());
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout=5000;
@@ -92,6 +107,31 @@ export class ManagedEventSources {
         updated_at TEXT NOT NULL
       );
     `);
+    this.incidents = new EventSourceIncidentStore(this.db, {
+      onlineFailureThresholdMs: options.onlineFailureThresholdMs,
+      sleepResumeGraceMs: options.sleepResumeGraceMs,
+      llmUnavailableFallbackMs: options.llmUnavailableFallbackMs,
+      nowMs: this.clockNowFn(),
+    });
+  }
+
+  /** Switch logical clock (used by evaluation harnesses and deterministic tests). */
+  useClock(now: () => number): void {
+    this.clockNowFn = now;
+  }
+
+  /** Explicitly open a 60s sleep-resume grace window on power wake or test injection. */
+  noteHostWake(): void {
+    this.incidents.armSleepGrace(this.clockNowFn());
+  }
+
+  private nowMs(): number {
+    return this.clockNowFn();
+  }
+
+  private isOnline(): boolean {
+    if (this.options.isOnline) return this.options.isOnline();
+    return this.options.relay.ready;
   }
 
   private get<T>(key: string): T | undefined {
@@ -113,32 +153,17 @@ export class ManagedEventSources {
         : this.db.prepare("SELECT seq, payload FROM outbox WHERE type='event_source.status' AND json_extract(payload,'$.source_id')=? AND seq!=? ORDER BY seq ASC")
           .all(payload.source_id, this.inFlightOutboxSeq)) as { seq: number; payload: string }[];
       if (existing.length > 0) {
-        let carriedEmail = typeof payload.account_email === 'string' && payload.account_email ? payload.account_email : undefined;
-        let carriedActivity = typeof payload.last_activity_at === 'string' && payload.last_activity_at ? payload.last_activity_at : undefined;
-        for (const row of existing) {
-          try {
-            const parsed = JSON.parse(row.payload) as Record<string, unknown>;
-            if (parsed.observed_revision !== payload.observed_revision) continue;
-            if (!carriedEmail && typeof parsed.account_email === 'string' && parsed.account_email) {
-              carriedEmail = parsed.account_email;
-            }
-            if (!carriedActivity && typeof parsed.last_activity_at === 'string' && parsed.last_activity_at) {
-              carriedActivity = parsed.last_activity_at;
-            }
-          } catch {
-            /* ignore malformed legacy payload */
-          }
-        }
-        nextPayload = {
-          ...payload,
-          ...(carriedActivity ? { last_activity_at: carriedActivity } : {}),
-          ...(carriedEmail ? { account_email: carriedEmail } : {}),
-        };
+        nextPayload = coalesceEventSourceStatusPayload(payload, existing);
         const del = this.db.prepare('DELETE FROM outbox WHERE seq=?');
         for (const row of existing) del.run(row.seq);
       }
     }
     this.db.prepare('INSERT INTO outbox(type, payload) VALUES(?,?)').run(type, JSON.stringify(nextPayload));
+  }
+
+  private enqueueServiceCard(card: EventSourceServiceCardUpsertFrame): void {
+    this.enqueue('event_source.service_card.upsert', card as unknown as Record<string, unknown>);
+    void this.flush();
   }
 
   private generation(item: ManagedEventSourceItem): string {
@@ -164,7 +189,10 @@ export class ManagedEventSources {
       await this.serialize(() => this.applyManifest(cached, false));
     }
     if (!this.timer && !this.closed) {
-      this.timer = setInterval(() => { void this.flush(); }, 1000);
+      this.timer = setInterval(() => {
+        this.incidents.noteWakeTick(this.nowMs());
+        void this.flush();
+      }, 1000);
       this.timer.unref?.();
     }
   }
@@ -178,6 +206,7 @@ export class ManagedEventSources {
   pauseAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
       this.db.prepare('DELETE FROM alert_state WHERE agent_id=?').run(agentId);
+      const cached = this.get<EventSourceManifest>('manifest');
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
         await this.drop(sourceId);
@@ -186,12 +215,17 @@ export class ManagedEventSources {
         } catch (error) {
           this.options.onError(error);
         }
-        this.lastStatus.set(sourceId, {
+        this.options.eventInbox?.resetPollCursors(agentId, sourceId);
+        this.recordStatus(instance.source, randomUUID(), 1, {
           state: 'disabled',
-          errorCode: null,
-          errorMessage: null,
+          code: null,
+          message: null,
           lastActivityAt: instance.lastActivityAt,
         });
+      }
+      for (const item of cached?.sources ?? []) {
+        if (item.agent_id !== agentId) continue;
+        this.options.eventInbox?.resetPollCursors(agentId, item.source_id);
       }
     });
   }
@@ -235,18 +269,17 @@ export class ManagedEventSources {
     });
   }
 
-  /** Trigger manual retry on one active or errored managed event source. */
+  /** Trigger a single manual probe without clearing the active incident dedupe budget. */
   retry(agentId: string, sourceId: string): Promise<{ ok: boolean; error?: string }> {
     return this.serialize(async () => {
       const cached = this.get<EventSourceManifest>('manifest');
       const item = cached?.sources.find(s => s.agent_id === agentId && s.source_id === sourceId);
       if (!cached || !item) return { ok: false, error: 'event_source_not_found' };
       if (!item.enabled || !this.options.isAgentEnabled(agentId)) return { ok: false, error: 'event_source_disabled' };
-      // Clear dedupe key on explicit retry so a repeated failure still surfaces to the Agent.
-      this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(sourceId);
       const active = this.instances.get(sourceId);
       if (active?.runtime.retry) {
         await active.runtime.retry();
+        void this.flush();
         return { ok: true };
       }
       await this.drop(sourceId);
@@ -256,104 +289,127 @@ export class ManagedEventSources {
     });
   }
 
+  /** Clear all per-source state and outbox entries for a deleted Agent. */
+  private async purgeSourceItem(agentId: string, sourceId: string, sourceType: EventSourceType): Promise<void> {
+    await this.drop(sourceId);
+    await this.options.purgeSource?.({ sourceId, agentId, sourceType });
+    this.lastStatus.delete(sourceId);
+    this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(sourceId);
+  }
+
   /** Permanently remove all cached/running event sources owned by a deleted Agent. */
   purgeAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
       this.db.prepare('DELETE FROM alert_state WHERE agent_id=?').run(agentId);
+      this.incidents.deleteAgent(agentId);
       const cached = this.get<EventSourceManifest>('manifest');
       const purgedIds = new Set<string>();
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
-        await this.drop(sourceId);
-        await this.options.purgeSource?.({ sourceId, agentId, sourceType: instance.source.source_type });
-        this.lastStatus.delete(sourceId);
-        this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(sourceId);
+        await this.purgeSourceItem(agentId, sourceId, instance.source.source_type);
         purgedIds.add(sourceId);
       }
       if (cached) {
         for (const item of cached.sources) {
           if (item.agent_id !== agentId || purgedIds.has(item.source_id)) continue;
-          await this.drop(item.source_id);
-          await this.options.purgeSource?.({ sourceId: item.source_id, agentId, sourceType: item.source_type });
-          this.lastStatus.delete(item.source_id);
-          this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(item.source_id);
+          await this.purgeSourceItem(agentId, item.source_id, item.source_type);
           purgedIds.add(item.source_id);
         }
-        const remaining = cached.sources.filter(item => item.agent_id !== agentId);
-        this.put('manifest', { ...cached, sources: remaining });
+        this.put('manifest', { ...cached, sources: cached.sources.filter(item => item.agent_id !== agentId) });
       }
     });
   }
 
-  /** Return read-only, secret-free diagnostic status for an Agent's events(action="sources") tool. */
-  listAgentSources(agentId: string): EventSourceDiagnosticView[] {
+  /** Return read-only, secret-free diagnostic status for an Agent's events(action="sources", source_id?) tool. */
+  listAgentSources(agentId: string, sourceId?: string): EventSourceDiagnosticView[] {
     const cached = this.get<EventSourceManifest>('manifest');
-    const items = (cached?.sources ?? []).filter(item => item.agent_id === agentId);
-    return items.map(item => {
-      const active = this.instances.get(item.source_id);
-      const recorded = this.lastStatus.get(item.source_id);
-      const state: EventSourceRuntimeState = active?.state
-        ?? recorded?.state
-        ?? (!item.enabled || !this.options.isAgentEnabled(agentId) ? 'disabled' : item.source_type === 'webhook' ? 'running' : 'starting');
-      return {
-        source_id: item.source_id,
-        display_name: item.display_name,
-        source_type: item.source_type,
-        enabled: item.enabled,
-        runtime_state: state,
-        last_activity_at: active?.lastActivityAt ?? recorded?.lastActivityAt ?? null,
-        error_code: active?.errorCode ?? recorded?.errorCode ?? null,
-        error_message: active?.errorMessage ?? recorded?.errorMessage ?? null,
-        ...nonSecretSourceMetadata(item),
-      };
-    });
+    const items = (cached?.sources ?? []).filter(
+      item => item.agent_id === agentId && (!sourceId || item.source_id === sourceId),
+    );
+    return items.map(item => buildEventSourceDiagnosticView(
+      item,
+      !item.enabled || !this.options.isAgentEnabled(agentId),
+      this.instances.get(item.source_id),
+      this.lastStatus.get(item.source_id),
+      this.incidents.getRow(item.source_id),
+    ));
   }
 
-  /** List durable pending event-source failure diagnostics waiting to wake an Agent. */
+  /** List durable pending confirmed-fault diagnostics waiting for an Agent's single-slot idle wake. */
   pendingFailureAlerts(agentId: string): EventSourceFailureDiagnostic[] {
     if (this.closed || this.revoked) return [];
-    const rows = this.db
-      .prepare('SELECT pending_json FROM alert_state WHERE agent_id=? AND pending_json IS NOT NULL ORDER BY updated_at ASC')
-      .all(agentId) as { pending_json: string }[];
-    const diagnostics: EventSourceFailureDiagnostic[] = [];
-    for (const row of rows) {
-      try {
-        const parsed = JSON.parse(row.pending_json) as EventSourceFailureDiagnostic;
-        if (parsed && typeof parsed.alert_id === 'string' && parsed.agent_id === agentId) {
-          diagnostics.push(parsed);
-        }
-      } catch {
-        /* ignore malformed persisted diagnostic */
-      }
-    }
-    return diagnostics;
+    return this.incidents.pendingDiagnostics(agentId);
   }
 
-  /** Acknowledge durably admitted failure diagnostics without clearing deduplication state. */
-  ackFailureAlerts(agentId: string, alertIds: readonly string[]): void {
-    if (this.closed || this.revoked || !alertIds.length) return;
-    const ids = new Set(alertIds);
-    const rows = this.db
-      .prepare('SELECT source_id, pending_json FROM alert_state WHERE agent_id=? AND pending_json IS NOT NULL')
-      .all(agentId) as { source_id: string; pending_json: string }[];
-    const clearPending = this.db.prepare('UPDATE alert_state SET pending_json=NULL, updated_at=? WHERE source_id=?');
-    const at = new Date().toISOString();
-    for (const row of rows) {
-      try {
-        const parsed = JSON.parse(row.pending_json) as { alert_id?: unknown };
-        if (typeof parsed.alert_id === 'string' && ids.has(parsed.alert_id)) {
-          clearPending.run(at, row.source_id);
-        }
-      } catch {
-        clearPending.run(at, row.source_id);
+  /** Map currently active confirmed fault source_ids to their host-trusted incident_id. */
+  activeFaultMap(agentId: string): Record<string, string> {
+    if (this.closed || this.revoked) return {};
+    return this.incidents.activeFaultMap(agentId);
+  }
+
+  /** Check whether a source still holds the given confirmed fault incident_id. */
+  isActiveFaultIncident(agentId: string, sourceId: string, incidentId: string): boolean {
+    if (this.closed || this.revoked) return false;
+    return this.incidents.isActiveFault(agentId, sourceId, incidentId);
+  }
+
+  /** Acknowledge durably admitted failure diagnostics without clearing incident deduplication state. */
+  ackFailureAlerts(agentId: string, sourceIdsOrAlertIds: readonly string[]): void {
+    if (this.closed || this.revoked || !sourceIdsOrAlertIds.length) return;
+    const pending = this.incidents.pendingDiagnostics(agentId);
+    const matchedSourceIds = new Set<string>();
+    const inputSet = new Set(sourceIdsOrAlertIds);
+    for (const item of pending) {
+      if (inputSet.has(item.source_id) || inputSet.has(item.alert_id)) {
+        matchedSourceIds.add(item.source_id);
       }
     }
+    if (matchedSourceIds.size === 0) {
+      for (const id of sourceIdsOrAlertIds) matchedSourceIds.add(id);
+    }
+    this.incidents.ackNotified(agentId, [...matchedSourceIds], this.nowMs());
+  }
+
+  /** Record LLM unavailability during pending fault dispatch and enqueue muted fallback cards after grace. */
+  recordLlmUnavailable(agentId: string): void {
+    if (this.closed || this.revoked) return;
+    const cached = this.get<EventSourceManifest>('manifest');
+    const byId = new Map((cached?.sources ?? []).map(s => [s.source_id, s]));
+    const cards = this.incidents.recordLlmUnavailable(agentId, byId, this.nowMs());
+    for (const card of cards) this.enqueueServiceCard(card);
+  }
+
+  /** Clear LLM-unavailable timer once runtime can admit idle wakes again. */
+  clearLlmUnavailable(agentId: string): void {
+    if (this.closed || this.revoked) return;
+    this.incidents.clearLlmUnavailable(agentId, this.nowMs());
+  }
+
+  /** Record a failed/timed-out unique diagnostic turn and emit muted fallback service cards immediately. */
+  recordDiagnosticTurnFailed(agentId: string, sourceIds: readonly string[]): void {
+    if (this.closed || this.revoked || !sourceIds.length) return;
+    const cached = this.get<EventSourceManifest>('manifest');
+    const byId = new Map((cached?.sources ?? []).map(s => [s.source_id, s]));
+    const cards = this.incidents.recordDiagnosticTurnFailed(agentId, sourceIds, byId, this.nowMs());
+    for (const card of cards) this.enqueueServiceCard(card);
   }
 
   /** Lookup a cached desired event source item by source_id (used on incoming webhook delivery). */
   sourceById(sourceId: string): ManagedEventSourceItem | undefined {
     const cached = this.get<EventSourceManifest>('manifest');
     return cached?.sources.find(item => item.source_id === sourceId);
+  }
+
+  /** Return all active managed artifact digests currently referenced by cached sources (for orphan GC). */
+  activeArtifactDigests(agentId: string): ReadonlySet<string> {
+    const cached = this.get<EventSourceManifest>('manifest');
+    const digests = new Set<string>();
+    for (const item of cached?.sources ?? []) {
+      if (item.agent_id !== agentId || item.source_type !== 'local_plugin') continue;
+      const digest = item.config?.artifact_digest;
+      if (typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest)) digests.add(digest);
+    }
+    return digests;
   }
 
   /** Enqueue a sanitized recent-event report back to IM for UI display. */
@@ -373,6 +429,7 @@ export class ManagedEventSources {
       this.db.prepare('DELETE FROM state').run();
       this.db.prepare('DELETE FROM outbox').run();
       this.db.prepare('DELETE FROM alert_state').run();
+      this.incidents.clearAll();
       this.lastStatus.clear();
     });
   }
@@ -390,7 +447,7 @@ export class ManagedEventSources {
     this.db.close();
   }
 
-  /** Flush durable status/reconcile/recent-event outbox frames when relay is ready. */
+  /** Flush durable status/reconcile/service-card/recent-event outbox frames when relay is ready. */
   async flush(): Promise<void> {
     if (this.closed || this.revoked || !this.options.relay.ready) return;
     if (this.flushing) return this.flushing;
@@ -442,65 +499,49 @@ export class ManagedEventSources {
     }
     const previous = this.get<EventSourceManifest>('manifest');
     if (previous && manifest.manifest_revision < previous.manifest_revision) return;
+    const prevById = new Map((previous?.sources ?? []).map(s => [s.source_id, s]));
 
-    // Validate and decrypt all items before mutating active instances.
     const secrets = new Map<string, Record<string, string>>();
     const itemErrors = new Map<string, { code: string; message: string }>();
     for (const item of manifest.sources) {
-      try {
-        secrets.set(item.source_id, this.openSecret(manifest, item));
-      } catch (error) {
-        itemErrors.set(item.source_id, {
-          code: 'secret_decrypt_failed',
-          message: error instanceof Error ? error.message : 'Failed to decrypt event source secret',
-        });
-      }
+      try { secrets.set(item.source_id, this.openSecret(manifest, item)); }
+      catch (error) { itemErrors.set(item.source_id, { code: 'secret_decrypt_failed', message: error instanceof Error ? error.message : 'Failed to decrypt event source secret' }); }
     }
 
     const receiptItems: EventSourceReconcileResultFrame['items'] = [];
     const receiptRemovals: EventSourceReconcileResultFrame['removals'] = [];
-
-    // Process removals first.
     const desiredIds = new Set(manifest.sources.map(item => item.source_id));
+
     for (const removal of manifest.removals) {
       try {
         await this.drop(removal.source_id);
         this.lastStatus.delete(removal.source_id);
         this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(removal.source_id);
+        this.incidents.deleteSource(removal.source_id);
         if (removal.agent_id && removal.source_type) {
-          await this.options.purgeSource?.({
-            sourceId: removal.source_id,
-            agentId: removal.agent_id,
-            sourceType: removal.source_type,
-          });
+          await this.options.purgeSource?.({ sourceId: removal.source_id, agentId: removal.agent_id, sourceType: removal.source_type });
         }
-        receiptRemovals.push({
-          source_id: removal.source_id,
-          removal_token: removal.removal_token,
-          status: 'applied',
-        });
+        receiptRemovals.push({ source_id: removal.source_id, removal_token: removal.removal_token, status: 'applied' });
       } catch (error) {
-        receiptRemovals.push({
-          source_id: removal.source_id,
-          removal_token: removal.removal_token,
-          status: 'failed',
-          error_code: 'removal_failed',
-          error_message: error instanceof Error ? error.message : String(error),
-        });
+        receiptRemovals.push({ source_id: removal.source_id, removal_token: removal.removal_token, status: 'failed', error_code: 'removal_failed', error_message: error instanceof Error ? error.message : String(error) });
       }
     }
 
-    // Drop instances no longer in desired manifest.
     for (const sourceId of [...this.instances.keys()]) {
       if (!desiredIds.has(sourceId)) {
         await this.drop(sourceId);
         this.lastStatus.delete(sourceId);
         this.db.prepare('DELETE FROM alert_state WHERE source_id=?').run(sourceId);
+        this.incidents.deleteSource(sourceId);
       }
     }
 
-    // Reconcile desired sources.
     for (const item of manifest.sources) {
+      const prevItem = prevById.get(item.source_id);
+      if (prevItem && (prevItem.source_revision !== item.source_revision || prevItem.secret_revision !== item.secret_revision)) {
+        this.incidents.onRevisionUpdated(item.source_id, item.source_revision, this.nowMs());
+      }
+
       const secretError = itemErrors.get(item.source_id);
       if (secretError) {
         await this.drop(item.source_id);
@@ -508,6 +549,7 @@ export class ManagedEventSources {
           state: 'error',
           code: secretError.code,
           message: secretError.message,
+          deterministic: true,
         });
         receiptItems.push({
           source_id: item.source_id,
@@ -539,7 +581,7 @@ export class ManagedEventSources {
         receiptItems.push({ source_id: item.source_id, source_revision: item.source_revision, status: 'applied' });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.recordStatus(item, randomUUID(), 1, { state: 'error', code: 'start_failed', message });
+        this.recordStatus(item, randomUUID(), 1, { state: 'error', code: 'start_failed', message, deterministic: true });
         receiptItems.push({
           source_id: item.source_id,
           source_revision: item.source_revision,
@@ -564,36 +606,41 @@ export class ManagedEventSources {
     }
   }
 
-  private async startItem(manifest: EventSourceManifest, item: ManagedEventSourceItem, decrypted?: Record<string, string>): Promise<void> {
+  private async startItem(
+    manifest: EventSourceManifest,
+    item: ManagedEventSourceItem,
+    decrypted?: Record<string, string>,
+    configOverride?: Record<string, unknown>,
+  ): Promise<void> {
+    const effectiveItem = configOverride ? { ...item, config: configOverride } : item;
     const secret = decrypted ?? this.openSecret(manifest, item);
     const incarnation = randomUUID();
 
-    // Webhook sources are edge-terminated at IM server; no node runtime process needed.
-    if (item.source_type === 'webhook') {
-      this.recordStatus(item, incarnation, 1, { state: 'running', code: null, message: null });
+    if (effectiveItem.source_type === 'webhook') {
+      this.recordStatus(effectiveItem, incarnation, 1, { state: 'running', checkSucceeded: true, code: null, message: null });
       return;
     }
 
     let sequence = 0;
-    const runtime = this.options.create(item, secret, {
+    const callbacks: EventSourceCallbacks = {
       status: report => {
-        const active = this.instances.get(item.source_id);
+        const active = this.instances.get(effectiveItem.source_id);
         if (!active || active.incarnation !== incarnation) return;
         active.sequence += 1;
         active.state = report.state;
         active.errorCode = report.code ?? null;
         active.errorMessage = report.message ?? null;
         if (report.lastActivityAt !== undefined) active.lastActivityAt = report.lastActivityAt;
-        this.recordStatus(item, incarnation, active.sequence, report);
+        this.recordStatus(effectiveItem, incarnation, active.sequence, report, manifest, secret);
       },
       emit: async event => {
-        const active = this.instances.get(item.source_id);
-        if (!active || active.incarnation !== incarnation) return;
-        active.lastActivityAt = new Date().toISOString();
-        const outcome = await this.options.onEvent(item, event);
+        const active = this.instances.get(effectiveItem.source_id);
+        if (!active || active.incarnation !== incarnation) return 'dropped_disabled';
+        active.lastActivityAt = new Date(this.nowMs()).toISOString();
+        const outcome = await this.options.onEvent(effectiveItem, event);
         this.reportRecent({
-          source_id: item.source_id,
-          agent_id: item.agent_id,
+          source_id: effectiveItem.source_id,
+          agent_id: effectiveItem.agent_id,
           external_event_id: event.external_event_id,
           delivery_mode: event.delivery,
           title: event.title,
@@ -601,16 +648,66 @@ export class ManagedEventSources {
           outcome,
           occurred_at: event.occurred_at ?? active.lastActivityAt,
         });
+        return outcome;
       },
-    });
+      ...(this.options.eventInbox
+        ? {
+            getPollCursor: (scopeGeneration = 1) =>
+              this.options.eventInbox!.getPollCursor(effectiveItem.agent_id, effectiveItem.source_id, scopeGeneration),
+            commitPollBatch: async batch => {
+              const active = this.instances.get(effectiveItem.source_id);
+              if (!active || active.incarnation !== incarnation) {
+                throw new Error('stale_poll_incarnation');
+              }
+              if (!this.options.isAgentEnabled(effectiveItem.agent_id)) {
+                throw new Error('agent_disabled');
+              }
+              const result = this.options.eventInbox!.commitPollBatch({
+                ...batch,
+                agent_id: effectiveItem.agent_id,
+                source_id: effectiveItem.source_id,
+                source_name: effectiveItem.display_name,
+                source_type: effectiveItem.source_type,
+                now_ms: batch.now_ms ?? this.nowMs(),
+              });
+              const nowIso = new Date(this.nowMs()).toISOString();
+              if (result.outcomes.length > 0) active.lastActivityAt = nowIso;
+              const outcomes: EventIngestOutcome[] = [];
+              for (const entry of result.outcomes) {
+                const outcome: EventIngestOutcome = entry.deduped
+                  ? 'deduped'
+                  : entry.event.delivery_mode === 'immediate_wake'
+                    ? 'woken'
+                    : 'inbox';
+                outcomes.push(outcome);
+                this.reportRecent({
+                  source_id: effectiveItem.source_id,
+                  agent_id: effectiveItem.agent_id,
+                  external_event_id: entry.event.external_event_id,
+                  delivery_mode: entry.event.delivery_mode,
+                  title: entry.event.title,
+                  summary: entry.event.summary,
+                  outcome,
+                  occurred_at: entry.event.occurred_at,
+                });
+              }
+              if (result.hasImmediateWake && this.options.onPollBatchImmediateWake) {
+                await this.options.onPollBatchImmediateWake(effectiveItem.agent_id);
+              }
+              return { result, outcomes };
+            },
+          }
+        : {}),
+    };
 
+    const runtime = this.options.create(effectiveItem, secret, callbacks);
     if (!runtime) {
-      this.recordStatus(item, incarnation, ++sequence, { state: 'running', code: null, message: null });
+      this.recordStatus(effectiveItem, incarnation, ++sequence, { state: 'running', checkSucceeded: true, code: null, message: null });
       return;
     }
 
     const active: ActiveInstance = {
-      source: item,
+      source: effectiveItem,
       runtime,
       incarnation,
       sequence: ++sequence,
@@ -619,15 +716,13 @@ export class ManagedEventSources {
       errorMessage: null,
       lastActivityAt: null,
     };
-    this.instances.set(item.source_id, active);
-    this.recordStatus(item, incarnation, active.sequence, { state: 'starting', code: null, message: null });
+    this.instances.set(effectiveItem.source_id, active);
+    this.recordStatus(effectiveItem, incarnation, active.sequence, { state: 'starting', code: null, message: null });
     try {
       await runtime.start();
     } catch (error) {
-      // Remove the failed instance so subsequent same-revision reconciles retry starting it
-      // rather than falsely reporting `applied` against a dead ghost entry.
-      if (this.instances.get(item.source_id)?.incarnation === incarnation) {
-        this.instances.delete(item.source_id);
+      if (this.instances.get(effectiveItem.source_id)?.incarnation === incarnation) {
+        this.instances.delete(effectiveItem.source_id);
       }
       try {
         await runtime.stop();
@@ -638,97 +733,52 @@ export class ManagedEventSources {
     }
   }
 
-  private recordStatus(item: ManagedEventSourceItem, incarnation: string, sequence: number, report: EventSourceStatusUpdate): void {
-    this.lastStatus.set(item.source_id, {
-      state: report.state,
-      errorCode: report.code ?? null,
-      errorMessage: report.message ?? null,
-      lastActivityAt: report.lastActivityAt ?? this.lastStatus.get(item.source_id)?.lastActivityAt ?? null,
+  private recordStatus(
+    item: ManagedEventSourceItem,
+    incarnation: string,
+    sequence: number,
+    report: EventSourceStatusUpdate,
+    manifest?: EventSourceManifest,
+    secret?: Record<string, string>,
+  ): void {
+    const agentRunnable = item.enabled && this.options.hasAgent(item.agent_id) && this.options.isAgentEnabled(item.agent_id);
+    const transition = this.incidents.transition(item, report, {
+      nowMs: this.nowMs(),
+      isOnline: this.isOnline(),
+      agentRunnable,
     });
-    const frame: EventSourceStatusFrame = {
-      source_id: item.source_id,
-      agent_id: item.agent_id,
-      observed_revision: item.source_revision,
-      runtime_incarnation: incarnation,
-      status_sequence: sequence,
-      runtime_state: report.state,
-      error_code: report.code ?? null,
-      error_message: report.message ?? null,
-      last_activity_at: report.lastActivityAt ?? null,
-      ...(report.accountEmail ? { account_email: report.accountEmail } : {}),
-    };
+
+    this.lastStatus.set(item.source_id, {
+      state: transition.runtimeState,
+      errorCode: transition.errorCode,
+      errorMessage: transition.errorMessage,
+      lastActivityAt: report.lastActivityAt ?? transition.lastSuccessAt ?? this.lastStatus.get(item.source_id)?.lastActivityAt ?? null,
+    });
+
+    const frame = buildEventSourceStatusFrame(item, incarnation, sequence, report, transition);
     this.enqueue('event_source.status', frame as unknown as Record<string, unknown>);
+    if (transition.recoveryServiceCard) this.enqueueServiceCard(transition.recoveryServiceCard);
     void this.flush();
-    this.updateAlertState(item, report);
-  }
 
-  private updateAlertState(item: ManagedEventSourceItem, report: EventSourceStatusUpdate): void {
-    if (this.closed || this.revoked) return;
-    const at = new Date().toISOString();
-    const existing = this.db
-      .prepare('SELECT last_alert_key, pending_json FROM alert_state WHERE source_id=?')
-      .get(item.source_id) as { last_alert_key: string | null; pending_json: string | null } | undefined;
-    const prevKey = existing?.last_alert_key ?? null;
-    const isFailure = report.state === 'error' || report.state === 'auth_expired';
-
-    if (report.state === 'running' || report.state === 'disabled') {
-      this.db
-        .prepare(
-          `INSERT INTO alert_state(source_id, agent_id, last_alert_key, pending_json, updated_at)
-           VALUES(?,?,NULL,NULL,?)
-           ON CONFLICT(source_id) DO UPDATE SET
-             agent_id=excluded.agent_id,
-             last_alert_key=NULL,
-             pending_json=NULL,
-             updated_at=excluded.updated_at`,
-        )
-        .run(item.source_id, item.agent_id, at);
+    if (transition.shouldTryRollback && transition.rollbackConfig && manifest) {
+      const rollbackCfg = transition.rollbackConfig;
+      void this.serialize(async () => {
+        if (this.instances.get(item.source_id)?.incarnation !== incarnation) return;
+        await this.drop(item.source_id);
+        await this.startItem(manifest, item, secret, rollbackCfg);
+      }).catch(error => this.options.onError(error));
       return;
     }
 
-    if (!isFailure) {
-      // Preserve last_alert_key and any undelivered pending diagnostic across transient 'starting' retries.
-      return;
+    if (transition.shouldCircuitBreak) {
+      const active = this.instances.get(item.source_id);
+      if (active?.incarnation === incarnation && active.runtime.pauseCircuit) {
+        void Promise.resolve(active.runtime.pauseCircuit()).catch(error => this.options.onError(error));
+      }
     }
 
-    const alertKey = `${report.state}:${report.code ?? 'error'}:${item.source_revision}`;
-    const shouldNotify =
-      alertKey !== prevKey
-      && item.enabled
-      && this.options.hasAgent(item.agent_id)
-      && this.options.isAgentEnabled(item.agent_id);
-
-    if (!shouldNotify) return;
-
-    const diagnostic: EventSourceFailureDiagnostic = {
-      alert_id: randomUUID(),
-      agent_id: item.agent_id,
-      source_id: item.source_id,
-      source_type: item.source_type,
-      display_name: item.display_name,
-      source_revision: item.source_revision,
-      runtime_state: report.state as 'error' | 'auth_expired',
-      error_code: report.code ?? null,
-      error_message: report.message ? report.message.slice(0, 500) : null,
-      last_activity_at: report.lastActivityAt ?? this.lastStatus.get(item.source_id)?.lastActivityAt ?? null,
-      occurred_at: at,
-      ...nonSecretSourceMetadata(item, report.accountEmail),
-    };
-
-    this.db
-      .prepare(
-        `INSERT INTO alert_state(source_id, agent_id, last_alert_key, pending_json, updated_at)
-         VALUES(?,?,?,?,?)
-         ON CONFLICT(source_id) DO UPDATE SET
-           agent_id=excluded.agent_id,
-           last_alert_key=excluded.last_alert_key,
-           pending_json=excluded.pending_json,
-           updated_at=excluded.updated_at`,
-      )
-      .run(item.source_id, item.agent_id, alertKey, JSON.stringify(diagnostic), at);
-
-    if (this.options.onSourceFailure) {
-      void Promise.resolve(this.options.onSourceFailure(diagnostic)).catch(error => this.options.onError(error));
+    if (transition.newConfirmedFailure && this.options.onSourceFailure) {
+      void Promise.resolve(this.options.onSourceFailure(transition.newConfirmedFailure)).catch(error => this.options.onError(error));
     }
   }
 }

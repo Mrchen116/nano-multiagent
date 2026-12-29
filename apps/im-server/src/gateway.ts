@@ -57,6 +57,7 @@ export type Connection = {
   agent_deletion_v1?: boolean;
   pa_deletion_v1?: boolean;
   workEdgeRelay?: boolean;
+  event_source_poll_v1?: boolean;
 };
 export { closeUserStream } from './gateway-user-stream.js';
 

@@ -7,6 +7,7 @@ import { useCallback, useMemo, useState } from "react";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { useTranslation } from "../../../i18n";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
+import { EventSourceServiceCard } from "./event-source-service-card";
 import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
 import { isLegacyPermissionFallbackContent } from "@nano/product-contracts/permission-presentation";
@@ -41,6 +42,9 @@ export function SystemNoticeBody({
   onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  if (message.event_source_service_card) {
+    return <EventSourceServiceCard card={message.event_source_service_card} />;
+  }
   if (message.system_notice?.kind === "agent_processing_failed") {
     return (
       <AgentProcessingFailedNotice

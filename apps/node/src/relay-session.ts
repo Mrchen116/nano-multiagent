@@ -117,6 +117,7 @@ export function createRelaySession(options: SessionOptions) {
             agent_deletion_v1: true,
             pa_deletion_v1: true,
             work_edge_relay: true,
+            event_source_poll_v1: true,
           },
         },
       };

@@ -148,6 +148,7 @@ export class NanoApproval extends Service {
     ctx.on('tools/pre-execute', (exec, next) => this.review(exec, next), { prepend: true });
     ctx.on('agent/disposed', ({ agent }) => {
       this.sources.release(agent.id);
+      this.externalEventTaintedTurn.delete(agent.id);
       this.clearCircuitForAgent(agent.id);
     });
     ctx.on('approval/request', async (request, next) => {
@@ -187,7 +188,29 @@ export class NanoApproval extends Service {
     return this.sources.restoreEntries(codex ? saved.codexEntries ?? saved.entries : saved.entries, saved.epoch !== this.epoch);
   }
 
+  private readonly externalEventTaintedTurn = new Map<string, number>();
+
+  private currentTurnStartSeq(agent: Agent): number {
+    const events = agent.session.snapshotEvents();
+    return events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
+  }
+
+  /** Lock external-event taint for the remainder of the current turn after non-empty events(list|read). */
+  markExternalEventTaint(agent: Agent): void {
+    const startSeq = this.currentTurnStartSeq(agent);
+    this.externalEventTaintedTurn.set(agent.id, startSeq);
+    this.sources.markExternalEventTaint(agent.id, startSeq);
+  }
+
+  /** Check whether the current turn was tainted by reading non-empty external event data. */
+  isExternalEventTainted(agent: Agent): boolean {
+    const marked = this.externalEventTaintedTurn.get(agent.id);
+    if (marked === undefined) return false;
+    return marked === this.currentTurnStartSeq(agent);
+  }
+
   private isExternalEventTurn(agent: Agent): boolean {
+    if (this.isExternalEventTainted(agent)) return true;
     const events = agent.session.snapshotEvents();
     const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     return events.some(event => {
@@ -316,9 +339,36 @@ export class NanoApproval extends Service {
       // Source preferences use the original owner message and revision checked by the product host.
       if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
       if (config.mode === 'global' && exec.name === 'propose_event_source') {
-        if (this.isExternalEventTurn(agent)) {
+        if (this.isExternalEventTainted(agent)) {
           await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
           return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+        }
+        const events = agent.session.snapshotEvents();
+        const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
+        const hasExternal = events.some(event => {
+          if (event.seq <= start || event.type !== 'user/message') return false;
+          const source = (event.data as UserMessage).source;
+          return source?.kind === 'nano-system' && String(source.channel) === 'external_event';
+        });
+        if (hasExternal) {
+          await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
+          return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+        }
+        const diagMsg = events.findLast(event => {
+          if (event.seq <= start || event.type !== 'user/message') return false;
+          const source = (event.data as UserMessage).source;
+          return source?.kind === 'nano-system' && String(source.channel) === 'event-source-diagnostic';
+        });
+        if (diagMsg) {
+          const faultContext = ((diagMsg.data as UserMessage).source as { faultContext?: { incidentBySource?: Record<string, string> } } | undefined)?.faultContext;
+          const argsObj = exec.arguments as { action?: unknown; target_source_id?: unknown };
+          const targetId = typeof argsObj.target_source_id === 'string' ? argsObj.target_source_id.trim() : '';
+          const incidentId = targetId ? faultContext?.incidentBySource?.[targetId] : undefined;
+          if (argsObj.action === 'update' && incidentId) {
+            return allow('fault_repair_event_source_proposal');
+          }
+          await this.record(exec, 'event_source_diagnostic', 'deny', 'event_source_mutation_forbidden_in_event_source_diagnostic_turn', policy);
+          return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_event_source_diagnostic_turn' };
         }
         return allow('owner_event_source_proposal');
       }
@@ -544,6 +594,7 @@ export class NanoApproval extends Service {
     const config = this.config(agent);
     const classified = classifyDispatchTurn(agent);
     const owner = config?.personal?.ownerId;
+    const tainted = this.isExternalEventTainted(agent);
     return {
       agent,
       row,
@@ -551,9 +602,9 @@ export class NanoApproval extends Service {
       dispatchCallId,
       dispatchTurn: classified.dispatchTurn,
       dispatchSeq: classified.dispatchSeq,
-      externalEvent: classified.externalEvent,
-      unattended: classified.unattended,
-      interactive: classified.interactive,
+      externalEvent: classified.externalEvent || tainted,
+      unattended: classified.unattended || tainted,
+      interactive: tainted ? false : classified.interactive,
       ...(classified.represented ? { represented: true } : {}),
       humanEvidence: classified.dispatchSeq !== undefined ? retainInstructions(agent, [], owner, classified.dispatchSeq) : undefined,
       ask,

@@ -192,6 +192,8 @@ interface LiveSessionSlot {
     route: TurnApprovalRoute;
     interactive: boolean;
     isExternalEvent: boolean;
+    isDiagnosticWake?: boolean;
+    faultIncidentBySource?: Record<string, string>;
     isProactiveWake?: boolean;
     ownerRequestId?: string;
     stagedMedia: StagedInboxMedia[];
@@ -230,6 +232,8 @@ export function classifyInputSource(
   route: TurnApprovalRoute;
   interactive: boolean;
   isExternalEvent: boolean;
+  isDiagnosticWake?: boolean;
+  faultIncidentBySource?: Record<string, string>;
   ownerRequestId?: string;
 } {
   const kind = String(source?.kind ?? 'human');
@@ -245,7 +249,24 @@ export function classifyInputSource(
       ownerRequestId: messageId,
     };
   }
-  if (channel === 'event' || channel === 'external_event' || channel === 'event-source-diagnostic' || channel.startsWith('event:')) {
+  if (channel === 'event-source-diagnostic') {
+    const rawFc = (source?.faultContext as { incidentBySource?: unknown } | undefined)?.incidentBySource;
+    const faultIncidentBySource: Record<string, string> = {};
+    if (rawFc && typeof rawFc === 'object' && !Array.isArray(rawFc)) {
+      for (const [k, v] of Object.entries(rawFc as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) faultIncidentBySource[k] = v.trim();
+      }
+    }
+    return {
+      inputSource: 'external_event',
+      route: 'unattended',
+      interactive: false,
+      isExternalEvent: true,
+      isDiagnosticWake: true,
+      faultIncidentBySource,
+    };
+  }
+  if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', route: 'unattended', interactive: false, isExternalEvent: true };
   }
   if (kind === 'system' && channel === 'runtime-recovery') {
@@ -1723,8 +1744,24 @@ export class CliMainRuntime {
 
     // The host submits the continuation before releasing the ordinary queue.
     const continuation = source.kind === 'system' && source.channel === 'runtime-recovery';
-    if ((this.recovering.has(slot.agentId) && !continuation) || slot.interrupting || (onlyIfIdle && slot.state === 'running')) {
-      return { accepted: false, busy: true };
+    if ((this.recovering.has(slot.agentId) && !continuation) || slot.interrupting) {
+      return { accepted: false, busy: true, busy_reason: 'running' };
+    }
+    if (onlyIfIdle) {
+      if (slot.state === 'running') {
+        return { accepted: false, busy: true, busy_reason: 'running' };
+      }
+      if (slot.queuedInputs.length > 0) {
+        return { accepted: false, busy: true, busy_reason: 'queued' };
+      }
+      if (source.kind === 'system' && source.channel === 'event-source-diagnostic') {
+        if (slot.state === 'degraded_paused') {
+          return { accepted: false, busy: true, busy_reason: 'llm_unavailable' };
+        }
+        if (this.options.hostScheduler?.hasDueWithin(slot.agentId, this.nowMs(), 60_000)) {
+          return { accepted: false, busy: true, busy_reason: 'schedule_imminent' };
+        }
+      }
     }
 
     if (continuation && mode === 'inject') {
@@ -1856,6 +1893,8 @@ export class CliMainRuntime {
         route: srcInfo.route,
         interactive: srcInfo.interactive,
         isExternalEvent: srcInfo.isExternalEvent,
+        isDiagnosticWake: srcInfo.isDiagnosticWake,
+        faultIncidentBySource: srcInfo.faultIncidentBySource,
         isProactiveWake,
         ownerRequestId: srcInfo.ownerRequestId,
         stagedMedia,
@@ -1885,6 +1924,8 @@ export class CliMainRuntime {
       route: srcInfo.route,
       interactive: srcInfo.interactive,
       isExternalEvent: srcInfo.isExternalEvent,
+      isDiagnosticWake: srcInfo.isDiagnosticWake,
+      faultIncidentBySource: srcInfo.faultIncidentBySource,
       isProactiveWake,
       ownerRequestId: srcInfo.ownerRequestId,
       stagedMedia,
@@ -1920,6 +1961,8 @@ export class CliMainRuntime {
       route: TurnApprovalRoute;
       interactive: boolean;
       isExternalEvent: boolean;
+      isDiagnosticWake?: boolean;
+      faultIncidentBySource?: Record<string, string>;
       isProactiveWake?: boolean;
       ownerRequestId?: string;
       ownerRequestIds?: readonly string[];
@@ -1971,6 +2014,9 @@ export class CliMainRuntime {
       route: turnInput.route,
       interactive: turnInput.route === 'interactive',
       isExternalEvent: turnInput.isExternalEvent,
+      isDiagnosticWake: turnInput.isDiagnosticWake,
+      faultIncidentBySource: turnInput.faultIncidentBySource,
+      externalEventReadTainted: false,
       hasDirectOwnerRequest: turnInput.hasDirectOwnerRequest ?? (turnInput.route === 'interactive' && Boolean(turnInput.ownerRequestId)),
       unattendedFallback: cfg.approval?.unattendedFallback ?? 'deny',
       ownerRequestRefs: ownerRefs,
@@ -2040,6 +2086,8 @@ export class CliMainRuntime {
       inputSource: TurnInputSource;
       interactive: boolean;
       isExternalEvent: boolean;
+      isDiagnosticWake?: boolean;
+      faultIncidentBySource?: Record<string, string>;
       isProactiveWake?: boolean;
       ownerRequestId?: string;
       stagedMedia: StagedInboxMedia[];

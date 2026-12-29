@@ -253,7 +253,8 @@ extension ChatStore {
             history.discard(id, in: chat)
             threadCache.removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
         }
-        if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
+        if (event.event_type == "message.reconciled" || event.event_type == "event_source.service_card.updated" || event.event_type == "event_source.proposal.resolved"),
+           let chat, let id = data["message_id"].stringValue {
             previews.invalidateMessagePreviews(conversationID: chat, messageID: id)
         }
         var convergedOwnEchoInPlace = false

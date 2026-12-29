@@ -13,12 +13,14 @@ export interface EventSourceProposalCardProps {
   readOnly?: boolean;
 }
 
+const TECHNICAL_LABELS = /启动命令|启动参数|工作目录|command|args|cwd/i;
+
 function isMonospaceField(label: string, value: string): boolean {
   if (/^(https?:\/\/|\/|~\/)/.test(value)) return true;
   return /命令|参数|目录|地址|command|args|cwd|url/i.test(label);
 }
 
-/** Host-controlled confirmation card for conversational event source proposals. */
+/** Host-controlled confirmation card for ordinary and same-source fault-repair event source proposals. */
 export function EventSourceProposalCard({
   proposal,
   readOnly = false,
@@ -35,9 +37,11 @@ export function EventSourceProposalCard({
   } | null>(null);
 
   const effective = proposal.status !== "pending" ? proposal : (resolvedOverride ?? proposal);
+  const isFaultRepair = effective.origin === "fault_repair";
 
-  const actionTitle =
-    effective.action === "create"
+  const actionTitle = isFaultRepair
+    ? t("agents.eventSources.proposal.faultRepairTitle")
+    : effective.action === "create"
       ? t("agents.eventSources.proposal.actionCreate")
       : effective.action === "update"
         ? t("agents.eventSources.proposal.actionUpdate")
@@ -52,10 +56,13 @@ export function EventSourceProposalCard({
         ? { text: t("agents.eventSources.proposal.statusCancelled"), className: "bg-slate-100 text-slate-600" }
         : effective.status === "expired"
           ? { text: t("agents.eventSources.proposal.statusExpired"), className: "bg-amber-50 text-amber-700" }
-          : { text: t("agents.eventSources.proposal.statusPending"), className: "bg-purple-50 text-purple-700" };
+          : isFaultRepair
+            ? { text: t("agents.eventSources.proposal.statusFaultPending"), className: "bg-amber-50 text-amber-800 border border-amber-200" }
+            : { text: t("agents.eventSources.proposal.statusPending"), className: "bg-purple-50 text-purple-700" };
 
-  const confirmLabel =
-    effective.action === "delete"
+  const confirmLabel = isFaultRepair
+    ? t("agents.eventSources.proposal.confirmUpdate")
+    : effective.action === "delete"
       ? t("agents.eventSources.proposal.confirmDelete")
       : effective.action === "disable"
         ? t("agents.eventSources.proposal.confirmDisable")
@@ -67,6 +74,8 @@ export function EventSourceProposalCard({
               ? t("agents.eventSources.proposal.confirmWebhook")
               : t("agents.eventSources.proposal.confirmPlugin");
 
+  const primaryItems = effective.summary_items.filter(item => !TECHNICAL_LABELS.test(item.label)).slice(0, 3);
+  const technicalItems = effective.summary_items.filter(item => TECHNICAL_LABELS.test(item.label));
   const settingsLink = `/settings/agents/${encodeURIComponent(effective.agent_id)}?view=events`;
 
   const handleConfirm = async () => {
@@ -110,10 +119,27 @@ export function EventSourceProposalCard({
   return (
     <div
       data-testid={`event-source-proposal-card-${effective.proposal_id}`}
-      className="mt-2.5 max-w-[480px] rounded-2xl border border-[var(--im-border)] bg-white p-4 shadow-xs"
+      data-proposal-origin={effective.origin ?? "owner_request"}
+      className={`mt-2.5 max-w-[480px] rounded-2xl border bg-white p-4 shadow-xs ${
+        isFaultRepair ? "border-amber-200" : "border-[var(--im-border)]"
+      }`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[14px] font-semibold text-slate-900">
+      {isFaultRepair ? (
+        <div
+          data-testid="proposal-fault-repair-banner"
+          className="mb-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-amber-800"
+        >
+          <span className="rounded-md bg-amber-100/80 px-2 py-0.5">
+            {t("agents.eventSources.proposal.faultOriginTag")}
+          </span>
+          <span className="text-slate-500">
+            {t("agents.eventSources.proposal.faultScopeUnchanged")}
+          </span>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 text-[14px] font-semibold text-slate-900">
           {actionTitle}：{effective.display_name}
         </div>
         <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}>
@@ -121,20 +147,80 @@ export function EventSourceProposalCard({
         </span>
       </div>
 
-      <dl className="mt-3 mb-0 space-y-1.5 text-[12px]">
-        {effective.summary_items.map(item => (
-          <div key={`${item.label}-${item.value}`} className="flex gap-2">
-            <dt className="w-[88px] shrink-0 text-slate-500">{item.label}</dt>
-            <dd
-              className={`m-0 min-w-0 flex-1 break-all text-slate-800 ${
-                isMonospaceField(item.label, item.value) ? "font-mono text-[11px]" : ""
-              }`}
-            >
-              {item.value}
-            </dd>
+      {isFaultRepair ? (
+        <dl className="mt-3 mb-0 space-y-2.5 text-[12px]">
+          {effective.diagnosis_summary ? (
+            <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
+              <dt className="shrink-0 font-medium text-slate-500 sm:w-[88px]">
+                {t("agents.eventSources.proposal.diagnosisLabel")}
+              </dt>
+              <dd className="m-0 min-w-0 flex-1 text-slate-800">{effective.diagnosis_summary}</dd>
+            </div>
+          ) : null}
+          {effective.change_summary ? (
+            <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
+              <dt className="shrink-0 font-medium text-slate-500 sm:w-[88px]">
+                {t("agents.eventSources.proposal.changeLabel")}
+              </dt>
+              <dd className="m-0 min-w-0 flex-1 text-slate-800">{effective.change_summary}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : (
+        <dl className="mt-3 mb-0 space-y-2 text-[12px]">
+          {primaryItems.map(item => (
+            <div key={`${item.label}-${item.value}`} className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
+              <dt className="shrink-0 text-slate-500 sm:w-[88px]">{item.label}</dt>
+              <dd
+                className={`m-0 min-w-0 flex-1 break-all text-slate-800 ${
+                  isMonospaceField(item.label, item.value) ? "font-mono text-[11px]" : ""
+                }`}
+              >
+                {item.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {effective.artifact_digest ? (
+        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          {t("agents.eventSources.proposal.dryRunVerified")}
+        </div>
+      ) : null}
+
+      {(technicalItems.length > 0 || effective.diff_preview || effective.artifact_digest) ? (
+        <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600">
+          <summary className="cursor-pointer select-none font-medium text-slate-700">
+            {isFaultRepair
+              ? t("agents.eventSources.proposal.viewDiffAndTech")
+              : t("agents.eventSources.proposal.viewTechDetails")}
+          </summary>
+          <div className="mt-2 space-y-2">
+            {effective.diff_preview ? (
+              <pre className="m-0 max-h-48 overflow-x-auto rounded-md bg-slate-900 p-2.5 font-mono text-[11px] leading-relaxed text-slate-100">
+                {effective.diff_preview}
+              </pre>
+            ) : null}
+            {technicalItems.length > 0 ? (
+              <dl className="m-0 space-y-1">
+                {technicalItems.map(item => (
+                  <div key={`${item.label}-${item.value}`} className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
+                    <dt className="shrink-0 text-slate-500 sm:w-[80px]">{item.label}</dt>
+                    <dd className="m-0 min-w-0 flex-1 break-all font-mono text-slate-700">{item.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+            {effective.artifact_digest ? (
+              <div className="break-all font-mono text-[10px] text-slate-500">
+                SHA-256: {effective.artifact_digest.slice(0, 16)}…
+              </div>
+            ) : null}
           </div>
-        ))}
-      </dl>
+        </details>
+      ) : null}
 
       <p
         data-testid="proposal-security-boundary"

@@ -16,7 +16,7 @@ export interface GmailDriverOptions {
   /** Consecutive background transient errors required before reporting error status (default 3). */
   transientErrorThreshold?: number;
   onStatus(report: EventSourceStatusUpdate): void;
-  onEmit(event: EmittedSourceEvent): Promise<void>;
+  onEmit(event: EmittedSourceEvent): Promise<'inbox' | 'woken' | 'deduped' | 'dropped_disabled' | void>;
 }
 
 interface GmailCursorState {
@@ -148,6 +148,12 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     await this.syncing?.catch(() => {});
   }
 
+  /** Pause polling timers after host circuit-break until manual retry or re-authorization. */
+  async pauseCircuit(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
   /** Clear persisted historyId baseline on Agent disable so re-enable does not replay disabled-period mail. */
   async resetCursor(): Promise<void> {
     await rm(this.cursorPath, { force: true });
@@ -268,11 +274,15 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         this.backoffMs = 0;
         this.consecutiveTransientErrors = 0;
         this.immediateErrorReport = false;
+        const nowIso = new Date().toISOString();
         this.options.onStatus({
           state: 'running',
+          checkSucceeded: true,
+          coverageComplete: true,
+          coveredThrough: nowIso,
           code: null,
           message: null,
-          lastActivityAt: new Date().toISOString(),
+          lastActivityAt: nowIso,
           accountEmail: cursor.emailAddress ?? null,
         });
         return;
@@ -310,11 +320,15 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
             this.backoffMs = 0;
             this.consecutiveTransientErrors = 0;
             this.immediateErrorReport = false;
+            const nowIso = new Date().toISOString();
             this.options.onStatus({
               state: 'running',
+              checkSucceeded: true,
+              coverageComplete: false,
+              coveredThrough: nowIso,
               code: 'cursor_reset',
               message: '长期离线后已自动重置至最新邮件基线，将持续监听新到达邮件。',
-              lastActivityAt: new Date().toISOString(),
+              lastActivityAt: nowIso,
               accountEmail: cursor.emailAddress ?? null,
             });
             return;
@@ -397,11 +411,15 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       this.backoffMs = 0;
       this.consecutiveTransientErrors = 0;
       this.immediateErrorReport = false;
+      const nowIso = new Date().toISOString();
       this.options.onStatus({
         state: 'running',
+        checkSucceeded: true,
+        coverageComplete: true,
+        coveredThrough: nowIso,
         code: null,
         message: null,
-        lastActivityAt: new Date().toISOString(),
+        lastActivityAt: nowIso,
         accountEmail: cursor.emailAddress ?? null,
       });
     } catch (error) {
@@ -425,14 +443,18 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
 
   private handleTransientError(status: number, message: string): void {
     this.consecutiveTransientErrors += 1;
-    this.backoffMs = this.backoffMs === 0 ? 15_000 : Math.min(300_000, this.backoffMs * 2);
+    const backoffSteps = [15_000, 30_000, 60_000, 300_000, 900_000];
+    this.backoffMs = backoffSteps[Math.min(this.consecutiveTransientErrors - 1, backoffSteps.length - 1)]!;
     const shouldReport = this.immediateErrorReport || this.consecutiveTransientErrors >= this.transientErrorThreshold;
     this.immediateErrorReport = false;
+    const nextProbeAt = new Date(Date.now() + this.backoffMs).toISOString();
     if (!shouldReport) return;
     this.options.onStatus({
       state: 'error',
+      transient: true,
       code: status === 429 ? 'rate_limited' : 'sync_error',
       message,
+      nextProbeAt,
     });
   }
 }

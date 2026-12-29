@@ -60,7 +60,8 @@ function sourceTypeLabel(type: EventSourceType): string {
   return '节点本地监听 (Local Plugin)';
 }
 
-function actionLeadText(action: EventSourceProposalAction, displayName: string): string {
+function actionLeadText(action: EventSourceProposalAction, displayName: string, origin?: string): string {
+  if (origin === 'fault_repair') return `「${displayName}」监听脚本出现异常，我已准备好同源修复更新，确认后生效：`;
   if (action === 'create') return `我已准备好新增外部事件源「${displayName}」，请确认后生效：`;
   if (action === 'update') return `我已准备好更新外部事件源「${displayName}」，请确认后生效：`;
   if (action === 'disable') return `我建议停用外部事件源「${displayName}」，请确认：`;
@@ -82,7 +83,12 @@ function buildSummaryItems(
     return items;
   }
   if (draft.source_type === 'local_plugin' && draft.local_plugin) {
-    items.push({ label: '启动命令', value: draft.local_plugin.command });
+    if (draft.local_plugin.poll_interval_seconds) {
+      items.push({ label: '检查频率', value: `每 ${draft.local_plugin.poll_interval_seconds} 秒` });
+    }
+    const launchDisplay = draft.local_plugin.command
+      ?? [draft.local_plugin.runtime, draft.local_plugin.entry_filename].filter(Boolean).join(' ');
+    if (launchDisplay) items.push({ label: '启动命令', value: launchDisplay });
     if (draft.local_plugin.args?.length) {
       items.push({ label: '启动参数', value: draft.local_plugin.args.join(' ') });
     }
@@ -176,6 +182,12 @@ export class EventSourceProposals {
       expires_at: row.expires_at,
       resolved_at: row.resolved_at ?? null,
       created_source_id: row.created_source_id ?? null,
+      origin: row.origin === 'fault_repair' ? 'fault_repair' : 'owner_request',
+      fault_incident_id: row.fault_incident_id ?? null,
+      diagnosis_summary: row.diagnosis_summary ?? null,
+      change_summary: row.change_summary ?? null,
+      diff_preview: row.diff_preview ?? null,
+      artifact_digest: row.artifact_digest ?? null,
     };
   }
 
@@ -184,9 +196,12 @@ export class EventSourceProposals {
     conn: { node_id: string; node_epoch: number },
     input: EventSourceProposalCreateFrame,
   ): { proposal_id: string; message_id: string; conversation_id: string; status: string } {
+    const origin = input.origin === 'fault_repair' ? 'fault_repair' : 'owner_request';
     if (!EVENT_SOURCE_PROPOSAL_ACTIONS.includes(input.action)) fail(422, 'invalid_proposal_action');
     if (!input.request_key || typeof input.request_key !== 'string') fail(422, 'request_key_required');
-    if (!input.source_message_id || typeof input.source_message_id !== 'string') fail(422, 'source_message_id_required');
+    if (origin !== 'fault_repair' && (!input.source_message_id || typeof input.source_message_id !== 'string')) {
+      fail(422, 'source_message_id_required');
+    }
     if (!input.draft || typeof input.draft !== 'object') fail(422, 'draft_required');
     assertNoCredentialFields(input.draft);
 
@@ -195,7 +210,6 @@ export class EventSourceProposals {
     const displayName = typeof input.draft.display_name === 'string' ? input.draft.display_name.trim() : '';
     if (!displayName || displayName.length > 80) fail(422, 'invalid_display_name');
 
-    // Validate typed config cleanly before persisting.
     const validatedDraft: EventSourceProposalDraft = {
       source_type: sourceType,
       display_name: displayName,
@@ -205,6 +219,7 @@ export class EventSourceProposals {
       if (sourceType === 'local_plugin') {
         const parsed = localPluginConfigSchema.safeParse(input.draft.local_plugin ?? {});
         if (!parsed.success) fail(422, { code: 'invalid_event_source_config', message: parsed.error.issues[0]?.message ?? 'Invalid local_plugin draft' });
+        this.sources.assertNodeSupportsConfig(conn.node_id, 'local_plugin', parsed.data);
         validatedDraft.local_plugin = parsed.data;
       } else if (sourceType === 'webhook') {
         const parsed = webhookConfigSchema.safeParse(input.draft.webhook ?? {});
@@ -216,6 +231,22 @@ export class EventSourceProposals {
         validatedDraft.gmail = parsed.data;
       }
     }
+
+    const diagnosisSummary = typeof input.diagnosis_summary === 'string' && input.diagnosis_summary.trim()
+      ? input.diagnosis_summary.trim().slice(0, 240)
+      : null;
+    const changeSummary = typeof input.change_summary === 'string' && input.change_summary.trim()
+      ? input.change_summary.trim().slice(0, 300)
+      : null;
+    const diffPreview = typeof input.diff_preview === 'string' && input.diff_preview.trim()
+      ? input.diff_preview.slice(0, 2000)
+      : null;
+    const artifactDigest = typeof input.artifact_digest === 'string' && /^[0-9a-f]{64}$/.test(input.artifact_digest)
+      ? input.artifact_digest
+      : (validatedDraft.local_plugin?.artifact_digest ?? null);
+    const faultIncidentId = origin === 'fault_repair' && typeof input.fault_incident_id === 'string' && input.fault_incident_id.trim()
+      ? input.fault_incident_id.trim()
+      : null;
 
     const { db, messaging } = this.ctx;
     const result = transaction(db, () => {
@@ -235,55 +266,102 @@ export class EventSourceProposals {
         };
       }
 
-      // Verify provenance: source_message_id must reside in a same-space conversation that the target Agent participates in and can receive,
-      // authored directly by the owner user (excluding send_user_message delegation) or—for non-PA Global Agents—by the owner's verified PA.
-      const sourceMsg = one(
-        db,
-        `SELECT m.id, m.sender_user_id, m.sender_type, m.conversation_id, c.space_id
-         FROM messages m JOIN conversations c ON c.id=m.conversation_id
-         WHERE m.id=?`,
-        input.source_message_id,
-      );
-      const sourceConv = sourceMsg ? one(db, 'SELECT * FROM conversations WHERE id=?', sourceMsg.conversation_id) : undefined;
-      const isPaDelegatedAsOwner = Boolean(
-        one(db, 'SELECT 1 FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL', input.source_message_id),
-      );
-      const isParticipantAndAccessible = Boolean(
-        sourceMsg
-        && sourceConv
-        && one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', sourceMsg.conversation_id, sender)
-        && (binding
-          ? Boolean(this.ctx.personal?.sourceAllowed(binding, String(sourceMsg.conversation_id), 'read'))
-          : canAgentAccessConversation(db, profile, sourceConv)),
-      );
-      const isDirectOwnerMessage = Boolean(
-        sourceMsg && sourceMsg.sender_type === 'user' && sourceMsg.sender_user_id === owner && !isPaDelegatedAsOwner,
-      );
-      const isVerifiedOwnerPaMessage = Boolean(
-        !binding
-        && sourceMsg
-        && sourceMsg.sender_type === 'agent'
-        && !isPaDelegatedAsOwner
-        && paPrincipal(db, String(sourceMsg.conversation_id), String(sourceMsg.id))?.id === owner,
-      );
-      if (!sourceMsg || !isParticipantAndAccessible || (!isDirectOwnerMessage && !isVerifiedOwnerPaMessage)) {
-        fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送，或由主人的 PA 在该助手参与的会话中转达。' });
-      }
-      if (sourceMsg.space_id !== profile.space_id) {
-        fail(403, 'proposal_space_mismatch');
-      }
-
-      if (input.action !== 'create') {
-        if (!input.target_source_id) fail(422, 'target_source_id_required');
+      if (origin === 'fault_repair') {
+        if (input.action !== 'update' || !input.target_source_id) {
+          fail(422, 'fault_repair_requires_same_source_update');
+        }
+        if (!faultIncidentId || !diagnosisSummary || !changeSummary) {
+          fail(422, 'fault_repair_metadata_required');
+        }
         const target = one(
           db,
-          'SELECT source_id, source_type FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
+          'SELECT source_id, source_type, config_json FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
           input.target_source_id,
           input.agent_id,
           profile.owner_id,
         );
         if (!target) fail(404, 'event_source_not_found');
         if (target.source_type !== sourceType) fail(422, 'source_type_immutable');
+        const statusRow = one(db, 'SELECT incident_id, health_phase, runtime_state FROM agent_event_source_status WHERE source_id=?', target.source_id);
+        const activeIncident = statusRow && statusRow.incident_id === faultIncidentId
+          && (statusRow.health_phase === 'paused_error' || statusRow.health_phase === 'auth_expired'
+            || statusRow.runtime_state === 'error' || statusRow.runtime_state === 'auth_expired');
+        if (!activeIncident) {
+          fail(409, 'fault_repair_incident_inactive');
+        }
+        const duplicateForIncident = one(
+          db,
+          'SELECT proposal_id FROM event_source_proposals WHERE agent_id=? AND target_source_id=? AND fault_incident_id=? LIMIT 1',
+          input.agent_id,
+          target.source_id,
+          faultIncidentId,
+        );
+        if (duplicateForIncident) {
+          fail(409, 'fault_repair_limit_exceeded');
+        }
+        if (sourceType === 'local_plugin') {
+          const prevCfg = JSON.parse(target.config_json || '{}') as Record<string, unknown>;
+          const nextLp = validatedDraft.local_plugin;
+          if (!nextLp || !nextLp.artifact_ref || !nextLp.artifact_digest || (nextLp.runtime !== 'node' && nextLp.runtime !== 'python3')) {
+            fail(422, 'fault_repair_requires_managed_artifact');
+          }
+          if (nextLp.cwd !== undefined && nextLp.cwd !== prevCfg.cwd) {
+            fail(422, 'fault_repair_cwd_immutable');
+          }
+          if (nextLp.scope_generation !== undefined && nextLp.scope_generation !== prevCfg.scope_generation) {
+            fail(422, 'fault_repair_scope_immutable');
+          }
+        }
+      } else {
+        // Verify provenance: source_message_id must reside in a same-space conversation that the target Agent participates in and can receive,
+        // authored directly by the owner user (excluding send_user_message delegation) or—for non-PA Global Agents—by the owner's verified PA.
+        const sourceMsg = one(
+          db,
+          `SELECT m.id, m.sender_user_id, m.sender_type, m.conversation_id, c.space_id
+           FROM messages m JOIN conversations c ON c.id=m.conversation_id
+           WHERE m.id=?`,
+          input.source_message_id,
+        );
+        const sourceConv = sourceMsg ? one(db, 'SELECT * FROM conversations WHERE id=?', sourceMsg.conversation_id) : undefined;
+        const isPaDelegatedAsOwner = Boolean(
+          one(db, 'SELECT 1 FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL', input.source_message_id),
+        );
+        const isParticipantAndAccessible = Boolean(
+          sourceMsg
+          && sourceConv
+          && one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', sourceMsg.conversation_id, sender)
+          && (binding
+            ? Boolean(this.ctx.personal?.sourceAllowed(binding, String(sourceMsg.conversation_id), 'read'))
+            : canAgentAccessConversation(db, profile, sourceConv)),
+        );
+        const isDirectOwnerMessage = Boolean(
+          sourceMsg && sourceMsg.sender_type === 'user' && sourceMsg.sender_user_id === owner && !isPaDelegatedAsOwner,
+        );
+        const isVerifiedOwnerPaMessage = Boolean(
+          !binding
+          && sourceMsg
+          && sourceMsg.sender_type === 'agent'
+          && !isPaDelegatedAsOwner
+          && paPrincipal(db, String(sourceMsg.conversation_id), String(sourceMsg.id))?.id === owner,
+        );
+        if (!sourceMsg || !isParticipantAndAccessible || (!isDirectOwnerMessage && !isVerifiedOwnerPaMessage)) {
+          fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送，或由主人的 PA 在该助手参与的会话中转达。' });
+        }
+        if (sourceMsg.space_id !== profile.space_id) {
+          fail(403, 'proposal_space_mismatch');
+        }
+        if (input.action !== 'create') {
+          if (!input.target_source_id) fail(422, 'target_source_id_required');
+          const target = one(
+            db,
+            'SELECT source_id, source_type FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
+            input.target_source_id,
+            input.agent_id,
+            profile.owner_id,
+          );
+          if (!target) fail(404, 'event_source_not_found');
+          if (target.source_type !== sourceType) fail(422, 'source_type_immutable');
+        }
       }
 
       const expiresMs = typeof input.expires_at === 'number' && input.expires_at > Date.now()
@@ -298,7 +376,7 @@ export class EventSourceProposals {
         cid,
         sender,
         'agent',
-        actionLeadText(input.action, displayName),
+        actionLeadText(input.action, displayName, origin),
         [],
         null,
         'completed',
@@ -309,8 +387,9 @@ export class EventSourceProposals {
         `INSERT INTO event_source_proposals(
           proposal_id, owner_id, agent_id, node_id, node_epoch, request_key, source_message_id,
           conversation_id, message_id, action, target_source_id, source_type, display_name,
-          draft_json, summary_items_json, status, expires_at, created_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`,
+          draft_json, summary_items_json, status, expires_at, origin, fault_incident_id,
+          diagnosis_summary, change_summary, diff_preview, artifact_digest, created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
       ).run(
         proposalId,
         profile.owner_id,
@@ -318,7 +397,7 @@ export class EventSourceProposals {
         conn.node_id,
         conn.node_epoch,
         input.request_key,
-        input.source_message_id,
+        origin === 'fault_repair' ? null : (input.source_message_id ?? null),
         cid,
         message.id,
         input.action,
@@ -328,6 +407,12 @@ export class EventSourceProposals {
         JSON.stringify(validatedDraft),
         JSON.stringify(summaryItems),
         expiresAt,
+        origin,
+        faultIncidentId,
+        diagnosisSummary,
+        changeSummary,
+        diffPreview,
+        artifactDigest,
         at,
       );
 
@@ -433,57 +518,68 @@ export class EventSourceProposals {
     let webhookToken: string | undefined;
     let oauthStartUrl: string | undefined;
     let oauthNotConfigured: boolean | undefined;
-    let createdSourceId: string | null = row.target_source_id ?? null;
+    let affectedSourceId: string | null = row.target_source_id ?? null;
 
-    if (action === 'create') {
-      const cfg = draft.source_type === 'local_plugin'
-        ? draft.local_plugin
-        : draft.source_type === 'webhook'
-          ? draft.webhook
-          : draft.gmail;
-      const created = this.sources.create(profile, {
-        source_type: draft.source_type,
-        display_name: draft.display_name,
-        config: cfg ?? {},
-      });
-      sourceResult = created.source;
-      webhookToken = created.webhook_token;
-      createdSourceId = created.source.source_id;
-      if (draft.source_type === 'gmail') {
-        try {
-          const started = this.sources.startGmailOAuth(profile, created.source.source_id, origin);
-          oauthStartUrl = started.authorize_url;
-        } catch (err) {
-          const code = (err as { detail?: { code?: string } })?.detail?.code;
-          if (code === 'gmail_oauth_not_configured') oauthNotConfigured = true;
-          else throw err;
-        }
-      }
-    } else if (action === 'update') {
-      const cfg = draft.source_type === 'local_plugin'
-        ? draft.local_plugin
-        : draft.source_type === 'webhook'
-          ? draft.webhook
-          : draft.gmail;
-      const updated = this.sources.update(profile, row.target_source_id, {
-        display_name: draft.display_name,
-        config: cfg,
-        secret_mode: 'keep',
-      });
-      sourceResult = updated.source;
-    } else if (action === 'disable') {
-      const updated = this.sources.update(profile, row.target_source_id, { enabled: false });
-      sourceResult = updated.source;
-    } else if (action === 'delete') {
-      sourceResult = this.sources.remove(profile, row.target_source_id);
-    }
-
+    // Single-transaction CAS: lock proposal pending -> confirmed atomically with the unique source mutation.
     const updatedRow = transaction(this.ctx.db, () => {
+      const claim = this.ctx.db
+        .prepare("UPDATE event_source_proposals SET status='confirmed', resolved_at=? WHERE proposal_id=? AND status='pending'")
+        .run(now(), proposalId);
+      if (claim.changes !== 1) {
+        const current = one(this.ctx.db, 'SELECT status FROM event_source_proposals WHERE proposal_id=?', proposalId);
+        fail(409, { code: 'proposal_already_resolved', status: current?.status ?? 'confirmed' });
+      }
+      if (action === 'create') {
+        const cfg = draft.source_type === 'local_plugin'
+          ? draft.local_plugin
+          : draft.source_type === 'webhook'
+            ? draft.webhook
+            : draft.gmail;
+        const created = this.sources.createInTransaction(profile, {
+          source_type: draft.source_type,
+          display_name: draft.display_name,
+          config: cfg ?? {},
+        });
+        sourceResult = this.sources.viewRow(created.row);
+        webhookToken = created.webhook_token;
+        affectedSourceId = String(created.row.source_id);
+      } else if (action === 'update') {
+        const cfg = draft.source_type === 'local_plugin'
+          ? draft.local_plugin
+          : draft.source_type === 'webhook'
+            ? draft.webhook
+            : draft.gmail;
+        const updated = this.sources.updateInTransaction(profile, row.target_source_id, {
+          display_name: draft.display_name,
+          config: cfg,
+          secret_mode: 'keep',
+        });
+        sourceResult = this.sources.viewRow(updated);
+      } else if (action === 'disable') {
+        const updated = this.sources.updateInTransaction(profile, row.target_source_id, { enabled: false });
+        sourceResult = this.sources.viewRow(updated);
+      } else if (action === 'delete') {
+        sourceResult = this.sources.removeInTransaction(profile, row.target_source_id);
+      }
       this.ctx.db
-        .prepare("UPDATE event_source_proposals SET status='confirmed', resolved_at=?, created_source_id=? WHERE proposal_id=?")
-        .run(now(), createdSourceId, proposalId);
+        .prepare('UPDATE event_source_proposals SET created_source_id=? WHERE proposal_id=?')
+        .run(affectedSourceId, proposalId);
       return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
     });
+
+    if (affectedSourceId) {
+      this.sources.notifyAfterMutation(profile, affectedSourceId);
+    }
+    if (action === 'create' && draft.source_type === 'gmail' && affectedSourceId) {
+      try {
+        const started = this.sources.startGmailOAuth(profile, affectedSourceId, origin);
+        oauthStartUrl = started.authorize_url;
+      } catch (err) {
+        const code = (err as { detail?: { code?: string } })?.detail?.code;
+        if (code === 'gmail_oauth_not_configured') oauthNotConfigured = true;
+        else throw err;
+      }
+    }
     this.publishResolved(updatedRow);
     return {
       proposal: this.toView(updatedRow),
@@ -500,9 +596,13 @@ export class EventSourceProposals {
       fail(409, { code: 'proposal_already_resolved', status: row.status });
     }
     const updatedRow = transaction(this.ctx.db, () => {
-      this.ctx.db
-        .prepare("UPDATE event_source_proposals SET status='cancelled', resolved_at=? WHERE proposal_id=?")
+      const claim = this.ctx.db
+        .prepare("UPDATE event_source_proposals SET status='cancelled', resolved_at=? WHERE proposal_id=? AND status='pending'")
         .run(now(), proposalId);
+      if (claim.changes !== 1) {
+        const current = one(this.ctx.db, 'SELECT status FROM event_source_proposals WHERE proposal_id=?', proposalId);
+        fail(409, { code: 'proposal_already_resolved', status: current?.status ?? 'cancelled' });
+      }
       return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
     });
     this.publishResolved(updatedRow);

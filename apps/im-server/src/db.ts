@@ -340,6 +340,101 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       addColumn("team_settings", "open_join_enabled", "INTEGER NOT NULL DEFAULT 0");
       addColumn("team_settings", "open_join_max_members", "INTEGER");
     });
+    // Event extensions reliability: honest health phases, cross-restart observed_seq, fault-repair proposals, and muted fallback service cards.
+    migrate("event-extensions-reliability-v1", () => {
+      addColumn("agent_event_source_status", "observed_seq", "INTEGER NOT NULL DEFAULT 0");
+      addColumn("agent_event_source_status", "health_phase", "TEXT");
+      addColumn("agent_event_source_status", "last_success_at", "TEXT");
+      addColumn("agent_event_source_status", "covered_through", "TEXT");
+      addColumn("agent_event_source_status", "coverage_gap_json", "TEXT");
+      addColumn("agent_event_source_status", "incident_id", "TEXT");
+      addColumn("agent_event_source_status", "next_probe_at", "TEXT");
+      addColumn("agent_event_source_status", "agent_notified_at", "TEXT");
+      // Rebuild event_source_proposals if source_message_id still carries NOT NULL from pre-feat-1248 DBs.
+      const proposalCols = db.prepare("PRAGMA table_info(event_source_proposals)").all() as { name: string; notnull: number }[];
+      const srcMsgCol = proposalCols.find((c) => c.name === "source_message_id");
+      if (srcMsgCol && srcMsgCol.notnull === 1) {
+        db.exec(`
+          CREATE TABLE event_source_proposals_v2 (
+            proposal_id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            node_epoch INTEGER NOT NULL,
+            request_key TEXT NOT NULL,
+            source_message_id TEXT,
+            conversation_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_source_id TEXT,
+            source_type TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            draft_json TEXT NOT NULL,
+            summary_items_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            resolved_at TEXT,
+            created_source_id TEXT,
+            origin TEXT NOT NULL DEFAULT 'owner_request',
+            fault_incident_id TEXT,
+            diagnosis_summary TEXT,
+            change_summary TEXT,
+            diff_preview TEXT,
+            artifact_digest TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(agent_id, request_key)
+          );
+          INSERT INTO event_source_proposals_v2 (
+            proposal_id, owner_id, agent_id, node_id, node_epoch, request_key, source_message_id,
+            conversation_id, message_id, action, target_source_id, source_type, display_name,
+            draft_json, summary_items_json, status, expires_at, resolved_at, created_source_id, created_at
+          )
+          SELECT
+            proposal_id, owner_id, agent_id, node_id, node_epoch, request_key, source_message_id,
+            conversation_id, message_id, action, target_source_id, source_type, display_name,
+            draft_json, summary_items_json, status, expires_at, resolved_at, created_source_id, created_at
+          FROM event_source_proposals;
+          DROP TABLE event_source_proposals;
+          ALTER TABLE event_source_proposals_v2 RENAME TO event_source_proposals;
+          CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
+          CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
+          CREATE INDEX IF NOT EXISTS event_source_proposals_fault_incident ON event_source_proposals(agent_id, target_source_id, fault_incident_id);
+        `);
+      } else {
+        addColumn("event_source_proposals", "origin", "TEXT NOT NULL DEFAULT 'owner_request'");
+        addColumn("event_source_proposals", "fault_incident_id", "TEXT");
+        addColumn("event_source_proposals", "diagnosis_summary", "TEXT");
+        addColumn("event_source_proposals", "change_summary", "TEXT");
+        addColumn("event_source_proposals", "diff_preview", "TEXT");
+        addColumn("event_source_proposals", "artifact_digest", "TEXT");
+        db.exec("CREATE INDEX IF NOT EXISTS event_source_proposals_fault_incident ON event_source_proposals(agent_id, target_source_id, fault_incident_id);");
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS event_source_service_cards (
+          card_id TEXT PRIMARY KEY,
+          owner_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          card_key TEXT NOT NULL,
+          incident_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          source_type TEXT NOT NULL,
+          health_phase TEXT NOT NULL,
+          reason_code TEXT NOT NULL,
+          last_success_at TEXT,
+          gap_from TEXT,
+          gap_to TEXT,
+          settings_path TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(agent_id, card_key)
+        );
+        CREATE INDEX IF NOT EXISTS event_source_service_cards_message ON event_source_service_cards(message_id);
+      `);
+    });
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

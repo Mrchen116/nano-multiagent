@@ -21,6 +21,12 @@ export interface ActiveTurnContext {
   interactive: boolean;
   /** True when the turn carries or mixed any external event source input. */
   isExternalEvent: boolean;
+  /** True when this turn was triggered by a host event-source fault diagnostic wake. */
+  isDiagnosticWake?: boolean;
+  /** Host-trusted mapping of failing source_id -> active incident_id for narrow same-source repair cards. */
+  faultIncidentBySource?: Record<string, string>;
+  /** Set dynamically if the model reads non-empty external event data via events(list|read) during this turn. */
+  externalEventReadTainted?: boolean;
   hasDirectOwnerRequest: boolean;
   /** Only governs routine non-fail-closed actions during unattended runs. */
   unattendedFallback: 'deny' | 'allow';
@@ -149,10 +155,11 @@ export class HostToolSecurityGate {
       ownerRequestRefs: new Set(),
     };
     const route = resolveTurnRoute(effectiveTurn);
+    const externalTainted = effectiveTurn.isExternalEvent || Boolean(effectiveTurn.externalEventReadTainted);
 
     if (toolName === 'send_user_message') {
       // Ground the speaker in this turn. The CLI must still check what the owner actually authorized.
-      if (route !== 'interactive' || effectiveTurn.isExternalEvent ||
+      if (route !== 'interactive' || externalTainted ||
           typeof args.request_ref !== 'string' || !effectiveTurn.ownerRequestRefs.has(args.request_ref)) {
         return {
           allow: false,
@@ -169,7 +176,7 @@ export class HostToolSecurityGate {
       if (action === 'list' || action === 'status') {
         return { allow: true, requiresHumanApproval: false };
       }
-      if (effectiveTurn.isExternalEvent) {
+      if (externalTainted) {
         return {
           allow: false,
           code: 'fail_closed',
@@ -212,7 +219,7 @@ export class HostToolSecurityGate {
         return { allow: true, requiresHumanApproval: false };
       }
       if (action === 'mount' || action === 'unmount') {
-        if (effectiveTurn.isExternalEvent) {
+        if (externalTainted) {
           return {
             allow: false,
             code: 'fail_closed',
@@ -257,7 +264,7 @@ export class HostToolSecurityGate {
     if (toolName === 'computer_use') {
       const action = String(args.action ?? '');
       const surface = String(args.surface ?? 'browser');
-      if (effectiveTurn.isExternalEvent) {
+      if (externalTainted) {
         return {
           allow: false,
           code: 'fail_closed',
@@ -327,8 +334,37 @@ export class HostToolSecurityGate {
       return { allow: true, requiresHumanApproval: false };
     }
 
-    // 5. propose_event_source
+    // 5. events(stage) & propose_event_source
+    if (toolName === 'events' && args.action === 'stage') {
+      if (externalTainted) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'events(action="stage") is blocked during external_event or tainted turns.',
+        };
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
     if (toolName === 'propose_event_source') {
+      if (effectiveTurn.externalEventReadTainted) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'propose_event_source is blocked after reading external event data in this turn.',
+        };
+      }
+      if (effectiveTurn.isDiagnosticWake) {
+        const targetId = typeof args.target_source_id === 'string' ? args.target_source_id.trim() : '';
+        const matchedIncident = targetId ? effectiveTurn.faultIncidentBySource?.[targetId] : undefined;
+        if (args.action === 'update' && matchedIncident) {
+          return { allow: true, requiresHumanApproval: false };
+        }
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'Only same-source update for an active failing source is allowed during event-source-diagnostic turns.',
+        };
+      }
       if (effectiveTurn.isExternalEvent) {
         return {
           allow: false,
@@ -347,7 +383,7 @@ export class HostToolSecurityGate {
         : toolName === 'agent_management'
           ? (action === 'list' || action === 'get' || action === 'get_role')
           : (action === 'list' || action === 'get');
-      if (effectiveTurn.isExternalEvent) {
+      if (externalTainted) {
         return {
           allow: false,
           code: 'fail_closed',
@@ -385,7 +421,7 @@ export class HostToolSecurityGate {
   }
 
   private evaluateDynamicMcpCall(targetTool: string, turn: ActiveTurnContext, route: TurnApprovalRoute): GateDecision {
-    if (turn.isExternalEvent) {
+    if (turn.isExternalEvent || turn.externalEventReadTainted) {
       return {
         allow: false,
         code: 'fail_closed',

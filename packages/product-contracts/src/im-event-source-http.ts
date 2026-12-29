@@ -13,7 +13,7 @@ const saved = z.object({source:eventSourceView});
 
 export const eventHttp = {
   list: imJsonOperation(agent, 'GET', z.object({agent_id:text,node_id:text,node_online:z.boolean(),
-    capabilities:z.object({gmail_oauth_configured:z.boolean()}).optional(),sources:z.array(eventSourceView)})),
+    capabilities:z.object({gmail_oauth_configured:z.boolean(),event_source_poll_v1:z.boolean().optional()}).optional(),sources:z.array(eventSourceView)})),
   create: imJsonOperation(agent, 'POST', saved.extend(optionalToken), fields.extend({source_type:z.enum(EVENT_SOURCE_TYPES)})),
   update: imJsonOperation(source, 'PUT', saved, fields.partial().extend({secret_mode:z.enum(['keep','replace']).optional(),expected_revision:z.int().optional()})),
   remove: imJsonOperation(source, 'DELETE', z.object({deleted:z.literal(true),source_id:text})),
