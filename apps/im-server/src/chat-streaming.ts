@@ -5,6 +5,7 @@ import { MessageRecords, withHumanApproval, type MessageEventFrame, type StreamM
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { threadRootOrFail } from './threads.js';
 import { fail, transaction } from './context.js';
+import { DeltaCommits } from './delta-commits.js';
 
 export interface ChatConnection {node_id:string; owner_id:string; node_epoch:number}
 interface Ports<C extends ChatConnection> {
@@ -30,12 +31,45 @@ interface Ports<C extends ChatConnection> {
 }
 /** Apply authenticated stream facts without owning transport or the application container. */
 export class ChatStreaming<C extends ChatConnection> {
-  constructor(private readonly db:DatabaseSync,private readonly records:MessageRecords,private readonly ports:Ports<C>) {}
+  private readonly commits: DeltaCommits;
+  constructor(private readonly db:DatabaseSync,private readonly records:MessageRecords,private readonly ports:Ports<C>) {
+    this.commits = new DeltaCommits(db, frame => ports.publishCommitted(frame));
+  }
+
+  /** Preserve frame order when leaving a stream or shutting down the gateway. */
+  flush(): void {
+    this.commits.flush();
+  }
+
+  /** Decode before queueing, but check the node and writer inside the actual transaction. */
+  enqueueDelta(c: C, value: unknown, validateConnection: () => void, bytes?: number): Promise<ChatStreamReceipt> {
+    const p = this.decode(value);
+    if (p.kind !== 'message_delta') fail(400, 'invalid_message');
+    return this.commits.enqueue(bytes ?? Buffer.byteLength(JSON.stringify(value)), () => {
+      validateConnection();
+      return this.append(c, p);
+    }, {kind:p.kind,run_id:p.run_id,message_id:p.message_id});
+  }
+
+  private append(c: C, p: Extract<ChatStreamFact,{kind:'message_delta'}>): MessageEventFrame | undefined {
+    const identity = this.records.streamIdentity(p.message_id);
+    this.requireStreamWriter(c,identity,p.lifecycle_revision);
+    if (identity.delivery_status !== 'running') return;
+    const text = p.delta_text ?? '';
+    const offset = this.records.appendDelta(identity.id,text,p.idempotency_key);
+    if (offset === null) return;
+    return this.records.chatEvent(identity.conversation_id,identity.id,{
+      type:'message.delta',data:{delta:text,delta_text:text,offset,idempotency_key:p.idempotency_key},
+    },p.delivery_status??identity.delivery_status,false);
+  }
+
+  private decode(value: unknown): ChatStreamFact {
+    try { return decodeChatStream(value); } catch (error) { fail(400,(error as Error).message); }
+  }
   /** Reject malformed stable fields before consuming a retry key or writing any projection. */
   receive(connection:C,value:unknown):ChatStreamReceipt {
-    let fact:ChatStreamFact;
-    try {fact=decodeChatStream(value);}catch(error){fail(400,(error as Error).message);}
-    return this.apply(connection,fact);
+    this.flush();
+    return this.apply(connection,this.decode(value));
   }
   private apply(c:C,p:ChatStreamFact):ChatStreamReceipt {
     const records=this.records,ports=this.ports;
@@ -67,18 +101,7 @@ export class ChatStreaming<C extends ChatConnection> {
     }
     if(p.kind==='run_terminal_reconcile')return {kind:p.kind,run_id:p.run_id};
     if(p.kind==='message_delta') {
-      const frame=transaction(this.db,()=>{
-        // Authorize against the same snapshot that receives the retry key and text.
-        const identity=records.streamIdentity(p.message_id);
-        this.requireStreamWriter(c,identity,p.lifecycle_revision);
-        const text=p.delta_text??'';
-        if(identity.delivery_status!=='running')return;
-        const offset=records.appendDelta(identity.id,text,p.idempotency_key);
-        if(offset===null)return;
-        return records.chatEvent(identity.conversation_id,identity.id,{
-          type:'message.delta',data:{delta:text,delta_text:text,offset,idempotency_key:p.idempotency_key},
-        },p.delivery_status??identity.delivery_status,false);
-      });
+      const frame=transaction(this.db,()=>this.append(c,p));
       if(!frame)return {message_id:p.message_id};
       ports.publishCommitted(frame);
       return {kind:p.kind,run_id:p.run_id,message_id:p.message_id};

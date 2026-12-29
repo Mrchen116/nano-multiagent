@@ -92,7 +92,8 @@ export function transaction<T>(db: DatabaseSync, fn: () => T, mode: "write" | "r
 // Dynamic filters can produce many SQL strings. Keep the compiled statements
 // bounded per connection; every get/all still reads the current database.
 const statements = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
-function prepared(db: DatabaseSync, sql: string): StatementSync {
+/** Reuse a compiled statement for immediate synchronous calls with bound parameters. */
+export function prepared(db: DatabaseSync, sql: string): StatementSync {
   let cache = statements.get(db);
   if (!cache) {
     cache = new Map();

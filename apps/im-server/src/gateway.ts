@@ -30,6 +30,7 @@ import { TaskGraphService } from './task-graphs.js';
 import { Work } from './work.js';
 import { TrajectoryObservers } from './trajectory.js';
 import { UserEvents } from './gateway-user-events.js';
+import { BrowserConnections } from './browser-connections.js';
 import { closeUserStream, userStreamAdmission, type Browser } from './gateway-user-stream.js';
 import { NodeRegistration } from './gateway-registration.js';
 import { connectNodeStream } from './gateway-node-stream.js';
@@ -63,11 +64,11 @@ export { closeUserStream } from './gateway-user-stream.js';
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
   readonly nodes = new Map<string, Connection>();
-  readonly browsers = new Set<Browser>();
+  readonly browsers = new BrowserConnections();
   private readonly events = new UserEvents(this);
   activeUserBrowserCount(userId: string): number {
     let active = 0;
-    for (const browser of this.browsers) {
+    for (const browser of this.browsers.connected.get(userId) ?? []) {
       if (browser.socket.readyState === 3) {
         this.browsers.delete(browser);
         continue;
@@ -380,12 +381,13 @@ export class Gateway {
     return this.registration.register(c, p);
   }
   private readonly taskWrites = new Map<string, Set<Promise<Row>>>();
-  async handle(c: Connection, type: string, p: Row): Promise<Row> {
+  async handle(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
+    if (type !== 'node.streaming_delta' || p.kind !== 'message_delta') this.chat.flush();
     const key = `${c.node_id}:${p.agent_id}`;
     // A timed-out client does not cancel its server-side write. Stop waits for that
     // outcome before its atomic pause, including PA-reviewed commits.
     if (type === 'task.execution.pause') await Promise.allSettled([...(this.taskWrites.get(key) ?? [])]);
-    const work = this.handleFrame(c, type, p);
+    const work = this.handleFrame(c, type, p, bytes);
     if (type === 'pa.action.commit' || (type === 'task_graph.command' && isTaskGraphMutation(p.action))) {
       const writes = this.taskWrites.get(key) ?? new Set<Promise<Row>>();
       this.taskWrites.set(key, writes);
@@ -401,7 +403,7 @@ export class Gateway {
     checkGatewayReply(type, imToNodeFrame(reply), p);
     return reply;
   }
-  private async handleFrame(c: Connection, type: string, p: Row): Promise<Row> {
+  private async handleFrame(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
     const db = this.ctx.db;
     const ack = (extra: Row = {}) => ({
       type: 'ack',
@@ -412,8 +414,14 @@ export class Gateway {
       this.registration.observeRegistration(c, p);
       return ack(result);
     }
-    if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id) fail(403, 'node_not_registered');
-    c.lastSeen = Date.now();
+    const validateConnection = () => {
+      if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id) fail(403, 'node_not_registered');
+      c.lastSeen = Date.now();
+    };
+    if (type === 'node.streaming_delta' && p.kind === 'message_delta') {
+      return ack(await this.chat.enqueueDelta(c, p, validateConnection, bytes));
+    }
+    validateConnection();
     if (type === 'agent.deletion.work') {
       if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
       const operation = requireDeletionOperation(this.ctx, c, p);
@@ -687,6 +695,7 @@ export class Gateway {
     }
   }
   shutdown() {
+    this.chat.flush();
     this.rpc.close();
     this.trajectory.shutdown();
     this.ctx.messaging.delivery.stop();

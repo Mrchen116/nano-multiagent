@@ -1,3 +1,4 @@
+import { BrowserConnections } from '../src/browser-connections.js';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { registerMessagingRoutes } from '../src/messaging.js';
@@ -154,7 +155,7 @@ describe('conversation hide core semantics and legacy DELETE guardrails', () => 
     const browser: any = { userId: 'u1', sessionId: 's1', ready: true, cursor: 0, socket: { send: vi.fn() } };
     const userEvents = new UserEvents({
       ctx,
-      browsers: new Set([browser]),
+      browsers: new BrowserConnections().add(browser),
       isOnline: () => true,
       write: (_sock, frame) => written.push(frame),
       validBrowserSessionIds: () => new Set(['s1']),

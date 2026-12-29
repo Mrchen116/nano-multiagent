@@ -7,7 +7,7 @@ import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
 import { isAgentDisableRequested } from './agent-status.js';
-import { all, fail, now, transaction } from './context.js';
+import { all, fail, now, one, prepared, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
 import { isExternalPeerInboundMessage } from './notification-projector.js';
@@ -153,11 +153,11 @@ export class MessageRecords {
    */
   event(id:string,messageId:string|null,type:string,data:object,status='completed',publish=true):MessageEventFrame {
     const topic = (data as {thread_root_message_id?:string}).thread_root_message_id
-      ?? (messageId ? this.find(messageId)?.thread_root_id : undefined);
+      ?? (messageId ? one(this.db,'SELECT thread_root_id FROM messages WHERE id=?',messageId)?.thread_root_id : undefined);
     const notify = topic && messageId && this.db.prepare("SELECT 1 FROM conversations WHERE id=? AND type='group'").get(id)
       ? this.db.prepare('SELECT user_id FROM thread_deliveries WHERE message_id=?').all(messageId).map(row=>row.user_id) : undefined;
     const at=now(),payload={...(topic ? {thread_root_message_id:topic} : {}),...(notify ? {thread_notify_user_ids:notify} : {}),created_at:at,delivery_status:status,conversation_id:id,...(messageId?{message_id:messageId}:{}),...data};
-    const result=this.db.prepare('INSERT INTO conversation_events(conversation_id,message_id,event_type,delivery_status,payload_json,created_at) VALUES(?,?,?,?,?,?)').run(id,messageId,type,status,JSON.stringify(payload),at);
+    const result=prepared(this.db,'INSERT INTO conversation_events(conversation_id,message_id,event_type,delivery_status,payload_json,created_at) VALUES(?,?,?,?,?,?)').run(id,messageId,type,status,JSON.stringify(payload),at);
     const frame:MessageEventFrame={op:'event',event_id:Number(result.lastInsertRowid),conversation_id:id,message_id:messageId,event_type:type,delivery_status:status,created_at:at,data:{...payload,event_id:Number(result.lastInsertRowid)}};
     this.ports.publish(frame,publish);return frame;
   }
@@ -177,7 +177,7 @@ export class MessageRecords {
   background(id:string,items:unknown[]):void {this.db.prepare('UPDATE messages SET background_returns_json=? WHERE id=?').run(JSON.stringify(items),id);}
   /** Keep deltas independent of the growing process history. */
   streamIdentity(id:string):StreamMessageIdentity {
-    const row=this.db.prepare(`SELECT m.id,m.conversation_id,m.sender_user_id,m.sender_type,m.lifecycle_revision,m.delivery_status,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?`).get(id) as unknown as Omit<StreamMessageIdentity,'sender'> & {username:string}|undefined;
+    const row=prepared(this.db,`SELECT m.id,m.conversation_id,m.sender_user_id,m.sender_type,m.lifecycle_revision,m.delivery_status,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?`).get(id) as unknown as Omit<StreamMessageIdentity,'sender'> & {username:string}|undefined;
     if(!row)fail(404,'message not found');
     return {...row,sender:{id:row.username.startsWith('agent:')?row.username.slice(6):row.sender_user_id}};
   }
@@ -186,10 +186,10 @@ export class MessageRecords {
    *   The UTF-16 character offset before appending `text`, or null if this key already contributed.
    */
   appendDelta(messageId:string,text:string,key?:string):number|null {
-    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return null;
-    const existing=this.db.prepare('SELECT content FROM messages WHERE id=?').get(messageId) as {content:string}|undefined;
+    if(key&&!prepared(this.db,'INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return null;
+    const existing=one(this.db,'SELECT content FROM messages WHERE id=?',messageId);
     const offset=existing?String(existing.content??'').length:0;
-    this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
+    prepared(this.db,'UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
     // Avoid O(L^2) per-delta FTS rebuilds; terminal paths (complete/fail/watchdog) sync FTS once.
     return offset;
   }
