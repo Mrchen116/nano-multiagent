@@ -14,6 +14,10 @@ import { resumeAfterRegistration } from './gateway-registration.js';
 /** Scope authentication, inbound accounting and the registration barrier to one socket. */
 export function connectNodeStream(ctx: ImContext, socket: WebSocket, authorization: string | undefined) {
   const g = ctx.gateway;
+  if (g.shuttingDown) {
+    socket.close(1001, 'server_shutdown');
+    return;
+  }
   const token = (authorization ?? '').replace(/^Bearer\s+/i, '');
   const identity = ctx.identity.authenticateRuntime(token);
   if (!identity) {
@@ -58,6 +62,7 @@ export function connectNodeStream(ctx: ImContext, socket: WebSocket, authorizati
         const decoded: unknown = JSON.parse(raw.toString());
         frame = nodeToImFrame(decoded);
         if (frame.type !== 'node.register') await registration;
+        if (g.shuttingDown) return;
         try {
           checkNodeChatOperation(frame.type, frame.payload);
         } catch (error) {
@@ -69,6 +74,7 @@ export function connectNodeStream(ctx: ImContext, socket: WebSocket, authorizati
           );
         }
         const result = await g.handle(c, frame.type, frame.payload, bytes);
+        if (g.shuttingDown) return;
         if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
         g.write(socket, { ...result, payload: { ...result.payload, request_id: frame.payload?.request_id } });
         if (frame.type === 'node.register' && result.type === 'ack') {
@@ -88,6 +94,8 @@ export function connectNodeStream(ctx: ImContext, socket: WebSocket, authorizati
             `[im-gateway] node=${c.node_id} frame=${String(frame.type ?? 'unknown')} rejected (${status ?? 'unhandled'}): ${(e as Error)?.stack ?? code}\n`,
           );
         }
+        // A rejected write can resume after onClose. Even the 403 check below needs a live DB.
+        if (g.shuttingDown) return;
         // A command may already have committed. A disconnect lets the Node reconcile an unknown delivery.
         if (e instanceof GatewayReplyError) {
           socket.close(1011, 'invalid IM receipt');
