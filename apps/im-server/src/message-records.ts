@@ -524,7 +524,7 @@ export class MessageRecords {
     return {...message,process_summary:summary};
   }
   private threadSummary(conversationId:string, id:string):Pick<ChatMessage,'thread'> {
-    const count=this.db.prepare("SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
+    const count=prepared(this.db,"SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
     if(!count.count)return {};
     const newest = this.db.prepare(`SELECT m.id, m.sender_user_id, coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS display_name,
       m.content, m.sticker_json, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name,
@@ -785,8 +785,12 @@ export class MessageRecords {
       status='completed';
       this.db.prepare("UPDATE messages SET delivery_status='completed' WHERE id=?").run(id);
     }
-    // Local human-only DMs cannot have provider, PA, group-thread or Agent exceptions.
-    if (extra.trackReceipts && convRow?.type === 'direct' && convRow.external_source == null && !this.hasAgentMember(cId)) {
+    // Only Global Agents can receive a per-user receipt in a local direct chat.
+    // All other Agent delivery is tracked through relay_tasks.
+    if (extra.trackReceipts && convRow?.type === 'direct' && convRow.external_source == null && !one(this.db, `
+      SELECT 1 FROM conversation_participants p JOIN users u ON u.id=p.user_id
+      JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
+      WHERE p.conversation_id=? AND a.work_mode='global' LIMIT 1`, cId)) {
       prepared(this.db,`INSERT INTO message_receipts(message_id,recipient_id)
         SELECT ?,p.user_id FROM conversation_participants p JOIN users u ON u.id=p.user_id
         WHERE p.conversation_id=? AND p.user_id<>? AND u.username NOT LIKE 'agent:%'`).run(id,cId,sender);

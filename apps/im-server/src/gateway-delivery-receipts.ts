@@ -11,7 +11,7 @@ import { classifyAgentFailure, type AgentFailureCategory } from '@nano/product-c
 import type { AgentHealthSummary, ChatMessage } from '@nano/product-contracts';
 import { agentAvailable } from './identity.js';
 import { syncMessageFts } from './lexical-search.js';
-import { one, now, fail, transaction, type Row } from './context.js';
+import { one, now, fail, prepared, transaction, type Row } from './context.js';
 import type { Connection, Gateway } from './gateway.js';
 
 type Delivery = Pick<Gateway, 'ctx' | 'requireAgent' | 'publishAgentHealth' | 'broadcast'>;
@@ -446,10 +446,8 @@ function settleGlobalFailure({ gateway, relay, targetAgent, p, detail, occurredA
   }
 }
 
-/** Settle the delivery before acknowledging. The per-recipient read stage is independent of relay completion. */
-export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
-  const { db, messaging: s } = gateway.ctx;
-  if (typeof p.external_source_message_id === 'string') return externalReceipt(gateway, c, p);
+function receiptTarget(gateway: Delivery, c: Connection, p: Row) {
+  const { db } = gateway.ctx;
   const relay = one(
     db,
     'SELECT * FROM relay_tasks WHERE relay_task_id=? AND target_node_id=?',
@@ -462,6 +460,50 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   if (!one(db, 'SELECT 1 FROM conversations WHERE id=?', relay.conversation_id) || !agentAvailable(db, targetAgent)) {
     fail(404, 'conversation_id not found');
   }
+  return { relay, input, targetAgent };
+}
+
+function settled(relay: Row, status: string): boolean {
+  return relay.status === 'completed' || relay.status === 'failed' || relay.status === 'cancelled'
+    || relay.receipt_status === status || (relay.receipt_status === 'sent' && status === 'accepted');
+}
+
+// The retry guard reads receipt_status. Persist the replay event with that marker.
+function stageReceipt(gateway: Delivery, c: Connection, p: Row, relay: Row, isInterruptedReceipt: boolean) {
+  const { db, messaging: s } = gateway.ctx;
+  const receiptEvent = { relay_task_id: p.relay_task_id };
+  prepared(db,
+    'UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?',
+  ).run(
+    p.delivery_status,
+    p.delivery_status,
+    isInterruptedReceipt ? String(p.error_code) : (p.detail ?? null),
+    now(),
+    p.relay_task_id,
+  );
+  reconcileMessageDeliveryStatus(db, relay.message_id);
+  const frame = s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, p.delivery_status, false);
+  return () => {
+    s.publishEvent(frame);
+    s.delivery.receipt(c.node_id, p.relay_task_id);
+    return receiptEvent;
+  };
+}
+
+/** Join ordinary completion with pending stream writes. Retry cards own a separate transaction. */
+export function stageCompletion(gateway: Delivery, c: Connection, p: Row): () => Row {
+  const { relay } = receiptTarget(gateway, c, p);
+  if (settled(relay, p.delivery_status)) return () => ({ relay_task_id: p.relay_task_id });
+  if (one(gateway.ctx.db, 'SELECT 1 FROM agent_failure_notices WHERE active_retry_relay_id=?', p.relay_task_id))
+    return () => deliveryReceipt(gateway, c, p);
+  return stageReceipt(gateway, c, p, relay, false);
+}
+
+/** Settle the delivery before acknowledging. The per-recipient read stage is independent of relay completion. */
+export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
+  const { db, messaging: s } = gateway.ctx;
+  if (typeof p.external_source_message_id === 'string') return externalReceipt(gateway, c, p);
+  const { relay, input, targetAgent } = receiptTarget(gateway, c, p);
   if (p.delivery_status === 'skipped') {
     transaction(db, () => cancelChatRelay(db, relay, targetAgent.agent_id, true));
     s.delivery.receipt(c.node_id, p.relay_task_id);
@@ -493,14 +535,7 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
       s.event(relay.conversation_id, null, 'message.receipts_changed', {});
   }
   if (p.delivery_status === 'read') return { relay_task_id: p.relay_task_id };
-  if (
-    relay.status === 'completed' ||
-    relay.status === 'failed' ||
-    relay.receipt_status === p.delivery_status ||
-    (relay.receipt_status === 'sent' && p.delivery_status === 'accepted')
-  )
-    return { relay_task_id: p.relay_task_id };
-  if (relay.status === 'cancelled') return { relay_task_id: p.relay_task_id };
+  if (settled(relay, p.delivery_status)) return { relay_task_id: p.relay_task_id };
   const occurredAt = typeof p.occurred_at === 'string' ? p.occurred_at : undefined;
   // Receipt events are shared with the conversation. Only the viewer-specific notice carries the error.
   const receiptEvent = { relay_task_id: p.relay_task_id };
@@ -521,16 +556,7 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   } else if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
     settleGlobalFailure(settlement, input);
   } else {
-    db.prepare(
-      'UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?',
-    ).run(
-      p.delivery_status,
-      p.delivery_status,
-      isInterruptedReceipt ? String(p.error_code) : (p.detail ?? null),
-      now(),
-      p.relay_task_id,
-    );
-    reconcileMessageDeliveryStatus(db, relay.message_id);
+    return transaction(db, () => stageReceipt(gateway, c, p, relay, isInterruptedReceipt))();
   }
   s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, p.delivery_status);
   s.delivery.receipt(c.node_id, p.relay_task_id);

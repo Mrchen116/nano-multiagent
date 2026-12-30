@@ -12,6 +12,7 @@ interface Ports<C extends ChatConnection> {
   observeStart?(agent:string,message:string,source?:string,run?:string):void;
   observeEnd?(agent:string,message:string,outcome?:string,category?:string,elapsed?:number|null):void;
   workerPermissions: Pick<WorkerPermissionCards, 'create' | 'finish'>;
+  directWriter?(connection:C,id:string,conversationId:string):boolean;
   requireAgent(connection:C,id:string):{agent_id:string;work_mode?:string};
   requirePersonalConversation(agentId:string,conversationId:string):void;
   agentUserId(agentId:string):string;
@@ -37,6 +38,11 @@ export class ChatStreaming<C extends ChatConnection> {
   /** Preserve frame order when leaving a stream or shutting down the gateway. */
   flush(): void {
     this.commits.flush();
+  }
+
+  /** Stop shared batching after settling already accepted writes. */
+  shutdown(): void {
+    this.commits.shutdown();
   }
 
   /** Decode before queueing, but check the node and writer inside the actual transaction. */
@@ -191,6 +197,10 @@ export class ChatStreaming<C extends ChatConnection> {
   private requireStreamWriter(c:C,message:StreamMessageIdentity,revision:unknown):void {
     if(message.sender_type!=='agent')fail(403,'streaming message must belong to an Agent');
     const agentId=message.sender.id;
+    if (this.ports.directWriter?.(c,agentId,message.conversation_id)) {
+      requireLifecycle(this.db,agentId,revision,message.lifecycle_revision);
+      return;
+    }
     this.ports.requireAgent(c,agentId);
     requireLifecycle(this.db,agentId,revision,message.lifecycle_revision);
     this.ports.requirePersonalConversation(agentId,message.conversation_id);

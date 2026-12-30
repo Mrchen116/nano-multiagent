@@ -1,3 +1,4 @@
+import { prepared } from './context.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { stickerSearchText, type MessageSticker } from '@nano/product-contracts';
 import { extractAnnotationSearchText } from './annotation-text.js';
@@ -148,8 +149,7 @@ export function analyzeLexicalQuery(rawQuery: string): LexicalQueryPlan {
  *   messageId: Target message identifier in `messages`.
  */
 export function syncMessageFts(db: DatabaseSync, messageId: string): void {
-  const row = db
-    .prepare(
+  const row = prepared(db,
       `SELECT m.rowid AS row_id, m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
        FROM messages m
        LEFT JOIN message_interactive i ON i.message_id = m.id
@@ -166,11 +166,11 @@ export function syncMessageFts(db: DatabaseSync, messageId: string): void {
       }
     | undefined;
   if (!row) {
-    db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
+    prepared(db, 'DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
     return;
   }
-  db.prepare('DELETE FROM messages_fts WHERE rowid = ?').run(row.row_id);
-  db.prepare(
+  prepared(db, 'DELETE FROM messages_fts WHERE rowid = ?').run(row.row_id);
+  prepared(db,
     'INSERT INTO messages_fts(rowid, message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?, ?)',
   ).run(
     row.row_id,

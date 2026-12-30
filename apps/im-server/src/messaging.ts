@@ -100,6 +100,7 @@ import {
   transaction,
   type Row,
   type ImContext,
+  prepared,
 } from "./context.js";
 import { authorizedAgentRights, conversationAccess, conversationRowAccess, joinedConversationCandidates, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import {
@@ -252,11 +253,11 @@ export class Messaging {
       agentWait:(root,session,turn,viewer)=>ctx.gateway.work?.agentWait(root,session,turn,viewer),
       messageWait:(id,hasRelay)=>hasRelay === false && this.ctx.updates ? null : this.ctx.updates?.messageWait(id),
       sanitizePreview:(text)=>this.ctx.publicUrl?.trim() ? sanitizeMessagePreviewLinks(text, allowedBrowserOrigins(this.ctx.publicUrl)) : text,
-      publish:(frame,enabled)=>this.publishEvent(frame,enabled),
+      publish:(frame,enabled)=>{ if(enabled) this.publishEvent(frame); },
       publishUnhidden:(conversationId,userIds)=>this.publishUnhidden(conversationId,userIds)});
   }
-  private publishEvent(frame:MessageEventFrame,publish:boolean):void {
-    if(!publish)return;
+  /** Publish a durable event and wake eligible observers only after commit. */
+  publishEvent(frame:MessageEventFrame):void {
     this.publishCommitted(frame);
     // The PA source-event trigger does not observe streaming text.
     if(frame.event_type==='message.delta')return;
@@ -1329,17 +1330,16 @@ export class Messaging {
       : undefined;
     const input = messageInput(req.body);
     const command = {principal,conversationId:id,agentId:q.agent_id,key:key??null,input};
-    // Only plain human messages with no relay or external effect may join pending stream writes.
+    // Relay rows share the message transaction. Socket delivery remains post-commit.
     // Interactive submissions, thread side effects and gateway sends retain their original boundary.
-    if (this.commits.pending && principal.kind !== 'gateway' &&
+    if (this.commits.batching && principal.kind !== 'gateway' &&
         !input.interaction_reply && !input.thread_root_message_id && !input.in_thread_of &&
-        !input.attachments?.length && !input.task_cards?.length && !this.records.hasAgentMember(id)) {
+        !input.attachments?.length && !input.task_cards?.length) {
       let staged: string | undefined;
       try {
         const result = await this.commits.enqueue(Buffer.byteLength(JSON.stringify(input)), () => {
           const fresh = sendPrincipal(this.principal(req));
           if (fresh.kind === 'gateway' || fresh.id !== principal.id) fail(403,'sender changed');
-          if (this.records.hasAgentMember(id)) return () => undefined;
           // A changed timezone must also notify nodes, outside a shared transaction.
           if (input.timezone !== undefined &&
               input.timezone !== one(this.db, "SELECT timezone FROM users WHERE id=?", fresh.id)?.timezone) {
@@ -1421,7 +1421,8 @@ export class Messaging {
     const timezone = p.kind === "gateway" ? b.timezone ?? null
       : b.timezone === undefined ? one(this.db, "SELECT timezone FROM users WHERE id=?", p.id)?.timezone ?? null
       : this.updateUserTimezone(p.id, b.timezone);
-    const agents = staged || b.suppress_relay ? [] : this.relayAgents(id).filter(a=>type!=='agent' || a.agent_id!==agentId);
+    const localOnly = staged && !this.records.hasAgentMember(id);
+    const agents = localOnly || b.suppress_relay ? [] : this.relayAgents(id).filter(a=>type!=='agent' || a.agent_id!==agentId);
     const origin = p.kind==='gateway' && (c.external_source==='feishu' || c.external_source==='wechat') && c.config_agent_id===agentId && type==='user' && b.sender_source_id
       ? providerFacts(b.provider_facts) : undefined;
     // Freeze private background with its message; publish only after both are durable.
@@ -1430,24 +1431,29 @@ export class Messaging {
         agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       staged?.(m.id);
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
-      const relays = staged ? [] : this.enqueueRelays(m,key,agents,contexts);
+      const relays = localOnly ? [] : this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
       return {m,relays};
     };
     const {m, relays} = staged ? insert() : transaction(this.db, insert);
-    if (staged) return () => {
+    if (localOnly) return () => {
       this.publishMessages([m], {deferDelivery:true, useInserted:true});
       return m;
     };
+    // A new event created during publication could advance a browser past later
+    // events already persisted in this batch. Reserve the hint's cursor in order.
+    const wait = staged && !b.suppress_relay ? this.ctx.updates?.messageWait(m.id) : null;
+    const hint = wait ? this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending', false) : null;
     return () => {
       this.publishMessages([m]);
+      if (hint) this.publishEvent(hint);
       if (threadRoot) {
         const relayedAgentIds = relays
           .map((relay) => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
           .filter(Boolean);
         this.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds });
       }
-      if (!b.suppress_relay) {
+      if (!staged && !b.suppress_relay) {
         const wait = this.ctx.updates?.messageWait(m.id);
         if (wait) this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending');
       }
@@ -1632,7 +1638,7 @@ export class Messaging {
       const id = randomUUID().replaceAll("-","");
       const annotationHostAgents = this.attachmentAnnotationHostAgentIds(m);
       const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : []), ...annotationHostAgents])];
-      const agentReceipt = m.receipts_requested && this.db.prepare(`
+      const agentReceipt = m.receipts_requested && prepared(this.db,`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
@@ -1667,8 +1673,9 @@ export class Messaging {
           ...(a.agent_id===options.contextOnlyAgentId ? {context_only:true} : {}),
           ...(c.external_source ? {external_source:c.external_source,external_chat_id:c.external_chat_id,trigger_source:"im"} : {}),
           ...(options.extra ? options.extra(a) : {})}};
-      this.db.prepare("INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,m.id,c.id,a.node_id,JSON.stringify(payload),relayKey,"queued",null,null,now(),now());
-      relays.push({relay_task_id:id,target_node_id:a.node_id,payload_json:JSON.stringify(payload),conversation_id:c.id});
+      const encoded = JSON.stringify(payload);
+      prepared(this.db,"INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,m.id,c.id,a.node_id,encoded,relayKey,"queued",null,null,now(),now());
+      relays.push({relay_task_id:id,target_node_id:a.node_id,payload_json:encoded,conversation_id:c.id});
     }
     if (!options.deferDelivery && relays.length) this.deliverRelays(relays);
     return relays;
@@ -2512,7 +2519,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       `, p.id, JSON.stringify(readIds), p.id) : [];
       return [...delivered, ...read];
     };
-    if (s.commits.pending) {
+    if (s.commits.batching) {
       await s.commits.enqueue(Buffer.byteLength(JSON.stringify(input.data)), () => s.receipts.stage(change));
     } else {
       s.receipts.update(change);
