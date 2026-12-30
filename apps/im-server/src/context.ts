@@ -66,17 +66,31 @@ const admissionLimits = {
  * Args:
  *   ctx: IM instance owning the configured egress list and persisted buckets.
  *   request: Incoming request, subject to normal proxy trust rules.
- *   action: Ticket requests only inspect the handshake budget.
+ *   action: Login or an unverified attempt.
  */
 export function limitAdmissionBySource(
-  ctx: ImContext, request: FastifyRequest, action: keyof typeof admissionLimits | "ws-ticket",
+  ctx: ImContext, request: FastifyRequest, action: keyof typeof admissionLimits,
 ): void {
   const source = rateLimitSource(request);
   // A missing or malformed forwarding header must never pool all clients under a privileged proxy.
   const shared = source !== process.env.IM_TRUSTED_PROXY && ctx.authConfig?.sharedEgressIps?.has(source);
-  const bucket = action === "ws-ticket" ? "ws" : action;
-  const { standard, shared: expanded, seconds } = admissionLimits[bucket];
-  ctx.identity.rateLimit(`${bucket}:source:${source}`, shared ? expanded : standard, seconds, action !== "ws-ticket");
+  const { standard, shared: expanded, seconds } = admissionLimits[action];
+  ctx.identity.rateLimit(`${action}:source:${source}`, shared ? expanded : standard, seconds);
+}
+
+/** Charge verified recovery independently of invalid credentials on the same network.
+ *
+ * Args:
+ *   action: Ticket issuance only inspects the handshake limits.
+ *   userId: From a verified credential or a live one-use ticket.
+ */
+export function limitRecovery(
+  ctx: ImContext, request: FastifyRequest, action: "ws" | "ws-ticket" | "refresh", userId: string,
+): void {
+  const consume = action !== "ws-ticket";
+  const bucket = action === "refresh" ? "refresh" : "ws";
+  ctx.identity.rateLimit(`${bucket}:verified:user:${userId}`, 60, 60, consume);
+  ctx.identity.rateLimit(`${bucket}:verified:source:${rateLimitSource(request)}`, 3000, 60, consume);
 }
 
 export const now = () => new Date().toISOString();

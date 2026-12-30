@@ -1269,9 +1269,11 @@ export class Identity {
    *
    * Args:
    *   token: Stable Cookie or a currently valid legacy refresh JWT.
+   *   admit: Apply recovery limits after verification and before extending the session.
    */
-  refreshBrowser(token: string) {
+  refreshBrowser(token: string, admit?: (userId: string, sid: string) => void) {
     const { sid, jti, user } = this.browserCredential(token);
+    admit?.(user.id, sid);
     const current = now();
     this.run(
       "UPDATE auth_sessions SET browser_session=1,expires_at=?,last_seen_at=? WHERE session_id=?",
@@ -1294,8 +1296,10 @@ export class Identity {
   logoutBrowser(token: string): string {
     return this.revokeSession(this.browserCredential(token).sid);
   }
-  refresh(token: string) {
+  /** Extend a verified program session after any admission checks. */
+  refresh(token: string, admit?: (userId: string, sid: string) => void) {
     const p = this.decode(token, "refresh");
+    admit?.(p.sub, p.sid);
     return this.extendProgramSession(this.user(p.sub)!, p.sid, p.jti);
   }
   /** Verify an HTML navigation without consuming the shared browser refresh token. */
@@ -1333,6 +1337,14 @@ export class Identity {
       throw new IdentityError(401, "inactive session");
     this.run("UPDATE auth_sessions SET last_seen_at=? WHERE session_id=?", current, sid);
     return ticket;
+  }
+  /** Classify an upgrade without consuming the ticket until the transport succeeds. */
+  ticketUser(ticket: string): string | undefined {
+    const row = this.get(
+      "SELECT session_id FROM auth_ws_tickets WHERE ticket_hash=? AND expires_at>?",
+      digest(ticket), now(),
+    );
+    return row && this.validSession(row.session_id)?.user_id;
   }
   consumeTicket(ticket: string): Row | undefined {
     const row = this.get(
