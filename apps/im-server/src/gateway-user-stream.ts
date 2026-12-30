@@ -10,7 +10,7 @@ import {
 } from '@nano/product-contracts/im-chat-http';
 import nodeProcess from 'node:process';
 import type WebSocket from 'ws';
-import { limitAdmissionBySource, query, type ImContext } from './context.js';
+import { limitAdmissionBySource, limitRecovery, query, type ImContext } from './context.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
 export type Browser = {
@@ -67,6 +67,11 @@ export function userStreamAdmission(
 ) {
   const g = ctx.gateway;
   const rateLimitedUserRequests = new WeakSet<object>();
+  function admit(req: FastifyRequest) {
+    const user = ctx.identity.ticketUser(query(req, chatRelayHttp.userSocket.route).ticket ?? '');
+    if (user) ctx.identity.transaction(() => limitRecovery(ctx, req, 'ws', user));
+    else limitAdmissionBySource(ctx, req, 'ws');
+  }
   // Enforce source IP rate limits BEFORE HTTP 101 upgrade so abusive/storm reconnects
   // receive HTTP 429 + Retry-After instead of a misleading `onopen` + immediate close.
   async function preHandler(req: FastifyRequest, reply: FastifyReply) {
@@ -75,8 +80,9 @@ export function userStreamAdmission(
       return reply.code(403).send({ detail: 'browser origin not allowed' });
     }
     try {
-      limitAdmissionBySource(ctx, req, 'ws');
+      admit(req);
     } catch (err) {
+      if ((err as { statusCode?: number }).statusCode !== 429) throw err;
       const retryAfter = Math.max(1, Number((err as { retry_after?: number }).retry_after ?? BUSY_RETRY_AFTER_SECONDS));
       return reply
         .code(429)
@@ -96,7 +102,7 @@ export function userStreamAdmission(
     }
     if (!checkedInPreHandler) {
       try {
-        limitAdmissionBySource(ctx, req, 'ws');
+        admit(req);
       } catch {
         closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater);
         return;

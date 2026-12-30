@@ -95,7 +95,8 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
     const base = (await app.listen({ host: '127.0.0.1', port: 0 })).replace(/^http/, 'ws');
     const headers = { 'cf-connecting-ip': '203.0.113.8' };
     const mint = () => request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {}, headers);
-    seedBudget(db, 'ws:source:203.0.113.8', 2998);
+    seedBudget(db, 'ws:verified:source:203.0.113.8', 2999);
+    seedBudget(db, 'ws:source:203.0.113.8', 2999);
     const ticket = await mint();
     expect(ticket.statusCode).toBe(200);
     const url = base + '/im/ws/user?ticket=' + encodeURIComponent(ticket.json().ticket);
@@ -113,13 +114,13 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
     }
   });
 
-  it('keeps default limits for the proxy itself and ignores untrusted forwarding headers', async () => {
+  it('does not accept spoofed forwarding headers to escape the authenticated source ceiling', async () => {
     vi.stubEnv('IM_TRUSTED_PROXY', '127.0.0.1');
     vi.stubEnv('IM_SHARED_EGRESS_IPS', '127.0.0.1,203.0.113.8');
     const { app, register } = await createServerFixture();
     const alice = await register('alice');
     for (const ip of ['127.0.0.1', '203.0.113.80']) {
-      seedBudget(app.im.db, 'ws:source:' + ip, 30);
+      seedBudget(app.im.db, 'ws:verified:source:' + ip, 3000);
       const result = await app.inject({
         method: 'POST', url: '/im/v1/auth/ws-ticket', remoteAddress: ip, payload: {},
         headers: { authorization: 'Bearer ' + alice.access_token, ...(ip === '127.0.0.1' ? {} : { 'cf-connecting-ip': '203.0.113.8' }) },
@@ -194,8 +195,8 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
     expect(Number(throttled.retryAfter)).toBeGreaterThan(0);
     expect(throttled.body.detail).toBe('temporarily rate limited');
 
-    // /im/v1/auth/ws-ticket also peeks ws:source and returns 429 when throttled for the same source IP.
-    const throttledTicket = await fixture.app.inject({
+    // A valid user can recover even while invalid upgrades from this address are blocked.
+    const validTicket = await fixture.app.inject({
       method: 'POST',
       url: '/im/v1/auth/ws-ticket',
       headers: {
@@ -204,7 +205,90 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       },
       payload: {},
     });
-    expect(throttledTicket.statusCode).toBe(429);
+    expect(validTicket.statusCode).toBe(200);
+    const recovered = await connectRawUserWs(wsBase + '/im/ws/user?ticket=' + validTicket.json().ticket, {
+      origin, 'cf-connecting-ip': '203.0.113.10',
+    });
+    try {
+      expect(await recovered.firstFrame).toMatchObject({ event_type: 'stream.ready' });
+    } finally {
+      recovered.ws.terminate();
+    }
+  });
+
+  it('isolates refresh failures and exhausted sessions from other users without renewing denied sessions', async () => {
+    vi.stubEnv('IM_SHARED_EGRESS_IPS', undefined);
+    const { app, db, register } = await createServerFixture();
+    const a = await register('alice');
+    const b = await register('bob');
+    const refresh = (token: string) => app.inject({
+      method: 'POST', url: '/im/v1/auth/refresh', payload: { refresh_token: token },
+    });
+    seedBudget(db, 'refresh:source:127.0.0.1', 60);
+    expect((await refresh('invalid')).statusCode).toBe(429);
+    expect((await refresh(a.refresh_token)).statusCode).toBe(200);
+    const sid = app.im.identity.accessSession(a.access_token).sid;
+    const key = digest('refresh:verified:session:' + sid);
+    db.prepare('UPDATE auth_rate_limits SET count=20 WHERE bucket=?').run(key);
+    db.prepare('UPDATE auth_sessions SET last_seen_at=1 WHERE session_id=?').run(sid);
+    const denied = await refresh(a.refresh_token);
+    expect(denied.statusCode).toBe(429);
+    expect(Number(denied.headers['retry-after'])).toBeGreaterThan(0);
+    expect(app.im.identity.validSession(sid)?.last_seen_at).toBe(1);
+    expect((await refresh(b.refresh_token)).statusCode).toBe(200);
+    db.prepare('UPDATE auth_rate_limits SET expires_at=0 WHERE bucket=?').run(key);
+    expect((await refresh(a.refresh_token)).statusCode).toBe(200);
+    app.im.identity.logout(a.refresh_token);
+    expect((await refresh(a.refresh_token)).statusCode).toBe(429);
+  });
+
+  it('keeps valid browser credentials separate from bad cookies and rolls back on source exhaustion', async () => {
+    const { app, db, register } = await createServerFixture();
+    const a = await register('alice');
+    const cookie = app.im.identity.refreshBrowser(a.refresh_token).refresh_token;
+    const refresh = (value: string) => app.inject({
+      method: 'POST', url: '/im/v1/auth/refresh', payload: {},
+      headers: { 'x-im-session': 'browser', origin: 'http://localhost', cookie: 'im_refresh=' + value },
+    });
+    seedBudget(db, 'refresh:source:127.0.0.1', 60);
+    expect((await refresh(cookie + 'bad')).statusCode).toBe(429);
+    const source = 'refresh:verified:source:127.0.0.1';
+    seedBudget(db, source, 3000);
+    expect((await refresh(cookie)).statusCode).toBe(429);
+    const user = digest('refresh:verified:user:' + a.user.id);
+    const used = () => db.prepare('SELECT count FROM auth_rate_limits WHERE bucket=?').get(user)?.count;
+    expect(used()).toBeUndefined();
+    app.im.identity.clearLimit(source);
+    expect((await refresh(cookie)).statusCode).toBe(200);
+    expect(used()).toBe(1);
+    app.im.identity.logoutBrowser(cookie);
+    expect((await refresh(cookie)).statusCode).toBe(429);
+    expect(used()).toBe(1);
+  });
+
+  it('checks the account budget again at upgrade and leaves a denied ticket usable after cooldown', async () => {
+    const origin = 'http://127.0.0.1';
+    const { app, db, register, request } = await createServerFixture(origin);
+    const a = await register('alice');
+    const b = await register('bob');
+    const ws = (await app.listen({ host: '127.0.0.1', port: 0 })).replace(/^http/, 'ws');
+    const mint = (token: string) => request(token, 'POST', '/im/v1/auth/ws-ticket', {});
+    const url = ws + '/im/ws/user?ticket=' + (await mint(a.access_token)).json().ticket;
+    const key = 'ws:verified:user:' + a.user.id;
+    seedBudget(db, key, 60);
+    const denied = await connectExpectHttpRejection(url, { origin });
+    expect(denied.statusCode).toBe(429);
+    expect(Number(denied.retryAfter)).toBeGreaterThan(0);
+    expect((await mint(a.access_token)).statusCode).toBe(429);
+    expect((await mint(b.access_token)).statusCode).toBe(200);
+    app.im.identity.clearLimit(key);
+    const ok = await connectRawUserWs(url, { origin });
+    try {
+      expect(await ok.firstFrame).toMatchObject({ event_type: 'stream.ready' });
+      expect((await (await connectRawUserWs(url, { origin })).closed).code).toBe(1008);
+    } finally {
+      ok.ws.terminate();
+    }
   });
 
   it('admits a 6th+ active connection with stream.ready and evicts the least-recently-active connection with Close(4009, "replaced")', async () => {

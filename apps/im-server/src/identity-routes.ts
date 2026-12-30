@@ -18,7 +18,7 @@ import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
-import { body, limitAdmissionBySource, params, query, rateLimitSource as source } from "./context.js";
+import { body, limitAdmissionBySource, limitRecovery, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
 import { captureDynamicGroupTitles } from "./conversation-name.js";
 import {
@@ -311,8 +311,6 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       limitAdmissionBySource(ctx, request, "login");
     } else if (path === identityHttp.pairRedeem.route.url) {
       identity.rateLimit("pair-redeem:source:" + source(request), 10, 300);
-    } else if (path === identityHttp.refresh.route.url) {
-      limitAdmissionBySource(ctx, request, "refresh");
     } else if (path === identityHttp.sendEmailCode.route.url) {
       identity.rateLimit("email-code:source:" + source(request), 10, 900);
     } else if (path === identityHttp.confirmPasswordReset.route.url) {
@@ -335,8 +333,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     }
 
     if (browser(request) && browserOriginProtected(path)) {
-      if (!isTrustedBrowserOrigin(ctx, request.headers.origin))
+      if (!isTrustedBrowserOrigin(ctx, request.headers.origin)) {
+        if (path === identityHttp.refresh.route.url) limitAdmissionBySource(ctx, request, "refresh");
         throw new IdentityError(403, "browser origin not allowed");
+      }
     }
   });
 
@@ -823,15 +823,26 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({
     ...identityHttp.refresh.route,
     handler: async (request, reply) => {
-      const token = credential(identityHttp.refresh, request);
-      if (!token) throw new IdentityError(401, "missing refresh cookie");
-      identity.rateLimit("refresh:credential:" + token, 20, 60);
-      return respond(
-        identityHttp.refresh,
-        browser(request) ? identity.refreshBrowser(token) : identity.refresh(token),
-        request,
-        reply,
-      );
+      let token: string | undefined;
+      try {
+        token = credential(identityHttp.refresh, request);
+        if (!token) throw new IdentityError(401, "missing refresh cookie");
+        const key = "refresh:credential:" + token;
+        // A denied attempt must not extend the session or spend another device's allowance.
+        const admit = (userId: string, sid: string) => identity.transaction(() => {
+          identity.rateLimit(key, 20, 60);
+          identity.rateLimit("refresh:verified:session:" + sid, 20, 60);
+          limitRecovery(ctx, request, "refresh", userId);
+        });
+        const pair = browser(request) ? identity.refreshBrowser(token, admit) : identity.refresh(token, admit);
+        return respond(identityHttp.refresh, pair, request, reply);
+      } catch (error) {
+        if (error instanceof IdentityError && (error.statusCode === 401 || error.statusCode === 422)) {
+          limitAdmissionBySource(ctx, request, "refresh");
+          if (token) identity.rateLimit("refresh:credential:" + token, 20, 60);
+        }
+        throw error;
+      }
     },
   });
 
@@ -988,7 +999,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
       // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients
       // enter steady cooldown via HTTP 429 instead of seeing an opaque WS 1006 close.
-      limitAdmissionBySource(ctx, request, "ws-ticket");
+      limitRecovery(ctx, request, "ws-ticket", session.sub);
       return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
     },
   });
