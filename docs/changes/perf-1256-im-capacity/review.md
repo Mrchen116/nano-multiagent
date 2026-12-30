@@ -1,6 +1,6 @@
 # perf-1256 独立审查与分支交付
 
-## 范围与版本
+## M1–M5 范围与版本
 
 - executed_base 与 effective_base 为 e5c7f5e80a8f1b21ebdcabb9dcfc4564be428253。
 - validated_at: `4374b3cb22812fae84210242c0c0b38ba133a9cc`
@@ -28,7 +28,7 @@
 
 ## Findings 与关闭
 
-- R1。初轮独立代码审查覆盖 e5c7f5e80..8216f88fe。WARNING，CONFIRMED，closed。指定出口配置没有传入标准及迁移导出的 Compose。a9035c511 为两个入口加入默认空值变量，导出回归和[运维说明](../../../operations/local-stack.md#企业共享出口)同步覆盖。
+- R1。初轮独立代码审查覆盖 e5c7f5e80..8216f88fe。WARNING，CONFIRMED，closed。指定出口配置没有传入标准及迁移导出的 Compose。a9035c511 为两个入口加入默认空值变量，导出回归和[运维说明](../../operations/local-stack.md#企业共享出口)同步覆盖。
 - 设计阶段的恢复、来源预算与负载定义问题在 [design-review](design-review.md) 中逐项关闭。压测暴露的混合积压推动 R3/R4 增量设计与实现。
 
 - R2。独立审查者 /root/review 对 8216f88fe..a9035c511..4374b3cb2 以及完整合并范围核对 change-code-review、performance-review 和 product-journey-review。源码和原始日志复核，0 CRITICAL，0 WARNING。整体结论为 Approved。
@@ -44,9 +44,24 @@
 
 本机使用 90 秒常规测试与 hook 时限，保留测试文件显式超时设置。按 CI 构建真实 Node 及 Windows 辅助程序。
 
-## 流程收口
+## M1–M5 流程收口（历史记录）
 
 - effective_through: `cb0f870e61583a0aaf8b362f0d3d0b4665154b9e`。合并后 Git tree 与受审版本相同。之后仅归档本单文档与验收数据。
 - 最终结论为 Approved。开放问题和未决项均无。无新增客户端 UI、交互路径、模型上下文或随包技能，录屏不适用。未在生产环境执行任何写入或部署。
 - 变更限定为单中心已认证混合场景。每路 10 Hz 的压力探索超过时延预算，千人密码登录和长时间稳定性不在本轮数据内。旧库首次升级要考虑索引构建时间。未配置共享出口仍执行原来源限额。
 - 仅交付集成分支供维护者合入 develop。临时服务已停，保留集成工作树与本地验证日志。
+
+## M6–M9 续作
+
+- 基于 99c943b95 继续，沿用同一 change unit 和集成分支。M6、M9、M8 索引和全文检索、M7 分别有独立 feature 和合并记录。
+- M6 先用关闭竞态测试复现，随后 5 套件 18 项通过。入口先关闭，再排空队列。迟到节点帧不触库，已接纳写入按结果返回。
+- M9 真实握手、无效票据、代理、刷新、撤销与设备淘汰等 12 项通过。同来源有效会话的恢复与密码首次登录分开验证，配置说明见[企业共享出口](../../operations/local-stack.md#企业共享出口)。
+- M8 回执和连接定向测试 4 套件 20 项通过。复验 50,000 个会话、100 万个事件的文件数据库，首次和再次打开用时 1,497、153 ms。额外测试缺失全文索引，用时 2,241、173 ms。见 [M8 复验](M8-index/README.md)。
+- M7 初审要求修复升级提示越过同批后续增量的游标问题。已复现。a029ab584 在事务内分配事件号，提交后按序发布。14 项定向用例通过。PATCH 独立审查确认原问题关闭，团队直聊的实时鉴权及实际断线回放通过。详见 [M7 负载与限制](M7-workload/README.md)。
+- Windows 全量回归按原分组执行。普通组首次 1,140 项通过、5 项失败、1 项按平台跳过。四项因缺少 powershell.exe 路径，另有一项用量摘要断言失败。补齐当前进程 PATH 后三个相关套件 34 项全部通过，未调整断言。节点 RPC 与轨迹组单 worker 11 项通过。合计去重 1,156 项通过、1 项跳过。Python 以 UTF-8 执行运行时依赖契约 17 项通过。
+
+## 续作审查结果
+
+- validated_at: `a029ab584e2ee3c04bf4c38a451698f085e1c881`。续作基线 `99c943b952fa79edaf5ca3a77d8e72c9dbcacc05`。
+- change-code-review 正确性 Approved，product-journey-review 功能旅程 Approved。performance-review 为 Changes Requested。独立复核已确认原始计数和分位数。两次 mixed 发送及一次 agent 发送、增量超出 5 Hz 预算，见 [M7 复验](M7-workload/README.md)。不以低频探索替代该验收。
+- 当前仅合入容量集成分支，未合入 develop、未部署。保留活动单与实测记录，不将性能验收标为通过。
