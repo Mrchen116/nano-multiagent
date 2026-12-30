@@ -208,3 +208,44 @@ it('keeps an ordinary relay retryable when recording its completion event fails'
   expect(relay().receipt_status).toBe('completed');
   expect(broadcast).not.toHaveBeenCalled();
 });
+
+it('keeps update-wait hints in event order with later text from the same batch', async () => {
+  const { db, g, send } = setup();
+  g.ctx.updates = { messageWait: () => 'updating', acceptingQueue: () => true } as any;
+  const frames: any[] = [];
+  const session = 's';
+  vi.spyOn(g, 'validBrowserSessionIds').mockReturnValue(new Set([session]));
+  vi.spyOn(g, 'write').mockImplementation((_socket, frame) => { frames.push(frame); return true; });
+  g.browsers.add({
+    socket: { readyState: 1 }, userId: 'u1', sessionId: session, ready: true,
+    cursor: 0, connectedAt: Date.now(), lastSeen: Date.now(),
+  } as any);
+  const user = () => g.ctx.messaging.sendMessage({
+    headers: { 'x-user': 'u1' }, params: { conversation_id: 'chat' }, query: {},
+    body: { sender_user_id: 'u1', content: 'during upgrade' },
+  } as any);
+  await Promise.all([send('first'), user(), send('later')]);
+  expect(frames.map(f => f.event_type)).toEqual([
+    'message.delta', 'message.created', 'node.update_wait_changed', 'message.delta',
+  ]);
+  expect(frames.at(-1).data.delta_text).toBe('later');
+  expect(frames.map(f => f.event_id)).toEqual(db.prepare('SELECT event_id FROM conversation_events WHERE event_id>=? ORDER BY event_id')
+    .all(frames[0].event_id).map(row => row.event_id));
+});
+
+it.each([
+    "INSERT INTO conversation_historical_readers VALUES('chat','u1',datetime('now'))",
+    "UPDATE agent_profiles SET is_stale=1 WHERE agent_id='a'",
+    "UPDATE agent_lifecycle SET revision=revision+1 WHERE agent_id='a'",
+    "DELETE FROM conversation_participants WHERE conversation_id='chat' AND user_id='a1'",
+    "UPDATE conversations SET dissolved_at=datetime('now') WHERE id='chat'",
+    "UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='a'; UPDATE users SET owner_id='another' WHERE id='u1'",
+])('rechecks the direct writer after %s', async (sql) => {
+  const { db, send, text } = setup();
+  db.exec("UPDATE conversations SET type='direct' WHERE id='chat'");
+  await send('allowed');
+  const pending = send('blocked');
+  db.exec(sql);
+  await expect(pending).rejects.toThrow();
+  expect(text()).toBe('allowed');
+});

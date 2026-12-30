@@ -151,6 +151,30 @@ function agentRights(c: Row, profile: Row, member: boolean, archivedDirect: bool
   };
 }
 
+/**
+ * Resolve a native direct stream's writer in one snapshot on each append.
+ * Missing or special cases fall through to the full authorization and error path.
+ */
+export function directStreamWriter(
+  db: DatabaseSync, connection: { node_id: string; owner_id: string },
+  agentId: string, conversationId: string,
+): boolean {
+  const row = one(db, `SELECT c.id, c.type, c.space_id, c.dissolved_at,
+      a.agent_id, a.node_id, a.owner_id, a.space_id agent_space, a.is_stale, a.collaboration_scope,
+      EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id) archived
+    FROM conversations c
+    JOIN agent_profiles a ON a.agent_id=? AND a.node_id=? AND a.owner_id=?
+    JOIN users u ON u.username='agent:'||a.agent_id
+    JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=u.id
+    WHERE c.id=? AND c.type='direct' AND c.external_source IS NULL AND a.collaboration_scope='team'
+      AND NOT EXISTS (SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id)`,
+    agentId, connection.node_id, connection.owner_id, conversationId);
+  if (!row) return false;
+  const profile = { ...row, space_id: row.agent_space };
+  return canAgentAccessConversation(db, profile, row) &&
+    !!agentRights(row, profile, true, !!row.archived)?.can_write;
+}
+
 /** Resolve membership after the caller has checked this Agent's scope in the same snapshot. */
 export function authorizedAgentRights(db: DatabaseSync, c: Row, profile: Row, userId: string): Row | undefined {
   const member = !!one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', c.id, userId);

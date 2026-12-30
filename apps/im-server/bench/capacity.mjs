@@ -67,6 +67,7 @@ async function run({ url, tokens, runtime, cookies }) {
     deltaMs = [],
     ackMs = [],
     receiptMs = [];
+  const recoveryRelay = Promise.withResolvers();
   const groupDeliveries = new Map();
   let groupHints = 0;
   const work = new Set(),
@@ -153,6 +154,11 @@ async function run({ url, tokens, runtime, cookies }) {
     async function receiveRelay({ message, agent_id, conversation_id, relay_task_id }) {
       assert.equal(mode, 'agent');
       assert.equal(agent_id, agent);
+      if (message.content === 'check resume') {
+        assert.equal(conversation_id, 'stream0');
+        recoveryRelay.resolve({ message, relay_task_id });
+        return;
+      }
       const j = Number(message.content.slice(4));
       const sender = j % users;
       assert.equal(i, sender % streams);
@@ -401,6 +407,40 @@ async function run({ url, tokens, runtime, cookies }) {
       console.log(JSON.stringify({ fanoutMs, confirmedMs, groupHints, recipients: receipts.length }));
     }
     measuring = false;
+    if (mode === 'agent') {
+      // Keep a live turn open across a browser disconnect. The node reports
+      // completion of a different user message between two retryable deltas.
+      const { message_id } = await open[0]({
+        kind: 'turn_start', agent_id: 'bot0', conversation_id: 'stream0', lifecycle_revision: 1,
+      });
+      const { max_event_id } = await http(0, 'sync?view=cursor');
+      clients[0].close();
+      await once(clients[0], 'close');
+      const sent = await http(0, 'conversations/stream0/messages', { sender_user_id: 'u0', content: 'check resume' });
+      const relay = await timeout(recoveryRelay.promise, 5000, 'recovery relay');
+      assert.equal(relay.message.id, sent.id);
+      const append = (text) => open[0]({
+        kind: 'message_delta', message_id, delta_text: text, idempotency_key: 'resume-' + text, lifecycle_revision: 1,
+      });
+      const settle = () => open[0]({
+        relay_task_id: relay.relay_task_id, delivery_status: 'completed',
+      }, 'node.delivery_receipt');
+      await Promise.all([append('🙌'), settle(), append('end')]);
+      await Promise.all([append('end'), settle()]);
+      const replay = [];
+      await connect(0, max_event_id, (frame) => {
+        if (frame.conversation_id === 'stream0') replay.push(frame);
+      });
+      assert.deepEqual(replay.map(f => f.event_type), [
+        'message.created', 'message.delta', 'relay.delivery_receipt', 'message.delta',
+      ]);
+      assert.equal(replay[0].data.message_id, sent.id);
+      assert.equal(replay[2].data.relay_task_id, relay.relay_task_id);
+      assert.deepEqual([replay[1], replay[3]].map(f => [f.data.message_id, f.data.offset, f.data.delta_text]),
+        [[message_id, 0, '🙌'], [message_id, 2, 'end']]);
+      await open[0]({ kind: 'message_completed', message_id, lifecycle_revision: 1 });
+      console.log('Verified Agent replay across in-flight deltas and repeated completion');
+    }
     // Recover a disconnected recipient from a known high-water mark.
     const snapshot = await http(1, 'sync?view=cursor');
     clients[1].close();

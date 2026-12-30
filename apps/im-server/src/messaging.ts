@@ -1332,7 +1332,7 @@ export class Messaging {
     const command = {principal,conversationId:id,agentId:q.agent_id,key:key??null,input};
     // Relay rows share the message transaction. Socket delivery remains post-commit.
     // Interactive submissions, thread side effects and gateway sends retain their original boundary.
-    if (this.commits.pending && principal.kind !== 'gateway' &&
+    if (this.commits.batching && principal.kind !== 'gateway' &&
         !input.interaction_reply && !input.thread_root_message_id && !input.in_thread_of &&
         !input.attachments?.length && !input.task_cards?.length) {
       let staged: string | undefined;
@@ -1440,15 +1440,20 @@ export class Messaging {
       this.publishMessages([m], {deferDelivery:true, useInserted:true});
       return m;
     };
+    // A new event created during publication could advance a browser past later
+    // events already persisted in this batch. Reserve the hint's cursor in order.
+    const wait = staged && !b.suppress_relay ? this.ctx.updates?.messageWait(m.id) : null;
+    const hint = wait ? this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending', false) : null;
     return () => {
       this.publishMessages([m]);
+      if (hint) this.publishEvent(hint);
       if (threadRoot) {
         const relayedAgentIds = relays
           .map((relay) => { try { return String(JSON.parse(relay.payload_json).agent_id ?? ''); } catch { return ''; } })
           .filter(Boolean);
         this.ctx.threadTitles?.onThreadReply(m.id, { relayedAgentIds });
       }
-      if (!b.suppress_relay) {
+      if (!staged && !b.suppress_relay) {
         const wait = this.ctx.updates?.messageWait(m.id);
         if (wait) this.event(m.conversation_id, m.id, 'node.update_wait_changed', {update_wait: wait}, 'pending');
       }
@@ -2514,7 +2519,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       `, p.id, JSON.stringify(readIds), p.id) : [];
       return [...delivered, ...read];
     };
-    if (s.commits.pending) {
+    if (s.commits.batching) {
       await s.commits.enqueue(Buffer.byteLength(JSON.stringify(input.data)), () => s.receipts.stage(change));
     } else {
       s.receipts.update(change);

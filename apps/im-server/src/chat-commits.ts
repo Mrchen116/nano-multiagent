@@ -8,12 +8,13 @@ type Pending = {
 
 const MAX_BYTES = 512 * 1024;
 const MAX_WRITES = 64;
-const WINDOW_MS = 10;
+const WINDOW_MS = 6;
 
 /** Bound the number of independent writers sharing one WAL sync. Never await inside the transaction. */
 export class ChatCommits {
   private queue: Pending[] = [];
   private bytes = 0;
+  private burstUntil = 0;
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private db: DatabaseSync) {}
@@ -21,6 +22,17 @@ export class ChatCommits {
   /** An HTTP request can join a pending stream batch without delaying idle chats. */
   get pending(): boolean {
     return this.queue.length > 0;
+  }
+
+  /** Keep a busy stream's next window open across the gap between socket callbacks. */
+  get batching(): boolean {
+    return this.pending || performance.now() < this.burstUntil;
+  }
+
+  /** Leave in-flight HTTP handlers on their immediate path during server shutdown. */
+  shutdown(): void {
+    this.flush();
+    this.burstUntil = 0;
   }
 
   /** Stage a synchronous, savepoint-safe write that returns its post-commit publication. */
@@ -73,5 +85,6 @@ export class ChatCommits {
       return;
     }
     for (const publish of committed) publish();
+    if (pending.length >= 4) this.burstUntil = performance.now() + WINDOW_MS;
   }
 }

@@ -10,6 +10,7 @@ import {
   USER_STREAM_CLOSE_CODES,
 } from '@nano/product-contracts/im-chat-http';
 import { canAgentAccessConversation, canDeliverRelayToNode } from './collaboration.js';
+import { directStreamWriter } from './conversation-access.js';
 import { registerWorkRedactions } from './work-sync.js';
 import { NodeRpc } from './node-rpc.js';
 import { decodeNodeResult, isRecord } from './node-rpc-values.js';
@@ -120,6 +121,7 @@ export class Gateway {
       observeEnd: (agent, message, outcome, error, elapsed) =>
         ctx.usageFacts?.chatEnd(agent, message, outcome, error, elapsed),
       workerPermissions: ctx.messaging?.workerPermissions,
+      directWriter: (connection, id, cid) => directStreamWriter(ctx.db, connection, id, cid),
       requireAgent: (connection, id) => {
         const agent = this.requireAgent(connection, id, 'stream');
         return { agent_id: agent.agent_id, work_mode: agent.work_mode };
@@ -395,13 +397,16 @@ export class Gateway {
   async handle(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
     if (this.closing) fail(503, 'server_shutdown');
     const completion = type === 'node.delivery_receipt' && p.delivery_status === 'completed'
-      && typeof p.external_source_message_id !== 'string' && this.ctx.messaging?.commits?.pending
+      && typeof p.external_source_message_id !== 'string' && this.ctx.messaging?.commits?.batching
       && !one(this.ctx.db, 'SELECT 1 FROM agent_failure_notices WHERE active_retry_relay_id=?', p.relay_task_id);
     if (!completion && (type !== 'node.streaming_delta' || p.kind !== 'message_delta')) this.chat.flush();
     const key = `${c.node_id}:${p.agent_id}`;
     // A timed-out client does not cancel its server-side write. Stop waits for that
     // outcome before its atomic pause, including PA-reviewed commits.
-    if (type === 'task.execution.pause') await Promise.allSettled([...(this.taskWrites.get(key) ?? [])]);
+    if (type === 'task.execution.pause') {
+      await Promise.allSettled([...(this.taskWrites.get(key) ?? [])]);
+      if (this.closing) fail(503, 'server_shutdown');
+    }
     const work = this.handleFrame(c, type, p, bytes, completion);
     if (type === 'pa.action.commit' || (type === 'task_graph.command' && isTaskGraphMutation(p.action))) {
       const writes = this.taskWrites.get(key) ?? new Set<Promise<Row>>();
@@ -724,7 +729,7 @@ export class Gateway {
     if (this.closing) return;
     // Stop node admission first. Accepted writes still need the current bindings during flush.
     this.closing = true;
-    this.chat.flush();
+    this.chat.shutdown();
     this.rpc.close();
     this.trajectory.shutdown();
     this.ctx.messaging.delivery.stop();
