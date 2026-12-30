@@ -11,6 +11,7 @@ import {
 import nodeProcess from 'node:process';
 import type WebSocket from 'ws';
 import { limitAdmissionBySource, limitRecovery, query, type ImContext } from './context.js';
+import type { BrowserConnections } from './browser-connections.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
 export type Browser = {
@@ -38,14 +39,14 @@ const BUSY_RETRY_AFTER_SECONDS = 30;
  * Returns:
  *   Number of existing sockets evicted with Close(4009, "replaced").
  */
-function evictOldestUserBrowsers(browsers: Set<Browser>, userId: string, maxRemaining: number): number {
+function evictOldestUserBrowsers(browsers: BrowserConnections, userId: string, maxRemaining: number): number {
   const active: Browser[] = [];
-  for (const browser of browsers) {
+  for (const browser of browsers.connected.get(userId) ?? []) {
     if (browser.socket.readyState === 3) {
       browsers.delete(browser);
       continue;
     }
-    if (browser.userId === userId && browser.socket.readyState === 1) {
+    if (browser.socket.readyState === 1) {
       active.push(browser);
     }
   }
