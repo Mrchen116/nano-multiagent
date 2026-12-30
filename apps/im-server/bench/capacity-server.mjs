@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { ensureMessageFtsIndex } from '../lib/lexical-search.js';
 import { createServer } from '../lib/server.js';
 import { digest } from '../lib/identity.js';
 import { transaction } from '../lib/context.js';
 
 if (!process.send) throw Error('Run bench/capacity.mjs');
-const [dir, userCount, streams] = process.argv.slice(2);
+const [dir, userCount, streams, mode, history] = process.argv.slice(2);
 const count = Number(userCount);
 const app = await createServer({
   dbPath: join(dir, 'capacity.db'),
@@ -28,6 +29,7 @@ const session = db.prepare(`INSERT INTO auth_sessions(session_id,user_id,epoch,r
 const chat = db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES(?,?,'direct',?)");
 const member = db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)');
 const tokens = [],
+  cookies = [],
   runtime = [];
 transaction(db, () => {
   for (let i = 0; i < count; i++) {
@@ -36,10 +38,11 @@ transaction(db, () => {
       cookie = randomUUID();
     users.run(id, id, id, id, 'synthetic', now);
     session.run(sid, id, digest(cookie));
-    tokens.push(identity.browserSession(sid + '.' + cookie).access_token);
+    if (mode === 'pure') cookies.push(sid + '.' + cookie);
+    else tokens.push(identity.browserSession(sid + '.' + cookie).access_token);
   }
-  function direct(id, a, b) {
-    chat.run(id, id, now);
+  function direct(id, a, b, created = now) {
+    chat.run(id, id, created);
     member.run(id, a);
     member.run(id, b);
   }
@@ -59,11 +62,27 @@ transaction(db, () => {
     users.run(agent, 'agent:' + agent, agent, owner, null, now);
     direct('stream' + i, owner, agent);
   }
+  if (mode === 'agent') {
+    // Keep the owner in the active stream. Distribute other senders over those same Agents.
+    for (let i = Number(streams); i < count; i++) direct('inbox' + i, 'u' + i, 'bot' + (i % streams));
+  }
+  if (mode === 'history') {
+    const old = db.prepare(`INSERT INTO messages(id,conversation_id,sender_user_id,content,delivery_status,created_at)
+      VALUES (?,?,?,'past message','completed',?)`);
+    for (let j = 0; j < Number(history); j++) {
+      const i = j % count;
+      const offset = 1 + ((1 + Math.floor(j / count)) % (count - 1));
+      const created = new Date(Date.parse(now) - (j + 1) * 60000).toISOString();
+      direct('past' + j, 'u' + i, 'u' + ((i + offset) % count), created);
+      old.run('old' + j, 'past' + j, 'u' + i, created);
+    }
+  }
 });
+if (mode === 'history') ensureMessageFtsIndex(db);
 const url = await app.listen({ host: '127.0.0.1', port: 0 });
 const lag = monitorEventLoopDelay({ resolution: 10 });
 lag.enable();
-process.send({ url, tokens, runtime });
+process.send({ url, tokens, runtime, cookies });
 process.on('message', (command) => {
   if (command === 'start') {
     lag.reset();
@@ -83,7 +102,10 @@ process.on('message', (command) => {
     sockets: app.im.gateway.browsers.size,
     nodes: app.im.gateway.nodes.size,
     delivered: n('SELECT count(*) n FROM message_receipts WHERE status=1'),
-    messages: n("SELECT count(*) n FROM messages WHERE sender_type='user'"),
+    messages: n("SELECT count(*) n FROM messages WHERE sender_type='user' AND conversation_id NOT GLOB 'past*'"),
+    history: n("SELECT count(*) n FROM conversations WHERE id GLOB 'past*'"),
+    completedRelays: n(`SELECT count(DISTINCT m.id) n FROM messages m JOIN relay_tasks r ON r.message_id=m.id
+      WHERE r.status='completed' AND r.receipt_status='completed' AND m.sender_type='user'`),
     deltas: n("SELECT count(*) n FROM conversation_events WHERE event_type='message.delta'"),
     complete: db
       .prepare("SELECT conversation_id,content FROM messages WHERE sender_type='agent' AND delivery_status='completed'")

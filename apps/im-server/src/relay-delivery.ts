@@ -1,5 +1,5 @@
 import {cancelChatRelay, canAgentAccessConversation, chatAllowed, reconcileMessageDeliveryStatus} from './collaboration.js';
-import { all, now, one, transaction, type ImContext, type Row } from './context.js';
+import { all, now, one, prepared, transaction, type ImContext, type Row } from './context.js';
 
 /** Drain persisted relays through a bounded node window; socket writes are never acceptance. */
 export class RelayDelivery {
@@ -64,7 +64,7 @@ export class RelayDelivery {
         }
         if(!this.ctx.gateway.send(id,{type:'relay.message',payload}))break;
         flights.set(task.relay_task_id,time);this.lastAgents.set(id,agentId);
-        this.ctx.db.prepare("UPDATE relay_tasks SET status='sent',updated_at=? WHERE relay_task_id=?").run(now(),task.relay_task_id);sent=true;
+        prepared(this.ctx.db,"UPDATE relay_tasks SET status='sent',updated_at=? WHERE relay_task_id=?").run(now(),task.relay_task_id);sent=true;
       }
     }
     return sent;

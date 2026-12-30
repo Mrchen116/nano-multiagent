@@ -8,14 +8,20 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 
-const [users, streams, seconds, hz, rate] = [1000, 100, 60, 5, 50].map((d, i) => Number(process.argv[i + 2] ?? d));
-for (const n of [users, streams, seconds, hz, rate]) assert(Number.isSafeInteger(n) && n > 0);
+// node capacity.mjs [users streams seconds hz sendsPerSecond] [mixed|pure|agent|history]
+// Pure includes browser session recovery from one unlisted source in batches of up to 32.
+const mode = process.argv[7] ?? 'mixed';
+assert(['mixed', 'pure', 'agent', 'history'].includes(mode));
+const [users, configuredStreams, seconds, hz, rate] = [1000, 100, 60, 5, 50].map((d, i) => Number(process.argv[i + 2] ?? d));
+const streams = mode === 'pure' ? 0 : configuredStreams;
+// 100 additional joined conversations per user (50,000 distinct DMs at 1,000 users).
+const history = mode === 'history' ? users * 50 : 0;
+for (const n of [users, configuredStreams, seconds, hz, rate]) assert(Number.isSafeInteger(n) && n > 0);
 assert(users >= 3 && users <= 2000 && streams <= users && hz <= 30 && seconds <= 600 && rate <= 500);
 const dir = mkdtempSync(join(tmpdir(), 'nano-capacity-'));
-const child = fork(new URL('./capacity-server.mjs', import.meta.url), [dir, users, streams], {
+const child = fork(new URL('./capacity-server.mjs', import.meta.url), [dir, users, streams, mode, history], {
   env: {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('IM_'))),
-    IM_SHARED_EGRESS_IPS: '127.0.0.1',
     WEB_CONCURRENCY: '1',
   },
 });
@@ -53,7 +59,7 @@ async function inspect(command) {
   child.send(command);
   return (await timeout(reply, 15000, 'server inspection timeout'))[0];
 }
-async function run({ url, tokens, runtime }) {
+async function run({ url, tokens, runtime, cookies }) {
   const wsUrl = url.replace('http:', 'ws:');
   const sendMs = [],
     deliveryMs = [],
@@ -64,7 +70,8 @@ async function run({ url, tokens, runtime }) {
   const groupDeliveries = new Map();
   let groupHints = 0;
   const work = new Set(),
-    delivered = new Set(),
+    sentIds = new Map(),
+    delivered = new Map(),
     open = [],
     clients = [];
   const expected = new Map(),
@@ -121,6 +128,10 @@ async function run({ url, tokens, runtime }) {
     const waiting = new Map();
     ws.on('message', (raw) => {
       const { type, payload } = JSON.parse(raw);
+      if (type === 'relay.message') {
+        track(receiveRelay(payload));
+        return;
+      }
       const entry = waiting.get(payload?.request_id);
       if (!entry) return;
       waiting.delete(payload.request_id);
@@ -139,8 +150,34 @@ async function run({ url, tokens, runtime }) {
         'missing node ACK ' + key,
       );
     }
+    async function receiveRelay({ message, agent_id, conversation_id, relay_task_id }) {
+      assert.equal(mode, 'agent');
+      assert.equal(agent_id, agent);
+      const j = Number(message.content.slice(4));
+      const sender = j % users;
+      assert.equal(i, sender % streams);
+      assert.equal(conversation_id, agentChat(sender));
+      assert.equal(message.sender_user_id, 'u' + sender);
+      recordDelivery(j, message.content, message.id);
+      const t = clock();
+      // SingleThread direct messages use relay completion, not a per-recipient read receipt.
+      const receipt = await send({ relay_task_id, delivery_status: 'completed' }, 'node.delivery_receipt');
+      assert.equal(receipt.relay_task_id, relay_task_id);
+      receiptMs.push(clock() - t);
+    }
     await send({ agents: [agent], agent_work_modes: { [agent]: 'single_thread' } }, 'node.register');
     open[i] = send;
+  }
+  function agentChat(i) {
+    return (i < streams ? 'stream' : 'inbox') + i;
+  }
+  function recordDelivery(j, content, id) {
+    assert.equal(content, 'msg-' + j);
+    assert(Number.isInteger(j) && j >= 0 && j < rate * seconds);
+    assert(!delivered.has(j), 'duplicate delivery ' + j);
+    assert(id);
+    delivered.set(j, id);
+    deliveryMs.push(clock() - dueSend(j));
   }
   function receive(i, frame) {
     const { event_type: type, data } = frame;
@@ -166,13 +203,10 @@ async function run({ url, tokens, runtime }) {
     }
     if (type !== 'message.created' || data.sender_type !== 'user' || data.sender_user_id === 'u' + i) return;
     const j = Number(data.content.slice(4));
-    assert.equal(data.content, 'msg-' + j);
-    assert(Number.isInteger(j) && j >= 0 && j < rate * seconds);
+    assert.notEqual(mode, 'agent');
     assert.equal(data.sender_user_id, 'u' + (j % users));
     assert.equal(i, (j + 1) % users);
-    assert(!delivered.has(j), 'duplicate delivery ' + j);
-    delivered.add(j);
-    deliveryMs.push(clock() - dueSend(j));
+    recordDelivery(j, data.content, data.message_id);
     const t = clock();
     track(http(i, 'message-receipts', { message_ids: [data.message_id] }).then(() => receiptMs.push(clock() - t)));
   }
@@ -207,7 +241,26 @@ async function run({ url, tokens, runtime }) {
   const dueDelta = (i, j) => start + (1000 * (j + i / streams)) / hz;
   const begin = clock();
   await limited(streams, node);
-  await limited(users, (i) => connect(i));
+  await limited(users, async (i) => {
+    if (mode === 'pure') {
+      const response = await fetch(url + '/im/v1/auth/refresh', {
+        method: 'POST',
+        headers: {
+          origin: 'http://127.0.0.1',
+          'X-IM-Session': 'browser',
+          cookie: 'im_refresh=' + cookies[i],
+          'content-type': 'application/json',
+        },
+        body: '{}',
+        signal: AbortSignal.timeout(15000),
+      });
+      assert.equal(response.status, 200, 'browser refresh ' + response.status);
+      const session = await response.json();
+      assert.equal(session.user.id, 'u' + i);
+      tokens[i] = session.access_token;
+    }
+    await connect(i);
+  });
   const resumed = clock();
   const messages = [];
   await limited(streams, async (i) => {
@@ -222,7 +275,8 @@ async function run({ url, tokens, runtime }) {
   });
   const { ready } = await inspect('start');
   assert.equal(ready, users);
-  console.log(JSON.stringify({ users, streams, seconds, hz, rate, ready, setupMs: Math.round(resumed - begin) }));
+  const setupMs = Math.round(resumed - begin);
+  console.log(JSON.stringify({ mode, history, users, streams, seconds, hz, rate, ready, setupMs }));
   measuring = true;
   const keepAlive = setInterval(() => {
     for (const ws of clients) ws.send(JSON.stringify({ op: 'ping' }));
@@ -245,11 +299,12 @@ async function run({ url, tokens, runtime }) {
         track(
           http(
             i,
-            'conversations/dm' + i + '/messages',
+            'conversations/' + (mode === 'agent' ? agentChat(i) : 'dm' + i) + '/messages',
             { sender: { type: 'user', id: 'u' + i }, content: 'msg-' + j, attachments: [], timezone: 'Asia/Shanghai' },
             'client-' + j,
           ).then((msg) => {
             assert.equal(msg.content, 'msg-' + j);
+            sentIds.set(j, msg.id);
             sendMs.push(clock() - dueSend(j));
           }),
         );
@@ -273,6 +328,7 @@ async function run({ url, tokens, runtime }) {
         track(
           http(i, 'conversations').then((list) => {
             assert(list.items.some((c) => c.id === 'dm' + i));
+            if (history) assert.equal(list.items.filter((c) => c.id.startsWith('past')).length, 100);
             listMs.push(clock() - (start + 500 * j));
           }),
         );
@@ -302,9 +358,13 @@ async function run({ url, tokens, runtime }) {
     console.log(JSON.stringify(result));
     assert.equal(sendMs.length, m);
     assert.equal(delivered.size, m);
+    assert.equal(new Set(sentIds.values()).size, m);
+    assert.deepEqual(delivered, sentIds);
     assert.equal(receiptMs.length, m);
     assert.equal(metrics.synchronous, 2);
-    assert.equal(metrics.delivered, m);
+    assert.equal(metrics.delivered, mode === 'agent' ? 0 : m);
+    assert.equal(metrics.completedRelays, mode === 'agent' ? m : 0);
+    assert.equal(metrics.history, history);
     assert.equal(metrics.messages, m);
     assert.equal(listMs.length, l);
     assert.equal(metrics.sockets, users);
@@ -354,7 +414,7 @@ async function run({ url, tokens, runtime }) {
     assert.deepEqual(failures, []);
     console.log('Verified counts, offsets, final text and reconnect replay');
     assert(
-      result.send.p95 < 200 && result.delivery.p95 < 500 && result.list.p95 < 300 && result.delta.p95 < 200,
+      result.send.p95 < 200 && result.delivery.p95 < 500 && result.list.p95 < 300 && (!streams || result.delta.p95 < 200),
       'latency budget exceeded',
     );
   } finally {

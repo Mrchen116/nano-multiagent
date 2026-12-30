@@ -157,7 +157,7 @@ const sharedPrivateGroup = `FROM conversation_participants p_viewer
  *   True when both identities participate in at least one non-dissolved native IM private group.
  */
 export function sharesActivePrivateGroupWithAgent(db: DatabaseSync, userId: string, agentId: string): boolean {
-  return !!db.prepare(`SELECT 1 ${sharedPrivateGroup} AND p_viewer.user_id=? AND u_agent.username='agent:'||? LIMIT 1`).get(userId, agentId);
+  return !!prepared(db,`SELECT 1 ${sharedPrivateGroup} AND p_viewer.user_id=? AND u_agent.username='agent:'||? LIMIT 1`).get(userId, agentId);
 }
 
 /** Group online readers with identical project relationships before projecting contacts.

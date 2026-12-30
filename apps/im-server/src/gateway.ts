@@ -34,7 +34,7 @@ import { BrowserConnections } from './browser-connections.js';
 import { closeUserStream, userStreamAdmission, type Browser } from './gateway-user-stream.js';
 import { NodeRegistration } from './gateway-registration.js';
 import { connectNodeStream } from './gateway-node-stream.js';
-import { deliveryReceipt } from './gateway-delivery-receipts.js';
+import { deliveryReceipt, stageCompletion } from './gateway-delivery-receipts.js';
 import { isTaskGraphMutation, syncTaskContext, taskExecution, taskGraphCommand } from './gateway-task-commands.js';
 import {
   reportAgentHealth,
@@ -394,12 +394,15 @@ export class Gateway {
   private readonly taskWrites = new Map<string, Set<Promise<Row>>>();
   async handle(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
     if (this.closing) fail(503, 'server_shutdown');
-    if (type !== 'node.streaming_delta' || p.kind !== 'message_delta') this.chat.flush();
+    const completion = type === 'node.delivery_receipt' && p.delivery_status === 'completed'
+      && typeof p.external_source_message_id !== 'string' && this.ctx.messaging?.commits?.pending
+      && !one(this.ctx.db, 'SELECT 1 FROM agent_failure_notices WHERE active_retry_relay_id=?', p.relay_task_id);
+    if (!completion && (type !== 'node.streaming_delta' || p.kind !== 'message_delta')) this.chat.flush();
     const key = `${c.node_id}:${p.agent_id}`;
     // A timed-out client does not cancel its server-side write. Stop waits for that
     // outcome before its atomic pause, including PA-reviewed commits.
     if (type === 'task.execution.pause') await Promise.allSettled([...(this.taskWrites.get(key) ?? [])]);
-    const work = this.handleFrame(c, type, p, bytes);
+    const work = this.handleFrame(c, type, p, bytes, completion);
     if (type === 'pa.action.commit' || (type === 'task_graph.command' && isTaskGraphMutation(p.action))) {
       const writes = this.taskWrites.get(key) ?? new Set<Promise<Row>>();
       this.taskWrites.set(key, writes);
@@ -415,12 +418,13 @@ export class Gateway {
     checkGatewayReply(type, imToNodeFrame(reply), p);
     return reply;
   }
-  private async handleFrame(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
+  private async handleFrame(c: Connection, type: string, p: Row, bytes?: number, completion = false): Promise<Row> {
     const db = this.ctx.db;
     const ack = (extra: Row = {}) => ({
       type: 'ack',
       payload: { message_type: type, request_id: p.request_id, ...extra },
     });
+    const delta = type === 'node.streaming_delta' && p.kind === 'message_delta';
     if (type === 'node.register') {
       const result = this.register(c, p);
       this.registration.observeRegistration(c, p);
@@ -430,9 +434,16 @@ export class Gateway {
       if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id) fail(403, 'node_not_registered');
       c.lastSeen = Date.now();
     };
-    if (type === 'node.streaming_delta' && p.kind === 'message_delta') {
+    if (delta || completion) {
       // Reject a replaced socket before opening a batch. Ownership may still change before commit.
       if (this.nodes.get(c.node_id) !== c) fail(403, 'node_not_registered');
+      if (completion) {
+        const size = bytes ?? Buffer.byteLength(JSON.stringify(p));
+        return ack(await this.ctx.messaging.commits.enqueue(size, () => {
+          validateConnection();
+          return stageCompletion(this, c, p);
+        }));
+      }
       return ack(await this.chat.enqueueDelta(c, p, validateConnection, bytes));
     }
     validateConnection();

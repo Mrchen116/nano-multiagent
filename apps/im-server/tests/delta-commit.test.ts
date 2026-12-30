@@ -149,3 +149,62 @@ it('rolls back HTTP, receipt, hidden-chat and stream state together and publishe
   ]);
   expect(notify).toHaveBeenCalledWith('zone', { type: 'user.timezone', payload: { timezone: 'UTC' } });
 });
+
+it('commits Agent sends with pending text and never delivers relays before commit', async () => {
+  const { db, send, g } = setup();
+  const req = {
+    headers: { 'x-user': 'u1', 'idempotency-key': 'once' },
+    params: { conversation_id: 'chat' }, query: {},
+    body: { sender_user_id: 'u1', content: 'question' },
+  } as any;
+  const delivered = vi.spyOn(g.ctx.messaging, 'deliverRelays').mockImplementation(() => {
+    expect(db.isTransaction).toBe(false);
+    return true;
+  });
+  const original = db.exec.bind(db);
+  const exec = vi.spyOn(db, 'exec').mockImplementation((sql) => {
+    if (sql === 'COMMIT') throw Error('disk unavailable');
+    original(sql);
+  });
+  const batch = () => Promise.allSettled([send('text'), g.ctx.messaging.sendMessage(req)]);
+  expect((await batch()).map(r => r.status)).toEqual(['rejected', 'rejected']);
+  expect(delivered).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT * FROM relay_tasks').get()).toBeUndefined();
+  exec.mockImplementation(original).mockClear();
+  expect((await batch()).map(r => r.status)).toEqual(['fulfilled', 'fulfilled']);
+  expect(exec.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(1);
+  await g.ctx.messaging.sendMessage(req);
+  expect(delivered).toHaveBeenCalledOnce();
+  expect(db.prepare('SELECT * FROM relay_tasks').all()).toHaveLength(1);
+});
+
+it('keeps an ordinary relay retryable when recording its completion event fails', async () => {
+  const { db, g, c, send } = setup();
+  vi.spyOn(g.ctx.messaging, 'deliverRelays').mockReturnValue(true);
+  const message = await g.ctx.messaging.sendMessage({
+    headers: { 'x-user': 'u1' }, params: { conversation_id: 'chat' }, query: {},
+    body: { sender_user_id: 'u1', content: 'question' },
+  } as any);
+  const relay = () => db.prepare('SELECT * FROM relay_tasks WHERE message_id=?').get(message.id)!;
+  const task = relay().relay_task_id;
+  const complete = () => g.handle(c, 'node.delivery_receipt', {
+    node_id: 'n', relay_task_id: task, delivery_status: 'completed',
+  });
+  db.exec("CREATE TRIGGER abort_receipt BEFORE INSERT ON conversation_events WHEN NEW.event_type='relay.delivery_receipt' BEGIN SELECT RAISE(ABORT,'full'); END");
+  const broadcast = vi.spyOn(g, 'broadcast');
+  await expect(complete()).rejects.toThrow('full');
+  expect(relay().receipt_status).toBeNull();
+  expect(g.ctx.messaging.message(message.id).delivery_status).toBe('pending');
+  expect(broadcast).not.toHaveBeenCalled();
+  db.exec('DROP TRIGGER abort_receipt');
+  const exec = vi.spyOn(db, 'exec');
+  const delta = send('next');
+  const receipt = complete();
+  expect(relay().receipt_status).toBeNull();
+  await Promise.all([delta, receipt]);
+  expect(exec.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(1);
+  broadcast.mockClear();
+  await complete();
+  expect(relay().receipt_status).toBe('completed');
+  expect(broadcast).not.toHaveBeenCalled();
+});
