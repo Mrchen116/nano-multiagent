@@ -126,3 +126,59 @@ R1-W1、R1-W2、R1-W3 的 Author Resolutions 分别为事务回执待办、明�
 ### Verdict
 
 Approved — 0 CRITICAL / 0 WARNING
+
+## Round 5
+
+- reviewer target 为独立 reviewer /root/gate2，im1256 集成分支 HEAD 99c943b95 与未提交的续作 M6–M9。
+- review_mode 为 full。mode_reason 为新需求、准入保证、并行范围和验收负载已变化，更换 reviewer 后重新核实产品入口和历史问题。
+- started_at 为 2026-12-31T00:32:56+08:00，completed_at 为 2026-12-31T00:34:27+08:00，duration 为 92 秒。
+
+### Coverage 与证据
+
+- 用户要求维持原有体验、迭代至原集成分支，由用户合入 develop。设计保留单中心 SQLite 与公开 HTTP/WS，延用既有可重试语义。此次不涉及模型输入、客户端交互决策、跨包依赖和一次性部署迁移，无需原型、录屏或部署提示词。
+- M6。server.ts:466–467 在 preClose 调用 Gateway.shutdown，数据库到 :1008 才关闭。gateway.ts:702–711 只冲刷已有写入，gateway-node-stream.ts:58–109 等待注册、处理和异常路径仍可进入 Gateway。入口先停止接收、再排空 chat-commits.ts:42、最后拆连接，异步继续点复查状态，能覆盖晚到帧与提交后 ACK 不确定性。按 gateway-relay.md:59–77 验证重连重试不重复。HTTP 在途路径仍需结算。
+- M7。bench/capacity-server.mjs:13–65 真实创建中心与文件库，用户私聊 dm 和 Agent 私聊 stream 分离。capacity.mjs:118–143,242–253 的节点只等本人请求 ACK，真人发送不覆盖节点入站。补充 Runbook 与 motivation 要求三档独立持续、实际向含 Agent 会话发信并对账投递和回执，沿用固定到达率、排队计时、就绪、排空、终态和恢复检查。performance-review 和 product-journey-review 按设计模式核对公开入口、隔离环境与原始产物，未执行压力测试或验收实现。
+- M8。gateway-user-stream.ts:39–62 淘汰与 gateway.ts:265–273 撤权可复用 browser-connections.ts:4–34 按用户维护的索引，仍以 session 为撤权边界。receipt-notifications.ts:54 固定插入语句可复用连接级缓存，逐人事实、提交和定时重验不变。文件旧库两次启动、五设备及逐人回执检查覆盖升级和恢复。并行时 M8 负责淘汰、按用户关闭，M6 负责停服，M9 负责准入，同文件不同区域，组合树仍需复查。
+- M9。context.ts:58–79、identity-routes.ts:314–315,824–831,984–992、gateway-user-stream.ts:70–111 显示当前刷新与用户 WS 都会命中来源预算。identity.ts:1248–1300,1337–1364 支持复用真实会话与有界冷却。设计在续期前扣额、升级后仍原子验票，保持代理、Origin、登录口和失败退避。实际集中验证应覆盖未配置出口下刷新、取票、恢复、收发以及超额后的恢复。契约缺口见 R5-W1。
+
+### 历史问题闭环
+
+R1-W1 closed，Author Resolution 的事务待办仍用于回执。R1-W2 closed，精确 IP 既有预算由 context.ts 维护，续作新增有效凭据分层。R1-W3 closed，原 Runbook 的最低混合档和按身份就绪、排空检查保留。
+
+### Issues
+
+- R5-W1。design.md:49 的旧版 no spec delta 与 :98 续作拟归并的保证适用范围不同。按 docs/specs/CONTRIBUTING.md:22–27 应有 specs/im/auth-tenancy.md 增量，审查时缺失。现有 auth-tenancy.md:208–216 只保证来源与目标保护，无法判断已认证用户是否应免受同一出口无效请求挤占。请补充共享出口恢复的可观察保证，保留来源防护、凭据校验与超额重试语义，允许等效配额实现。
+
+### Recommendations
+
+- R5-R1。M7 以节点实际收到的中继消息 ID 和对应回执独立对账。区分 transport ACK 与业务送达，避免沿用 capacity.mjs:121–129 忽略非请求帧的统计方式。
+
+### Verdict
+
+Issues Found — 0 CRITICAL / 1 WARNING
+
+### Author Resolution
+
+补充 specs/im/auth-tenancy.md，明确有效恢复与无效请求隔离，超限不撤销会话以及恢复行为。
+
+## Round 6
+
+- reviewer target 为独立 reviewer /root/gate2，im1256 HEAD 99c943b95 及未提交的 specs/im/auth-tenancy.md 和 Round 5 Author Resolution。
+- review_mode 为 closure。mode_reason 为仅补齐 R5-W1 指向的 M9 契约，设计边界和验收安排不变。
+- started_at 为 2026-12-31T00:34:45+08:00，completed_at 为 2026-12-31T00:35:00+08:00，duration 为 16 秒。
+
+### Coverage 与证据及历史问题闭环
+
+- R5-W1 closed。Author Resolution 追加共享出口恢复保证。已核实 specs/im/auth-tenancy.md 的 ADDED Requirement 镜像 current 同名 area，保留 auth-tenancy.md:208–216 来源保护和原有两个场景。办公网场景覆盖无效请求已耗尽预算时的 Cookie 和程序会话恢复、取票重连和失效票据拒绝。单设备或账号场景覆盖 429、Retry-After、不撤销、其他账号隔离与窗口后恢复。不同存储或预算数值的等效实现均可按相同消费者结果核验。其余范围沿用 Round 5 证据。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING

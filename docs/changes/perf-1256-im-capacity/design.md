@@ -81,3 +81,22 @@ no spec delta。conversations-messages 的回执承诺是发送者实时看到�
 | M3-admission | 企业接入 | 无 | A | identity、用户流准入、server guard | [reviewer] 集中接入及防滥用 [worker] 限流与撤权回归 |
 | M4-stream | 流式投递 | 无 | B | gateway、message-records、chat-streaming、数据库辅助及测试 | [reviewer] 正文顺序与恢复 [worker] 幂等、权限和吞吐 |
 | M5-capacity | 可重复容量验证与调优 | M1–M4 | C | IM 负载驱动及瓶颈所在路径 | [reviewer] 千人并发收发 [worker] 真实连接、延迟、边界和资源核验 |
+
+## 续作设计 M6–M9（99c943b95）
+
+| ID | 依赖 | 并行组 | 范围 | 退出标准 |
+|---|---|---|---|---|
+| M6-shutdown | M4 | D | gateway、node stream、提交队列、关服测试 | [reviewer] 已接收写入有序、迟到帧无假 ACK [worker] 重现关闭竞态，关门后排空、拒绝后不查库，测定时器与异步错误路径 |
+| M7-workload | M5 | D | bench、实测热点 | [reviewer] 纯真人、Agent 入站与在途流并发、五万历史混合 [worker] 按 Runbook 各跑 60 秒，记录计数、分位与瓶颈，按数据优化，禁止通过延迟低负载或放松持久化换吞吐 |
+| M8-index | M2/M4 | D | 连接淘汰与 closeUser、receipt-notifications、旧库验证 | [reviewer] 五设备替换、回执和升级可用 [worker] 按用户索引访问，保留会话粒度撤权与关闭清理，缓存固定 SQL，合成文件旧库重开两次，记录时间与体积 |
+| M9-admission | M3 | D | 身份、刷新、用户 WS、运维和契约 | [reviewer] 同出口真实有效用户无配置重连 [worker] 按下列策略验证普通、超限、代理、无效和吊销路径 |
+
+### 生命周期与准入
+
+Gateway 先停止新节点工作，再同步结算已接纳队列，随后拆连接。异步继续点、错误处理也遵循停服状态，不能仅在 onClose 再 flush。提交时仍实时校验，保留 HTTP 在途请求正常结束。
+
+认证前后分离。先校验来源与 Origin，只有真实有效的票据或刷新凭证走已认证配额。WS 预检只读查票，升级后仍原子消费并实时校验，取票只预查握手额度。刷新在验证通过和续期/轮换之前扣额度。有效握手与刷新各按账号 60/min、来源 3000/min，保留 session 取票 10/min，刷新按 session 和原凭证 20/min。复用 DB 限流、稳定会话代表设备，不信任客户端自报身份；无效票据与刷新继续走原来源预算，控制无效输入写放大；登录及已配置企业配额和可信代理解析不变。对超限保留 429 和 Retry-After，保留票据失效关闭语义。delta 归并到 auth-tenancy 的会话恢复保证，具体额度仅在运维文档维护。其余平台矩阵与上方一致，无客户端协议、模型和数据迁移变更。
+
+### 补充 Runbook 与审查
+
+复用上方审查编组和隔离现场。M7 使用与 M5 一致的计时、对账及预算，纯真人关闭流，Agent 场景需实际发往含 Agent 的会话，历史场景加入 50k 存量。M9 不设共享 IP，实测同一来源 1000 个独立身份集中恢复，检查正常发送、重放、超限隔离和恢复。合入各 feature 前核对文件交集，最终组合树独立审查。本轮只交付原集成分支。
