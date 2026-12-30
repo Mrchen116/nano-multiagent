@@ -271,8 +271,8 @@ export class Gateway {
   }
   closeUser(id: string) {
     this.trajectory.closeUser(id);
-    for (const b of this.browsers)
-      if (b.userId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
+    for (const b of this.browsers.connected.get(id) ?? [])
+      closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
   }
   closeSession(id: string) {
     this.trajectory.closeSession(id);

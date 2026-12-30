@@ -1,4 +1,4 @@
-import { all, one, transaction, type ImContext, type Row } from './context.js';
+import { all, one, prepared, transaction, type ImContext, type Row } from './context.js';
 import { conversationReaderIds } from './conversation-access.js';
 
 // Keep the existing immediate path for small conversations. The membership
@@ -51,7 +51,7 @@ export class ReceiptNotifications {
     const immediate: ReturnType<typeof messaging.event>[] = [];
     for (const { conversation_id: id, authors } of chats) {
       if (one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? LIMIT 1 OFFSET ?', id, BATCH_AT - 1)) {
-        db.prepare(`INSERT OR IGNORE INTO pending_receipt_notifications(conversation_id,sender_user_id)
+        prepared(db, `INSERT OR IGNORE INTO pending_receipt_notifications(conversation_id,sender_user_id)
           SELECT ?, value FROM json_each(?)`).run(id, authors);
         queued = true;
       } else {
