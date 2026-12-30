@@ -299,12 +299,12 @@ export function ensureMessageFtsIndex(db: DatabaseSync): void {
     search_text: string;
   }[];
   if (!missing.length) return;
-  const delByRowid = db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
-  const delByMessageId = db.prepare('DELETE FROM messages_fts WHERE message_id = ?');
   runInTx(() => {
+    // message_id is UNINDEXED in FTS5. Remove stale copies in one scan before
+    // inserting any missing rowids, or an import scans its growing index per row.
+    db.prepare('DELETE FROM messages_fts WHERE message_id IN (SELECT value FROM json_each(?))')
+      .run(JSON.stringify(missing.map(row => row.id)));
     for (const row of missing) {
-      delByRowid.run(row.row_id);
-      delByMessageId.run(row.id);
       ins.run(
         row.row_id,
         row.id,

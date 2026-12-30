@@ -33,3 +33,7 @@ Windows、Node 24.22.1 本机一次实测。耗时仅覆盖 openDatabase，同�
 ```sh
 pnpm exec vitest run apps/im-server/tests/group-receipt-burst.test.ts apps/im-server/tests/message-receipt-semantics.test.ts apps/im-server/tests/im-directory-capacity.test.ts --maxWorkers=1
 ```
+
+## 批量恢复丢失的全文索引
+
+额外执行 `node apps/im-server/bench/index-upgrade.mjs --missing-fts`。模拟导入后保留当前分词版本但缺失全部 50,000 条 FTS 记录。先前的探索直接导入消息并留空 FTS，首次打开耗时 331,699 ms。逐行按未索引的 message_id 清理会反复扫描逐渐变大的 FTS 表。修正后在插入前批量去除旧副本。相同消息和事件规模、预建后清空 FTS 的文件库首次打开 2,241 ms，再次打开 173 ms，数据及索引校验通过。两次初始文件页分配与系统负载不同，不据此推算生产加速比。定向测试还覆盖不同 rowid 的残留副本、批量操作次数、分词版本迁移和消息搜索。
