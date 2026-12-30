@@ -122,7 +122,11 @@ it('IM-9: binds messages_fts.rowid to messages.rowid, migrates v2 databases clea
       ins.run(`fts-bench-${i}`, 'peer', 'u2', `historical benchmark message content token_${i} discussion`);
     }
     db.exec('COMMIT');
-    ensureMessageFtsIndex(db);
+    db.exec("INSERT INTO messages_fts(rowid,message_id,content_tokens,interactive_tokens) VALUES(-1,'fts-bench-1','stale','')");
+    const repaired = countQueries(() => ensureMessageFtsIndex(db));
+    expect(repaired.queries).toBeLessThan(2520);
+    expect(db.prepare("SELECT count(*) n FROM messages_fts WHERE message_id='fts-bench-1'").get()?.n).toBe(1);
+    expect(db.prepare('SELECT 1 FROM messages_fts WHERE rowid=-1').get()).toBeUndefined();
 
     const eqpNotExists = explain(
       db,

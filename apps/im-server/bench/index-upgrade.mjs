@@ -50,6 +50,7 @@ function seed(db) {
   `);
   // Populate the search index before timing. Real inserts maintain it on every write.
   ensureMessageFtsIndex(db);
+  if (process.argv.includes('--missing-fts')) db.exec('DELETE FROM messages_fts');
 }
 
 function verify(db) {
