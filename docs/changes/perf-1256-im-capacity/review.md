@@ -63,5 +63,8 @@
 ## 续作审查结果
 
 - validated_at: `a029ab584e2ee3c04bf4c38a451698f085e1c881`。续作基线 `99c943b952fa79edaf5ca3a77d8e72c9dbcacc05`。
-- change-code-review 正确性 Approved，product-journey-review 功能旅程 Approved。performance-review 为 Changes Requested。独立复核已确认原始计数和分位数。两次 mixed 发送及一次 agent 发送、增量超出 5 Hz 预算，见 [M7 复验](M7-workload/README.md)。不以低频探索替代该验收。
+- change-code-review 正确性 Approved，product-journey-review 功能旅程 Approved。performance-review 为 Changes Requested。独立复核已确认原始计数和分位数。三次 mixed 中两次发送未通过，agent 两次发送、增量均未通过 5 Hz 预算，见 [M7 复验](M7-workload/README.md)。不以低频探索替代该验收。
 - 当前仅合入容量集成分支，未合入 develop、未部署。保留活动单与实测记录，不将性能验收标为通过。
+
+- effective_through: `d907a8a3b71a41e2d9783777be0c0886b4914e42`。已核对合并树与受审分支内容一致。复验的较低负载为 1,000 用户、100 路各 3 Hz、每秒 30 条发给 Agent 的消息，连续两个独立场次各 60 秒通过。每秒 50 条场次仍有延迟风险，详见 M7 表格。
+- 平台一致性检查通过，文档检查与同环境原始基线均有 26 条相同的退役或缺失链接，报告逐字节一致。因性能审查未关闭，归档门禁仍阻止提交到 develop。临时基线构建已清理，保留集成工作树供继续验证。
