@@ -63,6 +63,13 @@ export { closeUserStream } from './gateway-user-stream.js';
 
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
+  private closing = false;
+
+  /** Socket handlers can outlive their transport, including across a registration barrier. */
+  get shuttingDown(): boolean {
+    return this.closing;
+  }
+
   readonly nodes = new Map<string, Connection>();
   readonly browsers = new BrowserConnections();
   private readonly events = new UserEvents(this);
@@ -386,6 +393,7 @@ export class Gateway {
   }
   private readonly taskWrites = new Map<string, Set<Promise<Row>>>();
   async handle(c: Connection, type: string, p: Row, bytes?: number): Promise<Row> {
+    if (this.closing) fail(503, 'server_shutdown');
     if (type !== 'node.streaming_delta' || p.kind !== 'message_delta') this.chat.flush();
     const key = `${c.node_id}:${p.agent_id}`;
     // A timed-out client does not cancel its server-side write. Stop waits for that
@@ -423,6 +431,8 @@ export class Gateway {
       c.lastSeen = Date.now();
     };
     if (type === 'node.streaming_delta' && p.kind === 'message_delta') {
+      // Reject a replaced socket before opening a batch. Ownership may still change before commit.
+      if (this.nodes.get(c.node_id) !== c) fail(403, 'node_not_registered');
       return ack(await this.chat.enqueueDelta(c, p, validateConnection, bytes));
     }
     validateConnection();
@@ -700,6 +710,9 @@ export class Gateway {
     }
   }
   shutdown() {
+    if (this.closing) return;
+    // Stop node admission first. Accepted writes still need the current bindings during flush.
+    this.closing = true;
     this.chat.flush();
     this.rpc.close();
     this.trajectory.shutdown();
