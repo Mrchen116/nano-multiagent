@@ -75,5 +75,5 @@ J 指示：
     - 飞书入站图片缺 `im:resource`/空/超限确定性反馈、撤回 THINKING、`pendingAdmissions=0`、多图半成功 BLOB 清理；
     - `scope_skipped` 零下载、`contextOnly` 群历史正常图保留与异常静默降级、未 `@Bot` 实时群背景图文/文件失败静默降级且保留文字上下文；
     - 经真实 `checkNodeChatOperation` + `app.im.gateway.handle` + `publishSystemMessage` + SQLite `personal_observation_event` 触发器验证 `pa_owner_dm`、`worker_dm_observed_by_pa`、`pa_team_group_mentioned` 三种拓扑：入站文件/图片确定性失败均产出 `0` 条 `pa_source_events`、`0` 次 PA 唤醒、`0` 报错、`0` 滞留未镜像帧，影子会话准确落盘 `inbound_media_rejected` 系统提示，内部非外部会话调用被 `403` 拒绝，且随后正常入站文件仍正常产出 `1` 条 `pa_source_events`。
-  - 扩大回归（含 `packages/channels/tests/`、`packages/personal-assistant/tests/external*.test.ts`、`apps/im-server/tests/collaboration-scope.test.ts`、`personal-agent.test.ts`）全部通过。
+  - 扩大回归：`packages/channels/tests/`、`packages/personal-assistant/tests/`（全量 80 文件，含 `external-channel-files-diagnostics.test.ts`）、`apps/im-server/tests/collaboration-scope.test.ts`、`apps/im-server/tests/personal-agent.test.ts`、`packages/product-contracts/tests/` 全部通过。
 - **未验证范围（明确边界）**：真实飞书平台「收文件 → 处理 → 原会话发回 → 下载核实」待专用测试用户 `e2e-feishu-testagent` 重授权获本人确认后，在同一合成文件上分别对照原主干 `aa4b06ae9` 与本修复版独立实测；当前隔离验证不代表真实平台已通过。
