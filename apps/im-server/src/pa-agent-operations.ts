@@ -146,7 +146,7 @@ export async function planAgentOperation(
   return {
     title, summary: title + ' · ' + target, impact, details, snapshot, requiresConfirmation,
     executeAsync: async currentOwner => {
-      const manager = new PersonalAgentManagement(pa, () => check(currentOwner), { approved: requiresConfirmation, self: self ? id : undefined });
+      const manager = new PersonalAgentManagement(pa, () => check(currentOwner), { approved: requiresConfirmation, self: self ? id : undefined, operationId: request_id });
       const result = await manager.handle(b, { ...args, action, target_agent_id: id, source_message_id: source, force_unverified: action === 'reconnect' });
       if (action === 'reconnect' && result.status !== 'reconnected') fail(409, result.code ?? result.status);
       if (action === 'update_role') return { status: result.status, agent_id: id, version: result.version, recoverable: !!result.recoverable,

@@ -158,6 +158,21 @@ export class PersonalAgents {
   constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
   get db() { return this.ctx.db; }
 
+  /** Match the original accepted write, never another edit to the same assistant. */
+  settleAgentConfiguration(operationId: string) {
+    const row=one(this.db,`SELECT p.*,c.status AS outcome,c.agent_id FROM pa_delegated_operations p
+      JOIN personal_agent_bindings b ON b.binding_id=p.binding_id
+      JOIN agent_config_operations c ON c.operation_id=p.id AND c.owner_id=b.owner_id
+      WHERE p.id=? AND p.status='unknown' AND c.operation_kind='apply' AND c.status IN ('committed','rejected')
+        AND ((p.operation='pa.update' AND c.agent_id=b.agent_id)
+          OR (p.operation='agent.update' AND c.agent_id=json_extract(p.args_json,'$.agent_id')))`,operationId);
+    if(!row)return;
+    const applied=row.outcome==='committed';
+    return new PaOperations(this).update(row,{
+      status:applied?'completed':'failed',actions:[],impact:applied?'指定设置已生效。':'设置未生效，请核对当前配置。',
+    },{agent_id:row.agent_id,status:applied?'updated':'rejected'});
+  }
+
   /** Publish the terminal outcome on the original card even when the PA turn has ended. */
   settleAgentDeletion(agentId:string) {
     const row=one(this.db,`SELECT p.*,d.state AS deletion_state FROM agent_deletions d

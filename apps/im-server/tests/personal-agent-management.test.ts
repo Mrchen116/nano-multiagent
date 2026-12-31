@@ -555,3 +555,40 @@ it('permits explicit collaboration expansion only after approval and prevents re
   expect(f.appliedIntents).toHaveLength(1);
   expect((await f.call({ action: 'get', target_agent_id: 'nano-manager' })).agent.collaboration_scope).toBe('team');
 });
+
+import { configurationOperations } from '../src/configuration-assembly.js';
+
+it.each(['applied','rejected'] as const)('reconciles an accepted PA rename after the active turn yields (%s)', async status => {
+  const f = setup();
+  f.db.prepare("UPDATE agent_profiles SET work_mode='global',features_json=?,tool_allowlist_json=? WHERE agent_id='a'")
+    .run(JSON.stringify({ task_graph: false, cron_scheduling: false, proactive_planning: false, intelligent_ui: false }), '["crewden"]');
+  const gateway = f.ctx.gateway.request;
+  const writes: Record<string,any>[] = [];
+  f.ctx.gateway.request = async (node, method, args) => {
+    if (method === 'agent.config.apply') {
+      writes.push(args);
+      return {status:'pending', operation_id:args.operation_id, reason:'waiting_idle'};
+    }
+    if (method === 'agent.config.operation.status') return {status:'pending',operation_id:args.operation_id,reason:'waiting_idle'};
+    return gateway(node,method,args);
+  };
+  const call = (params: object) => f.service.handle(f.principal, 'pa.operation', {...f.args,...params});
+  const profile = await call({action:'query',operation:'pa.profile'});
+  const input = {action:'request', operation:'pa.update', request_key:'rename', source_message_id:f.ownerMsg.id,
+    args:{expected_profile_version:profile.profile_version,changes:{display_name:'出版助理'}}};
+  const first = await call(input);
+  expect(first).toMatchObject({status:'unknown',result:{reason:'waiting_idle'}});
+  expect(first.impact).toContain('空闲');
+  expect((await call(input)).operation_ref).toBe(first.operation_ref);
+  const receipt = writes[0]!;
+  const reply = {status, operation_id:receipt.operation_id, candidate_fingerprint:receipt.candidate_fingerprint,
+    ...(status==='applied'?{agent:receipt.agent}:{error_code:'agent_busy',message:'busy'})};
+  const recovered = configurationOperations(f.ctx).recover('a','o1',reply);
+  if(status==='applied') await recovered;
+  else await expect(recovered).rejects.toBeDefined();
+  const finalStatus = status==='applied'?'completed':'failed';
+  expect(f.db.prepare('SELECT status FROM pa_delegated_operations WHERE id=?').get(first.operation_ref)).toEqual({status:finalStatus});
+  expect(await call({action:'status',operation_ref:first.operation_ref})).toMatchObject({status:finalStatus});
+  expect((await call(input)).status).toBe(finalStatus);
+  expect(writes).toHaveLength(1);
+});

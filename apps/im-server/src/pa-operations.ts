@@ -65,6 +65,8 @@ export class PaOperations {
       }
       this.update(row,{status:'unknown',actions:[],impact:'服务中断，结果待核实。'});
     }
+    for(const row of all(this.db,"SELECT id FROM pa_delegated_operations WHERE operation IN ('pa.update','agent.update') AND status='unknown'"))
+      this.pa.settleAgentConfiguration(row.id);
     // A node can finish after submission but before IM published the terminal card.
     for(const row of all(this.db,"SELECT args_json FROM pa_delegated_operations WHERE operation='agent.delete' AND status='unknown'"))
       this.pa.settleAgentDeletion(JSON.parse(row.args_json).agent_id);
@@ -299,6 +301,8 @@ export class PaOperations {
       if(!this.pa.sourceAllowed(b,cid))fail(403,'source_excluded');
     }
     if(row.operation.startsWith('agent.')&&row.operation!=='agent.create')requirePaTool(this.pa,b,'agent_management');
+    if(['pa.update','agent.update'].includes(row.operation)&&row.status==='unknown')
+      return projection(this.pa.settleAgentConfiguration(row.id)??row);
     if(row.operation==='work.interrupt_turn')planWorkOperation(this.ctx,owner,row.operation,JSON.parse(row.args_json),cid=>this.pa.sourceAllowed(b,cid),row.id);
     if(row.operation==='work.interrupt_turn'&&row.status==='unknown'){
       const checked=await queryWorkInterrupt(this.ctx,owner,row.id,cid=>this.pa.sourceAllowed(b,cid));
@@ -401,6 +405,14 @@ export class PaOperations {
       return row.operation==='agent.delete'?this.record(b,row.id):saved;
     }catch(err){
       if(this.record(b,row.id).revision!==row.revision)throw err;
+      const detail=(err as {detail?:Row})?.detail;
+      // A PA editing itself cannot wait inside this turn for the node to become idle.
+      if(['pa.update','agent.update'].includes(row.operation)&&detail?.code==='config_apply_pending'&&detail.operation_id===row.id){
+        const saved=this.update(row,{status:'unknown',actions:[],impact:detail.reason==='waiting_idle'
+          ?'已受理，等助手空闲后生效。请结束当前轮次，不要重复提交。':'已受理，等待电脑确认。不要重复提交。'},
+          {status:'pending',reason:detail.reason,operation_id:row.id});
+        return this.pa.settleAgentConfiguration(row.id)??saved;
+      }
       if(row.operation==='chat.create_group'&&JSON.parse(this.record(b,row.id).progress_json).conversation_id){
         return this.update(row,{status:'unknown',actions:[],impact:'建群结果待核实。'});
       }

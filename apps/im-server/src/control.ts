@@ -608,7 +608,7 @@ export class ConfigOperations {
     candidate: ConfigurationCandidate,
     owner: string,
     node: string,
-    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number}
+    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number; id?: string}
       | {kind: 'compensation'; applied: ConfigOperationRecord},
   ): ConfigOperationRecord {
     let previous = write.kind === 'apply' ? write.previous : null;
@@ -641,7 +641,7 @@ export class ConfigOperations {
       const kind = effectiveFeatures(previous.features, prevFeatures, previous).task_graph && !effectiveFeatures(candidate.features, roleFeatures, candidate).task_graph ? 'feature' : 'tool';
       fail(409, {code:'capability_in_use', message:'Pause or finish active tasks before withdrawing Task capability', blocks:[{code:'active_tasks',target:{kind,name:'task_graph'}}]});
     }
-    const id = (write.kind === 'create' ? write.id : undefined) ?? randomUUID().replaceAll("-", ""),
+    const id = (write.kind === 'compensation' ? undefined : write.id) ?? randomUUID().replaceAll("-", ""),
       hash = candidateFingerprint(candidate);
     const existingPending = this.dependencies.db
       .prepare("SELECT * FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1")
@@ -866,11 +866,11 @@ export class ConfigOperations {
       fail(409, "agent_id already exists");
     return this.submit(() => this.insert(this.lockApproval(candidate), owner, node, {kind: "create", id: operationId}));
   }
-  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string) {
+  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string, operationId?: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
     return this.submit(() => this.insert(this.lockApproval(candidate,profile), owner, node, {
-      kind: "apply", previous: fromProfile(profile), version: profile.profile_version,
+      kind: "apply", id: operationId, previous: fromProfile(profile), version: profile.profile_version,
     }));
   }
   private async commit(op: ConfigOperationRecord, result: ConfigurationResult): Promise<AgentProfileView> {

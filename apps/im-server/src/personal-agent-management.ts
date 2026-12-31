@@ -452,7 +452,7 @@ export class PersonalAgentManagement {
     private readonly pa: PersonalAgents,
     private readonly admitWrite: () => void,
     // Only the IM operation executor can supply this argument, never a product tool payload.
-    private readonly delegation?: { self?: string; approved: boolean },
+    private readonly delegation?: { self?: string; approved: boolean; operationId?: string },
   ) {}
 
   private requireManagedProfile(targetAgentId: string, ownerId: string): AgentProfileRecord {
@@ -894,7 +894,7 @@ export class PersonalAgentManagement {
             candidate.default_model = engine.default_model;
           }
         }
-        const updated = await ops.update(current, candidate, ownerId);
+        const updated = await ops.update(current, candidate, ownerId, this.delegation?.operationId);
         const refreshed = readAgentProfile(ctx.db, targetAgentId, ownerId) ?? current;
         return {
           status: 'updated',
