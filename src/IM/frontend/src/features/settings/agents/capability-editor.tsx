@@ -371,5 +371,5 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     setDraft(current => current ? restoreBlockedCapabilities(current, blocks, caps, personal) : current);
     show(blocks); return true;
   }
-  return { apply, toggleTool, skills, reject, cancelChecks, toast: toast ? <CapabilityToast {...toast} /> : null };
+  return { apply, toggleTool, skills, reject, cancelChecks, toast: toast ? <CapabilityToast key={toast.stamp} {...toast} /> : null };
 }

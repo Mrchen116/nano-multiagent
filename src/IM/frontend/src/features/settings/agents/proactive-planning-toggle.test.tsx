@@ -216,7 +216,13 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const planning = screen.getByRole("checkbox", { name: "主动筹划" });
     await waitFor(() => expect(planning).toHaveFocus());
     expect(planning).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "任务图" })).toBeChecked();
+    const graph = screen.getByRole("checkbox", { name: "任务图" });
+    expect(graph).toBeChecked();
+
+    await userEvent.click(screen.getByRole("button", { name: "task_graph" }));
+    await userEvent.click(screen.getByRole("button", { name: "任务图" }));
+    await waitFor(() => expect(graph).toHaveFocus());
+    expect(graph).toBeChecked();
     expect(updateCalls).toHaveLength(0);
   });
 
