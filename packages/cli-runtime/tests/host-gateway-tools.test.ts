@@ -30,6 +30,21 @@ it('rejects host calls after the owning turn has ended', async () => {
   expect(onProductCall).not.toHaveBeenCalled();
 });
 
+it('dispatches crewden only for an enabled main PA and a current request', async () => {
+  const args = { action: 'request', operation: 'chat.set_preferences', source_message_id: 'm1', request_key: 'k1', args: { target: 'c1', pinned: true } };
+  const pa = fixture();
+  expect(pa.tools.find(t => t.name === 'crewden')?.description).toContain('describe');
+  expect((await pa.call('crewden', args)).isError).toBe(true);
+  (pa.turn.ownerRequestRefs as Set<string>).add('m1');
+  expect((await pa.call('crewden', args)).isError).toBeFalsy();
+  expect(pa.onProductCall).toHaveBeenCalledExactlyOnceWith('crewden', args, 'call1', expect.any(AbortSignal));
+  for (const f of [fixture({ personal: false }), fixture({ mode: 'single_thread' }), fixture({ isToolAllowed: name => name !== 'crewden' })]) {
+    expect(f.tools.map(t => t.name)).not.toContain('crewden');
+    expect((await f.call('crewden', { action: 'describe' })).isError).toBe(true);
+    expect(f.onProductCall).not.toHaveBeenCalled();
+  }
+});
+
 const create = { action: 'create', title: 'Monitor reply', request_key: 'k1', target: 'c1' };
 const update = { op: 'update_task', node_id: 'n1', patch: { status: 'done' } };
 const apply = { action: 'apply', request_key: 'k2', graph_id: 'g1', base_revision: 1, change_note: '', operations: [update] };

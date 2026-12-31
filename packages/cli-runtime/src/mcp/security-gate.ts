@@ -1,3 +1,4 @@
+import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 export type TurnInputSource =
   | 'user'
   | 'schedule'
@@ -118,7 +119,7 @@ const READ_ONLY_COMPUTER_ACTIONS = new Set([
  * - `dynamic_mcp` (`mount` | `unmount` | `call`) and proxied `mcp__<alias>__*`
  * - `computer_use`
  * - `propose_event_source`
- * - `agent_creation` / `agent_management` / `node_management`
+ * - `crewden` / `agent_creation` / `agent_management` / `node_management`
  */
 export class HostToolSecurityGate {
   constructor(
@@ -349,46 +350,16 @@ export class HostToolSecurityGate {
       return { allow: true, requiresHumanApproval: false };
     }
 
-    // 6. agent_creation, agent_management & node_management
-    if (toolName === 'agent_creation' || toolName === 'agent_management' || toolName === 'node_management') {
-      const action = String(args.action ?? '');
-      const isReadOnly = toolName === 'agent_creation'
-        ? (action === 'options' || action === 'status')
-        : toolName === 'agent_management'
-          ? (action === 'list' || action === 'get' || action === 'get_role')
-          : (action === 'list' || action === 'get');
-      if (effectiveTurn.isExternalEvent) {
-        return {
-          allow: false,
-          code: 'fail_closed',
-          reason: `${toolName} is unconditionally blocked during external_event turns.`,
-        };
+    if (['crewden', 'agent_creation', 'agent_management', 'node_management'].includes(toolName)) {
+      if (isPaAutonomousRead(toolName, args.action)) return { allow: true, requiresHumanApproval: false };
+      if (effectiveTurn.isExternalEvent || route !== 'interactive') {
+        return { allow: false, code: 'fail_closed', reason: `${toolName} writes require an interactive owner turn without external events.` };
       }
-      if ((toolName === 'agent_management' || toolName === 'node_management' || !isReadOnly) && route !== 'interactive') {
-        return {
-          allow: false,
-          code: 'fail_closed',
-          reason: `${toolName}(${action}) requires an interactive owner turn.`,
-        };
+      const source = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
+      const refs = effectiveTurn.ownerRequestRefs;
+      if (!source || ((toolName === 'crewden' || refs.size > 0) && !refs.has(source))) {
+        return { allow: false, code: 'missing_source_message', reason: `${toolName} requires source_message_id from a verified owner request in this turn.` };
       }
-      if (!isReadOnly) {
-        const sourceMessageId = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
-        if (!sourceMessageId) {
-          return {
-            allow: false,
-            code: 'missing_source_message',
-            reason: `${toolName}(${action}) requires a valid source_message_id from a direct owner request.`,
-          };
-        }
-        if (effectiveTurn.ownerRequestRefs.size > 0 && !effectiveTurn.ownerRequestRefs.has(sourceMessageId)) {
-          return {
-            allow: false,
-            code: 'missing_source_message',
-            reason: `source_message_id "${sourceMessageId}" does not match a verified owner request in this turn.`,
-          };
-        }
-      }
-      return { allow: true, requiresHumanApproval: false };
     }
 
     return { allow: true, requiresHumanApproval: false };

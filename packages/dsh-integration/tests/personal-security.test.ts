@@ -108,8 +108,8 @@ export const name='capability-fixture';export const inject=['tools'];export func
         const shellOutput = results.find((entry:any) => entry.name === shell).result.content[0].text;
         expect(shellOutput.trim()).toBe('SHELL_EXECUTED');
         const catalog=await client.rpc.request('configuration.catalog',{agentId:'agent',cwd:root}) as any;
-        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation','agent_management','node_management'].includes(name)));
-        if(!personal){expect(names).not.toContain('agent_creation');expect(names).not.toContain('agent_management');expect(names).not.toContain('node_management');}
+        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','crewden','agent_creation','agent_management','node_management'].includes(name)));
+        if(!personal){expect(names).not.toContain('crewden');expect(names).not.toContain('agent_creation');expect(names).not.toContain('agent_management');expect(names).not.toContain('node_management');}
         expect(names.filter((name:string) => name === 'bash' || name === 'pwsh')).toEqual([shell]);
         for(const name of ['read','write','web_search','web_fetch','skill_manage','plugin_manager','owner_tool','task_graph'])expect(names).toContain(name);
         expect(catalog.skills.map((skill:any)=>skill.name)).toEqual(expect.arrayContaining(['owner-skill','nano-ongoing-work']));
@@ -141,6 +141,7 @@ export const name='capability-fixture';export const inject=['tools'];export func
         }
         if(personal){
           expect(names).toContain('personal_sources');
+          expect(names).toContain('crewden');
           expect(names).toContain('agent_creation');
           expect(names).toContain('agent_management');
           expect(names).toContain('node_management');

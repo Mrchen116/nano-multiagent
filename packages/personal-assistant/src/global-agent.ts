@@ -1743,6 +1743,10 @@ export class GlobalAgent {
         if (['exclude', 'include'].includes(String(call.args.action))) await this.refreshPersonalSources(personalConfig);
         return result;
       }
+      if (call.method === 'crewden') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return this.personal.operate(personalConfig, binding, call);
+      }
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
         return this.personal.createAgent(personalConfig,binding,call);

@@ -1,3 +1,4 @@
+import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 import type {PersonalAgentMethod} from '@nano/product-contracts';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
@@ -464,6 +465,24 @@ export class PersonalAssistant {
     if (call.sessionId !== binding.sessionId) throw new Error('Source preferences belong to the main PA');
     if (!['list','exclude','include'].includes(String(call.args.action))) throw new Error('Unknown personal source action');
     return this.request(config,'pa.sources',call.args);
+  }
+
+  /** Forward a bound main PA operation and preserve the original recovery key on lost acknowledgements. */
+  async operate(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+    if (config.mode !== 'global' || binding.conversationId.startsWith('history:') || call.sessionId !== binding.sessionId || call.rootSessionId !== binding.sessionId) {
+      throw new Error('Only the bound main PA can use Crewden operations');
+    }
+    if (config.toolAllowlist && !config.toolAllowlist.includes('crewden')) throw new Error('Crewden tool is not enabled');
+    const { args } = call;
+    try {
+      return await this.request(config, 'pa.operation', { ...args, lifecycle_revision: call.lifecycle_revision }, { timeoutMs: 90_000 });
+    } catch (error) {
+      if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
+      return {
+        status: 'unknown', operation_ref: args.operation_ref, request_key: args.request_key,
+        message: 'Check status by operation_ref or the original source_message_id and request_key. Do not repeat the operation.',
+      };
+    }
   }
 
   /** Preserve caller identity while forwarding a separately chosen creation target. */

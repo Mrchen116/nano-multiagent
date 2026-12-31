@@ -126,6 +126,9 @@ it('resolves compact source_message_id references for agent_management calls', (
     });
     expect(resolved.source_message_id).toBe('msg_real_long_identifier_123456');
 
+    expect(refs.arguments('pa', 'crewden', { action: 'request', source_message_id: shortId }).source_message_id)
+      .toBe('msg_real_long_identifier_123456');
+
     const resolvedNode = refs.arguments('pa', 'node_management', {
       action: 'rename',
       node_id: 'node-b',
@@ -253,4 +256,52 @@ it('redacts node_management acp_worker.env_updates values in toolPresentation pr
   const presentedMalformed = toolPresentation(malformed, [malformed])!;
   expect(JSON.stringify(presentedMalformed)).not.toContain('sk-truncated-secret');
   expect((presentedMalformed.input as any).raw).toBe('[REDACTED]');
+});
+
+it('binds pa.operation to the main PA, preserves receipt references and distinguishes lost acknowledgements', async () => {
+  const f = setup();
+  try {
+    const config = { ...f.config, toolAllowlist: ['crewden'] };
+    const call: ProductCall = { ...f.baseCall, method: 'crewden', args: { action: 'describe' } };
+    await expect(f.pa.operate(f.config, f.binding, call)).rejects.toThrow('not enabled');
+    await expect(f.pa.operate(config, f.binding, { ...call, sessionId: 'child' })).rejects.toThrow('main PA');
+    await expect(f.pa.operate(config, { ...f.binding, conversationId: 'history:old' }, call)).rejects.toThrow('main PA');
+    expect(f.calls).toHaveLength(0);
+    await f.pa.operate(config, f.binding, call);
+    expect(f.calls.at(-1)).toMatchObject({
+      type: 'pa.operation',
+      payload: { agent_id: 'pa', node_id: 'node-a', binding_id: 'binding', epoch: 1, lifecycle_revision: 3, action: 'describe' },
+    });
+    f.relay.request = async () => { throw new RelayDeliveryError('Lost ACK', 'unknown'); };
+    await expect(f.pa.operate(config, f.binding, call)).rejects.toThrow('Lost ACK');
+    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'resume', operation_ref: 'o1', source_message_id: 'm1' } }))
+      .toMatchObject({ status: 'unknown', operation_ref: 'o1' });
+    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'request', operation: 'chat.set_preferences', request_key: 'k1', source_message_id: 'm1' } }))
+      .toMatchObject({ status: 'unknown', request_key: 'k1' });
+  } finally {
+    f.inbox.close();
+    f.store.close();
+  }
+});
+
+it('round-trips nested chat, member, thread and operation references within the same PA', () => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    const refs = store.toolReferences;
+    const result = {
+      operation_ref: 'operation-long-1000',
+      result: {
+        conversation_id: 'conversation-long-1000',
+        root_id: 'msg-long-1000',
+        participants: [{ type: 'user', id: 'user-long-1000' }, { type: 'agent', id: 'writer' }],
+      },
+    };
+    const projected = refs.result('pa', 'crewden', result) as typeof result;
+    expect(projected.operation_ref.length).toBeLessThanOrEqual(8);
+    expect(JSON.stringify(projected)).not.toContain('long-1000');
+    expect(refs.arguments('pa', 'crewden', { action: 'status', operation_ref: projected.operation_ref }))
+      .toEqual({ action: 'status', operation_ref: result.operation_ref });
+    expect(refs.arguments('pa', 'crewden', { action: 'request', args: projected.result }).args).toEqual(result.result);
+    expect(() => refs.arguments('other', 'crewden', { action: 'status', operation_ref: projected.operation_ref })).toThrow('scope');
+  } finally { store.close(); }
 });

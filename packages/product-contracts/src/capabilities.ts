@@ -437,3 +437,4 @@ export function isPaAutonomousRead(tool:string, action:unknown):boolean {
     default: return false;
   }
 }
+export { crewdenTool, paManagementGuidance, crewdenGuidance } from './crewden-tool.js';

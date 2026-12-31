@@ -1,3 +1,4 @@
+import { crewdenTool } from '@nano/product-contracts/capabilities';
 import { readWorkerTool } from '../worker-read-tool.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
@@ -467,9 +468,10 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
       additionalProperties: false,
     },
   },
+  crewdenTool,
   {
     name: 'agent_creation',
-    description: 'PA only. Choose a node via options. Create with node_id, source_message_id, new request_key and configuration from the available options. For unknown results check status with the same request_key.',
+    description: 'Main PA only. Check options and status independently in any turn. A missing chat link does not imply creation failed. Load nano-agent-creation before creating on explicit owner request. Create with node_id, source_message_id, new request_key and configuration from the available options. For unknown results check status with the same request_key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -489,7 +491,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'Main PA only. Load nano-agent-management first. Call list/get/get_role ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never pass force_unverified=true on first reconnect; only after verification_uncertain + explicit new owner confirmation (new confirmation message ID as source_message_id; never bypasses verification_failed).',
+    description: 'Main PA only. Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never pass force_unverified=true on first reconnect; only after verification_uncertain + explicit new owner confirmation (new confirmation message ID as source_message_id; never bypasses verification_failed).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -516,7 +518,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'node_management',
-    description: 'Main PA only. Load nano-node-management first. Call list/get ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id. Never updates/reboots, bind/revoke, or secrets. Report errors/degraded failure_category only in owner-only chats.',
+    description: 'Main PA only. Load nano-node-management first. Use list/get independently in any turn. Writes require explicit owner authorization + source_message_id. Use describe in crewden if enabled for other operations. Never request secrets. Report errors/degraded failure_category only in owner-only chats.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -630,6 +632,7 @@ const DIRECT_PRODUCT_CALL_TOOLS = new Set<ProductCallMethod>([
   'events',
   'propose_event_source',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',
@@ -727,11 +730,11 @@ export class HostMcpGateway {
   listHostTools(): HostMcpToolSchema[] {
     const base = CORE_HOST_TOOL_SCHEMAS.filter(tool => {
       if (this.options.mode === 'single_thread') {
-        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
+        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
           return false;
         }
       }
-      if (!this.options.personal && ['send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management'].includes(tool.name)) {
+      if (!this.options.personal && ['send_user_message', 'personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management'].includes(tool.name)) {
         return false;
       }
       if (!this.options.scheduler && tool.name.startsWith('schedule_')) return false;
@@ -1226,7 +1229,7 @@ function harvestTurnAuthorityFromMessages(
   for (const message of page.messages) {
     if (message?.kind === 'external_event' || message?.trust === 'untrusted_external_event') turn.isExternalEvent = true;
     const participant = page.delivery === 'participant' || (!personal && page.delivery === undefined);
-    if (!inboxRead || !participant || message?.pa_agent_id || !message?.id || typeof message.id !== 'string') continue;
+    if (!inboxRead || !participant || message?.partial || message?.pa_agent_id || !message?.id || typeof message.id !== 'string') continue;
     const senderType = message.sender?.type ?? message.sender?.kind;
     const isDirectUser = senderType === 'user';
     if (personal) {
