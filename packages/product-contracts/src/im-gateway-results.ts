@@ -54,9 +54,10 @@ const observation=z.object({...threadPrincipals,event_id:integer,kind:id,policy_
 const createStatus=z.discriminatedUnion('status',[
   z.object({status:z.enum(['not_started','pending','deleted']),request_key:id}),
   z.object({status:z.literal('rejected'),request_key:id,error:z.object({code:text,message:text})}),
-  z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text})}),
+  z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text.optional()})}),
 ]);
 const paResults = {
+  'pa.operation':record,
   'pa.state':personalHttp.state.response,
   'pa.sources':personalHttp.sources.response,
   'pa.runtime.status':z.object({recorded:z.literal(true)}),

@@ -1,3 +1,4 @@
+import {crewdenInput} from './pa-operation.js';
 import {nodeProgress, workStopTarget} from './work-progress.js';
 import {z} from 'zod';
 import {workerRuntimeSchema} from './worker-runtimes.js';
@@ -23,6 +24,7 @@ const deletion=agent.extend({operation_id:id});
 const personal=agent.extend({binding_id:id.optional(),epoch:number.optional()});
 
 export const personalGatewayInputs = {
+  'pa.operation': personal.extend(crewdenInput.shape),
   'pa.state':personal,
   'pa.authorization':personal,
   'pa.incidents.pending':personal,
