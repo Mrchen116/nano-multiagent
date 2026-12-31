@@ -28,6 +28,7 @@ export interface OperationPlan {
   steps?:PaOperationCard['steps'];
   confirm_label?:string;
   requiresConfirmation:boolean;
+  reviewAfterDecision?:boolean;
   snapshot:unknown;
   execute?:()=>Row;
   executeAsync?:(revalidate:()=>User)=>Promise<Row>;
@@ -55,11 +56,11 @@ export class PaOperations {
   /** One IM process owns the local database. Never automatically repeat interrupted writes. */
   recoverInterrupted(){
     for(const row of all(this.db,"SELECT * FROM pa_delegated_operations WHERE status='running' AND operation NOT LIKE 'desktop.%'")){
-      if(row.operation==='message.send'){
-        const original=one(this.db,'SELECT state FROM pa_operations WHERE operation_id=? AND binding_id=?',JSON.parse(row.args_json).proposal_ref,row.binding_id);
+      if(row.operation==='message.send'||row.operation==='task.delete'&&JSON.parse(row.snapshot_json).proposal){
+        const original=one(this.db,'SELECT state FROM pa_operations WHERE operation_id=? AND binding_id=?',JSON.parse(row.snapshot_json).proposal,row.binding_id);
         if(original&&['prepared','allowed'].includes(original.state))continue;
         if(original?.state==='confirmed'){
-          this.update(row,{status:'completed',actions:[],impact:'已发送。'});
+          this.update(row,{status:'completed',actions:[],impact:row.operation==='message.send'?'已发送。':'任务已删除。'});
           continue;
         }
       }
@@ -131,7 +132,7 @@ export class PaOperations {
       if(!owner.is_company_admin)delete operations['account.update_policies'];
       if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.')||key.startsWith('solo.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
-      if(tools.includes('task_graph'))operations['task.delete']='Permanently delete a task subtree. Use task_graph delete for shared work (original disclosure review required). For a private task pass graph_id, node_id, base_revision. Approval required.';
+      if(tools.includes('task_graph'))operations['task.delete']='For private or shared tasks use this operation with graph_id, optional node_id, base_revision. The owner can delegate deletion of their own task in a writable chat even if the PA did not create it. Owner card and shared disclosure review are automatic.';
       if(tools.includes('agent_creation')){
         operations['team.assemble']=teamGuide;
         operations['agent.create']='Create one private Agent with optional existing directory. {display_name,initial_role?,node_id?,workspace_root?,extra_tools?:string[],extra_features?:(computer_use|plugin_management)[]}. Existing directories and extra permissions require an owner approval card.';
@@ -313,7 +314,7 @@ export class PaOperations {
     if(Object.hasOwn(agentOperationGuide,operation)&&operation!=='pa.profile')return planAgentOperation(this.pa,b,owner,operation,args,source);
     if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='work.stop')return planWorkStop(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid),id);
-    if(operation==='task.delete')return planTaskDeletion(this.pa,b,owner,args,source,id);
+    if(operation==='task.delete')return planTaskDeletion(this.pa,b,owner,args,source,id,previous as Row|undefined);
     if(operation==='agent.create'){
       const {node_id,...agent}=args;
       if(Object.hasOwn(agent,'agent_id'))fail(422,'invalid_agent_creation_fields');
@@ -370,7 +371,7 @@ export class PaOperations {
     };
     try{
       check();
-      if(row.operation==='message.send'){
+      if(row.operation==='message.send'||plan.reviewAfterDecision){
         this.pa.wake(b);
         return row;
       }

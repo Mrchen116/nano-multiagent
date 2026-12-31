@@ -509,3 +509,33 @@ it('allows reviewed strict UTF-8 text attachments inline, admits binary/oversize
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+it.each(['allow','deny'])('reviews a writable owner-created shared task only after its card and honors %s',async decision=>{
+ const {ctx,db,service,principal,args}=personalFixture();
+ const gateway=new Gateway(ctx);
+ ctx.gateway.tasks=gateway.tasks;
+ gateway.nodes.set('n',principal as Connection);
+ db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const graph=gateway.tasks.execute({kind:'user',id:'u1'},'create',{conversation_id:'peer',title:'Approval sample',mode:'dag',request_key:'owner-created'});
+ const source=ctx.messaging.insertMessage('chat','u1','user','Delete my Approval sample.');
+ const op={...args,action:'request',operation:'task.delete',source_message_id:source.id,request_key:'delete-owned',
+   args:{graph_id:graph.graph_id,base_revision:graph.revision}};
+ const pending=await service.handle(principal,'pa.operation',op);
+ expect(pending.status).toBe('pending');
+ expect((await service.handle(principal,'pa.operation',op)).operation_ref).toBe(pending.operation_ref);
+ const ops=new PaOperations(service);
+ const current=await ops.decide(ctx.identity.user('u1')!,pending.operation_ref,{decision:'confirm',revision:1});
+ expect(current.status).toBe('running');
+ const refs=service.observations(principal,args).approved_deliveries![0]!;
+ const ready=await service.handle(principal,'pa.action.prepare',{...args,...refs});
+ expect(ready.evidence.owner_decision.source_message_id).toBe(source.id);
+ expect(ready.evidence.payload.task.arguments.graph_id).toBe(graph.graph_id);
+ expect(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id)).toBeTruthy();
+ const audit=service.actions.review(principal,{...args,...refs,payload_digest:ready.payload_digest,evidence_digest:ready.evidence_digest,verdict:{decision}});
+ if(decision==='allow'){
+  const result=await service.actions.commitChecked(principal,{...args,...refs,verdict_ref:audit.verdict_ref});
+  expect(result.state).toBe('confirmed');
+ }
+ expect(ops.view(ctx.identity.user('u1')!,pending.operation_ref).status).toBe(decision==='allow'?'completed':'failed');
+ expect(Boolean(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id))).toBe(decision!=='allow');
+});

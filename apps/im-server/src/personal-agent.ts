@@ -608,7 +608,7 @@ export class PersonalAgents {
       this.db.prepare("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id=? AND state IN ('prepared','allowed')").run(b.binding_id);
       const ops=new PaOperations(this);
       for(const row of all(this.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=?
-        AND (status IN ('pending','needs_owner') OR (status='running' AND operation='message.send'))`,b.binding_id))
+        AND (status IN ('pending','needs_owner') OR (status='running' AND operation IN ('message.send','task.delete')))`,b.binding_id))
         ops.update(row,{status:'stale',actions:[],impact:'来源权限已更改，请核对后重新发起。'});
       for (const id of excluded) this.db.prepare("UPDATE pa_source_events SET state='revoked' WHERE binding_id=? AND conversation_id=? AND state!='processed'").run(b.binding_id,id);
       this.db.prepare("INSERT INTO pa_source_events(binding_id,kind,payload_json,policy_revision,created_at) VALUES(?,'policy.changed',?,?,?)").run(b.binding_id,JSON.stringify({excluded_conversation_ids:excluded}),current.revision+1,now());

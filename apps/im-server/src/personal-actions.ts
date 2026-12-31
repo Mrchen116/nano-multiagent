@@ -702,6 +702,15 @@ export class PersonalActions {
         source_message_id:owner_card_source,request_key:initial.request_key,lifecycle_revision:args.lifecycle_revision});
       return {state:'pending_approval',operation_ref:card.operation_ref,status:card.status};
     }
+    if(original?.action==='delete'&&args.decision_ref){
+      requirePublicationDecision(this.pa,b,initial,args.decision_ref);
+      const row=one(this.db,'SELECT snapshot_json FROM pa_delegated_operations WHERE id=? AND binding_id=?',args.decision_ref,b.binding_id)!;
+      const {byAgent,cid}=JSON.parse(row.snapshot_json);
+      if(!this.pa.sourceAllowed(b,cid,'write'))fail(403,'source_excluded');
+      const result=this.commit(principal,args,[],{id:args.decision_ref,byAgent});
+      publicationResult(this.pa,initial,result.state,'result' in result?result.result:undefined);
+      return result;
+    }
     if(original?.action==='delete')return await this.deleteProposal(b,original,initial.request_key,args.lifecycle_revision,args.proposal_ref);
     const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)}):[];
     return this.commit(principal,args,waits);

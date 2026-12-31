@@ -28,13 +28,13 @@ export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):
 /** Only the original host receives continuation references, never the model. */
 export function approvedDeliveries(pa:PersonalAgents,b:Row){
   return all(pa.db,`SELECT d.id decision_ref,p.operation_id proposal_ref,p.verdict_ref FROM pa_delegated_operations d
-    JOIN pa_operations p ON p.binding_id=d.binding_id AND json_extract(d.args_json,'$.proposal_ref')=p.operation_id
-    WHERE d.operation='message.send' AND d.binding_id=? AND d.status='running' AND p.state IN ('prepared','allowed')`,b.binding_id);
+    JOIN pa_operations p ON p.binding_id=d.binding_id AND json_extract(d.snapshot_json,'$.proposal')=p.operation_id
+    WHERE d.operation IN ('message.send','task.delete') AND d.binding_id=? AND d.status='running' AND p.state IN ('prepared','allowed')`,b.binding_id);
 }
 
 function publicationCard(pa:PersonalAgents,op:Row){
-  return one(pa.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=? AND operation='message.send'
-    AND json_extract(args_json,'$.proposal_ref')=?`,op.binding_id,op.operation_id);
+  return one(pa.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=? AND operation IN ('message.send','task.delete')
+    AND json_extract(snapshot_json,'$.proposal')=?`,op.binding_id,op.operation_id);
 }
 
 export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:string){
@@ -42,15 +42,19 @@ export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:st
   if(!row||row.status!=='running'||row.id!==ref||row.node_epoch!==b.node_epoch)fail(403,'owner_card_required');
   new PaOperations(pa).assertSource(b,row.source_id);
   requirePaTool(pa,b,'crewden');
+  if(row.operation==='task.delete')requirePaTool(pa,b,'task_graph');
   const snapshot=JSON.parse(row.snapshot_json);
   if(snapshot.digest!==op.payload_digest||(snapshot.verdict&&snapshot.verdict!==op.verdict_ref)||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
   return {decision:'confirm',decided_by:b.owner_user_id,operation_ref:row.id,revision:row.revision,
     source_message_id:row.source_id,conversation_id:op.conversation_id};
 }
 
-export function publicationResult(pa:PersonalAgents,op:Row,state:string){
+export function publicationResult(pa:PersonalAgents,op:Row,state:string,result?:Row){
   const row=publicationCard(pa,op);
   if(!row||!['running','unknown'].includes(row.status))return;
   const status=state==='confirmed'?'completed':state==='not_sent'?'failed':'unknown';
-  new PaOperations(pa).update(row,{status,impact:status==='completed'?'已发送。':status==='failed'?'未发送。':'发送结果待核实，请勿重复发送。'});
+  const task=row.operation==='task.delete';
+  const impact=task?(status==='completed'?'任务已删除。':'任务未删除。'):
+    status==='completed'?'已发送。':status==='failed'?'未发送。':'发送结果待核实，请勿重复发送。';
+  new PaOperations(pa).update(row,{status,impact},result);
 }

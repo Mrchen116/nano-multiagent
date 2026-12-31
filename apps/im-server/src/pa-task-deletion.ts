@@ -6,7 +6,7 @@ import type {User} from './identity.js';
 import {type OperationPlan,requirePaTool} from './pa-operations.js';
 
 /** Task deletion is permanent. Approval covers descendants, not just the root title. */
-export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,source:string,id:string):OperationPlan {
+export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,source:string,id:string,previous?:Row):OperationPlan {
   requirePaTool(pa,b,'task_graph');
   const {graph_id,node_id,base_revision,proposal_ref}=args;
   if(typeof graph_id!=='string'||!Number.isInteger(base_revision)||
@@ -30,12 +30,20 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
   }
   const removed=nodes.filter(n=>affected.has(n.id));
   const edges=doc.dependencies.filter((d:Row)=>affected.has(d.from)||affected.has(d.to));
-  const reviewed=proposal_ref?pa.actions.operation(b,proposal_ref):undefined;
-  if(!reviewed&&!pa.pureOwnerPrivateDestination(b,cid))fail(403,'shared_task_review_required');
+  let proposal=proposal_ref??previous?.proposal;
+  if(!proposal&&!pa.pureOwnerPrivateDestination(b,cid)){
+    // Only the PA host can complete the original disclosure review after the owner decision.
+    const request_key='task-delete:'+id;
+    const task={action:'delete',source_message_id:source,arguments:{graph_id,node_id,base_revision,request_key}};
+    const prepared=pa.actions.prepare(b,{agent_id:b.agent_id,request_key,task});
+    if(!('proposal_ref' in prepared)||!prepared.proposal_ref)fail(409,'shared_task_review_required');
+    proposal=prepared.proposal_ref;
+  }
+  const reviewed=proposal?pa.actions.operation(b,proposal):undefined;
   if(reviewed){
     pa.actions.validate(b,reviewed);
     const task=JSON.parse(reviewed.payload_json).task;
-    if(reviewed.state!=='allowed'||!reviewed.verdict_ref||task?.action!=='delete'||task.source_message_id!==source||
+    if((proposal_ref?(reviewed.state!=='allowed'||!reviewed.verdict_ref):reviewed.state!=='prepared')||task?.action!=='delete'||task.source_message_id!==source||
        task.arguments.graph_id!==graph_id||task.arguments.node_id!==node_id||task.arguments.base_revision!==base_revision)
       fail(403,'task_review_mismatch');
   }
@@ -44,7 +52,8 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
     confirm_label:'永久删除',requiresConfirmation:true,
     details:[{label:'所属会话',value:one(pa.db,'SELECT title FROM conversations WHERE id=?',cid)?.title||cid},
       ...removed.map(n=>({label:String(n.title),value:n.assignee?String(n.assignee.id):'未分派'}))],
-    snapshot:{cid,byAgent,removed,edges,revision:graph.revision,review:reviewed?.payload_digest},
+    reviewAfterDecision:reviewed?.state==='prepared',
+    snapshot:{cid,byAgent,removed,edges,revision:graph.revision,proposal,digest:reviewed?.payload_digest,audience:reviewed?.audience_json},
     execute:()=>{
       requirePaTool(pa,b,'task_graph');
       const rev=lifecycle(pa.db,b.agent_id).revision;

@@ -130,7 +130,7 @@ export function personalReviewAction(
     ...(payload.invite?{invitation:{id:payload.invite.id,scope:payload.invite.summary}}:{})});
   // Only a server-attested event beside the payload is evidence. Text and tool arguments are not.
   const confirmed=owner_decision?.decision==='confirm'&&owner_decision.decided_by===owner_user_id&&
-    owner_decision.source_message_id===payload.owner_card_source&&owner_decision.conversation_id===recipient.conversation_id;
+    owner_decision.source_message_id===(payload.owner_card_source??payload.task?.source_message_id)&&owner_decision.conversation_id===recipient.conversation_id;
   return {...(confirmed?{owner_decision}:{}),tool:payload.task?'task_graph':payload.representation==='owner'?'send_user_message':'send_message',arguments:args,audience,
     ...(Object.keys(restrictions).length?{restrictions}:{}),...(security_notice?{security_notice}:{})};
 }
