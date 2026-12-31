@@ -46,10 +46,12 @@ description: "仅主 PA：任一轮次自主查询或按主人明确指令管理
    - 删除高影响：若主人未明确点名删除该自定义引擎，先简要确认再执行。
    - 若被某助手设为 `main_runtime`（`acp_worker_in_use_by_main_agent`）或是节点最后一个启用的 Worker 引擎（`cannot_delete_last_enabled_runtime`），节点会拒绝删除；如实告知主人原因与先决步骤。
 
-## 明确不支持的范围（直接引导设置页）
+## 其他受托入口与本人步骤
 
-以下操作绝不通过 `node_management` 执行，如实告知主人并提供返回的 `urls.settings`（`/settings/nodes`）或对应设置页：
-- 触发或取消节点在线升级、重启电脑节点（仅可在 `list`/`get` 中查看 `update` 只读状态）；
+以下操作先用 `crewden(action="describe")` 核实本机支持。工具不可用时说明原因并提供 `urls.settings`（`/settings/nodes`）或对应设置页。
+- `node.update_status` 查版本、升级进度和能否取消。主人明确要求升级时用 `node.update` 提交目标电脑和版本，取消则用 `node.cancel_update` 指定原升级。本人点卡同意后才能办理，进入切换阶段不可再取消。请求已发送不能当作已完成，按原操作查实际结果。
+- `node.configure` 改转发或上报，`node.verify_runtime` 做可能产生费用的真实试答，`agent.restart` 重启另一位独立全局助手，都需本人点卡。不要把试答当查询，或把渠道重连当成助手重启。
+- 同一账号同范围的现有渠道用 `channels.list` 取得当前版本，按明确指令用 `channels.reconnect` 直办，不发测试消息。需要登录时交回本人，只在收到新状态后报告已连接。
 - 绑定新节点或吊销/解绑节点；
 - 配置或修改模型服务 API Key、登录密码、代理或本地环境变量文件；
 - 团队邀请、审批、多设备局域网/Tailscale 远程访问等团队安全设置。

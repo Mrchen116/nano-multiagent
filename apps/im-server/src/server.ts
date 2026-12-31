@@ -741,7 +741,7 @@ export async function createServer(options: ServerOptions = {}) {
     fail(400, "unsupported channel message");
   };
   const eventDeliveries = new EventDeliveryLoop(ctx);
-  const eventSources = new EventSourceService(ctx, eventDeliveries);
+  const eventSources = ctx.eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
   const credentialRequests = new CredentialRequestsService(ctx);
   ctx.credentialRequests = credentialRequests;

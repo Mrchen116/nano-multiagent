@@ -31,7 +31,7 @@ import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {ensureNodeDesktopControl, refreshNodeWorkers} from './node-control-helpers.js';
+import {ensureNodeDesktopControl, refreshNodeWorkers, configureOwnedNode, verifyOwnedRuntime, restartOwnedRuntime} from './node-control-helpers.js';
 import {registerNodeRuntimeControlRoutes} from './control-acp-worker-routes.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts, isAbsoluteWorkspacePath} from '@nano/product-contracts';
@@ -177,19 +177,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},
       input = body(req);
-    const n = requireNode(ctx, p.node_id, u.owner_id);
-    const checked = settingsHttp.nodeConfig.bodySchema.safeParse(input);
-    if (!checked.success) fail(422,'Invalid node configuration');
-    const b = checked.data;
-    ctx.db
-      .prepare("UPDATE nodes SET alias=?,relay_enabled=?,reporting_enabled=? WHERE node_id=?")
-      .run(
-        b.alias ?? n.alias,
-        b.relay_enabled == null ? n.relay_enabled : +b.relay_enabled,
-        b.reporting_enabled == null ? n.reporting_enabled : +b.reporting_enabled,
-        p.node_id,
-      );
-    return nodeResponse(requireNode(ctx, p.node_id, u.owner_id));
+    return nodeResponse(configureOwnedNode(ctx, u.owner_id, p.node_id, input));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.refreshWorkers), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -205,25 +193,13 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
     const u = await user(req);
     const nodeId = controlRouteId(req, 'node_id');
-    requireNode(ctx, nodeId, u.owner_id);
-    requireSettingsNodeOnline(ctx, {owner_id:u.owner_id, node_id:nodeId});
-    const input = controlHttp.verifyRuntime.bodySchema.safeParse(req.body);
-    if (!input.success) fail(422, 'invalid verification request');
-    return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(nodeId, 'node.runtime.verify', input.data));
+    return verifyOwnedRuntime(ctx, u.owner_id, nodeId, req.body);
   }});
   app.route({ ...jsonRouteOptions(controlHttp.restart), handler: async req => {
     const u = await user(req);
     const id = controlRouteId(req, 'agent_id');
     const profile = requireProfile(ctx, id, u.owner_id);
-    const state = lifecycle(ctx.db,id);
-    if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
-    if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
-    requireSettingsNodeOnline(ctx, profile);
-    if (activeConfigOperation(ctx.db, id, u.owner_id)) fail(409, {code:'config_operation_pending'});
-    if (!controlHttp.restart.bodySchema.safeParse(req.body).success) fail(422, 'invalid restart request');
-    return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
-      agent_id:id, lifecycle_revision:state.revision,
-    }));
+    return restartOwnedRuntime(ctx, profile, req.body);
   }});
   registerNodeRuntimeControlRoutes(app, ctx, user);
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {

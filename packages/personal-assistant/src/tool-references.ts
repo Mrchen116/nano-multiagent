@@ -288,6 +288,9 @@ export class ToolReferences {
     }
     if (typeof value !== 'string') return value;
     switch (key) {
+      case 'channel_id': case 'source_id': case 'proposal_id': case 'operation_id':
+        if (project) return value.length > MAX_AGENT_ID_LENGTH ? this.reference(agent, 'crewden:' + key, value, 'k_') : value;
+        return value.startsWith('k_') ? this.resolve(agent, 'crewden:' + key, value) : value;
       case 'operation_ref':
         if (project) return value.length > MAX_AGENT_ID_LENGTH ? this.reference(agent, 'crewden', value, 'o_') : value;
         return value.startsWith('o_') ? this.resolve(agent, 'crewden', value) : value;
