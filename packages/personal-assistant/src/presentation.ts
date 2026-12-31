@@ -200,6 +200,9 @@ export function logicalEvents(events: RuntimeEvent[], runs: ModelRunProjection[]
     if (!byAttempt.has(attempt.turn)) byAttempt.set(attempt.turn, run);
   }
   return events.flatMap(event => {
+    // DSH closes a copied, unfinished parent turn just beyond the inherited
+    // prefix. Keep the native cursor, but do not report a child failure.
+    if (event.type === 'turn/end' && (event.data.reason as {kind?: string} | undefined)?.kind === 'forked') return [];
     const run = typeof event.data.turn === 'number' ? byAttempt.get(event.data.turn) : undefined;
     if (!run) return [event];
     if (event.type === 'turn/start' && event.data.turn !== run.turn) return [];
