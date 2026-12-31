@@ -20,7 +20,7 @@ export const crewdenInput = z.strictObject({
 
 const role = z.strictObject({
   display_name:id.max(80), initial_role:z.string().max(2000).optional(),
-  workspace_root:id.optional(),extra_tools:id.array().optional(),
+  workspace_root:id.nullish(),extra_tools:id.array().optional(),
   extra_features:z.enum(['computer_use','plugin_management']).array().optional(),
 });
 export const teamAssembly = z.strictObject({

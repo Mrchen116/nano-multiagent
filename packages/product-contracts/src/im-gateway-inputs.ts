@@ -65,10 +65,11 @@ export const personalGatewayInputs = {
   'pa.incident.receipt':personal.extend({incident_ref:id,message_id:id}),
   'pa.action.status':personal.extend({...requestKey,...conversation}),
   'pa.action.prepare':z.union([
+    personal.extend({...proposal,decision_ref:id}),
     personal.extend({...requestKey,task:z.object({action:z.enum(['create','apply','delete']),arguments:record})}),
     personal.extend({...requestKey,...conversation,content:text,owner_card_source:id.optional(),invite_id:id.optional()}),
   ]),
-  'pa.action.review-result':personal.extend({...proposal,payload_digest:id,evidence_digest:id,
+  'pa.action.review-result':personal.extend({...proposal,decision_ref:id.optional(),payload_digest:id,evidence_digest:id,
     verdict:z.object({decision:z.enum(['allow','deny','needs_owner','unavailable']),reason:text.optional()})}),
   'pa.action.commit':personal.extend({...proposal,verdict_ref:id,decision_ref:id.optional()}),
   'pa.action.complete':z.discriminatedUnion('state',[personal.extend({...proposal,state:z.literal('confirmed'),provider_message_id:id}),

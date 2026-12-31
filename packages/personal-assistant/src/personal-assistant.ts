@@ -76,6 +76,7 @@ export function isAttachmentOnlyInput(input: RelayInput): boolean {
 
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
+  private readonly pendingCard = new Map<string,{ref:string;turn?:number}>();
   private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
   constructor(private readonly options: Options) {}
 
@@ -486,14 +487,16 @@ export class PersonalAssistant {
         const destination=this.options.deliveryHost?.approvalDestination?.(config.agentId,target);
         const conversation_id=destination?.conversation_id??await this.resolve(config,binding,target);
         await this.options.flushConversation?.(config,binding,conversation_id);
-        const result=await this.executeReviewed(config,{
+        const proposal=await this.request(config,'pa.action.prepare',{
           conversation_id,transport:destination?.transport,request_key:args.request_key,owner_card_source:args.source_message_id,
           representation:body.as_owner?'owner':'self',content:body.text,in_thread_of:body.in_thread_of,
           attachments:body.attachments,invite_id:body.invite_id,lifecycle_revision:call.lifecycle_revision,
-        },call.sessionId,undefined,call.callId);
-        return {status:result.status??result.state,operation_ref:result.operation_ref,reason:result.reason??result.changed_reason};
+        });
+        if(proposal.state==='pending_approval')return {status:proposal.status,operation_ref:proposal.operation_ref};
+        if(!proposal.proposal_ref||proposal.state!=='prepared')throw new Error('No fresh delivery proposal. Check the original request status.');
+        return await this.submitOperation(config,call,{...args,args:{proposal_ref:proposal.proposal_ref}});
       }
-      return await this.request(config, 'pa.operation', { ...args, lifecycle_revision: call.lifecycle_revision }, { timeoutMs: 90_000 });
+      return await this.submitOperation(config,call,args);
     } catch (error) {
       if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
       return {
@@ -515,6 +518,15 @@ export class PersonalAssistant {
         return {status:'unknown',request_key:args.request_key,message:'Outcome unknown. Query status using the same request_key before retrying.'};
       throw error;
     }
+  }
+
+  private async submitOperation(config:AgentConfiguration,call:ProductCall,args:Data){
+    const result=await this.request(config,'pa.operation',{...args,lifecycle_revision:call.lifecycle_revision},{timeoutMs:90_000});
+    if(args.action==='request'&&result.owner_notified&&typeof result.operation_ref==='string'){
+      const position=await this.ownerReplyPosition(call);
+      this.pendingCard.set(call.sessionId,{ref:result.operation_ref,turn:position?.turn});
+    }
+    return result;
   }
 
   /** Preserve caller PA identity while forwarding management operations for another owned Agent. */
@@ -897,6 +909,21 @@ export class PersonalAssistant {
     }
     if (conversation === config.personal!.conversationId) {
       if(representation==='owner')throw new Error('Owner representation cannot target the owner PA conversation');
+      // The user can click while the PA is still drafting the first acknowledgement.
+      const card=this.pendingCard.get(call.sessionId);
+      if(card&&!incident){
+        this.pendingCard.delete(call.sessionId);
+        if(card.turn===undefined||position?.turn===undefined||card.turn===position.turn){
+          const live=await this.request(config,'pa.operation',{action:'status',operation_ref:card.ref,lifecycle_revision:call.lifecycle_revision})
+            .catch(()=>({status:'unavailable'}));
+          if(live.status!=='pending'){
+            const held={status:'held_for_revalidation',target,operation_ref:card.ref,current_status:live.status,
+              message:'The private card changed. Discard this draft and check the current result before replying.'};
+            inbox.settlePublication(operationId,'held',held);
+            return held;
+          }
+        }
+      }
       // Private owner replies use the ordinary publication path, including IntelligentUI.
       inbox.settlePublication(operationId,'sending');
       try {
@@ -1004,9 +1031,21 @@ export class PersonalAssistant {
   }
 
   /** Consume a reviewed owner decision once, without re-entering a model turn. */
-  async resumeDelivery(config:AgentConfiguration,refs:Data){
+  async resumeDelivery(config:AgentConfiguration,refs:Data,sessionId:string){
     const revision=this.options.store.lifecycle.assert(config.agentId);
-    const response=await this.request(config,'pa.action.commit',{...refs,lifecycle_revision:revision});
+    let verdict_ref=refs.verdict_ref;
+    if(!verdict_ref){
+      const frozen=await this.request(config,'pa.action.prepare',{proposal_ref:refs.proposal_ref,decision_ref:refs.decision_ref,lifecycle_revision:revision});
+      const selfGoverned=!hasIndependentGuardrail(config);
+      const verdict:Verdict=selfGoverned?{decision:'allow',reason:'external_cli_self_governed'}:
+        await this.review(config,'action',frozen.evidence,sessionId);
+      const checked=await this.request(config,'pa.action.review-result',{proposal_ref:refs.proposal_ref,decision_ref:refs.decision_ref,
+        payload_digest:frozen.payload_digest,evidence_digest:frozen.evidence_digest,verdict,
+        ...(selfGoverned?{review_mode:'external_cli_self_governed'}:{})});
+      if(verdict.decision!=='allow'||!checked.verdict_ref)return;
+      verdict_ref=checked.verdict_ref;
+    }
+    const response=await this.request(config,'pa.action.commit',{...refs,verdict_ref,lifecycle_revision:revision});
     if(response.state!=='sending')return;
     const proposal_ref=String(refs.proposal_ref);
     try{

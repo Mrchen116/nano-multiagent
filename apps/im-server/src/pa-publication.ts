@@ -7,7 +7,7 @@ export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):
   if(!args.proposal_ref||Object.keys(args).length!==1)fail(422,'reviewed_proposal_required');
   const op=pa.actions.operation(b,args.proposal_ref);
   const payload=JSON.parse(op.payload_json), {recipient}=JSON.parse(op.evidence_json);
-  if(op.state!=='allowed'||!op.verdict_ref||payload.owner_card_source!==source)fail(403,'reviewed_proposal_required');
+  if(!['prepared','allowed'].includes(op.state)||payload.owner_card_source!==source)fail(403,'reviewed_proposal_required');
   pa.actions.validate(b,op);
   const audience=recipient.members.map((m:Row)=>[m.display_name??m.name,m.user_id].filter(Boolean).join(' '));
   return {title:'确认发送',summary:recipient.name,impact:'发送后对方可能保留或转发内容。',confirm_label:'确认发送',
@@ -26,7 +26,7 @@ export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):
 export function approvedDeliveries(pa:PersonalAgents,b:Row){
   return all(pa.db,`SELECT d.id decision_ref,p.operation_id proposal_ref,p.verdict_ref FROM pa_delegated_operations d
     JOIN pa_operations p ON p.binding_id=d.binding_id AND json_extract(d.args_json,'$.proposal_ref')=p.operation_id
-    WHERE d.operation='message.send' AND d.binding_id=? AND d.status='running' AND p.state='allowed'`,b.binding_id);
+    WHERE d.operation='message.send' AND d.binding_id=? AND d.status='running' AND p.state IN ('prepared','allowed')`,b.binding_id);
 }
 
 function publicationCard(pa:PersonalAgents,op:Row){
@@ -40,7 +40,7 @@ export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:st
   new PaOperations(pa).assertSource(b,row.source_id);
   requirePaTool(pa,b,'crewden');
   const snapshot=JSON.parse(row.snapshot_json);
-  if(snapshot.digest!==op.payload_digest||snapshot.verdict!==op.verdict_ref||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
+  if(snapshot.digest!==op.payload_digest||(snapshot.verdict&&snapshot.verdict!==op.verdict_ref)||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
 }
 
 export function publicationResult(pa:PersonalAgents,op:Row,state:string){

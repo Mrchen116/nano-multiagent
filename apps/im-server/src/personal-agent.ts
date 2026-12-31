@@ -1,6 +1,6 @@
 import {approvedDeliveries} from './pa-publication.js';
 import {registerDesktopOperations} from './pa-desktop-operations.js';
-import {PaOperations} from './pa-operations.js';
+import {PaOperations,requirePaTool} from './pa-operations.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
@@ -1073,12 +1073,14 @@ export class PersonalAgents {
       case 'pa.state': return this.state(b.owner_id);
       case 'pa.sources': return this.sources(principal,args);
       case 'pa.agent.creation': {
+        requirePaTool(this,b,'agent_creation');
         const result=await new PersonalAgentCreation(this,()=>{
           const current=this.authority(principal,args);
+          requirePaTool(this,current,'agent_creation');
           requireLifecycle(this.db,current.agent_id,args.lifecycle_revision);
           this.ownerMessage(current,args.source_message_id);
         }).handle(b,args);
-        this.authority(principal,args);
+        requirePaTool(this,this.authority(principal,args),'agent_creation');
         return result;
       }
       case 'pa.agent.management': {

@@ -42,6 +42,7 @@ function projection(row:Row) {
   const card:PaOperationCard=JSON.parse(row.card_json);
   return {operation_ref:row.id,action:row.operation,status:card.status,revision:card.revision,
     summary:card.summary,impact:card.impact,steps:card.steps,
+    ...(row.message_id&&card.status==='pending'?{owner_notified:true,reply_guidance:'The card itself notifies the owner. End here. Do not repeat its request or claim it is still pending. The owner may have already acted.'}:{}),
     ...(row.result_json?{result:JSON.parse(row.result_json)}:{})};
 }
 
@@ -56,7 +57,7 @@ export class PaOperations {
     for(const row of all(this.db,"SELECT * FROM pa_delegated_operations WHERE status='running' AND operation NOT LIKE 'desktop.%'")){
       if(row.operation==='message.send'){
         const original=one(this.db,'SELECT state FROM pa_operations WHERE operation_id=? AND binding_id=?',JSON.parse(row.args_json).proposal_ref,row.binding_id);
-        if(original?.state==='allowed')continue;
+        if(original&&['prepared','allowed'].includes(original.state))continue;
         if(original?.state==='confirmed'){
           this.update(row,{status:'completed',actions:[],impact:'已发送。'});
           continue;

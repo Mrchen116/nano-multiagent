@@ -89,3 +89,29 @@ it('removes the issued URL and bare code before provider echoes can enter the me
   f.ctx.identity.revokeProtectedInvite('u2',f.id);
   expect(redactPublishedInvites(f.db,echo)).not.toContain(f.code);
 });
+
+it.each(['allow','deny'])('after the owner click independently reviews the same frozen invitation with %s',async decision=>{
+ const f=fixture();
+ const source=f.ctx.messaging.insertMessage('chat','u1','user','把邀请发给小林，先给我审批');
+ const original=await f.service.handle(f.principal,'pa.action.prepare',{...f.args,request_key:'card-first',representation:'owner',
+   conversation_id:'peer',content:'邀请你加入团队',invite_id:f.id,owner_card_source:source.id});
+ const proposal_ref=original.proposal_ref;
+ const pending=await f.service.handle(f.principal,'pa.operation',{...f.args,action:'request',operation:'message.send',
+   args:{proposal_ref},source_message_id:source.id,request_key:'card-first'});
+ const refs={proposal_ref,decision_ref:pending.operation_ref};
+ const prepare=()=>f.service.handle(f.principal,'pa.action.prepare',{...f.args,...refs});
+ await expect(prepare()).rejects.toBeDefined();
+ const ops=new PaOperations(f.service);
+ await ops.decide(f.owner,pending.operation_ref,{revision:1,decision:'confirm'});
+ expect(f.service.observations(f.principal,f.args).approved_deliveries).toEqual([{...refs,verdict_ref:null}]);
+ const ready=await prepare();
+ expect(ready.evidence.owner_confirmed).toBe(true);
+ expect(ready.payload_digest).toBe(original.payload_digest);
+ expect(JSON.stringify(ready)).not.toContain(f.code);
+ const approval=f.service.actions.review(f.principal,{...f.args,...refs,payload_digest:ready.payload_digest,
+    evidence_digest:ready.evidence_digest,verdict:{decision}});
+ const outcome=await f.service.handle(f.principal,'pa.action.commit',{...f.args,...refs,verdict_ref:approval.verdict_ref});
+ expect(outcome.state).toBe(decision==='allow'?'confirmed':'not_sent');
+ expect(ops.view(f.owner,pending.operation_ref).status).toBe(decision==='allow'?'completed':'failed');
+ expect(f.service.observations(f.principal,f.args).approved_deliveries).toBeUndefined();
+});

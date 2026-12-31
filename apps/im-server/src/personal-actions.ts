@@ -611,6 +611,20 @@ export class PersonalActions {
   /** Decode images once at prepare; commit uses the frozen hash and checked bytes. */
   async prepareChecked(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args);
+    if(args.decision_ref){
+      const op=this.operation(b,args.proposal_ref);
+      requirePublicationDecision(this.pa,b,op,args.decision_ref);
+      if(op.state!=='prepared')fail(409,'review_already_settled');
+      try{
+        this.validate(b,op);
+        const proposal=this.project(op);
+        proposal.evidence.owner_confirmed=true;
+        return proposal;
+      }catch(error){
+        publicationResult(this.pa,op,'not_sent');
+        throw error;
+      }
+    }
     if(args.transport && !args.owner_card_source && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
       return this.prepare(principal,args,[]);
     }
@@ -657,10 +671,15 @@ export class PersonalActions {
     const b=this.pa.authority(principal,args),op=this.operation(b,args.proposal_ref);
     this.validate(b,op);
     if(op.state==='confirmed')return {state:op.state,verdict_ref:null};
+    if(args.decision_ref){
+      requirePublicationDecision(this.pa,b,op,args.decision_ref);
+      if(op.state!=='prepared')fail(409,'review_already_settled');
+    }
     if(args.evidence_digest!==this.project(op).evidence_digest)fail(409,'review_evidence_changed');
     if(args.payload_digest!==op.payload_digest||!['allow','deny','needs_owner','unavailable'].includes(args.verdict?.decision))fail(422,'invalid_independent_verdict');
     const ref=args.verdict.decision==='allow'?randomUUID():null,state=args.verdict.decision==='allow'?'allowed':args.verdict.decision;
     this.db.prepare('UPDATE pa_operations SET verdict_json=?,verdict_ref=?,state=? WHERE operation_id=?').run(JSON.stringify(args.verdict),ref,state,op.operation_id);
+    if(args.decision_ref&&!ref)publicationResult(this.pa,op,'not_sent');
     return {verdict_ref:ref,state};
   }
   private async deleteProposal(b:Row,task:Row,key:string,revision:unknown,proposal_ref?:string){

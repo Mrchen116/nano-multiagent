@@ -14,6 +14,7 @@ const configuration = {agent_id:'english-coach',display_name:'English coach',col
 
 function setup(catalog:Record<string,unknown>={models:[{name:'model'}],platform_default_model:'model'}) {
   const f=personalFixture();
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=json_insert(tool_allowlist_json,'$[#]','agent_creation') WHERE agent_id='a'").run();
   connectFixtureGateway(f);
   const receipts=new Map<string,any>();
   const intents:any[]=[];
@@ -262,5 +263,13 @@ it('requires a bound owner card when adding a sensitive capability during creati
  const f=setup();
  const config={...configuration,features:{...configuration.features,computer_use:true},tool_allowlist:['computer_use']};
  await expect(f.call({...f.create,configuration:config})).rejects.toMatchObject({statusCode:409,detail:{code:'owner_card_required'}});
+ expect(f.intents).toHaveLength(0);
+});
+
+it('rechecks the original creation tool switch for every RPC, including autonomous lookups',async()=>{
+ const f=setup();
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[]' WHERE agent_id='a'").run();
+ for(const args of [{action:'options'},{action:'status',request_key:'none'},f.create])
+   await expect(f.call(args)).rejects.toMatchObject({statusCode:403});
  expect(f.intents).toHaveLength(0);
 });

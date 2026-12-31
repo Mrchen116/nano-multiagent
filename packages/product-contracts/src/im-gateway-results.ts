@@ -62,7 +62,7 @@ const paResults = {
   'pa.state':personalHttp.state.response,
   'pa.sources':personalHttp.sources.response,
   'pa.runtime.status':z.object({recorded:z.literal(true)}),
-  'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer,approved_deliveries:z.array(z.object({decision_ref:id,proposal_ref:id,verdict_ref:id})).optional()}),
+  'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer,approved_deliveries:z.array(z.object({decision_ref:id,proposal_ref:id,verdict_ref:id.nullable()})).optional()}),
   'pa.observations.ack':z.object({acknowledged:z.array(integer),stage:z.enum(['received','processed'])}),
   'pa.authorization':z.object({policy:personalPolicy,owner_messages:z.array(evidence),guard_messages:z.array(evidence),
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),

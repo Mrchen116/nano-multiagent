@@ -125,6 +125,7 @@ it('checks the operation-specific PA, task and query results against the registe
     db.prepare("INSERT INTO personal_agent_bindings VALUES('relay-pa','alice','alice','global',?,?,?,'Assistant','fixture','active',NULL,?)")
       .run(gateway.node,epoch,room.body.id,new Date().toISOString());
     db.prepare("INSERT INTO pa_policies(binding_id) VALUES('relay-pa')").run();
+    db.prepare("UPDATE agent_profiles SET tool_allowlist_json=json_insert(tool_allowlist_json,'$[#]','agent_creation','$[#]','crewden','$[#]','task_graph') WHERE agent_id='global'").run();
   } finally {db.close();}
   const incoming=await center.http('POST','/im/v1/conversations/'+room.body.id+'/messages',{sender_user_id:'alice',content:'Please review the shared note.'},center.tokens.alice);
   expect(incoming.status).toBe(201);
@@ -168,7 +169,17 @@ it('checks the operation-specific PA, task and query results against the registe
     expect(await task('activity',{conversation_id:room.body.id})).toMatchObject({items:expect.any(Array)});
     const update=await task('apply',{graph_id:graph.graph_id,base_revision:graph.revision,request_key:'update',change_note:'Rename the test task',operations:[{op:'update_task',node_id:graph.root_node_id,patch:{title:'Edited task'}}]});
     expect(update.changed_ids).toContain(graph.root_node_id);
-    expect(await task('delete',{graph_id:graph.graph_id,base_revision:update.revision,request_key:'delete'})).toMatchObject({deleted:true});
+    const deletion={graph_id:graph.graph_id,base_revision:update.revision,request_key:'delete'};
+    expect((await relay.request('task_graph.command',{...args,action:'delete',args:deletion})).payload.ok).toBe(false);
+    const source=await center.http('POST','/im/v1/conversations/'+room.body.id+'/messages',{sender_user_id:'alice',content:'Delete Edited task.'},center.tokens.alice);
+    const deleteCard=await call('pa.action.prepare',{request_key:'wire-delete',task:{action:'delete',arguments:deletion,source_message_id:source.body.id}});
+    expect(deleteCard.state).toBe('pending_approval');
+    expect(await task('get',{graph_id:graph.graph_id,view:'all'})).toMatchObject({revision:update.revision});
+    const approval=await center.http('POST','/im/v1/pa/operations/'+deleteCard.operation_ref+'/decision',{decision:'confirm',revision:1},center.tokens.alice);
+    expect(approval.body).toMatchObject({status:'completed'});
+    const deleted=await call('pa.operation',{action:'status',operation_ref:deleteCard.operation_ref});
+    expect(deleted.result).toMatchObject({deleted:true});
+    expect((await task('list',{})).total).toBe(0);
     const prepared=await call('pa.action.prepare',{request_key:'wire-prepare',conversation_id:peer.body.id,content:'Reviewed note',representation:'owner'});
     expect(prepared.proposal_ref).toEqual(expect.any(String));
     expect(()=>checkGatewayReply('pa.action.prepare',{type:'pa.action.prepare.result',payload:{ok:true,result:{...prepared,evidence_digest:42}}},{})).toThrow('Invalid IM receipt');

@@ -1367,7 +1367,7 @@ export class GlobalAgent {
         while (more) {
           const batch = await this.personal.request(config,'pa.observations.read',{limit:50});
           for(const claim of (batch.approved_deliveries??[]) as Record<string,unknown>[]) {
-            await this.personal.resumeDelivery(config,claim).catch(this.options.onError);
+            await this.personal.resumeDelivery(config,claim,this.binding(config).sessionId).catch(this.options.onError);
           }
           const events = batch.items as Record<string,any>[];
           more = events.length === 50;

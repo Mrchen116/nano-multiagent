@@ -433,12 +433,33 @@ it('records the verified PA turn and resolved destination with a peer publicatio
 
 it('routes high impact messages through disclosure review and never forwards a proposal token to the model',async()=>{
  const f=fixture('allow'), original=f.relay.request;
- f.relay.request=async(type,payload)=>type==='pa.action.commit'?
-   {type,payload:{ok:true,result:{state:'pending_approval',status:'pending',operation_ref:'public'}}}:original(type,payload);
+ f.relay.request=async(type,payload)=>{
+   if(type==='pa.operation')return {type,payload:{ok:true,result:{status:'pending',operation_ref:'public'}}};
+   const res=await original(type,payload);
+   if(type==='pa.action.prepare')Object.assign(res.payload.result as object,{state:'prepared'});
+   return res;
+ };
  f.config.toolAllowlist=['crewden'];
  const args={action:'request',operation:'message.send',args:{conversation_id:'c_peer',as_owner:true,text:'approved message'},request_key:'key',source_message_id:'src'};
  const result=await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args});
  expect(f.calls.find(x=>x.type==='pa.action.prepare')?.payload).toMatchObject({representation:'owner',owner_card_source:'src',request_key:'key',content:'approved message'});
+ expect(f.reviews).toHaveLength(0);
+ await f.pa.resumeDelivery(f.config,{proposal_ref:'p',decision_ref:'public',verdict_ref:null},f.binding.sessionId);
  expect(f.reviews).toHaveLength(1);
+ expect(f.calls.find(x=>x.type==='pa.action.commit')?.payload).toMatchObject({decision_ref:'public'});
  expect(result).toEqual({status:'pending',operation_ref:'public'});
+});
+
+it('holds an obsolete approval followup when the owner already acted before the PA reply',async()=>{
+ const f=fixture('allow'),original=f.relay.request;
+ f.relay.request=async(type,payload)=>{
+   if(type!=='pa.operation')return original(type,payload);
+   const result=payload.action==='status'?{operation_ref:'op1',status:'completed',revision:3,impact:'已停用'}:
+      {operation_ref:'op1',status:'pending',revision:1,owner_notified:true};
+   return {type,payload:{ok:true,result}};
+ };
+ await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args:{action:'request',operation:'team.suspend',source_message_id:'owner',request_key:'one'}});
+ const held=await f.pa.send(f.config,f.binding,{...f.call,args:{target:'c_owner',text:'目前尚未停用，请批准'}});
+ expect(held).toMatchObject({status:'held_for_revalidation',current_status:'completed'});
+ expect(f.calls.filter(c=>c.type==='agent.message')).toHaveLength(0);
 });
