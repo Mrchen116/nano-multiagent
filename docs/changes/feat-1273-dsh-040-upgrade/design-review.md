@@ -391,3 +391,46 @@
 ### Recommendations
 
 无新增建议。
+
+## Round 6
+
+### Metadata
+
+- **Reviewer**: Codex `/root/design_second`，独立增量复审
+- **Target**: `unit/feat-1273-dsh-040-upgrade`，`155f410bf..50b2685523d84a05114e34e5a1a4bf22138beabf` 的 `design.md`
+- **review_mode**: `delta`
+- **mode_reason**: 变更集中在 M1 依赖预检发现的公开接口、Workflow 结构化交付和 React 基线勘误。用户范围、主执行边界、跨包协议及 M1 → M2 顺序未变。仅审设计和验证方法，并行工作区的实施改动未作为验收证据。
+- **retained_from**: Round 5，延续 Round 4 的凭据、目录、部署、其他专项设计及 Round 5 的冷启动结论，因本次增量未改这些路径。
+- **started_at**: `2027-01-01T02:25:19+09:00`
+- **completed_at**: `2027-01-01T02:28:09+09:00`
+- **duration**: `2m50s`
+
+### Verdict
+
+**Issues Found** — `1 CRITICAL / 0 WARNING`
+
+### Coverage 与证据
+
+- **依赖与职责**。独立运行 `npm view @deepseek-ai/dsh-workflow@0.4.0-rc.2 version` 返回 E404。旧版 `dsh-workflow/src/index.ts` 提供 Cordis 服务抽象、事件及类型。本仓 `packages/dsh-integration/src/index.ts:429–430,618,633–674,1224–1226` 已装配和消费 `workflowEngine`，`workflow/engine.ts:49–138,395–459,569–622,647–689` 自有持久化、逻辑调用与原生执行委托。保留同名 Cordis 服务和 `workflow/state.ts` 的既有域，继续用原生 PTC 与 subagent，符合 `SPEC.md`，无需复制上游实现或并装两代内核。
+- **新版 API**。对照实际安装的 `0.4.0-rc.2`，`dsh-subagent/src/types.ts:150–195,228–248` 已没有旧 schema 入参和结构化结果。`dsh-tools` 根导出 JSON Schema 检查及工具注册，子作用域自己的注册可见，`/pipeline` 公开导出 `ToolStep`。现有 Workflow 创建上下文可以在子 Agent 首次请求前关联独立尝试。另核对 `dsh-agent/src/runtime-types.ts:160–180,459` 的 finish 分支，`dsh-mcp-client/src/host.ts:44–116` 的宿主作用域及实例释放，`dsh-api-session-controller/src/history/controller.ts:217–225` 的游标语义。按 error 分支保留重试、每个凭据作用域单独挂载、历史分页保留原 cut 的设计可行。主 Web lockfile 确为 React 19.2.4，查看器独立依赖 19.3.1，不产生新界面决策。
+- **契约和证据**。对照 `docs/specs/gateway/workflows.md:70–141`、`docs/specs/im/workflows.md:12–44`，保留按原权限执行、并行传值、失败诊断、可恢复前缀、共享预算和原会话一次终态。使用既有工具行及聊天入口，无新增原型或跨端操作。按 Agent Context 与产品旅程设计模式重点复核结构化子执行实际看到的工具与结果。已安排真实模型与运行恢复，新增的结构化交付仍须覆盖下列终态约束。
+
+### 历史问题闭环
+
+- **R4-C1 / R3-C6**，作者已接受，Round 5 已关闭，`design.md` §4 不在本次增量内，维持 closed。其他历史问题无重新打开项。
+
+### Issues
+
+#### R6-C1 [CRITICAL] 结构化结果提交后，同一批中的其他工具仍可能执行
+
+- **位置**。`design.md:183` 的 Workflow 适配及编组 2、3 的验证安排。
+- **证据与后果**。旧版 `dsh-subagent@0.2.2-rc.5/src/structured.ts:74–149` 在子作用域声明必须通过工具交付，以最终成功的 `tools/result` 为准并拦截其后的调用。新版 `dsh-tools/src/batch.ts:69–87,133–143` 会累计 `concluded`，仍继续处理同批后续调用，`dsh-agent-loop/src/agent.ts:601` 在批次返回后才据此结束。若子执行在一条回复中先提交合法结果再调用写文件工具或第二次提交，仅靠校验和 `concludeTurn()` 会让终态后的操作继续执行或让结果被覆盖。当前 `workflow-native.test.ts:23,51–55,131–143` 用受控模型看到工具名即回一次正确调用，无法发现这一变化。
+- **修订**。限定到每个带 schema 的子尝试，明确模型收到的终态交付指引，按最终成功结果一次提交，提交后拦截同批余下工具，不影响其他子执行。可用公开 `tools/result` 与 `tools.guard`，不扩大父级工具权限。受控回归检查首份结果保留、后续副作用未执行、无效或缺失不提交、普通子执行无该工具。将有 schema 的 Workflow 纳入已有 daily 真实模型观察，确认子请求的指引和工具、实际调用、下一阶段收到对象及最终交付，无需另加审查阶段。
+
+### Recommendations
+
+- **R6-R1**。当前 `git ls-files` 显示 `packages/dsh-integration/tests/workflow-*.test.ts` 为 6 份，另有 `packages/personal-assistant/tests/workflows.test.ts` 检查终态交付。建议将风险 3 和 M1 中的测试范围按两条路径记录，避免只跑通配符便遗漏交付断言。
+
+### Author Resolutions
+
+- R6-C1 accepted。已对照新版 batch 的终止语义，§6 加入按尝试的首个成功提交、同批后续工具阻断、嵌套外层确认、作用域隔离及独立真实模型任务的验证要求。
