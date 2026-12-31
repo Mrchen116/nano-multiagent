@@ -6,7 +6,8 @@ import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {createAgent, requireCreationMode, nodeMainRuntime, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
-import {readConfigOperation} from './configuration-records.js';
+import {profileResponse} from './control.js';
+import {readAgentProfile,readConfigOperation} from './configuration-records.js';
 import {requireSettingsNodeOnline} from './agent-settings.js';
 
 const fields = {
@@ -30,7 +31,7 @@ const fields = {
 
 /** Bind PA requests to configuration receipts; configuration remains the lifecycle owner. */
 export class PersonalAgentCreation {
-  constructor(private readonly pa: PersonalAgents, private readonly admitCreate: () => void) {}
+  constructor(private readonly pa: PersonalAgents, private readonly admitCreate: () => void, private readonly approvedDirectory=false) {}
 
   /** Query options, submit agreed configuration, or recover one existing request.
    *
@@ -83,6 +84,7 @@ export class PersonalAgentCreation {
       const node=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,node,binding.owner_id);
       const parsedConfiguration=parseConfigurationInput(args.configuration,true);
+      if(parsedConfiguration.confirm_existing_workspace&&!this.approvedDirectory)fail(409,'owner_card_required');
       const configuration=isSoloPersonalOnly(ctx)
         ? {...parsedConfiguration,collaboration_scope:'owner_only' as const}
         : parsedConfiguration;
@@ -106,14 +108,22 @@ export class PersonalAgentCreation {
     if(operation?.status==='rejected')return {status:'rejected',request_key:args.request_key,
       error:{code:operation.error_code,message:operation.error_message}};
     try {
-      const agent=await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,
-        args.action==='create'?this.admitCreate:undefined);
+      // Read a completed receipt without re-running direct-chat creation: opening
+      // a hidden direct is an explicit owner action, never a status side effect.
+      const profile=operation?.status==='committed'?readAgentProfile(ctx.db,saved.agent_id,binding.owner_id):undefined;
+      if(operation?.status==='committed'&&(!profile||profile.node_id!==saved.node_id))fail(409,'created_agent_unavailable');
+      const agent=profile
+        ? profileResponse(profile)
+        : await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,
+            args.action==='create'?this.admitCreate:undefined);
       if(!agent)return {status:'pending',request_key:args.request_key};
-      const chat=ctx.messaging.createConversation(ctx.identity.user(binding.owner_user_id)!,
+      const owner=ctx.identity.user(binding.owner_user_id)!;
+      const direct=ctx.messaging.prepareCreateConversation(owner,
         {type:'direct',title:agent.display_name,participants:[{type:'agent',id:agent.agent_id}]});
+      const cid=direct.existingId ?? (operation?.status!=='committed' && args.action==='create' ? direct.execute().id : undefined);
       const base=ctx.publicUrl.replace(/\/$/,'');
       return {status:'created',request_key:args.request_key,agent,
-        urls:{settings:`${base}/settings/agents/${encodeURIComponent(agent.agent_id)}`,chat:`${base}/chat/${encodeURIComponent(chat.id)}`}};
+        urls:{settings:`${base}/settings/agents/${encodeURIComponent(agent.agent_id)}`,...(cid?{chat:`${base}/chat/${encodeURIComponent(cid)}`}:{})}};
     } catch(error) {
       const failure=error as {statusCode?:number;detail?:Row|string};
       const detail=failure.detail;

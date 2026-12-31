@@ -687,6 +687,7 @@ export interface ChatProcessSummary {
 export type ChatHistoryMessage = ChatMessage & { process_summary?: ChatProcessSummary };
 
 export type ChatEvent =
+  | {type: 'pa.operation.updated'; data: {pa_operation:import('./pa-operation.js').PaOperationCard;message_id:string;conversation_id:string}}
   | {type: 'message.created'; data: ChatMessage & {message_id: string}}
   | {type: 'message.delta'; data: {delta: string; delta_text: string; offset?: number; idempotency_key?: string}}
   | {type: 'message.completed'; data: {content: string; token_usage: ChatUsage | null} | ChatMessage}

@@ -65,3 +65,5 @@ export type BlockedPersonalContact = z.output<typeof block>;
 export type PersonalAgentBinding = z.output<typeof personalBinding>;
 export type PersonalAgentPolicy = z.output<typeof personalPolicy>;
 export type PersonalAgentState = z.output<typeof personalState>;
+export {teamAssembly} from './pa-operation.js';
+export {chatOperationGuide,chatQueries,parseChatOperation} from './pa-chat-operation.js';

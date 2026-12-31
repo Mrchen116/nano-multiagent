@@ -213,3 +213,21 @@ it('leaves no recommendation or create intent without an engine and rejects an u
     expect(f.intents).toHaveLength(0);
   }
 });
+
+it('keeps the owner’s direct chat hidden when the PA checks or replays a finished creation',async()=>{
+  const f=setup();
+  const created=await f.call(f.create);
+  const cid=created.urls.chat.split('/').at(-1)!;
+  f.db.prepare("INSERT INTO conversation_user_hidden(conversation_id,user_id,hidden_at) VALUES(?,'u1',?)").run(cid,new Date().toISOString());
+  const hidden=()=>f.db.prepare("SELECT hidden_at FROM conversation_user_hidden WHERE conversation_id=? AND user_id='u1'").get(cid);
+  const before=hidden();
+  expect(await f.call({action:'status',request_key:f.create.request_key})).toMatchObject({status:'created'});
+  expect(hidden()).toEqual(before);
+  await f.call(f.create);
+  expect(hidden()).toEqual(before);
+  f.db.prepare('UPDATE conversations SET direct_key=NULL WHERE id=?').run(cid);
+  const count=()=>f.db.prepare('SELECT COUNT(*) AS n FROM conversations').get();
+  const total=count();
+  await f.call({action:'status',request_key:f.create.request_key});
+  expect(count()).toEqual(total);
+});

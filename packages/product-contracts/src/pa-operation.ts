@@ -17,3 +17,12 @@ export const crewdenInput = z.strictObject({
   operation:id.optional(),args:z.record(id,z.unknown()).optional(),source_message_id:id.optional(),
   operation_ref:id.optional(),request_key:id.max(128).optional(),
 });
+
+const role = z.strictObject({
+  display_name:id.max(80), initial_role:z.string().max(2000).optional(),
+  workspace_root:id.optional(),
+});
+export const teamAssembly = z.strictObject({
+  title:id.max(128), pinned:z.boolean().default(false),node_id:id.optional(),
+  agents:z.array(z.union([role,z.strictObject({agent_id:id})])).min(1).max(20),
+});

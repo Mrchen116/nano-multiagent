@@ -44,7 +44,7 @@ type HistoryRow = Omit<MessageRecord,'caller_payload_json'> & {
 };
 interface HistoryFacts extends MessageUser {
   avatar_variant: number|null; binding_id: string|null;
-  has_delegation: number; has_replies: number; has_receipts: number; has_proposals: number;
+  has_delegation: number; has_replies: number; has_receipts: number; has_proposals: number; has_operation: number;
   has_credentials: number; has_interactive: number; has_relay: number; deleted_work: number;
 }
 export interface MessageMetadata {
@@ -383,6 +383,7 @@ export class MessageRecords {
           EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
           EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
           EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+        EXISTS(SELECT 1 FROM pa_delegated_operations WHERE message_id=m.id) AS has_operation,
           EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
           EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
           EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
@@ -445,6 +446,7 @@ export class MessageRecords {
         EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
         EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
         EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+        EXISTS(SELECT 1 FROM pa_delegated_operations WHERE message_id=m.id) AS has_operation,
         EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
         EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
         EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
@@ -605,6 +607,10 @@ export class MessageRecords {
     };
     if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
+    if (m.sender_type === 'agent' && (!loaded || loaded.has_operation)) {
+      const entry = this.db.prepare('SELECT card_json FROM pa_delegated_operations WHERE message_id=?').get(id);
+      if(entry) result.pa_operation = JSON.parse(String(entry.card_json));
+    }
     const proposals = loaded && !loaded.has_proposals ? [] : this.db.prepare(
       `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
        FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,

@@ -1,3 +1,4 @@
+import {PaOperations} from './pa-operations.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
@@ -1061,6 +1062,7 @@ export class PersonalAgents {
   async handle(principal:Row,type:string,args:Row):Promise<Row> {
     const b=this.authority(principal,args);
     switch(type) {
+      case 'pa.operation': return new PaOperations(this).handle(b,args);
       case 'pa.state': return this.state(b.owner_id);
       case 'pa.sources': return this.sources(principal,args);
       case 'pa.agent.creation': {
@@ -1144,6 +1146,14 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     });
     return true;
   };
+  const operations = new PaOperations(pa);
+  app.route({...jsonRouteOptions(personalHttp.operation),handler:req=>
+    operations.view(user(req),params(req).operation_ref)});
+  app.route({...jsonRouteOptions(personalHttp.decideOperation),handler:req=>{
+    const input=personalHttp.decideOperation.bodySchema.safeParse(req.body);
+    if(!input.success)fail(422,'invalid_operation_decision');
+    return operations.decide(user(req),params(req).operation_ref,input.data);
+  }});
   app.route({ ...jsonRouteOptions(personalHttp.state), handler: req=>pa.state(user(req).owner_id) });
   app.route({ ...jsonRouteOptions(personalHttp.create), handler: async(req,reply)=>{
     const u=user(req),input=body(req);
@@ -1249,7 +1259,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
-        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management','node_management'])];
+        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management','node_management','crewden'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
         const paFeatures=definitionsForRole(true, undefined, 'global', requestedMainRuntime);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));

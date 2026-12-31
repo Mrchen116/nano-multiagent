@@ -454,6 +454,7 @@ export class Gateway {
     const effect =
       type === 'agent.message' ||
       type === 'agent.config.boundary' ||
+      (type === 'pa.operation' && ['request','resume','cancel'].includes(p.action)) ||
       (type === 'pa.agent.creation' && p.action === 'create') ||
       (type === 'pa.agent.management' && ['update', 'update_role', 'set_enabled', 'reconnect'].includes(p.action)) ||
       (type === 'pa.node.management' &&
