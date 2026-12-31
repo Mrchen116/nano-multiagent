@@ -7,6 +7,7 @@ import { decidePaOperation, getPaOperation } from "../../personal-agent/personal
 import { latestOperation } from "../chat-stream-reducer";
 import { getConversation } from "../chat-api";
 import type { Message } from "../chat-types";
+import { DesktopOperation } from "../../../desktop/pa-desktop-operation";
 import { ProposalCard } from "./proposal-card";
 
 // Only the signed-in owner's live private chat provides a decision target.
@@ -89,6 +90,12 @@ export function OperationCard({ message, operation, readOnly }: {
           ? <OperationResult id={card.result_conversation_id} allowed={allowed} />
           : null}>
       {card.summary && <p className="mt-3 mb-0">{card.summary}</p>}
+      {allowed && card.action.startsWith("desktop.") && <DesktopOperation card={card}
+        ready={canDecide && status === "needs_owner" && !busy}
+        updated={receipt => {
+          client.setQueryData<PaOperationCard>(key, previous => latestOperation(previous, receipt));
+          owner.updated(message.id, receipt);
+        }} />}
       {card.steps?.map((item, index) => (
         <div key={index} className="flex items-start gap-2 border-b border-[var(--im-border)] py-2">
           <span className="rounded-lg bg-[var(--im-tint)] px-2 text-[var(--im-text)]">{index + 1}</span>

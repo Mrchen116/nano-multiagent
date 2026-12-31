@@ -1,3 +1,5 @@
+import {desktopClaim,desktopFinish} from './pa-desktop-operation.js';
+export {desktopActions,desktopSelection,desktopProofInput,type DesktopReceipt} from './pa-desktop-operation.js';
 import {paOperationCard,paDecision} from './pa-operation.js';
 export {paOperationCard,type PaOperationCard} from './pa-operation.js';
 import {runtimeVerification} from './node-rpc.js';
@@ -42,6 +44,9 @@ const block = z.object({
 const base = '/im/v1/personal-agent';
 export const personalHttp = {
   operation: imJsonOperation('/im/v1/pa/operations/:operation_ref','GET',paOperationCard),
+  claimDesktopOperation: imJsonOperation('/im/v1/pa/operations/:operation_ref/desktop/claim','POST',
+    z.strictObject({ticket:z.string().min(1),revision:z.int().positive()}),desktopClaim),
+  finishDesktopOperation: imJsonOperation('/im/v1/pa/operations/:operation_ref/desktop/finish','POST',paOperationCard,desktopFinish),
   decideOperation: imJsonOperation('/im/v1/pa/operations/:operation_ref/decision','POST',paOperationCard,paDecision),
   state: imJsonOperation(base, 'GET', personalState),
   create: imJsonOperation(base, 'POST', personalState, createBody),

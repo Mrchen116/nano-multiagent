@@ -1,3 +1,4 @@
+import {desktopActions,desktopReceipt,desktopWorkspace} from './pa-desktop-operation.js';
 import {secretEnvelopeSchema,submissionSchema} from './node-secrets.js';
 import {gmailGrant,localPluginConfigSchema} from './event-sources.js';
 export { channelSecretAad, wechatSetupAad } from './channel-secrets.js';
@@ -374,6 +375,10 @@ export const nodeCommands = {
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),
   'node.setup.request':command('node.setup',setupInput,setup,{error_code:'setup_invalid',message:'Model setup is unavailable'}),
   'node.browser.request':command('node.browser',browserInput,browserReply,{error_code:'browser_invalid',message:'Browser pairing is unavailable'}),
+  'node.desktop.verify':command('node.desktop.verify.result',z.object({
+    owner_id:id,node_epoch:z.int().positive(),operation:z.enum(desktopActions),challenge:id,proof:id,
+    workspace:desktopWorkspace.optional(),receipt:desktopReceipt.optional(),claimed_at:z.int().nonnegative().optional(),
+  }),z.object({verified:z.boolean()}),{verified:false}),
   'node.desktop_control.ensure':command(
     'node.desktop_control.ensure.result',
     z.object({repair:z.boolean().optional()}),

@@ -86,6 +86,7 @@ const NODE_RPC_POLICIES = {
   'node.acp_workers.upsert.sealed': {...temporary,budget:cliProbe},
   'node.setup.request': {...temporary, budget: SETUP_ACTION_TIMEOUTS},
   'node.browser.request': ordinary,
+  'node.desktop.verify': ordinary,
   'node.desktop_control.ensure': control,
   'node.wechat.setup.request': ordinary,
   'node.wechat.setup.sealed.request': ordinary,
