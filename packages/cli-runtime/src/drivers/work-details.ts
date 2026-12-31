@@ -202,8 +202,16 @@ function extractCodexReasoning(item: CodexItem): string {
 /** Read v2 item variants. A terminal snapshot may contain items already delivered live. */
 export function codexItem(details: WorkerTurnDetails, item: CodexItem, completed: boolean) {
   const { id, type } = item;
-  if (type === 'agentMessage' || type === 'plan') {
-    if (completed && item.text) details.message(id, 'assistant', item.text);
+  if (type === 'plan') {
+    // Plans are activities, not replies. Never let them suppress a subsequent final answer.
+    if (completed && item.text) {
+      details.toolStart(id, 'plan', {});
+      details.toolEnd(id, 'plan', item.text, false);
+    }
+    return;
+  }
+  if (type === 'agentMessage') {
+    if (completed && item.text) details.message(item.phase === 'commentary' ? 'commentary:' + id : id, 'assistant', item.text);
     return;
   }
   if (type === 'reasoning') {

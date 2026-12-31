@@ -262,6 +262,7 @@ describe('Host tools/list', () => {
     expect(props('read_worker')).toMatchObject({
       action: { enum: ['list', 'summary', 'read'] },
       view: { enum: ['messages', 'activity'] },
+      item_id: { description: expect.stringMatching(/item\.evidence\.command_input.*item\.exit_code.*item\.duration_ms/) },
       limit: { maximum: 30 },
       text_offset: { minimum: 0 },
     });

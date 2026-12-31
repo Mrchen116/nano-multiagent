@@ -124,7 +124,8 @@ it('persists CLI worker history across confirmWork and restart, supports summary
   const longOutput = `Header api_key="secret_value_99999" ` + 'A'.repeat(5_200) + 'TAIL_MARKER';
   await launch1.onDetail('u1', { turnId: 't1', fact: { type: 'message', payload: { message_id: 'u1', role: 'user', text: 'Check why /v1/health timed out' } } });
   await launch1.onDetail('tc1', { turnId: 't1', fact: { type: 'tool_start', payload: { call_id: 'tc1', tool_name: 'commandExecution', arguments: { command: 'pytest tests/api.py' }, presentation: { summary: 'pytest tests/api.py' } } } });
-  await launch1.onDetail('tc1', { turnId: 't1', fact: { type: 'tool_end', payload: { call_id: 'tc1', tool_name: 'commandExecution', is_error: false, duration_ms: 420, presentation: { detail: { content: { output: longOutput, img: 'data:image/png;base64,AAAA' } } } } } });
+  const checkpoint = await manager.inspector.summary(rootA, w1.workerId);
+  await launch1.onDetail('tc1', { turnId: 't1', fact: { type: 'tool_end', payload: { call_id: 'tc1', tool_name: 'commandExecution', is_error: false, duration_ms: 420, exit_code: 0, presentation: { detail: { content: { output: longOutput, img: 'data:image/png;base64,AAAA' } } } } } });
   await launch1.onReport('perm-1', 'Codex declined bash. {"decision":"denied"}');
   await launch1.onDetail('t1-end', { turnId: 't1', fact: { type: 'turn_end', payload: { status: 'completed', usage: { total_tokens: 4500 } } } });
   // Duplicate turn_end replay must not double-count turnCount/totalTokens even after confirmWork.
@@ -172,6 +173,8 @@ it('persists CLI worker history across confirmWork and restart, supports summary
   const activity = await restarted.inspector.read(rootA, { workerId: w1.workerId, view: 'activity' });
   const toolItem = activity.items.find((item: any) => item.kind === 'tool') as any;
   expect(toolItem).toBeDefined();
+  const direct = await restarted.inspector.read(rootA, { workerId: w1.workerId, itemId: toolItem.item_id });
+  expect(direct).toMatchObject({ evidence: { command_input: 'pytest tests/api.py' }, exit_code: 0, duration_ms: 420 });
   expect(toolItem.truncated).toBe(true);
   expect(toolItem.redacted).toBe(true);
   expect(toolItem.text).not.toContain('secret_value_99999');
@@ -198,6 +201,7 @@ it('persists CLI worker history across confirmWork and restart, supports summary
   await launch1.onDetail('t2-end', { turnId: 't2', fact: { type: 'turn_end', payload: { status: 'failed', error: { message: longCliErr } } } });
   await launch1.onEnd('t2', 'failed', longCliErr);
   const failedSummary = await restarted.inspector.summary(rootA, w1.workerId);
+  expect(failedSummary.latest_error_turn_id).toBe('t2');
   expect(failedSummary.tokens_partial).toBe(true);
   expect(failedSummary.latest_error_truncated).toBe(true);
   expect(failedSummary.latest_error_total_chars).toBe(longCliErr.length);
@@ -206,6 +210,21 @@ it('persists CLI worker history across confirmWork and restart, supports summary
   expect(errTail.text).toContain('ERR_TAIL');
   const msgsAfterFail = await restarted.inspector.read(rootA, { workerId: w1.workerId, view: 'messages' });
   expect(msgsAfterFail.items.filter((item: any) => item.kind === 'system' && item.text.includes('Connection refused'))).toHaveLength(1);
+
+  const afterStart = await restarted.inspector.read(rootA, {
+    workerId: w1.workerId, view: 'activity', sinceCursor: checkpoint.activity_cursor, limit: 1,
+  });
+  expect(afterStart.items).toMatchObject([{ item_id: checkpoint.recent_activity[0]!.item_id, status: 'ok' }]);
+  expect(afterStart.has_more_changes).toBe(true);
+  const beforeReuse = (await restarted.inspector.summary(rootA, w1.workerId)).activity_cursor;
+  for (const turnId of ['t1', 't3']) {
+    await launch1.onDetail('tc1', { turnId, fact: { type: 'tool_start', payload: {
+      call_id: 'tc1', tool_name: 'commandExecution', arguments: { command: 'echo fresh' },
+    } } });
+  }
+  const reuse = await restarted.inspector.read(rootA, { workerId: w1.workerId, view: 'activity', sinceCursor: beforeReuse });
+  expect(reuse.items).toMatchObject([{ status: 'running', turn_id: 't3' }]);
+  expect(reuse.items[0]!.item_id).not.toBe(afterStart.items[0]!.item_id);
 
   // Agent permanent deletion cleans up history table too.
   await restarted.forget(new Set(['root-a']));

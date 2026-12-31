@@ -681,6 +681,7 @@ export default class NanoRuntime {
       const creds = ctx.get('nanoCredentials');
       return creds ? creds.redaction.redactJson(value).value : value;
     });
+    workers.inspector.presentCommand = toolViews.one;
     ctx.on('session/event', (session, event) => {
       if (event.type === 'turn/end' && session.header.origin === 'subagent' && session.isOwnSeq(event.seq)) {
         workers.captureDshUsageSync(session);

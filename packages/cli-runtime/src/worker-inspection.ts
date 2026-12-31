@@ -1,3 +1,7 @@
+import type { WorkerEvidence } from './worker-evidence.js';
+import { changeCursor, changePosition, changeStart, type ChangeClock } from './worker-changes.js';
+import { currentWork, visibleWork } from './worker-progress.js';
+export { internalWorkerTool, workerAnswer, WorkerWaits } from './worker-progress.js';
 import { readRequest } from './worker-read-tool.js';
 import type { WorkerRuntime } from '@nano/product-contracts';
 
@@ -16,6 +20,25 @@ export const READ_MESSAGES_ITEM_CAP = 2_400;
 export const READ_ACTIVITY_ITEM_CAP = 1_200;
 export const READ_SLICE_CHARS = 4_000;
 
+/** Scrub complete non-tool fields before a storage boundary can split a secret. */
+export function workerHistoryText(raw: string, redact?: (text: string) => string) {
+  const { text, redacted } = redactSecrets(sanitizeWorkerValue(redact?.(raw) ?? raw, Infinity));
+  const suffix = '… [storage limit reached]';
+  return {
+    ...(redacted || text !== raw || /\[redacted/i.test(text) ? { redacted: true } : {}),
+    ...(text.length > MAX_STORED_ENTRY_CHARS
+      ? { text: text.slice(0, MAX_STORED_ENTRY_CHARS - suffix.length) + suffix, storageTruncated: true }
+      : { text }),
+  };
+}
+
+/** Only coalesce an adjacent receipt of the same turn. A clipped prefix is not proof of equality. */
+export function sameWorkerReply(prior: WorkerHistoryEntry | undefined, entry: Omit<WorkerHistoryEntry, 'seq'>) {
+  return !!entry.final && entry.role === 'worker' && prior?.role === 'worker' &&
+    !!entry.turnId && entry.turnId === prior.turnId && !entry.storageTruncated && !prior.storageTruncated &&
+    prior.text.trim() === entry.text.trim();
+}
+
 export interface WorkerUsageSnapshot {
   turnCount: number;
   totalTokens?: number;
@@ -24,6 +47,11 @@ export interface WorkerUsageSnapshot {
 }
 
 export interface WorkerHistoryEntry {
+  previousTurn?: string;
+  turnId?: string;
+  final?: boolean;
+  threadInput?: boolean;
+  changeSeq?: number;
   seq: number;
   redacted?: boolean;
   storageTruncated?: boolean;
@@ -37,11 +65,15 @@ export interface WorkerHistoryEntry {
   status?: 'running' | 'ok' | 'error';
   summary?: string;
   text: string;
+  evidence?: WorkerEvidence;
+  outputState?: 'missing' | 'empty';
+  exitCode?: number;
   durationMs?: number;
   reasonCode?: string;
 }
 
 export interface WorkerHistoryRecord {
+  changeClock?: ChangeClock;
   rootId: string;
   nextSeq: number;
   truncatedBefore?: number;
@@ -49,6 +81,11 @@ export interface WorkerHistoryRecord {
 }
 
 export interface TraceItem {
+  previousTurn?: string;
+  turnId?: string;
+  final?: boolean;
+  threadInput?: boolean;
+  changeSeq?: number;
   item_id: string;
   seq: number;
   redacted?: boolean;
@@ -61,6 +98,10 @@ export interface TraceItem {
   status?: 'running' | 'ok' | 'error';
   summary?: string;
   text: string;
+  evidence?: WorkerEvidence;
+  output_state?: 'missing' | 'empty';
+  exit_code?: number;
+  readExitCode?: () => Promise<number | undefined>;
   duration_ms?: number;
   reason_code?: string;
   is_error?: boolean;
@@ -68,6 +109,7 @@ export interface TraceItem {
 
 /** Runtime-neutral snapshots supplied only by the owning root's adapter. */
 export interface InspectionWorker {
+  waitingFor?: 'parent' | 'approval' | 'dependencies';
   workerId: string;
   rootId: string;
   label: string;
@@ -231,13 +273,28 @@ function decodeCursor<T>(cursor: string): T {
   }
 }
 
+// Older DSH-hosted CLIs clipped at 16,000 code units and then appended an ellipsis.
+// A split token may be too short for the usual detectors, or lack a PEM end marker.
+function projectedText(entry: WorkerHistoryEntry) {
+  const raw = entry.text;
+  if (raw.length !== MAX_STORED_ENTRY_CHARS + 1 || !raw.endsWith('…')) return { text: raw };
+  const safe = redactSecrets(raw.slice(0, -1)).text;
+  const openKey = safe.search(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/);
+  let end = openKey < 0 ? safe.length : openKey;
+  if (openKey < 0) while (end && !/\s/.test(safe[end - 1]!)) end--;
+  return { text: safe.slice(0, end) + '[REDACTED]…', redacted: true, storageTruncated: true };
+}
+
 function projectCliHistory(record: WorkerHistoryRecord | undefined): {
   items: TraceItem[];
   historyTruncated: boolean;
+  changeClock?: ChangeClock;
 } {
   if (!record) return { items: [], historyTruncated: false };
   const items: TraceItem[] = record.entries.map((entry) => ({
     item_id: `cli:${entry.seq}`,
+    previousTurn: entry.previousTurn, turnId: entry.turnId, final: entry.final, threadInput: entry.threadInput,
+    changeSeq: entry.changeSeq,
     seq: entry.seq,
     ...(entry.storageTruncated ? { storageTruncated: true } : {}),
     ...(entry.redacted ? { redacted: true } : {}),
@@ -248,7 +305,10 @@ function projectCliHistory(record: WorkerHistoryRecord | undefined): {
     ...(entry.toolName ? { tool_name: entry.toolName } : {}),
     ...(entry.status ? { status: entry.status } : {}),
     ...(entry.summary ? { summary: entry.summary } : {}),
-    text: entry.text,
+    ...projectedText(entry),
+    ...(entry.evidence ? { evidence: entry.evidence } : {}),
+    ...(entry.outputState ? { output_state: entry.outputState } : {}),
+    ...(entry.exitCode !== undefined ? { exit_code: entry.exitCode } : {}),
     ...(entry.durationMs !== undefined ? { duration_ms: entry.durationMs } : {}),
     ...(entry.reasonCode ? { reason_code: entry.reasonCode } : {}),
     ...(entry.kind === 'system' &&
@@ -258,7 +318,10 @@ function projectCliHistory(record: WorkerHistoryRecord | undefined): {
       ? { is_error: true }
       : {}),
   }));
-  return { items, historyTruncated: Boolean(record.truncatedBefore && record.truncatedBefore > 0) };
+  return {
+    items, historyTruncated: Boolean(record.truncatedBefore),
+    changeClock: record.changeClock ?? { through: record.nextSeq - 1, evictedThrough: record.truncatedBefore ?? -1 },
+  };
 }
 
 /** Read-only cross-runtime inspector enforcing ownership, budgets, pagination, and redaction. */
@@ -279,6 +342,7 @@ export class WorkerInspection<Root extends { id: string }> {
       textOffset: input.text_offset,
       view: input.view,
       cursor: input.cursor,
+      sinceCursor: input.since_cursor,
       limit: input.limit,
     });
   }
@@ -301,6 +365,7 @@ export class WorkerInspection<Root extends { id: string }> {
     usage?: WorkerUsageSnapshot;
     updatedAt?: number;
     historyTruncated: boolean;
+    changeClock?: ChangeClock;
   }> {
     const record = await this.workers.getCliHistory(row.workerId);
     if (record && record.rootId !== root.id) throw new Error('Worker history not found');
@@ -403,14 +468,16 @@ export class WorkerInspection<Root extends { id: string }> {
   async summary(root: Root | undefined, workerId: string) {
     const owner = this.assertRoot(root);
     const row = await this.loadOwned(owner, workerId);
-    const trace = await this.loadTrace(owner, row);
+    const loaded = await this.loadTrace(owner, row);
+    const trace = { ...loaded, items: visibleWork(loaded.items) };
+    const work = currentWork(row, trace.items);
 
     const turnCount = trace.usage ? Math.max(trace.usage.turnCount, row.turnCount ?? 0) : (row.turnCount ?? 0);
     const totalTokens = trace.usage?.totalTokens ?? row.totalTokens;
     const tokensPartial = trace.usage ? trace.usage.tokensPartial : row.tokensPartial;
     const updatedAt = Math.max(row.updatedAt ?? 0, trace.updatedAt ?? 0) || undefined;
 
-    const activityItems = trace.items.filter(
+    const activityItems = work.scope.filter(
       (item) => item.kind === 'tool' || (item.kind === 'system' && item.is_error),
     );
     const redactWorker = (text: string) =>
@@ -419,6 +486,9 @@ export class WorkerInspection<Root extends { id: string }> {
       const rawSummary = item.kind === 'tool' ? (item.summary || item.tool_name || 'tool') : item.text;
       const safe = redactSecrets(redactWorker(rawSummary)).text;
       return {
+        item_id: item.item_id,
+        ...(item.evidence ? { has_evidence: true } : {}),
+        ...(item.turnId ? { turn_id: redactSecrets(redactWorker(item.turnId)).text } : {}),
         ...(item.time ? { time: item.time } : {}),
         tool_name: item.kind === 'tool' ? (item.tool_name ?? 'tool') : 'system',
         status: item.kind === 'tool' ? (item.status ?? 'ok') : 'error',
@@ -426,29 +496,17 @@ export class WorkerInspection<Root extends { id: string }> {
       };
     });
 
-    const latestReportItem =
-      trace.items.findLast((item) => item.kind === 'message' && item.role === 'worker' && item.via === 'report') ??
-      trace.items.findLast((item) => item.kind === 'message' && item.role === 'worker');
-    const latestErrorItem =
-      trace.items.findLast((item) => item.kind === 'system' && item.is_error) ??
-      trace.items.findLast((item) => item.kind === 'tool' && item.status === 'error');
-
-    const reportText = latestReportItem?.text || row.latestReport;
-    const reportFromItem = Boolean(latestReportItem?.text);
-    const errorItemCandidate =
-      row.state === 'failed' || row.state === 'interrupted'
-        ? latestErrorItem
-        : latestErrorItem?.kind === 'tool'
-          ? undefined
-          : latestErrorItem;
-    const errorText = errorItemCandidate?.text || row.latestError;
-    const errorFromItem = Boolean(errorItemCandidate?.text);
+    const latestReportItem = work.report;
+    const errorItemCandidate = work.error;
+    const reportText = latestReportItem?.text;
+    const errorText = errorItemCandidate?.text;
 
     const reportPreview = reportText ? previewText(redactWorker(reportText), SUMMARY_PREVIEW_CHARS) : undefined;
     const errorPreview = errorText ? previewText(redactWorker(errorText), SUMMARY_PREVIEW_CHARS) : undefined;
 
     return {
       worker_id: row.workerId,
+      activity_cursor: changeCursor(row, 'activity', trace),
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
       ...(row.runtimeDisplayName ? { runtime_display_name: row.runtimeDisplayName } : {}),
@@ -474,15 +532,29 @@ export class WorkerInspection<Root extends { id: string }> {
           }
         : {}),
       recent_activity: recentActivity,
+      work_state: work.state,
+      result_available: work.terminal,
+      ...(work.report?.turnId ? { latest_report_turn_id: redactSecrets(redactWorker(work.report.turnId)).text } : {}),
+      ...(work.error?.turnId ? { latest_error_turn_id: redactSecrets(redactWorker(work.error.turnId)).text } : {}),
+      ...(work.resultId ? { result_item_id: work.resultId } : {}),
+      ...(work.input ? {
+        current_assignment: {
+          item_id: work.input.item_id,
+          source: work.input.threadInput ? 'thread' : 'parent',
+          ...(work.input.time ? { time: work.input.time } : {}),
+          summary: singleLine(redactSecrets(redactWorker(work.input.text)).text, SUMMARY_ACTIVITY_CHARS),
+        },
+      } : { assignment_unknown: true }),
+      ...(latestReportItem ? { latest_report_item_id: latestReportItem.item_id } : {}),
+      ...(errorItemCandidate ? { latest_error_item_id: errorItemCandidate.item_id } : {}),
       ...(trace.historyTruncated ? { history_truncated: true } : {}),
       ...(reportPreview
         ? {
             latest_report: reportPreview.text,
-            ...(reportFromItem && reportPreview.truncated
+            ...(reportPreview.truncated
               ? {
                   latest_report_truncated: true,
                   latest_report_total_chars: reportPreview.totalChars,
-                  latest_report_item_id: latestReportItem!.item_id,
                 }
               : {}),
           }
@@ -490,11 +562,10 @@ export class WorkerInspection<Root extends { id: string }> {
       ...(errorPreview
         ? {
             latest_error: errorPreview.text,
-            ...(errorFromItem && errorPreview.truncated
+            ...(errorPreview.truncated
               ? {
                   latest_error_truncated: true,
                   latest_error_total_chars: errorPreview.totalChars,
-                  latest_error_item_id: errorItemCandidate!.item_id,
                 }
               : {}),
           }
@@ -510,13 +581,15 @@ export class WorkerInspection<Root extends { id: string }> {
       view?: 'messages' | 'activity';
       itemId?: string;
       textOffset?: number;
+      sinceCursor?: string;
       cursor?: string;
       limit?: number;
     },
   ) {
     const owner = this.assertRoot(root);
     const row = await this.loadOwned(owner, args.workerId);
-    const trace = await this.loadTrace(owner, row);
+    const loaded = await this.loadTrace(owner, row);
+    const trace = { ...loaded, items: visibleWork(loaded.items) };
     const redactAll = (rawText: string): { text: string; redacted: boolean } => {
       const workerSafe = this.workers.redactTextForWorker
         ? this.workers.redactTextForWorker(row.workerId, rawText)
@@ -525,6 +598,10 @@ export class WorkerInspection<Root extends { id: string }> {
       return { text: result.text, redacted: result.redacted || workerSafe !== rawText };
     };
 
+    if (args.sinceCursor !== undefined &&
+        (args.itemId !== undefined || args.cursor !== undefined || args.textOffset !== undefined)) {
+      throw new Error('since_cursor cannot be combined with cursor, item_id or text_offset');
+    }
     if (args.itemId !== undefined) {
       if (args.cursor !== undefined || args.limit !== undefined) {
         throw new Error('item_id cannot be combined with cursor or limit');
@@ -539,17 +616,27 @@ export class WorkerInspection<Root extends { id: string }> {
       }
       const { text: safe, redacted } = redactAll(target.text);
       const totalChars = safe.length;
-      const slice = safe.slice(offset, offset + READ_SLICE_CHARS);
+      const evidence = offset === 0 ? target.evidence : undefined;
+      const exitCode = target.exit_code ?? await target.readExitCode?.();
+      const available = READ_SLICE_CHARS - (evidence ? JSON.stringify(evidence).length : 0);
+      const slice = safe.slice(offset, offset + Math.max(1, available));
       const nextOffset = offset + slice.length < totalChars ? offset + slice.length : undefined;
 
       return {
         worker_id: row.workerId,
         item_id: target.item_id,
+        ...(target.assignment_id ? { assignment_id: target.assignment_id } : {}),
+        ...(target.turnId ? { turn_id: redactAll(target.turnId).text } : {}),
         kind: target.kind,
         ...(target.role ? { role: target.role } : {}),
         ...(target.via ? { via: target.via } : {}),
         ...(target.tool_name ? { tool_name: target.tool_name } : {}),
-        ...(target.status ? { status: target.status } : {}),
+        ...(evidence ? { evidence } : {}),
+        ...(target.output_state ? { output_state: target.output_state } : {}),
+        ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+        ...(target.duration_ms !== undefined ? { duration_ms: target.duration_ms } : {}),
+        ...(target.reason_code ? { reason_code: target.reason_code } : {}),
+        ...(target.status ? { status: exitCode !== undefined && exitCode !== 0 ? 'error' : target.status } : {}),
         ...(target.time ? { time: target.time } : {}),
         text: slice,
         text_offset: offset,
@@ -584,18 +671,19 @@ export class WorkerInspection<Root extends { id: string }> {
       beforeSeq = parsed.before_seq;
     }
 
+    const since = args.sinceCursor === undefined ? undefined : changeStart(row, view, trace, args.sinceCursor);
     const eligible = trace.items.filter(
       (item) =>
-        item.seq < beforeSeq &&
+        item.seq < beforeSeq && (since === undefined || changePosition(item) > since) &&
         (view === 'activity' || item.kind === 'message' || item.kind === 'system'),
     );
 
-    const selectedReversed: Record<string, unknown>[] = [];
+    if (since !== undefined) eligible.sort((a, b) => changePosition(a) - changePosition(b));
+    else eligible.reverse();
+    const items: Record<string, unknown>[] = [];
     let usedChars = 0;
-    let oldestSelectedSeq: number | undefined;
-
-    for (let i = eligible.length - 1; i >= 0 && selectedReversed.length < limit; i--) {
-      const raw = eligible[i]!;
+    for (const raw of eligible) {
+      if (items.length >= limit) break;
       const { text: safeText, redacted: textRedacted } = redactAll(raw.text);
       const safeSummary = raw.summary ? redactAll(raw.summary) : undefined;
       const redacted = raw.redacted || textRedacted || Boolean(safeSummary?.redacted);
@@ -604,12 +692,13 @@ export class WorkerInspection<Root extends { id: string }> {
       const shownText = truncated ? safeText.slice(0, itemCap) : safeText;
       const itemCost = shownText.length + (safeSummary?.text.length ?? 0) + 120;
 
-      if (selectedReversed.length > 0 && usedChars + itemCost > budget) break;
+      if (items.length > 0 && usedChars + itemCost > budget) break;
       usedChars += itemCost;
-      oldestSelectedSeq = raw.seq;
 
-      selectedReversed.push({
+      items.push({
         item_id: raw.item_id,
+        ...(raw.assignment_id ? { assignment_id: raw.assignment_id } : {}),
+        ...(raw.turnId ? { turn_id: redactAll(raw.turnId).text } : {}),
         seq: raw.seq,
         ...(raw.time ? { time: raw.time } : {}),
         kind: raw.kind,
@@ -620,6 +709,9 @@ export class WorkerInspection<Root extends { id: string }> {
         ...(safeSummary ? { summary: singleLine(safeSummary.text, SUMMARY_ACTIVITY_CHARS) } : {}),
         text: shownText,
         ...(raw.storageTruncated ? { storage_truncated: true } : {}),
+        ...(raw.evidence ? { has_evidence: true } : {}),
+        ...(raw.output_state ? { output_state: raw.output_state } : {}),
+        ...(raw.exit_code !== undefined ? { exit_code: raw.exit_code } : {}),
         ...(raw.duration_ms !== undefined ? { duration_ms: raw.duration_ms } : {}),
         ...(raw.reason_code ? { reason_code: raw.reason_code } : {}),
         ...(truncated ? { truncated: true, next_text_offset: itemCap, total_chars: totalChars } : {}),
@@ -627,8 +719,9 @@ export class WorkerInspection<Root extends { id: string }> {
       });
     }
 
-    const items = selectedReversed.reverse();
-    const hasOlder = oldestSelectedSeq !== undefined && eligible.some((item) => item.seq < oldestSelectedSeq!);
+    const last = eligible[items.length - 1];
+    const more = eligible.length > items.length;
+    if (since === undefined) items.reverse();
 
     return {
       worker_id: row.workerId,
@@ -642,9 +735,12 @@ export class WorkerInspection<Root extends { id: string }> {
       state: row.state,
       view,
       items,
-      ...(hasOlder && oldestSelectedSeq !== undefined
-        ? { next_cursor: encodeCursor({ before_seq: oldestSelectedSeq, view }) }
+      ...(since === undefined && more && last
+        ? { next_cursor: encodeCursor({ before_seq: last.seq, view }) }
         : {}),
+      ...(!args.cursor ? { since_cursor: changeCursor(row, view, trace,
+        since !== undefined && more && last ? changePosition(last) : undefined) } : {}),
+      ...(since !== undefined ? { has_more_changes: more } : {}),
       ...(trace.historyTruncated ? { history_truncated: true } : {}),
     };
   }
