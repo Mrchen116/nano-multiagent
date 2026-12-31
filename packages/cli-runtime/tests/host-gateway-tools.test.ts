@@ -288,6 +288,7 @@ describe('Host tools/list', () => {
       expect.arrayContaining(['set_enabled', 'reconnect']),
     );
 
+    (pa.turn.ownerRequestRefs as Set<string>).add('msg_1');
     const outcome = await pa.call('node_management', {
       action: 'upsert_acp_worker',
       node_id: 'node-1',

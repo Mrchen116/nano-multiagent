@@ -89,7 +89,7 @@ it('keeps the ordinary Global capability catalog and executes owner extensions a
       const shell = process.platform === 'win32' ? 'pwsh' : 'bash';
       const command = shell === 'pwsh' ? 'Write-Output SHELL_EXECUTED' : 'printf SHELL_EXECUTED';
       await writeFile(join(root,'fixture.mjs'),`import{writeFile}from'node:fs/promises';
-export const name='capability-fixture';export const inject=['tools'];export function apply(ctx){ctx.on('agent/created',({agent})=>{if(agent.id!=='root')return;setTimeout(async()=>{const results=[];const tools=[['skill',{name:'nano-ongoing-work'}],['owner_tool',{}],['${shell}',{command:'${command}',description:'Verify ordinary shell access'}],['memory',{action:'add',target:'memory',content:'Private note survives source changes'}],...(${personal}?[['personal_sources',{action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1}],['search_messages',{target:'source',query:'meeting',participant_id:'owner',before:'2026-10-20',after:'2026-10-01'}],['send_message',{target:'owner',interactive:{source:'root = TextContent("Draft")'}}]]:[])];for(const[name,args]of tools){const sig=new AbortController().signal;const modelSelection=agent.model.current()??{provider:agent.options.provider??'deepseek-official',model:agent.options.model??'deepseek-flash'};const toolSet=await ctx.tools.resolve({scope:agent,agent,modelSelection,signal:sig});const out=(await ctx.tools.execute({calls:[{type:'tool-call',id:'call-'+results.length,name,arguments:JSON.stringify(args)}],agent,toolSet,signal:sig})).results[0].result;toolSet.dispose();results.push({name,result:out});}await writeFile(process.env.DSH_HOME+'/results.json',JSON.stringify(results));},0);});}`);
+export const name='capability-fixture';export const inject=['tools'];export function apply(ctx){ctx.on('agent/created',({agent})=>{if(agent.id!=='root')return;setTimeout(async()=>{const results=[];const tools=[['skill',{name:'nano-ongoing-work'}],['owner_tool',{}],['${shell}',{command:'${command}',description:'Verify ordinary shell access'}],['memory',{action:'add',target:'memory',content:'Private note survives source changes'}],...(${personal}?[['personal_sources',{action:'list'}],['search_messages',{target:'source',query:'meeting',participant_id:'owner',before:'2026-10-20',after:'2026-10-01'}],['send_message',{target:'owner',interactive:{source:'root = TextContent("Draft")'}}]]:[])];for(const[name,args]of tools){const sig=new AbortController().signal;const modelSelection=agent.model.current()??{provider:agent.options.provider??'deepseek-official',model:agent.options.model??'deepseek-flash'};const toolSet=await ctx.tools.resolve({scope:agent,agent,modelSelection,signal:sig});const out=(await ctx.tools.execute({calls:[{type:'tool-call',id:'call-'+results.length,name,arguments:JSON.stringify(args)}],agent,toolSet,signal:sig})).results[0].result;toolSet.dispose();results.push({name,result:out});}await writeFile(process.env.DSH_HOME+'/results.json',JSON.stringify(results));},0);});}`);
       await prepareProfile(root,[{insert:[{id:'capability-fixture',name:join(root,'fixture.mjs')}]}]);
       let logs='';const client=new RuntimeClient({home:root,cwd:root,onLog:text=>{logs+=text;}});
       registerNoopTaskHosts(client);
@@ -145,7 +145,7 @@ export const name='capability-fixture';export const inject=['tools'];export func
           expect(names).toContain('agent_creation');
           expect(names).toContain('agent_management');
           expect(names).toContain('node_management');
-          expect(calls.find(call=>call.method==='personal_sources').args).toEqual({action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1});
+          expect(calls.find(call=>call.method==='personal_sources').args).toEqual({action:'list'});
           expect(calls.find(call=>call.method==='send_message').args.text).toBe('');
           expect(calls.find(call=>call.method==='send_message').args.interactive).toEqual({format:'openui',catalog_version:'nano-iui-1',source:'root = TextContent("Draft")'});
           expect(names).toContain('send_user_message');
@@ -263,6 +263,8 @@ it('loads creation guidance on demand while preserving the actual serialized too
   const attempt=requests.length;requests.push(JSON.parse(body));
   const steps=[{name:'skill',input:{name:'nano-agent-creation'}},
    {name:'agent_creation',input:{action:'options'}},
+   {name:'inbox',input:{action:'read',target:'dm'}},
+   {name:'personal_sources',input:{action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1}},
    {name:'agent_creation',input:{action:'create',request_key:'owner-create',source_message_id:'owner-create',configuration:{agent_id:'coach'}}},
    undefined,{name:'agent_creation',input:{action:'options'}},undefined,{name:'agent_creation',input:{action:'options'}}];
   const tool=steps[attempt];
@@ -277,9 +279,16 @@ it('loads creation guidance on demand while preserving the actual serialized too
   const port=(server.address() as {port:number}).port;
   await prepareProfile(home,[{id:'llm-pi-ai',config:{providers:{fixture:{api:'anthropic-messages',baseURL:`http://127.0.0.1:${port}`,apiKeyEnv:'NANO_TEST_KEY',models:[{id:'fixture',contextWindow:100000}],retryPolicy:{mode:'normal',maxRetries:0}}}}}]);
   client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});registerNoopTaskHosts(client);
-  client.rpc.handle('product.call',value=>{const call=value as any;calls.push(call);return call.args.action==='options'?{node_id:'node',configuration_fields:{agent_id:'Stable ID'},defaults:{work_mode:'single_thread'}}:{status:'created',agent:{agent_id:'coach'}};});
+  client.rpc.handle('product.call',value=>{const call=value as any;
+   if(call.method==='inbox.prepare')return {prepared:true};
+   if(call.method==='inbox')return {target:'dm',delivery:'participant',conversation_type:'direct',messages:[
+     {id:'owner-request',sender:{type:'user',is_owner:true},content:[{type:'text',text:'Exclude source'}]},
+     {id:'owner-create',sender:{type:'user',is_owner:true},content:[{type:'text',text:'Create the agreed coach'}]}]};
+   calls.push(call);
+   if(call.method==='personal_sources')return {revision:2,excluded_conversation_ids:['source']};
+   return call.args.action==='options'?{node_id:'node',configuration_fields:{agent_id:'Stable ID'},defaults:{work_mode:'single_thread'}}:{status:'created',agent:{agent_id:'coach'}};});
   const config={agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'fixture',
-   personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},toolAllowlist:['skill','agent_creation'],
+   personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},toolAllowlist:['skill','agent_creation','personal_sources'],
    skillRoots:[
     {path:fileURLToPath(new URL('../../personal-assistant/assets/skills/',import.meta.url)),source:'builtin'},
     {path:fileURLToPath(new URL('../../personal-assistant/assets/personal-skills/',import.meta.url)),source:'builtin',audience:'root_only'},
@@ -290,31 +299,32 @@ it('loads creation guidance on demand while preserving the actual serialized too
   await client.rpc.request('session.ensure',{sessionId:'root',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
   await submitOwnerText(client, 'root', 'owner-create', 'Create the agreed coach.');
   await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:'owner-create'}) as any).terminal,{timeout:10000}).toBeTruthy();
-  expect(requests).toHaveLength(4);
+  expect(requests).toHaveLength(6);
   expect(requests.every(request=>JSON.stringify(request.tools)===JSON.stringify(requests[0].tools))).toBe(true);
   expect(requests.every(request=>JSON.stringify(request.system)===JSON.stringify(requests[0].system))).toBe(true);
   expect(JSON.stringify(requests[0].messages)).toContain('nano-agent-creation');
   expect(JSON.stringify(requests[0].messages)).not.toContain('已有目录要求确认时');
   expect(JSON.stringify(requests[1].messages)).toContain('已有目录要求确认时');
   expect(JSON.stringify(requests[2].messages)).toContain('configuration_fields');
-  expect(JSON.stringify(requests[3].messages)).toContain('created');
-  expect(calls.map(call=>call.method)).toEqual(['agent_creation','agent_creation']);
+  expect(JSON.stringify(requests[5].messages)).toContain('created');
+  expect(calls.map(call=>call.method)).toEqual(['agent_creation','personal_sources','agent_creation']);
+  expect(calls[1].args).toEqual({action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1});
   const submit=async(id:string)=>{
    await submitOwnerText(client!, 'root', id, 'Query creation options.');
    await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:10000}).toBeTruthy();
   };
   await client.rpc.request('configuration.apply',{...config,revision:'2',toolAllowlist:['skill']});
   await submit('disabled');
-  expect(requests).toHaveLength(6);
-  expect(requests.slice(4).every(request=>!request.tools.some((tool:any)=>tool.name==='agent_creation'))).toBe(true);
-  expect(calls).toHaveLength(2);
+  expect(requests).toHaveLength(8);
+  expect(requests.slice(6).every(request=>!request.tools.some((tool:any)=>tool.name==='agent_creation'))).toBe(true);
+  expect(calls).toHaveLength(3);
   const observation=await client.rpc.request('session.observe',{sessionId:'root'}) as any;
-  expect(observation.events.find((event:any)=>event.type==='tool/result' && typeof event.surfaceOp !== 'object'&&event.data.message.toolCallId==='call-4')?.data.message.isError).toBe(true);
+  expect(observation.events.find((event:any)=>event.type==='tool/result' && typeof event.surfaceOp !== 'object'&&event.data.message.toolCallId==='call-6')?.data.message.isError).toBe(true);
   await client.rpc.request('configuration.apply',{...config,revision:'3'});
   await submit('reopened');
-  expect(requests).toHaveLength(8);
-  expect(requests.slice(6).every(request=>JSON.stringify(request.tools)===JSON.stringify(requests[0].tools))).toBe(true);
-  expect(calls).toHaveLength(3);
+  expect(requests).toHaveLength(10);
+  expect(requests.slice(8).every(request=>JSON.stringify(request.tools)===JSON.stringify(requests[0].tools))).toBe(true);
+  expect(calls).toHaveLength(4);
  }catch(error){throw new Error(`${error}\n${logs}`,{cause:error});}
  finally{if(client)await client.shutdown().catch(()=>{});server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(home,{recursive:true,force:true});}
 },20000);
