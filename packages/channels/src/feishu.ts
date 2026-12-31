@@ -1,7 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import https from 'node:https';
 import { extname } from 'node:path';
-import { Client, WSClient, EventDispatcher } from '@larksuiteoapi/node-sdk';
+import {
+  Client,
+  WSClient,
+  EventDispatcher,
+  defaultHttpInstance,
+  type HttpInstance,
+  type HttpRequestOptions,
+} from '@larksuiteoapi/node-sdk';
 import { RelayDeliveryError } from './delivery-error.js';
 import { sanitizeExternalFileName } from './file-name.js';
 
@@ -12,6 +20,46 @@ export const FEISHU_FILE_TIMEOUT_MS = 60_000;
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const FEISHU_PERMISSION_DENIED_CODES = new Set([99991672, 99991679, 230027]);
+
+interface ScopedHttpTimeout {
+  signal: AbortSignal;
+  timeoutMs: number;
+}
+
+const scopedHttpTimeout = new AsyncLocalStorage<ScopedHttpTimeout>();
+
+/** Wrap the SDK's default HTTP client so media upload/download calls enforce per-call timeout and abort signals. */
+function createTimedFeishuHttpInstance(): HttpInstance {
+  // The SDK installs a response interceptor on `defaultHttpInstance` that unwraps AxiosResponse to `R`.
+  const base = defaultHttpInstance as unknown as HttpInstance;
+  const applyScope = <D>(opts?: HttpRequestOptions<D>): HttpRequestOptions<D> & { signal?: AbortSignal } => {
+    const scope = scopedHttpTimeout.getStore();
+    if (!scope) return opts ?? {};
+    return {
+      ...(opts ?? {}),
+      timeout: scope.timeoutMs,
+      signal: scope.signal,
+    };
+  };
+  return {
+    request: <T = unknown, R = T, D = unknown>(opts: HttpRequestOptions<D>) =>
+      base.request<T, R, D>(applyScope(opts)),
+    get: <T = unknown, R = T, D = unknown>(url: string, opts?: HttpRequestOptions<D>) =>
+      base.get<T, R, D>(url, applyScope(opts)),
+    delete: <T = unknown, R = T, D = unknown>(url: string, opts?: HttpRequestOptions<D>) =>
+      base.delete<T, R, D>(url, applyScope(opts)),
+    head: <T = unknown, R = T, D = unknown>(url: string, opts?: HttpRequestOptions<D>) =>
+      base.head<T, R, D>(url, applyScope(opts)),
+    options: <T = unknown, R = T, D = unknown>(url: string, opts?: HttpRequestOptions<D>) =>
+      base.options<T, R, D>(url, applyScope(opts)),
+    post: <T = unknown, R = T, D = unknown>(url: string, data?: D, opts?: HttpRequestOptions<D>) =>
+      base.post<T, R, D>(url, data, applyScope(opts)),
+    put: <T = unknown, R = T, D = unknown>(url: string, data?: D, opts?: HttpRequestOptions<D>) =>
+      base.put<T, R, D>(url, data, applyScope(opts)),
+    patch: <T = unknown, R = T, D = unknown>(url: string, data?: D, opts?: HttpRequestOptions<D>) =>
+      base.patch<T, R, D>(url, data, applyScope(opts)),
+  };
+}
 
 export type FeishuDiagnosticCheck = {
   check_id: string;
@@ -68,9 +116,15 @@ export class FeishuPermissionError extends RelayDeliveryError {
   }
 }
 
-/** Deterministic pre-admission file error (empty or >25 MiB) for Feishu inbound files. */
+export type FeishuMediaValidationCode =
+  | 'feishu_file_empty'
+  | 'feishu_file_too_large'
+  | 'feishu_image_empty'
+  | 'feishu_image_too_large';
+
+/** Deterministic pre-admission media error (empty or oversized) for Feishu inbound files and images. */
 export class FeishuFileValidationError extends Error {
-  constructor(message: string, readonly code: 'feishu_file_empty' | 'feishu_file_too_large') {
+  constructor(message: string, readonly code: FeishuMediaValidationCode) {
     super(message);
     this.name = 'FeishuFileValidationError';
   }
@@ -205,7 +259,7 @@ export class FeishuConnection {
     // SDK error objects may include HTTP credentials. Only bounded product errors leave this adapter.
     const logger = { error: () => options.onError(new Error('Feishu SDK transport error')), warn() {}, info() {}, debug() {}, trace() {} };
     const common = { appId: config.appId, appSecret: config.appSecret, domain: config.domain ?? 'https://open.feishu.cn', logger };
-    this.client = new Client(common);
+    this.client = new Client({ ...common, httpInstance: createTimedFeishuHttpInstance() });
     this.dispatcher = new EventDispatcher({ logger });
     this.socket = new WSClient({ ...common, agent: https.globalAgent, handshakeTimeoutMs: 10000,
       onReady: () => this.emitStatus('ready'), onReconnected: () => this.emitStatus('ready'),
@@ -314,10 +368,16 @@ export class FeishuConnection {
     const uploadedFileKeys: string[] = [];
 
     // Phase 1: upload all media before creating any chat message so upload failures remain deterministic `not-sent`.
+    const imageUploadTimeoutMs = this.options.imageTimeoutMs ?? FEISHU_IMAGE_TIMEOUT_MS;
+    const fileUploadTimeoutMs = this.options.fileTimeoutMs ?? FEISHU_FILE_TIMEOUT_MS;
     try {
       if (willSendBody) {
         rendered = await renderFeishuImages(text, async data => {
-          const uploaded = await this.callResource(() => this.client.im.v1.image.create({ data: { image_type: 'message', image: data } }));
+          const uploaded = await this.callUploadResource(
+            () => this.client.im.v1.image.create({ data: { image_type: 'message', image: data } }),
+            imageUploadTimeoutMs,
+            'image',
+          );
           if (!uploaded?.image_key) throw new RelayDeliveryError('Feishu returned no image identity', 'not-sent', 'feishu_upload_failed');
           this.markResourceScopeRecovered();
           return uploaded.image_key;
@@ -329,7 +389,11 @@ export class FeishuConnection {
         }
       }
       for (const img of images ?? []) {
-        const uploaded = await this.callResource(() => this.client.im.v1.image.create({ data: { image_type: 'message', image: img.data } }));
+        const uploaded = await this.callUploadResource(
+          () => this.client.im.v1.image.create({ data: { image_type: 'message', image: img.data } }),
+          imageUploadTimeoutMs,
+          'image',
+        );
         if (!uploaded?.image_key) throw new RelayDeliveryError('Feishu returned no image identity', 'not-sent', 'feishu_upload_failed');
         this.markResourceScopeRecovered();
         uploadedImageKeys.push(uploaded.image_key);
@@ -340,13 +404,17 @@ export class FeishuConnection {
           throw new RelayDeliveryError(`File exceeds ${FEISHU_FILE_MAX_BYTES} bytes`, 'not-sent', 'feishu_file_too_large');
         }
         const fileType = resolveFeishuFileType(file.fileName, file.mediaType);
-        const uploaded = await this.callResource(() => this.client.im.v1.file.create({
-          data: {
-            file_type: fileType,
-            file_name: file.fileName,
-            file: file.data,
-          },
-        }));
+        const uploaded = await this.callUploadResource(
+          () => this.client.im.v1.file.create({
+            data: {
+              file_type: fileType,
+              file_name: file.fileName,
+              file: file.data,
+            },
+          }),
+          fileUploadTimeoutMs,
+          'file',
+        );
         if (!uploaded?.file_key) throw new RelayDeliveryError('Feishu returned no file identity', 'not-sent', 'feishu_upload_failed');
         this.markResourceScopeRecovered();
         uploadedFileKeys.push(uploaded.file_key);
@@ -444,57 +512,104 @@ export class FeishuConnection {
     fallbackMediaType: string,
   ): Promise<{ data: Buffer; mediaType: string }> {
     const label = resourceType === 'file' ? 'file' : 'image';
+    const controller = new AbortController();
     let stream: (AsyncIterable<Uint8Array | Buffer> & { destroy?: (error?: Error) => void }) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeoutError = () => new Error(`Feishu ${label} download timed out after ${timeoutMs}ms`);
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        const error = new Error(`Feishu ${label} download timed out after ${timeoutMs}ms`);
+        timedOut = true;
+        const error = timeoutError();
+        controller.abort(error);
         stream?.destroy?.(error);
         reject(error);
       }, timeoutMs);
       timer.unref?.();
     });
-    try {
-      const downloaded = await Promise.race([
-        (async () => {
-          const result = await this.callResource(() =>
-            this.client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: key }, params: { type: resourceType } }),
+    const downloadTask = scopedHttpTimeout.run({ signal: controller.signal, timeoutMs }, async () => {
+      const result = await this.callResource(() =>
+        this.client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: key }, params: { type: resourceType } }),
+      );
+      const declaredLength = Number(result.headers?.['content-length']);
+      stream = result.getReadableStream() as typeof stream;
+      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+        stream?.destroy?.();
+        throw new FeishuFileValidationError(
+          `Feishu ${label} exceeds ${maxBytes} bytes`,
+          resourceType === 'file' ? 'feishu_file_too_large' : 'feishu_image_too_large',
+        );
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      for await (const chunk of stream!) {
+        const buf = Buffer.from(chunk);
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxBytes) {
+          stream?.destroy?.();
+          throw new FeishuFileValidationError(
+            `Feishu ${label} exceeds ${maxBytes} bytes`,
+            resourceType === 'file' ? 'feishu_file_too_large' : 'feishu_image_too_large',
           );
-          const declaredLength = Number(result.headers?.['content-length']);
-          stream = result.getReadableStream() as typeof stream;
-          if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-            stream?.destroy?.();
-            if (resourceType === 'file') {
-              throw new FeishuFileValidationError(`Feishu file exceeds ${maxBytes} bytes`, 'feishu_file_too_large');
-            }
-            throw new Error(`Feishu image exceeds ${maxBytes} bytes`);
-          }
-          const chunks: Buffer[] = [];
-          let totalBytes = 0;
-          for await (const chunk of stream!) {
-            const buf = Buffer.from(chunk);
-            totalBytes += buf.byteLength;
-            if (totalBytes > maxBytes) {
-              stream?.destroy?.();
-              if (resourceType === 'file') {
-                throw new FeishuFileValidationError(`Feishu file exceeds ${maxBytes} bytes`, 'feishu_file_too_large');
-              }
-              throw new Error(`Feishu image exceeds ${maxBytes} bytes`);
-            }
-            chunks.push(buf);
-          }
-          if (resourceType === 'file' && totalBytes === 0) {
-            throw new FeishuFileValidationError('Feishu file is empty (0 bytes)', 'feishu_file_empty');
-          }
-          return {
-            data: Buffer.concat(chunks, totalBytes),
-            mediaType: String(result.headers?.['content-type'] ?? fallbackMediaType).split(';')[0]!.trim() || fallbackMediaType,
-          };
-        })(),
-        timeoutPromise,
-      ]);
+        }
+        chunks.push(buf);
+      }
+      if (totalBytes === 0) {
+        throw new FeishuFileValidationError(
+          `Feishu ${label} is empty (0 bytes)`,
+          resourceType === 'file' ? 'feishu_file_empty' : 'feishu_image_empty',
+        );
+      }
+      return {
+        data: Buffer.concat(chunks, totalBytes),
+        mediaType: String(result.headers?.['content-type'] ?? fallbackMediaType).split(';')[0]!.trim() || fallbackMediaType,
+      };
+    });
+    // Prevent late abort rejections after timeout wins the race from becoming unhandled rejections.
+    downloadTask.catch(() => {});
+    try {
+      const downloaded = await Promise.race([downloadTask, timeoutPromise]);
       this.markResourceScopeRecovered();
       return downloaded;
+    } catch (error) {
+      if (timedOut || controller.signal.aborted) {
+        throw timeoutError();
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Run a Phase 1 media upload with an explicit timeout and abort signal; timeout is deterministic `not-sent`. */
+  private async callUploadResource<T>(
+    operation: () => Promise<T>,
+    timeoutMs: number,
+    label: 'image' | 'file',
+  ): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeoutError = () =>
+      new RelayDeliveryError(`Feishu ${label} upload timed out after ${timeoutMs}ms`, 'not-sent', 'feishu_upload_timeout');
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        const error = timeoutError();
+        controller.abort(error);
+        reject(error);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const uploadTask = scopedHttpTimeout.run({ signal: controller.signal, timeoutMs }, () => this.callResource(operation));
+    uploadTask.catch(() => {});
+    try {
+      return await Promise.race([uploadTask, timeoutPromise]);
+    } catch (error) {
+      if (timedOut || controller.signal.aborted) {
+        throw timeoutError();
+      }
+      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }

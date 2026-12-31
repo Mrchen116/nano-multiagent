@@ -497,22 +497,35 @@ export class ExternalChannels {
       void Promise.resolve(connection.setTyping(chat.chatId, true)).catch(this.options.onError);
     }
 
-    // Refresh scope_skipped before downloading any external media so skipped/history-only messages never leak errors or waste bandwidth.
+    // Refresh scope_skipped before downloading any external media so skipped messages never leak errors or waste bandwidth.
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
-    const skipFileDownload = Boolean(row.input.metadata.scope_skipped || row.message.contextOnly);
+    const scopeSkipped = Boolean(row.input.metadata.scope_skipped);
+    const contextOnly = Boolean(row.message.contextOnly);
 
     // Persist actual image/file bytes before admitting the input so restart never changes its content.
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
-        if (!this.state.imageMeta(url, chat.agentId)) {
+        if (this.state.imageMeta(url, chat.agentId)) continue;
+        if (scopeSkipped) continue;
+        try {
           const image = await connection.image(row.message.messageId, part.key);
           this.state.saveImage(url, chat.agentId, image.data, image.mediaType, part.fileName, id);
+        } catch (error) {
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'image', part.fileName);
+          if (!deterministicMessage) throw error;
+          if (contextOnly) {
+            // Historical group images that fail deterministically degrade quietly without blocking admission or spamming the group.
+            this.options.onError(error);
+            continue;
+          }
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
+          return;
         }
       } else if (part.type === 'file') {
         const url = `${id}:${part.key}`;
         if (this.state.imageMeta(url, chat.agentId)) continue;
-        if (skipFileDownload || !connection.file) continue;
+        if (scopeSkipped || contextOnly || !connection.file) continue;
         try {
           const downloaded = await connection.file(row.message.messageId, part.key);
           let resolvedMime = downloaded.mediaType && downloaded.mediaType !== 'application/octet-stream'
@@ -523,9 +536,9 @@ export class ExternalChannels {
           }
           this.state.saveImage(url, chat.agentId, downloaded.data, resolvedMime, part.fileName, id);
         } catch (error) {
-          const deterministicMessage = formatDeterministicInboundFileError(error, part.fileName);
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'file', part.fileName);
           if (!deterministicMessage) throw error;
-          await this.reportInboundFileFailure(row, chat, deterministicMessage);
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
           return;
         }
       }
@@ -695,17 +708,25 @@ export class ExternalChannels {
     return { url, content_type: finalMime, file_name: name };
   }
 
-  private async reportInboundFileFailure(row: ExternalInbound, chat: ExternalChat, reason: string): Promise<void> {
+  private async reportInboundMediaFailure(row: ExternalInbound, chat: ExternalChat, reason: string): Promise<void> {
     const noticeOp = `inbound-file-error:${row.id}`;
     const revision = row.input.lifecycle_revision ?? 1;
-    // Strip undownloaded file attachments and record a human-readable inbound placeholder so the shadow history stays coherent.
+    // Strip undownloaded media attachments and record a human-readable inbound placeholder so the shadow history stays coherent.
     const fileNames = row.message.parts
       .filter((part): part is Extract<typeof part, { type: 'file' }> => part.type === 'file')
       .map(part => part.fileName);
+    const hasImages = row.message.parts.some(part => part.type === 'image');
     row.input.message.attachments = [];
     if (!row.input.message.content.trim()) {
-      row.input.message.content = fileNames.length ? fileNames.map(name => `[文件: ${name}]`).join(' ') : '[文件]';
+      row.input.message.content = fileNames.length
+        ? fileNames.map(name => `[文件: ${name}]`).join(' ')
+        : hasImages
+          ? '[图片]'
+          : '[附件]';
     }
+    // Gateway terminally handled this failed inbound message; mark scope_skipped so IM shadow mirroring never extra-wakes PA.
+    row.input.metadata.scope_skipped = true;
+    this.state.deleteInboundStagingImages(row.id);
     this.state.updateInput(row.id, row.message, row.input);
     this.state.accept(row.id);
 
@@ -1877,15 +1898,22 @@ function stripLocalPaths(attachments: ReadonlyArray<ChatAttachment & { local_pat
   return attachments.map(stripLocalPath);
 }
 
-function formatDeterministicInboundFileError(error: unknown, fileName: string): string | undefined {
+function formatDeterministicInboundMediaError(error: unknown, kind: 'image' | 'file', fileName?: string): string | undefined {
   if (error instanceof FeishuPermissionError) {
-    return `无法接收文件「${fileName}」：飞书应用缺少 ${error.scope}（获取与上传图片或文件资源）权限，请在飞书开放平台开通并重新发布应用后再试。`;
+    const label = kind === 'file' ? `文件「${fileName ?? '文件'}」` : '图片';
+    return `无法接收${label}：飞书应用缺少 ${error.scope}（获取与上传图片或文件资源）权限，请在飞书开放平台开通并重新发布应用后再试。`;
   }
   if (error instanceof FeishuFileValidationError) {
     if (error.code === 'feishu_file_empty') {
-      return `无法接收文件「${fileName}」：文件内容为空（0 字节），无法处理。`;
+      return `无法接收文件「${fileName ?? '文件'}」：文件内容为空（0 字节），无法处理。`;
     }
-    return `无法接收文件「${fileName}」：文件大小超过 25 MiB 上限，请压缩或拆分后重新发送。`;
+    if (error.code === 'feishu_file_too_large') {
+      return `无法接收文件「${fileName ?? '文件'}」：文件大小超过 25 MiB 上限，请压缩或拆分后重新发送。`;
+    }
+    if (error.code === 'feishu_image_empty') {
+      return '无法接收图片：图片内容为空（0 字节），无法处理。';
+    }
+    return '无法接收图片：图片大小超过 20 MiB 上限，请压缩后重新发送。';
   }
   return undefined;
 }

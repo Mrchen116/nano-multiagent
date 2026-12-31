@@ -343,4 +343,177 @@ describe('External channel bidirectional files, group local_images, and safety b
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('handles Feishu inbound image deterministic failures symmetrically, preserves contextOnly history images, skips scope_skipped images, and cleans partial blobs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-feishu-img-sym-'));
+    const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner-1');
+    const dbPath = join(dir, 'external.sqlite3');
+    let scope: 'team' | 'owner_only' = 'team';
+    let imageBehavior: 'ok' | 'perm_denied' | 'empty' | 'oversized' | 'second_fails' = 'perm_denied';
+    let imageCalls = 0;
+    const admitted: RelayInput[] = [];
+    const sentNotices: string[] = [];
+    const removedReactions: string[] = [];
+    const loggedErrors: unknown[] = [];
+    const mirroredBodies: Array<Record<string, unknown>> = [];
+
+    const external = new ExternalChannels(dbPath, {
+      nodeId: 'node-1',
+      ownerId: 'owner-1',
+      store,
+      collaborationScope: () => scope,
+      relay: {
+        ready: true,
+        request: async (type, payload): Promise<ProtocolFrame> => {
+          if (type === 'node.streaming_delta' && payload.kind === 'turn_start') {
+            return { type: 'ack', payload: { message_id: `im_out_${Date.now()}` } };
+          }
+          return { type: 'ack', payload: {} };
+        },
+      },
+      im: async (path, init) => {
+        if (path.startsWith('/im/v1/conversations/external/find-or-create')) return { id: 'c_fs_img_shadow' };
+        if (path.startsWith('/im/v1/uploads')) {
+          return { url: '/im/v1/conversations/c_fs_img_shadow/images/img_in_1', file_name: 'image.png', content_type: 'image/png' };
+        }
+        if (init?.body && typeof init.body === 'string') {
+          mirroredBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        return { id: `im_in_${mirroredBodies.length}` };
+      },
+      receive: async input => { admitted.push(input); },
+      permission: async () => {},
+      onError: err => { loggedErrors.push(err); },
+    });
+
+    external.add('agent-1', {
+      config: { appId: 'app_fs', botOpenId: 'ou_bot', ownerOpenId: 'ou_owner' },
+      send: async (_chatId, text) => {
+        sentNotices.push(text);
+        return `om_notice_${sentNotices.length}`;
+      },
+      reaction: async (_msgId, reactionId) => {
+        if (reactionId) {
+          removedReactions.push(reactionId);
+          return undefined;
+        }
+        return `rx_${removedReactions.length + 1}`;
+      },
+      image: async (_msgId, key) => {
+        imageCalls++;
+        if (imageBehavior === 'perm_denied') throw new FeishuPermissionError('im:resource', 99991672);
+        if (imageBehavior === 'empty') throw new FeishuFileValidationError('Feishu image is empty (0 bytes)', 'feishu_image_empty');
+        if (imageBehavior === 'oversized') throw new FeishuFileValidationError('Feishu image exceeds 20971520 bytes', 'feishu_image_too_large');
+        if (imageBehavior === 'second_fails' && key === 'img_2') {
+          throw new FeishuFileValidationError('Feishu image exceeds 20971520 bytes', 'feishu_image_too_large');
+        }
+        return { data: PNG_1X1, mediaType: 'image/png' };
+      },
+      updateCard: async () => {},
+    }, 'feishu');
+
+    try {
+      // 1. Missing im:resource, 0-byte, and >20 MiB inbound images all settle cleanly with user notice, reaction removal, and scope_skipped mirror
+      for (const [idx, mode, expectedSubstr] of [
+        [1, 'perm_denied', 'im:resource'],
+        [2, 'empty', '0 字节'],
+        [3, 'oversized', '超过 20 MiB 上限'],
+      ] as const) {
+        imageBehavior = mode;
+        await external.receive('agent-1', {
+          messageId: `om_img_fail_${idx}`,
+          chatId: 'oc_dm_1',
+          senderId: 'ou_owner',
+          isGroup: false,
+          mentioned: false,
+          time: String(1700000000000 + idx * 1000),
+          parts: [{ type: 'image', key: `img_k_${idx}` }],
+        }, 'feishu');
+        expect(sentNotices.at(-1)).toContain(expectedSubstr);
+      }
+      await external.recover('agent-1');
+      expect(admitted).toHaveLength(0);
+      expect(removedReactions).toHaveLength(3);
+      expect(mirroredBodies.slice(0, 3).every(b => (b.provider_facts as Record<string, unknown>)?.scope_skipped === true)).toBe(true);
+      expect(mirroredBodies.slice(0, 3).every(b => b.content === '[图片]')).toBe(true);
+
+      // 2. Multi-image post where image 1 downloads and image 2 fails deterministically cleans up image 1's unmirrored staging BLOB
+      imageBehavior = 'second_fails';
+      await external.receive('agent-1', {
+        messageId: 'om_img_multi_fail',
+        chatId: 'oc_dm_1',
+        senderId: 'ou_owner',
+        isGroup: false,
+        mentioned: false,
+        time: '1700000004000',
+        parts: [
+          { type: 'text', text: '看看这两张图' },
+          { type: 'image', key: 'img_1' },
+          { type: 'image', key: 'img_2' },
+        ],
+      }, 'feishu');
+      await external.recover('agent-1');
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      const pendingRows = db.prepare('SELECT id FROM inbound WHERE accepted=0').all();
+      const orphanMultiBlob = db.prepare("SELECT url FROM images WHERE inbound_id='external:agent-1:app_fs:om_img_multi_fail'").all();
+      db.close();
+      expect(pendingRows).toHaveLength(0);
+      expect(orphanMultiBlob).toHaveLength(0);
+
+      // 3. scope_skipped (owner_only group) NEVER downloads images or sends error notices
+      const noticesBeforeSkip = sentNotices.length;
+      imageCalls = 0;
+      imageBehavior = 'perm_denied';
+      scope = 'owner_only';
+      await external.receive('agent-1', {
+        messageId: 'om_img_scope_skip',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_colleague',
+        isGroup: true,
+        mentioned: true,
+        time: '1700000005000',
+        parts: [{ type: 'image', key: 'img_skip' }],
+      }, 'feishu');
+      expect(imageCalls).toBe(0);
+      expect(sentNotices).toHaveLength(noticesBeforeSkip);
+
+      // 4. contextOnly (team group history): valid image is still preserved as group context; deterministic failure degrades quietly
+      scope = 'team';
+      imageBehavior = 'ok';
+      await external.receive('agent-1', {
+        messageId: 'om_img_ctx_ok',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_colleague',
+        isGroup: true,
+        mentioned: false,
+        contextOnly: true,
+        time: '1700000006000',
+        parts: [{ type: 'image', key: 'img_ctx_ok' }],
+      }, 'feishu');
+      expect(admitted).toHaveLength(1);
+      expect(admitted[0]!.message.attachments).toHaveLength(1);
+
+      const noticesBeforeCtxFail = sentNotices.length;
+      const errorsBeforeCtxFail = loggedErrors.length;
+      imageBehavior = 'perm_denied';
+      await external.receive('agent-1', {
+        messageId: 'om_img_ctx_fail',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_colleague',
+        isGroup: true,
+        mentioned: false,
+        contextOnly: true,
+        time: '1700000007000',
+        parts: [{ type: 'image', key: 'img_ctx_fail' }],
+      }, 'feishu');
+      expect(sentNotices).toHaveLength(noticesBeforeCtxFail);
+      expect(loggedErrors.length).toBeGreaterThan(errorsBeforeCtxFail);
+      expect(admitted).toHaveLength(2);
+      expect(admitted[1]!.message.attachments).toHaveLength(0);
+    } finally {
+      await external.stop();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
