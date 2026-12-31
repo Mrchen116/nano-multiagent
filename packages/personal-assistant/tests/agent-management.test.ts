@@ -274,7 +274,7 @@ it('binds pa.operation to the main PA, preserves receipt references and distingu
     });
     f.relay.request = async () => { throw new RelayDeliveryError('Lost ACK', 'unknown'); };
     await expect(f.pa.operate(config, f.binding, call)).rejects.toThrow('Lost ACK');
-    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'resume', operation_ref: 'o1', source_message_id: 'm1' } }))
+    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'cancel', operation_ref: 'o1', source_message_id: 'm1' } }))
       .toMatchObject({ status: 'unknown', operation_ref: 'o1' });
     expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'request', operation: 'chat.set_preferences', request_key: 'k1', source_message_id: 'm1' } }))
       .toMatchObject({ status: 'unknown', request_key: 'k1' });

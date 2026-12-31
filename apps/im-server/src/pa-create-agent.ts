@@ -16,6 +16,7 @@ function outcome(row:Row):Row {
     return {status:'completed',agent_id:agent.agent_id,display_name:agent.display_name,
       collaboration_scope:agent.collaboration_scope,node_id:agent.node_id,urls:row.urls,impact:'已创建助手「'+agent.display_name+'」。'};
   }
+  if(row.status==='not_started')return {status:'failed',reason:'not_started',impact:'没有提交创建请求。'};
   if(row.status==='rejected'||row.status==='deleted'){
     const reason=row.status==='deleted'?'该助手已被删除。':row.error?.code==='workspace_confirmation_required'
       ?'电脑拒绝了目录授权。':'电脑已拒绝本次创建。';

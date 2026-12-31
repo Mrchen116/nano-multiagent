@@ -141,7 +141,7 @@ it('exposes static node_management tool and nano-node-management Skill only to r
     expect(calls.map(c => `${c.method}:${c.args.action}`)).toEqual(['node_management:list', 'agent_management:list']);
 
     expect(requests[0].tools.find((t: any) => t.name === 'crewden').input_schema.properties.action.enum)
-      .toEqual(['describe', 'query', 'request', 'status', 'resume', 'cancel']);
+      .toEqual(['describe', 'query', 'request', 'status', 'cancel']);
     expect(JSON.stringify(requests[0].system)).toContain('independently check other owned Agents');
     expect(JSON.stringify(requests[0].system)).toContain('crewden describe');
     expect(nodeTool.description).toContain('any turn');

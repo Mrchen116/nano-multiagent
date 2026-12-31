@@ -279,13 +279,15 @@ export class PaOperations {
     }
     if(row.operation==='agent.create'){
       requirePaTool(this.pa,b,'agent_creation');
-      if(row.status==='unknown'){
+      if(row.status==='unknown'||row.status==='completed'){
         const current=await checkCreatedAgent(this.pa,b,row.id);
         this.actor(b,row.lifecycle_revision);
         this.assertSource(b,row.source_id);
         requirePaTool(this.pa,b,'agent_creation');
         const fresh=this.record(b,row.id);
         if(fresh.revision!==row.revision)return projection(fresh);
+        // Preserve the completed card as history, but only return links still available to the owner.
+        if(row.status==='completed')return {...projection(row),status:current.status,impact:current.impact,result:current};
         if(current.status!=='unknown')return projection(this.update(row,{status:current.status,impact:current.impact},current));
       }
     }

@@ -139,6 +139,8 @@ export class PersonalAgentCreation {
         if(cid)remember(cid);
         else cid=direct.execute().id;
       }
+      // Looking up a receipt must not offer an obsolete or deliberately hidden chat.
+      if(cid&&one(ctx.db,'SELECT 1 FROM conversation_user_hidden WHERE conversation_id=? AND user_id=?',cid,owner.id))cid=undefined;
       const base=ctx.publicUrl.replace(/\/$/,'');
       return {status:'created',request_key:args.request_key,agent,
         urls:{settings:`${base}/settings/agents/${encodeURIComponent(agent.agent_id)}`,...(cid?{chat:`${base}/chat/${encodeURIComponent(cid)}`}:{})}};

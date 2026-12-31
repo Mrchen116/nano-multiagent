@@ -291,3 +291,40 @@ it.each(['continue','stop'])('reconciles the second creation on lost acknowledge
  expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()?.n).toBe(choice==='continue'?1:0);
  expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE display_name IN ('产品','设计','开发')").get()?.n).toBe(choice==='continue'?3:2);
 });
+
+import {reportAgentDeletion} from '../src/agent-deletion.js';
+it('projects live creation receipts without re-opening hidden chats or reviving deleted assistants',async()=>{
+ const f=creation();
+ const original=await f.call(f.request);
+ const cid=original.result.urls.chat.split('/').at(-1);
+ const id=original.result.agent_id;
+ const read=()=>f.call({action:'status',operation_ref:original.operation_ref});
+ f.db.prepare("INSERT INTO conversation_user_hidden(conversation_id,user_id,hidden_at) VALUES(?,'u1',?)").run(cid,new Date().toISOString());
+ expect((await read()).result.urls.chat).toBeUndefined();
+ expect(f.db.prepare("SELECT 1 FROM conversation_user_hidden WHERE conversation_id=? AND user_id='u1'").get(cid)).toBeTruthy();
+ f.db.prepare('UPDATE conversations SET direct_key=NULL WHERE id=?').run(cid);
+ const count=()=>f.db.prepare('SELECT COUNT(*) n FROM conversations').get()?.n;
+ const total=count();
+ expect((await f.call(f.request)).result.urls.chat).toBeUndefined();
+ expect(count()).toBe(total);
+ const deletion={agent_id:id,operation_id:'retire-agent',state:'deleting'};
+ f.db.prepare(`INSERT INTO agent_deletions(agent_id,operation_id,request_id,owner_id,node_id,node_epoch,revision,profile_version,state)
+   VALUES(?,?,'delete-request','o1','n',1,2,1,'deleting')`).run(id,deletion.operation_id);
+ reportAgentDeletion(f.ctx,deletion,{state:'deleted'});
+ for(const r of [await read(),await f.call(f.request)]){
+   expect(r.result.reason).toBe('deleted');
+   expect(r.result.urls).toBeUndefined();
+ }
+ expect(f.creations.size).toBe(1);
+});
+
+it('reports an interrupted creation that never entered the creation service without dispatching it',async()=>{
+ const f=creation(true);
+ const pending=await f.call(f.request);
+ const row=f.db.prepare('SELECT * FROM pa_delegated_operations WHERE id=?').get(pending.operation_ref)!;
+ f.ops.update(row,{status:'running',actions:[]});
+ f.ops.recoverInterrupted();
+ const result=await f.call({action:'status',operation_ref:pending.operation_ref});
+ expect(result).toMatchObject({status:'failed',result:{reason:'not_started'}});
+ expect(f.creations.size).toBe(0);
+});
