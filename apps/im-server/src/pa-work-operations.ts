@@ -68,11 +68,15 @@ export function queryWorkTurns(ctx:ImContext,owner:User,args:Row,allowed:Allowed
   })};
 }
 
-function result(targets:Outcome[]):Row {
+function result(targets:Outcome[], names:string[]):Row {
   const unknown=targets.some(t=>t.status==='pending');
   const interrupted=targets.filter(t=>t.status==='interrupted').length;
   return {targets,status:unknown?'unknown':interrupted===targets.length?'interrupted':'incomplete',
-    summary:targets.map(t=>t.agent_id+' · '+t.turn_id+' '+labels[t.status]).join('，'),impact:effects};
+    summary:targets.map((t,i)=>{
+      const name=names[i]!;
+      const label=names.indexOf(name)===names.lastIndexOf(name)?name:name+'（'+t.agent_id+'）';
+      return label+' · 第 '+t.turn_id+' 轮'+labels[t.status];
+    }).join('，'),impact:effects};
 }
 
 async function submit(ctx:ImContext,owner:User,row:Row,check_only:boolean):Promise<Outcome> {
@@ -95,16 +99,17 @@ export async function queryWorkInterrupt(ctx:ImContext,owner:User,operationId:st
     AND json_extract(target_json,'$.kind')='interrupt_turn' AND json_extract(target_json,'$.plan_id')=? ORDER BY rowid`,
     owner.id,owner.owner_id,operationId);
   if (!rows.length) fail(404,'work_interrupt_not_found');
-  const targets:Outcome[]=[];
+  const targets:Outcome[]=[], names:string[]=[];
   for (const row of rows) {
-    const {session_id,turn_id,node_epoch}=JSON.parse(row.target_json);
+    const {session_id,turn_id,node_epoch,display_name}=JSON.parse(row.target_json);
     const current=selectedTurn(ctx,owner,{agent_id:row.agent_id,session_id,turn_id},allowed);
+    names.push(display_name??current.display_name);
     if (!row.result_json && (current.status==='unavailable' || current.node_id!==row.node_id || current.lifecycle_revision!==row.lifecycle_revision ||
         ctx.gateway.nodes.get(row.node_id)?.node_epoch!==node_epoch)) {
       targets.push({agent_id:row.agent_id,session_id,turn_id,status:'pending'});
     } else targets.push(await submit(ctx,owner,row,true));
   }
-  return result(targets);
+  return result(targets,names);
 }
 
 /** Freeze one ordered set of exact Work targets for a single owner instruction.
@@ -137,12 +142,13 @@ export function planWorkOperation(ctx:ImContext,owner:User,operation:string,args
         const status=snapshot[i]!.status;
         return {...t,status:status==='active'?'skipped':status};
       });
-      if (!ready) return result(outcomes);
+      const names=snapshot.map(t=>t.display_name);
+      if (!ready) return result(outcomes,names);
       const fresh=check();
       if (!isDeepStrictEqual(snapshot,targets.map(t=>selectedTurn(ctx,fresh,t,allowed)))) fail(409,'work_target_changed');
       const rows=transaction(ctx.db,()=>snapshot.map((t,i)=>{
         const key=operationId+':interrupt:'+i;
-        const target={kind:'interrupt_turn',plan_id:operationId,session_id:t.session_id,turn_id:t.turn_id,node_epoch:t.node_epoch};
+        const target={kind:'interrupt_turn',plan_id:operationId,display_name:t.display_name,session_id:t.session_id,turn_id:t.turn_id,node_epoch:t.node_epoch};
         return one(ctx.db,`INSERT INTO agent_work_stops(operation_id,agent_id,actor_user_id,owner_id,node_id,lifecycle_revision,target_json,confirmed_at,result_json)
           VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,key,t.agent_id,owner.id,owner.owner_id,t.node_id,t.lifecycle_revision,
           JSON.stringify(target),now(),JSON.stringify({status:'skipped'}))!;
@@ -164,7 +170,7 @@ export function planWorkOperation(ctx:ImContext,owner:User,operation:string,args
         ctx.db.prepare('UPDATE agent_work_stops SET result_json=NULL WHERE operation_id=?').run(row.operation_id);
         outcomes[i]=await submit(ctx,owner,{...row,result_json:null},false);
       }
-      return result(outcomes);
+      return result(outcomes,names);
     }};
 }
 

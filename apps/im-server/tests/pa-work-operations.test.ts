@@ -45,7 +45,7 @@ it('binds owned turns to the node and checks a lost response without interruptin
   const oneTurn=plan([targets[0]!]);
   expect(oneTurn.requiresConfirmation).toBe(false);
   expect(await oneTurn.executeAsync!(()=>owner)).toMatchObject({status:'unknown'});
-  expect(await queryWorkInterrupt(ctx,owner,'op',allowed)).toMatchObject({targets:[{status:'interrupted'}]});
+  expect(await queryWorkInterrupt(ctx,owner,'op',allowed)).toMatchObject({summary:'Design · 第 1 轮已中断',targets:[{status:'interrupted'}]});
   await queryWorkInterrupt(ctx,owner,'op',allowed);
   expect(calls).toMatchObject([
     ['agent.work.interrupt_turn',{...targets[0],node_epoch:1,lifecycle_revision:1,check_only:false}],
@@ -100,6 +100,7 @@ it('rejects a concurrent split under another key and keeps both groups unchanged
   const ops=new PaOperations(service);
   const updated=await ops.decide(owner,batch.value.operation_ref,{revision:1,decision:'confirm'});
   expect(updated.status).toBe('completed');
+  expect(updated.summary).toBe('Design · 第 1 轮已中断，Development · 第 1 轮已中断');
   expect(call.mock.calls.map(([,cmd])=>cmd)).toEqual(['agent.work.interrupt_turn','agent.work.interrupt_turn']);
   expect(groups()).toEqual(before);
   expect(one(db,'SELECT count(*) n FROM task_execution_stops')?.n).toBe(0);
