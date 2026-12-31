@@ -603,7 +603,7 @@ CREATE TABLE IF NOT EXISTS pa_agent_creations (
  binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id),
  request_key TEXT NOT NULL, node_id TEXT NOT NULL, agent_id TEXT NOT NULL,
  operation_id TEXT NOT NULL UNIQUE, source_message_id TEXT NOT NULL,
- configuration_json TEXT NOT NULL, created_at TEXT NOT NULL,
+ configuration_json TEXT NOT NULL, created_at TEXT NOT NULL, direct_chat_id TEXT DEFAULT '',
  PRIMARY KEY(binding_id,request_key)
 );
 CREATE TABLE IF NOT EXISTS conversation_participation_history (

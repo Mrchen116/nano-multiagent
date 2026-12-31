@@ -40,6 +40,6 @@ configuration 的字段、合法值和默认草稿以 options 为准。将确认
 - **not_started**：未找到本请求已接受的配置操作。继续核对原要求与状态；必要时可用同一 key 和同一配置重试 create，不宣称成功。
 - **rejected / error**：说明真实原因，不要在未核实根因前臆测某个渠道不可用而反复要求主人换入口重发。ID 冲突不能当成自己的创建成功；配置被拒后先与主人修正相关选项。终态拒绝的更正请求使用新的业务 key，并明确它替代了哪次失败请求。
 
-workspace_root 为 null 时使用目标电脑默认路径。已有目录要求确认时，先核实精确路径与使用既有内容的影响，按 `crewden(action="describe")` 支持的审批入口办理。不得以聊天回复或 `confirm_existing_workspace=true` 代替本人点卡，不覆盖已有文件。
+workspace_root 为 null 时使用目标电脑默认路径。需要在推荐值之外增加电脑操作、插件管理等敏感权限时，使用 `crewden` 的 `agent.create`，通过 extra_features 和 extra_tools 逐项列出新增能力，和目录一起交主人审批，不得改用普通创建工具规避。已有目录要求确认时，先核实精确路径与使用既有内容的影响，按 `crewden(action="describe")` 支持的审批入口办理。不得以聊天回复或 `confirm_existing_workspace=true` 代替本人点卡，不覆盖已有文件。
 
 Skill 加载不会启用额外工具或改变工具定义。主人可在 PA 配置页独立关闭 agent_creation；工具不可用时说明需要在配置页开启，不使用其他工具绕过关闭选择。当前能力只负责创建与确认本次结果；查看或修改主人名下已有独立 Agent 请使用 `agent_management`（配合 `nano-agent-management` Skill）；删除其他助手仅可在明确受托后通过 `crewden` 的 `agent.delete` 请求主人点卡确认。删除主 PA 自身由主人在助手详情页「管理 ▾ → 删除助手」操作。

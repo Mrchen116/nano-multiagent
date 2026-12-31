@@ -243,3 +243,24 @@ it('does not submit the agent again when a status read finds no accepted operati
   expect(f.intents).toHaveLength(1);
   expect(f.db.prepare("SELECT 1 FROM agent_profiles WHERE agent_id='english-coach'").get()).toBeUndefined();
 });
+
+it('finishes the original direct chat exactly once after status reconciles an accepted creation',async()=>{
+ const f=setup();
+ f.pending(true);
+ await f.call(f.create);
+ f.pending(false);
+ const status=await f.call({action:'status',request_key:f.create.request_key});
+ expect(status.status).toBe('created');
+ expect(status.urls.chat).toBeUndefined();
+ const completed=await f.call(f.create);
+ expect(completed.urls.chat).toBeTruthy();
+ expect((await f.call(f.create)).urls.chat).toBe(completed.urls.chat);
+ expect(f.intents).toHaveLength(1);
+});
+
+it('requires a bound owner card when adding a sensitive capability during creation',async()=>{
+ const f=setup();
+ const config={...configuration,features:{...configuration.features,computer_use:true},tool_allowlist:['computer_use']};
+ await expect(f.call({...f.create,configuration:config})).rejects.toMatchObject({statusCode:409,detail:{code:'owner_card_required'}});
+ expect(f.intents).toHaveLength(0);
+});

@@ -313,10 +313,10 @@ export class NanoApproval extends Service {
       const allow = async (source: string) => { await this.record(exec, source, 'allow', '', policy); return { kind: 'allow' } as const; };
       // Session-local continuation must work with Auto off; downstream denials still win.
       if (exec.name === 'read_handoff' || contextTools.has(exec.name)) return allow('internal_context');
-      if (config.personal && ['crewden', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)) {
+      if (config.personal && ['personal_sources', 'crewden', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)) {
         const args = exec.arguments as { action?: unknown; source_message_id?: unknown };
         if (isPaAutonomousRead(exec.name, args?.action)) {
-          const querySource = { crewden: 'owner_crewden_query', agent_creation: 'owner_creation_query', agent_management: 'owner_agent_query', node_management: 'owner_node_query' };
+          const querySource = { personal_sources: 'owner_source_control', crewden: 'owner_crewden_query', agent_creation: 'owner_creation_query', agent_management: 'owner_agent_query', node_management: 'owner_node_query' };
           return allow(querySource[exec.name as keyof typeof querySource]);
         }
         const external = this.isExternalEventTurn(agent);
@@ -326,16 +326,16 @@ export class NanoApproval extends Service {
           await this.record(exec, external ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
           return { kind: 'deny', reason };
         }
-        if (exec.name === 'crewden') {
+        {
           // A Global turn can start from an observer wake. Only live participant Inbox reads carry a new mandate.
           const owner = this.sources.humanInputs(agent, { personal: true, participantInboxOnly: true })
             .some(input => input.id === args.source_message_id && input.sender?.is_owner === true && !input.pa_agent_id);
           if (!owner) {
-            const reason = 'Crewden writes require source_message_id from this turn’s direct participant owner request.';
+            const reason = exec.name+' writes require source_message_id from this turn’s direct participant owner request.';
             await this.record(exec, 'missing_source_message', 'deny', reason, policy);
             return { kind: 'deny', reason };
           }
-          return allow('owner_crewden_request');
+          if(exec.name==='crewden')return allow('owner_crewden_request');
         }
       }
       if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip');

@@ -1,3 +1,4 @@
+import {revokeDevice,updateHosting} from './pa-solo-operations.js';
 import { claimPublishedInvite } from "./pa-invite-publication.js";
 import { teamOrigin, publishApplications, listTeamMembers, changeMember, updateTeam } from "./team-administration.js";
 import {nodeSecretPolicy} from './node-secrets.js';
@@ -441,13 +442,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: async (request, reply) => {
       const user = identity.authenticateRequest(request);
       const rawDeviceId = String(params(request).device_id ?? "");
-      const revoked = identity.revokeSoloDevice(user, rawDeviceId);
-      if (revoked.revokedSessionId) {
-        await ctx.gateway.closeSession(revoked.revokedSessionId);
-      }
-      if (revoked.revokedNodeId) {
-        ctx.gateway.revokeNode(revoked.revokedNodeId);
-      }
+      const revoked=await revokeDevice(ctx,user,rawDeviceId);
       reply.header("Cache-Control", "no-store");
       return identityHttp.revokeSoloDevice.response.parse({
         revoked: true,
@@ -470,8 +465,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: async (request, reply) => {
       const user = identity.authenticateRequest(request);
       const payload = decodeInput(identityHttp.updateSoloTeamHosting.body, body(request));
-      const updated = identity.updateSoloTeamHosting(user, payload, ctx.publicUrl);
-      broadcastContactDirectoryChange(ctx);
+      const updated=updateHosting(ctx,user,payload);
       reply.header("Cache-Control", "no-store");
       return identityHttp.updateSoloTeamHosting.response.parse(updated);
     },

@@ -380,3 +380,21 @@ it('does not arm pendingGraceMs before entering apply so slow prepare rejections
     await operations.close();
   }
 });
+
+it('uses existing directory consent only for initial workspace resolution and never saves it as an agent setting',async()=>{
+ const agent={...canonicalAgentConfiguration({agent_id:'confirmed',workspace_root:'/test',display_name:'Assistant'}),confirm_existing_workspace:true};
+ const observed:boolean[]=[];
+ const operations=new ConfigurationOperations(':memory:',{
+  current:()=>undefined,
+  resolve:async(candidate,creating,intent)=>{
+   observed.push(creating&&intent?.agent.confirm_existing_workspace===true);
+   return candidate;
+  },
+  persist:async candidate=>{expect(candidate).not.toHaveProperty('confirm_existing_workspace');},
+  apply:async()=>{},
+ });
+ try{
+  await operations.handle('create',{operation_id:'op',expected_previous_fingerprint:null,candidate_fingerprint:agentConfigurationFingerprint(agent),agent});
+  expect(observed).toEqual([true]);
+ }finally{await operations.close();}
+});

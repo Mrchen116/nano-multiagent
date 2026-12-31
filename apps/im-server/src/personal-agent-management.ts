@@ -417,7 +417,7 @@ function managedAgentPresence(
   };
 }
 
-const sensitiveTools = new Set(['computer_use', 'bash', 'run_code', 'external_credential', 'dynamic_mcp', 'plugin_manager', 'workflow', 'write', 'edit', 'apply_patch']);
+export const sensitiveTools = new Set(['computer_use', 'bash', 'run_code', 'external_credential', 'dynamic_mcp', 'plugin_manager', 'workflow', 'write', 'edit', 'apply_patch']);
 
 /** Compare effective ownership and sensitive capabilities before accepting a delegated patch. */
 export function managementNeedsApproval(profile: AgentProfileRecord, changes: ParsedAgentChanges): boolean {

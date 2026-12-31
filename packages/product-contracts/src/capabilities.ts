@@ -430,6 +430,7 @@ export function changeCapability<T extends CapabilityDraft>(draft: T, action: Ca
 export function isPaAutonomousRead(tool:string, action:unknown):boolean {
   if(typeof action !== 'string') return false;
   switch(tool) {
+    case 'personal_sources': return action==='list';
     case 'crewden': return ['describe','query','status'].includes(action);
     case 'agent_creation': return ['options','status'].includes(action);
     case 'agent_management': return ['list','get','get_role'].includes(action);

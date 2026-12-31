@@ -164,6 +164,7 @@ describe('HostToolSecurityGate fail-closed & interactive approval matrix', () =>
       node_management: ['list', 'get'],
       agent_creation: ['options', 'status'],
       crewden: ['describe', 'query', 'status'],
+      personal_sources: ['list'],
     };
     for (const [name, actions] of Object.entries(reads)) {
       for (const turn of [...background, interactiveTurn]) {
@@ -183,6 +184,12 @@ describe('HostToolSecurityGate fail-closed & interactive approval matrix', () =>
       expect(gate.evaluate('crewden', args, interactiveTurn).allow).toBe(true);
       expect(gate.evaluate('crewden', args, { ...interactiveTurn, ownerRequestRefs: new Set() }).allow).toBe(false);
       expect(gate.evaluate('crewden', { action }, interactiveTurn).allow).toBe(false);
+    }
+
+    for(const [tool,action] of [['personal_sources','include'],['personal_sources','exclude'],['node_management','rename'],['agent_management','update_role'],['agent_creation','create']] as const){
+      const args={action,source_message_id:'msg_owner_1'};
+      expect(gate.evaluate(tool,args,{...interactiveTurn,ownerRequestRefs:new Set()}).allow).toBe(false);
+      expect(gate.evaluate(tool,args,interactiveTurn).allow).toBe(true);
     }
 
     // Interactive writes require current turn's verified owner source_message_id

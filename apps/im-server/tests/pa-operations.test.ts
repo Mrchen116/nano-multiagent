@@ -67,6 +67,7 @@ it('only accepts the owner’s card decision for the frozen team once',async()=>
  const f=assembly(true);
  const r=await f.call(f.request);
  expect(r.status).toBe('pending');expect(f.creations.size).toBe(0);
+ expect(f.ops.view(f.owner,r.operation_ref).impact).toContain('设计将能读写已有目录 /design');
  const ref=r.operation_ref;
  const decision={decision:'confirm' as const,revision:1};
  await expect(f.ops.decide(f.other,ref,decision)).rejects.toBeDefined();
@@ -159,4 +160,45 @@ it('does not resurrect a pending card after the owner changed source permissions
  f.service.updatePolicy(f.owner.owner_id,{expected_revision:next.revision,excluded_conversation_ids:[]});
  expect(f.ops.view(f.owner,r.operation_ref).status).toBe('stale');
  expect(f.creations.size).toBe(0);
+});
+
+import {createIdentity} from '../src/identity.js';
+
+it('shows only safe Solo device and hosting facts, protects the host, and revokes one selected paired node on approval',async()=>{
+ const f=setup();
+ f.ctx.soloMode=true;
+ f.db.exec("INSERT OR REPLACE INTO company_initialization VALUES(1,'u1','[]')");
+ f.ctx.identity=createIdentity(f.db,'testing',undefined,{soloMode:true});
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","node_management"]');
+ f.db.exec("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('second','o1','Office node','online')");
+ f.db.exec("INSERT INTO solo_team_hosting(singleton,invite_enabled,primary_host_node_id,allowed_origins_json,updated_at) VALUES(1,0,'n','[]',1)");
+ const devices=await f.call({action:'query',operation:'solo.devices'});
+ expect(devices.items).toMatchObject([{kind:'host_node',revocable:false},{kind:'paired_node',revocable:true}]);
+ const hosting=await f.call({action:'query',operation:'solo.hosting'});
+ expect(hosting).not.toHaveProperty('invite_code');
+ expect(hosting).not.toHaveProperty('invite_url');
+ const revoke=(device_id:string)=>f.call({...f.pin,operation:'solo.revoke_device',args:{device_id}});
+ await expect(revoke('node:n')).rejects.toBeDefined();
+ const ids:string[]=[];
+ f.ctx.gateway.revokeNode=(id)=>ids.push(id);
+ const card=await revoke('node:second');
+ expect(card.status).toBe('pending');
+ expect(ids).toHaveLength(0);
+ const ops=new PaOperations(f.service);
+ await ops.decide(f.ctx.identity.user('u1')!,card.operation_ref,{revision:1,decision:'confirm'});
+ expect(ids).toEqual(['second']);
+ expect((await f.call({action:'query',operation:'solo.devices'})).items).toHaveLength(1);
+});
+
+it('distinguishes a definitive workspace rejection from a lost receipt and offers no dead-end retry',async()=>{
+ const f=assembly(true);
+ const request=f.ctx.gateway.request;
+ f.ctx.gateway.request=async(node,method,args)=>method==='agent.create'?
+   {status:'rejected',operation_id:args.operation_id,candidate_fingerprint:args.candidate_fingerprint,error_code:'workspace_confirmation_required',message:'Workspace target requires confirmation.'}:request(node,method,args);
+ const card=await f.call(f.request);
+ const after=await f.ops.decide(f.owner,card.operation_ref,{revision:1,decision:'confirm'});
+ expect(after.status).toBe('failed');
+ expect(after.actions).toEqual([]);
+ expect(after.impact).toContain('目录授权');
+ expect(after.steps?.[0]?.status).toBe('已拒绝');
 });

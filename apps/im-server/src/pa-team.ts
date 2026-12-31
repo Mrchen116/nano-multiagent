@@ -26,18 +26,26 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
       return {agent_id:item.agent_id,name:String(a.display_name),existing:a,config:null};
     }
     const agent_id='team-'+id+'-'+index;
-    return {agent_id,name:item.display_name,config:{...options!.defaults,...item,agent_id,collaboration_scope:'owner_only',
+    const {extra_tools=[],extra_features=[],...creation}=item;
+    const defaults=options!.defaults;
+    const features={...defaults.features,...Object.fromEntries(extra_features.map(key=>[key,true]))};
+    const tool_allowlist=[...new Set([...defaults.tool_allowlist,...extra_tools])];
+    return {agent_id,name:item.display_name,extras:[...extra_tools,...extra_features],config:{...defaults,...creation,features,tool_allowlist,agent_id,collaboration_scope:'owner_only',
       ...(item.workspace_root?{confirm_existing_workspace:true}:{})}};
   });
   if(new Set(slots.map(x=>x.agent_id)).size!==slots.length)fail(422,'duplicate_team_member');
-  const directories=slots.flatMap(s=>s.config?.workspace_root?[String(s.config.workspace_root)]:[]);
-  const impact=directories.length?'将允许助手访问已有目录 '+directories.join('、')+'。批准前不会创建助手或群聊。':'你将是群主，只有你和所选助手入群。';
+  const grants=slots.flatMap(s=>[
+    ...(s.config?.workspace_root?[s.name+'将能读写已有目录 '+s.config.workspace_root]:[]),
+    ...(s.extras?.length?[s.name+'将获得额外能力 '+s.extras.join('、')]:[]),
+  ]);
+  const impact=grants.length?grants.join('。')+(single?'。批准前不会创建助手。':'。批准前不会创建助手或群聊。'):
+    single?'创建一位新的私有助手。':'你将是群主，只有你和所选助手入群。';
   const steps=()=>slots.map((s,i)=>({label:s.name,value:String(s.config?.initial_role??(s.config?'新建私有助手':'已有助手')),
     status:!s.config?'已选定':progress.agents?.[i]?'已创建':progress.waiting===i?'待核实':'未创建'}));
   const details=slots.flatMap(s=>s.config?[{label:s.name,value:[node?.alias||node?.node_name||node_id,s.config.main_runtime,
     s.config.default_model,s.config.reasoning_effort,s.config.workspace_root||'新建默认目录',s.config.initial_role,'私有'].filter(Boolean).join(' · ')}]:[]);
   return {title:single?'创建助手':'组建'+title,summary:single?title:'建立私密群「'+title+'」'+(pinned?'并为你置顶。':'。'),details,impact,
-    requiresConfirmation:directories.length>0,steps:steps(),confirm_label:single?'确认创建助手':'确认创建并建群',snapshot:{node_id,slots,title,pinned},
+    requiresConfirmation:grants.length>0,steps:steps(),confirm_label:single?'确认创建助手':'确认创建并建群',snapshot:{node_id,slots,title,pinned},
     executeAsync:async check=>{
       const save=()=>pa.db.prepare("UPDATE pa_delegated_operations SET progress_json=? WHERE id=? AND status='running'").run(JSON.stringify(progress),id);
       const guard=()=>{check();if(creates)requirePaTool(pa,b,'agent_creation');};
@@ -51,7 +59,14 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
         const outcome=await creator.handle(b,{action:'create',request_key:'team:'+id+':'+i,
           source_message_id:source,target_node_id:node_id,configuration:slot.config});
         if(outcome.status!=='created'){
-          if(outcome.status==='deleted'||outcome.status==='rejected')fail(409,'team_agent_creation_rejected');
+          if(outcome.status==='deleted'||outcome.status==='rejected'){
+            delete progress.waiting;
+            save();
+            const reason=outcome.status==='deleted'?'已被删除':outcome.error?.code==='workspace_confirmation_required'
+              ?'的目录授权未获电脑确认':'未能创建，电脑已拒绝本次配置';
+            return {status:'failed',steps:steps().map((s,j)=>j===i?{...s,status:outcome.status==='deleted'?'已删除':'已拒绝'}:s),
+              impact:slot.name+reason+'。已完成的步骤保留，请核对后重新交办。'};
+          }
           return {status:'unknown',steps:steps(),impact:slot.name+'的创建结果待核实，后续步骤尚未执行。'};
         }
         progress.agents[i]=outcome.agent.agent_id;

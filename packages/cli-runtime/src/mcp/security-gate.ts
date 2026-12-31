@@ -350,14 +350,14 @@ export class HostToolSecurityGate {
       return { allow: true, requiresHumanApproval: false };
     }
 
-    if (['crewden', 'agent_creation', 'agent_management', 'node_management'].includes(toolName)) {
+    if (['personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management'].includes(toolName)) {
       if (isPaAutonomousRead(toolName, args.action)) return { allow: true, requiresHumanApproval: false };
       if (effectiveTurn.isExternalEvent || route !== 'interactive') {
         return { allow: false, code: 'fail_closed', reason: `${toolName} writes require an interactive owner turn without external events.` };
       }
       const source = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
       const refs = effectiveTurn.ownerRequestRefs;
-      if (!source || ((toolName === 'crewden' || refs.size > 0) && !refs.has(source))) {
+      if (!source || !refs.has(source)) {
         return { allow: false, code: 'missing_source_message', reason: `${toolName} requires source_message_id from a verified owner request in this turn.` };
       }
     }

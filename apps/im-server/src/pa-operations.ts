@@ -1,3 +1,4 @@
+import {soloGuide,planSolo,querySolo} from './pa-solo-operations.js';
 import {settingGuide,settingQueries,querySetting,planSetting} from './pa-settings-operations.js';
 import {planPublication} from './pa-publication.js';
 import {accountOperationGuide,accountQueries,queryAccountOperation,planAccountOperation} from './pa-account-operations.js';
@@ -115,7 +116,8 @@ export class PaOperations {
     const operation=input.operation, args=input.args??{};
     const allowed=(id:string)=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(id);
     if(input.action==='describe'){
-      const operations:Record<string,string>={...settingGuide,...accountOperationGuide,
+      const operations:Record<string,string>={...(this.ctx.soloMode&&owner.is_solo_owner?soloGuide:{}),...settingGuide,
+        'account.usage_consent':'Read current statistics consent and availability. Only the user can change it.',...accountOperationGuide,
         'pa.incidents':'List visible security incidents and their status. No arguments. Decisions require the owner.',
         'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List your computers, optional node_id.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
@@ -126,17 +128,28 @@ export class PaOperations {
       if(tools.includes('send_message')||tools.includes('send_user_message'))
         operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';
       if(!owner.is_company_admin)delete operations['account.update_policies'];
-      if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.'))delete operations[key];
+      if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.')||key.startsWith('solo.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
       if(tools.includes('task_graph'))operations['task.delete']='Permanently delete a task subtree. Use task_graph delete for shared work (original disclosure review required). For a private task pass graph_id, node_id, base_revision. Approval required.';
       if(tools.includes('agent_creation')){
         operations['team.assemble']=teamGuide;
-        operations['agent.create']='Create one private Agent with optional existing directory. {display_name,initial_role?,node_id?,workspace_root?}. Existing directories require an owner approval card.';
+        operations['agent.create']='Create one private Agent with optional existing directory. {display_name,initial_role?,node_id?,workspace_root?,extra_tools?:string[],extra_features?:(computer_use|plugin_management)[]}. Existing directories and extra permissions require an owner approval card.';
       }
       if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
-      return {operations:operation?{[operation]:operations[operation]}:operations,queries:['pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
+      return {operations:operation?{[operation]:operations[operation]}:operations,queries:['account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
     }
     if(input.action==='query'){
+      if(operation==='solo.devices'||operation==='solo.hosting'){
+        requirePaTool(this.pa,b,'node_management');
+        return querySolo(this.ctx,owner,operation,args);
+      }
+      if(operation==='account.usage_consent'){
+        if(Object.keys(args).length)fail(422,'unexpected_arguments');
+        if(!this.ctx.usage)return {available:false};
+        const {enabled,available,suspended,team_enabled,team_suspended,summary_available,retention_days}=await this.ctx.usage.preference(owner.owner_id,{extended:true,teamOwner:this.ctx.identity.teamRole(owner)==='owner'});
+        this.actor(b,input.lifecycle_revision);
+        return {enabled,available,suspended,team_enabled,team_suspended,summary_available,retention_days};
+      }
       if(operation==='pa.blocks'||operation==='pa.incidents'){
         if(Object.keys(args).length)fail(422,'unexpected_arguments');
         if(operation==='pa.blocks')return this.pa.blockedContacts(b.owner_id);
@@ -247,7 +260,7 @@ export class PaOperations {
         if(current.status!=='unknown')return projection(this.update(row,{status:current.status,impact:current.impact},current));
       }
     }
-    if(row.operation.startsWith('node.'))requirePaTool(this.pa,b,'node_management');
+    if(row.operation.startsWith('node.')||row.operation.startsWith('solo.'))requirePaTool(this.pa,b,'node_management');
     if(Object.hasOwn(connectionOperationGuide,row.operation)&&result&&['unknown','needs_owner'].includes(row.status)){
       const current=await readConnectionReceipt(this.pa,b,owner,row,result);
       this.actor(b,row.lifecycle_revision);
@@ -281,6 +294,10 @@ export class PaOperations {
   }
 
   private async plan(b:Row,owner:User,operation:string,args:Row,id:string,source:string,progress:Row,previous?:unknown):Promise<OperationPlan>{
+    if(operation==='solo.revoke_device'||operation==='solo.update_hosting'){
+      requirePaTool(this.pa,b,'node_management');
+      return planSolo(this.ctx,owner,operation,args);
+    }
     if(operation==='agent.remove_schedule'||operation==='agent.plugin')return planSetting(this.pa,b,owner,operation,args);
     if(operation==='message.send')return planPublication(this.pa,b,args,source);
     if(Object.hasOwn(accountOperationGuide,operation)&&!accountQueries.includes(operation))
