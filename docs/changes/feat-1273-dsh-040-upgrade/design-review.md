@@ -434,3 +434,33 @@
 ### Author Resolutions
 
 - R6-C1 accepted。已对照新版 batch 的终止语义，§6 加入按尝试的首个成功提交、同批后续工具阻断、嵌套外层确认、作用域隔离及独立真实模型任务的验证要求。
+
+## Round 7
+
+### Metadata
+
+- **Reviewer**: Codex `/root/design_second`，与 Round 6 同一独立 reviewer
+- **Target**: `unit/feat-1273-dsh-040-upgrade@662ad5caddc534946aeb015d1a7cc9dee8dad573` 的 `design.md:183,299,336` 与 R6-C1 Author Resolution
+- **review_mode**: `closure`
+- **mode_reason**: `50b268552..662ad5cad` 只收口子执行结构化提交及测试范围，无新增功能、接口或里程碑。
+- **started_at**: `2027-01-01T02:28:37+09:00`
+- **completed_at**: `2027-01-01T02:29:00+09:00`
+- **duration**: `23s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL / 0 WARNING`
+
+### Coverage 与历史问题闭环
+
+- **R6-C1 — accepted，closed**。§6 已将工具与交付指引限定在显式声明 schema 的子执行作用域，每次尝试只采纳首份最终成功的提交，要求嵌套调用的外层也成功。核对 `@deepseek-ai/dsh-tools@0.4.0-rc.2` 的 `src/pipeline.ts:163–176,517–544`、`src/batch.ts:69–87,134–144` 及 `src/index.ts:575–595`，默认独占执行的提交工具能在下一调用开始前观察最终 `tools/result`，再由当前子作用域的 `tools.guard` 拒绝后续操作及重复提交。无效值可修正，缺失时禁止以文本冒充结构化结果。受控回归和 daily 真实模型任务分别覆盖异常、同批、作用域隔离与实际请求、工具及最终交付。
+- **R6-R1 — 已采纳，closed**。风险 3 与 M1 已分别列入六份 integration Workflow 套件和 `packages/personal-assistant/tests/workflows.test.ts`。核对跟踪文件列表和 PA 终态投递断言，范围相符。
+- **保留范围**。`retained_from: Round 6`。其余设计无变化。以上为设计复核，实际工具顺序、数据交付和真实模型观察仍需在实施阶段验证。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
