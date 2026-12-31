@@ -86,8 +86,12 @@ export async function terminateRuntimeTree(
   // Freeze the failed owner before collecting tools, so it cannot start more.
   signal(pid,'SIGSTOP');
   try {
-    const {stdout}=await execute('ps',['-axo','pid=,ppid=,pgid='],{timeout:2000});
-    const rows=stdout.trim().split('\n').map(line=>line.trim().split(/\s+/).map(Number));
+    const {stdout}=await execute('ps',['-axo','pid=,ppid=,pgid=,stat='],{timeout:2000});
+    // A stopped gateway cannot reap its exited children. On macOS, signaling
+    // a group containing only zombies fails with EPERM and skips live tools.
+    const rows=stdout.trim().split('\n').map(line=>line.trim().split(/\s+/))
+      .filter(([, , , status])=>!status?.startsWith('Z'))
+      .map(([child,parent,group])=>[Number(child),Number(parent),Number(group)]);
     const owned=new Set([pid]);
     for(let size=-1;size!==owned.size;) {size=owned.size;for(const [child,parent] of rows)if(owned.has(parent!))owned.add(child!);}
     const groups=new Set(rows.filter(([child,,group])=>owned.has(child!)&&owned.has(group!)).map(([, ,group])=>group!));
