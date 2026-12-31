@@ -174,8 +174,25 @@ function CapabilityToast({ message, anchor, stamp, actions }: Feedback) {
     const hide = () => setVisible(false);
     window.addEventListener("resize", hide);
     window.addEventListener("scroll", hide, true);
-    const timer = window.setTimeout(() => { if (!ref.current?.contains(document.activeElement)) setVisible(false); }, actions.length ? 7000 : 2000);
-    return () => { clearTimeout(timer); window.removeEventListener("resize", hide); window.removeEventListener("scroll", hide, true); };
+    // Keep the action available while the user is pointing at it or navigating by keyboard.
+    const overlay = ref.current;
+    let timer: number;
+    const scheduleDismissal = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!overlay?.matches(":hover") && !overlay?.contains(document.activeElement)) hide();
+      }, 2000);
+    };
+    scheduleDismissal();
+    overlay?.addEventListener("pointerleave", scheduleDismissal);
+    overlay?.addEventListener("focusout", scheduleDismissal);
+    return () => {
+      window.clearTimeout(timer);
+      overlay?.removeEventListener("pointerleave", scheduleDismissal);
+      overlay?.removeEventListener("focusout", scheduleDismissal);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", hide, true);
+    };
   }, [anchor, stamp, actions]);
   return createPortal(<div ref={ref} className="im-capability-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!visible} style={{ position: "fixed", zIndex: 100000, ...position, width: "max-content", maxWidth: "min(320px, calc(100vw - 32px))", padding: "8px 12px", borderRadius: 7, fontSize: 13, lineHeight: 1.5, color: "white", background: "#303638", boxShadow: "0 4px 16px #0002", pointerEvents: visible && actions.length ? "auto" : "none", opacity: visible ? 1 : 0, transition: "opacity 150ms ease" }}>
     <span>{message}</span>
@@ -226,7 +243,7 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   }, [page]);
   function show(blocks: CapabilityBlock[], anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null) {
     const block = blocks.find(item => !["required_by_feature", "fixed_capability"].includes(item.code)) ?? blocks[0]; if (!block) return;
-    const featureName = (id: string) => t(caps?.features?.find(f => f.key === id)?.label_i18n ?? id, id);
+    const featureName = (id: string) => t(caps?.features?.find(f => f.key === id)?.label_i18n ?? id);
     const key = blocks.length > 1 && blocks.every(item => ["required_by_feature", "fixed_capability"].includes(item.code)) ? "retained"
       : block.code === "provided_by_plugin" ? (block.plugin ? "providedByPlugin" : "providedByPluginGeneric")
       : block.code === "plugin_requires_manager" ? (block.plugin ? "pluginRequiresManager" : "pluginRequiresManagerGeneric")

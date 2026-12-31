@@ -370,5 +370,16 @@ it("extends one overlay on repeated attempts and fades it after two seconds", as
     act(() => vi.advanceTimersByTime(600));
     expect(screen.queryByRole("status")).toBeNull();
     expect(tool).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(tool);
+    const view = screen.getByRole("button", {name: "View feature"});
+    view.focus();
+    act(() => vi.advanceTimersByTime(2100));
+    expect(view).toHaveFocus();
+    expect(view).toBeVisible();
+    tool.focus();
+    act(() => vi.advanceTimersByTime(2100));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(tool).toHaveAttribute("aria-pressed", "true");
   } finally { vi.useRealTimers(); }
 });
