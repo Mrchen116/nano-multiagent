@@ -151,11 +151,11 @@ describe('NodeConfiguration last-API removal with pinned tool_approval_model', (
     const dir = mkdtempSync(join(tmpdir(), 'nano-node-guardrail-cfg-'));
     try {
       const cfgPath = join(dir, 'config.yaml');
-      const config = new NodeConfiguration(cfgPath, {
+      writeFileSync(cfgPath, JSON.stringify({
         node: { node_id: 'n1', node_name: 'Mac', user_id: 'u1' },
         im_service: { url: 'http://127.0.0.1:8000', token: 't' },
         llm: makeLlm({ tool_approval_model: 'gpt-5-nano' }),
-        gateway: { workspace_base: dir, worker_runtimes: ['dsh', 'codex'], environment: {} },
+        gateway: { workspace_base: dir, worker_runtimes: ['dsh', 'codex'], environment: { NANO_OWNER_CONFIG_ROOT: dir } },
         agents: [
           {
             agent_id: 'pa_cli',
@@ -167,7 +167,8 @@ describe('NodeConfiguration last-API removal with pinned tool_approval_model', (
             skills_selection_mode: 'explicit_denylist',
           },
         ],
-      });
+      }));
+      const config = await NodeConfiguration.read(cfgPath);
 
       expect(config.guardrailStatus()).toMatchObject({ enabled: true, source: 'explicit', model: 'gpt-5-nano' });
       expect(config.runtime(config.value.agents[0]!).guardrailEnabled).toBe(true);
