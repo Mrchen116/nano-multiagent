@@ -261,6 +261,11 @@ export function useDesktopLocalNode(
     },
     isUncertainError: isUncertainDesktopSaveError,
     formatRejectionError: (err) => localizeConfigSaveError(err, zh),
+    formatNotAppliedError: () =>
+      text(
+        "修改未生效，已保留原可用设置。请重试。",
+        "Change was not applied; previous configuration preserved. Please retry.",
+      ),
     formatUncertainChecking: () =>
       text(
         "本机保存响应中断，修改结果待确认，正在核对本机最新状态…",

@@ -1,7 +1,8 @@
 use super::*;
+#[cfg(windows)]
+use super::super::local_bridge::apply_desktop_autostart_flag;
 use super::super::local_bridge::{
-    apply_desktop_autostart_flag, map_local_bridge_error_status,
-    update_runtime_settings_local_bridge, LocalBridgeCallOutcome,
+    map_local_bridge_error_status, update_runtime_settings_local_bridge, LocalBridgeCallOutcome,
 };
 use axum::{routing::get, Json, Router};
 use std::sync::atomic::{AtomicUsize, Ordering};

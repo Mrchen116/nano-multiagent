@@ -1190,6 +1190,37 @@ it('supports partial config PATCH preserving omitted fields, explicit null clear
     const afterLegacy = await readInspect();
     expect(afterLegacy.worker_runtimes).toEqual(['antigravity']);
     expect(afterLegacy.environment).toEqual([{ key: 'KEEP_ME', value: 'original' }]);
+
+    // 5. No-op partial environment PATCH on a running node with active tasks short-circuits without 409 or restart.
+    const activeBridge = new LocalNodeBridge({
+      configPath,
+      nodeId: 'node-partial',
+      ownerId: () => 'owner-1',
+      nodeEpoch: () => 1,
+      ready: () => true,
+      connected: () => true,
+      bindings: () => [],
+      activeTasks: () => 2,
+      runtime: { request: async () => ({}) },
+    });
+    const stateFile = join(root, '.gateway-state.json');
+    const birth = await processBirth(process.pid);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ pid: process.pid, config_path: configPath, process_start: birth, ready: true }),
+    );
+    await activeBridge.start();
+    try {
+      const noOp = await updateLocalNodeConfig({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-1',
+        configPath,
+        update: { environment: [{ key: 'KEEP_ME', value: 'original' }] },
+      });
+      expect(noOp).toEqual({ ok: true, restarted: false, running: true });
+    } finally {
+      await activeBridge.close();
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

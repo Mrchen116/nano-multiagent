@@ -175,6 +175,19 @@ export function NodeRuntimeSettingsSection({
         "Failed to sync runtime settings; previous state restored.",
       );
     },
+    formatNotAppliedError: (target, actual) => {
+      if (target === "guardrail") {
+        const activeLabel = formatGuardrailActiveName(actual.approvalModel);
+        return text(
+          `未切换，仍使用 ${activeLabel}。请检查节点连接后重试。`,
+          `Not switched; still using ${activeLabel}. Check node connection and retry.`,
+        );
+      }
+      return text(
+        "修改未生效，已恢复节点当前配置。请重试。",
+        "Change was not applied; current node configuration restored. Please retry.",
+      );
+    },
     formatUncertainChecking: (target) =>
       target === "guardrail"
         ? text("网络响应中断，修改结果待确认，正在回读节点最新状态…", "Response interrupted; checking latest node status to confirm…")

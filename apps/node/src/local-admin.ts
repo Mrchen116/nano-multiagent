@@ -1157,6 +1157,11 @@ export async function updateLocalNodeConfig(input: {
         )
       : !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
 
+  // No-op partial environment/proxy PATCH on a running node must not trigger active-task 409 or restart.
+  if (wasRunning && !envChanged && !hasRuntimesPatch && !hasApprovalPatch) {
+    return { ok: true, restarted: false, running: true };
+  }
+
   // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
   if (wasRunning && !envChanged && (hasRuntimesPatch || hasApprovalPatch)) {
     const bridgePatch: { worker_runtimes?: typeof normalizedWorkerRuntimes; tool_approval_model?: string | null } = {

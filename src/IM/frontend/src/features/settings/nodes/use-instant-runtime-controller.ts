@@ -77,6 +77,7 @@ export interface UseInstantRuntimeControllerOptions<TResponse> {
   refetchSnapshot: () => Promise<RuntimeSnapshot | null>;
   isUncertainError: (err: unknown) => boolean;
   formatRejectionError: (err: unknown, target: RuntimeSlot, actualSnapshot: RuntimeSnapshot) => string;
+  formatNotAppliedError: (target: RuntimeSlot, actualSnapshot: RuntimeSnapshot) => string;
   formatUncertainChecking: (target: RuntimeSlot) => string;
   formatUncertainFailed: (target: RuntimeSlot) => string;
   appliedLabel: string;
@@ -115,10 +116,73 @@ export function useInstantRuntimeController<TResponse>(
     setSyncNotice(null);
   }, [options.scopeKey]);
 
+  function siblingOf(target: RuntimeSlot): RuntimeSlot {
+    return target === "engines" ? "guardrail" : "engines";
+  }
+
+  function releaseCancelledSiblingReconciling(activeTarget: RuntimeSlot) {
+    const sibling = siblingOf(activeTarget);
+    if (sibling === "engines") {
+      setEnginesSlot((prev) =>
+        prev.reconciling
+          ? {
+              ...prev,
+              reconciling: false,
+              error: prev.uncertain ? optionsRef.current.formatUncertainFailed("engines") : prev.error,
+            }
+          : prev,
+      );
+    } else {
+      setGuardrailSlot((prev) =>
+        prev.reconciling
+          ? {
+              ...prev,
+              reconciling: false,
+              error: prev.uncertain ? optionsRef.current.formatUncertainFailed("guardrail") : prev.error,
+            }
+          : prev,
+      );
+    }
+  }
+
+  function reconcileSiblingWithSnapshot(sibling: RuntimeSlot, actual: RuntimeSnapshot) {
+    const latestOpt = optionsRef.current;
+    if (sibling === "guardrail") {
+      const slot = guardrailSlotRef.current;
+      if (!slot.uncertain && !slot.reconciling) return;
+      const requested = slot.failedTarget?.trim();
+      if (requested === undefined || requested === actual.approvalModel.trim()) {
+        setGuardrailSlot(EMPTY_GUARDRAIL_SLOT);
+      } else {
+        setGuardrailSlot({
+          error: latestOpt.formatNotAppliedError("guardrail", actual),
+          uncertain: false,
+          reconciling: false,
+          failedTarget: slot.failedTarget,
+        });
+      }
+    } else {
+      const slot = enginesSlotRef.current;
+      if (!slot.uncertain && !slot.reconciling) return;
+      if (!slot.failedTarget || sameRuntimeLists(slot.failedTarget, actual.runtimes)) {
+        setEnginesSlot(EMPTY_ENGINES_SLOT);
+      } else {
+        setEnginesSlot({
+          error: latestOpt.formatNotAppliedError("engines", actual),
+          uncertain: false,
+          reconciling: false,
+          failedTarget: slot.failedTarget,
+        });
+      }
+    }
+  }
+
   const mutation = useMutation({
     onMutate: async (vars: InstantRuntimeMutationInput) => {
       const epoch = ++epochRef.current;
       inFlightRef.current = true;
+      // Advancing epochRef invalidates any sibling auto-refetch in flight; release its reconciling lock immediately.
+      releaseCancelledSiblingReconciling(vars.target);
       await queryClient.cancelQueries({ queryKey: optionsRef.current.queryKey });
       setSyncTarget(vars.target);
       setSyncNotice(null);
@@ -155,36 +219,10 @@ export function useInstantRuntimeController<TResponse>(
 
       if (vars.target === "engines") {
         setEnginesSlot(EMPTY_ENGINES_SLOT);
-        const sibling = guardrailSlotRef.current;
-        if (sibling.uncertain) {
-          const requested = sibling.failedTarget?.trim();
-          if (requested === undefined || requested === actual.approvalModel.trim()) {
-            setGuardrailSlot(EMPTY_GUARDRAIL_SLOT);
-          } else {
-            setGuardrailSlot({
-              error: opt.formatRejectionError(new Error("not_applied"), "guardrail", actual),
-              uncertain: false,
-              reconciling: false,
-              failedTarget: sibling.failedTarget,
-            });
-          }
-        }
       } else {
         setGuardrailSlot(EMPTY_GUARDRAIL_SLOT);
-        const sibling = enginesSlotRef.current;
-        if (sibling.uncertain) {
-          if (!sibling.failedTarget || sameRuntimeLists(sibling.failedTarget, actual.runtimes)) {
-            setEnginesSlot(EMPTY_ENGINES_SLOT);
-          } else {
-            setEnginesSlot({
-              error: opt.formatRejectionError(new Error("not_applied"), "engines", actual),
-              uncertain: false,
-              reconciling: false,
-              failedTarget: sibling.failedTarget,
-            });
-          }
-        }
       }
+      reconcileSiblingWithSnapshot(siblingOf(vars.target), actual);
       opt.onSettledSuccess?.(res, vars);
     },
     onError: (err, vars, ctx) => {
@@ -242,7 +280,7 @@ export function useInstantRuntimeController<TResponse>(
               setSyncNotice(latestOpt.appliedLabel);
             } else {
               setEnginesSlot({
-                error: latestOpt.formatRejectionError(err, "engines", actual),
+                error: latestOpt.formatNotAppliedError("engines", actual),
                 uncertain: false,
                 reconciling: false,
                 failedTarget: vars.runtimes,
@@ -257,13 +295,14 @@ export function useInstantRuntimeController<TResponse>(
               setSyncNotice(latestOpt.appliedLabel);
             } else {
               setGuardrailSlot({
-                error: latestOpt.formatRejectionError(err, "guardrail", actual),
+                error: latestOpt.formatNotAppliedError("guardrail", actual),
                 uncertain: false,
                 reconciling: false,
                 failedTarget: vars.approvalModel,
               });
             }
           }
+          reconcileSiblingWithSnapshot(siblingOf(vars.target), actual);
         });
         return;
       }
@@ -289,6 +328,7 @@ export function useInstantRuntimeController<TResponse>(
 
   async function recheckSlot(target: RuntimeSlot) {
     const refetchEpoch = ++epochRef.current;
+    releaseCancelledSiblingReconciling(target);
     if (target === "engines") {
       setEnginesSlot((prev) => ({ ...prev, reconciling: true }));
     } else {
@@ -302,6 +342,7 @@ export function useInstantRuntimeController<TResponse>(
       } else {
         setGuardrailSlot(EMPTY_GUARDRAIL_SLOT);
       }
+      reconcileSiblingWithSnapshot(siblingOf(target), actual);
       return;
     }
     if (target === "engines") {
