@@ -6,3 +6,8 @@
 @media (prefers-reduced-motion: reduce) {
   .im-capability-toast { animation: none; transition: none !important; }
 }
+
+.im-settings-feature:has(> .im-feature-checkbox:focus) {
+  outline: 2px solid var(--im-action);
+  outline-offset: 2px;
+}

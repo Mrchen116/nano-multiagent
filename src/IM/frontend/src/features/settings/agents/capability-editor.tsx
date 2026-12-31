@@ -151,10 +151,10 @@ interface Feedback {
   message: string;
   anchor: HTMLElement | null;
   stamp: number;
-  action?: { label: string; run(): void };
+  actions: { label: string; run(): void }[];
 }
 
-function CapabilityToast({ message, anchor, stamp, action }: Feedback) {
+function CapabilityToast({ message, anchor, stamp, actions }: Feedback) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: 16, top: 16 });
   const [visible, setVisible] = useState(true);
@@ -174,14 +174,14 @@ function CapabilityToast({ message, anchor, stamp, action }: Feedback) {
     const hide = () => setVisible(false);
     window.addEventListener("resize", hide);
     window.addEventListener("scroll", hide, true);
-    const timer = window.setTimeout(() => { if (!ref.current?.contains(document.activeElement)) setVisible(false); }, action ? 7000 : 2000);
+    const timer = window.setTimeout(() => { if (!ref.current?.contains(document.activeElement)) setVisible(false); }, actions.length ? 7000 : 2000);
     return () => { clearTimeout(timer); window.removeEventListener("resize", hide); window.removeEventListener("scroll", hide, true); };
-  }, [anchor, stamp, action]);
-  return createPortal(<div ref={ref} className="im-capability-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!visible} style={{ position: "fixed", zIndex: 100000, ...position, width: "max-content", maxWidth: "min(320px, calc(100vw - 32px))", padding: "8px 12px", borderRadius: 7, fontSize: 13, lineHeight: 1.5, color: "white", background: "#303638", boxShadow: "0 4px 16px #0002", pointerEvents: visible && action ? "auto" : "none", opacity: visible ? 1 : 0, transition: "opacity 150ms ease" }}>
+  }, [anchor, stamp, actions]);
+  return createPortal(<div ref={ref} className="im-capability-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!visible} style={{ position: "fixed", zIndex: 100000, ...position, width: "max-content", maxWidth: "min(320px, calc(100vw - 32px))", padding: "8px 12px", borderRadius: 7, fontSize: 13, lineHeight: 1.5, color: "white", background: "#303638", boxShadow: "0 4px 16px #0002", pointerEvents: visible && actions.length ? "auto" : "none", opacity: visible ? 1 : 0, transition: "opacity 150ms ease" }}>
     <span>{message}</span>
-    {visible && action && <button type="button" className="ml-2 underline" onClick={() => { setVisible(false); action.run(); }}>
+    {visible && actions.map(action => <button key={action.label} type="button" className="ml-2 underline" onClick={() => { setVisible(false); action.run(); }}>
       {action.label}
-    </button>}
+    </button>)}
   </div>, document.body);
 }
 
@@ -226,36 +226,41 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   }, [page]);
   function show(blocks: CapabilityBlock[], anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null) {
     const block = blocks.find(item => !["required_by_feature", "fixed_capability"].includes(item.code)) ?? blocks[0]; if (!block) return;
-    const names = (block.required_by ?? []).map(key => t(caps?.features?.find(f => f.key === key)?.label_i18n ?? key)).join("、");
+    const featureName = (id: string) => t(caps?.features?.find(f => f.key === id)?.label_i18n ?? id, id);
     const key = blocks.length > 1 && blocks.every(item => ["required_by_feature", "fixed_capability"].includes(item.code)) ? "retained"
       : block.code === "provided_by_plugin" ? (block.plugin ? "providedByPlugin" : "providedByPluginGeneric")
       : block.code === "plugin_requires_manager" ? (block.plugin ? "pluginRequiresManager" : "pluginRequiresManagerGeneric")
       : block.code === "required_by_feature" ? ((block.required_by?.length ?? 0) === 1 ? "requiredByOne" : "requiredByMany")
       : block.code === "active_tasks" ? "activeTasks" : block.code === "active_schedules" ? "activeSchedules"
       : block.code === "fixed_capability" ? "fixed" : block.code === "capability_busy" ? "busy" : "unavailable";
-    const message = t(`agents.capabilityFeedback.${key}`, { feature: names, plugin: block.plugin ?? "" });
+    const message = t(`agents.capabilityFeedback.${key}`, { feature: block.required_by?.map(featureName).join("、"), plugin: block.plugin ?? "" });
     const zh = i18n.language.startsWith("zh");
-    let action: Feedback["action"];
-    const feature = block.code === "plugin_requires_manager" ? "plugin_management" : block.required_by?.[0];
-    if (feature && key !== "retained") {
-      const section = feature === "heartbeat" || feature === "cron_scheduling" ? "automation" : "abilities";
-      action = {label:zh ? "查看功能" : "View feature", run() {
-        if (page !== section) openSection?.(section);
-        requestAnimationFrame(() => {
-          const target = document.getElementById(`feature-${feature}`);
-          target?.focus({preventScroll:true});
-          target?.scrollIntoView?.({block:"center"});
+    const actions: Feedback["actions"] = [];
+    const features = block.code === "plugin_requires_manager" ? ["plugin_management"] : block.required_by ?? [];
+    if (features.length && key !== "retained") {
+      for (const feature of features) {
+        const section = feature === "heartbeat" || feature === "cron_scheduling" ? "automation" : "abilities";
+        actions.push({
+          label: features.length > 1 ? featureName(feature) : zh ? "查看功能" : "View feature",
+          run() {
+            if (page !== section) openSection?.(section);
+            requestAnimationFrame(() => {
+              const target = document.getElementById(`feature-${feature}`);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView?.({ block: "center" });
+            });
+          },
         });
-      }};
+      }
     } else if (openSection && block.code === "provided_by_plugin") {
-      action = {label:zh ? "查看插件" : "View plugins", run:()=>openSection("plugins")};
+      actions.push({ label: zh ? "查看插件" : "View plugins", run: () => openSection("plugins") });
     } else if (openSection && block.code === "active_schedules") {
-      action = {label:zh ? "查看定时任务" : "View schedules", run:()=>openSection("automation")};
+      actions.push({ label: zh ? "查看定时任务" : "View schedules", run: () => openSection("automation") });
     } else if (openSection && latest.current?.work_mode === "global" &&
       (block.code === "active_tasks" || block.code === "capability_busy")) {
-      action = {label:zh ? "查看工作" : "View work", run:()=>openSection("work")};
+      actions.push({ label: zh ? "查看工作" : "View work", run: () => openSection("work") });
     }
-    setToast({ message, anchor, stamp: Date.now(), action });
+    setToast({ message, anchor, stamp: Date.now(), actions });
   }
   function apply(actions: CapabilityAction[]) {
     const anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null;

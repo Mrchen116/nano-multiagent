@@ -579,7 +579,7 @@
     "resizeList": "拖拽调整智能体列表宽度（双击恢复默认）",
     "capabilityFeedback": {
       "requiredByOne": "请先关闭「{{feature}}」",
-      "requiredByMany": "请先关闭使用此项的功能，再调整此项",
+      "requiredByMany": "请先关闭依赖此项的功能",
       "retained": "已保留当前功能需要的能力，其余选择已取消",
       "activeTasks": "还有进行中或等待中的任务，请先暂停或结束这些任务，再关闭 Task",
       "activeSchedules": "还有生效中的定时任务，请先停用或删除这些安排，再关闭 Cron",
