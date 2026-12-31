@@ -102,7 +102,8 @@ it('binds deletion of a private task to an actual owner decision, including dire
 
 it('keeps a high-impact delivery behind both review and an owner decision',async()=>{
  const f=setup();
- f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","send_user_message"]');
+ // Main PA sends are fixed tools and never appear in the configurable allowlist.
+ expect((await f.call({action:'describe'})).operations).toHaveProperty(['message.send']);
  const message='Approved scope only';
  const prepare=await f.service.handle(f.principal,'pa.action.prepare',{...f.args,
    request_key:'commitment',representation:'owner',conversation_id:'peer',content:message,owner_card_source:f.pin.source_message_id});

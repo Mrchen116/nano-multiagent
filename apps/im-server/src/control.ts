@@ -155,6 +155,8 @@ export function normalizeMainRuntimeTransition(
   candidate: ConfigurationCandidate,
   options: {
     previousRuntime: MainAgentRuntime;
+    /** Derived from the persisted PA binding, before the request is assembled for the node. */
+    personal?:boolean;
     previousExecutionMode?: 'native' | 'super';
     explicitFallbacks?: boolean;
     explicitApprovalMode?: boolean;
@@ -203,7 +205,7 @@ export function normalizeMainRuntimeTransition(
   const nextFeatures = { ...(candidate.features ?? {}) };
   delete nextFeatures.plugin_management;
   const nextTools = Array.isArray(candidate.tool_allowlist)
-    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, candidate.personal_agent ? 'personal' : 'root')
+    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, options.personal || candidate.personal_agent ? 'personal' : 'root')
     : [];
   return {
     ...candidate,

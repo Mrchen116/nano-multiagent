@@ -125,8 +125,8 @@ export class PaOperations {
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',
         'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause other tasks.'};
       const tools=JSON.parse(one(this.db,'SELECT tool_allowlist_json FROM agent_profiles WHERE agent_id=?',b.agent_id)!.tool_allowlist_json);
-      if(tools.includes('send_message')||tools.includes('send_user_message'))
-        operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';
+      // Both send identities are fixed Global PA tools. The original disclosure path checks scope.
+      operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';
       if(!owner.is_company_admin)delete operations['account.update_policies'];
       if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.')||key.startsWith('solo.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];

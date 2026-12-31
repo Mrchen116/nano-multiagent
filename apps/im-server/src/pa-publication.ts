@@ -8,7 +8,6 @@ export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):
   const op=pa.actions.operation(b,args.proposal_ref);
   const payload=JSON.parse(op.payload_json), {recipient}=JSON.parse(op.evidence_json);
   if(op.state!=='allowed'||!op.verdict_ref||payload.owner_card_source!==source)fail(403,'reviewed_proposal_required');
-  requirePaTool(pa,b,payload.representation==='owner'?'send_user_message':'send_message');
   pa.actions.validate(b,op);
   const audience=recipient.members.map((m:Row)=>[m.display_name??m.name,m.user_id].filter(Boolean).join(' '));
   return {title:'确认发送',summary:recipient.name,impact:'发送后对方可能保留或转发内容。',confirm_label:'确认发送',
@@ -42,7 +41,6 @@ export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:st
   requirePaTool(pa,b,'crewden');
   const snapshot=JSON.parse(row.snapshot_json);
   if(snapshot.digest!==op.payload_digest||snapshot.verdict!==op.verdict_ref||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
-  requirePaTool(pa,b,JSON.parse(op.payload_json).representation==='owner'?'send_user_message':'send_message');
 }
 
 export function publicationResult(pa:PersonalAgents,op:Row,state:string){

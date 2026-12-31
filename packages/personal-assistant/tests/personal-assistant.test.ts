@@ -435,6 +435,7 @@ it('routes high impact messages through disclosure review and never forwards a p
  const f=fixture('allow'), original=f.relay.request;
  f.relay.request=async(type,payload)=>type==='pa.action.commit'?
    {type,payload:{ok:true,result:{state:'pending_approval',status:'pending',operation_ref:'public'}}}:original(type,payload);
+ f.config.toolAllowlist=['crewden'];
  const args={action:'request',operation:'message.send',args:{conversation_id:'c_peer',as_owner:true,text:'approved message'},request_key:'key',source_message_id:'src'};
  const result=await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args});
  expect(f.calls.find(x=>x.type==='pa.action.prepare')?.payload).toMatchObject({representation:'owner',owner_card_source:'src',request_key:'key',content:'approved message'});

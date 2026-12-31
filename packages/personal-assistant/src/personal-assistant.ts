@@ -482,8 +482,6 @@ export class PersonalAssistant {
            (body.as_owner!==undefined&&typeof body.as_owner!=='boolean')||
            Object.keys(body).some(k=>!['conversation_id','text','as_owner','attachments','in_thread_of','invite_id'].includes(k)))
           throw new Error('Provide a single concrete message with its original instruction and stable key');
-        const tool=body.as_owner?'send_user_message':'send_message';
-        if(config.toolAllowlist&&!config.toolAllowlist.includes(tool))throw new Error('Sending tool disabled');
         const target=this.options.store.canonicalConversation(config.agentId,body.conversation_id.replace(/^conversation:/,''));
         const destination=this.options.deliveryHost?.approvalDestination?.(config.agentId,target);
         const conversation_id=destination?.conversation_id??await this.resolve(config,binding,target);
