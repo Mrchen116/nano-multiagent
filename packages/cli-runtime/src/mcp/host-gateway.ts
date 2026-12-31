@@ -491,7 +491,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'Main PA only. Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never pass force_unverified=true on first reconnect; only after verification_uncertain + explicit new owner confirmation (new confirmation message ID as source_message_id; never bypasses verification_failed).',
+    description: 'Main PA only. Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never set force_unverified. After verification_uncertain and a new explicit owner request, use crewden agent.reconnect for approval. Never bypass verification_failed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -510,7 +510,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         expected_lifecycle_revision: { type: 'integer' },
         request_id: { type: 'string' },
         retry_stop: { type: 'boolean' },
-        force_unverified: { type: 'boolean', description: 'Default false. High-risk safeguard bypass: ONLY after verification_uncertain + explicit new owner confirmation.' },
+        force_unverified: { type: 'boolean', description: 'Leave false. Unverified retries require owner approval in Crewden.' },
       },
       required: ['action'],
       additionalProperties: false,

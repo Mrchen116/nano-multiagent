@@ -701,7 +701,7 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
     execute:(args,exec)=>ctx.nanoProduct.call('agent_creation',args,exec)});
   ctx.tools.register({
     name: 'agent_management',
-    description: 'Main PA only: manage owner’s other persistent Agents (use crewden describe if enabled for other operations). Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never set force_unverified=true on first reconnect; only retry with force_unverified=true after verification_uncertain + explicit new owner confirmation (using that new confirmation message ID as source_message_id; never bypasses verification_failed). list/get return presence and degraded failure_category; report degraded/errors only in owner-only chats without raw errors or model names.',
+    description: 'Main PA only: manage owner’s other persistent Agents (use crewden describe if enabled for other operations). Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never set force_unverified. After verification_uncertain and a new explicit owner request, use crewden agent.reconnect for approval. Never bypass verification_failed. list/get return presence and degraded failure_category; report degraded/errors only in owner-only chats without raw errors or model names.',
     parameters: {
       type: 'object',
       properties: {
@@ -720,7 +720,7 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
         expected_lifecycle_revision: { type: 'integer' },
         request_id: { type: 'string' },
         retry_stop: { type: 'boolean' },
-        force_unverified: { type: 'boolean', description: 'Default false. High-risk safeguard bypass: ONLY set true after verification_uncertain AND explicit new owner confirmation (never bypasses verification_failed).' },
+        force_unverified: { type: 'boolean', description: 'Leave false. Unverified retries require owner approval in Crewden.' },
       },
       required: ['action'],
       additionalProperties: false,

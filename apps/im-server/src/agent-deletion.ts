@@ -1,5 +1,5 @@
 import { captureContactChanges } from './contact-changes.js';
-import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { settingsHttp, type AgentDeletionRequest } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,7 +12,7 @@ import type {
 } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { AgentLifecycles, lifecycle } from './agent-lifecycle.js';
-import { canAccessSpace } from './identity.js';
+import { canAccessSpace, type User } from './identity.js';
 import { conversationAccess } from './conversation-access.js';
 import { markContactsChanged } from './contact-changes.js';
 import { configurationOperations } from './configuration-assembly.js';
@@ -367,12 +367,11 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
   }
 }
 
-export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext): void {
+function deletionScope(ctx: ImContext) {
   const db = ctx.db;
   const lifecycles = new AgentLifecycles(ctx);
-  const authorized = (req: FastifyRequest) => {
-    const user = ctx.identity.authenticateRequest(req);
-    const profile = one(db,'SELECT * FROM agent_profiles WHERE agent_id=?',params(req).agent_id);
+  const authorized = (user: User, agentId: string) => {
+    const profile = one(db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
     if (!profile || !canAccessSpace(user,profile.space_id)) fail(404,'agent_not_found');
     if (user.owner_id!==profile.owner_id || user.username.startsWith('agent:')) fail(403,'agent_owner_required');
     return { user, profile };
@@ -447,43 +446,10 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
       // Leave pending operation intact for safety classification below.
     }
   };
-  app.route({ ...jsonRouteOptions(settingsHttp.deletion), handler: async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    let { profile } = authorized(req);
-    await tryBoundedConfigRecovery(profile);
-    profile = authorized(req).profile;
-    const hasPending = Boolean(activeConfigOperation(db, profile.agent_id, profile.owner_id));
-    const state = view(profile);
-    if (!state.eligible) return state;
-    try {
-      const preview = await ctx.gateway.request(profile.node_id, 'agent.deletion.preview', { agent_id: profile.agent_id });
-      return { ...state, ...(preview.workspace ? { workspace: preview.workspace } : {}) };
-    } catch {
-      if (hasPending) {
-        return view(profile, operation(profile), { previewFailedWithPending: true });
-      }
-      return state;
-    }
-  } });
-  app.route({ ...jsonRouteOptions(settingsHttp.dismissDeletion), handler: (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { profile } = authorized(req);
-    const saved = operation(profile);
-    if (saved && isBlockingSaved(saved)) {
-      fail(409, Number(saved.purged ?? 0) === 1 ? 'agent_deletion_cleanup_incomplete' : 'agent_deletion_requested');
-    }
-    if (saved) {
-      clearNonBlockingFailedDeletion(db, profile.agent_id);
-    }
-    return view(profile, undefined);
-  } });
-  app.route({ ...jsonRouteOptions(settingsHttp.deleteAgent), handler: async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { user, profile: initialProfile } = authorized(req);
-    const input = body(req);
-    if (!settingsHttp.deleteAgent.bodySchema.safeParse(input).success) fail(422, 'invalid_agent_deletion');
+  const submit = async (currentOwner: () => User, agentId: string, input: AgentDeletionRequest) => {
+    const { user, profile: initialProfile } = authorized(currentOwner(), agentId);
     const executeDelete = async () => {
-      let { profile } = authorized(req);
+      let { profile } = authorized(currentOwner(), agentId);
       const prior = operation(profile);
       if (prior && isBlockingSaved(prior)) {
         if (prior.request_id !== input.request_id || (prior.workspace_json ? JSON.parse(prior.workspace_json).witness : undefined) !== input.workspace_witness)
@@ -491,7 +457,7 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
         return { profile, saved: prior, disablePlan: null as ReturnType<AgentLifecycles['prepareDisableForDeletionInTransaction']> | null, alreadyExisted: true };
       }
       await tryBoundedConfigRecovery(profile);
-      profile = authorized(req).profile;
+      profile = authorized(currentOwner(), agentId).profile;
       const pendingBefore = activeConfigOperation(db, profile.agent_id, profile.owner_id);
       if (isUnsafePendingConfig(profile, pendingBefore)) {
         fail(409, 'agent_configuration_pending_unsafe');
@@ -512,7 +478,7 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
       }
       let disablePlan: ReturnType<AgentLifecycles['prepareDisableForDeletionInTransaction']> | null = null;
       const saved = transaction(db, () => {
-        const { profile: current } = authorized(req);
+        const { profile: current } = authorized(currentOwner(), agentId);
         const { state, conn, stopped, reason, pendingOp } = eligibility(current);
         const existing = operation(current);
         if (existing && isBlockingSaved(existing)) {
@@ -556,7 +522,7 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
     const outcome = activeConfigOperation(db, initialProfile.agent_id, initialProfile.owner_id)
       ? await configurationOperations(ctx).serialized(initialProfile.agent_id, executeDelete)
       : await executeDelete();
-    if (outcome.alreadyExisted) return view(outcome.profile, outcome.saved);
+    if (outcome.alreadyExisted) return { view: view(outcome.profile, outcome.saved), created: false };
     ctx.gateway.trajectory.closeAgent(outcome.profile.agent_id);
     if (outcome.disablePlan) {
       const plan = outcome.disablePlan as ReturnType<AgentLifecycles['prepareDisableForDeletionInTransaction']>;
@@ -564,7 +530,64 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
     } else if (outcome.saved.state === 'waiting_node') {
       ctx.gateway.send(outcome.profile.node_id, { type: 'agent.deletion.apply', payload: deletionIntent(outcome.saved) });
     }
-    return reply.code(202).send(view(outcome.profile, outcome.saved));
+    return { view: view(outcome.profile, outcome.saved), created: true };
+  };
+  return { authorized, operation, isBlockingSaved, eligibility, view, tryBoundedConfigRecovery, lifecycles, submit };
+}
+
+/** Check deletion availability without stopping an Agent or recovering outstanding configuration. */
+export function previewAgentDeletion(ctx: ImContext, owner: User, agentId: string) {
+  const scope = deletionScope(ctx);
+  return scope.view(scope.authorized(owner, agentId).profile);
+}
+
+/** Apply a confirmed deletion using the same eligibility, stop and workspace witness checks as settings. */
+export async function submitAgentDeletion(ctx: ImContext, currentOwner: () => User, agentId: string, input: AgentDeletionRequest) {
+  return deletionScope(ctx).submit(currentOwner, agentId, input);
+}
+
+export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext): void {
+  const db = ctx.db;
+  const scope = deletionScope(ctx);
+  const { operation, isBlockingSaved, eligibility, view, tryBoundedConfigRecovery, lifecycles } = scope;
+  const authorized = (req: FastifyRequest) => scope.authorized(ctx.identity.authenticateRequest(req), params(req).agent_id);
+  app.route({ ...jsonRouteOptions(settingsHttp.deletion), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    let { profile } = authorized(req);
+    await tryBoundedConfigRecovery(profile);
+    profile = authorized(req).profile;
+    const hasPending = Boolean(activeConfigOperation(db, profile.agent_id, profile.owner_id));
+    const state = view(profile);
+    if (!state.eligible) return state;
+    try {
+      const preview = await ctx.gateway.request(profile.node_id, 'agent.deletion.preview', { agent_id: profile.agent_id });
+      return { ...state, ...(preview.workspace ? { workspace: preview.workspace } : {}) };
+    } catch {
+      if (hasPending) {
+        return view(profile, operation(profile), { previewFailedWithPending: true });
+      }
+      return state;
+    }
+  } });
+  app.route({ ...jsonRouteOptions(settingsHttp.dismissDeletion), handler: (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { profile } = authorized(req);
+    const saved = operation(profile);
+    if (saved && isBlockingSaved(saved)) {
+      fail(409, Number(saved.purged ?? 0) === 1 ? 'agent_deletion_cleanup_incomplete' : 'agent_deletion_requested');
+    }
+    if (saved) {
+      clearNonBlockingFailedDeletion(db, profile.agent_id);
+    }
+    return view(profile, undefined);
+  } });
+  app.route({ ...jsonRouteOptions(settingsHttp.deleteAgent), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { profile } = authorized(req);
+    const input = settingsHttp.deleteAgent.bodySchema.safeParse(body(req));
+    if (!input.success) fail(422, 'invalid_agent_deletion');
+    const result = await scope.submit(() => ctx.identity.authenticateRequest(req), profile.agent_id, input.data);
+    return result.created ? reply.code(202).send(result.view) : result.view;
   } });
   app.route({ ...jsonRouteOptions(settingsHttp.retryDeletion), handler: async (req, reply) => {
     const { user, profile } = authorized(req);

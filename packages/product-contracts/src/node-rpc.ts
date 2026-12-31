@@ -360,8 +360,15 @@ export const nodeCommands = {
     earlier_replies:z.array(z.object({sender:text.max(120),role:z.enum(['user','agent']).optional(),text:text.max(600)})).max(4).optional(),
     previous_title:text.max(120).optional(),
   }),z.union([z.object({title:id.max(120),needs_refinement:z.boolean().optional()}),z.object({error:z.enum(['unavailable','stale','unsafe'])})]),{error:'unavailable'}),
-  'node.agent.role.request':command('node.agent.role',agent.extend({update:role.optional()}),z.union([
-    z.object({role,error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
+  'node.agent.role.request':command('node.agent.role',agent.extend({
+    update:role.optional(),
+    recovery:z.discriminatedUnion('action',[
+      z.object({action:z.literal('check')}),
+      z.object({action:z.literal('save'),binding_id:id,request_key:id}),
+      z.object({action:z.literal('restore'),binding_id:id,version:id}),
+    ]).optional(),
+  }),z.union([
+    z.object({role,recoverable:z.boolean().optional(),error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
   ]),{error:'role_unavailable'}),
   'node.cron.jobs.request':command('node.cron.jobs',workspaceTarget,z.object({jobs:z.array(job).optional(),...errorText}).refine((p): p is WithField<typeof p, 'jobs' | 'error'> =>!!p.jobs || !!p.error)),
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),

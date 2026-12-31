@@ -45,12 +45,12 @@ description: "仅主 PA：在任一轮次按需自主查看主人名下其他独
 1. **常规小改动直接执行并汇报**：
    - 如改名（`display_name`）、改私人简介（`description`，不修改公开签名）、切换目标电脑支持的模型/备用链/推理强度（`default_model` / `model_fallbacks` / `reasoning_effort`）、启用或禁用指定技能/工具（`skills` / `tool_allowlist`）、开关指定运行特性（`features` 及依赖）、调整 `worker_policy`、或对 `ROLE.md` 做主人明确指定的小幅补充微调。
    - 先用 `get`（或 `get_role`）读取当前版本与目标电脑真实能力目录，核对合法后直接提交，并向主人汇报变更摘要、生效结果与返回的 `urls.settings`。
-2. **高影响改动先用简短人话说明影响，获确认后再提交**：
+2. **区分常规切换与需要审批的变更**。先确认主人确实交办。扩大协作、增加敏感能力、无法恢复的职责覆盖和清空职责需要本人点卡。用 `crewden(action="describe")` 查本机支持，再用 `request` 提交 `agent.update` 或 `agent.update_role`，传原始消息短引用、稳定请求键和准确的版本与变更。收到 `owner_approval_required` 时同样处理。不能拆分绕过卡片或把文字答复当作点卡。
    - **切换主运行引擎（`main_runtime`）**：先用 `get` 核对目标电脑。内置 `dsh` 需已配置 API 模型，外部 CLI（含 `acp:<slug>`）须 `ready_for_main=true`。用 `changes.main_runtime` 切换时，未指定的模型与推理档位回到新引擎默认，勿照搬原配置。切换后开启新上下文。新消息到达时按会话和当前权限选取相关历史原文、操作结果和回执，不额外生成摘要。根主会话可用 `read_handoff` 只读补查，旧记录不构成新授权。
    - 从 `dsh` 切往外部 CLI 会自动清理备用模型链、`approval_mode`和 `plugin_management`。Super 至少需要一个电脑已开放且兼容的后台引擎。选择主引擎不授予后台资格。若显式策略含不兼容的 `dsh`，先请主人选择兼容策略，不擅自恢复为跟随全部。Native 保留休眠策略。须先获得主人明确指令或确认后再提交。
    - **放宽协作范围**：如从私有（`owner_only`）或项目级（`project`）放宽为团队公开（`team`），简述将对哪些人开放可见性、联系与 Work 轨迹。
    - **放宽权限与安全边界**：如开启高敏能力（如 `computer_use`）。
-   - **大幅重写或清空 `ROLE.md`**：先向主人简述核心变化（或说明清空后该 Agent 将恢复未设置职责状态），收到明确同意后再提交。
+   - **改写职责**。明确要求的非空改写有上一版保护时直接办理。返回 `recoverable=true` 后告知可要求恢复上一版。主人另行提出恢复时通过 `crewden` 提交 `agent.restore_role`，使用原改写返回的版本作 `expected_role_version`。后来又有变化时停止，不能用更新后的版本覆盖。清空将回到未设置状态。
 
 3. **启用 / 停用独立助手（`action="set_enabled"`）**：
    - 先用 `get` 读取当前 `lifecycle`（重点看 `desired`、`observed`、`revision`）。
@@ -62,7 +62,7 @@ description: "仅主 PA：在任一轮次按需自主查看主人名下其他独
    - **两段式验证保护**：
      - 首次调用**绝不传 `force_unverified=true`**，服务端先对主引擎做真实探活验证，验证通过才重连（返回 `status="reconnected", verification="verified"`）。
      - 若返回 `status="verification_failed"`（`can_force=false`）：说明凭据/登录/网络等硬失败，**无法强制跳过**，如实告知主人 `verification_code` 与排查建议。
-     - 若返回 `status="verification_uncertain"`（`verification_code` 为 `timeout` 或 `unsupported`，`can_force=true`）：说明尚未执行重连；**先向主人说明原因与风险**，仅在主人明确回复同意强制重连后，再用**主人这条新确认消息的 ID 作为 `source_message_id`**，携带 `force_unverified=true` 发起重试。
+     - 若返回 `status="verification_uncertain"`（`verification_code` 为 `timeout` 或 `unsupported`，`can_force=true`）：说明尚未执行重连；**先向主人说明原因与风险**，仅在主人明确回复同意强制重连后，再用**主人这条新确认消息的 ID 作为 `source_message_id`**，通过 `crewden` 提交 `agent.reconnect` 和 `agent_id`，等主人在私聊审批卡上确认。
      - 若返回 `status="busy"`（`agent_busy`）：说明目标助手正在处理消息，提示主人等待完成或先停止后再重连。
 
 ## 局部修改规则与硬边界
@@ -73,8 +73,9 @@ description: "仅主 PA：在任一轮次按需自主查看主人名下其他独
 - **Feature 静态依赖须同次满足**：参考 `get` 返回的 `capabilities.features[].requires`。开启带依赖的 Feature（例如开启 `cron_scheduling` 需同时在 `tool_allowlist` 包含 `schedule_create`/`schedule_list`/`schedule_view`/`schedule_edit`；开启 `computer_use` 需包含 `computer_use` 工具且不禁用 `nano-computer-use`；开启 `task_graph` 需同时开启 `cron_scheduling` 并包含 `task_graph` 工具）时，在同一 `changes` 中补齐所需 `features`/`tool_allowlist` 并确保依赖 Skill 未被禁用。
 - **职责约定（`update_role`）**：遵循 `nano-role-agreement` 的统一角色标准（克制正面、不复制无关私人历史或密钥），长度不超过 2,000 个 UTF-16 码元；传入空字符串 `""` 表示清空。始终携带从 `get` / `get_role` 取得的 `expected_role_version`（未设置时传 `null`）。
 - **必须携带真实指令来源与当前版本**：`update` 必须传 `source_message_id`（来自主人直接面向你的真实消息）和 `expected_profile_version`；`update_role` 必须传 `source_message_id` 和 `expected_role_version`。发生版本冲突（`profile_version_conflict` / `role_conflict`）或返回 `status="unknown"` 时，先重新调用 `get` / `get_role` 核对最新状态再告知主人或确认重试，不静默覆盖。
-- **不支持的操作明确引导设置页**：
+- **专项工具边界与其他入口**：
   - `workspace_root` 与 `work_mode` 创建后不可修改；
-  - 删除助手（含个人助手）以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并引导前往客户端对应助手详情页头「管理 ▾ → 删除助手」或设置页底部「删除助手」（运行中会自动先停止再删除；若需更换个人助手的运行电脑，可先删除旧个人助手再重新选择电脑创建）；管理电脑/节点（查看节点状态、改别名、刷新引擎、改安全审核模型或自定义 ACP）请改用 `node_management`。
+  - 删除其他助手前说明永久损失和停用选项。仅在主人明确要求后通过 `crewden` 提交 `agent.delete`，确认对象、在途工作和目录处置。默认保留工作目录，主人明确要求删除专属目录才提交 `delete_workspace=true`。未点卡不停止、不删除，待电脑回执后再报告完成。
+  - 用 `crewden` 查询 `pa.profile` 后按授权提交 `pa.update`、`pa.update_role` 或 `pa.restore_role`。切换自身模型或主引擎需要本人审批。删除 PA 自身由主人在助手详情页「管理 ▾ → 删除助手」操作。管理电脑优先用 `node_management`。
   - 目标电脑离线或升级中时无法写入配置或职责，明确告知原因并保持原设置不变。启停另按上方 `set_enabled` 回执判断，区分期望状态已保存与实际生效。
   - 主人可在 PA 设置页独立关闭 `agent_management`；工具不可用时说明需要在设置页开启，不通过其他方式绕过。

@@ -300,7 +300,7 @@ const managementResults={
   }),
   update:z.object({status:z.literal('updated'),agent:managementAgentProfile,urls:managementUrls}),
   get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
-  update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+  update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),recoverable:flag.optional(),urls:z.object({settings:text})}),
   set_enabled:z.object({
     status:z.enum(['applied','pending_confirmation','unchanged']),
     agent_id:id,
