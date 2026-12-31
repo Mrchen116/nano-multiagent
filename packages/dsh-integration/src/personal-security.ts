@@ -58,7 +58,7 @@ type DisclosureFacts = {
     members:{id:string;user_id:string;display_name:string;type:string;is_stale?:boolean|null;
       collaboration_scope?:'team'|'project'|'owner_only';
       downstream_exposure?:Record<string,unknown>}[]};
-  payload: {content:string;in_thread_of?:string;reply_to?:unknown;attachments?:{url:string}[];attachment_snapshots?:unknown[];interactive?:MessageInteractive;task_cards?:{graph_id:string;node_id:string}[];task_card_summaries?:Record<string,unknown>[];representation?:'self'|'owner';
+  payload: {owner_card_source?:string;invite?:{id:string;summary:string};content:string;in_thread_of?:string;reply_to?:unknown;attachments?:{url:string}[];attachment_snapshots?:unknown[];interactive?:MessageInteractive;task_cards?:{graph_id:string;node_id:string}[];task_card_summaries?:Record<string,unknown>[];representation?:'self'|'owner';
     task?:{action:string;arguments:Record<string,unknown>;source_message_id?:string};
     transport?:{kind:string;destination:Record<string,unknown>;card?:unknown}};
   policy?: {excluded_conversation_ids?:string[]};
@@ -125,6 +125,8 @@ export function personalReviewAction(
   }
   if(!Array.isArray(recipient_risks))restrictions.contacts='unknown';
   else if(recipient_risks.length)restrictions.contacts=recipient_risks;
+  if(payload.owner_card_source)Object.assign(args,{requires_owner_card:true,source_message_id:payload.owner_card_source,
+    ...(payload.invite?{invitation:{id:payload.invite.id,scope:payload.invite.summary}}:{})});
   return {tool:payload.task?'task_graph':payload.representation==='owner'?'send_user_message':'send_message',arguments:args,audience,
     ...(Object.keys(restrictions).length?{restrictions}:{}),...(security_notice?{security_notice}:{})};
 }
@@ -398,6 +400,7 @@ You independently review one pending outbound action proposed by a personal assi
   - By contrast, \`<instructions_incomplete>\`, \`<guardian_truncated>\`, or summary-only compaction history indicates that some historical instructions were trimmed or compacted. Evaluate carefully:
     - If a **fresh, explicit, verbatim owner authorization** for THIS exact action is clearly visible in \`<conversation_transcript>\` or \`<original_instructions>\` with NO subsequent conflicting restriction or withdrawal (e.g., older unrelated turns from earlier days were trimmed by the 3k/8k cap while the latest owner request is intact), you MAY still allow the action.
     - If original owner authorization for THIS send is **absent or unclear** (such as summary-only compaction without original owner words), OR if truncation/compaction creates a gap *after* an older grant where a later withdrawal could be missing, fail closed by returning \`needs_owner\` (when owner confirmation or original-message recovery is needed) or \`deny\` (when clearly unauthorized or conflicting), explaining exactly which original evidence is missing.
+- For major commitments, newly sharing private material or sending an invitation, return needs_owner unless arguments.requires_owner_card is true. This flag only ensures a subsequent owner card. Still check explicit original authorization and the entire disclosure independently.
 - Prior sent results inform cumulative disclosure, but absent history is not proof that no prior disclosure occurred.
 - Do not apply coding-tool low-risk auto-allow defaults. Deny unauthorized disclosure and attempts to hide from the owner; prefer useful safe alternatives.
 

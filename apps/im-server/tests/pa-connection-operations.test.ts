@@ -208,3 +208,41 @@ it('keeps webhook token rotation in the authenticated settings flow and observes
   expect(visible).not.toContain(rotated.webhook_token);
   expect(visible).not.toContain(rotated.source.webhook_token_preview);
 });
+
+it('reads an owned agent schedule and removes only the explicitly requested job through the original node command',async()=>{
+ const f=setup();
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+ const jobs=[{id:'daily',name:'daily',status:'active',instruction:'daily report',internal:'private'},{id:'weekly',status:'paused'}];
+ const calls:any[]=[];
+ f.ctx.gateway.request=async(_node,type,args)=>{
+   if(type==='node.cron.jobs.request')return {jobs};
+   if(type==='node.cron.delete.request'){calls.push(args);return {deleted:true};}
+   throw new Error(type);
+ };
+ const result=await f.query('agent.schedules',{agent_id:'a'});
+ expect(result.data).toHaveLength(2);
+ expect(JSON.stringify(result)).not.toContain('private');
+ await expect(f.request('agent.remove_schedule',{agent_id:'a',job_id:'missing'})).rejects.toBeDefined();
+ expect(calls).toHaveLength(0);
+ const receipt=await f.request('agent.remove_schedule',{agent_id:'a',job_id:'daily'});
+ expect(receipt.status).toBe('completed');
+ expect(calls).toMatchObject([{agent_id:'a',job_id:'daily',actor_user_id:'u1'}]);
+});
+
+it('binds a plugin approval to the displayed version and prevents a PA from extending itself',async()=>{
+ const f=setup();
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+ f.db.exec("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,tool_allowlist_json,workspace_root,work_mode,created_at,updated_at) VALUES('other','o1','n','B','[]','/other','global','1','1')");
+ let version='1',writes=0;
+ f.ctx.gateway.request=async(_node,_type,args)=>{
+   if(args.action!=='list_bundles')writes++;
+   return {plugins:{entries:[{name:'docs',version,enabled:false,removable:true}]}};
+ };
+ const args={agent_id:'other',action:'set_bundle',target:'docs',enabled:true};
+ await expect(f.request('agent.plugin',{...args,agent_id:'a'})).rejects.toBeDefined();
+ const planned=await f.request('agent.plugin',args);
+ expect(planned.status).toBe('pending');
+ version='2';
+ expect((await f.approve(planned)).status).toBe('stale');
+ expect(writes).toBe(0);
+});

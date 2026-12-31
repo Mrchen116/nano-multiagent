@@ -1,3 +1,5 @@
+import {approvedDeliveries} from './pa-publication.js';
+import {registerDesktopOperations} from './pa-desktop-operations.js';
 import {PaOperations} from './pa-operations.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges, markContactsChanged } from './contact-changes.js';
@@ -604,6 +606,10 @@ export class PersonalAgents {
       const before=captureTaskContextAccess(this.db,{agentIds:[b.agent_id]});
       this.db.prepare('UPDATE pa_policies SET revision=revision+1,excluded_json=? WHERE binding_id=?').run(JSON.stringify([...new Set(excluded)]),b.binding_id);
       this.db.prepare("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id=? AND state IN ('prepared','allowed')").run(b.binding_id);
+      const ops=new PaOperations(this);
+      for(const row of all(this.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=?
+        AND (status IN ('pending','needs_owner') OR (status='running' AND operation='message.send'))`,b.binding_id))
+        ops.update(row,{status:'stale',actions:[],impact:'来源权限已更改，请核对后重新发起。'});
       for (const id of excluded) this.db.prepare("UPDATE pa_source_events SET state='revoked' WHERE binding_id=? AND conversation_id=? AND state!='processed'").run(b.binding_id,id);
       this.db.prepare("INSERT INTO pa_source_events(binding_id,kind,payload_json,policy_revision,created_at) VALUES(?,'policy.changed',?,?,?)").run(b.binding_id,JSON.stringify({excluded_conversation_ids:excluded}),current.revision+1,now());
       return revokeLostTaskContextAccess(this.db,before,b.owner_user_id,m=>this.ctx.messaging.queueTaskNotice(m));
@@ -644,7 +650,7 @@ export class PersonalAgents {
   /** Retry a readable pending observation on the owner's current connection. */
   retryObservations(principal:Row):void {
     const b=this.activeBinding(principal);
-    if(b && this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length)this.wake(b);
+    if(b && (this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length||approvedDeliveries(this,b).length))this.wake(b);
   }
   observations(principal: Row,args:Row) {
     const b=this.authority(principal,args), policy=this.policy(b.binding_id);
@@ -661,7 +667,8 @@ export class PersonalAgents {
           message:message?{...message,sender_source_id:message.sender_source_id}:null};
       });
     for(const event of items) if(event.message_id) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(b.binding_id,event.message_id,event.conversation_id,policy.revision);
-    return {items,policy_revision:policy.revision};
+    const deliveries=approvedDeliveries(this,b);
+    return {items,policy_revision:policy.revision,...(deliveries.length?{approved_deliveries:deliveries}:{})};
   }
   acknowledge(principal: Row,args:Row) {
     const b=this.authority(principal,args);
@@ -1146,6 +1153,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     });
     return true;
   };
+  registerDesktopOperations(app,ctx);
   const operations = new PaOperations(pa);
   app.route({...jsonRouteOptions(personalHttp.operation),handler:req=>
     operations.view(user(req),params(req).operation_ref)});

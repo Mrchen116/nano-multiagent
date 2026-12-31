@@ -89,6 +89,7 @@ export class ExternalStore {
       CREATE INDEX IF NOT EXISTS inbound_mirror ON inbound(mirror);
       CREATE INDEX IF NOT EXISTS inbound_unaccepted ON inbound(accepted) WHERE accepted=0;
       CREATE INDEX IF NOT EXISTS inbound_chat ON inbound(chat_id);
+      CREATE TABLE IF NOT EXISTS published_invites(digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS outputs(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,operation_id TEXT UNIQUE NOT NULL,reply TEXT,state TEXT NOT NULL DEFAULT 'prepared',platform_id TEXT,im_id TEXT);
       CREATE TABLE IF NOT EXISTS frames(id TEXT PRIMARY KEY,output_id TEXT NOT NULL,body TEXT NOT NULL,mirrored INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_unmirrored ON frames(mirrored) WHERE mirrored=0;
@@ -128,6 +129,18 @@ export class ExternalStore {
       for (const table of ['inbound','outputs']) this.db.prepare(
         `DELETE FROM ${table} WHERE chat_id IN (SELECT id FROM chats WHERE agent_id=?)`).run(agentId);
       for (const table of ['images','chats']) this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
+    });
+  }
+  /** Store only a digest, so an echoed invitation cannot enter the PA inbox. */
+  rememberInvite(code:string){
+    this.db.prepare('INSERT OR IGNORE INTO published_invites VALUES (?)').run(createHash('sha256').update(code).digest('hex'));
+  }
+  redactInvites(text:string){
+    const candidate=/(?:https?:\/\/[^\s<>]+?\/register\?invite=)?([A-Z2-9]{4}-[A-Z2-9]{4})(?:&(?:amp;)?team=[\w.!~*'()%-]*)?/gi;
+    return text.replace(candidate,(value,token:string)=>{
+      const code=token.toUpperCase();
+      return this.db.prepare('SELECT 1 FROM published_invites WHERE digest=?').get(createHash('sha256').update(code).digest('hex'))
+        ?'[团队邀请]':value;
     });
   }
   chat(id: string, shadowId = id): ExternalChat | undefined {

@@ -1,3 +1,5 @@
+import {freezeInvite,renderInvite} from './pa-invite-publication.js';
+import {publicationResult,requirePublicationDecision} from './pa-publication.js';
 import {PaOperations} from './pa-operations.js';
 import { assertThreadQuote, threadRootOrFail } from './threads.js';
 import type { ChatMessage } from '@nano/product-contracts';
@@ -252,6 +254,7 @@ export class PersonalActions {
     requireLifecycle(this.db,b.agent_id,evidence.lifecycle_revision);
     const frozen=JSON.parse(op.payload_json);
     this.destination(b,op.conversation_id,frozen);
+    if(frozen.invite)renderInvite(this.pa,b,frozen.invite,frozen.content,!!frozen.transport,op.operation_id);
     const profile=one(this.db,'SELECT profile_version FROM agent_profiles WHERE agent_id=?',b.agent_id);
     if(profile?.profile_version!==evidence.agent_profile_version)fail(409,'capability_policy_changed');
     const checkedAttachments=this.attachments(b,op.conversation_id,frozen.attachments,frozen.content+(frozen.interactive?.source??''),frozen.attachment_snapshots);
@@ -304,7 +307,7 @@ export class PersonalActions {
       args={...args,conversation_id:destination,content:'Shared task change',task:{action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})}};
     }
     const destinationDomain=this.classifyDestination(b,args.conversation_id);
-    const isOwnerExternalTransport=Boolean(args.transport) && !args.task && destinationDomain==='owner_external_dm';
+    const isOwnerExternalTransport=Boolean(args.transport) && !args.task&&!args.owner_card_source && destinationDomain==='owner_external_dm';
     const taskCards = this.authorizedTaskCards(b,args.task_cards);
     if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||!args.content.trim()&&args.interactive===undefined&&!taskCards?.length&&!(isOwnerExternalTransport&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'concrete_proposal_required');
     this.requireWritableScope(b,args.conversation_id);
@@ -326,6 +329,10 @@ export class PersonalActions {
     if(previous) {
       const samePayload=previous.payload_digest===hash || oldPayload.representation===undefined && digest({representation:'self',...oldPayload})===hash;
       if(!samePayload)fail(409,'operation_key_content_conflict');
+      if(args.owner_card_source){
+        const card=one(this.db,"SELECT id,status FROM pa_delegated_operations WHERE binding_id=? AND operation='message.send' AND json_extract(args_json,'$.proposal_ref')=?",b.binding_id,previous.operation_id);
+        if(card)return {state:'pending_approval',operation_ref:card.id,status:card.status};
+      }
       if(['confirmed','sending','unknown','deny','needs_owner'].includes(previous.state)) {
         if(['deny','needs_owner'].includes(previous.state))this.validate(b,previous);
         return {...this.project(previous),message_id:previous.message_id,result:previous.result_json?JSON.parse(previous.result_json):undefined,conversation_id:previous.conversation_id};
@@ -396,6 +403,11 @@ export class PersonalActions {
     }
     if (args.incident_ref && (interactive || args.attachments?.length || args.task || taskCards?.length)) fail(403, 'invalid_security_notice');
     const attachments = this.attachments(b, destination, args.attachments ?? [], args.content + (interactive?.source ?? ''), images, options);
+    const invite=args.invite_id?freezeInvite(this.pa,b,args.invite_id):undefined;
+    if(invite){
+      if(!args.owner_card_source||/https?:\/\/|\{\{crewden_invite\}\}/i.test(args.content))fail(422,'invitation_reference_required');
+      renderInvite(this.pa,b,invite,args.content+'\n{{crewden_invite}}',!!args.transport,'preview');
+    }
     const securityNotice = args.incident_ref ? this.securityNotice(b, args.incident_ref, destination, args.content) : undefined;
     const previous = one(this.db, 'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?', b.binding_id, args.request_key);
     const oldPayload = previous ? JSON.parse(previous.payload_json) : undefined;
@@ -420,8 +432,10 @@ export class PersonalActions {
     const payload = {
       ...(threadRoot ? {in_thread_of: threadRoot} : {}),
       ...(replyTo ? {reply_to: replyTo} : {}),
+      ...(args.owner_card_source?{owner_card_source:args.owner_card_source}:{}),
       representation: args.representation ?? 'self',
-      content: args.content,
+      content: invite?args.content+'\n{{crewden_invite}}':args.content,
+      ...(invite?{invite}:{}),
       attachments: attachments.items,
       attachment_snapshots: attachments.snapshots,
       ...(taskCards?.length ? {task_cards: taskCards, task_card_summaries: summaries} : {}),
@@ -597,7 +611,7 @@ export class PersonalActions {
   /** Decode images once at prepare; commit uses the frozen hash and checked bytes. */
   async prepareChecked(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args);
-    if(args.transport && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
+    if(args.transport && !args.owner_card_source && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
       return this.prepare(principal,args,[]);
     }
     if(args.task?.action==='delete'){
@@ -605,7 +619,12 @@ export class PersonalActions {
       if(this.pa.pureOwnerPrivateDestination(b,destination))
         return this.deleteProposal(b,args.task,args.request_key,args.lifecycle_revision);
     }
-    const pureCommitted=await this.preparePureOwnerPrivate(b,args);
+    if(args.invite_id&&!args.owner_card_source)fail(403,'owner_card_required');
+    if(args.owner_card_source){
+      this.pa.ownerMessage(b,args.owner_card_source);
+      if(args.task||args.incident_ref||args.interactive||args.task_cards||args.reply_to_message_id||this.pa.pureOwnerPrivateDestination(b,args.conversation_id))fail(422,'unsupported_publication');
+    }
+    const pureCommitted=args.owner_card_source?undefined:await this.preparePureOwnerPrivate(b,args);
     if(pureCommitted)return pureCommitted;
     let interactiveSource = String(args.interactive?.source ?? '');
     if (args.interactive?.source_mode === 'patch' && typeof args.interactive?.supersedes_message_id === 'string' && typeof args.conversation_id === 'string') {
@@ -658,7 +677,12 @@ export class PersonalActions {
     if(initial.state==='confirmed')return this.commit(principal,args);
     this.validate(b,initial);
     if(initial.state!=='allowed'||!initial.verdict_ref||initial.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
-    const original=JSON.parse(initial.payload_json).task;
+    const {owner_card_source,task:original}=JSON.parse(initial.payload_json);
+    if(owner_card_source&&!args.decision_ref){
+      const card=await new PaOperations(this.pa).handle(b,{action:'request',operation:'message.send',args:{proposal_ref:args.proposal_ref},
+        source_message_id:owner_card_source,request_key:initial.request_key,lifecycle_revision:args.lifecycle_revision});
+      return {state:'pending_approval',operation_ref:card.operation_ref,status:card.status};
+    }
     if(original?.action==='delete')return await this.deleteProposal(b,original,initial.request_key,args.lifecycle_revision,args.proposal_ref);
     const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)}):[];
     return this.commit(principal,args,waits);
@@ -680,6 +704,12 @@ export class PersonalActions {
       const op=this.operation(b,args.proposal_ref);const snapshots=this.validate(b,op);
       if(op.state!=='allowed'||!op.verdict_ref||op.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
       const payload=JSON.parse(op.payload_json);
+      if(payload.owner_card_source)requirePublicationDecision(this.pa,b,op,args.decision_ref);
+      if(payload.invite){
+        const rendered=renderInvite(this.pa,b,payload.invite,payload.content,!!payload.transport,op.operation_id);
+        if(payload.transport)payload.delivery_content=rendered;
+        else payload.content=rendered;
+      }
       if(payload.task) {
         const task=payload.task;
         if(task.action==='delete'&&!approval)fail(403,'owner_card_required');
@@ -696,6 +726,7 @@ export class PersonalActions {
       if(payload.incident_ref)this.db.prepare('UPDATE pa_incidents SET peer_notice_message_id=? WHERE id=?').run(message.id,payload.incident_ref);
       return {state:'confirmed',message_id:message.id,conversation_id:op.conversation_id};
     });
+    if(JSON.parse(initial.payload_json).owner_card_source)publicationResult(this.pa,initial,result.state);
     if(result.state==='sending')return result;
     if('result' in result){taskService.notifyChange(hint,result.result?.graph_id);this.pa.ctx.messaging.publishMessages(notices);return result;}
     const m=this.pa.ctx.messaging.message(result.message_id!);
@@ -722,6 +753,7 @@ export class PersonalActions {
     if(op.state==='not_sent' && args.state==='not_sent')return {state:'not_sent',provider_message_id:null};
     if(!['confirmed','unknown','not_sent'].includes(args.state)||(args.state==='confirmed'&&!args.provider_message_id))fail(422,'provider_receipt_required');
     this.db.prepare('UPDATE pa_operations SET state=?,message_id=? WHERE operation_id=?').run(args.state,args.state==='confirmed'?args.provider_message_id:null,op.operation_id);
+    if(payload.owner_card_source)publicationResult(this.pa,op,args.state);
     const incident=JSON.parse(op.payload_json).incident_ref;
     if(incident&&args.state==='confirmed')this.db.prepare('UPDATE pa_incidents SET peer_notice_message_id=? WHERE id=?').run(args.provider_message_id,incident);
     return {state:args.state,provider_message_id:args.state==='confirmed'?args.provider_message_id:null};

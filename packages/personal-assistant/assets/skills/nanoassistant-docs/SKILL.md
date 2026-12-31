@@ -20,6 +20,7 @@ description: "回答当前安装版 Crewden 的产品名称、个人助手（PA�
 
 | 用户问题 | 必读资料 |
 |---|---|
+| PA 可以代办什么、组队、权限、审批、查进度、管理团队或设备 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) 中的「请 PA 代办」 |
 | 这个项目叫什么、Crewden 与 PA 的关系、多端形态、核心组件和概念 | [`references/overview.md`](references/overview.md) |
 | 桌面端零命令行接入、多团队切换与后台节点并发保活、内网自部署（私网 HTTP 准入、私有源按需离线后台节点构建/发布/`--unpublish` 与 Windows 选型）、一键导出 7×24 Docker 迁移包，或源码环境启动 IM/Gateway、绑定并开始聊天 | [`references/getting-started.md`](references/getting-started.md) |
 | Web/Desktop/iOS IM、团队准入与协作权限、从本机托管团队复用模型服务与导入数字员工、PA 与 Global/SingleThread、ROLE.md、Agent 创建与修改、模型、交互卡片与 Work 视图 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) |

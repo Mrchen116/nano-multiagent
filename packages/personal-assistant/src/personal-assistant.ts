@@ -2,7 +2,7 @@ import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 import type {PersonalAgentMethod} from '@nano/product-contracts';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ExternalDelivery } from './external.js';
+import type { ExternalChannels, ExternalDelivery, ApprovedPublication } from './external.js';
 import { randomUUID } from 'node:crypto';
 import { chatTaskCards, formatStickerForAgent, interactiveResponse, isRasterImageMime, workObject, type AgentConfiguration, type ChatAttachment, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
@@ -24,6 +24,7 @@ export interface BatchReviewSummary {
 }
 type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.review'>;
 interface Options {
+  deliveryHost?:Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>>;
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
   relay: {request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>}; onError(error: unknown): void;
   queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
@@ -475,6 +476,25 @@ export class PersonalAssistant {
     if (config.toolAllowlist && !config.toolAllowlist.includes('crewden')) throw new Error('Crewden tool is not enabled');
     const { args } = call;
     try {
+      if(args.action==='request'&&args.operation==='message.send'){
+        const body=args.args as Data;
+        if(!args.request_key||!args.source_message_id||typeof body?.conversation_id!=='string'||typeof body.text!=='string'||
+           (body.as_owner!==undefined&&typeof body.as_owner!=='boolean')||
+           Object.keys(body).some(k=>!['conversation_id','text','as_owner','attachments','in_thread_of','invite_id'].includes(k)))
+          throw new Error('Provide a single concrete message with its original instruction and stable key');
+        const tool=body.as_owner?'send_user_message':'send_message';
+        if(config.toolAllowlist&&!config.toolAllowlist.includes(tool))throw new Error('Sending tool disabled');
+        const target=this.options.store.canonicalConversation(config.agentId,body.conversation_id.replace(/^conversation:/,''));
+        const destination=this.options.deliveryHost?.approvalDestination?.(config.agentId,target);
+        const conversation_id=destination?.conversation_id??await this.resolve(config,binding,target);
+        await this.options.flushConversation?.(config,binding,conversation_id);
+        const result=await this.executeReviewed(config,{
+          conversation_id,transport:destination?.transport,request_key:args.request_key,owner_card_source:args.source_message_id,
+          representation:body.as_owner?'owner':'self',content:body.text,in_thread_of:body.in_thread_of,
+          attachments:body.attachments,invite_id:body.invite_id,lifecycle_revision:call.lifecycle_revision,
+        },call.sessionId,undefined,call.callId);
+        return {status:result.status??result.state,operation_ref:result.operation_ref,reason:result.reason??result.changed_reason};
+      }
       return await this.request(config, 'pa.operation', { ...args, lifecycle_revision: call.lifecycle_revision }, { timeoutMs: 90_000 });
     } catch (error) {
       if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
@@ -579,6 +599,8 @@ export class PersonalAssistant {
 
   private async executeReviewed(config:AgentConfiguration,args:Data,sessionId:string,prepared?:Data,callId?:string):Promise<Data> {
     const proposal=prepared ?? await this.request(config,'pa.action.prepare',args);
+    if(proposal.state==='pending_approval')return proposal;
+    if(proposal.owner_private)throw new Error('Use the ordinary private reply to the owner');
     if(['confirmed','sending','unknown'].includes(String(proposal.state))) return proposal.state==='sending'?{state:'unknown'}:proposal;
     const selfGoverned = !hasIndependentGuardrail(config);
     const verdict: Verdict = selfGoverned
@@ -980,6 +1002,23 @@ export class PersonalAssistant {
       inbox.settlePublication(operationId,rejected?'rejected':'unknown');
       if (hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
       throw error;
+    }
+  }
+
+  /** Consume a reviewed owner decision once, without re-entering a model turn. */
+  async resumeDelivery(config:AgentConfiguration,refs:Data){
+    const revision=this.options.store.lifecycle.assert(config.agentId);
+    const response=await this.request(config,'pa.action.commit',{...refs,lifecycle_revision:revision});
+    if(response.state!=='sending')return;
+    const proposal_ref=String(refs.proposal_ref);
+    try{
+      const host=this.options.deliveryHost;
+      if(!host?.resumeApproved)throw new RelayDeliveryError('Channel unavailable','not-sent');
+      const id=await host.resumeApproved(config.agentId,String(response.conversation_id),proposal_ref,revision,response.payload as ApprovedPublication);
+      await this.request(config,'pa.action.complete',{proposal_ref,state:'confirmed',provider_message_id:id});
+    }catch(error){
+      const state=error instanceof RelayDeliveryError&&error.delivery==='not-sent'?'not_sent':'unknown';
+      await this.request(config,'pa.action.complete',{proposal_ref,state});
     }
   }
 

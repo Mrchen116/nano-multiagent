@@ -1,7 +1,8 @@
+import {deleteOwnedJob,writePlugin} from './pa-settings-operations.js';
 import {readPolicies,updatePolicies} from './account-settings.js';
 import {signatureView} from './agent-signatures.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
-import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
+import { controlHttp,  settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
 import {allowlistOptions, modelOptions, featureOptions, cachedNodeCreationCapabilities, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
@@ -572,11 +573,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const method = operation.route.method;
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     const b = method === 'GET' ? {action: 'list_bundles'} : body(req);
-    if (method === 'POST' && !pluginWrite.safeParse(b).success) fail(422, 'Invalid plugin command');
-    if (method === 'POST') requireSettingsNodeOnline(ctx,p);
+    if (method === 'POST') return writePlugin(ctx,p,b);
     const result = await rpc(p.node_id ?? '', 'node.plugins.request', {...b,agent_id: p.agent_id,action:b.action});
     if (result.error) fail(409, result.error);
-    if (method === 'POST') catalogs.invalidateNode(p.node_id ?? '');
     return result.plugins;
   }});
   app.route({...jsonRouteOptions(controlHttp.agentCatalog), handler: async (req) => {
@@ -711,16 +710,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.deleteJob), handler: async (req, reply) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
-    requireSettingsNodeOnline(ctx,p);
-    const r = await ctx.gateway.request(p.node_id ?? '', "node.cron.delete.request", {
-          agent_id: p.agent_id,
-          workspace_root: requiredWorkspace(p),
-          job_id: controlRouteId(req, 'job_id'),
-          actor_user_id:u.id,
-          operation_id:'schedule-delete:user:'+p.agent_id+':'+controlRouteId(req,'job_id'),
-        });
-    if (!r || typeof r.deleted !== "boolean") fail(502, "Cron deletion result is unavailable");
-    if (!r.deleted) fail(404, "job_id not found");
+    await deleteOwnedJob(ctx,p,u,controlRouteId(req,'job_id'));
     return reply.code(204).send();
   }});
   app.route({...jsonRouteOptions(controlHttp.skillUsage), handler: async (req) => {

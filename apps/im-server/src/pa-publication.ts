@@ -1,0 +1,53 @@
+import {all,fail,one,type Row} from './context.js';
+import type {PersonalAgents} from './personal-agent.js';
+import {requirePaTool,type OperationPlan,PaOperations} from './pa-operations.js';
+
+/** The review verdict and the private decision apply to exactly the same publication. */
+export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):OperationPlan {
+  if(!args.proposal_ref||Object.keys(args).length!==1)fail(422,'reviewed_proposal_required');
+  const op=pa.actions.operation(b,args.proposal_ref);
+  const payload=JSON.parse(op.payload_json), {recipient}=JSON.parse(op.evidence_json);
+  if(op.state!=='allowed'||!op.verdict_ref||payload.owner_card_source!==source)fail(403,'reviewed_proposal_required');
+  requirePaTool(pa,b,payload.representation==='owner'?'send_user_message':'send_message');
+  pa.actions.validate(b,op);
+  const audience=recipient.members.map((m:Row)=>[m.display_name??m.name,m.user_id].filter(Boolean).join(' '));
+  return {title:'确认发送',summary:recipient.name,impact:'发送后对方可能保留或转发内容。',confirm_label:'确认发送',
+    details:[
+      {label:'发送身份',value:payload.representation==='owner'?'代你发送':'个人助手'},
+      {label:'收件位置',value:[recipient.channel,recipient.name,op.conversation_id,payload.in_thread_of,payload.transport?.destination.source_id].filter(Boolean).join(' · ')},
+      {label:'可见成员',value:audience.join('、')+(recipient.additional_readers?'（另有其他可读成员）':'')},
+      {label:'内容',value:payload.content},
+      ...payload.attachment_snapshots.map((a:Row)=>({label:'附件',value:a.file_name+' · '+a.byte_size+' B · '+a.sha256})),
+      ...(payload.invite?[{label:'团队邀请',value:payload.invite.id+' · '+payload.invite.summary}]:[]),
+    ],requiresConfirmation:true,snapshot:{proposal:op.operation_id,digest:op.payload_digest,verdict:op.verdict_ref,audience:op.audience_json},
+  };
+}
+
+/** Only the original host receives continuation references, never the model. */
+export function approvedDeliveries(pa:PersonalAgents,b:Row){
+  return all(pa.db,`SELECT d.id decision_ref,p.operation_id proposal_ref,p.verdict_ref FROM pa_delegated_operations d
+    JOIN pa_operations p ON p.binding_id=d.binding_id AND json_extract(d.args_json,'$.proposal_ref')=p.operation_id
+    WHERE d.operation='message.send' AND d.binding_id=? AND d.status='running' AND p.state='allowed'`,b.binding_id);
+}
+
+function publicationCard(pa:PersonalAgents,op:Row){
+  return one(pa.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=? AND operation='message.send'
+    AND json_extract(args_json,'$.proposal_ref')=?`,op.binding_id,op.operation_id);
+}
+
+export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:string){
+  const row=publicationCard(pa,op);
+  if(!row||row.status!=='running'||row.id!==ref||row.node_epoch!==b.node_epoch)fail(403,'owner_card_required');
+  new PaOperations(pa).assertSource(b,row.source_id);
+  requirePaTool(pa,b,'crewden');
+  const snapshot=JSON.parse(row.snapshot_json);
+  if(snapshot.digest!==op.payload_digest||snapshot.verdict!==op.verdict_ref||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
+  requirePaTool(pa,b,JSON.parse(op.payload_json).representation==='owner'?'send_user_message':'send_message');
+}
+
+export function publicationResult(pa:PersonalAgents,op:Row,state:string){
+  const row=publicationCard(pa,op);
+  if(!row||!['running','unknown'].includes(row.status))return;
+  const status=state==='confirmed'?'completed':state==='not_sent'?'failed':'unknown';
+  new PaOperations(pa).update(row,{status,impact:status==='completed'?'已发送。':status==='failed'?'未发送。':'发送结果待核实，请勿重复发送。'});
+}

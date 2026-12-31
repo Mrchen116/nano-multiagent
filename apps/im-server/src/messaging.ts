@@ -687,7 +687,7 @@ export class Messaging {
     return this.prepareCreateConversation(p, b, force).execute();
   }
   /** Authorize against live profiles before creating a chat or unhiding an existing direct. */
-  prepareCreateConversation(p: Row, b: Row, force = false): {existingId?: string; execute: () => Row} {
+  prepareCreateConversation(p: Row, b: Row, force = false, onCreateInTx?: (id:string)=>void): {existingId?: string; execute: () => Row} {
     if (!chatHttp.createConversation.body.shape.title.safeParse(b.title).success
         || !chatHttp.createConversation.body.shape.type.safeParse(b.type).success) fail(422, "title and valid type required");
     const trimmedTitle = typeof b.title === "string" ? b.title.trim() : "";
@@ -784,6 +784,7 @@ export class Messaging {
           this.db
             .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
             .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
+        onCreateInTx?.(id);
       });
       publishContacts?.();
       this.membership(id, orderedIds);

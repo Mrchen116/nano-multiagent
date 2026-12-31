@@ -98,3 +98,65 @@ it('binds deletion of a private task to an actual owner decision, including dire
  await new PaOperations(f.service).decide(f.ctx.identity.user('u1')!,resp.operation_ref,{revision:1,decision:'confirm'});
  expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(root.graph_id)).toBeUndefined();
 });
+
+it('keeps a high-impact delivery behind both review and an owner decision',async()=>{
+ const f=setup();
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","send_user_message"]');
+ const message='Approved scope only';
+ const prepare=await f.service.handle(f.principal,'pa.action.prepare',{...f.args,
+   request_key:'commitment',representation:'owner',conversation_id:'peer',content:message,owner_card_source:f.pin.source_message_id});
+ const approved=f.service.actions.review(f.principal,{...f.args,proposal_ref:prepare.proposal_ref,
+   payload_digest:prepare.payload_digest,evidence_digest:prepare.evidence_digest,verdict:{decision:'allow'}});
+ const params={...f.args,proposal_ref:prepare.proposal_ref,verdict_ref:approved.verdict_ref};
+ const pending=await f.service.handle(f.principal,'pa.action.commit',params);
+ expect(pending.state).toBe('pending_approval');
+ const sent=()=>f.db.prepare("SELECT count(*) n FROM messages WHERE content=? AND conversation_id='peer'").get(message)?.n;
+ expect(sent()).toBe(0);
+ expect(()=>f.service.actions.commit(f.principal,params)).toThrow();
+ const ops=new PaOperations(f.service);
+ await ops.decide(f.ctx.identity.user('u1')!,pending.operation_ref,{decision:'confirm',revision:1});
+ expect(sent()).toBe(0);
+ const claims=f.service.observations(f.principal,f.args).approved_deliveries;
+ expect(claims).toEqual([{decision_ref:pending.operation_ref,proposal_ref:params.proposal_ref,verdict_ref:params.verdict_ref}]);
+ const forged=await f.service.handle(f.principal,'pa.action.commit',{...params,decision_ref:'other'});
+ expect(forged.state).toBe('not_sent');
+ expect(sent()).toBe(0);
+ const claim=await f.service.handle(f.principal,'pa.action.commit',{...params,decision_ref:pending.operation_ref});
+ expect(f.service.observations(f.principal,f.args).approved_deliveries).toBeUndefined();
+ expect(ops.view(f.ctx.identity.user('u1')!,pending.operation_ref).status).toBe('completed');
+ expect(claim.state).toBe('confirmed'); expect(sent()).toBe(1);
+ await f.service.handle(f.principal,'pa.action.commit',{...params,decision_ref:pending.operation_ref});
+ expect(sent()).toBe(1);
+});
+
+it('recovers a lost pin receipt after restart without creating another group or agent',async()=>{
+ const f=assembly();
+ const update=f.ctx.messaging.updateConversation.bind(f.ctx.messaging);
+ f.ctx.messaging.updateConversation=()=>{throw Error('offline');};
+ const op=await f.call(f.request);
+ expect(op.status).toBe('failed');
+ const row=f.db.prepare('SELECT * FROM pa_delegated_operations WHERE id=?').get(op.operation_ref)!;
+ const chat=JSON.parse(String(row.progress_json)).conversation_id;
+ expect(chat).toBeTruthy();
+ f.ctx.messaging.updateConversation=update;
+ // Model a process loss just after committing the group and before receiving a pin result.
+ f.ops.update(row,{status:'running',actions:[]});
+ f.ops.recoverInterrupted();
+ const current=f.ops.view(f.owner,op.operation_ref);
+ expect(current.status).toBe('unknown');
+ const done=await f.ops.decide(f.owner,op.operation_ref,{decision:'resume',revision:current.revision});
+ expect(done).toMatchObject({status:'completed',result_conversation_id:chat});
+ expect(f.creations.size).toBe(3);
+ expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()!.n).toBe(1);
+});
+
+it('does not resurrect a pending card after the owner changed source permissions',async()=>{
+ const f=assembly(true);
+ const r=await f.call(f.request);
+ const binding=f.service.binding(f.owner.owner_id)!;
+ const policy=f.service.policy(binding.binding_id);
+ const next=f.service.updatePolicy(f.owner.owner_id,{expected_revision:policy.revision,excluded_conversation_ids:['peer']});
+ f.service.updatePolicy(f.owner.owner_id,{expected_revision:next.revision,excluded_conversation_ids:[]});
+ expect(f.ops.view(f.owner,r.operation_ref).status).toBe('stale');
+ expect(f.creations.size).toBe(0);
+});

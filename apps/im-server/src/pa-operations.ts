@@ -1,3 +1,8 @@
+import {settingGuide,settingQueries,querySetting,planSetting} from './pa-settings-operations.js';
+import {planPublication} from './pa-publication.js';
+import {accountOperationGuide,accountQueries,queryAccountOperation,planAccountOperation} from './pa-account-operations.js';
+import {desktopOperationGuide,queryDesktopStatus,planDesktopOperation} from './pa-desktop-operations.js';
+import {connectionQueries,connectionOperationGuide,planConnectionOperation,queryConnectionOperation,readConnectionReceipt} from './pa-connection-operations.js';
 import {planTaskDeletion} from './pa-task-deletion.js';
 import {adminOperationGuide,adminQueries,queryAdminOperation,planAdminOperation} from './pa-admin-operations.js';
 import {requireCompanyAdmin} from './identity.js';
@@ -7,7 +12,7 @@ import {randomUUID} from 'node:crypto';
 import {chatOperationGuide,chatQueries,paOperationCard,type PaOperationCard} from '@nano/product-contracts/im-personal-http';
 import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
 import {lifecycle,requireLifecycle} from './agent-lifecycle.js';
-import {fail,now,one,transaction,type Row} from './context.js';
+import {all,fail,now,one,transaction,type Row} from './context.js';
 import type {User} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {assertChatReceiptAccess,planChatOperation,queryChatOperation} from './pa-chat-operations.js';
@@ -45,6 +50,21 @@ export class PaOperations {
   private get ctx(){return this.pa.ctx;}
   private get db(){return this.pa.db;}
 
+  /** One IM process owns the local database. Never automatically repeat interrupted writes. */
+  recoverInterrupted(){
+    for(const row of all(this.db,"SELECT * FROM pa_delegated_operations WHERE status='running' AND operation NOT LIKE 'desktop.%'")){
+      if(row.operation==='message.send'){
+        const original=one(this.db,'SELECT state FROM pa_operations WHERE operation_id=? AND binding_id=?',JSON.parse(row.args_json).proposal_ref,row.binding_id);
+        if(original?.state==='allowed')continue;
+        if(original?.state==='confirmed'){
+          this.update(row,{status:'completed',actions:[],impact:'已发送。'});
+          continue;
+        }
+      }
+      this.update(row,{status:'unknown',actions:row.operation==='team.assemble'?['resume','cancel']:[],impact:'服务中断，结果待核实。'});
+    }
+  }
+
   private actor(b:Row,revision:unknown):User {
     const active=this.pa.authority(b,{agent_id:b.agent_id,binding_id:b.binding_id});
     requireLifecycle(this.db,active.agent_id,revision);
@@ -59,6 +79,8 @@ export class PaOperations {
     const row=one(this.db,'SELECT * FROM pa_delegated_operations WHERE binding_id=? AND id=?',b.binding_id,id);
     if(!row)fail(404,'operation_not_found');
     if(['pending','needs_owner'].includes(row.status)&&row.expires_at&&row.expires_at<=now())return this.update(row,{status:'expired',actions:[]});
+    if(row.operation.startsWith('desktop.')&&row.status==='running'&&row.expires_at&&row.expires_at<=now())
+      return this.update(row,{status:'unknown',actions:[],impact:'本机已领取，结果待核实。请在指定电脑上检查。'});
     return row;
   }
 
@@ -67,7 +89,8 @@ export class PaOperations {
     if(!b||b.owner_user_id!==user.id||user.username.startsWith('agent:'))fail(403,'operation_owner_required');
     const row=this.record(b,id);
     const current=this.actor(b,row.lifecycle_revision);
-    if(Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(current);
+    if(row.operation==='account.update_policies'||Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(current);
+    if(row.operation.startsWith('desktop.'))requirePaTool(this.pa,b,'node_management');
     return {b,row};
   }
 
@@ -92,12 +115,18 @@ export class PaOperations {
     const operation=input.operation, args=input.args??{};
     const allowed=(id:string)=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(id);
     if(input.action==='describe'){
-      const operations:Record<string,string>={...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
+      const operations:Record<string,string>={...settingGuide,...accountOperationGuide,
+        'pa.incidents':'List visible security incidents and their status. No arguments. Decisions require the owner.',
+        'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List your computers, optional node_id.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
         'work.stop':'Explicit broad stop: agent_id. Also pauses tasks in other chats. Never use for a single-turn interruption.',
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',
         'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause other tasks.'};
       const tools=JSON.parse(one(this.db,'SELECT tool_allowlist_json FROM agent_profiles WHERE agent_id=?',b.agent_id)!.tool_allowlist_json);
+      if(tools.includes('send_message')||tools.includes('send_user_message'))
+        operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';
+      if(!owner.is_company_admin)delete operations['account.update_policies'];
+      if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
       if(tools.includes('task_graph'))operations['task.delete']='Permanently delete a task subtree. Use task_graph delete for shared work (original disclosure review required). For a private task pass graph_id, node_id, base_revision. Approval required.';
       if(tools.includes('agent_creation')){
@@ -105,9 +134,30 @@ export class PaOperations {
         operations['agent.create']='Create one private Agent with optional existing directory. {display_name,initial_role?,node_id?,workspace_root?}. Existing directories require an owner approval card.';
       }
       if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
-      return {operations:operation?{[operation]:operations[operation]}:operations,queries:[...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"]};
+      return {operations:operation?{[operation]:operations[operation]}:operations,queries:['pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
     }
     if(input.action==='query'){
+      if(operation==='pa.blocks'||operation==='pa.incidents'){
+        if(Object.keys(args).length)fail(422,'unexpected_arguments');
+        if(operation==='pa.blocks')return this.pa.blockedContacts(b.owner_id);
+        const items=this.pa.incidents(b.owner_id).items.filter(r=>this.pa.sourceAllowed(b,r.conversation_id));
+        return {items:items.map(({id,category,status,conversation_id,source_message_id})=>({id,category,status,conversation_id,source_message_id}))};
+      }
+      if(settingQueries.includes(operation)){
+        const result=await querySetting(this.pa,b,owner,operation,args);
+        this.actor(b,input.lifecycle_revision);
+        return result;
+      }
+      if(accountQueries.includes(operation))return queryAccountOperation(this.ctx,owner,operation,args,allowed);
+      if(operation==='desktop.status'){
+        requirePaTool(this.pa,b,'node_management');
+        return queryDesktopStatus(this.ctx,owner,args);
+      }
+      if(connectionQueries.includes(operation)){
+        const result=await queryConnectionOperation(this.pa,b,owner,operation,args);
+        this.actor(b,input.lifecycle_revision);
+        return result;
+      }
       if(adminQueries.includes(operation)){
         const result=await queryAdminOperation(this.ctx,owner,operation,args);
         requireCompanyAdmin(this.actor(b,input.lifecycle_revision));
@@ -170,7 +220,7 @@ export class PaOperations {
     const show=pending||operation==='team.assemble';
     const dispatch=transaction(this.db,()=>{
       const message=show?msg.records.insert(b.conversation_id,msg.agentUser(b.agent_id).id,'agent',
-        pending?'请核对这项操作的范围和影响。':'组队进度',[],null,'completed',{publish:false}):undefined;
+        handoff?'请在指定电脑上继续。':pending?'请核对这项操作的范围和影响。':'组队进度',[],null,'completed',{publish:false}):undefined;
       this.db.prepare(`INSERT INTO pa_delegated_operations(id,binding_id,source_id,request_key,operation,
         owner_guard,lifecycle_revision,node_epoch,args_json,snapshot_json,message_id,status,card_json,expires_at,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,input.source_message_id,input.request_key,operation,
@@ -188,7 +238,22 @@ export class PaOperations {
   private async receipt(owner:User,b:Row,row:Row) {
     const result=row.result_json?JSON.parse(row.result_json):undefined;
     const allowed=(id:string)=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(id);
-    if(Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(owner);
+    if(row.operation==='account.update_policies'||Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(owner);
+    if(row.operation==='message.retry'||row.operation==='account.set_avatar'){
+      const args=JSON.parse(row.args_json);
+      if(!this.pa.sourceAllowed(b,args.conversation_id))fail(403,'source_excluded');
+      if(row.operation==='message.retry'&&row.status==='unknown'&&result){
+        const current=queryAccountOperation(this.ctx,owner,'message.retry_status',{...args,retry_count:result.retry_count},allowed);
+        if(current.status!=='unknown')return projection(this.update(row,{status:current.status,impact:current.impact},current));
+      }
+    }
+    if(row.operation.startsWith('node.'))requirePaTool(this.pa,b,'node_management');
+    if(Object.hasOwn(connectionOperationGuide,row.operation)&&result&&['unknown','needs_owner'].includes(row.status)){
+      const current=await readConnectionReceipt(this.pa,b,owner,row,result);
+      this.actor(b,row.lifecycle_revision);
+      const status=current.status==='pending'?'unknown':current.status;
+      if(status!==row.status||current.impact!==result.impact)return projection(this.update(row,{status,impact:current.impact},current));
+    }
     if(row.operation.startsWith('chat.'))assertChatReceiptAccess(this.ctx,owner,row.operation,JSON.parse(row.args_json),result,allowed);
     if(row.operation==='team.assemble'||row.operation==='agent.create'){
       requirePaTool(this.pa,b,'agent_creation');
@@ -216,6 +281,16 @@ export class PaOperations {
   }
 
   private async plan(b:Row,owner:User,operation:string,args:Row,id:string,source:string,progress:Row,previous?:unknown):Promise<OperationPlan>{
+    if(operation==='agent.remove_schedule'||operation==='agent.plugin')return planSetting(this.pa,b,owner,operation,args);
+    if(operation==='message.send')return planPublication(this.pa,b,args,source);
+    if(Object.hasOwn(accountOperationGuide,operation)&&!accountQueries.includes(operation))
+      return planAccountOperation(this.ctx,owner,operation,args,cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid));
+    if(Object.hasOwn(desktopOperationGuide,operation)){
+      requirePaTool(this.pa,b,'node_management');
+      return planDesktopOperation(this.ctx,owner,operation,args,b.node_id);
+    }
+    if(Object.hasOwn(connectionOperationGuide,operation)&&!connectionQueries.includes(operation))
+      return planConnectionOperation(this.pa,b,owner,operation,args,source,id);
     if(Object.hasOwn(adminOperationGuide,operation)&&!adminQueries.includes(operation))return planAdminOperation(this.ctx,owner,operation,args);
     if(Object.hasOwn(agentOperationGuide,operation)&&operation!=='pa.profile')return planAgentOperation(this.pa,b,owner,operation,args,source);
     if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid),id);
@@ -277,9 +352,13 @@ export class PaOperations {
     };
     try{
       check();
+      if(row.operation==='message.send'){
+        this.pa.wake(b);
+        return row;
+      }
       const result=plan.executeAsync?await plan.executeAsync(check):plan.execute!();
       const pending=result.status==='pending'||result.status==='unknown';
-      return this.update(row,{status:pending?'unknown':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:pending&&row.operation==='team.assemble'?['resume','cancel']:[],
+      return this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:pending&&row.operation==='team.assemble'?['resume','cancel']:[],
         ...(result.steps?{steps:result.steps}:{}),...(result.conversation_id?{result_conversation_id:result.conversation_id}:{}),
         ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
     }catch(err){

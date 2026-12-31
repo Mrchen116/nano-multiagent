@@ -66,9 +66,12 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
       }
       if(single)return {agent_id:slots[0]!.agent_id,urls:progress.urls,steps:steps(),impact:'助手已创建，只有你和你名下的助手可以联系。'};
       if(!progress.conversation_id){
-        const chat=pa.ctx.messaging.createConversation(owner,{title,type:'group',visibility:'private',
-          participants:slots.map(slot=>({type:'agent',id:slot.agent_id}))});
-        progress.conversation_id=chat.id;save();
+        // Persist the group ID with its members so a lost pin receipt cannot duplicate a group.
+        pa.ctx.messaging.prepareCreateConversation(owner,{title,type:'group',visibility:'private',
+          participants:slots.map(slot=>({type:'agent',id:slot.agent_id}))},false,cid=>{
+            progress.conversation_id=cid;
+            save();
+          }).execute();
       }
       const cid=progress.conversation_id;
       if(pa.policy(b.binding_id).excluded_conversation_ids.includes(cid))fail(403,'source_excluded');

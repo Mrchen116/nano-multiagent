@@ -60,6 +60,14 @@ export interface VerifiedExternalAttachment {
   ownerPrivateFallback?: boolean;
 }
 
+export interface ApprovedPublication {
+  content:string;
+  delivery_content?:string;
+  transport:{kind:string;destination:{app_id?:string;bot_id?:string;chat_id:string;source_id:string}};
+  attachment_snapshots: Array<VerifiedExternalAttachment & {image?:boolean}>;
+}
+type DispatchOptions={bypassPersonalReview?:boolean;approved?:ApprovedPublication};
+
 export interface ExternalDelivery {
   provider: ExternalProvider;
   agentId: string;
@@ -304,7 +312,7 @@ export class ExternalChannels {
       ...('chatName' in rawMessage && rawMessage.chatName ? { chatName: rawMessage.chatName } : {}),
       ...('contextOnly' in rawMessage && rawMessage.contextOnly ? { contextOnly: rawMessage.contextOnly } : {}),
       parts: rawMessage.parts.map(part => {
-        if (part.type === 'text') return { type: 'text', text: part.text };
+        if (part.type === 'text') return { type: 'text', text: this.state.redactInvites(part.text) };
         if (part.type === 'image') {
           return { type: 'image', key: part.key, ...('fileName' in part && part.fileName ? { fileName: part.fileName } : {}) };
         }
@@ -1077,12 +1085,41 @@ export class ExternalChannels {
     }
   }
 
+  /** Resolve only known, synchronized provider chats under the current agent account. */
+  approvalDestination(agentId:string,target:string){
+    const chat=this.state.chat(target);
+    if(!chat)return;
+    if(chat.agentId!==agentId||chat.isGroup||!chat.shadowId)throw new RelayDeliveryError('External destination unavailable','not-sent');
+    this.assertOutboundScopeAllowed(agentId,chat);
+    const kind=chatProvider(chat);
+    return {conversation_id:chat.shadowId,transport:{kind,destination:{
+      ...(kind==='wechat'?{bot_id:chat.appId}:{app_id:chat.appId}),source_id:chat.sourceId,chat_id:chat.chatId}}};
+  }
+
+  /** Resume a frozen delivery using the existing output and verified attachment path. */
+  async resumeApproved(agentId:string,target:string,proposal:string,revision:number,approved:ApprovedPublication){
+    const current=this.approvalDestination(agentId,target);
+    const chat=this.state.chat(target),{kind,destination}=approved.transport;
+    if(!current||!chat||chat.shadowId!==target||current.transport.kind!==kind||chat.appId!==(destination.app_id??destination.bot_id)||
+        chat.sourceId!==destination.source_id||chat.chatId!==destination.chat_id)
+      throw new RelayDeliveryError('External destination changed','not-sent');
+    const output=this.state.prepare(chat.id,agentId+'|approved|'+proposal,'explicit',revision);
+    if(output.state!=='prepared')throw new RelayDeliveryError('Delivery already claimed','unknown');
+    const code=approved.delivery_content?.match(/[?]invite=([A-Z0-9-]+)/)?.[1];
+    if(code)this.state.rememberInvite(code);
+    this.state.frame(output.id,{lifecycle_revision:revision,kind:'turn_start',conversation_id:chat.id,agent_id:agentId,idempotency_key:output.operationId});
+    await this.finish(output,{lifecycle_revision:revision,kind:'message_completed',message_id:output.id,final_content:approved.content,delivery_status:'completed'},undefined,undefined,{approved});
+    const settled=this.state.output(output.id);
+    if(!settled?.platformId)throw new RelayDeliveryError('Provider receipt unavailable','unknown');
+    return settled.platformId;
+  }
+
   private async finish(
     output: ExternalOutput,
     payload: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<void> {
     const chat = this.state.chat(output.chatId)!;
     const provider = chatProvider(chat);
@@ -1193,7 +1230,7 @@ export class ExternalChannels {
     metadata?: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<ChatAttachment[] | undefined> {
     const agentId = this.state.chat(output.chatId)!.agentId;
     return this.options.store.lifecycle.run(agentId, output.lifecycle_revision, () =>
@@ -1207,7 +1244,7 @@ export class ExternalChannels {
     metadata?: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<ChatAttachment[] | undefined> {
     const active = this.dispatches.get(output.id);
     if (active) return active;
@@ -1326,7 +1363,10 @@ export class ExternalChannels {
           throw new RelayDeliveryError('External send outcome is unknown; it will not be automatically repeated', 'unknown');
         }
       };
-      if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
+      if(options?.approved){
+        const {content,delivery_content,attachment_snapshots}=options.approved;
+        await dispatch(delivery_content??content,undefined,attachment_snapshots.map(s=>({...s,isImage:s.image===true})));
+      }else if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
         if (!this.options.personalDelivery) throw new Error('Personal delivery adapter unavailable');
         const deliveryAttachments = rawDeliveryAttachments?.length ? rawDeliveryAttachments : metadata?.attachments;
         const id = await this.options.personalDelivery({
