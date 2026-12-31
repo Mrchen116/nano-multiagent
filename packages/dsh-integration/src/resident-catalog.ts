@@ -9,7 +9,7 @@ import { createScope, scopeOf } from '@deepseek-ai/dsh-scope';
 import { agentContextBundle, contextTools } from './agent-context.js';
 import { canonicalAgentPath, resolveAgentHome } from './agent-home.js';
 import type { ConfigurationScopes } from './agent-config.js';
-import { cordisInspectTools } from './capabilities.js';
+import { catalogTools, cordisInspectTools } from './capabilities.js';
 import { registerCredentialAndMcpTools } from './credentials/tools.js';
 import { registerHandoffTool } from './harness-handoff.js';
 import * as Cron from './features/cron.js';
@@ -414,13 +414,7 @@ export class ResidentToolTemplates {
         }
 
         const globalPlugins = scopes.globalPluginToolNames();
-        // The synthetic preset has no model route. Agent-specific search
-        // readiness is resolved at execution time, not during configuration.
-        const registered = [...probeCtx.tools.getAll(scopeOf(probeCtx))];
-        for (const name of ['web_search', 'exit_plan_mode']) {
-          const tool = probeCtx.tools.get(name);
-          if (tool && !registered.some(entry => entry.name === name)) registered.push(tool);
-        }
+        const registered = catalogTools(probeCtx, scopeOf(probeCtx));
         return registered.filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
           .map(tool => Object.freeze({
             name: tool.name,

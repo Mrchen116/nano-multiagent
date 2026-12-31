@@ -1221,6 +1221,8 @@ export async function importSoloModels(
     ...existingTeamCreds,
     ...merged.target_credentials,
   };
+  // Importing unrelated services must preserve a distinct legacy file record.
+  if (!merged.target_credentials[DEEPSEEK_OFFICIAL]) delete combinedCreds[DEEPSEEK_OFFICIAL];
   await mergeWriteDshCredentialsRecords(teamCredsPath, combinedCreds, merged.nextLlm.providers);
   await syncDiskPersonalPartitionCredentials(teamDshHome, teamConfig, combinedCreds, merged.nextLlm.providers);
 
@@ -1323,8 +1325,11 @@ export function createDaemonModelImporter(deps: {
                       join(deps.dshHome, 'pa', Buffer.from(partition.key).toString('base64url')),
                     );
               activeHomes.add(pHome);
+              const replacement = merged.target_credentials[DEEPSEEK_OFFICIAL];
               return partition.runtime.request('model.setup.sync', {
                 ...prevSnapshot,
+                ...(replacement && nextProfiles[DEEPSEEK_OFFICIAL]?.legacyDeepSeek === true
+                  ? { legacyDeepSeekRecord: replacement } : {}),
                 providers: nextProfiles,
                 records: mergedRecords,
               });
@@ -1335,6 +1340,7 @@ export function createDaemonModelImporter(deps: {
               (entry): entry is [string, DshCredentialRecord] => entry[1] !== null,
             ),
           );
+          if (!merged.target_credentials[DEEPSEEK_OFFICIAL]) delete nonNullRecords[DEEPSEEK_OFFICIAL];
           if (!activeHomes.has(resolve(deps.dshHome))) {
             await mergeWriteDshCredentialsRecords(
               join(deps.dshHome, '.credentials.yaml'),

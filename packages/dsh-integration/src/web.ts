@@ -2,7 +2,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { credentialKey, credentialRef, isCredentialRefName } from "@deepseek-ai/dsh-credentials";
 import { proxyRouteFor } from "@deepseek-ai/dsh-http-proxy";
-import { BlockAssembler, ReasoningEffortId } from "@deepseek-ai/dsh-llm";
+import { BlockAssembler } from "@deepseek-ai/dsh-llm";
 import { type PiAiProviderProfile } from "@deepseek-ai/dsh-llm-pi-ai";
 import { createScope } from "@deepseek-ai/dsh-scope";
 import {
@@ -248,7 +248,7 @@ export interface NanoWebHandle {
 }
 
 export const name = "nano-web";
-export const inject = ["web", "tools", "systemPrompt", "llm", "nanoModels", "credentials"];
+export const inject = ["web", "tools", "systemPrompt", "llm", "credentials"];
 
 /** Extend native fetch with the product's optional extraction prompt and own search provider selection. */
 export async function apply(ctx: Context, handle?: NanoWebHandle) {
@@ -327,13 +327,15 @@ export async function apply(ctx: Context, handle?: NanoWebHandle) {
         return page;
       try {
         const assembly = new BlockAssembler();
-        const route = ctx.nanoModels.route(exec.agent);
+        // Agent selection already carries the provider-native effort.
+        const route = exec.agent.model.current();
+        if (!route) return page;
         await withStandaloneRetry({ purpose: "web-extraction" }, async () => {
           for await (const chunk of ctx.llm.stream({
             provider: route.provider,
             model: route.model,
             ...(route.reasoningEffort
-              ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }
+              ? { reasoningEffort: route.reasoningEffort }
               : {}),
             maxTokens: 8192,
             system:

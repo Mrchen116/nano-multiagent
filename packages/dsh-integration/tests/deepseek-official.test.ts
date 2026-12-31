@@ -78,7 +78,7 @@ it('continues an old official chat and its saved fork, and restores or removes i
     const events = (await earlier.request('session.observe',{sessionId}) as any).events;
     const messageId = events.findLast((e:any)=>e.type==='assistant/message').data.message.id;
     await client!.shutdown();
-    const rpc = await start(provider,profiles);
+    let rpc = await start(provider,profiles);
     const file = join(home,'.credentials.yaml');
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     const credential = () => rpc.request('model.setup.credential',{provider});
@@ -112,6 +112,12 @@ it('continues an old official chat and its saved fork, and restores or removes i
     expect(wire.at(-1)?.body.output_config?.effort).toBe('low');
     await setOverrides({});
     expect(await rpc.request('session.command',{sessionId,id:'fixed',action:'effort',argument:'high'})).toMatchObject({success:false});
+    await client!.shutdown();
+    rpc = await start(provider,{[provider]:{...profiles[provider],effortOverrides:{[model]:{}}}});
+    await submit(sessionId,'CONTINUE_FIXED');
+    expect(JSON.stringify(wire.at(-1)?.body.messages)).toContain('CONTINUE_FIXED');
+    expect(wire.at(-1)?.body.output_config?.effort).toBe('high');
+    expect(await rpc.request('session.command',{sessionId,id:'still-fixed',action:'effort',argument:'low'})).toMatchObject({success:false});
     await rpc.request('model.setup.stage',{id:'rotate',provider,providers:profiles,api_key:'new-key'});
     expect(await credential()).toMatchObject({record:{key:'new-key'},legacyRecord:{key:'new-key'}});
     await rpc.request('model.setup.finish',{commit:false});

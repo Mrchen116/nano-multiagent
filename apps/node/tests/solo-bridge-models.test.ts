@@ -194,6 +194,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
           default_model: 'nano-team-keep/team-m1',
           tool_approval_model: 'nano-team-keep/team-m1',
           providers: [
+            {name:'deepseek', native:true, credential_stored:true, models:[{name:'deepseek/deepseek-flash',id:'deepseek-flash'}]},
             {
               name: 'nano-team-keep',
               display_name: 'Existing Team Cloud',
@@ -224,7 +225,9 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
     let ordinarySnapshot: {
       providers: Record<string, Record<string, unknown>>;
       records: Record<string, DshCredentialRecord | null>;
+      legacyDeepSeekRecord?: DshCredentialRecord;
     } = {
+      legacyDeepSeekRecord: {kind:'api-key',key:'old-team-legacy'},
       providers: { 'nano-team-keep': { api: 'openai-completions', baseURL: 'https://llm.team.internal/v1' } },
       records: { 'nano-team-keep': { kind: 'api-key', key: 'sk-team-keep-existing' } },
     };
@@ -317,6 +320,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
       expect(synced.records.anthropic).toEqual({ kind: 'api-key', key: ctx.secretApiKey });
       expect(synced.providers['deepseek-official']).toMatchObject({ legacyDeepSeek: true, models: [{ id: 'deepseek-flash' }] });
       expect(synced.records['deepseek-official']).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
+      expect(synced.legacyDeepSeekRecord).toEqual({kind:'api-key',key:'legacy-api-key'});
       expect(synced.records.deepseek).toBeUndefined();
       expect(synced).not.toHaveProperty('refs');
       expect(synced.records['openai-codex']).toMatchObject({ kind: 'grant' });
@@ -331,6 +335,12 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
     expect(inactiveCreds.anthropic).toEqual({ kind: 'api-key', key: ctx.secretApiKey });
     expect(inactiveCreds['deepseek-official']).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
     expect(inactiveCreds.deepseek).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
+    const prior = {kind:'api-key' as const,key:'distinct-legacy'};
+    ordinarySnapshot.legacyDeepSeekRecord = prior;
+    await mergeWriteDshCredentialsRecords(inactiveCredPath,{deepseek:prior});
+    await importSoloModels({providers:['anthropic']}, {origin:'https://team.example.com',ownerId:'owner-alice',configPath:ctx.teamConfigPath});
+    expect(syncedByPartition.get(activePaKey)?.legacyDeepSeekRecord).toEqual(prior);
+    expect((await readDshCredentialsRecords(inactiveCredPath)).deepseek).toEqual(prior);
   } finally {
     await bridge?.close();
     await rm(ctx.root, { recursive: true, force: true });

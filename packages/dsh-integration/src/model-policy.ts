@@ -1,4 +1,4 @@
-import { restoreModelRoute } from './provider-profiles.js';
+import { officialDeepSeek, restoreModelRoute } from './provider-profiles.js';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { CommandId } from '@deepseek-ai/dsh-commands';
@@ -109,7 +109,12 @@ export class ModelPolicy extends Service {
     selection.chain ??= chain(config);
     if (selection.sticky) selection.sticky = restoreModelRoute(selection.sticky, legacyDeepSeek);
     delete selection.selected;
-    if (selection.revision !== config.revision) selection = await this.revised(selection, config);
+    // A service edit may narrow the native model's choices without an Agent
+    // revision. Recheck a temporary /effort separately from the saved default.
+    if (selection.revision !== config.revision || (selection.effort && (selection.sticky ?? config).provider === officialDeepSeek)) {
+      selection = await this.revised(selection, config);
+      if (saved?.effort && !selection.effort) await (await this.state).table('sessions').put(key(agent.id), selection);
+    }
     this.selections.set(agent.id, selection);
     await this.fallback.attach(agent, config);
     this.syncAgentRoute(agent);

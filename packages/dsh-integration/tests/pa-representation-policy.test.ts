@@ -133,6 +133,7 @@ describe('PA representation prompt assembly across tool reviewers and PA securit
     // 3. Codex thread_reply review: exact 1 copy of PA_REPRESENTATION_RULE + represented units only for non-PA
     const ctx = new Context();
     ctx.provide('agents' as any, {});
+    ctx.provide('sessionData' as any, {});
     ctx.provide('llm' as any, {});
     ctx.provide('tools' as any, { getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('systemPrompt' as any, {});

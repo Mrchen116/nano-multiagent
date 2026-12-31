@@ -9,6 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
 import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { isDiagnosticPromptAssembly } from './prompt-assembly.js';
 import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
@@ -316,9 +317,11 @@ export class ConfigurationScopes extends Service {
       // DSH keeps previously admitted instructions when a section is omitted.
       // Explicit retirements also work after a restart and are ignored unless previously admitted.
       assembly.sections = assembly.sections.filter(section => !disabled.has(section.name));
-      for (const name of disabled) {
-        assembly.sections.push({ name, order: 0, retire: true, interpolate: false,
-          text: `The earlier instructions from ${name} no longer apply.` });
+      if (!isDiagnosticPromptAssembly()) {
+        for (const name of disabled) {
+          assembly.sections.push({ name, order: 0, retire: true, interpolate: false,
+            text: `The earlier instructions from ${name} no longer apply.` });
+        }
       }
       assembly.contexts = assembly.contexts.filter(section => !disabled.has(section.name));
       return assembly;

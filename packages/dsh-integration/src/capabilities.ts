@@ -1,4 +1,5 @@
 import { projectToolSchema } from '@deepseek-ai/dsh-tools';
+import type { ScopeKey } from '@deepseek-ai/dsh-scope';
 import { mkdirSync } from 'node:fs';
 import {globalWorkRole, isOrdinaryChild} from './child-role.js';
 import {normalizeSkillDenylist} from '@nano/product-contracts';
@@ -35,6 +36,16 @@ export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
 const cordisInspectSet = new Set<string>(cordisInspectTools);
 const defaultOff = ['computer_use', ...goalTools, 'subagent_fork', 'exit_plan_mode'];
 const userEntryTools = new Set(['ask_user_question', 'present', 'enter_plan_mode', 'exit_plan_mode', 'plugin_manager', 'workflow', ...cordisInspectTools]);
+
+/** Keep conditional tools selectable before plan entry or search provider activation. */
+export function catalogTools(ctx: Context, scope: ScopeKey | undefined) {
+  const registered = [...ctx.tools.getAll(scope)];
+  for (const name of ['web_search', 'exit_plan_mode']) {
+    const tool = ctx.tools.get(name);
+    if (tool && !registered.some(entry => entry.name === name)) registered.push(tool);
+  }
+  return registered;
+}
 
 function allowsCordisInspect(config: AgentConfiguration, agent?: Agent): boolean {
   if (!config.workspace) return false;
@@ -139,7 +150,7 @@ export class ToolSelection {
     try {
       state.dispose?.(); state.dispose = undefined;
       const inspectAllowed = allowsCordisInspect(state.config, agent);
-      const schemas = agent.ctx.tools.getAll(agent).filter(tool => inspectAllowed || !cordisInspectSet.has(tool.name))
+      const schemas = catalogTools(agent.ctx, agent).filter(tool => inspectAllowed || !cordisInspectSet.has(tool.name))
         .map(tool => projectToolSchema(tool, true));
       const installed = new Set(this.installed(state.config));
       const metadata = this.installedMetadata(state.config);
@@ -187,10 +198,7 @@ export class ToolSelection {
       );
     }
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
-    const known = new Set(agent.ctx.tools.getAll(agent).map(tool => tool.name));
-    // The unscoped registry includes tools that a provider offers later,
-    // e.g. after plan entry or once a search provider becomes ready.
-    for (const name of ['web_search', 'exit_plan_mode']) if (this.ctx.tools.get(name)) known.add(name);
+    const known = new Set(catalogTools(agent.ctx, agent).map(tool => tool.name));
     // A program-only root declares run_code. Its callable bindings are still
     // inherited registrations and need exactly the same allowlist as native tools.
     if (known.has('run_code')) {
