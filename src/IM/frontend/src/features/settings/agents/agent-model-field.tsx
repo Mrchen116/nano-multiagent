@@ -2,6 +2,7 @@ import {
   compareWorkerRuntimes,
   isCustomAcpWorkerRuntime,
 } from "@nano/product-contracts/worker-runtimes";
+import { SetupSheet, type SetupComputer, type SetupPurpose } from "./setup-sheet";
 import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
@@ -103,6 +104,7 @@ function cliModelsToModelOptions(entry: WorkerRuntimeCatalogItem | undefined, cu
 type ModelDraft = Pick<NodeAgentCreateRequest, "main_runtime" | "default_model" | "model_fallbacks" | "reasoning_effort">;
 
 interface AgentModelFieldProps {
+  setupNode?: SetupComputer;
   draft: ModelDraft;
   models: ModelOption[];
   platformDefaultModel: string | null;
@@ -121,6 +123,7 @@ interface AgentModelFieldProps {
 /** Edit the main runtime, primary model, fallback chain (DSH), and reasoning effort consistently. */
 export function AgentModelField({
   draft,
+  setupNode,
   models,
   platformDefaultModel,
   reasoningModels = models,
@@ -135,6 +138,7 @@ export function AgentModelField({
   onChange,
 }: AgentModelFieldProps) {
   const { t } = useTranslation();
+  const [sheet, setSheet] = useState<SetupPurpose>();
   const [open, setOpen] = useState(false);
   const mainRuntime: MainAgentRuntime = draft.main_runtime ?? "dsh";
   const isExternalCli = mainRuntime !== "dsh";
@@ -170,7 +174,7 @@ export function AgentModelField({
   const remaining = isExternalCli ? [] : availableFallbacks(models, primary, value);
 
   const hasDshModels = reasoningModels.length > 0;
-  const showMainRuntimeSelector = Boolean(onMainRuntimeChange) && (cliEntries.size > 0 || isExternalCli);
+  const showMainRuntimeSelector = Boolean(onMainRuntimeChange) && (!!setupNode || cliEntries.size > 0 || isExternalCli);
 
   function updateAt(index: number, nextId: string) {
     const next = [...value];
@@ -247,7 +251,11 @@ export function AgentModelField({
 
   const runtimeSelector = showMainRuntimeSelector ? (
     <div className="im-agent-field">
-      <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
+      <div className="im-agent-label-row">
+        <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
+        {setupNode && <button type="button" className="setup-action" disabled={isRuntimeFieldDisabled}
+          onClick={() => setSheet("engines")}>{zh ? "配置引擎" : "Manage engines"}</button>}
+      </div>
       <div
         className="im-runtime-card-grid"
         role="radiogroup"
@@ -325,6 +333,8 @@ export function AgentModelField({
           );
         })}
       </select>
+      {setupNode && !hasDshModels && isExternalCli && <button type="button" className="setup-action" disabled={disabled}
+        onClick={() => setSheet("models")}>{zh ? "接入模型 API" : "Connect a model API"}</button>}
       <p id="main-runtime-help" className="im-agent-field-help">
         {t("agents.form.access.mainRuntimeHelp")}
         {isExternalCli && !personal && (
@@ -334,6 +344,14 @@ export function AgentModelField({
     </div>
   ) : null;
 
+  function selectModel(model: string | null) {
+    const effective = effectiveReasoningModel(model, activeDefaultModel);
+    onChange({
+      default_model: model,
+      ...(isExternalCli ? {} : { model_fallbacks: fallbacksAfterPrimaryChange(value, effective) }),
+      reasoning_effort: reasoningEffortAfterModelChange(activeReasoningModels, effective, draft.reasoning_effort),
+    });
+  }
   const selectors = (
     <div className="im-agent-field">
       <div className="im-agent-label-row">
@@ -370,16 +388,15 @@ export function AgentModelField({
         value={isExternalCli ? draft.default_model ?? "" : primary ?? ""}
         disabled={disabled}
         onChange={event => {
-          const model = event.target.value || null;
-          const effective = effectiveReasoningModel(model, activeDefaultModel);
-          onChange({
-            default_model: model,
-            ...(isExternalCli ? {} : { model_fallbacks: fallbacksAfterPrimaryChange(value, effective) }),
-            reasoning_effort: reasoningEffortAfterModelChange(activeReasoningModels, effective, draft.reasoning_effort),
-          });
+          if (event.target.selectedOptions[0]?.dataset.setup) {
+            setSheet(isExternalCli ? "engines" : "models");
+            return;
+          }
+          selectModel(event.target.value || null);
         }}
       >
         {isExternalCli && <option value="">{defaultModelLabel(true, activeDefaultModel)}</option>}
+        {!isExternalCli && !activeModels.length && <option value="" disabled>{zh ? "还没有可用模型" : "No models available"}</option>}
         {activeModels.map(model => (
           <option key={model.name} value={model.name}>
             {isExternalCli && model.name === activeDefaultModel
@@ -387,6 +404,9 @@ export function AgentModelField({
               : formatActiveModelLabel(model)}
           </option>
         ))}
+        {setupNode && <option data-setup="true" value="__add_model__">
+          {isExternalCli ? (zh ? "刷新或配置引擎…" : "Refresh or configure engine…") : (zh ? "＋ 添加或管理模型…" : "+ Add or manage models…")}
+        </option>}
       </select>
       {!isExternalCli && open ? (
         <div className="im-agent-fallback-panel">
@@ -435,6 +455,9 @@ export function AgentModelField({
               );
             })}
           </div>
+          {setupNode && <button type="button" className="setup-action" disabled={disabled} onClick={() => setSheet("fallback")}>
+            {zh ? "添加模型服务" : "Add model service"}
+          </button>}
           {remaining.length > 0 ? (
             <button
               type="button"
@@ -463,6 +486,10 @@ export function AgentModelField({
         onChange={reasoning_effort => onChange({reasoning_effort})}
       />
       {children}
+      {setupNode && sheet && <SetupSheet key={setupNode.nodeId} computer={setupNode} purpose={sheet}
+        onClose={() => setSheet(undefined)}
+        exclude={sheet === "fallback" ? [...value, ...(primary ? [primary] : [])] : undefined}
+        onUse={isExternalCli ? undefined : sheet === "fallback" ? model => onChange({model_fallbacks:[...value, model]}) : selectModel}/>}
     </div>
   );
 }

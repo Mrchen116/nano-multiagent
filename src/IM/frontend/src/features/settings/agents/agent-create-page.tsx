@@ -1,3 +1,4 @@
+import { SetupSheet, type SetupPurpose } from "./setup-sheet";
 import { ExecutionModeField } from "./execution-mode-field";
 import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { isAbsoluteWorkspacePath, type WorkspacePathPlatform } from "@nano/product-contracts/workspace-path";
@@ -22,6 +23,7 @@ import "./agent-details.css";
 import "./agent-create.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
+import * as Dialog from "@radix-ui/react-dialog";
 import { FolderOpen, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
@@ -212,7 +214,16 @@ function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId
   );
 }
 
-export function AgentCreatePage() {
+export function AgentCreatePage({ fromChat }: {
+  fromChat?: {
+    initialName: string;
+    onCancel(): void;
+    onCreated(agent: Pick<AgentSummary, "agent_id" | "display_name">): void;
+  };
+}) {
+  const [cancelPending, setCancelPending] = useState(false);
+  const [initialName] = useState(fromChat?.initialName ?? "");
+  const [creator] = useState(() => useAuthStore.getState().user?.id);
   const { nodeId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -223,11 +234,15 @@ export function AgentCreatePage() {
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<CreateAgentFormState>(() => ({
     ...EMPTY_DRAFT,
+    display_name: initialName,
     avatar_variant: avatarVariantFor(randomUuid()),
   }));
   // Each name edit owns one suggestion. Manual input permanently releases it.
   const automaticId = useRef<{base: string} | null>({base: ""});
   const takenIds = useRef(new Set(["new"]));
+  useEffect(() => {
+    if (initialName) suggestId(initialName);
+  }, [initialName]);
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
   const localNodeId = useDesktopLocalNodeId();
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
@@ -242,6 +257,7 @@ export function AgentCreatePage() {
   const [applyPending, setApplyPending] = useState(false);
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [repair, setRepair] = useState<SetupPurpose>();
   const [isDirty, setIsDirty] = useState(false);
   const pickerRequestIdRef = useRef(0);
   const previousNodeIdRef = useRef(selectedNodeId);
@@ -395,6 +411,7 @@ export function AgentCreatePage() {
   const nodeLabel = selectedNode?.alias ?? selectedNode?.node_name ?? capabilities?.node_name ?? selectedNodeId;
   const nodeStatus = (selectedNode?.status ?? "unknown").toLowerCase();
   const isNodeOnline = nodeStatus === "online";
+  const setupComputer = selectedNodeId && isNodeOnline ? { nodeId:selectedNodeId, name:nodeLabel, refresh:() => createStateQuery.refetch({throwOnError:true}) } : undefined;
   const configurationError = nodesQuery.isError || createStateQuery.isError;
   const selectedEngine = selectMainRuntime(modelOptions.map(model => model.name), platformDefaultModel,
     mainRuntimes, draft.main_runtime ?? "dsh", draft.default_model);
@@ -455,6 +472,7 @@ export function AgentCreatePage() {
     onSettled: () => check.cancel(),
     mutationFn: ({node, input}: {node: string; input: CreateAgentFormState}) => createNodeAgent(node, input),
     onSuccess: async (created) => {
+      if (creator !== useAuthStore.getState().user?.id) return;
       setApplyPending(false);
       setErrorMessage(null);
       setWorkspaceError(null);
@@ -467,6 +485,10 @@ export function AgentCreatePage() {
       await queryClient.invalidateQueries({ queryKey: ["settings", "agents"] });
       await queryClient.invalidateQueries({ queryKey: ["settings", "nodes"] });
       allowExitRef.current = true;
+      if (fromChat) {
+        fromChat.onCreated(created);
+        return;
+      }
       if (draft.work_mode === "global") {
         try {
           const chat = await createConversation({ type: "direct", title: created.display_name, participants: [{ type: "agent", id: created.agent_id }] });
@@ -563,7 +585,17 @@ export function AgentCreatePage() {
     return (hasSubmitted || touched[field]) && validationErrors[field];
   }
 
+  function cancelFromChat() {
+    if (mutation.isPending) return;
+    if (isDirty) setCancelPending(true);
+    else fromChat?.onCancel();
+  }
+
   function confirmExit() {
+    if (cancelPending) {
+      fromChat?.onCancel();
+      return;
+    }
     if (blocker.state === "blocked") {
       allowExitRef.current = true;
       blocker.proceed();
@@ -642,10 +674,30 @@ export function AgentCreatePage() {
     }
   }
 
+  function chatSheet(panel: React.ReactNode) {
+    return <Dialog.Root open onOpenChange={open => { if (!open) cancelFromChat(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[110] bg-[var(--im-overlay)]" />
+        <Dialog.Content className="chat-create-assistant fixed inset-y-0 right-0 z-[111] flex w-full max-w-[940px] bg-[var(--im-surface)] shadow-xl"
+          aria-describedby={undefined} onInteractOutside={event => event.preventDefault()}
+          onOpenAutoFocus={event => {
+            const name = document.getElementById("display-name");
+            if (name) { event.preventDefault(); name.focus(); }
+          }}
+          onEscapeKeyDown={event => {
+            if (cancelPending) { event.preventDefault(); setCancelPending(false); }
+          }}>
+          <Dialog.Title className="sr-only">{t("agents.create.title")}</Dialog.Title>
+          {panel}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>;
+  }
+
   if (noDevices) {
-    return (
+    const empty = (
       <div className="flex h-full min-w-0 flex-1 overflow-hidden">
-        {!isMobile && <AgentsRailDesktop isCreatePage />}
+        {!isMobile && !fromChat && <AgentsRailDesktop isCreatePage />}
         <div className="im-agent-panel im-agent-settings im-create-state">
           <section className="grid w-full max-w-lg gap-4">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--im-action)"
@@ -655,13 +707,16 @@ export function AgentCreatePage() {
             <h1 className="im-agent-card-title">{t("agents.create.noDevicesTitle")}</h1>
             <p className="im-agent-card-sub">{t("agents.create.noDevicesBody")}</p>
             <div className="flex flex-wrap gap-2">
-              <Link className="im-btn im-btn-primary" to="/settings/nodes">{t("agents.create.manageDevices")}</Link>
-              <Link className="im-btn im-btn-muted" to="/settings/agents">{t("agents.create.backToAgents")}</Link>
+              {fromChat ? <button type="button" className="im-btn im-btn-muted" onClick={fromChat.onCancel}>{t("agents.create.cancel")}</button> : <>
+                <Link className="im-btn im-btn-primary" to="/settings/nodes">{t("agents.create.manageDevices")}</Link>
+                <Link className="im-btn im-btn-muted" to="/settings/agents">{t("agents.create.backToAgents")}</Link>
+              </>}
             </div>
           </section>
         </div>
       </div>
     );
+    return fromChat ? chatSheet(empty) : empty;
   }
 
   const configurationNotice = configurationError ? (
@@ -730,9 +785,13 @@ export function AgentCreatePage() {
       editDraft({display_name});
       return;
     }
+    editDraft({display_name, agent_id: ""});
+    suggestId(display_name);
+  }
+
+  function suggestId(display_name: string) {
     const suggestion = {base: ""};
     automaticId.current = suggestion;
-    editDraft({display_name, agent_id: ""});
     function apply(text: string) {
       if (automaticId.current !== suggestion) return;
       // ID is also a directory name. Leave room for suffixes after transliteration.
@@ -800,7 +859,8 @@ export function AgentCreatePage() {
     >
       <header className="im-agent-panel-header">
         <div className="im-agent-panel-header-row">
-          {isMobile && <Link className="im-settings-back" aria-label={t("agents.create.backToAgents")} to="/settings/agents">‹</Link>}
+          {isMobile && fromChat && <button className="im-settings-back" type="button" aria-label={t("chat.contacts.title")} onClick={cancelFromChat}>‹</button>}
+          {isMobile && !fromChat && <Link className="im-settings-back" aria-label={t("agents.create.backToAgents")} to="/settings/agents">‹</Link>}
           <h2 className="im-agent-panel-title">{t("agents.create.title")}</h2>
         </div>
       </header>
@@ -963,7 +1023,9 @@ export function AgentCreatePage() {
               </section>}
 
 
+              {repair && setupComputer && <SetupSheet key={setupComputer.nodeId} computer={setupComputer} purpose={repair} onClose={() => setRepair(undefined)}/>}
               <AgentModelField
+                setupNode={setupComputer}
                 draft={draft}
                 models={availableModels}
                 platformDefaultModel={availableModels.some(model => model.name === platformDefaultModel) ? platformDefaultModel : null}
@@ -984,7 +1046,7 @@ export function AgentCreatePage() {
                   value={draft.execution_mode ?? "native"}
                   onChange={execution_mode => editDraft({execution_mode})}
                 />}
-                {draft.work_mode === "global" && draft.execution_mode !== "native" && <WorkerPolicyField compact
+                {draft.work_mode === "global" && draft.execution_mode !== "native" && <WorkerPolicyField setupNode={setupComputer} compact
                   workMode={draft.work_mode ?? "global"}
                   mainRuntime={draft.main_runtime ?? "dsh"}
                   value={draft.worker_policy ?? null}
@@ -1244,10 +1306,12 @@ export function AgentCreatePage() {
       </div>
       <footer className="im-agent-detail-footer im-create-footer">
         {normalizedDraft.work_mode === "global" && canCreate && !applyPending && (!footerStatusText || check.busy)
-          ? <RuntimeFeedback check={check} target={runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel)} intent="create"/>
+          ? <RuntimeFeedback check={check} onRepair={setupComputer ? () => setRepair(isExternalCli ? "engines" : "models") : undefined} target={runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel)} intent="create"/>
           : footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
-          <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
+          {fromChat
+            ? <button className="im-settings-action" type="button" disabled={mutation.isPending} onClick={cancelFromChat}>{t("agents.create.cancel")}</button>
+            : <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>}
           {applyPending && errorMessage && mutation.variables ? (
             <button type="button" className="im-settings-action im-settings-action-primary"
               disabled={mutation.isPending} onClick={() => {
@@ -1261,7 +1325,7 @@ export function AgentCreatePage() {
           </button>}
         </div>
       </footer>
-      {blocker.state === "blocked" && (
+      {(cancelPending || blocker.state === "blocked") && (
         <div className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"} role="presentation">
           <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-create-unsaved-title">
             <header className="chat-modal-header bg-white">
@@ -1270,7 +1334,7 @@ export function AgentCreatePage() {
             </header>
             <div className="chat-modal-body"><p className="m-0 text-sm text-slate-600">{t("agents.create.unsavedExitBody")}</p></div>
             <footer className="chat-modal-footer bg-white">
-              <button className="chat-modal-btn-ghost" type="button" onClick={() => blocker.reset()}>
+              <button className="chat-modal-btn-ghost" type="button" onClick={() => cancelPending ? setCancelPending(false) : blocker.reset?.()}>
                 {t("agents.create.keepEditing")}
               </button>
               <button className="chat-modal-btn-primary" type="button" onClick={confirmExit}>
@@ -1282,6 +1346,8 @@ export function AgentCreatePage() {
       )}
     </form>
   );
+
+  if (fromChat) return chatSheet(createPanel);
 
   return (
     <div className="flex h-full overflow-hidden">

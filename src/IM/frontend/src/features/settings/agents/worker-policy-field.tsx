@@ -10,6 +10,7 @@ import {
   type WorkerRuntimeCatalogItem,
   type WorkerRuntimeModelPolicy,
 } from "@nano/product-contracts/worker-runtimes";
+import { SetupSheet, type SetupComputer, type SetupPurpose } from "./setup-sheet";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { humanizeModelLabel } from "../models/humanize-model-label";
@@ -229,6 +230,7 @@ export interface WorkerPolicyFieldProps {
   disabled?: boolean;
   offlineNotice?: boolean;
   onChange: (next: AgentWorkerPolicy | null) => void;
+  setupNode?: SetupComputer;
   onRefreshWorkers?: () => Promise<unknown>;
   refreshing?: boolean;
   refreshError?: string | null;
@@ -248,11 +250,13 @@ export function WorkerPolicyField({
   disabled = false,
   offlineNotice = false,
   onChange,
+  setupNode,
   onRefreshWorkers,
   refreshing = false,
   refreshError = null,
 }: WorkerPolicyFieldProps) {
   const { t, i18n } = useTranslation();
+  const [sheet, setSheet] = useState<SetupPurpose>();
   const helpId = useId();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -474,6 +478,15 @@ export function WorkerPolicyField({
                   {text("恢复跟随节点默认", "Reset to node defaults")}
                 </button>
               )}
+              {setupNode && !offlineNotice && <>
+                <button type="button" className="im-worker-btn link" disabled={disabled} onClick={() => setSheet("engines")}>
+                  {text("配置引擎", "Manage engines")}
+                </button>
+                {mainRuntime === "dsh" && <button type="button" className="im-worker-btn link" disabled={disabled} onClick={() => setSheet("worker")}>
+                  {text("添加模型", "Add model")}
+                </button>}
+                {sheet && <SetupSheet key={setupNode.nodeId} computer={setupNode} purpose={sheet} onClose={() => setSheet(undefined)}/>}
+              </>}
               {onRefreshWorkers && (
                 <button
                   type="button"

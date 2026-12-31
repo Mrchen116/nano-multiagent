@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { SetupSheet } from "../agents/setup-sheet";
 import { ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { humanizeModelLabel } from "../models/humanize-model-label";
@@ -28,6 +30,7 @@ export interface NodeRuntimeGuardrailBlockProps {
   syncNotice?: string | null;
   errorMessage?: string | null;
   onRetry?: () => void;
+  onRefreshModels?: () => Promise<unknown>;
   onRecheck?: () => void;
   recheckPending?: boolean;
   onChange(value: string): void;
@@ -97,10 +100,12 @@ export function NodeRuntimeGuardrailBlock({
   errorMessage = null,
   onRetry,
   onRecheck,
+  onRefreshModels,
   recheckPending = false,
   onChange,
 }: NodeRuntimeGuardrailBlockProps) {
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const [adding, setAdding] = useState(false);
   const resolvedSelectId = selectId ?? `node-tool-approval-model-${nodeId}`;
   const optionLabels = buildGuardrailOptionLabels(models);
 
@@ -178,7 +183,7 @@ export function NodeRuntimeGuardrailBlock({
               className="nodes-select node-guardrail-select"
               disabled={disabled}
               value={approvalModel}
-              onChange={(event) => onChange(event.target.value)}
+              onChange={(event) => event.target.selectedOptions[0]?.dataset.setup ? setAdding(true) : onChange(event.target.value)}
             >
               <option value="">
                 {platformDefaultModel
@@ -208,7 +213,10 @@ export function NodeRuntimeGuardrailBlock({
                   {text("手动输入模型标识…", "Enter custom model identifier…")}
                 </option>
               )}
+              {nodeId && onRefreshModels && <option data-setup="true" value="__add_model__">{text("＋ 添加或管理模型…", "+ Add or manage models…")}</option>}
             </select>
+            {adding && onRefreshModels && <SetupSheet key={nodeId} computer={{nodeId,name:nodeId,refresh:onRefreshModels}}
+              purpose="review" onClose={() => setAdding(false)}/>}
             {allowCustomInput && approvalModel === "__custom__" && (
               <input
                 className="nodes-input"

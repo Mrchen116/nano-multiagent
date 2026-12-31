@@ -117,6 +117,8 @@ describe("message reference eligibility, preview formatting & copy fidelity", ()
   it("filters writable targets and identifies non-public sources accurately", () => {
     expect(isForwardTargetWritable(makeConv())).toBe(true);
     expect(isForwardTargetWritable(makeConv({ can_write: false }))).toBe(false);
+    expect(isForwardTargetWritable(makeConv({ can_write: undefined }))).toBe(false);
+    expect(isForwardTargetWritable(makeConv({ is_hidden: true }))).toBe(false);
     expect(isForwardTargetWritable(makeConv({ dissolved_at: "2026-12-01T00:00:00Z" }))).toBe(false);
     expect(isForwardTargetWritable(makeConv({ is_observer: true }))).toBe(false);
     expect(isForwardTargetWritable(makeConv({ is_member: false }))).toBe(false);

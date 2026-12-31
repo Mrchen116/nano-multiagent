@@ -231,6 +231,9 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     expect(taskGraphCheckbox).toBeChecked();
     expect(await screen.findByText("请先关闭「主动筹划」")).toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole("button", {name: "查看功能"}));
+    await waitFor(() => expect(proactiveCheckbox).toHaveFocus());
+    expect(proactiveCheckbox).toBeChecked();
     await userEvent.click(proactiveCheckbox);
     await waitFor(() => expect(proactiveCheckbox).not.toBeChecked());
     expect(taskGraphCheckbox).toBeChecked();

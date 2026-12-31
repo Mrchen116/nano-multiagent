@@ -353,15 +353,20 @@ export function canShareMessage(message: Message): boolean {
   return Boolean(message.id);
 }
 
-/** Return whether a conversation can be selected as a Forward destination. */
-export function isForwardTargetWritable(conversation: Conversation): boolean {
+/** Only visible member conversations with confirmed write access can receive a new task or message. */
+export function isWritableChatTarget(conversation: Conversation): boolean {
   return (
-    conversation.can_write !== false &&
+    conversation.can_write === true &&
+    !conversation.is_hidden &&
     !conversation.dissolved_at &&
     conversation.is_observer !== true &&
-    conversation.is_member !== false &&
-    !conversation.external_source
+    conversation.is_member !== false
   );
+}
+
+/** Forwarding only supports native IM conversations. */
+export function isForwardTargetWritable(conversation: Conversation): boolean {
+  return isWritableChatTarget(conversation) && !conversation.external_source;
 }
 
 /** Return whether forwarding from this source conversation should show the private visibility notice. */

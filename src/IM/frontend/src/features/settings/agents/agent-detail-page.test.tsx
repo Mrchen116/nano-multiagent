@@ -567,7 +567,7 @@ describe("agent detail page", () => {
 
     const select = (await screen.findByLabelText(/model/i)) as HTMLSelectElement;
     const optionText = Array.from(select.querySelectorAll("option")).map((o) => o.textContent ?? "");
-    expect(Array.from(select.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "kimiCoding:K2.6"]);
+    expect(Array.from(select.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "kimiCoding:K2.6", "__add_model__"]);
     expect(optionText.some((txt) => txt.includes("gpt-5.5") && txt.includes("openai_compat") && !txt.includes("codex_oauth:"))).toBe(true);
     expect(optionText.some((txt) => txt.includes("K2.6") && txt.includes("anthropic") && !txt.includes("kimiCoding:"))).toBe(true);
   });
@@ -608,6 +608,7 @@ describe("agent detail page", () => {
       "providerA:demo-chat",
       "providerB:demo-chat",
       "codexOAuth:gpt-6.2-sol",
+      "__add_model__",
     ]);
     expect(optionText[0]).toContain("providerA:demo-chat");
     expect(optionText[1]).toContain("providerB:demo-chat");

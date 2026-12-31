@@ -139,7 +139,7 @@ describe("agent create page", () => {
     renderCreatePage();
     await user.type(await screen.findByLabelText(/^Display Name/), "Meadow");
     const model = screen.getByLabelText<HTMLSelectElement>("Default Model");
-    expect(Array.from(model.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5"]);
+    expect(Array.from(model.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "__add_model__"]);
     expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAccessibleDescription(/leave this blank.*discuss.*assistant/i);
     expect(screen.getByText("Meadow").closest(".agent-cover")).toBeTruthy();
     await user.click(screen.getByRole("button", {name:"Note"}));
@@ -819,7 +819,7 @@ describe("agent create prompt preview", () => {
     renderCreatePage();
     const toggle = await screen.findByRole("button", { name: /Fallbacks unset/i });
     const primary = screen.getByLabelText<HTMLSelectElement>("Default Model");
-    expect(Array.from(primary.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "glm-4.6"]);
+    expect(Array.from(primary.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "glm-4.6", "__add_model__"]);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: /\+ Add fallback/i })).toBeNull();
     await user.click(toggle);

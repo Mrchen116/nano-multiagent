@@ -11,6 +11,7 @@ import { setLanguage } from "../../../i18n";
 import { CustomAcpWorkerModal } from "./custom-acp-worker-modal";
 import { NodeRuntimeSettingsSection } from "./node-runtime-settings-section";
 import { WorkerPolicyField } from "../agents/worker-policy-field";
+import * as onboardingApi from "../../onboarding/onboarding-api";
 import * as agentApi from "../agents/im-agent-config-api";
 import * as desktopApi from "../../../desktop/desktop-api";
 import * as desktopContext from "../../../desktop/desktop-context";
@@ -385,7 +386,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <NodeRuntimeSettingsSection nodeId="node-1" canManage={true} offline={false} />
+        <MemoryRouter><NodeRuntimeSettingsSection nodeId="node-1" canManage={true} offline={false} /></MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -410,7 +411,19 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
     expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
 
+    const state = {agents:[{agent_id:"planner",node_id:"node-1",display_name:"小荷"}]};
+    vi.spyOn(onboardingApi,"getOnboarding").mockResolvedValue(state as onboardingApi.OnboardingState);
+    const current = vi.spyOn(agentApi,"getAgentConfig").mockResolvedValue({
+      agent_id:"planner",node_id:"node-1",execution_mode:"super",worker_policy:{allowed_runtimes:["acp:opencode"]},
+    } as unknown as agentApi.AgentConfig);
     await user.click(screen.getByTestId("delete-acp-acp:opencode"));
+    expect(await screen.findByRole("link",{name:/小荷.*后台/})).toHaveAttribute("href","/settings/agents/planner?view=config");
+    expect(current).toHaveBeenCalledWith("planner","live");
+    expect(deleteSpy).not.toHaveBeenCalled();
+    current.mockResolvedValue({agent_id:"planner",node_id:"node-1",execution_mode:"native",
+      worker_policy:{allowed_runtimes:["acp:opencode"]}} as unknown as agentApi.AgentConfig);
+    await user.click(screen.getByRole("button",{name:"重新检查使用情况"}));
+    await waitFor(()=>expect(screen.getByTestId("confirm-delete-acp-acp:opencode")).toBeEnabled());
     await user.click(screen.getByTestId("confirm-delete-acp-acp:opencode"));
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("node-1", "acp:opencode"));
     await waitFor(() => expect(screen.queryByTestId("node-runtime-row-acp:opencode")).not.toBeInTheDocument());

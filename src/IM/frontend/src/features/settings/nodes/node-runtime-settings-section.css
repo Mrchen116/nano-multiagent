@@ -145,3 +145,7 @@
     align-items: stretch;
   }
 }
+
+.engine-uses { display:grid; justify-items:start; gap:6px; max-width:240px; font-size:13px; white-space:normal; overflow-wrap:anywhere; }
+.engine-uses a { color:var(--im-action); }
+.engine-uses p { margin:0; color:var(--im-text-muted); }

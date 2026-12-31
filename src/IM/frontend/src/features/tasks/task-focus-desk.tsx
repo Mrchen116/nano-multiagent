@@ -9,6 +9,8 @@ import { useIsMobile } from "../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
+import { isWritableChatTarget } from "../chat/message-references";
+import { ChatDestination } from "../chat/components/chat-destination";
 import { AnchoredPortal } from "../chat/components/anchored-portal";
 import { isImeComposing } from "../chat/ime-guard";
 import { useAuthStore } from "../auth/auth-store";
@@ -71,7 +73,9 @@ export function TaskFocusDesk({
   const [helpOpen, setHelpOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<"" | "scope" | "assignee" | "chatFilter" | "createTarget">("");
   const [quickTitle, setQuickTitle] = useState("");
-  const [targetChatId, setTargetChatId] = useState(conversationFilter);
+  const [targetChatId, setTargetChatId] = useState<string | null>(conversationFilter || null);
+  const [choosing, setChoosing] = useState(false);
+  const quickInput = useRef<HTMLInputElement>(null);
   const [busyCardKey, setBusyCardKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [appendedPages, setAppendedPages] = useState<Partial<Record<TaskFocusSection, TaskGraphSummary[]>>>({});
@@ -161,19 +165,17 @@ export function TaskFocusDesk({
   const writableChats = useMemo(
     () =>
       accessibleChats
-        .filter(chat => chat.can_write !== false && !chat.dissolved_at)
+        .filter(isWritableChatTarget)
         .sort((a, b) => Number(isPersonalConversation(b)) - Number(isPersonalConversation(a))),
     [accessibleChats],
   );
 
   useEffect(() => {
-    if (targetChatId && writableChats.some(c => c.id === targetChatId)) return;
-    if (conversationFilter && writableChats.some(c => c.id === conversationFilter)) {
-      setTargetChatId(conversationFilter);
-      return;
-    }
-    if (writableChats.length > 0) setTargetChatId(writableChats[0]!.id);
-  }, [writableChats, targetChatId, conversationFilter]);
+    if (!conversationsQuery.isSuccess) return;
+    // Only the first read has a default. Revocation must never redirect an existing draft.
+    if (targetChatId === null) setTargetChatId(writableChats[0]?.id ?? "");
+    else if (targetChatId && !writableChats.some(chat => chat.id === targetChatId)) setTargetChatId("");
+  }, [conversationsQuery.isSuccess, writableChats, targetChatId]);
 
   const contactsQuery = useQuery({
     queryKey: ["contacts", viewerId],
@@ -244,12 +246,12 @@ export function TaskFocusDesk({
   async function submitQuickCapture(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = quickTitle.trim();
-    if (!trimmed || !targetChatId) return;
+    if (!trimmed || !selectedTargetChat || choosing || busyCardKey === "quick-capture") return;
     setBusyCardKey("quick-capture");
     try {
       const created = await createTaskGraph({
         title: trimmed,
-        conversation_id: targetChatId,
+        conversation_id: selectedTargetChat.id,
         mode: "none",
         status: "todo",
         request_key: randomUuid(),
@@ -577,7 +579,7 @@ export function TaskFocusDesk({
     );
   }
 
-  const selectedTargetChat = writableChats.find(c => c.id === targetChatId);
+  const selectedTargetChat = conversationsQuery.isSuccess ? writableChats.find(c => c.id === targetChatId) : undefined;
   const targetIsPersonal = selectedTargetChat ? isPersonalConversation(selectedTargetChat) : true;
   const selectedAssigneeContact = contactsQuery.data?.find(
     c => `${c.kind === "human" ? "user" : "agent"}:${c.agent_id ?? c.user_id}` === `${assigneeType}:${assigneeId}`,
@@ -834,7 +836,7 @@ export function TaskFocusDesk({
               className="tasks-pill-btn tasks-pill-btn--soft"
               onClick={() =>
                 onOpenEditor({
-                  conversationId: targetChatId || undefined,
+                  conversationId: selectedTargetChat?.id,
                   initialTitle: quickTitle.trim() || undefined,
                   defaultMode: "dag",
                 })
@@ -874,12 +876,17 @@ export function TaskFocusDesk({
               className={`tasks-pill-select ${
                 targetIsPersonal ? "tasks-pill-select--butter" : "tasks-pill-select--mint"
               }`}
-              disabled={writableChats.length === 0}
-              aria-expanded={openMenu === "createTarget"}
-              onClick={() => setOpenMenu(current => (current === "createTarget" ? "" : "createTarget"))}
+              disabled={conversationsQuery.isPending || busyCardKey === "quick-capture"}
+              aria-expanded={openMenu === "createTarget" || choosing}
+              onClick={() => {
+                if (conversationsQuery.isError) void conversationsQuery.refetch();
+                else if (!writableChats.length) setChoosing(true);
+                else setOpenMenu(current => current === "createTarget" ? "" : "createTarget");
+              }}
             >
               <span aria-hidden>{targetIsPersonal ? "✦" : "◎"}</span>
-              <span>{selectedTargetChat?.title ?? t("tasks.focus.noWritableChat")}</span>
+              <span>{conversationsQuery.isError ? t("agents.redesign.sessionsFailed") + " " + t("common.retry") : conversationsQuery.isPending ? t("common.loading")
+                : selectedTargetChat?.title ?? t(writableChats.length ? "tasks.chooseConversation" : "firstUse.newChat")}</span>
               <span aria-hidden>▾</span>
             </button>
             {openMenu === "createTarget" && writableChats.length > 0 && (
@@ -893,6 +900,8 @@ export function TaskFocusDesk({
                 className="tasks-popover-menu"
                 role="menu"
               >
+                <button type="button" role="menuitem" className="tasks-popover-option"
+                  onClick={() => { setOpenMenu(""); setChoosing(true); }}>{t("firstUse.newChat")}</button>
                 {writableChats.map(chat => {
                   const personal = isPersonalConversation(chat);
                   const selected = chat.id === targetChatId;
@@ -923,6 +932,7 @@ export function TaskFocusDesk({
           </div>
 
           <input
+            ref={quickInput}
             value={quickTitle}
             onChange={e => setQuickTitle(e.target.value)}
             placeholder={t(isMobile ? "tasks.focus.quickCaptureMobile" : "tasks.focus.quickCapturePlaceholder")}
@@ -935,7 +945,7 @@ export function TaskFocusDesk({
               className="tasks-pill-btn tasks-pill-btn--soft"
               onClick={() =>
                 onOpenEditor({
-                  conversationId: targetChatId || undefined,
+                  conversationId: selectedTargetChat?.id,
                   initialTitle: quickTitle.trim() || undefined,
                   defaultMode: "dag",
                 })
@@ -948,12 +958,20 @@ export function TaskFocusDesk({
           <button
             type="submit"
             className="tasks-pill-btn tasks-pill-btn--primary"
-            disabled={!quickTitle.trim() || !targetChatId || busyCardKey === "quick-capture"}
+            disabled={!quickTitle.trim() || !selectedTargetChat || busyCardKey === "quick-capture"}
           >
             {t("tasks.focus.quickCaptureAdd")}
           </button>
         </form>
 
+        {choosing && <ChatDestination purpose="task" conversations={writableChats}
+          onClose={() => { setChoosing(false); createTargetBtnRef.current?.focus(); }}
+          onChoose={id => {
+            setTargetChatId(id);
+            setChoosing(false);
+            quickInput.current?.focus();
+          }}
+        />}
         {scope === "assignee" && (!assigneeType || !assigneeId) ? (
           <div className="tasks-calm-zero">{t("tasks.chooseAssignee")}</div>
         ) : focusQuery.isPending ? (

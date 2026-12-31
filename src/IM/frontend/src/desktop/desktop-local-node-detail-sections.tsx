@@ -1,3 +1,4 @@
+import { EngineRemoval } from "../features/settings/nodes/engine-removal";
 import {
   compareWorkerRuntimes,
   isCustomAcpWorkerRuntime,
@@ -460,15 +461,9 @@ export function DesktopLocalNodeDetailSections({
                     {isCustom && probe && (
                       confirmingDelete ? (
                         <>
-                          <button
-                            type="button"
-                            className="nodes-btn danger sm"
-                            data-testid={`desktop-confirm-delete-acp-${rt}`}
-                            disabled={deleteAcpMutation.isPending || writeLocked}
-                            onClick={() => deleteAcpMutation.mutate(rt)}
-                          >
-                            {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
-                          </button>
+                          <EngineRemoval nodeId={inspect.node_id ?? ""} runtime={rt} zh={zh}
+                            testId={`desktop-confirm-delete-acp-${rt}`} busy={deleteAcpMutation.isPending || writeLocked} deleting={deleteAcpMutation.isPending}
+                            onConfirm={() => deleteAcpMutation.mutate(rt)}/>
                           <button
                             type="button"
                             className="nodes-btn sm"
@@ -529,6 +524,7 @@ export function DesktopLocalNodeDetailSections({
           approvalModel={approvalSelect}
           disabled={writeLocked || instantRuntimePending || instantLocked}
           returnTo={effectiveReturnTo}
+          onRefreshModels={async () => { await recheck(); }}
           testId="desktop-guardrail-model-section"
           zeroApiTestId="desktop-guardrail-zero-api-guide"
           addApiLinkTestId="desktop-guardrail-add-api-link"

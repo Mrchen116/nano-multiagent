@@ -1,3 +1,4 @@
+import { EngineRemoval } from "./engine-removal";
 import {
   isCustomAcpWorkerRuntime,
   type CustomAcpWorkerRuntime,
@@ -13,6 +14,7 @@ import {
 } from "./node-runtime-status";
 
 export interface NodeRuntimeEngineRowProps {
+  nodeId: string;
   runtime: WorkerRuntime;
   entry: WorkerRuntimeCatalogItem | undefined;
   checked: boolean;
@@ -33,7 +35,7 @@ export interface NodeRuntimeEngineRowProps {
 
 /** Render one AI execution engine row with brand badge, live status pill, ACP actions, and instant switch. */
 export function NodeRuntimeEngineRow({
-  runtime: rt,
+  nodeId, runtime: rt,
   entry,
   checked,
   isLastEnabled,
@@ -167,15 +169,9 @@ export function NodeRuntimeEngineRow({
         {isCustom && entry && (
           confirmingDelete ? (
             <>
-              <button
-                type="button"
-                className="nodes-btn danger sm"
-                disabled={busy}
-                data-testid={`confirm-delete-acp-${rt}`}
-                onClick={() => onConfirmDeleteCustom(rt)}
-              >
-                {deleting ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
-              </button>
+              <EngineRemoval nodeId={nodeId} runtime={rt} zh={zh}
+                testId={`confirm-delete-acp-${rt}`} busy={busy} deleting={deleting}
+                onConfirm={() => onConfirmDeleteCustom(rt)}/>
               <button
                 type="button"
                 className="nodes-btn sm"

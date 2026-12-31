@@ -22,5 +22,5 @@ export function useAssistantModel(nodeId: string | undefined, setup?: SetupStatu
       {models.map(m => <option key={m.model} value={m.model}>{label(m)}</option>)}
     </select>
   ) : models[0] ? label(models[0]) : null;
-  return {runtime: recommended?.main_runtime, model: selected, field};
+  return {runtime: recommended?.main_runtime, model: selected, field, select: (model:string) => setSelection({nodeId,model})};
 }

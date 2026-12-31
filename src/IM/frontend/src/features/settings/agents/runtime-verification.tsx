@@ -169,7 +169,8 @@ export function useRuntimeVerification(nodeId: string, draftKey: string) {
   return {status, start, cancel, busy: status?.phase === "checking" || status?.phase === "applying"};
 }
 
-export function RuntimeFeedback({check, intent, target, current}: {
+export function RuntimeFeedback({check, intent, target, current, onRepair}: {
+  onRepair?: () => void;
   check: ReturnType<typeof useRuntimeVerification>; intent:Intent; target:string; current?:string;
 }) {
   useTranslation();
@@ -190,6 +191,9 @@ export function RuntimeFeedback({check, intent, target, current}: {
     {status?.phase === "applying" && <>{status.skipped ? text("未验证，","Unverified. ") : text("已验证，","Verified. ")}{action} {target}</>}
     {status?.phase === "failed" && <>
       <strong className="text-red-700">{target} · {status.message}</strong> {unchanged}
+      {onRepair && <button type="button" className="setup-action ml-2" onClick={() => { cancel(); onRepair(); }}>
+        {text("检查配置", "Check setup")}
+      </button>}
       {status.proceed && <div>
         {text("可重试。继续后模型可能无法回复。", "Retry or continue knowing the model may not reply.")}
         {!creating && text("也可能中断当前处理。", " Ongoing work may be interrupted.")}

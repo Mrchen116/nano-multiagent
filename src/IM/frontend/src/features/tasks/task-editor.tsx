@@ -2,10 +2,12 @@ import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDesktopUnsavedForm } from "../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../i18n";
 import { getConversation, listConversations } from "../chat/chat-api";
+import { isWritableChatTarget } from "../chat/message-references";
+import { ChatDestination } from "../chat/components/chat-destination";
 import { AnchoredPortal } from "../chat/components/anchored-portal";
 import {
   getTaskGraph,
@@ -65,6 +67,7 @@ export function TaskEditor({
   const [mode, setMode] = useState<TaskMode>(node?.mode ?? target.defaultMode ?? (parent ? "none" : "dag"));
   const [assignee, setAssignee] = useState(node?.assignee ? `${node.assignee.type}:${node.assignee.id}` : "");
   const [conversationId, setConversationId] = useState(graph?.conversation?.id ?? target.conversationId ?? "");
+  const [chatStep, setChatStep] = useState<"initial" | "choosing" | "returned">("initial");
   const [note, setNote] = useState("");
   const [hoveredAssigneeHelp, setHoveredAssigneeHelp] = useState(false);
   const [pinnedAssigneeHelp, setPinnedAssigneeHelp] = useState(false);
@@ -112,7 +115,15 @@ export function TaskEditor({
     enabled: Boolean(conversationId),
   });
   const candidates = members.data?.participants.filter(actor => actor.type !== "system" && !actor.is_stale) ?? [];
-  const writable = conversations.data?.filter(chat => chat.can_write && !chat.dissolved_at) ?? [];
+  const writable = conversations.isSuccess ? conversations.data.filter(isWritableChatTarget) : [];
+  const hasTarget = graph ? Boolean(conversationId) : writable.some(chat => chat.id === conversationId);
+  function chooseChat(id: string) {
+    if (id !== conversationId) setAssignee("");
+    setConversationId(id);
+  }
+  useEffect(() => {
+    if (!graph && conversations.isSuccess && conversationId && !hasTarget) chooseChat("");
+  }, [graph, conversations.isSuccess, conversationId, hasTarget]);
   const heading = t(node ? "tasks.edit" : parent ? "tasks.createChild" : "tasks.createRoot");
 
   const isGoalRoot = !parent && (node ? node.container_id === null && node.mode !== "none" : mode !== "none");
@@ -154,7 +165,7 @@ export function TaskEditor({
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (!title.trim() || !conversationId || conflict) return;
+    if (!title.trim() || !hasTarget || busy || conflict) return;
     if (needsReworkReason && !note.trim()) {
       setError(t("tasks.reworkRequired"));
       return;
@@ -267,6 +278,11 @@ export function TaskEditor({
     }
   }
 
+  if (chatStep === "choosing") return <ChatDestination purpose="task" conversations={writable}
+    onClose={() => setChatStep("returned")}
+    onChoose={id => { chooseChat(id); setChatStep("returned"); }}
+  />;
+
   return (
     <Dialog.Root
       open
@@ -292,15 +308,21 @@ export function TaskEditor({
           </div>
           <form className="tasks-edit-form" onSubmit={save}>
             {!graph && (
-              <label>
-                {t("tasks.conversation")}
+              <div className="tasks-edit-field">
+                <div className="tasks-edit-label-row justify-between">
+                  <label htmlFor="task-edit-conversation">{t("tasks.conversation")}</label>
+                  <button type="button" className="text-xs font-semibold text-[var(--im-action)]" disabled={busy}
+                    onClick={() => setChatStep("choosing")}>{t("firstUse.newChat")}</button>
+                </div>
+                {conversations.isError && <p role="alert">{t("agents.redesign.sessionsFailed")}
+                  <button type="button" className="tasks-button" onClick={() => void conversations.refetch()}>{t("common.retry")}</button>
+                </p>}
                 <select
+                  id="task-edit-conversation"
+                  autoFocus={chatStep === "returned"}
                   required
-                  value={conversationId}
-                  onChange={e => {
-                    setConversationId(e.target.value);
-                    setAssignee("");
-                  }}
+                  value={hasTarget ? conversationId : ""}
+                  onChange={e => chooseChat(e.target.value)}
                 >
                   <option value="">{t("tasks.chooseConversation")}</option>
                   {writable.map(chat => (
@@ -309,12 +331,12 @@ export function TaskEditor({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
             )}
 
             <label>
               {t("tasks.title")}
-              <input autoFocus required value={title} onChange={e => setTitle(e.target.value)} />
+              <input autoFocus={chatStep === "initial"} required value={title} onChange={e => setTitle(e.target.value)} />
             </label>
 
             <div className={target.claim ? "tasks-edit-field" : "tasks-edit-row"}>
@@ -528,7 +550,7 @@ export function TaskEditor({
             )}
             <button
               className="tasks-button tasks-button--primary tasks-edit-submit"
-              disabled={busy || conflict || !conversationId || !title.trim()}
+              disabled={busy || conflict || !hasTarget || !title.trim()}
             >
               {t(latest ? "tasks.retrySave" : "tasks.save")}
             </button>
