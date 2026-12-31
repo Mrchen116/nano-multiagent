@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEVICE_BINDING_ERROR_CODES } from "@nano/product-contracts/im-device-http";
 import { openDatabase } from "../src/db.js";
 import { serializeIdentityJson, createIdentity, digest, canActorAccess, canAccessSpace, type Identity } from "../src/identity.js";
 import { registerIdentityRoutes } from "../src/identity-routes.js";
@@ -666,6 +667,68 @@ describe("device possession and ownership transfer", () => {
     });
     expect(() => openChallenge(other, start.challenge)).toThrow();
     expect(openChallenge(key, start.challenge)).toBeTypeOf("string");
+  });
+
+  it("emits structured DEVICE_BINDING_ERROR_CODES on 409 device-binding conflicts", () => {
+    const { identity } = fixture();
+    human(identity, "owner");
+    human(identity, "receiver");
+    human(identity, "personal", false, "none");
+
+    const key = deviceKey();
+    const started = identity.deviceStart({ node_id: "code-node", node_name: "Device", ...key });
+    // Before prove -> binding_invalid_or_expired
+    expect(() => identity.deviceBrowser("accept", started.browser_token, "owner")).toThrowError(
+      expect.objectContaining({
+        statusCode: 409,
+        detail: expect.objectContaining({ code: DEVICE_BINDING_ERROR_CODES.invalidOrExpired }),
+      }),
+    );
+
+    const challenge = openChallenge(key, started.challenge);
+    identity.deviceProve(started.operation_id, started.operation_token, challenge);
+    identity.deviceBrowser("accept", started.browser_token, "owner");
+
+    // Another account trying to accept -> binding_account_locked
+    expect(() => identity.deviceBrowser("accept", started.browser_token, "receiver")).toThrowError(
+      expect.objectContaining({
+        statusCode: 409,
+        detail: expect.objectContaining({ code: DEVICE_BINDING_ERROR_CODES.accountLocked }),
+      }),
+    );
+
+    // Commit then cancel -> binding_already_committed
+    const prepared = identity.devicePrepare(started.operation_id, started.operation_token);
+    identity.deviceCommit(started.operation_id, started.operation_token, proof(challenge, prepared.confirmation), {});
+    expect(() => identity.deviceCancel(started.operation_id, started.operation_token)).toThrowError(
+      expect.objectContaining({
+        statusCode: 409,
+        detail: expect.objectContaining({ code: DEVICE_BINDING_ERROR_CODES.alreadyCommitted }),
+      }),
+    );
+
+    // Transfer with PA residency -> binding_transfer_pa_not_allowed
+    identity.run("INSERT INTO pa_node_residencies VALUES('code-node','owner')");
+    const paTransfer = identity.deviceStart({ node_id: "code-node", node_name: "Device", ...key });
+    identity.deviceProve(paTransfer.operation_id, paTransfer.operation_token, openChallenge(key, paTransfer.challenge));
+    expect(() => identity.deviceBrowser("accept", paTransfer.browser_token, "receiver")).toThrowError(
+      expect.objectContaining({
+        statusCode: 409,
+        detail: expect.objectContaining({ code: DEVICE_BINDING_ERROR_CODES.transferPaNotAllowed }),
+      }),
+    );
+
+    // Transfer of company node to non-active member -> binding_transfer_active_member_required
+    identity.run("DELETE FROM pa_node_residencies WHERE node_id='code-node'");
+    identity.run("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,created_at,updated_at) VALUES('co-a','owner','code-node','Co','then','then')");
+    const coTransfer = identity.deviceStart({ node_id: "code-node", node_name: "Device", ...key });
+    identity.deviceProve(coTransfer.operation_id, coTransfer.operation_token, openChallenge(key, coTransfer.challenge));
+    expect(() => identity.deviceBrowser("accept", coTransfer.browser_token, "personal")).toThrowError(
+      expect.objectContaining({
+        statusCode: 409,
+        detail: expect.objectContaining({ code: DEVICE_BINDING_ERROR_CODES.transferActiveMemberRequired }),
+      }),
+    );
   });
 });
 

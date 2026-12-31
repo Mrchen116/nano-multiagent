@@ -430,15 +430,22 @@ pub(super) async fn handle_local_config(
     let runtime_handle = tokio::runtime::Handle::current();
 
     change_local_node(state, move |state, bundle, storage_key, runtime_origin| {
-        if !LocalAdminCommand::Config.valid_input(&body) {
+        let has_configurable_field = body.get("worker_runtime").is_some()
+            || body.get("worker_runtimes").is_some()
+            || body.get("proxy").is_some()
+            || body.get("tool_approval_model").is_some()
+            || body.get("environment").is_some();
+        if !LocalAdminCommand::Config.valid_input(&body) || !has_configurable_field {
             return Err("Invalid local-admin Config request".into());
         }
 
-        // Fast-path: when proxy is omitted and worker_runtimes + environment are present, try hot-applying
-        // directly over LocalNodeBridge (0 node.exe / GatewayHost.exe spawns).
+        // Fast-path: when proxy is omitted and a runtime/guardrail patch is present (without legacy
+        // single-value `worker_runtime` alone), try hot-applying directly over LocalNodeBridge.
+        let legacy_single_runtime_only =
+            body.get("worker_runtime").is_some() && body.get("worker_runtimes").is_none();
         let eligible_fast_path = body.get("proxy").is_none()
-            && body.get("environment").is_some()
-            && body.get("worker_runtimes").is_some();
+            && !legacy_single_runtime_only
+            && (body.get("worker_runtimes").is_some() || body.get("tool_approval_model").is_some());
         if eligible_fast_path {
             if let Some(config_path) = resolve_workspace_config_path(&state.paths, storage_key) {
                 let desktop_active = desktop_active_file_for_config(&config_path)
@@ -448,9 +455,9 @@ pub(super) async fn handle_local_config(
                     let outcome = runtime_handle.block_on(update_runtime_settings_local_bridge(
                         &endpoint,
                         &owner_id,
-                        body["worker_runtimes"].clone(),
-                        body["tool_approval_model"].clone(),
-                        body["environment"].clone(),
+                        body.get("worker_runtimes").cloned(),
+                        body.get("tool_approval_model").cloned(),
+                        body.get("environment").cloned(),
                         Duration::from_secs(20),
                     ));
                     match outcome {

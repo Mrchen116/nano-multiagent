@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 17 } else { 16 };
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 18 } else { 17 };
 
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
@@ -329,8 +329,8 @@ fn admin_config_input(v: &Value) -> bool {
         && obj.get("username").is_none_or(|v| v.is_string())
         && obj.get("password").is_none_or(|v| v.is_string())
         && obj.get("clear_password").is_none_or(|v| v.is_boolean())))
-        && obj.get("tool_approval_model").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("environment").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("environment").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("key").is_some_and(|v| v.is_string())
         && obj.get("value").is_some_and(|v| v.is_string())))))
         && obj.get("confirm_restart").is_none_or(|v| v.is_boolean()))

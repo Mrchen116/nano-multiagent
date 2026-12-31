@@ -1,4 +1,5 @@
-import { deviceHttp } from '@nano/product-contracts/im-device-http';
+import { DEVICE_BINDING_ERROR_CODES, deviceHttp } from '@nano/product-contracts/im-device-http';
+import { readWireError } from '@nano/product-contracts/im-http-error';
 import { Avatar } from "./components/avatar";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -16,50 +17,54 @@ import { bindingTargetKey } from "../onboarding/binding-target";
 
 class BindRequestError extends Error {
   status?: number;
+  code?: string;
   detail?: string;
-  constructor(message: string, status?: number, detail?: string) {
+  constructor(message: string, status?: number, code?: string, detail?: string) {
     super(message);
     this.name = "BindRequestError";
     this.status = status;
+    this.code = code;
     this.detail = detail;
   }
 }
 
 function isAccountMismatchError(error: unknown): boolean {
-  return (
-    error instanceof BindRequestError &&
-    error.status === 409 &&
-    /receiving account already fixed/i.test(error.detail ?? "")
-  );
+  if (!(error instanceof BindRequestError) || error.status !== 409) return false;
+  if (error.code) return error.code === DEVICE_BINDING_ERROR_CODES.accountLocked;
+  return /receiving account already fixed/i.test(error.detail ?? "");
 }
 
 function isAlreadyCommittedCancelError(error: unknown): boolean {
-  return (
-    error instanceof BindRequestError &&
-    error.status === 409 &&
-    /binding cannot be cancelled|binding already committed/i.test(error.detail ?? "")
-  );
+  if (!(error instanceof BindRequestError) || error.status !== 409) return false;
+  if (error.code) return error.code === DEVICE_BINDING_ERROR_CODES.alreadyCommitted;
+  return /binding cannot be cancelled|binding already committed/i.test(error.detail ?? "");
 }
 
 function isExplicitInvalidLinkError(error: unknown): boolean {
   if (!(error instanceof BindRequestError) || error.status === undefined) return false;
   if (error.status === 409) {
+    if (error.code) {
+      return error.code !== DEVICE_BINDING_ERROR_CODES.alreadyCommitted;
+    }
     return !isAlreadyCommittedCancelError(error);
   }
   return error.status === 400 || error.status === 403 || error.status === 404 || error.status === 410;
 }
 
-async function readBindErrorDetail(response: Response): Promise<string | undefined> {
+async function readBindWireError(response: Response): Promise<{ code?: string; detail?: string }> {
   try {
-    const payload = (await response.json()) as { detail?: unknown; message?: unknown; error?: unknown } | null;
-    if (!payload || typeof payload !== "object") return undefined;
-    for (const candidate of [payload.detail, payload.message, payload.error]) {
-      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    const payload: unknown = await response.json();
+    const parsed = readWireError(payload);
+    if (parsed) {
+      return {
+        code: typeof parsed.code === "string" && parsed.code.trim() ? parsed.code.trim() : undefined,
+        detail: typeof parsed.message === "string" && parsed.message.trim() ? parsed.message.trim() : undefined,
+      };
     }
   } catch {
     // Response may not contain JSON body.
   }
-  return undefined;
+  return {};
 }
 
 export function BindConfirmPage() {
@@ -73,8 +78,8 @@ export function BindConfirmPage() {
   async function request<T>(binding: {path:string; init:RequestInit; decode:(value:unknown)=>T}) {
     const response = await authFetch(binding.path, binding.init);
     if (!response.ok) {
-      const detail = await readBindErrorDetail(response);
-      throw new BindRequestError(t("company.bind.error"), response.status, detail);
+      const { code, detail } = await readBindWireError(response);
+      throw new BindRequestError(t("company.bind.error"), response.status, code, detail);
     }
     return binding.decode(await response.json());
   }

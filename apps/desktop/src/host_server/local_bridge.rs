@@ -233,6 +233,7 @@ async fn call_local_bridge_rpc(
 }
 
 /// Verify via read-only `local.inspect` readback whether a hot runtime-settings patch already converged.
+/// Compares only fields explicitly present in `requested_body` so partial PATCHes verify accurately.
 pub(super) fn runtime_settings_converged(requested_body: &Value, inspect_body: &Value) -> bool {
     let parse_runtimes = |val: Option<&Value>| -> Option<std::collections::BTreeSet<String>> {
         let arr = val?.as_array()?;
@@ -246,16 +247,6 @@ pub(super) fn runtime_settings_converged(requested_body: &Value, inspect_body: &
         }
         (!set.is_empty()).then_some(set)
     };
-    let Some(req_runtimes) = parse_runtimes(requested_body.get("worker_runtimes")) else {
-        return false;
-    };
-    let Some(actual_runtimes) = parse_runtimes(inspect_body.get("worker_runtimes")) else {
-        return false;
-    };
-    if req_runtimes != actual_runtimes {
-        return false;
-    }
-
     let normalize_model = |val: Option<&Value>| -> Option<Option<String>> {
         match val {
             None | Some(Value::Null) => Some(None),
@@ -270,16 +261,6 @@ pub(super) fn runtime_settings_converged(requested_body: &Value, inspect_body: &
             _ => None,
         }
     };
-    let Some(req_model) = normalize_model(requested_body.get("tool_approval_model")) else {
-        return false;
-    };
-    let Some(actual_model) = normalize_model(inspect_body.get("tool_approval_model")) else {
-        return false;
-    };
-    if req_model != actual_model {
-        return false;
-    }
-
     let parse_env = |val: Option<&Value>| -> Option<std::collections::BTreeMap<String, String>> {
         let arr = val?.as_array()?;
         let mut map = std::collections::BTreeMap::new();
@@ -293,13 +274,49 @@ pub(super) fn runtime_settings_converged(requested_body: &Value, inspect_body: &
         }
         Some(map)
     };
-    let Some(req_env) = parse_env(requested_body.get("environment")) else {
-        return false;
-    };
-    let Some(actual_env) = parse_env(inspect_body.get("environment")) else {
-        return false;
-    };
-    req_env == actual_env
+
+    let mut compared_any = false;
+
+    if let Some(raw_runtimes) = requested_body.get("worker_runtimes") {
+        compared_any = true;
+        let Some(req_runtimes) = parse_runtimes(Some(raw_runtimes)) else {
+            return false;
+        };
+        let Some(actual_runtimes) = parse_runtimes(inspect_body.get("worker_runtimes")) else {
+            return false;
+        };
+        if req_runtimes != actual_runtimes {
+            return false;
+        }
+    }
+
+    if let Some(raw_model) = requested_body.get("tool_approval_model") {
+        compared_any = true;
+        let Some(req_model) = normalize_model(Some(raw_model)) else {
+            return false;
+        };
+        let Some(actual_model) = normalize_model(inspect_body.get("tool_approval_model")) else {
+            return false;
+        };
+        if req_model != actual_model {
+            return false;
+        }
+    }
+
+    if let Some(raw_env) = requested_body.get("environment") {
+        compared_any = true;
+        let Some(req_env) = parse_env(Some(raw_env)) else {
+            return false;
+        };
+        let Some(actual_env) = parse_env(inspect_body.get("environment")) else {
+            return false;
+        };
+        if req_env != actual_env {
+            return false;
+        }
+    }
+
+    compared_any
 }
 
 pub(super) async fn inspect_local_bridge(
@@ -339,18 +356,24 @@ pub(super) async fn inspect_local_bridge(
 pub(super) async fn update_runtime_settings_local_bridge(
     endpoint: &str,
     owner_id: &str,
-    worker_runtimes: Value,
-    tool_approval_model: Value,
-    environment: Value,
+    worker_runtimes: Option<Value>,
+    tool_approval_model: Option<Value>,
+    environment: Option<Value>,
     timeout_dur: Duration,
 ) -> LocalBridgeCallOutcome {
-    let fields = json!({
+    let mut fields = json!({
         "id": "update-runtime-settings",
         "ownerId": owner_id,
-        "worker_runtimes": worker_runtimes,
-        "tool_approval_model": tool_approval_model,
-        "environment": environment,
     });
+    if let Some(runtimes) = worker_runtimes {
+        fields["worker_runtimes"] = runtimes;
+    }
+    if let Some(model) = tool_approval_model {
+        fields["tool_approval_model"] = model;
+    }
+    if let Some(env) = environment {
+        fields["environment"] = env;
+    }
     call_local_bridge_rpc(
         endpoint,
         LocalBridgeMethod::UpdateRuntimeSettings,

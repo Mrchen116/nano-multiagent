@@ -275,16 +275,21 @@ async fn desktop_host_serves_online_local_node_routes_via_direct_bridge_without_
                 }))
             }
             "local.runtime_settings.update" => {
-                let next = req["tool_approval_model"].as_str().map(|s| s.to_string());
-                if next.as_deref() == Some("unknown:model") {
-                    return Some(json!({
-                        "id": id,
-                        "ok": false,
-                        "code": "unregistered_approval_model",
-                        "message": "审核模型未在当前节点注册"
-                    }));
-                }
-                *model_ref.lock().unwrap() = next.clone();
+                let next = if let Some(raw_model) = req.get("tool_approval_model") {
+                    let parsed = raw_model.as_str().map(|s| s.to_string());
+                    if parsed.as_deref() == Some("unknown:model") {
+                        return Some(json!({
+                            "id": id,
+                            "ok": false,
+                            "code": "unregistered_approval_model",
+                            "message": "审核模型未在当前节点注册"
+                        }));
+                    }
+                    *model_ref.lock().unwrap() = parsed.clone();
+                    parsed
+                } else {
+                    model_ref.lock().unwrap().clone()
+                };
                 Some(json!({
                     "id": id,
                     "ok": true,
@@ -387,9 +392,26 @@ async fn desktop_host_serves_online_local_node_routes_via_direct_bridge_without_
     assert_eq!(save_json["tool_approval_model"], "deepseek:deepseek-reasoner");
     assert!(save_json.get("scheduled_at_login").is_none());
 
-    // 2b. Malformed PUT /desktop/v1/local-node/config (missing required `environment`) is rejected before hitting bridge.
+    // 2b. Empty PUT /desktop/v1/local-node/config ({}) is rejected explicitly before hitting bridge or CLI.
     let calls_before_malformed = calls.load(Ordering::SeqCst);
     let malformed_resp = client
+        .put(format!("{host_origin}/desktop/v1/local-node/config"))
+        .header("Cookie", &cap_cookie)
+        .bearer_auth("tok-fast")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(malformed_resp.status().is_client_error() || malformed_resp.status().is_server_error());
+    let malformed_body = malformed_resp.text().await.unwrap();
+    assert!(
+        malformed_body.contains("Invalid local-admin Config request"),
+        "expected explicit config validation rejection, got: {malformed_body}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), calls_before_malformed);
+
+    // 2c. Partial PATCH with only `worker_runtimes` omits `tool_approval_model` over bridge and preserves saved approval model.
+    let partial_runtimes_resp = client
         .put(format!("{host_origin}/desktop/v1/local-node/config"))
         .header("Cookie", &cap_cookie)
         .bearer_auth("tok-fast")
@@ -397,8 +419,24 @@ async fn desktop_host_serves_online_local_node_routes_via_direct_bridge_without_
         .send()
         .await
         .unwrap();
-    assert!(malformed_resp.status().is_client_error() || malformed_resp.status().is_server_error());
-    assert_eq!(calls.load(Ordering::SeqCst), calls_before_malformed);
+    assert_eq!(partial_runtimes_resp.status(), StatusCode::OK);
+    let partial_runtimes_json: Value = partial_runtimes_resp.json().await.unwrap();
+    assert_eq!(partial_runtimes_json["restarted"], false);
+    assert_eq!(partial_runtimes_json["tool_approval_model"], "deepseek:deepseek-reasoner");
+
+    // 2d. Partial PATCH with explicit `tool_approval_model: null` clears approval model via bridge.
+    let clear_model_resp = client
+        .put(format!("{host_origin}/desktop/v1/local-node/config"))
+        .header("Cookie", &cap_cookie)
+        .bearer_auth("tok-fast")
+        .json(&json!({ "tool_approval_model": Value::Null }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_model_resp.status(), StatusCode::OK);
+    let clear_model_json: Value = clear_model_resp.json().await.unwrap();
+    assert_eq!(clear_model_json["restarted"], false);
+    assert!(clear_model_json["tool_approval_model"].is_null());
 
     // 3. Business error on PUT /desktop/v1/local-node/config returns 422 directly (no restart, no CLI fallback)
     let bad_model_resp = client
@@ -718,9 +756,9 @@ async fn local_bridge_timeout_returns_timeout_outcome_and_error_status_mapping_m
     let outcome = update_runtime_settings_local_bridge(
         &endpoint,
         "owner-1",
-        json!(["dsh"]),
-        json!("deepseek:deepseek-chat"),
-        json!([]),
+        Some(json!(["dsh"])),
+        Some(json!("deepseek:deepseek-chat")),
+        Some(json!([])),
         Duration::from_millis(120),
     )
     .await;

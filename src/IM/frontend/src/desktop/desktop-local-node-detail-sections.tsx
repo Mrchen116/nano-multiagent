@@ -4,7 +4,6 @@ import {
   type WorkerRuntime,
 } from "@nano/product-contracts/worker-runtimes";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Avatar, agentAvatarId } from "../features/chat/components/avatar";
 import { DesktopProxySummaryRow } from "../features/settings/general/general-settings-page";
@@ -72,14 +71,15 @@ export function DesktopLocalNodeDetailSections({
     setDirty,
     setSaveError,
     setSaveNotice,
+    supportsPartialPatch,
     instantRuntimePending,
-    instantRuntimeUncertain,
-    instantRuntimeReconciling,
-    instantRuntimeError,
-    setInstantRuntimeError,
+    instantSyncTarget,
     instantRuntimeNotice,
+    enginesSlot,
+    guardrailSlot,
     applyInstantRuntimePatch,
-    recheckInstantRuntime,
+    recheckInstantSlot,
+    resetInstantRuntimeTransient,
     requiresRestart,
     refreshError,
     acpModalOpen,
@@ -95,18 +95,18 @@ export function DesktopLocalNodeDetailSections({
     orderedDesktopRuntimes,
   } = local;
 
-  const [syncTarget, setSyncTarget] = useState<"engines" | "guardrail">("engines");
-
   if (!inspect) return null;
 
-  const engineRuntimeError = syncTarget === "engines" ? instantRuntimeError : null;
-  const guardrailRuntimeError = syncTarget === "guardrail" ? instantRuntimeError : null;
   const writeLocked = local.conflictLocked;
   const recheckBusy = inspectQuery.isFetching || lifecycleMutation.isPending;
   const canInstantApply = running && !dirty && !requiresRestart && !writeLocked;
-  const instantLocked = instantRuntimeReconciling || instantRuntimeUncertain;
+  const legacyCrossLocked =
+    !supportsPartialPatch &&
+    (enginesSlot.uncertain || enginesSlot.reconciling || guardrailSlot.uncertain || guardrailSlot.reconciling);
+  const enginesLocked = enginesSlot.reconciling || legacyCrossLocked;
+  const guardrailLocked = guardrailSlot.reconciling || legacyCrossLocked;
   const runtimeBusy =
-    instantRuntimePending || instantLocked || upsertAcpMutation.isPending || deleteAcpMutation.isPending;
+    instantRuntimePending || enginesLocked || upsertAcpMutation.isPending || deleteAcpMutation.isPending;
   const effectiveReturnTo =
     returnTo ?? (inspect.node_id ? `/settings/nodes/${encodeURIComponent(inspect.node_id)}` : "/settings/nodes");
 
@@ -129,7 +129,6 @@ export function DesktopLocalNodeDetailSections({
       : Array.from(new Set<WorkerRuntime>([...selectedWorkerRuntimes, rt])).sort(compareWorkerRuntimes);
 
     if (canInstantApply) {
-      setSyncTarget("engines");
       applyInstantRuntimePatch({ worker_runtimes: nextRuntimes });
       return;
     }
@@ -137,12 +136,11 @@ export function DesktopLocalNodeDetailSections({
     setDirty(true);
     setSaveError(null);
     setSaveNotice(null);
-    setInstantRuntimeError(null);
+    resetInstantRuntimeTransient();
   }
 
   function handleDesktopApprovalChange(nextValue: string) {
     if (nextValue !== "__custom__" && canInstantApply) {
-      setSyncTarget("guardrail");
       applyInstantRuntimePatch({ tool_approval_model: nextValue || null });
       return;
     }
@@ -153,7 +151,7 @@ export function DesktopLocalNodeDetailSections({
     setDirty(true);
     setSaveError(null);
     setSaveNotice(null);
-    setInstantRuntimeError(null);
+    resetInstantRuntimeTransient();
   }
 
   return (
@@ -279,7 +277,7 @@ export function DesktopLocalNodeDetailSections({
             <div>
               <div className="node-runtime-head-title-row">
                 <h2 className="nodes-card-title">{text("AI 执行引擎", "AI execution engines")}</h2>
-                {syncTarget === "engines" ? (
+                {instantSyncTarget === "engines" ? (
                   instantRuntimePending ? (
                     <span className="nodes-chip local" role="status">
                       {text("同步中…", "Syncing…")}
@@ -304,7 +302,6 @@ export function DesktopLocalNodeDetailSections({
                 className="nodes-btn accent-ghost sm"
                 disabled={writeLocked || refreshWorkersMutation.isPending}
                 onClick={() => {
-                  setSyncTarget("engines");
                   refreshWorkersMutation.mutate();
                 }}
               >
@@ -328,18 +325,23 @@ export function DesktopLocalNodeDetailSections({
             </div>
           </div>
 
-          {(refreshError || engineRuntimeError) && (
-            <div className="nodes-inline-alert err" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <span>{engineRuntimeError || refreshError}</span>
-              {instantRuntimeUncertain && syncTarget === "engines" && (
+          {(refreshError || enginesSlot.error) && (
+            <div
+              className="nodes-inline-alert err"
+              role="alert"
+              data-testid="desktop-engine-save-error"
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <span>{enginesSlot.error || refreshError}</span>
+              {enginesSlot.uncertain && (
                 <button
                   type="button"
                   className="nodes-btn sm"
                   data-testid="desktop-engine-recheck-btn"
-                  disabled={instantRuntimeReconciling}
-                  onClick={() => void recheckInstantRuntime()}
+                  disabled={enginesSlot.reconciling}
+                  onClick={() => void recheckInstantSlot("engines")}
                 >
-                  {instantRuntimeReconciling ? text("核对中…", "Checking…") : text("重新核对", "Recheck")}
+                  {enginesSlot.reconciling ? text("核对中…", "Checking…") : text("重新核对", "Recheck")}
                 </button>
               )}
             </div>
@@ -527,7 +529,7 @@ export function DesktopLocalNodeDetailSections({
           zh={zh}
           models={inspect.registered_models ?? []}
           approvalModel={approvalSelect}
-          disabled={writeLocked || instantRuntimePending || instantLocked}
+          disabled={writeLocked || instantRuntimePending || guardrailLocked}
           returnTo={effectiveReturnTo}
           testId="desktop-guardrail-model-section"
           zeroApiTestId="desktop-guardrail-zero-api-guide"
@@ -541,15 +543,20 @@ export function DesktopLocalNodeDetailSections({
             setSaveError(null);
             setSaveNotice(null);
           }}
-          syncPending={syncTarget === "guardrail" && (instantRuntimePending || instantRuntimeReconciling)}
-          syncNotice={syncTarget === "guardrail" ? instantRuntimeNotice : null}
-          errorMessage={guardrailRuntimeError}
+          syncPending={instantSyncTarget === "guardrail" && (instantRuntimePending || guardrailSlot.reconciling)}
+          syncNotice={instantSyncTarget === "guardrail" ? instantRuntimeNotice : null}
+          errorMessage={guardrailSlot.error}
           onRecheck={
-            instantRuntimeUncertain && syncTarget === "guardrail"
-              ? () => void recheckInstantRuntime()
+            guardrailSlot.uncertain
+              ? () => void recheckInstantSlot("guardrail")
               : undefined
           }
-          recheckPending={instantRuntimeReconciling}
+          recheckPending={guardrailSlot.reconciling}
+          onRetry={
+            guardrailSlot.failedTarget !== undefined && !guardrailSlot.uncertain
+              ? () => handleDesktopApprovalChange(guardrailSlot.failedTarget!)
+              : undefined
+          }
           onChange={handleDesktopApprovalChange}
         />
       </div>

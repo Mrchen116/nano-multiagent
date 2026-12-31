@@ -271,12 +271,13 @@ describe("Concurrency & uncertain-receipt regression guards (A & C)", () => {
     expect(codexSwitch).toHaveAttribute("aria-checked", "true");
   });
 
-  it("C1: Desktop local node reconciles committed guardrail model after dropped receipt, locks while rechecking, and preserves both guardrail and unsaved env edits", async () => {
+  it("C1: Desktop new shell sends field-scoped partial PATCHes, treats 503 receipt_lost as uncertain without cross-locking Codex, and preserves unsaved env edits", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({
       imOrigin: "https://im.example.test",
       contextEpoch: 1,
       platform: "darwin-arm64",
+      shellProtocol: 17,
       workspaceMode: "remote",
     });
 
@@ -291,15 +292,19 @@ describe("Concurrency & uncertain-receipt regression guards (A & C)", () => {
 
     const saveSpy = vi
       .spyOn(desktopApi, "saveDesktopLocalNodeConfig")
-      // 1. Guardrail change commits on host, then drops receipt.
+      // 1. Guardrail change commits on host, then returns 503 runtime_settings_bridge_receipt_lost.
       .mockImplementationOnce(async (payload) => {
+        expect(payload).toEqual({ tool_approval_model: "deepseek:chat" });
+        expect("worker_runtimes" in payload).toBe(false);
+        expect("environment" in payload).toBe(false);
         serverApproval = payload.tool_approval_model ?? null;
-        throw new TypeError("Failed to fetch");
+        throw new desktopApi.DesktopApiError(503, "Bridge receipt lost", "runtime_settings_bridge_receipt_lost");
       })
-      // 2. Subsequent Codex toggle MUST carry reconciled deepseek:chat, NOT null.
+      // 2. Concurrent Codex toggle sends ONLY worker_runtimes partial PATCH (never overwrites guardrail or env).
       .mockImplementationOnce(async (payload) => {
-        expect(payload.worker_runtimes).toEqual(["dsh", "codex"]);
-        expect(payload.tool_approval_model).toBe("deepseek:chat");
+        expect(payload).toEqual({ worker_runtimes: ["dsh", "codex"], worker_runtime: "dsh" });
+        expect("tool_approval_model" in payload).toBe(false);
+        expect("environment" in payload).toBe(false);
         serverRuntimes = ["dsh", "codex"];
         return { ...makeDesktopInspect(serverRuntimes, serverApproval), restarted: false };
       });
@@ -309,39 +314,45 @@ describe("Concurrency & uncertain-receipt regression guards (A & C)", () => {
     const select = within(guardrailCard).getByLabelText("安全审核模型");
     await user.selectOptions(select, "deepseek:chat");
 
-    // While reconciling after dropped receipt, switches must be locked to prevent submitting stale null.
+    // 503 receipt_lost puts guardrail into uncertain state while leaving orthogonal Codex switch enabled on new shell.
+    await waitFor(() =>
+      expect(within(guardrailCard).getByTestId("guardrail-save-error")).toHaveTextContent(/结果待确认/),
+    );
+    expect(select).toBeDisabled();
     const codexSwitch = screen.getByRole("switch", { name: "Codex" });
-    await waitFor(() => expect(codexSwitch).toBeDisabled());
-    expect(within(guardrailCard).getByTestId("guardrail-save-error")).toHaveTextContent(/结果待确认/);
+    expect(codexSwitch).toBeEnabled();
 
-    // Meanwhile user adds an unsaved env var in Advanced; reconciliation must NOT wipe it.
+    // User toggles Codex BEFORE held auto-recheck resolves -> partial PATCH succeeds and reconciles both fields.
+    await user.click(codexSwitch);
+    await waitFor(() => expect(codexSwitch).toHaveAttribute("aria-checked", "true"));
+    expect(select).toBeEnabled();
+    expect(select).toHaveValue("deepseek:chat");
+
+    // Stale pre-Codex inspect arriving late must NOT revert Codex.
+    heldInspect.resolve(makeDesktopInspect(["dsh"], "deepseek:chat"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(codexSwitch).toHaveAttribute("aria-checked", "true");
+    expect(select).toHaveValue("deepseek:chat");
+
+    // Adding unsaved env var in Advanced still stays intact.
     await user.click(screen.getByRole("button", { name: /高级与诊断/ }));
     await user.click(await screen.findByRole("button", { name: /\+ 添加变量/ }));
     await user.type(screen.getAllByLabelText("环境变量名")[1]!, "CUSTOM_FLAG");
     await user.type(screen.getAllByLabelText("环境变量值")[1]!, "1");
-
-    // Resolve local inspect with committed deepseek:chat.
-    heldInspect.resolve(makeDesktopInspect(serverRuntimes, serverApproval));
-    await waitFor(() => expect(codexSwitch).toBeEnabled());
-    expect(select).toHaveValue("deepseek:chat");
     expect(screen.getAllByLabelText("环境变量名")[1]).toHaveValue("CUSTOM_FLAG");
-    expect(screen.getAllByLabelText("环境变量值")[1]).toHaveValue("1");
-
-    // Because env draft is dirty, clicking Codex updates draft without clobbering guardrail; save sends both.
-    await user.click(codexSwitch);
-    expect(codexSwitch).toHaveAttribute("aria-checked", "true");
-    await user.click(within(screen.getByTestId("desktop-local-save-bar")).getByRole("button", { name: /保存/ }));
-    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+    expect(saveSpy).toHaveBeenCalledTimes(2);
     expect(serverApproval).toBe("deepseek:chat");
     expect(serverRuntimes).toEqual(["dsh", "codex"]);
   });
 
-  it("C2: Desktop local node stays locked when auto-recheck also fails and unlocks cleanly after manual Recheck", async () => {
+  it("C2: Desktop guardrail stays locked when auto-recheck fails and unlocks after manual Recheck; legacy shellProtocol=16 falls back to full payload & cross-lock", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({
       imOrigin: "https://im.example.test",
       contextEpoch: 1,
       platform: "darwin-arm64",
+      shellProtocol: 16,
       workspaceMode: "remote",
     });
 
@@ -353,10 +364,17 @@ describe("Concurrency & uncertain-receipt regression guards (A & C)", () => {
 
     const saveSpy = vi
       .spyOn(desktopApi, "saveDesktopLocalNodeConfig")
-      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockImplementationOnce(async (payload) => {
+        // Legacy shell (< 17) must send full payload including worker_runtimes, tool_approval_model, and environment.
+        expect(payload.worker_runtimes).toEqual(["dsh"]);
+        expect(payload.tool_approval_model).toBe("deepseek:chat");
+        expect(payload.environment).toEqual([{ key: "EXISTING_KEY", value: "keep" }]);
+        throw new TypeError("Failed to fetch");
+      })
       .mockImplementationOnce(async (payload) => {
         expect(payload.worker_runtimes).toEqual(["dsh", "codex"]);
         expect(payload.tool_approval_model).toBe("deepseek:chat");
+        expect(payload.environment).toEqual([{ key: "EXISTING_KEY", value: "keep" }]);
         return { ...makeDesktopInspect(["dsh", "codex"], "deepseek:chat"), restarted: false };
       });
 
@@ -368,6 +386,7 @@ describe("Concurrency & uncertain-receipt regression guards (A & C)", () => {
     const recheckBtn = await within(guardrailCard).findByTestId("guardrail-recheck-btn");
     await waitFor(() => expect(recheckBtn).toBeEnabled());
     const codexSwitch = screen.getByRole("switch", { name: "Codex" });
+    // Legacy shell retains cross-field lock until Recheck succeeds.
     expect(codexSwitch).toBeDisabled();
 
     await user.click(recheckBtn);

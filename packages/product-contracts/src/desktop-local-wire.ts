@@ -81,8 +81,21 @@ const inspect = z.object({
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput.optional(), tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
-});
+  worker_runtime:workerRuntimeSchema.optional(),
+  worker_runtimes:runtimes.optional(),
+  proxy:proxyInput.optional(),
+  tool_approval_model:str.nullish(),
+  environment:environment.optional(),
+  confirm_restart:bool.optional(),
+}).refine(
+  (value) =>
+    value.worker_runtime !== undefined ||
+    value.worker_runtimes !== undefined ||
+    value.proxy !== undefined ||
+    value.tool_approval_model !== undefined ||
+    value.environment !== undefined,
+  { message: 'At least one configurable local-node field is required' },
+);
 const empty = z.object({});
 const ok = z.literal(true);
 const strMap = z.object({}).catchall(str);

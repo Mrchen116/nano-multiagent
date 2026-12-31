@@ -444,30 +444,40 @@ function extractRawExistingProxy(existing?: Record<string, string>): {
 export function mergeDesktopEnvironment(
   existing: Record<string, string> | undefined,
   proxy: DesktopProxyConfigInput | undefined,
-  userEnvironment: readonly { key: string; value: string }[],
+  userEnvironment?: readonly { key: string; value: string }[],
 ): Record<string, string> {
   const next: Record<string, string> = {};
   if (existing?.NANO_OWNER_CONFIG_ROOT) {
     next.NANO_OWNER_CONFIG_ROOT = existing.NANO_OWNER_CONFIG_ROOT;
   }
-  const seen = new Set<string>();
-  for (const row of userEnvironment) {
-    const key = row.key.trim();
-    if (!key) throw new Error('Environment variable name cannot be empty');
-    if (key.includes('=') || key.includes('\0') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      throw new Error(`Invalid environment variable name: ${key}`);
+  if (userEnvironment === undefined) {
+    if (existing) {
+      for (const [key, value] of Object.entries(existing)) {
+        if (!HIDDEN_KEY_SET.has(key) && typeof value === 'string') {
+          next[key] = value;
+        }
+      }
     }
-    if (HIDDEN_KEY_SET.has(key)) {
-      throw new Error(`${key} is managed automatically and cannot be edited here`);
+  } else {
+    const seen = new Set<string>();
+    for (const row of userEnvironment) {
+      const key = row.key.trim();
+      if (!key) throw new Error('Environment variable name cannot be empty');
+      if (key.includes('=') || key.includes('\0') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        throw new Error(`Invalid environment variable name: ${key}`);
+      }
+      if (HIDDEN_KEY_SET.has(key)) {
+        throw new Error(`${key} is managed automatically and cannot be edited here`);
+      }
+      if (row.value.includes('\0')) {
+        throw new Error(`Invalid value for environment variable ${key}`);
+      }
+      if (seen.has(key)) {
+        throw new Error(`Duplicate environment variable name: ${key}`);
+      }
+      seen.add(key);
+      next[key] = row.value;
     }
-    if (row.value.includes('\0')) {
-      throw new Error(`Invalid value for environment variable ${key}`);
-    }
-    if (seen.has(key)) {
-      throw new Error(`Duplicate environment variable name: ${key}`);
-    }
-    seen.add(key);
-    next[key] = row.value;
   }
   // When Desktop delegates proxy to the host broker and omits `proxy`, preserve any legacy
   // proxy keys on disk untouched so rollback stays intact and unrelated edits never restart.

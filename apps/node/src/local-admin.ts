@@ -1076,32 +1076,46 @@ export async function updateLocalNodeConfig(input: {
     throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
   }
 
+  const hasEnvironmentPatch = input.update.environment !== undefined || input.update.proxy !== undefined;
   let mergedEnvironment: Record<string, string>;
   try {
-    mergedEnvironment = mergeDesktopEnvironment(
-      config.value.gateway?.environment,
-      input.update.proxy,
-      input.update.environment,
-    );
+    mergedEnvironment = hasEnvironmentPatch
+      ? mergeDesktopEnvironment(
+          config.value.gateway?.environment,
+          input.update.proxy,
+          input.update.environment,
+        )
+      : { ...(config.value.gateway?.environment ?? {}) };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), redactDiagnosticText(msg));
   }
 
+  const hasApprovalPatch = input.update.tool_approval_model !== undefined;
   const nextLlm = { ...config.value.llm };
-  if (input.update.tool_approval_model) {
-    nextLlm.tool_approval_model = input.update.tool_approval_model;
-  } else {
-    delete nextLlm.tool_approval_model;
+  if (hasApprovalPatch) {
+    const trimmedApproval =
+      typeof input.update.tool_approval_model === 'string'
+        ? input.update.tool_approval_model.trim()
+        : '';
+    if (trimmedApproval) {
+      nextLlm.tool_approval_model = trimmedApproval;
+    } else {
+      delete nextLlm.tool_approval_model;
+    }
   }
 
+  const hasRuntimesPatch =
+    input.update.worker_runtimes !== undefined || input.update.worker_runtime !== undefined;
   let normalizedWorkerRuntimes: ReturnType<typeof normalizeNodeWorkerRuntimes>;
   try {
-    normalizedWorkerRuntimes = normalizeNodeWorkerRuntimes(
-      input.update.worker_runtimes,
-      input.update.worker_runtime,
-      config.allowedCustomRuntimeIds(),
-    );
+    normalizedWorkerRuntimes = hasRuntimesPatch
+      ? normalizeNodeWorkerRuntimes(
+          input.update.worker_runtimes,
+          input.update.worker_runtime,
+          config.allowedCustomRuntimeIds(),
+        )
+      : config.enabledWorkerRuntimes();
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), msg);
@@ -1130,26 +1144,29 @@ export async function updateLocalNodeConfig(input: {
     : undefined;
   const beforeState = await gatewayState(config.path);
   const wasRunning = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
-  const envChanged = isDesktopBrokerManaged() && input.update.proxy === undefined
-    ? !sameEnvironment(
-        Object.fromEntries(
-          Object.entries(previousConfiguredEnv ?? {}).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
-        ),
-        Object.fromEntries(
-          Object.entries(mergedEnvironment).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
-        ),
-      )
-    : !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
+  const envChanged = !hasEnvironmentPatch
+    ? false
+    : isDesktopBrokerManaged() && input.update.proxy === undefined
+      ? !sameEnvironment(
+          Object.fromEntries(
+            Object.entries(previousConfiguredEnv ?? {}).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
+          ),
+          Object.fromEntries(
+            Object.entries(mergedEnvironment).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
+          ),
+        )
+      : !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
 
   // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
-  if (wasRunning && !envChanged) {
+  if (wasRunning && !envChanged && (hasRuntimesPatch || hasApprovalPatch)) {
+    const bridgePatch: { worker_runtimes?: typeof normalizedWorkerRuntimes; tool_approval_model?: string | null } = {
+      ...(hasRuntimesPatch ? { worker_runtimes: normalizedWorkerRuntimes } : {}),
+      ...(hasApprovalPatch ? { tool_approval_model: nextLlm.tool_approval_model ?? null } : {}),
+    };
     const bridged = await requestBridgeUpdateRuntimeSettings(
       config.path,
       input.ownerId,
-      {
-        worker_runtimes: normalizedWorkerRuntimes,
-        tool_approval_model: nextLlm.tool_approval_model ?? null,
-      },
+      bridgePatch,
       input.bridgeTimeoutMs,
     );
     if (bridged.kind === 'ok') {
@@ -1169,8 +1186,8 @@ export async function updateLocalNodeConfig(input: {
       const converged = await confirmRuntimeSettingsConverged({
         configPath: config.path,
         ownerId: input.ownerId,
-        expectedWorkerRuntimes: normalizedWorkerRuntimes,
-        expectedApprovalModel: nextLlm.tool_approval_model ?? null,
+        ...(hasRuntimesPatch ? { expectedWorkerRuntimes: normalizedWorkerRuntimes } : {}),
+        ...(hasApprovalPatch ? { expectedApprovalModel: nextLlm.tool_approval_model ?? null } : {}),
       });
       if (converged) {
         return { ok: true, restarted: false, running: true };

@@ -7,6 +7,7 @@ import {
 } from './agent-lifecycle.js';
 import { MESSAGE_RECEIPT_STATUSES } from './chat.js';
 import { COLLABORATION_SCOPES } from './collaboration.js';
+import { DEVICE_BINDING_ERROR_CODE_VALUES } from './im-device-http.js';
 import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from './task-graphs.js';
 import { workerModelProbeStatuses, workerRuntimes } from './worker-runtimes.js';
 
@@ -91,6 +92,11 @@ export const CLIENT_CONTRACT_ENUM_SPECS: readonly ClientContractEnumSpec[] = [
     name: 'UserNotificationKindContract',
     doc: 'Unified cross-client notification categories on /im/ws/user.',
     values: USER_NOTIFICATION_KINDS,
+  },
+  {
+    name: 'DeviceBindingErrorCodeContract',
+    doc: 'Structured HTTP 409 error codes returned by /im/v1/device-binding endpoints.',
+    values: DEVICE_BINDING_ERROR_CODE_VALUES,
   },
 ] as const;
 
