@@ -106,7 +106,9 @@ export class ModelPolicy extends Service {
     this.configs.set(agent.id, config);
     const saved = (await this.state).table('sessions').get(key(agent.id));
     let selection = saved ?? { revision: config.revision, chain: chain(config) };
-    selection.chain ??= chain(config);
+    // The provider rename changes the serialized chain without an Agent edit.
+    // Rebase its identity before revalidating the effort on the sticky route.
+    if (!selection.chain || (legacyDeepSeek && selection.revision === config.revision)) selection.chain = chain(config);
     if (selection.sticky) selection.sticky = restoreModelRoute(selection.sticky, legacyDeepSeek);
     delete selection.selected;
     // A service edit may narrow the native model's choices without an Agent

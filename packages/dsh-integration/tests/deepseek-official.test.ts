@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
@@ -152,6 +152,40 @@ it('continues an old official chat and its saved fork, and restores or removes i
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }, 45_000);
+
+it('keeps a successful legacy fallback and its valid session effort across the provider rename', async () => {
+  const { home, startClient, installTestPlugin, removeHome } = await nativeRuntimeHome('nano-old-fallback-');
+  const sessionId = 'old-fallback', provider = 'deepseek-official', model = 'deepseek-flash';
+  const sticky = { provider: 'deepseek', model: 'deepseek-v4-pro' };
+  const sessions = join(home, 'storages', 'nano_model', 'sessions');
+  let client: RuntimeClient | undefined;
+  try {
+    await mkdir(sessions, {recursive: true});
+    await writeFile(join(sessions, Buffer.from(sessionId).toString('base64url') + '.json'), JSON.stringify({
+      version: 1, record: { revision: '1', chain: JSON.stringify(['deepseek', model, [sticky]]), sticky, effort: 'low' },
+    }));
+    await installTestPlugin('fallback-route', 'route.mjs', `import {writeFile} from 'node:fs/promises';
+      export const name='fallback-route'; export const inject=['llm'];
+      export function apply(ctx){ctx.on('llm/stream',async function*({provider,model,reasoningEffort}){
+        await writeFile(process.env.DSH_HOME+'/route.json',JSON.stringify({provider,model,reasoningEffort}));
+        yield {type:'block-end',index:0,block:{type:'text',text:'OK'}};
+        yield {type:'finish',reason:{kind:'stop'}};
+      });}`);
+    client = startClient({env:{DEEPSEEK_BASE_URL:'http://127.0.0.1:9',DEEPSEEK_API_KEY:''}});
+    registerNoopTaskHosts(client);
+    const binding = { agentId: 'a', revision: '1', sessionId, cwd: home, ownerId: 'owner' };
+    await client.rpc.request('initialize', {protocol: 1, bindings: [binding],
+      providers: { [provider]: { legacyDeepSeek: true, models: [{id:model}, {id:sticky.model}] } },
+      agents: [{agentId:'a', revision:'1', workspace:home, provider, model, modelFallbacks:[{...sticky, provider}]}],
+    });
+    await client.rpc.request('session.ensure', binding);
+    await submitOwnerText(client, sessionId, 'resume', 'continue');
+    await expect.poll(() => readFile(join(home, 'route.json'), 'utf8').catch(() => '')).not.toBe('');
+    expect(JSON.parse(await readFile(join(home, 'route.json'), 'utf8'))).toEqual({provider, model:sticky.model, reasoningEffort:'low'});
+  } finally {
+    await removeHome(client, 'shutdown');
+  }
+});
 
 it('reconciles only managed official keys when a sleeping PA rejoins after service removal', async () => {
   const {home, startClient, removeHome} = await nativeRuntimeHome('nano-pa-model-sync-');
