@@ -273,3 +273,21 @@ it('rechecks the original creation tool switch for every RPC, including autonomo
    await expect(f.call(args)).rejects.toMatchObject({statusCode:403});
  expect(f.intents).toHaveLength(0);
 });
+
+it('freezes the recommended tools when ordinary creation omits the list, without widening explicit choices',async()=>{
+  const catalog={models:[{name:'model'}],platform_default_model:'model',tools:[
+    {name:'web_search',default_on:true},{name:'edit',default_on:false},
+  ]};
+  const f=setup(catalog);
+  const options=await f.call({action:'options'});
+  expect(options.defaults.tool_allowlist).toContain('web_search');
+  const input={...f.create,configuration:{agent_id:'weekly',display_name:'Weekly',collaboration_scope:'owner_only'}};
+  await f.call(input);
+  expect(f.intents[0].agent.tool_allowlist).toEqual(options.defaults.tool_allowlist);
+  catalog.tools[1]!.default_on=true;
+  expect((await f.call(input)).agent.agent_id).toBe('weekly');
+  expect(f.intents).toHaveLength(1);
+  const limited=setup(catalog);
+  await limited.call(limited.create);
+  expect(limited.intents[0].agent.tool_allowlist).not.toContain('web_search');
+});

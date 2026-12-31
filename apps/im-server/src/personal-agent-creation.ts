@@ -124,9 +124,20 @@ export class PersonalAgentCreation {
       const profile=operation?.status==='committed'?readAgentProfile(ctx.db,saved.agent_id,binding.owner_id):undefined;
       if(operation?.status==='committed'&&(!profile||profile.node_id!==saved.node_id))fail(409,'created_agent_unavailable');
       const ops=configurationOperations(ctx);
+      const create=async()=>{
+        const config=parseConfigurationInput(JSON.parse(saved.configuration_json),true);
+        // Freeze the same recommendation used by agent.create in the first config operation.
+        // An explicit list (including []) or a replay must never acquire new permissions.
+        if(!operation&&config.work_mode==='global'&&config.tool_allowlist===undefined){
+          const {defaults}=await this.handle(binding,{action:'options',target_node_id:saved.node_id});
+          config.tool_allowlist=defaults.tool_allowlist;
+          if(config.features===undefined)config.features=defaults.features;
+        }
+        return createAgent(ctx,binding.owner_id,saved.node_id,config,saved.operation_id,this.admitCreate);
+      };
       const agent=profile?profileResponse(profile):args.action==='status'
         ?await ops.serialized(saved.agent_id,()=>ops.creationReceipt(saved.agent_id,binding.owner_id,saved.operation_id))
-        :await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,this.admitCreate);
+        :await create();
       if(!agent)return {status:'pending',request_key:args.request_key};
       const owner=ctx.identity.user(binding.owner_user_id)!;
       const remember=(cid:string)=>ctx.db.prepare('UPDATE pa_agent_creations SET direct_chat_id=? WHERE operation_id=? AND direct_chat_id IS NULL').run(cid,saved.operation_id);
