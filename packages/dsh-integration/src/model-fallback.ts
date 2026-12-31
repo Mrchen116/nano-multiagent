@@ -21,7 +21,7 @@ import { ModelRunIndex } from './model-run-index.js';
 import { RecordWrites } from './record-writes.js';
 import { isModelStreamIdleTimeout } from './model-connection-retry.js';
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'nano-fallback': { kind: 'nano-fallback'; logicalRunId: string };
   }
@@ -162,6 +162,21 @@ export class ModelFallback {
         const run = this.runs.get(record.id) ?? record;
         this.remember(run);
         this.updateWorkModel(run);
+      }
+    });
+    // DSH returns unconsumed claims before turn/end. A withdrawn retry or a
+    // failed synthetic wake would otherwise precede the next real activation
+    // and block idle-only heartbeats. The product Inbox still owns unread work.
+    ctx.on('agent/status', ({ agent, status }) => {
+      if (status !== 'idle') return;
+      const runs = this.runsBySession.get(agent.id);
+      if (!runs) return;
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        const wake = message.source.kind === 'nano-system' && message.source.channel === 'inbox';
+        const run = wake && runs.forInput(message.id);
+        if (runs.wasWithdrawn(message.id) || (run && run.state === 'completed' && run.terminal?.kind === 'error')) {
+          agent.inbox.remove(message.id);
+        }
       }
     });
     ctx.on('session/event', (session, event) => {

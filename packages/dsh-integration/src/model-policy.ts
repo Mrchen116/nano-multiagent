@@ -1,6 +1,7 @@
+import { restoreModelRoute } from './provider-profiles.js';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
-import { CommandId } from '@deepseek-ai/dsh-commands/brand';
+import { CommandId } from '@deepseek-ai/dsh-commands';
 import { defineDomain, domainTable, type Domain, type DomainSpec, type DomainTableSpec } from '@deepseek-ai/dsh-storage-domain';
 import { z } from 'zod';
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent';
@@ -99,11 +100,12 @@ export class ModelPolicy extends Service {
       else void candidate.whenIdle().then(() => { if (this.host.agents.get(candidate.id) === candidate) this.syncAgentRoute(candidate); });
     }
   }
-  async attach(agent: Agent, config: AgentConfiguration) {
+  async attach(agent: Agent, config: AgentConfiguration, legacyDeepSeek = false) {
     this.configs.set(agent.id, config);
     const saved = (await this.state).table('sessions').get(key(agent.id));
     let selection = saved ?? { revision: config.revision, chain: chain(config) };
     selection.chain ??= chain(config);
+    if (selection.sticky) selection.sticky = restoreModelRoute(selection.sticky, legacyDeepSeek);
     delete selection.selected;
     if (selection.revision !== config.revision) selection = await this.revised(selection, config);
     this.selections.set(agent.id, selection);

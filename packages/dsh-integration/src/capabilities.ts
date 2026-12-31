@@ -1,3 +1,4 @@
+import { projectToolSchema } from '@deepseek-ai/dsh-tools';
 import { mkdirSync } from 'node:fs';
 import {globalWorkRole, isOrdinaryChild} from './child-role.js';
 import {normalizeSkillDenylist} from '@nano/product-contracts';
@@ -101,7 +102,7 @@ export class ToolSelection {
     finally { this.suppressCount -= 1; }
   }
   /** Snapshot the loaded runtime before Nano mounts product or workspace contributions. */
-  captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.schemas().map(tool => tool.name)); }
+  captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.getAll().map(tool => tool.name)); }
   /** Return the captured native default tool names (excluding product and plugin additions). */
   defaults(): ReadonlySet<string> { return this.nativeDefaults ?? new Set(); }
   /** Whether a Global child tool remains available independently of root selection. */
@@ -138,7 +139,8 @@ export class ToolSelection {
     try {
       state.dispose?.(); state.dispose = undefined;
       const inspectAllowed = allowsCordisInspect(state.config, agent);
-      const schemas = agent.ctx.tools.schemas(agent).filter(tool => inspectAllowed || !cordisInspectSet.has(tool.name));
+      const schemas = agent.ctx.tools.getAll(agent).filter(tool => inspectAllowed || !cordisInspectSet.has(tool.name))
+        .map(tool => projectToolSchema(tool, true));
       const installed = new Set(this.installed(state.config));
       const metadata = this.installedMetadata(state.config);
       const selected = new Set(this.selection(state.config, schemas.map(tool => tool.name), agent));
@@ -185,12 +187,22 @@ export class ToolSelection {
       );
     }
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
-    const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
+    const known = new Set(agent.ctx.tools.getAll(agent).map(tool => tool.name));
+    // The unscoped registry includes tools that a provider offers later,
+    // e.g. after plan entry or once a search provider becomes ready.
+    for (const name of ['web_search', 'exit_plan_mode']) if (this.ctx.tools.get(name)) known.add(name);
+    // A program-only root declares run_code. Its callable bindings are still
+    // inherited registrations and need exactly the same allowlist as native tools.
+    if (known.has('run_code')) {
+      const candidates = [...this.ctx.tools.getAll().map(tool => tool.name), ...state.config.toolAllowlist ?? [],
+        ...this.installed(state.config), ...this.dynamicMcpTools(state.config)];
+      for (const name of candidates) if (agent.ctx.tools.getRegistration(name, agent)) known.add(name);
+    }
     // Global root communication is part of the work mode, not an optional selection.
     const fixed = fixedTools(state.config.mode, isOrdinaryChild(agent) || globalWorkRole(agent, state.config) ? 'subagent' : state.config.personal ? 'personal' : 'root', true, 'dsh', state.config.executionMode);
     // Scope-local product & thread-worker tools must be excluded from DSH's global tools.restrict() mask;
     // their lifecycle is owned directly by their scope registrations.
-    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'read_handoff' && name !== 'send_user_message' && !(THREAD_WORKER_TOOL_NAMES as readonly string[]).includes(name) && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });
+    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'structured_output' && name !== 'read_handoff' && name !== 'send_user_message' && !(THREAD_WORKER_TOOL_NAMES as readonly string[]).includes(name) && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });
   }
 }
 

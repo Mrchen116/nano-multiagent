@@ -577,15 +577,12 @@ export class ComputerHost {
     const seat = this.workers.get(id);
     if (!seat || seat.root !== root || !this.enabled(root)) throw new Error('Computer assignment has ended');
     const boundSignal = AbortSignal.any([signal, seat.controller.signal]);
-    const modelSelection = root.model.current() ?? { provider: root.options.provider!, model: root.options.model! };
-    const toolSet = await root.ctx.tools.resolve({ agent: root, modelSelection, signal: boundSignal });
     const callId = ToolCallId(randomUUID());
     const origin: WorkerCall = { seat };
     this.calls.set(callId, origin);
     try {
       const batch = await root.ctx.tools.execute({
         agent: root,
-        toolSet,
         signal: boundSignal,
         calls: [{ id: callId, type: 'tool-call', name: 'computer_use', arguments: JSON.stringify(args) }],
       });
@@ -600,7 +597,6 @@ export class ComputerHost {
       return origin.result;
     } finally {
       this.calls.delete(callId);
-      toolSet.dispose();
     }
   }
 

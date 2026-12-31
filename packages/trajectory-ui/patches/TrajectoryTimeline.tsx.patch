@@ -2,11 +2,11 @@ Index: TrajectoryTimeline.tsx
 ===================================================================
 --- TrajectoryTimeline.tsx
 +++ TrajectoryTimeline.tsx
-@@ -4,17 +4,17 @@
-   memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent,
+@@ -4,18 +4,18 @@
+   memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent,
    type PointerEvent,
  } from 'react'
- import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+ import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 -import type { TrajectoryTurnModel } from './layout.ts'
 -import type { TrajectoryTranslate } from './locales.ts'
 -import type { AssistantMetricDetail, TrajectoryCellKind, TrajectoryCellProps } from './trajectory-record.ts'
@@ -17,6 +17,7 @@ Index: TrajectoryTimeline.tsx
    deriveTrajectoryTimeline,
    formatTimelineOffset,
    type TrajectoryTimelineMode,
+   type TrajectoryTimelineSpan,
    type TrajectoryTimeRange,
 -} from './timeline.ts'
 +} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/timeline.ts'
@@ -24,7 +25,7 @@ Index: TrajectoryTimeline.tsx
  
  const MINIMUM_DRAG_PX = 3
  const MINIMUM_ZOOM_OPERATIONS = 4
-@@ -135,8 +135,11 @@
+@@ -136,8 +136,11 @@
    t: TrajectoryTranslate
    turns: readonly TrajectoryTurnModel[]
    mode: TrajectoryTimelineMode
@@ -36,7 +37,7 @@ Index: TrajectoryTimeline.tsx
    hasEarlierRecords?: boolean
    /** Load one earlier history page from the truncation control. */
    onLoadEarlier?: () => Promise<boolean>
-@@ -242,8 +245,10 @@
+@@ -277,8 +280,10 @@
    t,
    turns,
    mode,
@@ -47,7 +48,7 @@ Index: TrajectoryTimeline.tsx
    onLoadEarlier,
    selectedIndex = null,
    searchMatchIndexes = null,
-@@ -638,8 +643,9 @@
+@@ -673,8 +678,9 @@
                  } as CSSProperties}
                />
                <div
@@ -57,14 +58,14 @@ Index: TrajectoryTimeline.tsx
                  aria-hidden="true"
                  style={{
                    '--trajectory-selection-left': `${visibleRange.start * 100}%`,
-@@ -712,9 +718,9 @@
-                       data-hovered={hover?.recordIndex === span.index || undefined}
-                       data-search-match={searchMatchIndexes === null
-                         ? undefined
-                         : searchMatchIndexes.has(span.index) ? 'true' : 'false'}
--                      data-selected={activeRange === null
-+                      data-selected={draft === null && focusIndexes !== null ? (focusIndexes.has(span.index) ? 'true' : 'false') : activeRange === null
-                         ? undefined
-                         : span.start <= activeRange.end && span.end >= activeRange.start
-                           ? 'true'
-                           : 'false'}
+@@ -749,9 +755,9 @@
+                     hovered={hover?.recordIndex === span.index || undefined}
+                     searchMatch={searchMatchIndexes === null
+                       ? undefined
+                       : searchMatchIndexes.has(span.index) ? 'true' : 'false'}
+-                    selected={activeRange === null
++                    selected={draft === null && focusIndexes !== null ? (focusIndexes.has(span.index) ? 'true' : 'false') : activeRange === null
+                       ? undefined
+                       : span.start <= activeRange.end && span.end >= activeRange.start
+                         ? 'true'
+                         : 'false'}

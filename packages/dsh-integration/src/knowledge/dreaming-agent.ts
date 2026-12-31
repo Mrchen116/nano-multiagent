@@ -173,7 +173,7 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
   const sessionId=SessionId(`dreaming-${run.id}`);
   const label=dreamingStageTitles[run.stage];
   let requestedModel: string | undefined;
-  const globalToolNames = new Set(host.tools.schemas().map(tool => tool.name));
+  const globalToolNames = new Set(host.tools.getAll().map(tool => tool.name));
   const handle=await host.agents.withInitiator(parent, () => host.agents.create({sessionId,
     meta:{cwd:directory,parentSession:parent.id,origin:'subagent'},signal,
     agentOptions:{provider:config.provider,model:config.model,...(config.reasoningEffort ? {reasoningEffort:ReasoningEffortId(config.reasoningEffort)} : {}),maxTokens:8192},

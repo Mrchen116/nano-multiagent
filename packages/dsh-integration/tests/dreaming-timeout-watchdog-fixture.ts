@@ -1,10 +1,11 @@
+import { detachedSession } from './helpers/detached-session.js';
 import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local';
-import { Session, SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import { Dreaming } from '../src/knowledge/dreaming.js';
 import { MemoryDocuments } from '../src/knowledge/memory-documents.js';
 import type { AgentConfiguration } from '../src/index.js';
@@ -42,8 +43,8 @@ export async function makeDreamingWatchdogFixture(
     features: { dreaming: true },
     knowledge: { dreaming: { maxInputTokens: 24_000, intervalMs: 100, quietMs: 0 } },
   };
-  const rootSession = Session.create(SessionId('root-a'), [], {
-    ...Session.create(SessionId('root-a')).header,
+  const rootSession = detachedSession(SessionId('root-a'), [], {
+    ...detachedSession(SessionId('root-a')).header,
     cwd: workspace,
   });
   const parent: any = {
@@ -74,7 +75,7 @@ export async function makeDreamingWatchdogFixture(
     },
     on: () => {},
     effect: (factory: () => () => void) => disposals.push(factory()),
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     agents: {
       get: () => parent,
       withInitiator: async (_parent: unknown, fn: () => Promise<unknown>) => fn(),
@@ -159,8 +160,8 @@ export function makeFakeAgentHandle(opts: {
   completeImmediately?: boolean;
   disposeHang?: boolean;
 }) {
-  const session = Session.create(SessionId(opts.sessionId), [], {
-    ...Session.create(SessionId(opts.sessionId)).header,
+  const session = detachedSession(SessionId(opts.sessionId), [], {
+    ...detachedSession(SessionId(opts.sessionId)).header,
     cwd: opts.cwd,
     origin: 'subagent',
     parentSession: SessionId('root-a'),

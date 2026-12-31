@@ -59,7 +59,7 @@ interface ReviewContext { id: string; work: Active; allow: string[]; parent: Age
 
 /** Owns accepted native review runs and durable success facts across Feature disposal. */
 export class KnowledgeRuntime extends Service {
-  static inject = ['subagents', 'tools', 'skills', 'agents', 'storageDomain', 'systemPrompt', 'sessionQuery', 'sessionPersistence', 'nanoTrajectoryRuns', 'fs', 'nanoApproval', 'nanoProduct'];
+  static inject = ['subagents', 'tools', 'skills', 'agents', 'storageDomain', 'systemPrompt', 'sessionQuery', 'sessionData', 'sessionPersistence', 'nanoTrajectoryRuns', 'fs', 'nanoApproval', 'nanoProduct'];
   readonly documents: DocumentMemory;
   readonly dreaming: Dreaming;
   private readonly state: Promise<Domain<KnowledgeDomain>>;
@@ -374,16 +374,15 @@ export class KnowledgeRuntime extends Service {
     const seed = lastEnd ? events.slice(0, lastEnd.seq + 1) : [];
     const childDepth = resolveChildDepth(parent, undefined);
     const delegatedPolicies = captureDelegatedPolicyOverrides(parent);
-    const handle = await this.host.agents.withInitiator(parent, () => this.host.agents.create({
-      sessionId: SessionId(randomUUID()),
-      meta: childSessionMeta(parent, childDepth, true),
-      ...(seed.length > 0 ? { seed } : {}),
-      inheritedEventCount: SessionLogOffset(seed.length),
+    const data = await this.host.sessionData.create(SessionId(randomUUID()),
+      {...childSessionMeta(parent, childDepth), isSeeded: true},
+      {seed, inheritedEventCount: SessionLogOffset(seed.length), signal});
+    const handle = await this.host.agents.withInitiator(parent, () => this.host.agents.createFromData(data, {
       signal,
       agentOptions: resolveChildAgentOptions(parent, { maxTokens: 8192 }, childDepth),
       setup: async (childCtx, childAgent) => {
         await applyChildComposition(childCtx, parent, {});
-        appendDelegatedPolicyOverrides(childAgent.session, delegatedPolicies);
+        appendDelegatedPolicyOverrides(childCtx, childAgent.session, delegatedPolicies);
         childAgent.session.append('subagent/descriptor', { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: 'fork', label } satisfies OneShotSubagentDescriptorData);
       },
     }));

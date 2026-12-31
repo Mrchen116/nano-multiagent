@@ -89,7 +89,7 @@ export function createHarness(options: {
       return undefined;
     },
     tools: {
-      schemas: () => exportedTools,
+      getAll: () => exportedTools,
       get: () => undefined,
     },
     provide: vi.fn(),

@@ -414,9 +414,14 @@ export class ResidentToolTemplates {
         }
 
         const globalPlugins = scopes.globalPluginToolNames();
-        return probeCtx.tools
-          .schemas(scopeOf(probeCtx))
-          .filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
+        // The synthetic preset has no model route. Agent-specific search
+        // readiness is resolved at execution time, not during configuration.
+        const registered = [...probeCtx.tools.getAll(scopeOf(probeCtx))];
+        for (const name of ['web_search', 'exit_plan_mode']) {
+          const tool = probeCtx.tools.get(name);
+          if (tool && !registered.some(entry => entry.name === name)) registered.push(tool);
+        }
+        return registered.filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
           .map(tool => Object.freeze({
             name: tool.name,
             description: tool.description ?? '',

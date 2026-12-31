@@ -47,10 +47,16 @@ export async function apply(ctx) {
    const input=o.messages.findLast(m=>m.role==='user'&&m.content.some(c=>c.type==='text'&&(c.text.startsWith('WF_CHILD_')||c.text==='launch')));
    const saved=o.messages.findLast(m=>m.source?.kind==='nano-workflow-invocation');
    if(saved&&!seen.has(saved.id)){seen.add(saved.id);const args=JSON.parse(saved.content[0].text.match(/with (.*)\\. Preserve/)[1]);yield {type:'block-end',index:0,block:{type:'tool-call',id:saved.id+'-launch',name:'workflow',arguments:JSON.stringify(args)}};yield{type:'finish',reason:{kind:'tool-calls'}};return;}
-   const text=input?.content.find(c=>c.type==='text')?.text||'';
+   const text=input?.content.find(c=>c.type==='text'&&(c.text.startsWith('WF_CHILD_')||c.text==='launch'))?.text||'';
    if(text.startsWith('WF_CHILD_')) {
      await appendFile(process.env.DSH_HOME+'/children.jsonl',JSON.stringify({text,provider:o.provider,model:o.model,tools:o.tools?.map(t=>t.name)})+'\\n');
-     if(o.tools?.some(tool=>tool.name==='structured_output'))yield {type:'block-end',index:0,block:{type:'tool-call',id:input.id+'-structured',name:'structured_output',arguments:JSON.stringify({text:text.slice(9)})}};else yield {type:'block-end',index:0,block:{type:'text',text:text.slice(9)}};
+     if(o.tools?.some(tool=>tool.name==='structured_output')){
+       const call=(index,name,args)=>({type:'block-end',index,block:{type:'tool-call',id:input.id+'-wf-'+index,name,arguments:JSON.stringify(args)}});
+       yield call(0,'structured_output',{text:123});
+       yield call(1,'structured_output',{text:text.slice(9)});
+       yield call(2,'structured_output',{text:'must not overwrite'});
+       yield call(3,'read',{file_path:process.env.DSH_HOME+'/fixture.mjs'});
+     } else yield {type:'block-end',index:0,block:{type:'text',text:text.slice(9)}};
      yield {type:'usage',usage:{inputTokens:0,outputTokens:3,cacheReadTokens:0,cacheWriteTokens:0}};
      yield {type:'finish',reason:{kind:o.tools?.some(tool=>tool.name==='structured_output')?'tool-calls':'stop'}}; return;
    }
@@ -129,7 +135,7 @@ export async function apply(ctx) {
       )?.outputTokens,
     ).toBe(outputTokens(parentObservation.events));
     const first = (await read())[0]!;
-    expect(first.result.value.values).toEqual(["A_next", "B_next"]);
+    expect(first.result.value.values, JSON.stringify(first.calls)).toEqual(["A_next", "B_next"]);
     expect(first.calls).toHaveLength(4);
     expect(first.result.value.spent).toBe(15);
     const children = (await readFile(join(home, "children.jsonl"), "utf8"))
@@ -148,6 +154,15 @@ export async function apply(ctx) {
     expect(descendantCuts.every(item=>item.workflowRunId===first.id)).toBe(true);
     for (const child of descendantCuts) {
       expect(child.toolLaunches).toEqual([expect.objectContaining({callId:'workflow-call', turn:expect.any(Number)})]);
+    }
+    const submissions = descendantCuts.map(child => child.events
+      .filter((event:any) => event.type === 'tool/result' && event.data.message.toolCallId.includes('-wf-'))
+      .map((event:any) => event.data.message)).filter(results => results.length);
+    expect(submissions).toHaveLength(2);
+    for (const results of submissions) {
+      // Invalid output is repairable. Once valid, later tool calls in the same batch are blocked.
+      expect(results.map((m:any) => m.isError)).toEqual([true, false, true, true]);
+      for (const result of results.slice(2)) expect(JSON.stringify(result.content)).toContain('already submitted');
     }
     const cuts=[{id:'workflow',...rootCut},...descendantCuts.filter(item=>item.kind==='child')];
     const positions={sessionId:'workflow',cursors:Object.fromEntries(cuts.map(item=>[item.id,item.throughSeq])),modelVersions:Object.fromEntries(cuts.map(item=>[item.id,item.modelVersion]))};

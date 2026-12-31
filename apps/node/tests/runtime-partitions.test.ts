@@ -314,7 +314,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
     expect(runtime.isDormant('ordinary')).toBe(true);
     const ordinary = hosts.get('ordinary')!;
     const cliMain = hosts.get('cli-main')!;
-    ordinary.result['trajectory.prepare'] = { version: '0.2.2-rc.5' };
+    ordinary.result['trajectory.prepare'] = { version: '0.4.0-rc.2' };
     cliMain.result['trajectory.prepare'] = { version: 'unsupported' };
 
     // Historical retired DSH session routes to ordinary DSH partition and wakes it lazily from dormant.
@@ -326,7 +326,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
       ownerId: 'owner',
       nodeId: 'node',
       nodeEpoch: 1,
-    })).resolves.toEqual({ version: '0.2.2-rc.5' });
+    })).resolves.toEqual({ version: '0.4.0-rc.2' });
     expect(runtime.isDormant('ordinary')).toBe(false);
     expect(ordinary.calls.map(c => c.method)).toContain('trajectory.prepare');
 

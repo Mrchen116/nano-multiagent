@@ -18,7 +18,7 @@ it("controls real PTC and child lifetimes through pause, restart, stop, nested c
       `import {appendFile,access} from 'node:fs/promises';import {setTimeout} from 'node:timers/promises';
 export const name='workflow-life-fixture';export const inject=['llm'];
 export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async function*(o){
- const input=o.messages.findLast(m=>m.role==='user'&&m.content.some(c=>c.type==='text'&&(c.text.startsWith('WF_LAUNCH:')||c.text.startsWith('CHILD:'))));const text=input?.content.find(c=>c.type==='text')?.text||'';
+ const input=o.messages.findLast(m=>m.role==='user'&&m.content.some(c=>c.type==='text'&&(c.text.startsWith('WF_LAUNCH:')||c.text.startsWith('CHILD:'))));const text=input?.content.find(c=>c.type==='text'&&(c.text.startsWith('WF_LAUNCH:')||c.text.startsWith('CHILD:')))?.text||'';
  if(text.startsWith('CHILD:')){await appendFile(process.env.DSH_HOME+'/starts',text+'\\n');
   try {while(text.includes('BLOCK')){o.signal?.throwIfAborted();try{await access(process.env.DSH_HOME+'/release');break;}catch{}await setTimeout(10,undefined,{signal:o.signal});}
    yield {type:'block-end',index:0,block:{type:'text',text}};yield {type:'usage',usage:{inputTokens:0,outputTokens:3,cacheReadTokens:0,cacheWriteTokens:0}};yield {type:'finish',reason:{kind:'stop'}};

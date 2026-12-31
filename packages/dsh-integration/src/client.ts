@@ -16,6 +16,7 @@ import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 
+export { buildProviderPatches, isOfficialDeepSeekEndpoint, officialDeepSeek } from './provider-profiles.js';
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
 export { terminateRuntimeTree } from './runtime-health.js';
 export {
@@ -53,6 +54,9 @@ export async function prepareModelProbeProfile(home: string): Promise<void> {
   // services, session restoration, tool catalog, or second conversation runtime.
   const plugins = [
     {id: 'llm', name: '@deepseek-ai/dsh-llm'},
+    {id: 'deepseek-llm-api-extensions', name: '@deepseek-ai/dsh-deepseek-llm-api-extensions'},
+    {id: 'deepseek-auth', name: '@deepseek-ai/dsh-deepseek-auth'},
+    {id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key'},
     {id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai'},
     {id: 'credentials', name: '@deepseek-ai/dsh-credentials-local'},
     {id: 'config-editor', name: '@deepseek-ai/dsh-config-editor'},
@@ -145,8 +149,8 @@ export class RuntimeClient {
       ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
       ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
     });
-    // dsh-subprocess 0.2.2-rc.5 strips KEY_n but keeps COUNT and VALUE_n. Remove this
-    // workaround once upstream Bash handles the entire indexed Git group consistently.
+    // Keep indexed Git overrides in the native CLI environment only. Partial
+    // groups left by subprocess key filtering make even ordinary git commands fail.
     for (const key of Object.keys(bootEnv)) {
       if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/.test(process.platform === 'win32' ? key.toUpperCase() : key)) delete bootEnv[key];
     }

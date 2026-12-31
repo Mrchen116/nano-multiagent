@@ -1,3 +1,4 @@
+import { detachedSession } from './helpers/detached-session.js';
 import {expect,it,vi} from 'vitest';
 import {execFileSync} from 'node:child_process';
 import {mkdtemp,rm,readFile,writeFile,mkdir} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {Context} from '@deepseek-ai/cordis';
 import {LocalFileSystem} from '@deepseek-ai/dsh-fs-local';
 import {MemoryDocuments} from '../src/knowledge/memory-documents.js';
 import {Dreaming} from '../src/knowledge/dreaming.js';
-import {Session,SessionId} from '@deepseek-ai/dsh-session';
+import {SessionId} from '@deepseek-ai/dsh-session';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {foldSubagentDescriptor} from '@deepseek-ai/dsh-subagent';
 
@@ -89,7 +90,7 @@ it.each(['staging-only','published-body','committed-before-checkpoint'])('preser
 
 it.each([false,true])('repairs only a recorded legacy Dreaming identity, preserving its original events (wrongParent=%s)',async wrongParent=>{
   const id=SessionId('dreaming-old');
-  const session=Session.create(id,[],{...Session.create(id).header,cwd:'/test',origin:'subagent',parentSession:SessionId(wrongParent?'other':'root')});
+  const session=detachedSession(id,[],{...detachedSession(id).header,cwd:'/test',origin:'subagent',parentSession:SessionId(wrongParent?'other':'root')});
   session.append('user/message',createUserMessage({content:[{type:'text',text:'Original frozen source manifest'}]}),{surfaceOp:'append'});
   const events=[...session.snapshotEvents()];const original=JSON.stringify(events);
   const run:any={id:'old',agentId:'a',rootSessionId:'root',childSessionId:id,mode:'automatic',state:'failed',at:Date.now(),directory:'/unused',generation:0,

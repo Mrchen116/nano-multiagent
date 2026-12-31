@@ -174,7 +174,7 @@ describe('thread-delegated worker approval invariants', () => {
     const ctx = new Context();
     ctx.provide('agents' as any, {});
     ctx.provide('llm' as any, {});
-    ctx.provide('tools' as any, { schemas: () => [] });
+    ctx.provide('tools' as any, { getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('systemPrompt' as any, {});
     ctx.provide('approval' as any, {});
     ctx.provide('workingDirectory' as any, { get: () => '/tmp' });

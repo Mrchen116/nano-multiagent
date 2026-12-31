@@ -1,3 +1,4 @@
+import { detachedSession } from './helpers/detached-session.js';
 import { channel } from 'node:diagnostics_channel';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
@@ -7,7 +8,6 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { RpcPeer } from '../lib/rpc.js';
-import { Session } from '@deepseek-ai/dsh-session';
 import { createHistoryView } from 'dsh-agent-context';
 import { NanoMemoryCandidate } from '../lib/evaluation.js';
 import { fixtureOptions, history, limits } from './fixtures/evaluation.js';
@@ -45,7 +45,7 @@ it('imports dialogue segments as restorable windows of one persistent Global ses
     expect(new Set(map.map((row: {rootSessionId:string}) => row.rootSessionId)).size).toBe(1);
     expect(new Set(map.map((row: {windowId:string}) => row.windowId)).size).toBe(4);
     const saved = JSON.parse(await readFile(join(root, 'imported-root.json'), 'utf8'));
-    const session = Session.create(saved.header.id, saved.events, saved.header);
+    const session = detachedSession(saved.header.id, saved.events, saved.header);
     const active = JSON.stringify(session.surface.nodes.map(seq => saved.events[seq]));
     expect(active).toContain('UNTRIGGERED_SAME_TIME');
     expect(active).not.toContain('LONG_MESSAGE_END');

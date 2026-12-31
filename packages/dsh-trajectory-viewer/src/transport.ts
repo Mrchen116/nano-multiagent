@@ -1,7 +1,7 @@
 import {viewerRequest, viewerResult} from '@nano/product-contracts/window-bridge';
 import { TrajectoryValueDecoder } from '@nano/product-contracts/trajectory-wire';
 
-const calls = new Set(['session/list', 'session/page', 'session/projections', 'session/attachment', 'trajectory/runs']);
+const calls = new Set(['session/list', 'session/events', 'session/projections', 'session/attachment', 'trajectory/runs']);
 const streams = new Set(['session/control', 'session/follow', 'toolResults/watch']);
 
 type ViewerRequest = typeof viewerRequest._output;
@@ -77,7 +77,8 @@ export function createReadonlyTransport(port: MessagePort, options: {
   const rpc = {
     async call(endpoint: string, method: string, params: unknown, signal?: AbortSignal) {
       assertAllowed(endpoint, method, calls);
-      const query = (params as { args?: { request?: Record<string, unknown> } } | undefined)?.args?.request;
+      const args = (params as { args?: Record<string, Record<string, unknown>> } | undefined)?.args;
+      const query = args?._request ?? args?.request;
       if (method === 'session/list' && initialCatalog && (!query || Object.keys(query).length === 0)) {
         if (disposed) throw new Error('Viewer disposed');
         signal?.throwIfAborted();
@@ -85,7 +86,8 @@ export function createReadonlyTransport(port: MessagePort, options: {
         initialCatalog = undefined;
         if (Date.now() - catalog.capturedAt <= 5000) return catalog.result;
       }
-      return request('call', { method, params }, signal);
+      // DSH renamed the history read. The parent and fixed-scope observer keep their read-only wire name.
+      return request('call', { method: method === 'session/events' ? 'session/page' : method, params }, signal);
     },
     async *open(endpoint: string, method: string, params: unknown, signal: AbortSignal): AsyncGenerator<any> {
       if (endpoint === '/api' && method === '$events') {

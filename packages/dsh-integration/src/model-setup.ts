@@ -1,16 +1,24 @@
 import { withStandaloneRetry } from './standalone-model-retry.js';
 import type { Context } from '@deepseek-ai/cordis';
 import { AuthorizationDeclinedError } from '@deepseek-ai/dsh-authorization';
-import type { CredentialRecord } from '@deepseek-ai/dsh-credentials';
+import { credentialKey, credentialRef, type CredentialRecord } from '@deepseek-ai/dsh-credentials';
 import type {} from '@deepseek-ai/dsh-settings';
-import { recordKeyFor, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai';
-import { BlockAssembler, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai';
+import { BlockAssembler, ReasoningEffortId, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm';
 import { RpcError, type RpcDiagnosticData, type RpcPeer } from './rpc.js';
 
-type Profiles = Record<string, PiAiProviderProfile>;
+import { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogModel } from '@nano/product-contracts/builtin-model-catalog';
+import { officialDeepSeek, piAiProfiles } from './provider-profiles.js';
+
+type Profiles = Record<string, PiAiProviderProfile & {legacyDeepSeek?: boolean}>;
+type SavedCredential = {record?: CredentialRecord | null; legacyRecord?: CredentialRecord | null};
+const deepSeekRef = credentialRef('DEEPSEEK_API_KEY');
+const piKey = (provider: string) => credentialKey('llm-pi-ai', provider);
+const bundledDeepSeek = BUILTIN_MODEL_CATALOG.find(item => item.provider === officialDeepSeek)!;
+
 interface Candidate { id: string; providers: Profiles; provider: string; model?: string; models?: string[]; reasoning_efforts?: Record<string,string>; login?: boolean; api_key?: string }
 interface DiscoverInput { base_url: string; protocol: 'openai-completions' | 'anthropic-messages' | 'openai-responses' | 'google-generative-ai'; api_key?: string }
-interface Transaction { abort: AbortController; previous: Profiles; candidate: Candidate; tested: boolean; keyWritten: boolean; record?: CredentialRecord }
+interface Transaction { abort: AbortController; previous: Profiles; candidate: Candidate; tested: boolean; keyWritten: boolean; saved?: SavedCredential }
 
 export interface ResolvedModelReasoning {
   id: string;
@@ -102,6 +110,17 @@ export function classifyModelError(
   return withMeta('connection_failed');
 }
 
+function reasoningOf(info: LlmResolvedModelInfo) {
+  const efforts = info?.reasoning?.efforts;
+  if (!efforts?.some(effort => effort.id !== 'off')) return undefined;
+  const levels = efforts.map(effort => String(effort.id));
+  const defaultEffort = info.reasoning?.defaultEffort ? String(info.reasoning.defaultEffort) : undefined;
+  return {
+    ...(defaultEffort && levels.includes(defaultEffort) ? { default: defaultEffort } : {}),
+    levels,
+  };
+}
+
 /** Resolve DSH-reported reasoning metadata for one configured provider/model pair. */
 export async function resolveModelReasoningInfo(
   ctx: Context,
@@ -111,14 +130,7 @@ export async function resolveModelReasoningInfo(
   if (typeof ctx.llm?.resolveModelInfo !== 'function') return undefined;
   try {
     const info = await ctx.llm.resolveModelInfo(provider, modelId);
-    const efforts = info?.reasoning?.efforts;
-    if (!efforts?.length) return undefined;
-    const levels = efforts.map(effort => String(effort.id));
-    const defaultEffort = info.reasoning?.defaultEffort ? String(info.reasoning.defaultEffort) : undefined;
-    return {
-      ...(defaultEffort && levels.includes(defaultEffort) ? { default: defaultEffort } : {}),
-      levels,
-    };
+    return reasoningOf(info);
   } catch {
     return undefined;
   }
@@ -169,13 +181,13 @@ export class NativeModelSetup {
     peer.handle('model.setup.snapshot', () => this.snapshot());
     peer.handle('model.setup.sync', value => this.sync(value as Awaited<ReturnType<NativeModelSetup['snapshot']>>));
     peer.handle('model.setup.credential', async value => {
-      const record = await this.ctx.credentials.readRecord(recordKeyFor((value as {provider: string}).provider));
-      return record && record.kind !== 'api-key' ? {preserve: true} : {record: record ?? null};
+      const saved = await this.credential((value as {provider: string}).provider);
+      return saved.record && saved.record.kind !== 'api-key' ? {preserve: true} : saved;
     });
     peer.handle('model.setup.restore', async value => {
-      const snapshot = value as {provider: string; providers: Profiles; record?: CredentialRecord; preserve?: boolean};
-      if (!snapshot.preserve) await this.restore(snapshot.provider, snapshot.providers, snapshot.record);
-      else await this.apply(snapshot.providers);
+      const snapshot = value as SavedCredential & {provider: string; providers: Profiles; preserve?: boolean};
+      if (!snapshot.preserve) await this.writeCredential(snapshot.provider, snapshot);
+      await this.apply(snapshot.providers);
       this.transaction = undefined;
       return {};
     });
@@ -187,45 +199,78 @@ export class NativeModelSetup {
   }
   /** A staged or testing provider transaction must finish before an update. */
   get busy(): boolean { return !!this.transaction; }
+  /** Only a confirmed former official route owns the legacy record and stored session alias. */
+  get legacyDeepSeek(): boolean { return this.providers[officialDeepSeek]?.legacyDeepSeek === true; }
+
+  private async credential(provider: string): Promise<SavedCredential> {
+    const store = this.ctx.credentials;
+    if (provider !== officialDeepSeek) return {record: await store.readRecord(piKey(provider)) ?? null};
+    const resolved = await store.resolve(deepSeekRef);
+    // An inherited key is never a managed file value, even during rollback or PA sync.
+    return {
+      record: resolved?.source === 'file' ? {kind: 'api-key', key: resolved.value} : null,
+      ...(this.legacyDeepSeek && {legacyRecord: await store.readRecord(piKey('deepseek')) ?? null}),
+    };
+  }
+
+  private async writeCredential(provider: string, saved: SavedCredential): Promise<void> {
+    const store = this.ctx.credentials;
+    if (provider === officialDeepSeek) {
+      if (saved.record?.kind === 'api-key' && saved.record.key) await store.set(deepSeekRef, saved.record.key);
+      else await store.unset(deepSeekRef);
+      if (saved.legacyRecord === undefined) return;
+      return this.writeCredential('deepseek', {record: saved.legacyRecord});
+    }
+    const key = piKey(provider);
+    if (saved.record) await store.modifyRecord(key, async () => saved.record!);
+    else await store.deleteRecord(key);
+  }
+
   /** Node YAML is authoritative on every cold initialization, including an empty map. */
   async apply(providers: Profiles): Promise<void> {
-    await this.ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers'], value: providers }]);
+    const piAi = piAiProfiles(providers);
+    if (providers[officialDeepSeek]?.legacyDeepSeek && !piAi.deepseek) {
+      const ref = await this.ctx.credentials.resolve(deepSeekRef);
+      if (ref?.source !== 'file') {
+        const old = await this.ctx.credentials.readRecord(piKey('deepseek'));
+        if (old?.kind === 'api-key' && old.key) await this.ctx.credentials.set(deepSeekRef, old.key);
+      }
+    }
+    await this.ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers'], value: piAi }]);
     this.providers = structuredClone(providers);
     this.configured = true;
-    await this.onChanged?.(this.providers);
+    await this.onChanged?.(piAi);
   }
+
   /** Export only approved model routes and their credentials to a trusted sibling host. */
   async snapshot() {
     const records: Record<string, CredentialRecord | null> = {};
-    for (const provider of Object.keys(this.providers)) records[provider] = await this.ctx.credentials.readRecord(recordKeyFor(provider)) ?? null;
+    for (const provider of Object.keys(this.providers)) records[provider] = (await this.credential(provider)).record ?? null;
     return {providers: structuredClone(this.providers), records};
   }
+
   /** Apply a host-issued provider snapshot; no Agent configuration or plugin code crosses. */
   async sync(snapshot: {providers: Profiles; records: Record<string, CredentialRecord | null>}) {
     for (const provider of new Set([...Object.keys(this.providers), ...Object.keys(snapshot.providers)])) {
-      const record = snapshot.records[provider];
-      if (record) await this.ctx.credentials.modifyRecord(recordKeyFor(provider), async () => record);
-      else await this.ctx.credentials.deleteRecord(recordKeyFor(provider));
+      const record = snapshot.records[provider] ?? null;
+      const legacy = provider === officialDeepSeek && (this.legacyDeepSeek || snapshot.providers[provider]?.legacyDeepSeek);
+      await this.writeCredential(provider, {record, ...(legacy && {legacyRecord: record})});
     }
     await this.apply(snapshot.providers);
     return {};
   }
-  private async discoverModels(provider: string) {
-    const installed = await this.ctx.llm.discoverModels('llm-pi-ai', {provider});
-    const models = installed.map(model => ({
-      id: model.id, name: model.name, contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens, inputModalities: model.inputModalities,
+
+  private async deepSeekModels(): Promise<readonly BuiltinModelCatalogModel[]> {
+    const models = await this.ctx.llm.listModels(officialDeepSeek);
+    if (!models.length) return bundledDeepSeek.models;
+    return Promise.all(models.map(async model => {
+      const info = await this.ctx.llm.resolveModelInfo(officialDeepSeek, model.id);
+      return {id: model.id, name: model.name, contextWindow: info.context?.contextWindow, maxTokens: info.defaultMaxTokens,
+        inputModalities: info.inputModalities?.filter((m): m is 'text'|'image' => m === 'text' || m === 'image'),
+        reasoning: reasoningOf(info)};
     }));
-    if (provider !== 'openai-codex') return models;
-    // The pinned runtime can serve explicitly declared models before its bundled catalog lists them.
-    const additions = [
-      {id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 475000},
-      {id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', contextWindow: 258400},
-    ];
-    return [...models, ...additions.filter(model => !models.some(existing => existing.id === model.id))
-      .map(model => ({...model, inputModalities: ['text', 'image'],
-        reasoning: {default: 'low', levels: ['low', 'medium', 'high', 'xhigh', 'max']}}))];
   }
+
   private async discoverEndpoint(input: DiscoverInput) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('timeout')), 20_000);
@@ -261,36 +306,30 @@ export class NativeModelSetup {
     }
   }
   private async catalog() {
-    const entries = this.ctx.llm.listConfigurableProviders().filter(item => item.settingsNs === 'llm-pi-ai' && !item.declared);
-    return Promise.all(entries.map(async item => ({provider: item.provider, display_name: item.displayName,
-      models: await this.discoverModels(item.provider),
-    })));
+    if (!this.providers[officialDeepSeek]) return BUILTIN_MODEL_CATALOG;
+    const models = await this.deepSeekModels();
+    return BUILTIN_MODEL_CATALOG.map(item => item.provider === officialDeepSeek ? {...item, models} : item);
   }
-  private async restore(provider: string, providers: Profiles, record?: CredentialRecord) {
-    if (record) await this.ctx.credentials.modifyRecord(recordKeyFor(provider), async () => record);
-    else await this.ctx.credentials.deleteRecord(recordKeyFor(provider));
-    await this.apply(providers);
-  }
+
   private async stage(candidate: Candidate) {
     if (this.transaction) throw new Error('A model setup operation is already running');
-    const record = await this.ctx.credentials.readRecord(recordKeyFor(candidate.provider));
-    if (record && record.kind !== 'api-key' && candidate.api_key) throw new Error('Cannot replace subscription authorization');
-    this.transaction = {abort: new AbortController(), previous: structuredClone(this.providers), candidate, tested: true, keyWritten: false, record};
-    if (candidate.api_key) {
-      this.transaction.keyWritten = true;
-      await this.ctx.credentials.modifyRecord(recordKeyFor(candidate.provider), async () => ({kind: 'api-key', key: candidate.api_key!}));
-    } else if (!candidate.providers[candidate.provider] && record?.kind === 'api-key') {
-      this.transaction.keyWritten = true;
-      await this.ctx.credentials.deleteRecord(recordKeyFor(candidate.provider));
-    }
+    const saved = await this.credential(candidate.provider);
+    if (saved.record && saved.record.kind !== 'api-key' && candidate.api_key) throw new Error('Cannot replace subscription authorization');
+    const removed = !candidate.providers[candidate.provider] && saved.record?.kind === 'api-key';
+    this.transaction = {abort: new AbortController(), previous: structuredClone(this.providers), candidate, tested: true,
+      keyWritten: !!candidate.api_key || removed, saved};
+    const record = candidate.api_key ? {kind: 'api-key' as const, key: candidate.api_key} : null;
     delete candidate.api_key;
+    if (record || removed) {
+      await this.writeCredential(candidate.provider, {record, ...(saved.legacyRecord !== undefined && {legacyRecord: record})});
+    }
     await this.apply(candidate.providers);
     return {};
   }
   private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string; model?: string } = {}) {
     this.peer.notify('model.setup.notice', { id: candidate.id, state, ...data });
   }
-  private async test(candidate: Candidate): Promise<{ cancelled?: boolean; resolved_models?: ResolvedModelReasoning[] }> {
+  private async test(candidate: Candidate): Promise<{ cancelled?: boolean; resolved_models?: ResolvedModelReasoning[]; deepseek_models?: readonly BuiltinModelCatalogModel[] }> {
     if (this.transaction) throw new Error('A model setup operation is already running');
     // The first-run path adds routes; editing one used by an Agent belongs to configuration management.
     if (Object.hasOwn(this.providers, candidate.provider)) throw new Error('This provider is already configured');
@@ -301,10 +340,10 @@ export class NativeModelSetup {
     try {
       if (candidate.login) {
         if (candidate.provider !== 'openai-codex') throw new Error('Unsupported subscription provider');
-        const known = await this.discoverModels(candidate.provider);
+        const known = BUILTIN_MODEL_CATALOG.find(item => item.provider === candidate.provider)!.models;
         if (!known.some(model => model.id === candidate.model)) throw new Error('Choose an installed Codex model');
         const result = await this.ctx.authorization.begin({
-          key: recordKeyFor(candidate.provider), method: 'oauth', signal: transaction.abort.signal,
+          key: piKey(candidate.provider), method: 'oauth', signal: transaction.abort.signal,
           interaction: {
             notify: notice => this.notice(candidate, 'waiting', notice),
             prompt: async prompt => {
@@ -316,7 +355,12 @@ export class NativeModelSetup {
         });
         if (result.status === 'cancelled') transaction.abort.abort();
       } else {
-        if (candidate.api_key) await this.ctx.credentials.modifyRecord(recordKeyFor(candidate.provider), async current => {
+        if (candidate.provider === officialDeepSeek) {
+          if (candidate.api_key) {
+            transaction.saved = await this.credential(candidate.provider);
+            await this.writeCredential(candidate.provider, {record:{kind:'api-key', key:candidate.api_key}});
+          }
+        } else if (candidate.api_key) await this.ctx.credentials.modifyRecord(piKey(candidate.provider), async current => {
           if (current) throw new Error('A credential already exists for this new route');
           return { kind: 'api-key', key: candidate.api_key };
         });
@@ -348,7 +392,7 @@ export class NativeModelSetup {
       }
       transaction.abort.signal.throwIfAborted();
       const reasoningTargets = candidate.login
-        ? (await this.discoverModels(candidate.provider)).map(m => m.id)
+        ? BUILTIN_MODEL_CATALOG.find(item => item.provider === candidate.provider)!.models.map(m => m.id)
         : models;
       const resolvedModels: ResolvedModelReasoning[] = [];
       for (const model of reasoningTargets) {
@@ -356,7 +400,10 @@ export class NativeModelSetup {
         if (reasoning) resolvedModels.push({ id: model, reasoning });
       }
       transaction.tested = true;
-      return resolvedModels.length > 0 ? { resolved_models: resolvedModels } : {};
+      return {
+        ...(resolvedModels.length && {resolved_models: resolvedModels}),
+        ...(candidate.provider === officialDeepSeek && {deepseek_models: await this.deepSeekModels()}),
+      };
     } catch (error) {
       delete candidate.api_key;
       const cancelled = transaction.abort.signal.aborted;
@@ -378,10 +425,7 @@ export class NativeModelSetup {
     if (commit && !transaction.tested) throw new Error('Model verification has not completed');
     try {
       if (!commit) {
-        if (transaction.keyWritten) {
-          if (transaction.record) await this.ctx.credentials.modifyRecord(recordKeyFor(transaction.candidate.provider), async () => transaction.record);
-          else await this.ctx.credentials.deleteRecord(recordKeyFor(transaction.candidate.provider));
-        }
+        if (transaction.keyWritten) await this.writeCredential(transaction.candidate.provider, transaction.saved ?? {});
         await this.apply(transaction.previous);
       }
     } finally { this.transaction = undefined; }

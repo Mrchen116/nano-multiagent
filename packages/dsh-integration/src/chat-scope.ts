@@ -195,8 +195,8 @@ export class ChatScope {
       { prepend: true }
     );
     ctx.on(
-      'agent/request-error',
-      async ({ failure }, next) => (failure.code === rebuild ? { kind: 'retry' } : next()),
+      'agent/request-finish',
+      async ({ reason }, next) => (reason.kind === 'error' && reason.failure.code === rebuild ? { kind: 'retry' } : next()),
       { prepend: true }
     );
     ctx.effect(() => async () => {
