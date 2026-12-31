@@ -10,7 +10,7 @@ import {registerDesktopOperations} from '../src/pa-desktop-operations.js';
 
 const apps:ReturnType<typeof Fastify>[]=[];
 afterEach(async()=>{for(const app of apps.splice(0))await app.close();});
-function setup() {
+function setup(operation='desktop.clone_agent') {
   const f=personalFixture(),{ctx,db,service,principal,args}=f;
   ctx.gateway=new Gateway(ctx);
   connectFixtureGateway(f);
@@ -18,7 +18,7 @@ function setup() {
     UPDATE nodes SET node_name='Windows' WHERE node_id='n'`);
   const source=ctx.messaging.insertMessage('chat','u1','user','帮我把本机助手克隆到当前团队');
   const request=(input:Record<string,unknown>)=>service.handle(principal,'pa.operation',{
-    ...args,action:'request',operation:'desktop.clone_agent',source_message_id:source.id,request_key:'one',args:input,
+    ...args,action:'request',operation,source_message_id:source.id,request_key:'one',args:input,
   });
   const user=ctx.identity.user('u1')!;
   const ops=new PaOperations(service);
@@ -74,4 +74,24 @@ it('cannot claim a cancelled desktop operation',async()=>{
   const {operation_ref}=await request({});
   await ops.decide(user,operation_ref,{decision:'cancel',revision:1});
   expect((await send(operation_ref,'claim',claim(operation_ref))).statusCode).toBe(409);
+});
+
+
+it.each([
+  [true, '已开启所选团队的后台在线。'],
+  [false, '已关闭所选团队的后台在线。'],
+  [null, '已从这台电脑移除所选团队。'],
+] as const)('reports the verified workspace change for keep=%s without exposing the workspace',async(keep,expected)=>{
+  const {request,send,sign,ops,user}=setup('desktop.manage_workspaces');
+  const {operation_ref:ref}=await request({});
+  const input={operation:'desktop.manage_workspaces' as const,node_id:'n',revision:1,context_epoch:7,
+    workspace:{tag:'a'.repeat(64),keep}};
+  const claimed=await send(ref,'claim',{...input,proof:sign(desktopProofInput(ref,input))});
+  expect(claimed.statusCode).toBe(200);
+  const {ticket,revision}=claimed.json();
+  const proof=sign(desktopProofInput(ref,{...input,revision},createHash('sha256').update(ticket).digest('hex')));
+  const finished=await send(ref,'finish',{...input,revision,ticket,proof,receipt:{kind:'managed'}});
+  expect(finished.json()).toMatchObject({status:'completed',impact:expected,summary:'Windows'});
+  expect(ops.view(user,ref).impact).toBe(expected);
+  expect(JSON.stringify(await request({}))).not.toContain(input.workspace.tag);
 });

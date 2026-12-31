@@ -326,6 +326,12 @@ export class PaOperations {
   }
 
   update(row:Row,change:Partial<PaOperationCard>,result?:Row):Row {
+    // A stale membership card must not present the former membership as current.
+    if(change.status==='stale'&&['team.approve','team.reject','team.suspend'].includes(row.operation)){
+      const {name,member}=JSON.parse(row.snapshot_json);
+      change={...change,summary:member.display_name+' · @'+member.username+' · '+name,
+        impact:'成员状态或管理条件已变化，本次未执行。请到团队成员页核对最新状态。'};
+    }
     const card=paOperationCard.parse({...JSON.parse(row.card_json),...change,revision:row.revision+1});
     const saved=this.db.prepare(`UPDATE pa_delegated_operations SET revision=?,status=?,card_json=?,result_json=COALESCE(?,result_json)
       WHERE id=? AND revision=? RETURNING *`).get(card.revision,card.status,JSON.stringify(card),result?JSON.stringify(result):null,row.id,row.revision);

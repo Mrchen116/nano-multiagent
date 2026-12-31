@@ -59,6 +59,11 @@ export function planDesktopOperation(ctx:ImContext,owner:User,operation:string,a
 
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 
+function workspaceResult(keep:boolean|null) {
+  if(keep===null)return '已从这台电脑移除所选团队。';
+  return keep?'已开启所选团队的后台在线。':'已关闭所选团队的后台在线。';
+}
+
 function matchingReceipt(action:Action,receipt:DesktopReceipt) {
   if (receipt.kind==='unconfirmed') return true;
   if (action==='desktop.manage_workspaces') return receipt.kind==='managed';
@@ -127,8 +132,9 @@ export function registerDesktopOperations(app:FastifyInstance,ctx:ImContext) {
       fail(409,'clone_not_verified');
     const status=receipt.kind==='unconfirmed'?'unknown':'completed';
     const impact=status==='unknown'?'本机操作结果尚未核实，请在这台电脑上检查。':
+      receipt.kind==='managed'?workspaceResult(input.workspace!.keep):
       receipt.kind==='retried'?'桌面端已报告重试完成。':'已在所选电脑核对结果。';
-    const updated=ops.update(row,{status,actions:[],summary:titles[input.operation],impact},{status});
+    const updated=ops.update(row,{status,actions:[],summary:node.name,impact},{status});
     return JSON.parse(updated.card_json);
   }});
 }

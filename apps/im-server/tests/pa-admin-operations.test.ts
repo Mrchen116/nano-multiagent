@@ -115,7 +115,10 @@ it.each(['approve','reject'])('requires a live pending account for %s and stops 
   expect(pending.status).toBe('pending');
   expect(identity.pendingRequestCount()).toBe(1);
   identity.transition('u1','u2',action==='approve'?'reject':'approve');
-  expect((await f.confirm(pending.operation_ref)).status).toBe('stale');
+  const stale=await f.confirm(pending.operation_ref);
+  expect(stale.status).toBe('stale');
+  expect(stale.summary).toContain('bob');
+  expect(stale.summary).not.toContain('待审批');
   expect(identity.user('u2')?.membership_status).toBe(action==='approve'?'rejected':'active');
   expect(identity.all("SELECT * FROM company_member_events WHERE user_id='u2'")).toHaveLength(1);
 });
