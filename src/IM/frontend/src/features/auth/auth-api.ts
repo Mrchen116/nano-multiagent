@@ -247,6 +247,18 @@ export function createMemberResetLink(userId: string): Promise<{ reset_url: stri
   return sendAuthed(identityRequests.createMemberResetLink(userId));
 }
 
+export function listProtectedInvites() {
+  return sendAuthed(identityRequests.protectedInvites());
+}
+
+export function claimProtectedInvite(id: string) {
+  return sendAuthed(identityRequests.claimProtectedInvite(id));
+}
+
+export function revokeProtectedInvite(id: string) {
+  return sendAuthed(identityRequests.revokeProtectedInvite(id));
+}
+
 export function listInvites(): Promise<{ invites: InviteCodeItem[] }> {
   return sendAuthed(identityRequests.invites());
 }

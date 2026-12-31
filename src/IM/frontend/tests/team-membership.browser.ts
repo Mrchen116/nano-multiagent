@@ -98,7 +98,23 @@ try {
   await planner.waitFor();
   assert.equal(await planner.locator('.chat-avatar-status').count(), 0);
 
+  const onlyOwner = app.im.identity.createProtectedInvite(admin.user.id, {maxUses:1,expiresInHours:24,note:'Design team'}, origin);
+  const path = '/im/v1/company/protected-invites/' + onlyOwner.id;
+  // Keep this isolated credential out of the host clipboard.
+  await manager.addInitScript({content: `
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => {window.copiedInvite = value;}}});
+  `});
   await manager.goto(origin + '/settings/company');
+  await manager.getByText('Design team', {exact:true}).waitFor();
+  assert.equal(await manager.evaluate(() => (window as any).copiedInvite), undefined);
+  assert.equal(await manager.getByTestId('company-invite-primary-ticket').count(), 0);
+  await act(manager, 'Claim and copy', path + '/claim');
+  await manager.waitForFunction(() => !!(window as any).copiedInvite);
+  const copied = await manager.evaluate(() => (window as any).copiedInvite);
+  assert.ok(copied === app.im.identity.claimProtectedInvite(admin.user.id, onlyOwner.id, app.im.publicUrl).invite_url);
+  assert.equal(await manager.getByText(copied, {exact:true}).count(), 0);
+  await act(manager, 'Revoke', path + '/revoke');
+  await manager.getByRole('button', {name:'Claim and copy'}).waitFor({state:'detached'});
   const row = manager.locator('.company-member-row').filter({hasText:'New Applicant'});
   await row.getByRole('button',{name:'Suspend member'}).click();
   await act(manager,'Confirm suspension',memberPath + '/suspend');

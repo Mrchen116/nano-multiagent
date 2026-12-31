@@ -221,6 +221,28 @@ struct IMMemberResetLinkReply: Decodable, Sendable, IMHTTPReply {
     let expires_at: String
 }
 
+struct IMProtectedInvite: Decodable, Sendable, Identifiable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.identityRevokeProtectedInvite]
+    let id: String
+    let note: String
+    let created_at: String
+    let status: String
+    let expires_at: String?
+    let max_uses: Int?
+    let use_count: Int
+    let can_claim: Bool
+}
+
+struct IMProtectedInviteList: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.identityProtectedInvites]
+    let invites: [IMProtectedInvite]
+}
+
+struct IMProtectedInviteClaim: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.identityClaimProtectedInvite]
+    let invite_url: String
+}
+
 struct IMInviteCodeItem: Codable, Sendable, Equatable, Identifiable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.identityCreateInvite, .identityRevokeInvite]
     let id: String

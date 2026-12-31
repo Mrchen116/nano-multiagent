@@ -1,0 +1,145 @@
+import {expect,it,vi} from 'vitest';
+import {PaOperations} from '../src/pa-operations.js';
+import {personalFixture} from './personal-fixture.js';
+
+function fixture() {
+  const f = personalFixture();
+  const {db,ctx} = f;
+  db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden"]');
+  db.prepare("UPDATE users SET password_hash='test-sign-in' WHERE id IN ('u1','u2')").run();
+  ctx.publicUrl = 'https://im.example.test';
+  const operations = new PaOperations(f.service);
+  const owner = ctx.identity.user('u1')!;
+  const msg = ctx.messaging.insertMessage('chat','u1','user','Manage the team',[],'manage','completed');
+  const call = (args:Record<string,unknown>) => f.service.handle(f.principal,'pa.operation',{...f.args,...args});
+  let index=0;
+  const ask = (operation:string,args:Record<string,unknown>) => call({action:'request',operation,args,
+    request_key:'admin-'+(++index),source_message_id:msg.id});
+  const query = (operation:string,args={}) => call({action:'query',operation,args});
+  const confirm = (ref:string) => operations.decide(owner,ref,{revision:1,decision:'confirm'});
+  return {...f,ask,query,confirm,owner,operations};
+}
+
+it('queries only visible administration metadata and rechecks the owner’s current role',async()=>{
+  const f=fixture();
+  const {ctx}=f;
+  const invite=ctx.identity.createInvite('u1',{},ctx.publicUrl);
+  expect(await f.query('team.overview')).toMatchObject({active_member_count:2});
+  expect(await f.query('team.storage')).toHaveProperty('service.limit_bytes');
+  expect(await f.query('team.usage')).toEqual({available:false});
+  expect(JSON.stringify(await f.query('team.invites'))).not.toContain(invite.code);
+  expect(await f.query('team.members',{status:'active'})).toMatchObject({members:[{username:'alice'},{username:'bob'}]});
+  f.db.prepare("UPDATE users SET is_company_admin=0 WHERE id='u1'").run();
+  await expect(f.query('team.members')).rejects.toBeDefined();
+  await expect(f.ask('team.settings',{name:'no'})).rejects.toBeDefined();
+});
+
+it('applies only requested fields and freezes an entire mixed change until owner approval',async()=>{
+  const f=fixture();
+  const {identity}=f.ctx;
+  expect(await f.ask('team.settings',{welcome_note:'Welcome'})).toMatchObject({status:'completed'});
+  const pending=await f.ask('team.settings',{name:'New team',open_join_enabled:true,open_join_max_members:3});
+  expect(pending.status).toBe('pending');
+  expect(identity.teamSettings().name).not.toBe('New team');
+  expect((await f.confirm(pending.operation_ref)).status).toBe('completed');
+  expect(identity.teamSettings()).toMatchObject({name:'New team',welcome_note:'Welcome',open_join_enabled:true});
+  expect((await f.ask('team.settings',{open_join_max_members:2})).status).toBe('completed');
+  const more=await f.ask('team.settings',{open_join_max_members:null});
+  expect(more.status).toBe('pending');
+  identity.updateTeamSettings(f.owner,{name:'Meanwhile'});
+  expect((await f.confirm(more.operation_ref)).status).toBe('stale');
+  expect((await f.ask('team.settings',{open_join_enabled:false})).status).toBe('completed');
+  expect(identity.publicAdmissionState().admission_mode).toBe('approval_required');
+  await expect(f.ask('team.settings',{name:'Mixed',secret:'no'})).rejects.toBeDefined();
+});
+
+it('requires a duration and max uses, and protects the original invitation independently of the PA',async()=>{
+  const f=fixture();
+  const {identity}=f.ctx;
+  await expect(f.ask('team.invite',{expires_in_hours:2})).rejects.toBeDefined();
+  for (const args of [{expires_in_hours:169,max_uses:1},{expires_in_hours:1,max_uses:null}]) {
+    expect((await f.ask('team.invite',args)).status).toBe('pending');
+  }
+  expect(identity.protectedInvites('u1')).toHaveLength(0);
+  const short=await f.ask('team.invite',{expires_in_hours:168,max_uses:2,note:'QA'});
+  expect(short.status).toBe('completed');
+  const [created]=identity.protectedInvites('u1');
+  const code=identity.get("SELECT code FROM auth_invite_codes WHERE id=?",created!.id)!.code;
+  expect(JSON.stringify(short)).not.toContain(code);
+  expect(JSON.stringify(await f.query('team.invites'))).not.toContain(code);
+  expect(identity.listInvites(f.ctx.publicUrl)).toHaveLength(0);
+  expect(identity.claimProtectedInvite('u1',created!.id,f.ctx.publicUrl).invite_url).toContain(code);
+  expect(()=>identity.claimProtectedInvite('u2',created!.id,f.ctx.publicUrl)).toThrow();
+  for (const patch of ['use_count=2','use_count=0,expires_at=1']) {
+    identity.run('UPDATE auth_invite_codes SET '+patch+' WHERE id=?',created!.id);
+    expect(()=>identity.claimProtectedInvite('u1',created!.id,f.ctx.publicUrl)).toThrow();
+  }
+  identity.run("UPDATE auth_invite_codes SET expires_at=NULL WHERE id=?",created!.id);
+  const revoke=await f.ask('team.revoke_invite',{invite_id:created!.id});
+  expect(revoke.status).toBe('completed');
+  expect(JSON.stringify(revoke)).not.toContain(code);
+  identity.run("DELETE FROM pa_policies WHERE binding_id='binding'");
+  identity.run("DELETE FROM personal_agent_bindings WHERE binding_id='binding'");
+  expect(identity.listInvites(f.ctx.publicUrl)).toHaveLength(0);
+});
+
+it('shows actual suspension consequences and revokes access once after approval', async()=>{
+  const f=fixture();
+  const {identity,gateway}=f.ctx;
+  gateway.closeUser=vi.fn(async()=>{});
+  gateway.revokeOwner=vi.fn(async()=>{});
+  identity.run("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('n2','o2','Other','online')");
+  identity.run("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('n2','o2',2)");
+  const action=await f.ask('team.suspend',{user_id:'u2'});
+  expect(action.status).toBe('pending');
+  const card=f.operations.view(f.owner,action.operation_ref);
+  expect(card.summary).toContain('bob');
+  expect(card.impact).toContain('登录');
+  expect(card.impact).toContain('助手');
+  expect(card.impact).toContain('1 台电脑');
+  expect(identity.user('u2')?.membership_status).toBe('active');
+  await f.confirm(action.operation_ref);
+  expect(identity.user('u2')?.membership_status).toBe('suspended');
+  await expect(f.confirm(action.operation_ref)).rejects.toBeDefined();
+  expect(gateway.closeUser).toHaveBeenCalledTimes(1);
+  expect(gateway.revokeOwner).toHaveBeenCalledTimes(1);
+  expect(gateway.revokeOwner).toHaveBeenCalledWith('o2');
+  expect(identity.get("SELECT node_epoch FROM node_binding_state WHERE node_id='n2'")!.node_epoch).toBe(3);
+});
+
+it.each(['approve','reject'])('requires a live pending account for %s and stops after concurrent handling',async action=>{
+  const f=fixture();
+  const {identity}=f.ctx;
+  identity.run("UPDATE users SET membership_status='pending',is_company_admin=0 WHERE id='u2'");
+  const pending=await f.ask('team.'+action,{user_id:'u2'});
+  expect(pending.status).toBe('pending');
+  expect(identity.pendingRequestCount()).toBe(1);
+  identity.transition('u1','u2',action==='approve'?'reject':'approve');
+  expect((await f.confirm(pending.operation_ref)).status).toBe('stale');
+  expect(identity.user('u2')?.membership_status).toBe(action==='approve'?'rejected':'active');
+  expect(identity.all("SELECT * FROM company_member_events WHERE user_id='u2'")).toHaveLength(1);
+});
+
+it('rejects an owner suspension, extra data in queries and widening a Solo team', async()=>{
+  const f=fixture();
+  const {identity}=f.ctx;
+  identity.initializeCompany('u1');
+  await expect(f.ask('team.suspend',{user_id:'u1'})).rejects.toBeDefined();
+  await expect(f.query('team.members',{user_id:'u1',action:'approve'})).rejects.toBeDefined();
+  await expect(f.ask('team.members',{})).rejects.toBeDefined();
+  f.ctx.soloMode=true;
+  f.ctx.publicUrl='http://127.0.0.1:8021';
+  await expect(f.ask('team.invite',{max_uses:2,expires_in_hours:24})).rejects.toBeDefined();
+});
+
+it('distinguishes a suspended membership from an unconfirmed live disconnection',async()=>{
+  const f=fixture();
+  f.ctx.gateway.closeUser=vi.fn(()=>{throw new Error('offline');});
+  f.ctx.gateway.revokeOwner=vi.fn();
+  const request=await f.ask('team.suspend',{user_id:'u2'});
+  const card=await f.confirm(request.operation_ref);
+  expect(f.ctx.identity.user('u2')?.membership_status).toBe('suspended');
+  expect(card.status).toBe('unknown');
+  expect(card.impact).toContain('已停用');
+  expect(card.actions).toEqual([]);
+});
