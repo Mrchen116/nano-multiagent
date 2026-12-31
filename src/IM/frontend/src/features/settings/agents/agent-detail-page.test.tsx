@@ -863,21 +863,23 @@ describe("agent behavior settings", () => {
     renderDetailPage();
     const name = await screen.findByDisplayValue("Core Planner");
     await user.type(name, " draft");
+    const manage = screen.getByRole("button", {name:"Manage Core Planner"});
+    const dialogButton = (name: string) => within(screen.getByRole("dialog")).getByRole("button", {name});
     const openRestart = async () => {
-      await user.click(screen.getByRole("button", {name:"Manage Core Planner"}));
-      await user.click(screen.getByRole("button", {name:"Restart assistant"}));
+      await user.click(manage);
+      await user.click(dialogButton("Restart assistant"));
     };
     await openRestart();
     expect(screen.getByRole("dialog")).toHaveTextContent(/interrupt/i);
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:"Cancel"}));
+    await user.click(dialogButton("Cancel"));
     expect(apiMocks.restart).not.toHaveBeenCalled();
     let complete!: (value: unknown) => void;
     apiMocks.restart.mockReturnValueOnce(new Promise(done => { complete = done; }));
     await openRestart();
-    await user.click(screen.getByRole("button", {name:"Confirm restart"}));
+    await user.click(dialogButton("Confirm restart"));
     expect(await screen.findByText("Restarting assistant…")).toBeVisible();
-    await user.click(screen.getByRole("button", {name:"Manage Core Planner"}));
-    expect(screen.getByRole("button", {name:"Restart assistant"})).toBeDisabled();
+    await user.click(manage);
+    expect(dialogButton("Restart assistant")).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(apiMocks.restart).toHaveBeenCalledExactlyOnceWith("agent-core-1");
     await act(async () => complete({ok:true, resumed:true}));
@@ -891,7 +893,7 @@ describe("agent behavior settings", () => {
       if (result instanceof Error) apiMocks.restart.mockRejectedValueOnce(result);
       else apiMocks.restart.mockResolvedValueOnce(result);
       await openRestart();
-      await user.click(screen.getByRole("button", {name:"Confirm restart"}));
+      await user.click(dialogButton("Confirm restart"));
       expect(await screen.findByText(message)).toBeVisible();
     }
     expect(name).toHaveValue("Core Planner draft");
