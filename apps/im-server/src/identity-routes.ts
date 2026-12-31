@@ -21,8 +21,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
 import { body, params, query, rateLimitSource as source } from "./context.js";
-import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
-import { captureDynamicGroupTitles } from "./conversation-name.js";
+import {formatAccountProfile, updateAccount} from "./account-settings.js";
 import {
   IdentityError,
   bearer,
@@ -68,29 +67,6 @@ function parseProvider(raw: unknown): OAuthProviderName {
 }
 const browser = (request: FastifyRequest) =>
   request.headers[browserSessionHeader.name.toLowerCase()] === browserSessionHeader.value;
-
-/** Format an authenticated human user's `/im/v1/me` account payload. */
-export function formatAccountProfile(user: User) {
-  return Object.fromEntries(
-    [
-      "id",
-      "username",
-      "display_name",
-      ...(user.signature ? ["signature"] : []),
-      "owner_id",
-      "owned_node_ids",
-      "default_entry_node_id",
-      "locale",
-      "created_at",
-      "avatar_version",
-      "email",
-      "email_verified",
-      "has_password",
-    ]
-      .map((key) => [key, key === "avatar_version" || key === "email" ? (user[key] ?? null) : user[key]])
-      .concat([["user_id", user.id]]),
-  );
-}
 
 /** Register identity routes with the existing JSON and browser Cookie transports. */
 export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
@@ -1006,36 +982,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...jsonRouteOptions(settingsHttp.updateAccount),
     handler: async (request) => {
       const user = identity.authenticateRequest(request);
-      const input = settingsHttp.updateAccount.bodySchema.safeParse(body(request));
-      if (!input.success)
-        throw new IdentityError(422, String(input.error.issues[0]?.path[0] ?? 'profile') + ' has invalid length or type');
-      const payload = input.data, displayName = string(payload, "display_name", 1);
-      if (!displayName.trim()) throw new IdentityError(400, "display_name must be non-empty");
-      const defaultNode =
-        payload.default_entry_node_id == null
-          ? null
-          : string(payload, "default_entry_node_id").trim() || null;
-      if (defaultNode && !user.owned_node_ids.includes(defaultNode))
-        throw new IdentityError(400, "default_entry_node_id not owned by user");
-      const locale =
-        payload.locale == null ? user.locale : string(payload, "locale", 0, 8).trim() || user.locale;
-      const signature = payload.signature === undefined ? user.signature : payload.signature || null;
-      const publishContacts = signature !== user.signature
-        ? captureContactChanges(ctx, {memberId:user.id}) : undefined;
-      const publishDynamicTitles = displayName !== user.display_name
-        ? captureDynamicGroupTitles(ctx, { userId: user.id }) : undefined;
-      identity.run(
-        `UPDATE users SET display_name=?,default_entry_node_id=CASE WHEN ? THEN default_entry_node_id ELSE ? END,
-          locale=?,signature=? WHERE id=?`,
-        displayName, Number(payload.default_entry_node_id === undefined), defaultNode, locale, signature, user.id,
-      );
-      publishContacts?.();
-      const updated = identity.user(user.id)!;
-      if (displayName !== user.display_name) {
-        broadcastUserProfileUpdated(ctx, updated);
-        publishDynamicTitles?.();
-      }
-      return formatAccountProfile(updated);
+      return updateAccount(ctx, user, body(request));
     },
   });
 

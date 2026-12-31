@@ -1,3 +1,4 @@
+import {readPolicies,updatePolicies} from './account-settings.js';
 import {signatureView} from './agent-signatures.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
@@ -5,7 +6,7 @@ import { jsonRouteOptions } from './json-response.js';
 import {allowlistOptions, modelOptions, featureOptions, cachedNodeCreationCapabilities, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
-import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
+import {bearer, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
@@ -755,27 +756,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       });
     return settingsSectionDisplay('usage', p, {usage:r});
   }});
-  app.route({...jsonRouteOptions(settingsHttp.policies), handler: async (req) => {
-    const u = await user(req);
-    ctx.identity.requireSpace(u, "company:default");
-    const { singleton_key: _key, ...result } = one(
-      ctx.db,
-      "SELECT * FROM settings_policies LIMIT 1",
-    )!;
-    return result;
-  }});
-  app.route({...jsonRouteOptions(settingsHttp.updatePolicies), handler: async (req) => {
-    const u = await user(req);
-    requireCompanyAdmin(u);
-    ctx.identity.requireSpace(u, "company:default");
-    const parsed = settingsHttp.updatePolicies.bodySchema.safeParse(req.body);
-    if (!parsed.success || !parsed.data.default_model.trim()) fail(422, "Invalid settings policy");
-    const b = parsed.data, fields = Object.keys(b) as (keyof typeof b)[];
-    ctx.db
-      .prepare(`UPDATE settings_policies SET ${fields.map((k) => `${k}=?`).join(",")}`)
-      .run(...fields.map((k) => b[k]));
-    return Object.fromEntries(fields.map((k) => [k, b[k]]));
-  }});
+  app.route({...jsonRouteOptions(settingsHttp.policies), handler: async req => readPolicies(ctx, await user(req))});
+  app.route({...jsonRouteOptions(settingsHttp.updatePolicies), handler: async req => updatePolicies(ctx, await user(req), req.body)});
   registerTaskGraphRoutes(app, ctx);
   registerChannelRoutes(app, ctx);
 }
