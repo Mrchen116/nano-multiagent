@@ -180,6 +180,10 @@ it('projects the exact frozen disclosure and complete audience without backend g
   policy:{revision:12,excluded_conversation_ids:[]},sources:[{conversation_id:'old-read-chat',allowed:true}],recipient_risks:[],external_destination:null,
   payload:{content:text,attachments:[],attachment_snapshots:[]}};
  const original=JSON.stringify(frozen);
+ const receipt={decided_by:'owner',decision:'confirm',operation_ref:'ref',revision:2,source_message_id:'owner-direct',conversation_id:'group'};
+ const withCard={...frozen,payload:{...frozen.payload,owner_card_source:'owner-direct',owner_decision:receipt}};
+ expect(personalReviewAction(withCard)).not.toHaveProperty('owner_decision');
+ expect(personalReviewAction({...withCard,owner_decision:receipt})).toMatchObject({owner_decision:receipt});
  expect(personalReviewAction(frozen)).toEqual({tool:'send_message',arguments:{target:'group',text},audience:{name:'Development',type:'group',channel:'web',members:[
   {id:'owner',name:'Owner',type:'user',is_owner:true},{id:'p',name:'P',type:'agent'},{id:'q',name:'Q',type:'agent'},{id:'e',name:'E',type:'agent'}]}});
  expect(JSON.stringify(frozen)).toBe(original);

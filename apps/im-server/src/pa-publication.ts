@@ -41,6 +41,8 @@ export function requirePublicationDecision(pa:PersonalAgents,b:Row,op:Row,ref:st
   requirePaTool(pa,b,'crewden');
   const snapshot=JSON.parse(row.snapshot_json);
   if(snapshot.digest!==op.payload_digest||(snapshot.verdict&&snapshot.verdict!==op.verdict_ref)||snapshot.audience!==op.audience_json)fail(409,'publication_changed');
+  return {decision:'confirm',decided_by:b.owner_user_id,operation_ref:row.id,revision:row.revision,
+    source_message_id:row.source_id,conversation_id:op.conversation_id};
 }
 
 export function publicationResult(pa:PersonalAgents,op:Row,state:string){

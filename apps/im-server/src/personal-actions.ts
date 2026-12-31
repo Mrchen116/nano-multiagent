@@ -613,12 +613,12 @@ export class PersonalActions {
     const b=this.pa.authority(principal,args);
     if(args.decision_ref){
       const op=this.operation(b,args.proposal_ref);
-      requirePublicationDecision(this.pa,b,op,args.decision_ref);
+      const decision=requirePublicationDecision(this.pa,b,op,args.decision_ref);
       if(op.state!=='prepared')fail(409,'review_already_settled');
       try{
         this.validate(b,op);
         const proposal=this.project(op);
-        proposal.evidence.owner_confirmed=true;
+        proposal.evidence.owner_decision=decision;
         return proposal;
       }catch(error){
         publicationResult(this.pa,op,'not_sent');

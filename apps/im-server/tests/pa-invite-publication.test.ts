@@ -105,7 +105,7 @@ it.each(['allow','deny'])('after the owner click independently reviews the same 
  await ops.decide(f.owner,pending.operation_ref,{revision:1,decision:'confirm'});
  expect(f.service.observations(f.principal,f.args).approved_deliveries).toEqual([{...refs,verdict_ref:null}]);
  const ready=await prepare();
- expect(ready.evidence.owner_confirmed).toBe(true);
+ expect(ready.evidence.owner_decision).toMatchObject({decision:'confirm',decided_by:'u1',operation_ref:pending.operation_ref,source_message_id:source.id,conversation_id:'peer'});
  expect(ready.payload_digest).toBe(original.payload_digest);
  expect(JSON.stringify(ready)).not.toContain(f.code);
  const approval=f.service.actions.review(f.principal,{...f.args,...refs,payload_digest:ready.payload_digest,
