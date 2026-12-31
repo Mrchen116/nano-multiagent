@@ -1,5 +1,5 @@
 # Exercise Crewden-Desktop-Setup-x64.exe per-user installation, seed extraction,
-# bundled official Node 24.22.1, and DSH readiness with stripped PATH.
+# bundled official Node 24.22.3, and DSH readiness with stripped PATH.
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '../../..')
 
@@ -110,7 +110,7 @@ try {
     if (!(Test-Path $bundledNode)) { throw "Unpacked bundled node.exe missing at $bundledNode" }
 
     $nodeVer = (& $bundledNode -v).Trim()
-    if ($nodeVer -ne 'v24.22.1') { throw "Expected bundled Node v24.22.1, got $nodeVer" }
+    if ($nodeVer -ne 'v24.22.3') { throw "Expected bundled Node v24.22.3, got $nodeVer" }
 
     & $bundledNode "$versionRoot\apps\node\lib\cli.js" --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Bundled Node CLI failed --help' }

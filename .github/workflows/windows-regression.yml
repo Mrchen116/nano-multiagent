@@ -33,7 +33,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: npm --prefix src/IM/frontend ci
@@ -61,7 +61,7 @@ jobs:
           package_json_file: ${{ env.CHECKOUT }}/package.json
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
           cache-dependency-path: ${{ env.CHECKOUT }}/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable

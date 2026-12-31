@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble Crewden.app (macOS arm64) with seeded Node 24.22.1 runtime/app archives and build Crewden-Desktop-arm64.dmg."""
+"""Assemble Crewden.app (macOS arm64) with seeded Node runtime/app archives and build Crewden-Desktop-arm64.dmg."""
 
 from __future__ import annotations
 

@@ -98,7 +98,7 @@ pub fn resolve_active_ui_bundle(
     resolve_active_bundle(paths, im_origin, dev_repo_root)
 }
 
-/// Resolve the active version bundle (UI + Node 24.22.1 + `apps/node/lib/cli.js`) for `im_origin`.
+/// Resolve the active version bundle (UI + Node + `apps/node/lib/cli.js`) for `im_origin`.
 pub fn resolve_active_bundle(
     paths: &DesktopPaths,
     im_origin: &str,
@@ -186,14 +186,16 @@ fn resolve_dev_node_binary(repo_root: &Path) -> Result<PathBuf, String> {
             return Ok(p);
         }
     }
-    let cached_mac = repo_root
-        .join(".cache/desktop-archives/node-v24.22.1-darwin-arm64/bin/node");
-    if cached_mac.is_file() {
-        return Ok(cached_mac);
-    }
-    let cached_win = repo_root.join(".cache/desktop-archives/node-v24.22.1-win-x64/node.exe");
-    if cached_win.is_file() {
-        return Ok(cached_win);
+    let version = include_str!("../../../../packaging/node-version").trim();
+    let cache = repo_root.join(".cache/desktop-archives");
+    for name in [
+        format!("node-v{version}-darwin-arm64/bin/node"),
+        format!("node-v{version}-win-x64/node.exe"),
+    ] {
+        let cached = cache.join(name);
+        if cached.is_file() {
+            return Ok(cached);
+        }
     }
     for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "node"] {
         let p = PathBuf::from(candidate);
