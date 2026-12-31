@@ -647,7 +647,7 @@ export class NodeConfiguration {
     return this.serialize(async () => {
       const agent = this.value.agents.find(item => item.agent_id === agentId);
       if (!agent || normalizeKnowledge(agent.knowledge).memoryMode === 'legacy') return null;
-      return canonicalPath(this.agentHome(agentId));
+      return this.agentHome(agentId);
     });
   }
 
@@ -666,7 +666,7 @@ export class NodeConfiguration {
   creationRoleHome(candidate: CanonicalAgentConfiguration): Promise<string | null> {
     return this.serialize(async () => {
       if (this.runtime(candidate).knowledge?.memoryMode === 'legacy' || !candidate.workspace_root) return null;
-      return canonicalPath(this.agentHome(candidate.agent_id));
+      return this.agentHome(candidate.agent_id);
     });
   }
 
