@@ -8,6 +8,7 @@ import type {
 } from '../../onboarding/onboarding-api';
 import { humanizeModelLabel, serviceMonogram } from './humanize-model-label';
 import { formatCatalogProviderName } from './model-service-editor';
+import { ModelReasoningHint, ModelReasoningSummary } from './model-reasoning-summary';
 
 export interface ConnectedModelServicesListProps {
   node: OnboardingNode;
@@ -110,8 +111,7 @@ export function ConnectedModelServicesList({
                 ? text('ChatGPT 订阅', 'ChatGPT subscription')
                 : service.source === 'custom'
                   ? text('自定义 API', 'Custom API')
-                  : catalog.find((p) => p.provider === service.source)?.display_name ||
-                    formatCatalogProviderName(service.source);
+                  : formatCatalogProviderName(service.source, catalog.find((p) => p.provider === service.source)?.display_name);
             return (
               <div className="model-service-row" key={service.provider}>
                 <div className="model-service-brand">
@@ -200,6 +200,9 @@ export function ConnectedModelServicesList({
                             <strong>{model.display_name}</strong>
                           )}
                           <code>{model.id}</code>
+                          {service.native && model.reasoning && (
+                            <ModelReasoningSummary reasoning={model.reasoning} text={text} />
+                          )}
                           {isGuardrailModel && (
                             <span
                               className="pa-guardrail-pill enabled"
@@ -213,6 +216,9 @@ export function ConnectedModelServicesList({
                       );
                     })}
                   </ul>
+                  {invOpen && service.native && service.models.some(model => model.reasoning?.kind === 'selectable') && (
+                    <ModelReasoningHint text={text} />
+                  )}
                 </div>
               </div>
             );

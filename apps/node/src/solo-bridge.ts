@@ -46,7 +46,7 @@ import { applyTeamWorkerRuntimesViaBridge } from './local-admin-bridge.js';
 import { connectionConfigPathForOrigin, LocalAdminHttpError } from './local-connection.js';
 import type { ModelConfiguration, ModelDefinition, ModelProtocol, ModelProvider } from './model-types.js';
 import { isPathWithinRoot } from './platform-io.js';
-import { providerProfiles } from './providers.js';
+import { DEEPSEEK_OFFICIAL, effectiveDshProvider, providerProfiles } from './providers.js';
 import type { RuntimePartitions } from './runtime-partitions.js';
 
 export type DshCredentialRecord =
@@ -150,9 +150,10 @@ function parseStoredCredentialRecord(raw: unknown): DshCredentialRecord | null {
   return null;
 }
 
-/** Read `"llm-pi-ai/<provider>"` records from a DSH `.credentials.yaml` file without exposing raw text on parse failure. */
+/** Read only configured model credentials, keyed by their DSH routes. */
 export async function readDshCredentialsRecords(
   credentialsPath: string,
+  providers?: readonly ModelProvider[],
 ): Promise<Record<string, DshCredentialRecord>> {
   let rawText = '';
   try {
@@ -163,22 +164,40 @@ export async function readDshCredentialsRecords(
   }
   if (!rawText.trim()) return {};
   const parsed = load(rawText);
-  if (!isRecord(parsed) || !isRecord(parsed.records)) return {};
+  if (!isRecord(parsed)) return {};
+  const records = isRecord(parsed.records) ? parsed.records : {};
   const out: Record<string, DshCredentialRecord> = {};
-  for (const [fullKey, entry] of Object.entries(parsed.records)) {
+  for (const [fullKey, entry] of Object.entries(records)) {
     if (!fullKey.startsWith(LLM_CREDENTIAL_PREFIX)) continue;
     const providerName = fullKey.slice(LLM_CREDENTIAL_PREFIX.length);
-    if (!providerName) continue;
+    if (!providerName || providerName === DEEPSEEK_OFFICIAL) continue;
     const record = parseStoredCredentialRecord(entry);
     if (record) out[providerName] = record;
   }
-  return out;
+  const ref = isRecord(parsed.refs) ? parsed.refs.DEEPSEEK_API_KEY : undefined;
+  if (typeof ref === 'string' && ref) out[DEEPSEEK_OFFICIAL] = { kind: 'api-key', key: ref };
+  if (!providers) return out;
+
+  const configured: Record<string, DshCredentialRecord> = {};
+  for (const provider of providers) {
+    const route = effectiveDshProvider(provider);
+    const record = out[route] ?? out[provider.name];
+    if (!record) continue;
+    if (route === DEEPSEEK_OFFICIAL) {
+      // A legacy API key can bridge an absent file ref. Environment references never follow it.
+      if (record.kind === 'api-key' && record.key) configured[route] = { kind: 'api-key', key: record.key };
+    } else {
+      configured[route] = record;
+    }
+  }
+  return configured;
 }
 
 /** Atomically merge bare-provider LLM credential records into a `0o600` DSH `.credentials.yaml` document. */
 export async function mergeWriteDshCredentialsRecords(
   credentialsPath: string,
   updates: Readonly<Record<string, DshCredentialRecord | null | undefined>>,
+  providers: readonly ModelProvider[] = [],
 ): Promise<void> {
   let existingDoc: Record<string, unknown> = {};
   try {
@@ -191,18 +210,22 @@ export async function mergeWriteDshCredentialsRecords(
   const records: Record<string, unknown> = isRecord(existingDoc.records)
     ? { ...existingDoc.records }
     : {};
+  const refs = isRecord(existingDoc.refs) ? { ...existingDoc.refs } : {};
   for (const [providerName, record] of Object.entries(updates)) {
-    if (!providerName || providerName.startsWith('__')) continue;
-    const fullKey = `${LLM_CREDENTIAL_PREFIX}${providerName}`;
-    if (record) {
-      records[fullKey] = record;
+    if (!record || !providerName || providerName.startsWith('__')) continue;
+    if (providerName === DEEPSEEK_OFFICIAL) {
+      if (record.kind !== 'api-key' || !record.key) continue;
+      refs.DEEPSEEK_API_KEY = record.key;
+      if (providers.some(p => p.name === 'deepseek' && effectiveDshProvider(p) === DEEPSEEK_OFFICIAL)) {
+        records[`${LLM_CREDENTIAL_PREFIX}deepseek`] = { kind: 'api-key', key: record.key };
+      }
+    } else {
+      records[`${LLM_CREDENTIAL_PREFIX}${providerName}`] = record;
     }
   }
   const nextDoc: Record<string, unknown> = {
     version: 1,
-    ...(isRecord(existingDoc.refs) && Object.keys(existingDoc.refs).length > 0
-      ? { refs: existingDoc.refs }
-      : {}),
+    ...(Object.keys(refs).length > 0 ? { refs } : {}),
     records,
   };
   await atomicPrivate(credentialsPath, dump(nextDoc, { noRefs: true }));
@@ -246,10 +269,13 @@ export function findMatchingTeamProvider(
   teamProviders: readonly ModelProvider[],
 ): ModelProvider | undefined {
   if (soloProvider.native) {
-    return teamProviders.find(candidate => candidate.name === soloProvider.name);
+    const route = effectiveDshProvider(soloProvider);
+    return teamProviders.find(candidate => candidate.native && effectiveDshProvider(candidate) === route &&
+      (route === DEEPSEEK_OFFICIAL || normalizeBaseUrl(candidate.base_url) === normalizeBaseUrl(soloProvider.base_url)));
   }
   return (
-    teamProviders.find(candidate => candidate.name === soloProvider.name) ??
+    teamProviders.find(candidate => !candidate.native && candidate.name === soloProvider.name &&
+      normalizeBaseUrl(candidate.base_url) === normalizeBaseUrl(soloProvider.base_url)) ??
     teamProviders.find(candidate => !candidate.native && isSameCustomService(candidate, soloProvider))
   );
 }
@@ -310,24 +336,30 @@ export function mergeImportedSoloModels(input: {
 
   for (const soloProvider of input.soloProviders) {
     const isNative = Boolean(soloProvider.native);
+    const route = effectiveDshProvider(soloProvider);
     const matched = findMatchingTeamProvider(soloProvider, nextProviders);
-    const targetName = matched ? matched.name : soloProvider.name;
+    // A Team proxy can already own the legacy name. Only the official route has an alternate name.
+    const targetName = matched?.name ?? (nextProviders.some(item => item.name === soloProvider.name) ? route : soloProvider.name);
+    if (!matched && nextProviders.some(item => item.name === targetName)) {
+      throw new LocalAdminHttpError(409, 'model_service_conflict', `团队已有不同地址的同名模型服务：${targetName}`);
+    }
+    const targetRoute = matched ? effectiveDshProvider(matched) : route;
     providerNameMap[soloProvider.name] = targetName;
 
     const rawRecord =
-      input.soloCredentials[soloProvider.name] ??
+      input.soloCredentials[route] ?? input.soloCredentials[soloProvider.name] ??
       (soloProvider.api_key ? { kind: 'api-key', key: soloProvider.api_key } : undefined);
     const isPlaceholderRecord = (rec: DshCredentialRecord | undefined) =>
       Boolean(rec && rec.kind === 'api-key' && rec.key === LOCAL_PROXY_PLACEHOLDER_KEY && !rec.env);
     const existingTeamHasCredential = Boolean(
       matched &&
-        (input.hasExistingTeamCredential?.(targetName) ||
+        (input.hasExistingTeamCredential?.(targetRoute) ||
           (matched.api_key && matched.api_key !== LOCAL_PROXY_PLACEHOLDER_KEY)),
     );
     if (rawRecord && (!isPlaceholderRecord(rawRecord) || !existingTeamHasCredential)) {
-      targetCredentials[targetName] = structuredClone(rawRecord);
+      targetCredentials[targetRoute] = structuredClone(rawRecord);
     } else if (!rawRecord && !isNative && !existingTeamHasCredential) {
-      targetCredentials[targetName] = { kind: 'api-key', key: LOCAL_PROXY_PLACEHOLDER_KEY };
+      targetCredentials[targetRoute] = { kind: 'api-key', key: LOCAL_PROXY_PLACEHOLDER_KEY };
     }
 
     let targetProvider = matched;
@@ -340,7 +372,7 @@ export function mergeImportedSoloModels(input: {
       delete targetProvider.api_key;
       nextProviders.push(targetProvider);
     }
-    const writtenCred = targetCredentials[targetName];
+    const writtenCred = targetCredentials[targetRoute];
     if (writtenCred) {
       if (isPlaceholderRecord(writtenCred)) {
         if (!matched) targetProvider.credential_stored = false;
@@ -357,11 +389,11 @@ export function mergeImportedSoloModels(input: {
     for (const soloModel of soloProvider.models) {
       const modelId = modelIdForProvider(soloModel, soloProvider.name);
       const desiredModelName =
-        isNative || targetName === soloProvider.name ? soloModel.name : `${targetName}/${modelId}`;
+        targetName === soloProvider.name ? soloModel.name : `${targetName}/${modelId}`;
       const existingModel = targetProvider.models.find(
         candidate =>
           candidate.name === desiredModelName ||
-          (!isNative && modelIdForProvider(candidate, targetName) === modelId),
+          ((!isNative || route === DEEPSEEK_OFFICIAL) && modelIdForProvider(candidate, targetName) === modelId),
       );
       let finalModelName = desiredModelName;
       if (existingModel) {
@@ -413,8 +445,8 @@ export function mergeImportedSoloModels(input: {
       currentDefaultProvider &&
       (currentDefaultProvider.credential_stored ||
         currentDefaultProvider.api_key ||
-        targetCredentials[currentDefaultProvider.name] ||
-        input.hasExistingTeamCredential?.(currentDefaultProvider.name)),
+        targetCredentials[effectiveDshProvider(currentDefaultProvider)] ||
+        input.hasExistingTeamCredential?.(effectiveDshProvider(currentDefaultProvider))),
   );
 
   let nextDefaultModel = currentDefault;
@@ -962,6 +994,7 @@ export async function inspectSoloAssets(
   const soloCredentials = soloValue.node.node_id
     ? await readDshCredentialsRecords(
         join(dshHomeForConfig(soloConfigPath, soloValue.node.node_id), '.credentials.yaml'),
+        soloValue.llm.providers,
       )
     : {};
   const teamProviders =
@@ -970,7 +1003,7 @@ export async function inspectSoloAssets(
   const modelServices: LocalAdminOutput<'inspect-solo-assets'>['model_services'] =
     soloValue.llm.providers.map(provider => {
       const isNative = Boolean(provider.native);
-      const { authKind, credentialReady } = classifyProviderAuth(provider, soloCredentials[provider.name]);
+      const { authKind, credentialReady } = classifyProviderAuth(provider, soloCredentials[effectiveDshProvider(provider)]);
       const matchedTeam = teamProviders.length
         ? findMatchingTeamProvider(provider, teamProviders)
         : undefined;
@@ -1059,6 +1092,7 @@ async function syncDiskPersonalPartitionCredentials(
   teamDshHome: string,
   teamConfig: NodeConfiguration,
   records: Readonly<Record<string, DshCredentialRecord>>,
+  providers: readonly ModelProvider[],
   skipActiveHomes?: ReadonlySet<string>,
 ): Promise<void> {
   const paRoot = join(teamDshHome, 'pa');
@@ -1081,7 +1115,7 @@ async function syncDiskPersonalPartitionCredentials(
   await Promise.all(
     [...targetDirs]
       .filter(dir => !skipActiveHomes?.has(dir))
-      .map(dir => mergeWriteDshCredentialsRecords(join(dir, '.credentials.yaml'), records)),
+      .map(dir => mergeWriteDshCredentialsRecords(join(dir, '.credentials.yaml'), records, providers)),
   );
 }
 
@@ -1106,6 +1140,7 @@ export async function importSoloModels(
   const soloCredentials = soloConfig.value.node.node_id
     ? await readDshCredentialsRecords(
         join(dshHomeForConfig(soloConfigPath, soloConfig.value.node.node_id), '.credentials.yaml'),
+        soloConfig.value.llm.providers,
       )
     : {};
 
@@ -1117,7 +1152,7 @@ export async function importSoloModels(
       if (!found) {
         throw new LocalAdminHttpError(404, 'solo_provider_not_found', `未在本机团队找到模型服务：${name}`);
       }
-      const { credentialReady } = classifyProviderAuth(found, soloCredentials[found.name]);
+      const { credentialReady } = classifyProviderAuth(found, soloCredentials[effectiveDshProvider(found)]);
       if (!credentialReady) {
         throw new LocalAdminHttpError(
           422,
@@ -1129,7 +1164,7 @@ export async function importSoloModels(
     });
   } else {
     selectedProviders = soloConfig.value.llm.providers.filter(
-      provider => classifyProviderAuth(provider, soloCredentials[provider.name]).credentialReady,
+      provider => classifyProviderAuth(provider, soloCredentials[effectiveDshProvider(provider)]).credentialReady,
     );
     if (selectedProviders.length === 0) {
       throw new LocalAdminHttpError(422, 'no_importable_models', '本机团队暂无可导入的模型服务');
@@ -1138,10 +1173,11 @@ export async function importSoloModels(
 
   const selectedCredentialsPayload: Record<string, unknown> = {};
   for (const provider of selectedProviders) {
+    const route = effectiveDshProvider(provider);
     const rec =
-      soloCredentials[provider.name] ??
+      soloCredentials[route] ??
       (provider.api_key ? { kind: 'api-key', key: provider.api_key } : undefined);
-    if (rec) selectedCredentialsPayload[provider.name] = rec;
+    if (rec) selectedCredentialsPayload[route] = rec;
   }
   if (soloConfig.value.llm.default_model) {
     selectedCredentialsPayload.__solo_default_model = soloConfig.value.llm.default_model;
@@ -1166,7 +1202,7 @@ export async function importSoloModels(
 
   const teamDshHome = dshHomeForConfig(teamConfig.path, teamConfig.value.node.node_id);
   const teamCredsPath = join(teamDshHome, '.credentials.yaml');
-  const existingTeamCreds = await readDshCredentialsRecords(teamCredsPath);
+  const existingTeamCreds = await readDshCredentialsRecords(teamCredsPath, teamConfig.value.llm.providers);
   const merged = mergeImportedSoloModels({
     teamLlm: teamConfig.value.llm,
     soloProviders: selectedProviders,
@@ -1179,8 +1215,8 @@ export async function importSoloModels(
     ...existingTeamCreds,
     ...merged.target_credentials,
   };
-  await mergeWriteDshCredentialsRecords(teamCredsPath, combinedCreds);
-  await syncDiskPersonalPartitionCredentials(teamDshHome, teamConfig, combinedCreds);
+  await mergeWriteDshCredentialsRecords(teamCredsPath, combinedCreds, merged.nextLlm.providers);
+  await syncDiskPersonalPartitionCredentials(teamDshHome, teamConfig, combinedCreds, merged.nextLlm.providers);
 
   const nextLlm: ModelConfiguration = {
     ...merged.nextLlm,
@@ -1240,11 +1276,8 @@ export function createDaemonModelImporter(deps: {
           })
         : { providers: providerProfiles(deps.configuration.value.llm).providers, records: {} };
 
-      const diskCreds = await readDshCredentialsRecords(join(deps.dshHome, '.credentials.yaml'));
-      const existingRecords: Record<string, DshCredentialRecord | null> = { ...prevSnapshot.records };
-      for (const [name, rec] of Object.entries(diskCreds)) {
-        if (!existingRecords[name]) existingRecords[name] = rec;
-      }
+      const diskCreds = await readDshCredentialsRecords(join(deps.dshHome, '.credentials.yaml'), deps.configuration.value.llm.providers);
+      const existingRecords: Record<string, DshCredentialRecord | null> = { ...diskCreds, ...prevSnapshot.records };
 
       const merged = mergeImportedSoloModels({
         teamLlm: deps.configuration.value.llm,
@@ -1299,12 +1332,14 @@ export function createDaemonModelImporter(deps: {
             await mergeWriteDshCredentialsRecords(
               join(deps.dshHome, '.credentials.yaml'),
               nonNullRecords,
+              merged.nextLlm.providers,
             );
           }
           await syncDiskPersonalPartitionCredentials(
             deps.dshHome,
             deps.configuration,
             nonNullRecords,
+            merged.nextLlm.providers,
             activeHomes,
           );
         },

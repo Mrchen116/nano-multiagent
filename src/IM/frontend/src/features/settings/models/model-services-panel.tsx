@@ -109,7 +109,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const statusTimedOut = statusFailed && isTimeoutError(status.error);
   const offline = nodeOffline || statusFailed;
   const catalog = (data?.catalog ?? []).filter(p => p.provider !== 'openai-codex');
-  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider));
+  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider || s.source === p.provider));
   const operation = data?.operation;
   const running = operation?.state === 'testing' || operation?.state === 'waiting';
   const authorization = subscriptionFeedback || operation?.state === 'waiting' || Boolean(operation?.url);

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentConfiguration } from "@nano/product-contracts";
-import { prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
+import { BUILTIN_MODEL_CATALOG } from "@nano/product-contracts/builtin-model-catalog";
+import { buildProviderPatches, prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
 import { NodeConfiguration } from "../src/configuration.js";
 import { providerProfiles } from "../src/providers.js";
 import { ModelSetup } from "../src/model-setup.js";
@@ -15,25 +16,38 @@ function registerEmptyTaskContext(client: RuntimeClient): void {
   client.rpc.handle("product.task_context.commit", () => ({confirmed:[]}));
 }
 
+async function submitAndCheckCompletion(client: RuntimeClient, sessionId: string, inputId: string, actorId: string, text: string) {
+  const ended = Promise.withResolvers<void>();
+  const unsubscribe = client.rpc.onNotification((method, value) => {
+    if (method === "session.event" && value.sessionId === sessionId && value.event.type === "turn/end") ended.resolve();
+  });
+  try {
+    await client.rpc.request("session.submit", {
+      sessionId, inputId, mode: "followup", content: [{ type: "text", text }],
+      source: { kind: "human", actorId, channel: "test", messageId: inputId },
+    });
+    await ended.promise;
+    expect(await client.rpc.request("session.lookup", { sessionId, inputId })).toMatchObject({ terminal: { kind: "completed" } });
+  } finally {
+    unsubscribe();
+  }
+}
+
 it("keeps built-in provider identity separate from the service label after cold initialization", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-provider-catalog-"));
   let client: RuntimeClient | undefined;
   try {
-    await prepareProfile(home, [{ id: "llm-pi-ai", config: { providers: {} } }]);
-    const catalog = async (providers: Record<string, unknown>) => {
-      client = new RuntimeClient({ home, cwd: home });
-      registerEmptyTaskContext(client);
-      await client.rpc.request("initialize", { protocol: 1, agents: [], bindings: [], providers });
-      const entries = await client.rpc.request("model.setup.catalog", {}) as Array<{ provider: string; display_name: string }>;
-      await client.shutdown(); client = undefined;
-      return entries.find(entry => entry.provider === "deepseek")!.display_name;
-    };
-    const original = await catalog({});
     const profile = providerProfiles({ default_model: "deepseek/deepseek-chat", providers: [{
       name: "deepseek", native: true, display_name: "My Research API",
       models: [{ name: "deepseek/deepseek-chat", id: "deepseek-chat" }],
     }] });
-    expect(await catalog(profile.providers)).toBe(original);
+    await prepareProfile(home, buildProviderPatches(profile.providers));
+    client = new RuntimeClient({ home, cwd: home, env: { DEEPSEEK_API_KEY: undefined } });
+    registerEmptyTaskContext(client);
+    await client.rpc.request("initialize", { protocol: 1, agents: [], bindings: [], providers: profile.providers });
+    // The zero-API settings page uses the generated catalog without a DSH launch.
+    expect(await client.rpc.request("model.setup.catalog", {})).toEqual(BUILTIN_MODEL_CATALOG);
+    await client.shutdown(); client = undefined;
   } finally {
     if (client) { client.process.kill("SIGKILL"); await client.exited; }
     await rm(home, { recursive: true, force: true });
@@ -88,19 +102,10 @@ it("keeps the remaining legacy service credential in the same live session after
     await client.rpc.request("session.ensure", {
       sessionId: "fixture", agentId: agent.agentId, revision: agent.revision, ownerId: "fixture", cwd: home,
     });
-    async function submit(inputId: string) {
-      await client!.rpc.request("session.submit", {
-        sessionId: "fixture", inputId, mode: "followup", content: [{ type: "text", text: "Reply READY" }],
-        source: { kind: "human", actorId: "fixture", channel: "test", messageId: inputId },
-      });
-      await expect.poll(async () => ((await client!.rpc.request("session.lookup", {
-        sessionId: "fixture", inputId,
-      })) as { terminal?: { kind: string } }).terminal?.kind).toBe("completed");
-    }
-    await submit("before");
+    await submitAndCheckCompletion(client, "fixture", "before", "fixture", "Reply READY");
     await setup.handle({ action: "remove", provider: "legacy-a", revision: config.modelRevision });
     await expect.poll(async () => (await setup!.handle({ action: "status" })).operation?.state).toBe("succeeded");
-    await submit("after");
+    await submitAndCheckCompletion(client, "fixture", "after", "fixture", "Reply READY");
     expect(authorization).toEqual(["Bearer fixture-key-B", "Bearer fixture-key-B"]);
   } finally {
     await setup?.stop();
@@ -262,29 +267,7 @@ describe("native Anthropic adapter", () => {
   it("sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter", async () => {
     try {
       for (const sessionId of sessions) {
-        await client.rpc.request("session.submit", {
-          sessionId,
-          inputId: sessionId,
-          mode: "followup",
-          content: [{ type: "text", text: "hello" }],
-          source: {
-            kind: "human",
-            actorId: "owner",
-            channel: "test",
-            messageId: sessionId,
-          },
-        });
-        await expect
-          .poll(
-            async () =>
-              (
-                (await client.rpc.request("session.lookup", {
-                  sessionId,
-                  inputId: sessionId,
-                })) as { terminal?: { kind: string } }
-              ).terminal?.kind,
-          )
-          .toBe("completed");
+        await submitAndCheckCompletion(client, sessionId, sessionId, "owner", "hello");
       }
       trace("provider requests completed");
       expect(bodies).toHaveLength(4);

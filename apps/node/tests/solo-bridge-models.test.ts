@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dump } from 'js-yaml';
+import { dump, load } from 'js-yaml';
 import { expect, it, vi } from 'vitest';
 import { NodeConfiguration } from '../src/configuration.js';
 import { LocalNodeBridge } from '../src/local-bridge.js';
@@ -168,6 +168,14 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
   let bridge: LocalNodeBridge | undefined;
   try {
     const activePaKey = 'personal:bind-live:1';
+    const solo = await NodeConfiguration.read(ctx.soloConfigPath);
+    solo.value.llm.providers.push({
+      name: 'deepseek', native: true, models: [{ name: 'deepseek/deepseek-flash', id: 'deepseek-flash' }],
+    });
+    await writeFile(ctx.soloConfigPath, dump(solo.value));
+    await mergeWriteDshCredentialsRecords(join(ctx.soloDshHome, '.credentials.yaml'), {
+      deepseek: { kind: 'api-key', key: 'legacy-api-key' },
+    });
     const inactivePaKey = 'personal:bind-cold:1';
     const inactivePaDir = join(ctx.teamDshHome, 'pa', Buffer.from(inactivePaKey).toString('base64url'));
     await mkdir(inactivePaDir, { recursive: true });
@@ -288,7 +296,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
         { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath },
       ),
       importSoloModels(
-        { providers: ['anthropic'] },
+        { providers: ['anthropic', 'deepseek'] },
         { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath },
       ),
     ]);
@@ -307,6 +315,10 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
       expect(synced.records['nano-team-proxy']).toEqual({ kind: 'api-key', key: 'nano-local-proxy' });
       expect(synced.providers['nano-team-proxy']?.apiKeyEnv).toBeUndefined();
       expect(synced.records.anthropic).toEqual({ kind: 'api-key', key: ctx.secretApiKey });
+      expect(synced.providers['deepseek-official']).toMatchObject({ legacyDeepSeek: true, models: [{ id: 'deepseek-flash' }] });
+      expect(synced.records['deepseek-official']).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
+      expect(synced.records.deepseek).toBeUndefined();
+      expect(synced).not.toHaveProperty('refs');
       expect(synced.records['openai-codex']).toMatchObject({ kind: 'grant' });
     }
 
@@ -317,6 +329,8 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
     expect(inactiveCreds['nano-team-keep']).toEqual({ kind: 'api-key', key: 'sk-team-keep-existing' });
     expect(inactiveCreds['nano-team-proxy']).toEqual({ kind: 'api-key', key: 'nano-local-proxy' });
     expect(inactiveCreds.anthropic).toEqual({ kind: 'api-key', key: ctx.secretApiKey });
+    expect(inactiveCreds['deepseek-official']).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
+    expect(inactiveCreds.deepseek).toEqual({ kind: 'api-key', key: 'legacy-api-key' });
   } finally {
     await bridge?.close();
     await rm(ctx.root, { recursive: true, force: true });
@@ -537,4 +551,71 @@ it('uses the selected Desktop Solo root when taking over a team on another drive
     vi.unstubAllEnvs();
     await rm(ctx.root, {recursive: true, force: true});
   }
+});
+
+it.each([
+  { source: 'deepseek', target: 'deepseek-official', ref: undefined, expected: 'legacy-secret' },
+  { source: 'deepseek-official', target: 'deepseek', ref: 'ref-secret', expected: 'ref-secret' },
+  { source: 'deepseek', target: 'deepseek', ref: 'preferred-ref', expected: 'preferred-ref' },
+])('merges $source into $target using the managed file key, preserving Team aliases and unrelated PA secrets', async ({ source, target, ref, expected }) => {
+  const ctx = await setupWorkspaceLayout();
+  const options = { ownerId: 'owner-alice', origin: 'https://team.example.com', configPath: ctx.teamConfigPath };
+  const provider = (name: string) => ({
+    name, native: true, credential_stored: true,
+    models: [{ name: name + '/deepseek-v4-pro', id: 'deepseek-v4-pro' }],
+  });
+  try {
+    const solo = await NodeConfiguration.read(ctx.soloConfigPath);
+    solo.value.llm = { default_model: source + '/deepseek-v4-pro', providers: [provider(source)] };
+    await writeFile(ctx.soloConfigPath, dump(solo.value));
+    await writeFile(join(ctx.soloDshHome, '.credentials.yaml'), dump({
+      version: 1, refs: { DEEPSEEK_API_KEY: ref, UNRELATED: 'solo-private' },
+      records: { 'llm-pi-ai/deepseek': { kind: 'api-key', key: 'legacy-secret' } },
+    }));
+    await writeFile(ctx.teamConfigPath, dump({
+      node: { node_id: 'node-team', user_id: 'owner-alice' }, im_service: { url: options.origin, token: 'team-token' },
+      agents: [], llm: { default_model: target + '/deepseek-v4-pro', providers: [provider(target)] },
+    }));
+    const pa = join(ctx.teamDshHome, 'pa', 'inactive');
+    await mkdir(pa, { recursive: true });
+    await writeFile(join(pa, '.credentials.yaml'), dump({
+      version: 1, refs: { UNRELATED: 'pa-private' },
+      records: { 'llm-pi-ai/deepseek': { kind: 'api-key', key: 'preexisting' } },
+    }));
+    const inspected = await inspectSoloAssets(options);
+    expect(inspected.model_services).toMatchObject([{ credential_ready: true, matched_team_provider_name: target, already_on_team_node: true }]);
+    const result = await importSoloModels({ providers: [source] }, options);
+    expect(result.model_name_map[source + '/deepseek-v4-pro']).toBe(target + '/deepseek-v4-pro');
+    expect((await NodeConfiguration.read(ctx.teamConfigPath)).value.llm.providers).toEqual([provider(target)]);
+    for (const dir of [ctx.teamDshHome, pa]) {
+      const yaml = await readFile(join(dir, '.credentials.yaml'), 'utf8');
+      const { refs, records } = load(yaml) as any;
+      expect(refs.DEEPSEEK_API_KEY).toBe(expected);
+      expect(yaml).not.toContain('solo-private');
+      if (dir === pa) expect(refs.UNRELATED).toBe('pa-private');
+      expect(records['llm-pi-ai/deepseek-official']).toBeUndefined();
+      if (target === 'deepseek') expect(records['llm-pi-ai/deepseek'].key).toBe(expected);
+      else if (dir === pa) expect(records['llm-pi-ai/deepseek'].key).toBe('preexisting');
+    }
+  } finally {
+    await rm(ctx.root, { recursive: true, force: true });
+  }
+});
+
+it('imports a legacy official Solo service alongside a same-named Team proxy without merging either service or key', () => {
+  const service = { name: 'deepseek', native: true, models: [{ name: 'deepseek/deepseek-flash', id: 'deepseek-flash' }] };
+  const proxy = { ...service, base_url: 'https://proxy.test/v1' };
+  const merged = mergeImportedSoloModels({
+    teamLlm: { default_model: 'deepseek/deepseek-flash', providers: [proxy] },
+    soloProviders: [service], soloCredentials: { deepseek: { kind: 'api-key', key: 'direct-key' } },
+    hasExistingTeamCredential: name => name === 'deepseek',
+  });
+  expect(merged.nextLlm.providers[0]).toEqual(proxy);
+  expect(merged.nextLlm.providers[1]?.name).toBe('deepseek-official');
+  expect(merged.target_credentials).toEqual({ 'deepseek-official': { kind: 'api-key', key: 'direct-key' } });
+  expect(merged.model_name_map['deepseek/deepseek-flash']).toBe('deepseek-official/deepseek-flash');
+  expect(() => mergeImportedSoloModels({
+    teamLlm: { default_model: '', providers: [service] },
+    soloProviders: [proxy], soloCredentials: { deepseek: { kind: 'api-key', key: 'proxy-key' } },
+  })).toThrow(/deepseek/i);
 });

@@ -229,7 +229,7 @@ it('projects custom reasoning_efforts and runtime catalog model_reasoning fallba
       provider: 'custom-anth',
       display_name: 'claude-4',
       provider_display_name: 'custom-anth',
-      reasoning: { kind: 'selectable', default: 'high', levels: ['off', 'low', 'high'] },
+      reasoning: { kind: 'selectable', default: 'off', levels: ['off', 'low', 'high'] },
     },
   ]);
   expect(projected.commands.find(c => c.name === 'effort')?.description).toContain('low, medium, high');

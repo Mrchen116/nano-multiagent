@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { CatalogProvider, ServiceModel } from '../../onboarding/onboarding-api';
 import { humanizeModelLabel } from './humanize-model-label';
 import { ModelIdCombobox, ModelSelect } from './model-select';
+import { ModelReasoningHint, ModelReasoningSummary } from './model-reasoning-summary';
 import {
   GEMINI_REASONING_EFFORT_LEVELS,
   type EditableServiceModel,
@@ -64,6 +65,7 @@ export function CompactModelRow({
   disabled,
   prefix,
   provider,
+  reasoning,
   takenModelIds = [],
   offeredLevels,
   idError = null,
@@ -91,6 +93,7 @@ export function CompactModelRow({
   disabled: boolean;
   prefix: string;
   provider?: CatalogProvider;
+  reasoning?: ServiceModel['reasoning'];
   takenModelIds?: readonly string[];
   offeredLevels: readonly ReasoningEffortLevel[];
   idError?: string | null;
@@ -306,6 +309,12 @@ export function CompactModelRow({
               />
               {text('支持图片输入', 'Supports image input')}
             </label>
+            {!custom && trimmedId && (
+              <div className="model-reasoning">
+                <ModelReasoningSummary reasoning={reasoning} text={text} />
+                {reasoning?.kind === 'selectable' && <ModelReasoningHint text={text} />}
+              </div>
+            )}
             {custom && (
               <div
                 className="model-reasoning"

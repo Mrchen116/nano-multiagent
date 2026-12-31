@@ -8,7 +8,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { ModelSetupError, type ModelConfiguration } from './model-types.js';
 import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
-import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
+import { defaultReasoning, effectiveDshProvider, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
 import { resolveEffectiveGuardrailReviewer, resolveGuardrailStatus } from './guardrail-service.js';
 import type {
@@ -394,8 +394,8 @@ export class NodeConfiguration {
     const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
-    const effort = agent.reasoning_effort || defaultReasoning(selected);
-    const resolvedReasoning = resolveModelReasoning(selected);
+    const resolvedReasoning = resolveModelReasoning(selected, provider);
+    const effort = agent.reasoning_effort || (resolvedReasoning?.kind === 'selectable' ? resolvedReasoning.default : undefined);
     if (agent.reasoning_effort && resolvedReasoning?.kind === 'fixed') {
       throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
     }
@@ -409,21 +409,21 @@ export class NodeConfiguration {
     if (this.value.llm.tool_approval_model) {
       const reviewer = this.value.llm.providers.find(provider => provider.models.some(model => model.name === this.value.llm.tool_approval_model));
       if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${this.value.llm.tool_approval_model}`);
-      approval.reviewer = { provider: reviewer.name, model: reviewer.models.find(model => model.name === this.value.llm.tool_approval_model)!.id ?? this.value.llm.tool_approval_model };
+      approval.reviewer = { provider: effectiveDshProvider(reviewer), model: reviewer.models.find(model => model.name === this.value.llm.tool_approval_model)!.id ?? this.value.llm.tool_approval_model };
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
     return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
-      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
+      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: effectiveDshProvider(provider), model: selected.id ?? model,
       ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
       modelFallbacks: (canonical.model_fallbacks ?? []).map(model => {
         const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
         if (!provider) throw new Error(`No configured provider for fallback ${model}`);
         const selected = provider.models.find(candidate => candidate.name === model)!;
-        const effort = defaultReasoning(selected);
-        return { provider: provider.name, model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
+        const effort = defaultReasoning(selected, provider);
+        return { provider: effectiveDshProvider(provider), model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
       }),
       features: {dreaming:true,...canonical.features}, collaborationScope: canonical.collaboration_scope,
       workflow: {sizeGuideline: String(this.value.agents.find(item=>item.agent_id===agent.agent_id)?.workflow_size_guideline ?? 'medium')},
@@ -467,7 +467,7 @@ export class NodeConfiguration {
         );
       }
       const dshModelsByName = new Map(
-        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, model] as const)),
+        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, { provider, model }] as const)),
       );
       const catalogByRuntime = new Map((workerCatalog ?? []).map(item => [item.runtime, item]));
       for (const [runtime, modelPolicy] of Object.entries(candidate.worker_policy.runtime_models ?? {}) as [WorkerRuntime, NonNullable<AgentWorkerPolicy['runtime_models']>[WorkerRuntime]][]) {
@@ -484,8 +484,8 @@ export class NodeConfiguration {
           if (modelPolicy.reasoning_effort) {
             const targetDshName = modelPolicy.default_model || candidate.default_model || this.value.llm.default_model;
             const targetModel = dshModelsByName.get(targetDshName);
-            const supported = targetModel ? supportedReasoningLevels(targetModel) : undefined;
-            if (supported && supported.length > 0 && !supported.includes(modelPolicy.reasoning_effort)) {
+            const supported = targetModel ? supportedReasoningLevels(targetModel.model, targetModel.provider) : undefined;
+            if (supported && !supported.includes(modelPolicy.reasoning_effort)) {
               throw Object.assign(
                 new Error(`Unsupported reasoning effort "${modelPolicy.reasoning_effort}" for DSH model ${targetDshName}`),
                 { error_code: 'invalid_agent_config' },
@@ -901,7 +901,7 @@ export class NodeConfiguration {
         const provider = this.value.llm.providers.find(p => p.models.some(m => m.name === nextApproval));
         const matched = provider?.models.find(m => m.name === nextApproval);
         if (provider && matched) {
-          approvalReviewer = { provider: provider.name, model: matched.id ?? matched.name };
+          approvalReviewer = { provider: effectiveDshProvider(provider), model: matched.id ?? matched.name };
         }
       }
 

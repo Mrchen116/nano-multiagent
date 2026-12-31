@@ -19,7 +19,7 @@ export function allocateModelRowKey(): string {
   return `mrow-${nextModelRowKeySeq}`;
 }
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning'> {
   /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
   row_key?: string;
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
@@ -31,6 +31,8 @@ export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
 export interface ServiceDraft {
   revision: string; provider?: string; source: string; display_name: string; protocol?: ModelProtocol;
   base_url: string; api_key: string; credential_stored: boolean; models: EditableServiceModel[];
+  /** Keep the saved capability tied to the model ID and out of editable request fields. */
+  savedReasoning?: ReadonlyMap<string, ServiceModel['reasoning']>;
 }
 
 export function protocolBaseUrlPlaceholder(protocol?: ModelProtocol): string {
@@ -125,7 +127,8 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   return {
     revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
-    models: service.models.map(({ name: _name, ...model }) => ({
+    savedReasoning: new Map(service.models.map(model => [model.id, model.reasoning])),
+    models: service.models.map(({ name: _name, reasoning: _reasoning, ...model }) => ({
       ...model,
       row_key: allocateModelRowKey(),
       reasoning_rows: rowsFromMap(model.reasoning_efforts),
@@ -139,6 +142,7 @@ const KNOWN_PROVIDER_BRAND_NAMES: Readonly<Record<string, string>> = {
   'openai-codex': 'ChatGPT',
   anthropic: 'Anthropic',
   deepseek: 'DeepSeek',
+  'deepseek-official': 'DeepSeek',
   google: 'Google Gemini',
   'google-vertex': 'Google Vertex AI',
   openrouter: 'OpenRouter',
@@ -631,7 +635,7 @@ export function ModelServiceEditor({
         {legacyHint && <> {legacyHint}</>}
       </small>
     </div>
-    {!firstRun && !custom && (
+    {!firstRun && !custom && draft.source !== 'deepseek-official' && (
       <div className="model-advanced-disclosure">
         <button
           type="button"
@@ -699,6 +703,7 @@ export function ModelServiceEditor({
         disabled={disabled}
         prefix={prefix}
         provider={provider}
+        reasoning={draft.savedReasoning?.get(trimmedId) ?? provider?.models.find(item => item.id === trimmedId)?.reasoning}
         takenModelIds={takenModelIds}
         offeredLevels={offeredLevels}
         idError={idError}
@@ -740,7 +745,7 @@ export function ModelServiceEditor({
             </h3>
             <p className="model-hint">
               {draft.models.length > 1
-                ? text('点击任一模型即可展开调整名称、上下文窗口与推理等级。', 'Click any model to expand and adjust its display name, context window, or reasoning levels.')
+                ? text('展开模型可调整名称和上下文窗口，查看模型能力。', 'Expand a model to edit its name and context window or view its capabilities.')
                 : text('填写服务提供的模型 ID；显示名称只影响界面展示。', 'Use the upstream model ID. Display names only change its UI label.')}
             </p>
           </div>

@@ -3,6 +3,46 @@ import Testing
 @testable import NanoIM
 
 struct ModelServiceContractsTests {
+    @MainActor @Test func builtInReasoningIsReadOnlyAndOldDeepSeekUsesTheReportedSource() throws {
+        let raw = #"""
+        {"revision":"r1","services":[{"provider":"deepseek","source":"deepseek-official","display_name":"Direct",
+          "native":true,"credential_stored":true,"models":[{"id":"v4-pro",
+          "reasoning":{"kind":"selectable","default":"high","levels":["off","low","high","max"]}}]}],
+          "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[
+            {"id":"auto","reasoning":{"kind":"fixed"}},{"id":"legacy"}]}]}
+        """#
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
+        state.status = status
+        #expect(state.availableCatalog.isEmpty)
+        var draft = ModelServiceDraft(service: status.services[0], revision: status.revision)
+        #expect(draft.payload.provider == "deepseek")
+        #expect(draft.payload.source == "deepseek-official")
+        #expect(!draft.allowsURLOverride)
+        AppLocaleOverride.$current.withValue("zh") {
+            #expect(draft.models[0].reasoningSummary == "推理强度 · 关闭 / 低 / 高（默认） / 最高")
+        }
+        AppLocaleOverride.$current.withValue("en") {
+            #expect(draft.models[0].reasoningSummary == "Reasoning · Off / Low / High (default) / Maximum")
+        }
+        let body = try JSONEncoder().encode(draft.payload)
+        #expect(!String(decoding: body, as: UTF8.self).contains("reasoning"))
+        let catalog = status.catalog[0]
+        #expect(catalog.models[0].draft.reasoning?.kind == "fixed")
+        #expect(catalog.models[1].draft.reasoning == nil)
+        draft.models[0].editID("auto", catalog: catalog)
+        #expect(draft.models[0].reasoning?.kind == "fixed")
+        draft.models[0].editID("manual", catalog: catalog)
+        #expect(draft.models[0].reasoning == nil)
+
+        let proxy = raw.replacingOccurrences(of: #""source":"deepseek-official""#, with: #""source":"deepseek","base_url":"https://proxy.example/v1""#)
+        state.status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(proxy.utf8))
+        #expect(state.availableCatalog.map(\.provider) == ["deepseek-official"])
+        state.open(try #require(state.status?.services.first))
+        #expect(state.draft?.allowsURLOverride == true)
+        #expect(state.draft?.payload.base_url == "https://proxy.example/v1")
+    }
+
     @Test func malformedCapabilitiesDoNotSubmitNewKey() async throws {
         let origin = URL(string: "https://\(UUID().uuidString).example.test")!
         let transport = ModelServiceTestTransport(responses: [try snapshotData(revision: "r1")], authConfig: "{}")

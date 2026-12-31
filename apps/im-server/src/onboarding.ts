@@ -1,6 +1,7 @@
 import { credentialTarget, requireLegacySecrets } from './node-secrets.js';
 import { usageNodeMeta } from './usage-facts.js';
 import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { readonlyModelReasoning } from '@nano/product-contracts/node-rpc';
 import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { all, body, fail, one, params, type ImContext, type Row } from './context.js';
@@ -25,6 +26,11 @@ function sanitizeReasoningEfforts(value: unknown): Record<string, string | null>
 }
 
 function setupStatus(value: Row) {
+  const reasoning = (model: Row) => {
+    if (!model.reasoning) return {};
+    const parsed = readonlyModelReasoning.safeParse(model.reasoning);
+    return parsed.success ? { reasoning: parsed.data } : {};
+  };
   const error = (item: Row) => ({
     ...fields(item, ['code', 'message', 'http_status', 'failed_model']),
     ...(Array.isArray(item.dependencies) ? { dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name'])) } : {}),
@@ -40,12 +46,19 @@ function setupStatus(value: Row) {
         const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
         return {
           ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...reasoning(m),
           ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
         };
       }),
     })),
     models: (value.models ?? []).map((m: Row) => fields(m, ['provider', 'model', 'display_name'])),
-    catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
+    catalog: (value.catalog ?? []).map((p: Row) => ({
+      provider: p.provider, display_name: p.display_name ?? p.provider,
+      models: (p.models ?? []).map((m: Row) => ({
+        ...fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities']),
+        ...reasoning(m),
+      })),
+    })),
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
     ...(value.guardrail !== undefined ? { guardrail: value.guardrail } : {}),

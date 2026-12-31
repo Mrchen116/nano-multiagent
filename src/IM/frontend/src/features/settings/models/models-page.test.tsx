@@ -36,6 +36,15 @@ const snapshot: SetupStatus = {
   revision: 'r1', services: [service], models: [{ provider: service.provider, model: 'custom-team/shared' }], default_model: 'custom-team/shared', workspace_base: '/workspaces',
   catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat', contextWindow: 128000, maxTokens: 8192, inputModalities: ['text']}]}, {provider: 'openai-codex', display_name: 'Codex subscription', models: [{id: 'codex-model'}]}],
 };
+const deepSeekReasoning = { kind: 'selectable' as const, levels: ['off', 'low', 'high', 'max'], default: 'high' };
+const deepSeekCatalog = {
+  provider: 'deepseek-official', display_name: 'deepseek-official',
+  models: [{ id: 'v4-pro', reasoning: deepSeekReasoning }, { id: 'auto', reasoning: { kind: 'fixed' as const } }],
+};
+const oldDeepSeek = {
+  provider: 'deepseek', source: 'deepseek-official', native: true, display_name: 'Direct', credential_stored: true,
+  models: [{ id: 'v4-pro', reasoning: deepSeekReasoning }],
+};
 function mount(cache = createTestQueryClient({ queries: { gcTime: 0 } })) {
   const router = createMemoryRouter([{path: '/settings/models', element: <ModelsPage />}], { initialEntries: ['/settings/models'] });
   render(withDataRouter(cache, router));
@@ -126,6 +135,65 @@ it('asks for a replacement key before checking a service on another origin', asy
   await userEvent.click(screen.getByRole('button', {name:'Save changes'}));
   expect(await screen.findByText(/Enter the API key for the new address/)).toBeInTheDocument();
   expect(vi.mocked(setupNode).mock.calls.every(([,input]) => input.action === 'status')).toBe(true);
+});
+
+it('shows read-only reasoning on a legacy official service without sending it back or exposing a second direct connection', async () => {
+  const saved = { ...snapshot, services: [oldDeepSeek], catalog: [deepSeekCatalog] };
+  verifyThenSave(saved, 'r2');
+  mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  const summary = /Off \/ Low \/ High \(default\) \/ Maximum/;
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(screen.getByText(/\/effort/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Direct' }));
+  expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveTextContent('DeepSeek');
+  expect(screen.queryByText('Advanced settings')).toBeNull();
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(screen.getByText(/\/effort/)).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: 'Reasoning levels' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const sent = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
+  expect(sent).toMatchObject({ provider: 'deepseek', source: 'deepseek-official' });
+  expect(sent.models).toEqual([{ id: 'v4-pro' }]);
+  await userEvent.click(screen.getByRole('button', { name: '+ Add service' }));
+  expect(screen.getByRole('button', { name: 'Built-in provider' })).toBeDisabled();
+});
+
+it('keeps the old DeepSeek proxy editable and separates its models from the official catalog', async () => {
+  const proxy = { ...oldDeepSeek, source: 'deepseek', display_name: 'Proxy', base_url: 'https://proxy.example/v1', models: [{ id: 'v4-pro' }] };
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, services: [proxy], catalog: [deepSeekCatalog] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Proxy' }));
+  expect(screen.getByLabelText(/API URL override/)).toHaveValue(proxy.base_url);
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText(/\/effort/)).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await userEvent.click(screen.getByRole('button', { name: '+ Add service' }));
+  expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveTextContent('DeepSeek');
+  expect(screen.queryByText('Advanced settings')).toBeNull();
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText(/High \(default\)/)).toBeVisible();
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'auto');
+  expect(screen.getByText(/Fixed \(managed by the model\)/)).toBeVisible();
+  await userEvent.type(screen.getByLabelText('Model ID'), '-manual');
+  expect(screen.getByText(/No adjustable levels/)).toBeVisible();
+  expect(screen.queryByText(/\/effort/)).toBeNull();
+});
+
+it('shows the same Chinese reasoning levels as assistant settings and preserves service overrides', async () => {
+  setLanguage('zh');
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot, services: [oldDeepSeek],
+    catalog: [{ ...deepSeekCatalog, models: [{ id: 'v4-pro', reasoning: { kind: 'fixed' } }] }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '编辑 Direct' }));
+  await userEvent.click(screen.getByText('模型能力'));
+  expect(screen.getByText(/关闭 \/ 低 \/ 高（默认） \/ 最高/)).toBeVisible();
+  expect(screen.getByText(/助手设置.*\/effort/)).toBeVisible();
 });
 
 it('takes built-in API choices from the catalog and keeps subscription login separate', async () => {

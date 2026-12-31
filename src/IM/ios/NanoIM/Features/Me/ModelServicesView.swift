@@ -1,5 +1,10 @@
 import SwiftUI
 
+private var modelReasoningHint: String {
+    L("在「助手设置」中切换，或在聊天输入 /effort。",
+      "Use assistant settings or /effort in chat.")
+}
+
 /// Select one of the signed-in owner's computers before managing its model services.
 struct ModelServicesNodesView: View {
     let client: IMClient
@@ -289,6 +294,15 @@ struct ModelServicesView: View {
                                 }
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
+                                if service.native, model.reasoning != nil {
+                                    Text(model.reasoningSummary)
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if service.native, service.models.contains(where: { $0.reasoning?.kind == "selectable" }) {
+                                Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.horizontal, 14)
@@ -784,6 +798,13 @@ private struct ModelServiceEditorFields: View {
                                     .foregroundStyle(NanoTheme.accent)
                                 }
                             }
+                        } else if !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Divider()
+                            Text(model.reasoningSummary).fixedSize(horizontal: false, vertical: true)
+                            if model.reasoning?.kind == "selectable" {
+                                Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     .padding(.top, 8)
@@ -807,7 +828,7 @@ private struct ModelServiceEditorFields: View {
         }
         .buttonStyle(.crewdenSecondaryFull)
 
-        if draft.source != "custom" {
+        if draft.allowsURLOverride {
             CrewdenSection {
                 DisclosureGroup(L("高级设置", "Advanced settings")) {
                     CrewdenFieldRow(label: L("API 地址覆盖", "API URL override"), prompt: L("留空使用服务商默认地址", "Blank for provider default"), text: $draft.base_url, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true, keyboardType: .URL)

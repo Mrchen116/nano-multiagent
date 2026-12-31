@@ -1,6 +1,9 @@
+import { officialDeepSeek as DEEPSEEK_OFFICIAL, isOfficialDeepSeekEndpoint } from "@nano/dsh-integration/client";
 import type { NodeConfigurationFile } from "./configuration.js";
+import { BUILTIN_MODEL_CATALOG } from "@nano/product-contracts/builtin-model-catalog";
 import {
   REASONING_EFFORT_LEVELS,
+  type ModelProvider,
   type ReasoningEffortLevel,
   type ReasoningEffortsMap,
 } from "./model-types.js";
@@ -10,7 +13,7 @@ type Model =
 
 export interface RuntimeModelReasoningFallback {
   default?: string;
-  levels: string[];
+  levels: readonly string[];
 }
 
 export type ResolvedModelReasoningDescriptor =
@@ -19,16 +22,41 @@ export type ResolvedModelReasoningDescriptor =
       kind: "selectable";
       default: string;
       levels: string[];
-      wireEfforts?: ReasoningEffortsMap;
     };
 
 const LEVEL_SET = new Set<string>(REASONING_EFFORT_LEVELS);
+export { DEEPSEEK_OFFICIAL, isOfficialDeepSeekEndpoint };
 
-function pickDefaultLevel(levels: readonly string[], preferred?: string): string {
-  if (preferred && levels.includes(preferred)) return preferred;
+/** Translate a saved service reference to a DSH route without reclassifying third-party endpoints. */
+export function effectiveDshProvider(provider: ModelProvider): string {
+  if (provider.name === DEEPSEEK_OFFICIAL && (!provider.native || !isOfficialDeepSeekEndpoint(provider.base_url))) {
+    throw new Error("deepseek-official is reserved for the official DeepSeek endpoint");
+  }
+  return provider.native && provider.name === "deepseek" && isOfficialDeepSeekEndpoint(provider.base_url)
+    ? DEEPSEEK_OFFICIAL : provider.name;
+}
+
+/** Identify historical auto-detected values stored in the same field as hand-written overrides. */
+export function isLegacyDeepSeekProbe(model: Model, route: string | undefined): boolean {
+  if (route !== DEEPSEEK_OFFICIAL || typeof model.reasoning !== "object") return false;
+  const id = model.id ?? model.name;
+  const levels = model.reasoning.levels?.join(",");
+  return (id === "deepseek-v4-pro" && levels === "off,high,max") ||
+    (id === "deepseek-flash" && levels === "off,low,high,max");
+}
+
+function pickDefaultLevel(levels: readonly string[], declared?: string, fallback?: string): string {
+  if (declared) {
+    if (levels.includes(declared)) return declared;
+    if (declared === "none" && levels.includes("off")) return "off";
+    throw new Error(`Unsupported default reasoning effort: ${declared}`);
+  }
+  if (fallback && levels.includes(fallback)) return fallback;
+  if (levels.includes("off")) return "off";
+  if (levels.includes("none")) return "none";
   if (levels.includes("medium")) return "medium";
   if (levels.includes("high")) return "high";
-  return levels.find((level) => level !== "off" && level !== "none") ?? levels[0]!;
+  return levels[0]!;
 }
 
 function orderedLevelsFromEfforts(efforts: ReasoningEffortsMap): ReasoningEffortLevel[] {
@@ -60,6 +88,7 @@ export function projectReasoningEfforts(model: Model): ReasoningEffortsMap | und
 /** Resolve unified reasoning metadata from explicit node config or DSH runtime fallback. */
 export function resolveModelReasoning(
   model: Model,
+  provider?: ModelProvider,
   runtimeFallback?: RuntimeModelReasoningFallback,
 ): ResolvedModelReasoningDescriptor | undefined {
   if (model.reasoning_efforts && Object.keys(model.reasoning_efforts).length > 0) {
@@ -71,68 +100,50 @@ export function resolveModelReasoning(
         kind: "selectable",
         default: pickDefaultLevel(levels, explicitDefault),
         levels,
-        wireEfforts: model.reasoning_efforts,
       };
     }
   }
   if (model.reasoning === "fixed") {
     return { kind: "fixed" };
   }
-  if (typeof model.reasoning === "object" && model.reasoning.levels?.length) {
-    const levels = [...model.reasoning.levels];
-    return {
-      kind: "selectable",
-      default: pickDefaultLevel(levels, model.reasoning.default),
-      levels,
-    };
-  }
-  if (model.extra_request_body?.thinking) {
+  const route = provider?.native ? effectiveDshProvider(provider) : undefined;
+  const declared = typeof model.reasoning === "object" && !isLegacyDeepSeekProbe(model, route)
+    ? model.reasoning : undefined;
+  if (!declared?.levels?.length && model.extra_request_body?.thinking) {
     return { kind: "selectable", default: "high", levels: ["high"] };
   }
-  if (runtimeFallback?.levels.length) {
-    const levels = [...runtimeFallback.levels];
-    return {
-      kind: "selectable",
-      default: pickDefaultLevel(levels, runtimeFallback.default),
-      levels,
-    };
-  }
-  return undefined;
+  const fallback = runtimeFallback ?? (route && route !== "deepseek"
+    ? BUILTIN_MODEL_CATALOG.find(entry => entry.provider === route)?.models.find(entry => entry.id === (model.id ?? model.name))?.reasoning
+    : undefined);
+  const levels = declared?.levels?.length ? declared.levels : fallback?.levels;
+  if (!levels?.length) return undefined;
+  return { kind: "selectable", default: pickDefaultLevel(levels, declared?.default, fallback?.default), levels: [...levels] };
 }
 
-/** Return supported reasoning effort levels for a node-configured model when declared. */
+/** Return undefined for undeclared abilities and an empty list for explicitly fixed reasoning. */
 export function supportedReasoningLevels(
   model: Model,
+  provider?: ModelProvider,
   runtimeFallback?: RuntimeModelReasoningFallback,
 ): string[] | undefined {
-  const resolved = resolveModelReasoning(model, runtimeFallback);
-  return resolved?.kind === "selectable" && resolved.levels.length > 0
-    ? [...resolved.levels]
-    : undefined;
+  const resolved = resolveModelReasoning(model, provider, runtimeFallback);
+  return resolved?.kind === "selectable" ? resolved.levels : resolved ? [] : undefined;
 }
 
-/** Select an explicit native effort when declared as default on the model config. */
+/** Send the exact default advertised in the model selector. */
 export function defaultReasoning(
   model: Model,
+  provider?: ModelProvider,
   runtimeFallback?: RuntimeModelReasoningFallback,
 ): string | undefined {
-  if (typeof model.reasoning === "object" && model.reasoning.default) {
-    return model.reasoning.default;
-  }
-  if (
-    model.extra_request_body?.thinking &&
-    (model.extra_request_body.thinking as { type?: string }).type === "adaptive"
-  ) {
-    return "high";
-  }
-  return runtimeFallback?.default;
+  const resolved = resolveModelReasoning(model, provider, runtimeFallback);
+  return resolved?.kind === "selectable" ? resolved.default : undefined;
 }
 
 function nativeModel(
   model: Model,
   anthropic: boolean,
   isNative: boolean,
-  providerName: string,
 ) {
   const extra = model.extra_request_body;
   if (
@@ -152,7 +163,7 @@ function nativeModel(
     for (const level of orderedLevelsFromEfforts(model.reasoning_efforts)) {
       reasoningEfforts[level] = model.reasoning_efforts[level]!;
     }
-  } else if (!isNative || providerName === "openai-codex" || extra?.thinking) {
+  } else if (!isNative || extra?.thinking) {
     const levels =
       typeof model.reasoning === "object"
         ? model.reasoning.levels
@@ -163,7 +174,7 @@ function nativeModel(
       reasoningEfforts = Object.fromEntries(
         levels.map((level) => [
           level === "none" ? "off" : level,
-          level === "none" ? null : level,
+          level === "none" || level === "off" ? null : level,
         ]),
       ) as ReasoningEffortsMap;
     }
@@ -183,19 +194,28 @@ function nativeModel(
   };
 }
 
-/** Map the node's existing proxy routes into the native pi-ai provider catalog. */
+/** Keep selected DSH routes distinct from user-facing provider and model references. */
 export function providerProfiles(config: NodeConfigurationFile["llm"]) {
   const providers: Record<string, unknown> = {};
   const env: NodeJS.ProcessEnv = {};
   for (const provider of config.providers) {
+    const route = effectiveDshProvider(provider);
+    if (route === DEEPSEEK_OFFICIAL) {
+      providers[route] = {
+        models: provider.models.map(model => ({ id: model.id ?? model.name })),
+        ...(provider.name === "deepseek" && { legacyDeepSeek: true }),
+      };
+      continue;
+    }
     if (provider.native) {
+      const protocol = provider.protocol ?? (provider.name === "deepseek" ? "openai-completions" : undefined);
       providers[provider.name] = {
         // Product labels belong to this service; the built-in catalog retains its provider identity.
         ...(provider.name === "openai-codex" ? { headers: { version: "0.169.1" } } : {}),
         ...(provider.base_url ? { baseURL: provider.base_url } : {}),
-        ...(provider.protocol ? { api: provider.protocol } : {}),
+        ...(protocol ? { api: protocol } : {}),
         models: provider.models.map((model) =>
-          nativeModel(model, provider.protocol === "anthropic-messages", true, provider.name),
+          nativeModel(model, protocol === "anthropic-messages", true),
         ),
       };
       continue;
@@ -222,7 +242,7 @@ export function providerProfiles(config: NodeConfigurationFile["llm"]) {
       defaultInput: ["text", "image"],
       ...(env[credential] ? { apiKeyEnv: credential } : {}),
       models: provider.models.map((model) =>
-        nativeModel(model, protocol === "anthropic-messages", false, provider.name),
+        nativeModel(model, protocol === "anthropic-messages", false),
       ),
     };
   }

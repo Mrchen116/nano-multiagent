@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { selectMainRuntime } from '@nano/product-contracts/worker-runtimes';
 import { NodeConfiguration } from '../src/configuration.js';
+import { projectCapabilities } from '../src/capabilities.js';
 import { ModelSetup } from '../src/model-setup.js';
 import { ModelSetupError } from '../src/model-types.js';
 import { providerProfiles } from '../src/providers.js';
@@ -225,6 +226,14 @@ it('persists custom reasoning_efforts, toggles off via null while preserving fix
     skills_selection_mode: 'explicit_denylist',
   }).reasoningEffort).toBe('high');
 
+  expect(f.probe.mock.calls[0]?.[0].reasoning_efforts).toEqual({ 'claude-custom': 'off' });
+  expect(f.config.runtime({ agent_id: 'a1', workspace_root: f.home }).reasoningEffort).toBe('off');
+  expect((await f.setup.handle({action: 'status'})).services[0]?.models[0]?.reasoning).toEqual({
+    kind: 'selectable', levels: ['off', 'low', 'high'], default: 'off',
+  });
+  provider.models[0]!.reasoning = { default: 'medium' };
+  expect(() => f.config.runtime({ agent_id: 'a1', workspace_root: f.home })).toThrow(/reasoning effort/);
+  delete provider.models[0]!.reasoning;
   // Turning reasoning off explicitly via null removes reasoning_efforts on save.
   await f.save({
     provider: provider.name,
@@ -317,6 +326,7 @@ it('allows keyless Gemini custom APIs consistently with other protocols while en
   const geminiProvider = f.config.value.llm.providers.find(p => p.base_url === 'https://generativelanguage.googleapis.com/v1beta')!;
   const geminiProfile = (providerProfiles({ default_model: '', providers: [geminiProvider] }).providers as Record<string, any>)[geminiProvider.name]!;
   expect(geminiProfile.api).toBe('google-generative-ai');
+  expect(f.config.runtime({ agent_id: 'gemini', workspace_root: f.home, default_model: geminiProvider.models[0]!.name }).reasoningEffort).toBe('medium');
   expect(geminiProfile.apiKey).toBeUndefined();
   expect(geminiProfile.models?.[0]?.compat).toBeUndefined();
 }));
@@ -600,4 +610,160 @@ it('does not call model.setup.cancel on runtime when cancelling custom API probe
     base_url: 'http://10.0.2.2:18082/v1',
   });
   expect(discoverRes.error?.code).toBe('verifier_unavailable');
+}));
+
+const official = 'deepseek-official';
+const pro = 'deepseek-v4-pro';
+const flash = 'deepseek-flash';
+const officialReasoning = { levels: ['off', 'low', 'high', 'max'], default: 'high' };
+
+it('uses current official capabilities on cold start without mutating previous service or Agent references', async () => fixture(async f => {
+  const legacy = { name: 'deepseek', native: true, base_url: 'https://api.deepseek.com/v1/', models: [
+    { name: 'legacy-pro', id: pro, reasoning: { levels: ['off', 'high', 'max'] } },
+    { name: 'legacy-flash', id: flash, reasoning: { levels: ['off', 'low', 'high', 'max'] } },
+  ] };
+  f.config.value.llm = { default_model: 'legacy-pro', tool_approval_model: 'legacy-flash', providers: [legacy] };
+  const initial = structuredClone(f.config.value.llm);
+  expect(providerProfiles(initial).providers).toEqual({
+    [official]: { legacyDeepSeek: true, models: [{ id: pro }, { id: flash }] },
+  });
+  const draft = { agent_id: 'a', workspace_root: f.home, model_fallbacks: ['legacy-flash'] };
+  const runtime = f.config.runtime(draft);
+  expect(runtime).toMatchObject({
+    provider: official, model: pro, reasoningEffort: 'high',
+    modelFallbacks: [{ provider: official, model: flash, reasoningEffort: 'high' }],
+    approval: { reviewer: { provider: official, model: flash } },
+  });
+  expect(f.config.effectiveGuardrailReviewer()).toEqual({ provider: official, model: flash });
+  for (const reasoning_effort of officialReasoning.levels) {
+    expect(f.config.runtime({ ...draft, reasoning_effort }).reasoningEffort).toBe(reasoning_effort);
+  }
+  expect(() => f.config.runtime({ ...draft, reasoning_effort: 'medium' })).toThrow(/Unsupported reasoning/);
+  const configured = { kind: 'selectable', ...officialReasoning };
+  const status = await f.setup.handle({ action: 'status' });
+  expect(f.runtime.request).not.toHaveBeenCalled();
+  expect(status.services[0]).toMatchObject({ provider: 'deepseek', source: official, models: [
+    { name: 'legacy-pro', reasoning: configured }, { name: 'legacy-flash', reasoning: configured },
+  ] });
+  expect(status.catalog.find(item => item.provider === official)?.models.find(item => item.id === pro)?.reasoning).toEqual(configured);
+  const caps = projectCapabilities({ tools: [], skills: [] }, f.config.value, runtime);
+  expect(caps.commands.find(item => item.name === 'effort')?.description).toContain('off, low, high, max');
+  expect(caps.models[0]).toMatchObject({ provider: 'deepseek', name: 'legacy-pro', reasoning: configured });
+  expect(registeredDshModelDescriptors(f.config.value)[0]).toMatchObject({
+    name: 'legacy-pro', provider: official, reasoningEffort: 'high', reasoningEfforts: officialReasoning.levels,
+  });
+  await expect(f.config.resolve({
+    ...draft, work_mode: 'global', features: { task_graph: false }, worker_policy: {
+      allowed_runtimes: ['dsh'], default_runtime: 'dsh',
+      runtime_models: { dsh: { default_model: 'legacy-pro', reasoning_effort: 'low' } },
+    },
+  }, true)).resolves.toMatchObject({ worker_policy: { runtime_models: { dsh: { reasoning_effort: 'low' } } } });
+  expect(f.config.value.llm).toEqual(initial);
+  expect((await f.config.persistRuntimeSettings({ tool_approval_model: 'legacy-pro' })).approvalReviewer).toEqual({ provider: official, model: pro });
+}));
+
+it('keeps manual capability overrides and never projects the official model onto a proxy or custom API', async () => fixture(async f => {
+  const models = [{ name: 'local-pro', id: pro }];
+  const providers = [
+    { name: 'deepseek', native: true, base_url: 'https://proxy.test/v1', models },
+    { name: official, native: true, models: [
+      { name: 'direct-pro', id: pro, reasoning: 'fixed' },
+      { name: 'direct-flash', id: flash, reasoning: { default: 'low', levels: ['low', 'high'] } },
+    ] },
+    { name: 'custom', native: false, base_url: 'https://api.deepseek.com/v1', models: [{ name: 'custom-pro', id: pro }] },
+  ];
+  f.config.value.llm = { default_model: 'local-pro', providers };
+  const profiles = providerProfiles(f.config.value.llm).providers;
+  expect(profiles.deepseek).toMatchObject({ baseURL: 'https://proxy.test/v1', api: 'openai-completions' });
+  expect(profiles[official]).toEqual({ models: [{ id: pro }, { id: flash }] });
+  const status = await f.setup.handle({ action: 'status' });
+  expect(status.services[0]?.source).toBe('deepseek');
+  expect(status.services[0]?.models[0]?.reasoning).toBeUndefined();
+  expect(status.services[1]?.models.map(item => item.reasoning)).toEqual([
+    { kind: 'fixed' }, { kind: 'selectable', levels: ['low', 'high'], default: 'low' },
+  ]);
+  expect(status.services[2]?.models[0]?.reasoning).toBeUndefined();
+  expect(() => providerProfiles({ default_model: '', providers: [{ ...providers[2]!, name: official }] })).toThrow(/reserved/);
+  expect(() => providerProfiles({ default_model: '', providers: [{ ...providers[1]!, base_url: 'https://proxy.test' }] })).toThrow(/reserved/);
+  await expect(f.config.resolve({
+    agent_id: 'a', workspace_root: f.home, work_mode: 'global', features: { task_graph: false }, worker_policy: {
+      allowed_runtimes: ['dsh'], default_runtime: 'dsh',
+      runtime_models: { dsh: { default_model: 'direct-pro', reasoning_effort: 'low' } },
+    },
+  }, true)).rejects.toThrow(/reasoning effort/);
+  const edit = { provider: 'deepseek', protocol: undefined, api_key: '', models: [{ id: pro }] };
+  expect((await f.save({ ...edit, base_url: undefined })).error?.code).toBe('invalid');
+  expect((await f.save({ ...edit, base_url: 'https://api.deepseek.com' })).error?.code).toBe('invalid');
+  await f.save({ ...edit, base_url: 'https://proxy.test/v1' });
+  await f.done();
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.credential', { provider: 'deepseek' });
+  expect(f.probe).not.toHaveBeenCalled();
+  for (const base_url of ['http://api.deepseek.com', 'https://api.deepseek.com.bad.test', 'https://u:p@api.deepseek.com', 'https://api.deepseek.com:8443']) {
+    expect((await f.save({ ...edit, provider: official, base_url })).error?.code).toBe('invalid');
+  }
+}));
+
+it('edits a legacy official service using canonical credentials, rejects duplicate creation and restores both records on failure', async () => fixture(async f => {
+  const original = { name: 'deepseek', native: true, credential_stored: true, models: [{ name: 'old', id: pro }] };
+  f.config.value.llm = { default_model: 'old', providers: [original] };
+  const credentials = { record: { kind: 'api-key', key: 'current' }, legacyRecord: null };
+  f.runtime.request.mockImplementation(async method => {
+    if (method === 'model.setup.catalog') return [{ provider: official, models: [{ id: pro }] }];
+    if (method === 'model.setup.credential') return credentials;
+    return {};
+  });
+  const input = { source: official, base_url: undefined, protocol: undefined, models: [{ id: pro }, { id: flash }] };
+  expect((await f.save(input)).error?.code).toBe('invalid');
+  await f.save({ ...input, provider: 'deepseek', api_key: '' });
+  await f.done();
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.credential', { provider: official });
+  expect(f.probe.mock.calls[0]?.[0]).toMatchObject({
+    provider: official, models: [flash], api_key: 'current', reasoning_efforts: { [flash]: 'high' },
+    providers: { [official]: { legacyDeepSeek: true, models: [{ id: pro }, { id: flash }] } },
+  });
+  expect(f.config.value.llm.providers[0]?.models[0]?.name).toBe('old');
+  expect(f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')?.[1]).not.toHaveProperty('api_key');
+  vi.spyOn(f.config as any, 'writeFile').mockRejectedValueOnce(new Error('disk failed'));
+  await f.save({ ...input, provider: 'deepseek', api_key: 'rotated' });
+  await f.done('failed');
+  expect(f.probe.mock.calls.at(-1)?.[0].models).toEqual([pro, flash]);
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.restore', expect.objectContaining({ provider: official, ...credentials }));
+  await f.setup.handle({ action: 'remove', provider: 'deepseek', revision: f.config.modelRevision });
+  await f.done();
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.stage', expect.objectContaining({ provider: official, providers: {} }));
+}));
+
+it('publishes authenticated model candidates only after commit and fences late replies across key changes and removal', async () => fixture(async f => {
+  const base = { provider: official, display_name: 'DeepSeek', models: [{ id: pro, reasoning: officialReasoning }] };
+  const request = f.runtime.request.getMockImplementation()!;
+  f.runtime.request.mockImplementation(async (method, params) => method === 'model.setup.catalog' ? [base] : request(method, params));
+  const options = { source: official, base_url: undefined, protocol: undefined, models: [{ id: pro }] };
+  const ids = async () => (await f.setup.handle({ action: 'status' })).catalog.find(item => item.provider === official)?.models.map(item => item.id);
+  const resolved = (id: string) => ({ deepseek_models: [...base.models, { id, reasoning: officialReasoning }] });
+  f.probe.mockResolvedValueOnce(resolved('private-a') as any);
+  await f.save(options);
+  await f.done();
+  expect(await ids()).toContain('private-a');
+  expect(f.config.value.llm.providers[0]?.models.map(item => item.id)).toEqual([pro]);
+  f.probe.mockResolvedValueOnce(resolved('cancelled') as any);
+  await f.save({ ...options, action: 'verify_save', operation_id: 'rotate', provider: official, api_key: 'revoked' });
+  await expect.poll(async () => (await f.setup.handle({ action: 'status' })).operation?.phase).toBe('verified');
+  expect(await ids()).toEqual([pro, 'private-a']);
+  await f.setup.handle({ action: 'cancel', operation_id: 'rotate' });
+  await f.done('cancelled');
+  expect(await ids()).toEqual([pro, 'private-a']);
+  const old = Promise.withResolvers<unknown>();
+  f.runtime.request.mockImplementationOnce(() => old.promise);
+  const refresh = f.setup.refreshCatalog();
+  f.probe.mockResolvedValueOnce(resolved('private-b') as any);
+  await f.save({ ...options, provider: official, api_key: 'next-key' });
+  await f.done();
+  old.resolve([{ ...base, models: resolved('obsolete').deepseek_models }]);
+  await refresh;
+  f.runtime.request.mockClear();
+  expect(await ids()).toEqual([pro, 'private-b']);
+  expect(f.runtime.request).not.toHaveBeenCalled();
+  await f.setup.handle({ action: 'remove', provider: official, revision: f.config.modelRevision });
+  await f.done();
+  expect(await ids()).not.toContain('private-b');
 }));
