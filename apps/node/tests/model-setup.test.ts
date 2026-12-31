@@ -675,7 +675,12 @@ it('keeps manual capability overrides and never projects the official model onto
   f.config.value.llm = { default_model: 'local-pro', providers };
   const profiles = providerProfiles(f.config.value.llm).providers;
   expect(profiles.deepseek).toMatchObject({ baseURL: 'https://proxy.test/v1', api: 'openai-completions' });
-  expect(profiles[official]).toEqual({ models: [{ id: pro }, { id: flash }] });
+  expect(profiles[official]).toEqual({ models: [{ id: pro }, { id: flash }],
+    effortOverrides: { [pro]: {}, [flash]: {low:'low',high:'high'} } });
+  const mapped = {name:'deepseek',native:true,models:[{name:'mapped',id:pro,reasoning_efforts:{off:null,medium:'low',high:'max'}}]};
+  expect(providerProfiles({default_model:'mapped',providers:[mapped]}).providers[official]).toMatchObject({
+    effortOverrides:{ [pro]: {off:'off',medium:'low',high:'max'} },
+  });
   const status = await f.setup.handle({ action: 'status' });
   expect(status.services[0]?.source).toBe('deepseek');
   expect(status.services[0]?.models[0]?.reasoning).toBeUndefined();

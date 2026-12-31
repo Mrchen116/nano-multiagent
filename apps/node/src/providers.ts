@@ -201,8 +201,26 @@ export function providerProfiles(config: NodeConfigurationFile["llm"]) {
   for (const provider of config.providers) {
     const route = effectiveDshProvider(provider);
     if (route === DEEPSEEK_OFFICIAL) {
+      // Native discovery owns the catalog. Carry local restrictions separately
+      // so a fixed or deliberately narrower model has the same /effort choices.
+      const effortOverrides: Record<string, Record<string, string>> = {};
+      for (const model of provider.models) {
+        const id = model.id ?? model.name;
+        const manual = model.reasoning_efforts || model.extra_request_body?.thinking ||
+          (model.reasoning && !isLegacyDeepSeekProbe(model, route));
+        if (!manual) continue;
+        const resolved = resolveModelReasoning(model, provider);
+        if (!resolved) continue;
+        const levels = resolved.kind === 'fixed' ? [] : resolved.levels;
+        effortOverrides[id] = Object.fromEntries(levels.map(level => {
+          const choice = level === 'none' ? 'off' : level;
+          const mapped = model.reasoning_efforts?.[choice as ReasoningEffortLevel];
+          return [choice, mapped === null ? 'off' : mapped ?? choice];
+        }));
+      }
       providers[route] = {
         models: provider.models.map(model => ({ id: model.id ?? model.name })),
+        ...(Object.keys(effortOverrides).length && {effortOverrides}),
         ...(provider.name === "deepseek" && { legacyDeepSeek: true }),
       };
       continue;

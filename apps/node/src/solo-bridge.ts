@@ -1,3 +1,4 @@
+import { markSyncedDeepSeek } from '@nano/dsh-integration/client';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -1115,7 +1116,12 @@ async function syncDiskPersonalPartitionCredentials(
   await Promise.all(
     [...targetDirs]
       .filter(dir => !skipActiveHomes?.has(dir))
-      .map(dir => mergeWriteDshCredentialsRecords(join(dir, '.credentials.yaml'), records, providers)),
+      .map(async dir => {
+        if (records[DEEPSEEK_OFFICIAL]) {
+          await markSyncedDeepSeek(dir, providers.some(p => p.name === 'deepseek' && effectiveDshProvider(p) === DEEPSEEK_OFFICIAL));
+        }
+        await mergeWriteDshCredentialsRecords(join(dir, '.credentials.yaml'), records, providers);
+      }),
   );
 }
 
@@ -1318,6 +1324,7 @@ export function createDaemonModelImporter(deps: {
                     );
               activeHomes.add(pHome);
               return partition.runtime.request('model.setup.sync', {
+                ...prevSnapshot,
                 providers: nextProfiles,
                 records: mergedRecords,
               });

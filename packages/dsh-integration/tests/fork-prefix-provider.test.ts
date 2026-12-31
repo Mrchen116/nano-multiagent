@@ -82,6 +82,9 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
     expect(system(child!.body)).toEqual(system(parent.body));
     expect(JSON.stringify(child!.body.messages)).not.toContain('working directory changed');
     expect(JSON.stringify(child!.body)).toContain('FORK_PREFIX_TASK');
+    const assignment = messages(child!.body).findLast((m:any) => JSON.stringify(m.content).includes('FORK_PREFIX_TASK'));
+    expect(JSON.stringify(assignment)).toContain('only the root handles Inbox');
+    expect(JSON.stringify(assignment)).toContain('do not grant you the root permissions');
     return {parent:parent.body,child:child!.body};
   };
   try{

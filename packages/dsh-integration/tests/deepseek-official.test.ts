@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
@@ -14,6 +14,12 @@ it('continues an old official chat and its saved fork, and restores or removes i
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const part of req) raw += part;
+    if (req.url === '/models') {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify({data:[{id:model, name:'Pro', context_window:1048576, max_output_tokens:256000,
+        client_requirements:{'deepseek-harness':{min_version:'0.3.0'}}, api_capabilities:{anthropic_messages:{}}}]}));
+      return;
+    }
     const body = JSON.parse(raw);
     if (req.url?.endsWith('/chat/completions')) {
       res.writeHead(200, {'content-type': 'text/event-stream'});
@@ -31,6 +37,18 @@ it('continues an old official chat and its saved fork, and restores or removes i
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + (server.address() as {port:number}).port;
+  // Preserve the official-origin hooks. Capture the final serialized payload on loopback.
+  const preload = join(home,'capture.cjs');
+  await writeFile(preload, `
+    const send = globalThis.fetch;
+    globalThis.fetch = (input,init) => {
+      const endpoint = new URL(input?.url ?? input);
+      if (endpoint.origin === '${url}') return send(input,init);
+      if (endpoint.origin !== 'https://api.deepseek.com') throw new Error('Unexpected test destination');
+      const target = '${url}' + endpoint.pathname + endpoint.search;
+      return send(input?.url ? new Request(target,input) : target,init);
+    };
+  `);
   const provider = 'deepseek-official', model = 'deepseek-v4-pro', sessionId = 'old-chat';
   const models = [{id:model}];
   const profiles = {[provider]:{legacyDeepSeek:true,models}};
@@ -38,7 +56,7 @@ it('continues an old official chat and its saved fork, and restores or removes i
   let client: RuntimeClient | undefined;
   const start = async (name: string, providers: Record<string,unknown>) => {
     await prepareProfile(home, buildProviderPatches(providers));
-    client = startClient({env:{DEEPSEEK_BASE_URL:url,DEEPSEEK_API_KEY:'inherited-not-managed'}});
+    client = startClient({env:{NODE_OPTIONS:'--require='+JSON.stringify(preload),DEEPSEEK_BASE_URL:'https://api.deepseek.com',DEEPSEEK_API_KEY:'inherited-not-managed'}});
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', {protocol:1,providers,agents:[{
       agentId:'a',revision:'1',workspace:home,provider:name,model,toolAllowlist:[],
@@ -78,6 +96,22 @@ it('continues an old official chat and its saved fork, and restores or removes i
       expect(wire.at(-1)?.body.thinking.type).toBe(effort === 'off' ? 'disabled' : 'enabled');
       expect(wire.at(-1)?.body.output_config?.effort).toBe(effort === 'off' ? undefined : effort);
     }
+    for (const request of wire) {
+      expect(Object.keys(request.body)).not.toContain('dsh_session_log');
+      expect(Object.keys(request.body)).not.toContain('dsh_plugin_packages');
+    }
+    const setOverrides = async (overrides: Record<string,string>) => {
+      await rpc.request('model.setup.stage',{id:'manual',provider,
+        providers:{[provider]:{...profiles[provider],effortOverrides:{[model]:overrides}}}});
+      await rpc.request('model.setup.finish',{commit:true});
+    };
+    await setOverrides({medium:'low',high:'max'});
+    expect(await rpc.request('session.command',{sessionId,id:'excluded',action:'effort',argument:'low'})).toMatchObject({success:false});
+    expect(await rpc.request('session.command',{sessionId,id:'mapped',action:'effort',argument:'medium'})).toMatchObject({success:true});
+    await submit(sessionId,'MAPPED_MEDIUM');
+    expect(wire.at(-1)?.body.output_config?.effort).toBe('low');
+    await setOverrides({});
+    expect(await rpc.request('session.command',{sessionId,id:'fixed',action:'effort',argument:'high'})).toMatchObject({success:false});
     await rpc.request('model.setup.stage',{id:'rotate',provider,providers:profiles,api_key:'new-key'});
     expect(await credential()).toMatchObject({record:{key:'new-key'},legacyRecord:{key:'new-key'}});
     await rpc.request('model.setup.finish',{commit:false});
@@ -112,3 +146,37 @@ it('continues an old official chat and its saved fork, and restores or removes i
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }, 45_000);
+
+it('reconciles only managed official keys when a sleeping PA rejoins after service removal', async () => {
+  const {home, startClient, removeHome} = await nativeRuntimeHome('nano-pa-model-sync-');
+  const provider = 'deepseek-official';
+  const profiles = {[provider]:{legacyDeepSeek:true, models:[{id:'deepseek-flash'}]}};
+  const primary = {kind:'api-key',key:'synthetic-managed-primary'};
+  const legacy = {kind:'api-key',key:'synthetic-owned-legacy'};
+  const snapshot = {providers:profiles,records:{[provider]:primary},legacyDeepSeekRecord:legacy};
+  const empty = {providers:{},records:{}};
+  let client: RuntimeClient | undefined;
+  const boot = async () => {
+    await prepareProfile(home);
+    client = startClient({env:{DEEPSEEK_BASE_URL:'http://127.0.0.1:9',DEEPSEEK_API_KEY:'ambient-fixture'}});
+    return client.rpc;
+  };
+  try {
+    const before = await boot();
+    await before.request('model.setup.sync',snapshot);
+    expect(await before.request('model.setup.snapshot',{})).toEqual(snapshot);
+    await client!.shutdown();
+    const cold = await boot();
+    await cold.request('model.setup.sync',empty);
+    expect(await cold.request('model.setup.credential',{provider})).toEqual({record:null});
+    expect(await cold.request('model.setup.credential',{provider:'deepseek'})).toEqual({record:null});
+    expect(await readFile(join(home,'.credentials.yaml'),'utf8')).not.toMatch(/synthetic-|ambient-fixture/);
+    await cold.request('model.setup.restore',{provider,providers:{},record:primary});
+    await client!.shutdown();
+    const unrelated = await boot();
+    await unrelated.request('model.setup.sync',empty);
+    expect(await unrelated.request('model.setup.credential',{provider})).toEqual({record:primary});
+  } finally {
+    await removeHome(client, 'shutdown');
+  }
+}, 30000);

@@ -4,6 +4,13 @@
 
 ## Changelog
 
+独立实现审查根据实际会话、出站包和冷启动复现校准了下列实现细节。原需求和交付范围保持不变。
+
+- 官方连接禁用 `session-log-deepseek` 和 `plugin-package-inventory-deepseek`。压缩前的原始事件和插件清单不进入额外遥测字段。两项检查以官方 origin 经回环截获的最终请求为准。
+- DSH 合并了 Cordis 检查工具。Crewden 通过只读 `cordisInspect` 注册表保持列举与查询两项独立权限。原生 fork 的第一个父级 `agent-message` 携带内部身份与交付边界。已完成的同轮步骤进入分支，创建分支的未完成批次留在父会话。
+- 官方连接的固定档和手工映射在节点的服务配置中保留。节点将限制独立传给 integration，选择和验证使用同一映射，官方目录继续由原生适配器提供。受信任分区快照分开保留受管 ref 和旧记录，PA 本机只额外记录曾同步的槽位归属，让休眠时错过删除的分区下次启动可以清理。
+- DSH 浏览器包可同时注册主模块和命名分块。契约盘点在所属包内解析这些分块，并检查真实工厂导出、原生网页工具查找和调用。轨迹内下钻时阅读区自适应剩余高度。
+
 ## 现状分析
 
 ### 涉及范围
@@ -244,7 +251,7 @@ sequenceDiagram
 
 - **Consumer**：全部 DSH 主 Agent（Global / PA / SingleThread）、子 Agent、Workflow 子执行、独立安全审核员（`review-session.ts`），以及按需加载 `nanoassistant-docs` / `nano-plugin-development` 的 Agent。
 - **Context Lifecycle & Before/After**：
-  - **系统提示与工具声明（`prompt-assembly.ts` / `dsh-tools` / `dsh-base`）**：Before 通过 `ctx.tools.resolve` 与 `ctx.tools.schemas` 获取声明；After 全面迁移至 `0.4.0` `ctx.tools` 根注册表与 `ctx.tools.getAll`，`dsh-base` 以 `working-directory-context` 替代旧 `tool-working-directory`、显式禁用 `session-environment`（防止多目录路径渗入模型上下文）；`tool-bash`/`tool-pwsh` 参数 `description` 改为可选。
+  - **系统提示与工具声明（`prompt-assembly.ts` / `dsh-tools` / `dsh-base`）**：Before 通过 `ctx.tools.resolve` 与 `ctx.tools.schemas` 获取声明；After 全面迁移至 `0.4.0` `ctx.tools` 根注册表与 `ctx.tools.getAll`，`dsh-base` 以 `working-directory-context` 替代旧 `tool-working-directory`、显式禁用 `session-environment`（防止多目录路径渗入模型上下文）；`tool-bash`/`tool-pwsh` 执行层兼容省略 `description`。模型看到的声明仍可能要求提供描述。
   - **上下文压缩与无摘要换窗（`compaction.ts` & `dsh-agent-context`）**：`dsh-agent-context` 升级至兼容 `0.4.0-rc.2` 版本，保持 `notes`/`history`/`new_context`/`get_context_remaining` 四个固定工具语义、位置与静态提示词前缀不变；`BasicCompactionEngine` 压缩后延续当前会话推理档位。
   - **DeepSeek 原生直连请求语义**：Before 走 `llm-pi-ai` 时未选档位默认发 `thinking: disabled`；After 走 `llm-deepseek` 默认 `thinking: enabled, effort: high`，并在 `deepseek-flash` 上启用 `systemPromptUpdate: 'in-history'` 与 `toolUpdate: 'addition-only'` 保护 KV Cache 前缀。
   - **随包内置 Skills 同步**：更新 `packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md`（内置模型只读推理档位展示与 DeepSeek 四档默认行为）及 `getting-started.md`（Node `24.22.3`）；核对 `packages/personal-assistant/assets/skills/nano-plugin-development/` 中引用的 DSH API 与 `dsh-agent-context` 描述，确保与 `0.4.0-rc.2` 一致并通过 `sync-builtin-skills.test.ts`。

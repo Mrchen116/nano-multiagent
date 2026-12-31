@@ -16,7 +16,7 @@ import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 
-export { buildProviderPatches, isOfficialDeepSeekEndpoint, officialDeepSeek } from './provider-profiles.js';
+export { buildProviderPatches, isOfficialDeepSeekEndpoint, markSyncedDeepSeek, officialDeepSeek } from './provider-profiles.js';
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
 export { terminateRuntimeTree } from './runtime-health.js';
 export {

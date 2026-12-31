@@ -31,6 +31,11 @@
   disabled: true
 - id: tool-plugin-manager
   disabled: true
+# Keep raw session events and package inventories local, including on the official route.
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
 - id: session-telemetry-otel
   disabled: true
 - id: session-search-sqlite

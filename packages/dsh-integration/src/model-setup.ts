@@ -8,9 +8,14 @@ import { BlockAssembler, ReasoningEffortId, type LlmResolvedModelInfo } from '@d
 import { RpcError, type RpcDiagnosticData, type RpcPeer } from './rpc.js';
 
 import { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogModel } from '@nano/product-contracts/builtin-model-catalog';
-import { officialDeepSeek, piAiProfiles } from './provider-profiles.js';
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { markSyncedDeepSeek, officialDeepSeek, piAiProfiles } from './provider-profiles.js';
 
-type Profiles = Record<string, PiAiProviderProfile & {legacyDeepSeek?: boolean}>;
+type Profiles = Record<string, PiAiProviderProfile & {
+  legacyDeepSeek?: boolean;
+  effortOverrides?: Record<string, Record<string,string>>;
+}>;
 type SavedCredential = {record?: CredentialRecord | null; legacyRecord?: CredentialRecord | null};
 const deepSeekRef = credentialRef('DEEPSEEK_API_KEY');
 const piKey = (provider: string) => credentialKey('llm-pi-ai', provider);
@@ -165,7 +170,7 @@ export class NativeModelSetup {
         await withStandaloneRetry({purpose:'model-verification', timeoutMs:remaining, singleAttempt:true}, async () => {
           for await (const chunk of this.ctx.llm.stream({
             provider,model,signal,maxTokens:128,
-            ...(reasoningEffort && {reasoningEffort:ReasoningEffortId(reasoningEffort)}),
+            reasoningEffort:this.nativeEffort(provider,model,reasoningEffort),
             messages:[{role:'user',content:[{type:'text',text:'Reply with the single word READY.'}]}],
           })) assembly.push(chunk);
         });
@@ -201,6 +206,19 @@ export class NativeModelSetup {
   get busy(): boolean { return !!this.transaction; }
   /** Only a confirmed former official route owns the legacy record and stored session alias. */
   get legacyDeepSeek(): boolean { return this.providers[officialDeepSeek]?.legacyDeepSeek === true; }
+
+  /** Return only user-declared restrictions. An empty map means fixed reasoning. */
+  effortMap(provider: string, model: string) {
+    return provider === officialDeepSeek ? this.providers[provider]?.effortOverrides?.[model] : undefined;
+  }
+
+  /** Convert product choices at the DSH boundary, keeping saved references and commands unchanged. */
+  nativeEffort(provider: string, model: string, effort?: string) {
+    if (!effort) return undefined;
+    const map = this.effortMap(provider, model);
+    if (map && !Object.hasOwn(map, effort)) throw new Error('Unsupported reasoning effort for this model');
+    return ReasoningEffortId(map?.[effort] ?? effort);
+  }
 
   private async credential(provider: string): Promise<SavedCredential> {
     const store = this.ctx.credentials;
@@ -245,16 +263,42 @@ export class NativeModelSetup {
   /** Export only approved model routes and their credentials to a trusted sibling host. */
   async snapshot() {
     const records: Record<string, CredentialRecord | null> = {};
-    for (const provider of Object.keys(this.providers)) records[provider] = (await this.credential(provider)).record ?? null;
-    return {providers: structuredClone(this.providers), records};
+    let legacyDeepSeekRecord: CredentialRecord | null | undefined;
+    for (const provider of Object.keys(this.providers)) {
+      const saved = await this.credential(provider);
+      records[provider] = saved.record ?? null;
+      if (provider === officialDeepSeek) legacyDeepSeekRecord = saved.legacyRecord;
+    }
+    return {providers: structuredClone(this.providers), records,
+      ...(legacyDeepSeekRecord !== undefined && {legacyDeepSeekRecord})};
   }
 
   /** Apply a host-issued provider snapshot; no Agent configuration or plugin code crosses. */
-  async sync(snapshot: {providers: Profiles; records: Record<string, CredentialRecord | null>}) {
+  async sync(snapshot: {providers: Profiles; records: Record<string, CredentialRecord | null>; legacyDeepSeekRecord?: CredentialRecord | null}) {
+    // A cold PA receives sync before initialize. Its old managed slots cannot
+    // be inferred from this.providers, and a manually configured ref is not ours.
+    const home = process.env.DSH_HOME!;
+    const marker = join(home, '.nano-deepseek-sync');
+    const prior = await readFile(marker, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    const official = snapshot.providers[officialDeepSeek];
+    const legacy = official?.legacyDeepSeek && !Object.hasOwn(snapshot.providers, 'deepseek');
+    if (official) {
+      const record = snapshot.records[officialDeepSeek] ?? null;
+      const old = snapshot.legacyDeepSeekRecord;
+      await markSyncedDeepSeek(home, !!legacy);
+      await this.writeCredential(officialDeepSeek, {record, ...(legacy && {legacyRecord: old === undefined ? record : old})});
+    } else if (prior || this.providers[officialDeepSeek]) {
+      await this.writeCredential(officialDeepSeek, {record:null});
+    }
+    if (!legacy && !Object.hasOwn(snapshot.providers, 'deepseek') && (prior === 'legacy' || this.legacyDeepSeek)) {
+      await this.writeCredential('deepseek', {record:null});
+    }
+    if (prior && !official) await rm(marker, {force:true});
     for (const provider of new Set([...Object.keys(this.providers), ...Object.keys(snapshot.providers)])) {
-      const record = snapshot.records[provider] ?? null;
-      const legacy = provider === officialDeepSeek && (this.legacyDeepSeek || snapshot.providers[provider]?.legacyDeepSeek);
-      await this.writeCredential(provider, {record, ...(legacy && {legacyRecord: record})});
+      if (provider === officialDeepSeek || (legacy && provider === 'deepseek')) continue;
+      await this.writeCredential(provider, {record:snapshot.records[provider] ?? null});
     }
     await this.apply(snapshot.providers);
     return {};
@@ -379,7 +423,7 @@ export class NativeModelSetup {
         await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification', singleAttempt: !!candidate.models || !!candidate.login }, async () => {
           for await (const chunk of this.ctx.llm.stream({
             provider: candidate.provider, model, maxTokens: 128,
-            ...(effort && {reasoningEffort: ReasoningEffortId(effort)}),
+            reasoningEffort:this.nativeEffort(candidate.provider,model,effort),
             messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word READY.' }] }],
             signal: transaction.abort.signal,
           })) assembly.push(chunk);

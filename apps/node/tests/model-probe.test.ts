@@ -237,3 +237,39 @@ it('probes the official Messages route and returns newly listed model capabiliti
     await rm(fixture, { recursive: true, force: true });
   }
 }, 30_000);
+
+it('serializes the displayed built-in Anthropic default and an explicit effort through pi-ai', async () => {
+  const {beginAnthropicReply} = await import('../../../scripts/fixtures/anthropic-test-wire.mjs');
+  const {defaultReasoning, providerProfiles} = await import('../src/providers.js');
+  const requests: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    requests.push(body);
+    const response = beginAnthropicReply(res, 'probe-'+requests.length, {model:body.model});
+    response.text('READY');
+    response.finish('end_turn', 4);
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const id = 'claude-sonnet-4-6';
+    const model = {name:'builtin-sonnet',id};
+    const provider = {name:'anthropic',native:true,models:[model], base_url:'http://127.0.0.1:'+(server.address() as {port:number}).port};
+    const {providers} = providerProfiles({default_model:model.name,providers:[provider]});
+    const configured = defaultReasoning(model, provider);
+    expect(configured).toBe('off');
+    for (const effort of [configured!, 'high']) {
+      await probeModels({provider:provider.name,providers,api_key:'loopback-only',models:[id],
+        reasoning_efforts:{[id]:effort}},new AbortController().signal);
+    }
+    expect(requests.map(body=>body.model)).toEqual([id,id]);
+    expect(requests[0].thinking?.type ?? 'disabled').toBe('disabled');
+    expect(requests[0].output_config?.effort).toBeUndefined();
+    expect(requests[1].thinking.type).toBe('adaptive');
+    expect(requests[1].output_config.effort).toBe('high');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(()=>resolve()));
+  }
+}, 30000);

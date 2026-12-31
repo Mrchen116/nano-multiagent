@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent';
 import type { AgentConfiguration } from './index.js';
 import { ModelFallback } from './model-fallback.js';
+import type { NativeModelSetup } from './model-setup.js';
 import type NanoCompaction from './compaction.js';
 
 export interface ModelRoute { provider: string; model: string; reasoningEffort?: string; maxTokens?: number }
@@ -50,7 +51,7 @@ export class ModelPolicy extends Service {
   private readonly commands = new Map<string, { task: Promise<CompletedCommand>; sessionId: string; abort: AbortController }>();
   private readonly configs = new Map<string, AgentConfiguration>();
   private readonly host: Context;
-  constructor(ctx: Context, options: { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => Promise<{ published: boolean }>; notify: (sessionId: string) => void }) {
+  constructor(ctx: Context, private readonly options: { setup: () => NativeModelSetup; check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => Promise<{ published: boolean }>; notify: (sessionId: string) => void }) {
     super(ctx, 'nanoModels'); this.host = ctx; this.state = ctx.storageDomain.open(modelDomain);
     this.fallback = new ModelFallback(ctx, {
       route: agent => this.route(agent),
@@ -69,7 +70,8 @@ export class ModelPolicy extends Service {
   get busy(): boolean { return this.commands.size > 0 || this.fallback.busy; }
   private syncAgentRoute(agent: Agent): void {
     if (!this.configs.has(agent.id)) return;
-    const desired = toSelection(this.route(agent));
+    const route = this.route(agent);
+    const desired = toSelection({...route, reasoningEffort:this.options.setup().nativeEffort(route.provider,route.model,route.reasoningEffort)});
     if (sameSelection(agent.model.current(), desired)) return;
     try {
       agent.model.select(desired);
@@ -148,11 +150,16 @@ export class ModelPolicy extends Service {
     const route = selection.selected ?? selection.sticky ?? (inherited && this.configs.has(inherited.id) ? this.route(inherited) : config);
     return { provider: route.provider, model: route.model, reasoningEffort: selection.selected ? route.reasoningEffort : selection.effort ?? route.reasoningEffort, maxTokens: route.maxTokens };
   }
+  private allowedEfforts(route: ModelRoute, info: Awaited<ReturnType<Context['llm']['resolveModelInfo']>>) {
+    const supported = info.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
+    const overrides = this.options.setup().effortMap(route.provider, route.model);
+    return overrides ? Object.keys(overrides).filter(level => supported.includes(overrides[level]!)) : supported;
+  }
   private async revised(selection: Selection, config: AgentConfiguration): Promise<Selection> {
     const sticky = selection.chain === chain(config) ? selection.sticky : undefined;
     const route = sticky ?? config;
     const info = await this.host.llm.resolveModelInfo(route.provider, route.model);
-    const effort = info.reasoning?.efforts.some(effort => effort.id === selection.effort) ? selection.effort : undefined;
+    const effort = selection.effort && this.allowedEfforts(route, info).includes(selection.effort) ? selection.effort : undefined;
     return { revision: config.revision, chain: chain(config), ...(sticky ? { sticky } : {}), ...(effort ? { effort } : {}), ...(selection.ultracode && effort === 'xhigh' ? {ultracode:true} : {}) };
   }
   /** Keep session model choices when only the configuration revision changes.
@@ -211,7 +218,7 @@ export class ModelPolicy extends Service {
         const route = this.route(agent); const selection = this.selections.get(agent.id)!;
         if (request.action === 'effort') {
           const info = await this.host.llm.resolveModelInfo(route.provider, route.model, signal);
-          const efforts = info.reasoning?.efforts.map(effort => effort.id as string) ?? [];
+          const efforts = this.allowedEfforts(route, info);
           const ultracode = argument === 'ultracode' && efforts.includes('xhigh') && !!this.host.tools.get('workflow',agent);
           const effort = ultracode ? 'xhigh' : argument === 'none' ? 'off' : argument;
           if (!efforts.length) return complete('当前模型未提供可调整的推理强度。', false);

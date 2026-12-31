@@ -420,7 +420,7 @@ export default class NanoRuntime {
       if (!binding || this.configurations.get(`nano:${binding.agentId}:${binding.revision}`)?.mode !== 'global') return;
       this.peer.notify('session.work.changed', {sessionId:rootSessionId,rootSessionId,childId}, `session.work.changed:${childId}`);
     };
-    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
+    const modelFiber = ctx.plugin(ModelPolicy, { setup: () => modelSetup, check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
       const rootSessionId = boundRoot(sessionId);
       const session = ctx.sessions.get(SessionId(sessionId));
       if (session?.header.origin === 'subagent')
@@ -1116,7 +1116,7 @@ export default class NanoRuntime {
       const {provider, model, reasoningEffort} = config;
       const assembly = new BlockAssembler();
       // Direct model call only. No Agent Loop, session, workspace prompt or tools.
-      for await (const chunk of ctx.llm.stream({provider, model, system, reasoningEffort:reasoningEffort ? ReasoningEffortId(reasoningEffort) : undefined,
+      for await (const chunk of ctx.llm.stream({provider, model, system, reasoningEffort:modelSetup.nativeEffort(provider, model, reasoningEffort),
         messages:[{role:'user',content:[{type:'text',text:data}]}],maxTokens:2048,signal:AbortSignal.timeout(50_000)}))
         assembly.push(chunk);
       const blocks = assembly.blocks();
@@ -1346,7 +1346,7 @@ export default class NanoRuntime {
       const resolvedModelInfo = await ctx.llm.resolveModelInfo(next.provider, next.model);
       if (next.reasoningEffort) {
         const supported = resolvedModelInfo.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
-        if (!supported.includes(next.reasoningEffort)) {
+        if (!supported.includes(modelSetup.nativeEffort(next.provider, next.model, next.reasoningEffort)!)) {
           throw new RpcError(-32602, `Unsupported reasoning effort "${next.reasoningEffort}" for ${next.provider}/${next.model}`);
         }
       }

@@ -50,7 +50,11 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     const requests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     expect(requests.filter(r=>r.purpose==='compaction')).toHaveLength(contextWindows ? 0 : 2);
     expect(JSON.stringify(await events())).not.toContain('FAILED_PARTIAL_SUMMARY');
-    if (!contextWindows) expect(requests.filter(r=>r.purpose==='compaction').map(r=>r.sessionId)).toEqual([binding.sessionId,binding.sessionId]);
+    if (!contextWindows) {
+      const summaries = requests.filter(r=>r.purpose==='compaction');
+      expect(summaries.map(r=>r.sessionId)).toEqual([binding.sessionId,binding.sessionId]);
+      expect(summaries.map(r=>r.effort)).toEqual(['low','low']);
+    }
     if (contextWindows) expect(JSON.stringify(requests.at(-1).messages)).toContain('Context reset reason: manual');
     else expect(JSON.stringify(requests.find(r=>r.purpose==='compaction').messages)).toContain('For this summarization only');
     expect(requests.at(-1).effort).toBe('xhigh');

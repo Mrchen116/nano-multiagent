@@ -1,3 +1,6 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 export const officialDeepSeek = 'deepseek-official';
 
 /** Identify only the supported official API endpoints, including the old pi-ai root. */
@@ -22,4 +25,9 @@ export function buildProviderPatches(providers: Record<string, unknown>) {
 /** Normalize only historical execution choices belonging to the old official service. */
 export function restoreModelRoute<T extends {provider: string}>(route: T, legacy: boolean): T {
   return legacy && route.provider === 'deepseek' ? {...route, provider: officialDeepSeek} : route;
+}
+
+/** Mark the credential slots managed by a model snapshot without copying any secret. */
+export function markSyncedDeepSeek(home: string, legacy: boolean) {
+  return writeFile(join(home, '.nano-deepseek-sync'), legacy ? 'legacy' : 'official', {mode: 0o600});
 }
