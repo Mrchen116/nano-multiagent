@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as desktopApi from "../../../desktop/desktop-api";
 import {
@@ -101,6 +101,10 @@ describe("SidebarBrowserView navigation generation guard", () => {
     enableDesktopBoot();
     resetDesktopLinkRouterForTests();
     setCachedDesktopSidebarPreferences({ link_open_mode: "sidebar", search_engine: "google" });
+    // jsdom reports zero-size rects; give the mounted viewport a laid-out rect to measure.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(800, 60, 460, 700),
+    );
   });
 
   afterEach(() => {
@@ -124,10 +128,15 @@ describe("SidebarBrowserView navigation generation guard", () => {
     fireEvent.change(input, { target: { value: "https://first.example/" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    fireEvent.change(input, { target: { value: "https://second.example/" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    // Submitting switches the optimistic live address bar to a pill; re-enter edit mode
+    // the way a user does before submitting the second URL.
+    fireEvent.click(screen.getByTestId("sidebar-browser-domain-pill"));
+    const secondInput = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(secondInput, { target: { value: "https://second.example/" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
 
-    expect(openSpy).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
     expect(openSpy).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
@@ -178,8 +187,12 @@ describe("SidebarBrowserView navigation generation guard", () => {
     fireEvent.change(input, { target: { value: "https://first.example/" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    fireEvent.change(input, { target: { value: "https://second.example/" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId("sidebar-browser-domain-pill"));
+    const secondInput = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(secondInput, { target: { value: "https://second.example/" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
 
     await act(async () => {
       secondReq.resolve({ ok: true, evicted_tab_ids: [] });
@@ -261,5 +274,84 @@ describe("SidebarBrowserView navigation generation guard", () => {
     });
     expect(getBrowserSource().runtimeState).toBe("live");
     expect(getBrowserSource().url).toBe("https://explicit.example/page");
+  });
+
+  it("retries an error card without showing the old window until valid bounds are measured", async () => {
+    const openSpy = vi
+      .spyOn(desktopApi, "openDesktopSidebarBrowser")
+      .mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    const actSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+    const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+    // Layout not ready: the viewport reports a zero rect.
+    rectSpy.mockReturnValue(new DOMRect(0, 0, 0, 0));
+
+    renderControlledBrowser(
+      makeBrowserTab({ url: "https://retry.example/", runtimeState: "error", errorMessage: "timed out" }),
+    );
+    fireEvent.click(within(screen.getByTestId("sidebar-browser-error")).getByRole("button", { name: /重试|Retry/i }));
+
+    // While waiting for a laid-out viewport, neither show nor open may be emitted.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    });
+    expect(screen.getByTestId("sidebar-browser-viewport")).toBeTruthy();
+    expect(actSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    rectSpy.mockReturnValue(new DOMRect(800, 60, 460, 700));
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tab_id: "web-1",
+        url: "https://retry.example/",
+        force_navigate: true,
+        bounds: { x: 800, y: 60, width: 460, height: 700 },
+      }),
+    );
+    expect(actSpy).not.toHaveBeenCalled();
+  });
+
+  it("restores the last confirmed state when two sequential opens are both rejected", async () => {
+    const firstReq = deferred<desktopApi.DesktopSidebarBrowserOpenResponse>();
+    const secondReq = deferred<desktopApi.DesktopSidebarBrowserOpenResponse>();
+    const openSpy = vi
+      .spyOn(desktopApi, "openDesktopSidebarBrowser")
+      .mockReturnValueOnce(firstReq.promise)
+      .mockReturnValueOnce(secondReq.promise);
+    vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+
+    const { getTab, getBrowserSource } = renderControlledBrowser(makeBrowserTab({ url: null, runtimeState: "empty" }));
+    const input = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(input, { target: { value: "http://127.0.0.1:58229/1" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId("sidebar-browser-domain-pill"));
+    const secondInput = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(secondInput, { target: { value: "http://127.0.0.1:58229/2" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
+
+    const blocked = () => new desktopApi.DesktopApiError(403, "blocked", "blocked_internal_port");
+    // Newest request rejects first: restore the confirmed blank state, not the first optimistic URL.
+    await act(async () => {
+      secondReq.reject(blocked());
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(getBrowserSource().url).toBeNull());
+    expect(getBrowserSource().runtimeState).toBe("empty");
+    expect(getTab().title).toBe("浏览器");
+    expect(screen.getByTestId("sidebar-browser-blank")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy();
+
+    // First (stale) rejection must not change the restored state or drop the rejection notice.
+    await act(async () => {
+      firstReq.reject(blocked());
+      await Promise.resolve();
+    });
+    expect(getBrowserSource().url).toBeNull();
+    expect(getBrowserSource().runtimeState).toBe("empty");
+    expect(screen.getByTestId("sidebar-browser-blank")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy();
   });
 });

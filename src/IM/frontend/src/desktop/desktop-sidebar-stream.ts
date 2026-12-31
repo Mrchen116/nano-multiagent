@@ -136,6 +136,7 @@ export class DesktopSidebarEventsClient {
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private lastBoundsSig = new Map<string, string>();
+  private desiredBounds = new Map<string, { sig: string; payload: Record<string, unknown> }>();
   private lastFocus: boolean | null = null;
   private readonly options: DesktopSidebarEventsClientOptions;
 
@@ -164,6 +165,7 @@ export class DesktopSidebarEventsClient {
       this.ws = null;
     }
     this.lastBoundsSig.clear();
+    this.desiredBounds.clear();
   }
 
   sendBounds(tabId: string, bounds: SidebarViewportBounds): void {
@@ -178,16 +180,24 @@ export class DesktopSidebarEventsClient {
         ? Math.round(window.devicePixelRatio * 1000) / 1000
         : 1;
     const sig = `${x},${y},${width},${height}@${dpr}`;
+    const payload = { type: "bounds", tab_id: tabId, x, y, width, height };
+    // Remember the latest desired rect so a connect/reconnect can replay it even when the
+    // caller never sends the same rect again (layout unchanged after an earlier drop).
+    this.desiredBounds.set(tabId, { sig, payload });
     if (this.lastBoundsSig.get(tabId) === sig) return;
+    // Only cache the signature once the frame actually left the socket; a send attempted
+    // while the WebSocket is still connecting/reconnecting must stay retryable.
+    if (!this.sendJson(payload)) return;
     this.lastBoundsSig.set(tabId, sig);
-    this.sendJson({ type: "bounds", tab_id: tabId, x, y, width, height });
   }
 
   clearCachedBounds(tabId?: string): void {
     if (tabId) {
       this.lastBoundsSig.delete(tabId);
+      this.desiredBounds.delete(tabId);
     } else {
       this.lastBoundsSig.clear();
+      this.desiredBounds.clear();
     }
   }
 
@@ -197,12 +207,26 @@ export class DesktopSidebarEventsClient {
     this.sendJson({ type: "sidebar_focus", focused });
   }
 
-  private sendJson(payload: Record<string, unknown>): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private sendJson(payload: Record<string, unknown>): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
       this.ws.send(JSON.stringify(payload));
+      return true;
     } catch {
       // Drop transient send errors; reconnect will resync state.
+      return false;
+    }
+  }
+
+  /** Replay cached focus and the latest bounds for every known tab after the socket opens. */
+  private resendAfterOpen(): void {
+    if (this.lastFocus !== null) {
+      this.sendJson({ type: "sidebar_focus", focused: this.lastFocus });
+    }
+    for (const [tabId, entry] of this.desiredBounds) {
+      if (this.sendJson(entry.payload)) {
+        this.lastBoundsSig.set(tabId, entry.sig);
+      }
     }
   }
 
@@ -218,9 +242,7 @@ export class DesktopSidebarEventsClient {
 
       ws.onopen = () => {
         this.reconnectAttempt = 0;
-        if (this.lastFocus !== null) {
-          this.sendJson({ type: "sidebar_focus", focused: this.lastFocus });
-        }
+        this.resendAfterOpen();
       };
 
       ws.onmessage = (ev) => {
