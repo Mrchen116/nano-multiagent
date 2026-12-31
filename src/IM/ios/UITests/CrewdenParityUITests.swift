@@ -117,7 +117,7 @@ final class CrewdenParityUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["放弃并返回"].waitForExistence(timeout: 5))
         app.buttons["放弃并返回"].tap()
-        let use = app.buttons["用作主模型"].element(boundBy: 1)
+        let use = app.buttons.matching(identifier: "用作主模型").element(boundBy: 1)
         XCTAssertTrue(use.waitForExistence(timeout: 8))
         use.tap()
         XCTAssertTrue(configure.waitForExistence(timeout: 15))

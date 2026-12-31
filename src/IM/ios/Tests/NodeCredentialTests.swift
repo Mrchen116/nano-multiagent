@@ -63,10 +63,11 @@ struct NodeCredentialTests {
 
     @Test func modelKeySealedAndNoPlaintextRetryAfterTimeoutOrCapabilityLoss() async throws {
         let client = try await client()
-        let verify = ModelServiceSetupInput(action: .verify_save, operation_id: "op", revision: "r1",
+        var verify = ModelServiceSetupInput(action: .verify_save, operation_id: "op", revision: "r1",
             display_name: "团队模型", base_url: "https://example.test/v1",
             models: [.init(id: "m", context_window: 128000, input: ["text", "image"], reasoning_efforts: .map(["high":"hi","off":nil]))],
-            api_key: "marker")
+            api_key: "marker", usage_revision: "uses", replacements: [.init(from: "team/old", to: "team/kept")])
+        verify.models?[0].original_name = "team/kept"
         _ = try await client.modelServices(nodeID: "node", input: verify)
         await transport.set(policy: "compatible", target: sealedTarget, timeout: true)
         await #expect(throws: URLError.self) { try await client.modelServices(nodeID: "node", input: discover) }
@@ -85,7 +86,12 @@ struct NodeCredentialTests {
             aad["node_id"] = .string("node")
             aad["owner_id"] = .string("test")
             aad["purpose"] = .string("model")
-            if json["input"]["action"] == .string("verify_save") { #expect(aad["operation_id"] == .string("op")) }
+            if json["input"]["action"] == .string("verify_save") {
+                #expect(aad["operation_id"] == .string("op"))
+                #expect(json["input"]["usage_revision"] == .string("uses"))
+                #expect(json["input"]["models"].agentArray.first?["original_name"] == .string("team/kept"))
+                #expect(json["input"]["replacements"] == .array([.object(["from": .string("team/old"), "to": .string("team/kept")])]))
+            }
             try verifyEnvelope(envelope, aad: aad, purpose: .model)
         }
         let reopened = try await self.client()
