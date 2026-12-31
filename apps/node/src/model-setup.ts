@@ -132,6 +132,9 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
+  // IM can miss a terminal receipt if a later edit starts before the next poll.
+  // A clean registration re-seeds the mirror when the node process restarts.
+  private readonly migratedAgents = new Set<string>();
   private operation?: Operation;
   private privateLoginId?: string;
   private activeAction?: SetupRequest['action'];
@@ -278,7 +281,9 @@ export class ModelSetup {
     if (this.privateLoginId===operation.id && operation.state==='waiting') {
       return {protected_login:true,operation:protectedRequest ? {...operation} : {id:operation.id,state:operation.state}};
     }
-    return {operation:{...operation}};
+    const changed_agents = this.configuration.value.agents
+      .filter(agent => this.migratedAgents.has(agent.agent_id)).map(agent => agent.agent_id);
+    return {operation:{...operation, ...(changed_agents.length && {changed_agents})}};
   }
   private async discover(input: Extract<SetupRequest, { action: 'discover' }>): Promise<DiscoveredModel[]> {
     const base = input.base_url?.trim();
@@ -567,7 +572,8 @@ export class ModelSetup {
         this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
           models:tested};
       }
-      this.operation = { id: operation.id, state: 'succeeded', ...(changedAgents.length && {changed_agents:changedAgents}), ...(operation.unverified && {unverified:true}) };
+      for (const agentId of changedAgents) this.migratedAgents.add(agentId);
+      this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
     } catch (error) {
       if (loginTested) await this.runtime.request('model.setup.finish', { commit: false }).catch(() => {});
       this.operation = signal.aborted ? { id: operation.id, state: 'cancelled' } : { id: operation.id, state: 'failed', error: publicError(error), message: publicError(error).message };
@@ -578,7 +584,7 @@ export class ModelSetup {
     if (!this.rollback) return;
     const {routes,...snapshot} = this.rollback;
     await this.runtime.request('model.setup.restore', snapshot);
-    if (routes) await this.runtime.request('model.setup.routes',{routes,registeredDshModels:registeredDshModelDescriptors(this.configuration.value)});
+    if (routes) await this.runtime.request('model.setup.routes',{routes,restoring:true,registeredDshModels:registeredDshModelDescriptors(this.configuration.value)});
     this.rollback = undefined;
     this.restored?.();
     this.restored = undefined;

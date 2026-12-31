@@ -32,6 +32,9 @@ beforeEach(()=>{
     if(!url.endsWith('/sealed')) return Response.json({detail:'Unexpected cleartext'}, {status:400});
     expect(String(init.body)).not.toContain(marker);
     const {input,submission}=JSON.parse(String(init.body));
+    if (input.action === 'verify_save') expect(input).toMatchObject({
+      usage_revision:'uses', replacements:[{from:'old',to:'kept'}], models:[{id:'m',original_name:'kept'}],
+    });
     const purpose=url.includes('setup/')?'model':url.includes('/browser/')?'browser':url.includes('/probe/')?'acp-probe':'acp-upsert';
     const plain=keys.open(purpose,submission.envelope,secretAad(purpose,target,submission.operation_id,input));
     expect(JSON.stringify(plain)).toContain(marker);
@@ -46,7 +49,7 @@ it('seals discovery, verification, browser pairing, ACP probe and save even with
   const worker={command:'fixture',args:[],env_updates:[{key:'APP_TOKEN',value:marker}]};
   for(const invoke of [
     ()=>setupNode('node',{...endpoint,action:'discover'}),
-    ()=>setupNode('node',{...endpoint,action:'verify_save',operation_id:'op',revision:'r',models:[{id:'m'}]}),
+    ()=>setupNode('node',{...endpoint,action:'verify_save',operation_id:'op',revision:'r',usage_revision:'uses',replacements:[{from:'old',to:'kept'}],models:[{id:'m',original_name:'kept'}]}),
     ()=>manageNodeBrowser('node',{action:'pair',token:marker}),
     ()=>probeNodeAcpWorker('node',worker),
     ()=>upsertNodeAcpWorker('node','acp:fixture',{...worker,display_name:'Fixture'}),

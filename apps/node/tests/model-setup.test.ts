@@ -646,6 +646,10 @@ it('replaces active model references atomically, preserving inheritance and reje
   expect(saved.agents[0]!.worker_policy?.runtime_models?.dsh).toEqual({default_model:to,allowed_models:[to]});
   expect(saved.agents[1]!.default_model).toBe(to);
   expect(saved.agents[1]!.worker_policy).toEqual(worker_policy);
+  // A second operation can replace the receipt before IM has observed the first.
+  await f.save({provider,api_key:'',models:[{id:'two'},{id:'other'}],display_name:'Changed'});
+  await f.done();
+  expect((await f.setup.handle({action:'status'})).operation?.changed_agents).toEqual(['a','b']);
 }));
 
 it('rechecks usage after verification and before staging, even when the model revision is unchanged',async()=>fixture(async f=>{

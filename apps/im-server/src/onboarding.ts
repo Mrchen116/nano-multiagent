@@ -171,7 +171,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (result.error_code) fail(503, 'Computer setup is unavailable. Reconnect your computer and retry.');
     // Model edits finish asynchronously. Reconcile on the first observation of this receipt,
     // using the same per-Agent queue and version checks as live settings reads.
-    if (operation?.state === 'succeeded' && operation.changed_agents?.length && mirrored.get(nodeId) !== result.revision) {
+    if (operation?.changed_agents?.length && mirrored.get(nodeId) !== result.revision) {
       const results = await Promise.allSettled(operation.changed_agents.map(id=>ops.serialized(id,async ()=>{
         const profile = readAgentProfile(ctx.db,id,user.owner_id);
         if (!profile || profile.node_id !== nodeId || activeConfigOperation(ctx.db,id,user.owner_id)) return false;

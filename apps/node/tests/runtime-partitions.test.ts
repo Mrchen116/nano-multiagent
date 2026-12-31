@@ -728,5 +728,11 @@ it('holds only idle hosts for model edits and sends each host only its own resol
   expect(pa.calls.at(-1)?.params).toEqual({routes:[routes[1]],registeredDshModels:[]});
   expect(runtime.forAgent('ordinary').agents[0]).toMatchObject(routes[0]!);
   expect(runtime.forAgent('pa').agents[0]).toMatchObject(routes[1]!);
+  pa.available = false;
+  const old = routes.map(route => ({...route, model:'old'}));
+  await expect(runtime.request('model.setup.routes',{routes:old,registeredDshModels:[]})).rejects.toThrow();
+  await runtime.request('model.setup.routes',{routes:old,registeredDshModels:[],restoring:true});
+  expect(runtime.forAgent('pa').agents[0]).toMatchObject(old[1]!);
+  expect(ordinary.calls.at(-1)?.params).toMatchObject({routes:[old[0]]});
   await release();
 });

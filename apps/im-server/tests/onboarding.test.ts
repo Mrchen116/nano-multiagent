@@ -559,7 +559,7 @@ it('relays only model reference fields and refreshes the owner mirror after an a
   const receipt={revision:'r2',operation:{id:'op',state:'succeeded' as const,changed_agents:['a']}};
   rpc.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error('offline'));
   expect((await setup({action:'status'})).json()).toMatchObject({mirror_pending:true,operation:{state:'succeeded'}});
-  rpc.mockResolvedValueOnce(receipt).mockResolvedValueOnce({agent_id:'a',agent:{agent_id:'a',default_model:'new',display_name:'wrong'}});
+  rpc.mockResolvedValueOnce({...receipt,operation:{...receipt.operation,id:'later',state:'testing'}}).mockResolvedValueOnce({agent_id:'a',agent:{agent_id:'a',default_model:'new',display_name:'wrong'}});
   const result=await setup({action:'status'});
   expect(result.body).not.toContain('changed_agents');
   expect(db.prepare("SELECT default_model,display_name,profile_version FROM agent_profiles WHERE agent_id='a'").get()).toEqual({default_model:'new',display_name:'Agent',profile_version:4});

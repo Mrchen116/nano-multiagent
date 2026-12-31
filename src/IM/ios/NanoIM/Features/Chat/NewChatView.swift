@@ -104,7 +104,7 @@ struct NewChatView: View {
                     if filtered.isEmpty && !search.isEmpty {
                         Button(L("清空搜索", "Clear search")) { search = "" }
                     }
-                    if !group && user.accountEnabled && !filtered.contains(where: { $0.kind == "agent" }) {
+                    if !group && user.accountEnabled && !user.owned_node_ids.isEmpty && !filtered.contains(where: { $0.kind == "agent" }) {
                         NavigationLink {
                             AgentCreateView(client: client, selectChat: completed)
                         } label: {

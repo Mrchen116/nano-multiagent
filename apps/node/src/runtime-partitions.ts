@@ -560,10 +560,16 @@ export class RuntimePartitions {
         p => p.key !== 'cli-main' && p.state !== 'dormant',
       );
       if (method === 'model.setup.routes') {
-        const {routes,registeredDshModels} = modelControl['model.setup.routes'].input.parse(params);
+        // The restore flag belongs to this coordinator only. Offline children will
+        // initialize from the restored Agent configs, and cannot acknowledge an RPC.
+        const {restoring, ...changes} = value;
+        const {routes,registeredDshModels} = modelControl['model.setup.routes'].input.parse(changes);
         for (const partition of dshPartitions) {
+          if (restoring && !partition.runtime.available) continue;
           const local = routes.filter(route => this.agents.get(route.agentId) === partition);
-          await partition.runtime.request(method,{routes:local,registeredDshModels});
+          await partition.runtime.request(method,{routes:local,registeredDshModels}).catch(error => {
+            if (!restoring || partition.runtime.available) throw error;
+          });
         }
         for (const {reviewer,...route} of routes) {
           const partition = this.forAgent(route.agentId);
