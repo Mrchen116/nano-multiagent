@@ -21,3 +21,12 @@ it('detects new fields or permission branches on an existing shared action',()=>
   'unclassified PA choice chat.updateConversation.visibility.shared',
  ]));
 });
+
+import {crewdenTool} from '../src/crewden-tool.js';
+import {crewdenInput} from '../src/pa-operation.js';
+
+it('exposes the same atomic operations on both engine catalogs and IM',()=>{
+ const actions=crewdenTool.inputSchema.properties.action.enum;
+ expect(actions).toEqual(crewdenInput.shape.action.options);
+ expect(actions).not.toContain('resume');
+});

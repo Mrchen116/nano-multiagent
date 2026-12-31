@@ -1,3 +1,5 @@
+export const crewdenActions = ['describe', 'query', 'request', 'status', 'cancel'] as const;
+
 /** Fixed main PA tool. The server describes the supported operations and validates their arguments. */
 export const crewdenTool = {
   name: 'crewden',
@@ -5,7 +7,7 @@ export const crewdenTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['describe', 'query', 'request', 'status', 'resume', 'cancel'] },
+      action: { type: 'string', enum: [...crewdenActions] },
       operation: { type: 'string' },
       args: { type: 'object', additionalProperties: true },
       source_message_id: { type: 'string' },

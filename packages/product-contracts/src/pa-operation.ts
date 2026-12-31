@@ -1,3 +1,4 @@
+import {crewdenActions} from './crewden-tool.js';
 import {z} from 'zod';
 
 const id = z.string().min(1);
@@ -12,7 +13,7 @@ export const paOperationCard = z.strictObject({
 export type PaOperationCard = z.infer<typeof paOperationCard>;
 export const paDecision = z.strictObject({revision:z.int().positive(),decision:z.enum(['confirm','cancel'])});
 export const crewdenInput = z.strictObject({
-  action:z.enum(['describe','query','request','status','cancel']),
+  action:z.enum(crewdenActions),
   operation:id.optional(),args:z.record(id,z.unknown()).optional(),source_message_id:id.optional(),
   operation_ref:id.optional(),request_key:id.max(128).optional(),
 });
