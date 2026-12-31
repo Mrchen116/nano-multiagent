@@ -1,4 +1,4 @@
-import {paCoverageErrors} from './pa-coverage.js';
+import {paCoverageErrors,paBusinessCoverageErrors} from './pa-coverage.js';
 import {unknownTransports} from './transport-owners.js';
 import { compareHttpQuerySources } from './http-query.js';
 import { compareRuntimeWireSources } from './runtime-wire.js';
@@ -82,7 +82,7 @@ const summary = {
   imMethodPathPairs: routes.length,
   mountedProfiles,
   imRegistration,
-  paCoverageErrors:paCoverageErrors(),
+  paCoverageErrors:[...paCoverageErrors(),...paBusinessCoverageErrors()],
   imDomainOperations: compareImDomains(routes),
   desktopRegistration,
   externalBoundaries:compareExternalBoundaries(root,sources,findings),

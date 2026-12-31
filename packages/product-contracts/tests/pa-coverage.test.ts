@@ -8,3 +8,16 @@ it('detects new, removed, repeated and unexplained operations',()=>{
  expect(paCoverageErrors([entry,entry],{chat:{post:1}})).toHaveLength(1);
  expect(paCoverageErrors([{...entry,rationale:''}],{chat:{post:1}})).toHaveLength(1);
 });
+
+import {paBusinessCoverageErrors} from '../../../scripts/contract-inventory/pa-coverage.js';
+import {z} from 'zod';
+
+it('detects new fields or permission branches on an existing shared action',()=>{
+ expect(paBusinessCoverageErrors()).toEqual([]);
+ const schema=z.object({title:z.string(),is_muted:z.boolean(),is_pinned:z.boolean(),
+   visibility:z.enum(['private','public','shared']),grant_history:z.boolean()});
+ expect(paBusinessCoverageErrors({'chat.updateConversation':schema})).toEqual(expect.arrayContaining([
+  'unclassified PA field chat.updateConversation.grant_history',
+  'unclassified PA choice chat.updateConversation.visibility.shared',
+ ]));
+});

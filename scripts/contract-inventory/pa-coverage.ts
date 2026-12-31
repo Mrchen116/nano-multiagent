@@ -1,5 +1,8 @@
 import {domains} from './im-domains.js';
-import {desktopHttp} from '../../packages/product-contracts/src/desktop-http.js';
+import {desktopHttp,desktopUpstreamHttp} from '../../packages/product-contracts/src/desktop-http.js';
+import {z} from 'zod';
+import {desktopBridgeRequests,localAdminCommands,nodeAdminBridgeRequests} from '../../packages/product-contracts/src/desktop-local-wire.js';
+
 
 interface Scope {
   domain:string;
@@ -164,4 +167,94 @@ export function paCoverageErrors(scopes:Scope[]=paCoverage,registry:Record<strin
     }
   }
   return issues.concat([...remaining].map(k=>'unclassified PA operation '+k));
+}
+
+
+// Keep field-level decisions separate where one user command has different consequences.
+const commonProfile={
+  'agent.update D':'display_name description skills skills_selection_mode worker_policy heartbeat_json',
+  'agent.create C':'workspace_root confirm_existing_workspace',
+  'owner H':'approval_mode',
+  'agent.update D/C':'features tool_allowlist main_runtime default_model model_fallbacks reasoning_effort collaboration_scope signature_mode execution_mode',
+  'configuration I':'runtime_verification confirm_scope_widen confirm_runtime_switch work_mode',
+};
+const sharedFields:Record<string,Record<string,string>>={
+  'chat.updateConversation':{'chat.rename D':'title','chat.set_preferences D':'is_pinned is_muted','chat.set_visibility D/C':'visibility'},
+  'chat.createConversation':{'chat.create_direct / chat.create_group D/C':'type participants title visibility confirm_project_context_share'},
+  'chat.createMessage':{'send_message / send_user_message / message.send D/C':'sender content attachments reply_to_message_id reply_quoted_text thread_root_message_id sticker attachment_annotation attachment_annotations',
+    'owner interaction H':'interaction_reply','client I':'timezone'},
+  'control.create':{...commonProfile,'agent_creation D':'agent_id initial_role avatar_variant','identity I':'owner_id'},
+  'control.configure':{...commonProfile,'agent_management D':'heartbeat','version I':'profile_version'},
+  'settings.updateAccount':{'account.update D':'display_name signature locale default_entry_node_id'},
+  'settings.nodeConfig':{'node_management D':'alias','node.configure C':'relay_enabled reporting_enabled'},
+  'identity.updateTeamSettings':{'team.settings D':'name welcome_note','team.settings D/C':'public_application_enabled open_join_enabled open_join_max_members'},
+  'identity.updateSoloTeamHosting':{'solo.update_hosting C':'invite_enabled rotate_invite'},
+  'channels.create':{'channels.connect C':'provider config enabled','owner H':'credentials'},
+  'channels.edit':{'channels.authorize C':'config','channels.set_enabled D/C':'enabled','owner H':'credentials','version I':'channel_revision'},
+  'events.update':{'events.pause / events.enable D/C':'enabled','propose_event_source C':'display_name config','owner H':'secret secret_mode','version I':'expected_revision'},
+  'tasks.apply':{'task_graph D/C':'operations change_note conversation_id','version I':'base_revision request_key'},
+};
+const choices:Record<string,string>={
+  'events.update.secret_mode':'keep replace',
+  'chat.updateConversation.visibility':'public private','chat.createConversation.visibility':'public private',
+  'chat.createConversation.type':'direct group',
+  ...Object.fromEntries(['control.configure','control.create'].flatMap(k=>[
+    [k+'.signature_mode','manual auto'],[k+'.execution_mode','native super'],[k+'.collaboration_scope','team project owner_only'],
+  ])),
+};
+
+// Local transports inherit the classification of their user-facing entry.
+// Host-only verbs have no model-facing endpoint.
+const localOwners=[
+  [localAdminCommands,{
+    localInspect:'inspect', localProbeWorkers:'probe-workers',localRefreshWorkers:'refresh-workers',
+    localProbeAcpWorker:'acp-worker-probe',localUpsertAcpWorker:'acp-worker-upsert',localDeleteAcpWorker:'acp-worker-delete',
+    localBrowser:'browser',localConnect:'connect',localLifecycle:'lifecycle',localConfig:'config',
+    localSoloAssets:'inspect-solo-assets',localImportSoloModels:'import-solo-models',
+    localCloneSoloAgent:'prepare-solo-agent-clone finalize-solo-agent-clone cleanup-solo-agent-clone',
+    workspaceOpen:'resolve-workspace',internalStatus:'supervise',
+  }],
+  [desktopBridgeRequests,{
+    internalStatus:'ping',localInspect:'inspect',lanCommit:'holdLanMove',localRefreshWorkers:'refreshWorkers',
+    localConfig:'updateRuntimeSettings',localProbeAcpWorker:'probeAcpWorker',localUpsertAcpWorker:'upsertAcpWorker',
+    localDeleteAcpWorker:'deleteAcpWorker',trajectoryPrepare:'prepare attachmentSources request close',
+    workPrepare:'workCheck workPrepare workRequest workClose',
+  }],
+  [nodeAdminBridgeRequests,{localInspect:'diagnostics workerSnapshot',localImportSoloModels:'importModels',localCloneSoloAgent:'syncAgentKnowledge'}],
+  [desktopUpstreamHttp,{
+    usageEvent:'usageIngest',internalStatus:'health',bootstrap:'soloBootstrap lanIdentity',soloNetwork:'soloAccessPolicy',
+    authOAuthLink:'startOAuthLink',context:'imMe teamMembers nodes',workspaceOpen:'workspaceAuthorize',
+    trajectoryPrepare:'trajectoryAuthorize attachmentAuthorize',readHistoryState:'sync receipts',
+    imHttpProxy:'conversations createNodeAgent configureAgent nodeUpdate cancelNodeUpdate',
+    imWebSocketProxy:'wsTicket userSocket',updater:'windowsManifest macManifest',
+  }],
+] as const;
+
+function compare(known:string[],actual:string[],kind:string,path:string,issues:string[]){
+  const pending=new Set(actual);
+  for(const name of known)if(!pending.delete(name))issues.push('duplicate or stale PA '+kind+' '+path+'.'+name);
+  for(const name of pending)issues.push('unclassified PA '+kind+' '+path+'.'+name);
+}
+
+/** Reject unclassified fields, audience choices and native operations even when no HTTP route changed. */
+export function paBusinessCoverageErrors(overrides:Record<string,z.ZodObject>={}):string[]{
+  const issues:string[]=[];
+  for(const [key,entries] of Object.entries(sharedFields)){
+    const [domain,name]=key.split('.');
+    const op=(domains[domain as keyof typeof domains] as Record<string,{body?:unknown;bodySchema?:unknown}>)[name];
+    const body=overrides[key]??op?.body??op?.bodySchema;
+    if(!(body instanceof z.ZodObject)){issues.push('PA input schema changed '+key);continue;}
+    compare(Object.values(entries).join(' ').split(' '),Object.keys(body.shape),'field',key,issues);
+    for(const [field,raw] of Object.entries(body.shape)){
+      const schema=raw instanceof z.ZodOptional?raw.unwrap():raw;
+      const path=key+'.'+field;
+      if(schema instanceof z.ZodEnum||choices[path])
+        compare(choices[path]?.split(' ')??[],schema instanceof z.ZodEnum?schema.options.map(String):[],'choice',path,issues);
+    }
+  }
+  for(const [routes,owners] of localOwners){
+    for(const key of Object.keys(owners))if(!Object.hasOwn(desktopHttp,key))issues.push('missing desktop owner '+key);
+    compare(Object.values(owners).join(' ').split(' '),Object.keys(routes),'bridge','desktop',issues);
+  }
+  return issues;
 }
