@@ -54,7 +54,7 @@ export function publicationResult(pa:PersonalAgents,op:Row,state:string,result?:
   if(!row||!['running','unknown'].includes(row.status))return;
   const status=state==='confirmed'?'completed':state==='not_sent'?'failed':'unknown';
   const task=row.operation==='task.delete';
-  const impact=task?(status==='completed'?'任务已删除。':'任务未删除。'):
+  const impact=task?(status==='completed'?'任务已删除。':'任务未删除。请重新核对任务和权限。'):
     status==='completed'?'已发送。':status==='failed'?'未发送。':'发送结果待核实，请勿重复发送。';
   new PaOperations(pa).update(row,{status,impact},result);
 }

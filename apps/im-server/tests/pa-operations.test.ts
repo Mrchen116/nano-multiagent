@@ -204,7 +204,8 @@ it('distinguishes a definitive workspace rejection from a lost receipt and offer
  expect(after.steps?.[0]?.status).toBe('已拒绝');
 });
 
-it.each(['resume','cancel'] as const)('keeps accepted slots when the second create loses its acknowledgement and the owner chooses %s',async decision=>{
+it.each([['resume',false],['cancel',false],['cancel',true]] as const)(
+ 'keeps accepted slots on lost acknowledgement, decision %s with late receipt %s',async (decision,received)=>{
  const f=assembly();
  const request=f.ctx.gateway.request;
  const attempts:string[]=[];
@@ -220,18 +221,26 @@ it.each(['resume','cancel'] as const)('keeps accepted slots when the second crea
    return null;
  };
  const first=await f.call(f.request);
- expect(first.status).toBe('unknown');
+ expect(first).toMatchObject({status:'unknown',owner_notified:true});
+ expect(await f.call({action:'status',operation_ref:first.operation_ref})).toMatchObject({
+   owner_notified:true,revision:first.revision,status:'unknown',
+ });
  expect(first.steps.map((s:any)=>s.status)).toEqual(['已创建','待核实','未创建']);
  expect(attempts).toHaveLength(2);
  expect(await f.call(f.request)).toEqual(first);
  expect(attempts).toHaveLength(2);
  expect(f.db.prepare("SELECT 1 FROM conversations WHERE title='春季发布'").get()).toBeUndefined();
  online=true;
+ if(received){
+   const receipt=await f.service.handle(f.principal,'pa.agent.creation',{...f.args,action:'status',request_key:'team:'+first.operation_ref+':1'});
+   expect(receipt.status).toBe('created');
+ }
  const result=await f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision});
  expect(result.status).toBe(decision==='resume'?'completed':'stopped');
+ expect(result.steps?.map(s=>s.status)).toEqual(['已创建',received||decision==='resume'?'已创建':'待核实',decision==='resume'?'已创建':'未创建']);
  expect(attempts).toHaveLength(decision==='resume'?3:2);
  expect(new Set(attempts).size).toBe(attempts.length);
  expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()?.n).toBe(decision==='resume'?1:0);
- expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE agent_id LIKE 'team-%'").get()?.n).toBe(decision==='resume'?3:1);
+ expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE agent_id LIKE 'team-%'").get()?.n).toBe(decision==='resume'?3:received?2:1);
  await expect(f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision})).rejects.toBeDefined();
 });

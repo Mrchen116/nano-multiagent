@@ -76,7 +76,7 @@ export function isAttachmentOnlyInput(input: RelayInput): boolean {
 
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
-  private readonly pendingCard = new Map<string,{ref:string;turn?:number}>();
+  private readonly pendingCard = new Map<string,{ref:string;revision:number;turn?:number}>();
   private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
   constructor(private readonly options: Options) {}
 
@@ -522,9 +522,10 @@ export class PersonalAssistant {
 
   private async submitOperation(config:AgentConfiguration,call:ProductCall,args:Data){
     const result=await this.request(config,'pa.operation',{...args,lifecycle_revision:call.lifecycle_revision},{timeoutMs:90_000});
-    if(args.action==='request'&&result.owner_notified&&typeof result.operation_ref==='string'){
+    // After reconnect the first observable card may come from a status lookup.
+    if(result.owner_notified&&typeof result.operation_ref==='string'&&typeof result.revision==='number'){
       const position=await this.ownerReplyPosition(call);
-      this.pendingCard.set(call.sessionId,{ref:result.operation_ref,turn:position?.turn});
+      this.pendingCard.set(call.sessionId,{ref:result.operation_ref,revision:result.revision,turn:position?.turn});
     }
     return result;
   }
@@ -914,9 +915,9 @@ export class PersonalAssistant {
       if(card&&!incident){
         this.pendingCard.delete(call.sessionId);
         if(card.turn===undefined||position?.turn===undefined||card.turn===position.turn){
-          const live=await this.request(config,'pa.operation',{action:'status',operation_ref:card.ref,lifecycle_revision:call.lifecycle_revision})
+          const live:Data=await this.request(config,'pa.operation',{action:'status',operation_ref:card.ref,lifecycle_revision:call.lifecycle_revision})
             .catch(()=>({status:'unavailable'}));
-          if(live.status!=='pending'){
+          if(live.revision!==card.revision){
             const held={status:'held_for_revalidation',target,operation_ref:card.ref,current_status:live.status,
               message:'The private card changed. Discard this draft and check the current result before replying.'};
             inbox.settlePublication(operationId,'held',held);

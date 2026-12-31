@@ -450,16 +450,21 @@ it('routes high impact messages through disclosure review and never forwards a p
  expect(result).toEqual({status:'pending',operation_ref:'public'});
 });
 
-it('holds an obsolete approval followup when the owner already acted before the PA reply',async()=>{
+it.each([
+ ['request','pending','completed'],
+ ['status','unknown','completed'],
+ ['status','failed','stopped'],
+ ['status','unknown','unknown'],
+])('holds an obsolete %s followup after %s becomes %s at a new revision',async(action,before,after)=>{
  const f=fixture('allow'),original=f.relay.request;
  f.relay.request=async(type,payload)=>{
    if(type!=='pa.operation')return original(type,payload);
-   const result=payload.action==='status'?{operation_ref:'op1',status:'completed',revision:3,impact:'已停用'}:
-      {operation_ref:'op1',status:'pending',revision:1,owner_notified:true};
+   const result=payload.operation_ref?{operation_ref:'op1',status:after,revision:3}:
+      {operation_ref:'op1',status:before,revision:1,owner_notified:true};
    return {type,payload:{ok:true,result}};
  };
- await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args:{action:'request',operation:'team.suspend',source_message_id:'owner',request_key:'one'}});
+ await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args:{action,operation:'team.suspend',source_message_id:'owner',request_key:'one'}});
  const held=await f.pa.send(f.config,f.binding,{...f.call,args:{target:'c_owner',text:'目前尚未停用，请批准'}});
- expect(held).toMatchObject({status:'held_for_revalidation',current_status:'completed'});
+ expect(held).toMatchObject({status:'held_for_revalidation',current_status:after});
  expect(f.calls.filter(c=>c.type==='agent.message')).toHaveLength(0);
 });

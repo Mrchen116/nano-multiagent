@@ -667,14 +667,21 @@ export class PersonalActions {
     evidence.payload.attachment_snapshots=evidence.payload.attachment_snapshots.map((row:Row)=>row.image?{...row,base64:this.snapshotBytes(row).toString('base64')}:row);
     return {proposal_ref:op.operation_id,payload_digest:op.payload_digest,evidence_digest:digest({evidence:op.evidence_json,policy:op.policy_revision}),evidence,policy_revision:op.policy_revision,state:op.state};
   }
+  private validateDelivery(b:Row,op:Row,decisionRef?:string) {
+    if(decisionRef)requirePublicationDecision(this.pa,b,op,decisionRef);
+    try {
+      this.validate(b,op);
+    } catch (error) {
+      // Only an authenticated card can settle a continuation. Its frozen scope cannot be retried.
+      if(decisionRef)publicationResult(this.pa,op,'not_sent');
+      throw error;
+    }
+  }
   review(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args),op=this.operation(b,args.proposal_ref);
-    this.validate(b,op);
+    this.validateDelivery(b,op,op.state==='confirmed'?undefined:args.decision_ref);
     if(op.state==='confirmed')return {state:op.state,verdict_ref:null};
-    if(args.decision_ref){
-      requirePublicationDecision(this.pa,b,op,args.decision_ref);
-      if(op.state!=='prepared')fail(409,'review_already_settled');
-    }
+    if(args.decision_ref&&op.state!=='prepared')fail(409,'review_already_settled');
     if(args.evidence_digest!==this.project(op).evidence_digest)fail(409,'review_evidence_changed');
     if(args.payload_digest!==op.payload_digest||!['allow','deny','needs_owner','unavailable'].includes(args.verdict?.decision))fail(422,'invalid_independent_verdict');
     const ref=args.verdict.decision==='allow'?randomUUID():null,state=args.verdict.decision==='allow'?'allowed':args.verdict.decision;
@@ -694,7 +701,7 @@ export class PersonalActions {
     try {
     const b=this.pa.authority(principal,args),initial=this.operation(b,args.proposal_ref);
     if(initial.state==='confirmed')return this.commit(principal,args);
-    this.validate(b,initial);
+    this.validateDelivery(b,initial,args.decision_ref);
     if(initial.state!=='allowed'||!initial.verdict_ref||initial.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
     const {owner_card_source,task:original}=JSON.parse(initial.payload_json);
     if(owner_card_source&&!args.decision_ref){
@@ -703,7 +710,6 @@ export class PersonalActions {
       return {state:'pending_approval',operation_ref:card.operation_ref,status:card.status};
     }
     if(original?.action==='delete'&&args.decision_ref){
-      requirePublicationDecision(this.pa,b,initial,args.decision_ref);
       const row=one(this.db,'SELECT snapshot_json FROM pa_delegated_operations WHERE id=? AND binding_id=?',args.decision_ref,b.binding_id)!;
       const {byAgent,cid}=JSON.parse(row.snapshot_json);
       if(!this.pa.sourceAllowed(b,cid,'write'))fail(403,'source_excluded');

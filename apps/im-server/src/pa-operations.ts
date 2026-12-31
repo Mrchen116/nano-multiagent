@@ -43,7 +43,7 @@ function projection(row:Row) {
   const card:PaOperationCard=JSON.parse(row.card_json);
   return {operation_ref:row.id,action:row.operation,status:card.status,revision:card.revision,
     summary:card.summary,impact:card.impact,steps:card.steps,
-    ...(row.message_id&&card.status==='pending'?{owner_notified:true,reply_guidance:'The card itself notifies the owner. End here. Do not repeat its request or claim it is still pending. The owner may have already acted.'}:{}),
+    ...(row.message_id&&card.actions.length>0?{owner_notified:true,reply_guidance:'The card already shows the steps and choices. End here. Do not repeat its request or status. The owner may have already acted.'}:{}),
     ...(row.result_json?{result:JSON.parse(row.result_json)}:{})};
 }
 
@@ -340,7 +340,23 @@ export class PaOperations {
   private async advance(b:Row,row:Row,decision:Decision,newSource?:string) {
     const card:PaOperationCard=JSON.parse(row.card_json);
     if(!card.actions.includes(decision))fail(409,'operation_decision_unavailable');
-    if(decision==='cancel')return this.update(row,{status:['pending','needs_owner'].includes(row.status)?'cancelled':'stopped',actions:[],impact:'已停止后续步骤，已完成的内容保持不变。'});
+    if(decision==='cancel'){
+      // A delayed creation receipt may have arrived since the recovery card was shown.
+      // Stopping only reads the original receipt. It must never dispatch another create.
+      if(row.operation==='team.assemble'){
+        const slot=JSON.parse(row.progress_json).waiting;
+        const step=card.steps?.[slot];
+        if(step&&step.status==='待核实'){
+          const receipt=one(this.db,`SELECT o.status FROM pa_agent_creations c
+            JOIN agent_config_operations o ON o.operation_id=c.operation_id
+            WHERE c.binding_id=? AND c.request_key=?`,row.binding_id,'team:'+row.id+':'+slot);
+          if(receipt?.status==='committed')step.status='已创建';
+          if(receipt?.status==='rejected')step.status='已拒绝';
+        }
+      }
+      return this.update(row,{status:['pending','needs_owner'].includes(row.status)?'cancelled':'stopped',
+        steps:card.steps,actions:[],impact:'已停止后续步骤，已完成的内容保持不变。'});
+    }
     this.assertSource(b,row.source_id);
     if(row.node_epoch!==b.node_epoch||(!newSource&&decision==='confirm'&&this.pa.authorizationGuard(b)!==row.owner_guard))
       return this.update(row,{status:'stale',actions:[],impact:'原计划已失效，请重新核对目标与范围。'});

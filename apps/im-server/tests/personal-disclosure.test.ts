@@ -510,7 +510,7 @@ it('allows reviewed strict UTF-8 text attachments inline, admits binary/oversize
   }
 });
 
-it.each(['allow','deny'])('reviews a writable owner-created shared task only after its card and honors %s',async decision=>{
+it.each(['allow','deny','changed-before-review','changed-before-commit'])('reviews a writable owner-created shared task only after its card and honors %s',async decision=>{
  const {ctx,db,service,principal,args}=personalFixture();
  const gateway=new Gateway(ctx);
  ctx.gateway.tasks=gateway.tasks;
@@ -531,11 +531,24 @@ it.each(['allow','deny'])('reviews a writable owner-created shared task only aft
  expect(ready.evidence.owner_decision.source_message_id).toBe(source.id);
  expect(ready.evidence.payload.task.arguments.graph_id).toBe(graph.graph_id);
  expect(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id)).toBeTruthy();
- const audit=service.actions.review(principal,{...args,...refs,payload_digest:ready.payload_digest,evidence_digest:ready.evidence_digest,verdict:{decision}});
- if(decision==='allow'){
-  const result=await service.actions.commitChecked(principal,{...args,...refs,verdict_ref:audit.verdict_ref});
-  expect(result.state).toBe('confirmed');
+ const amend=()=>gateway.tasks.execute({kind:'user',id:'u2'},'apply',{
+   graph_id:graph.graph_id,base_revision:graph.revision,change_note:'Updated shared task',request_key:'peer-update',
+   operations:[{op:'update_task',node_id:'n1',patch:{title:'Updated scope'}}],
+ });
+ const review=()=>service.actions.review(principal,{...args,...refs,payload_digest:ready.payload_digest,
+   evidence_digest:ready.evidence_digest,verdict:{decision:decision==='deny'?'deny':'allow'}});
+ if(decision==='changed-before-review'){
+   amend();
+   expect(review).toThrow('task_revision_changed');
+ }else{
+   const audit=review();
+   if(decision==='changed-before-commit')amend();
+   if(decision!=='deny'){
+     const result=await service.actions.commitChecked(principal,{...args,...refs,verdict_ref:audit.verdict_ref});
+     expect(result.state).toBe(decision==='allow'?'confirmed':'not_sent');
+   }
  }
+ expect(service.observations(principal,args).approved_deliveries).toBeUndefined();
  expect(ops.view(ctx.identity.user('u1')!,pending.operation_ref).status).toBe(decision==='allow'?'completed':'failed');
  expect(Boolean(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id))).toBe(decision!=='allow');
 });
