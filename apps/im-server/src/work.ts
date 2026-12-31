@@ -1253,6 +1253,19 @@ export class Work {
     };
   }
 }
+/** Apply the same Work ownership, visibility and deletion checks to both user entry points. */
+export function workProfile(ctx:ImContext,user:Row,id:string,owner:boolean) {
+  const {db}=ctx;
+  const p = one(
+    db,
+    "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'",
+    id,
+  );
+  if (!p || (owner && p.owner_id !== user.owner_id) || !canViewAgentWork(db, user, p)) fail(404, "agent_not_accessible");
+  if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",id)) fail(409,'agent_deletion_requested');
+  return p;
+}
+
 export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   const db = ctx.db,
     w = ctx.gateway.work;
@@ -1276,16 +1289,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     }
   });
   function profile(req: any, owner = false) {
-    const user = ctx.identity.authenticateRequest(req),
-      id = params(req).agent_id;
-    const p = one(
-      db,
-      "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'",
-      id,
-    );
-    if (!p || (owner && p.owner_id !== user.owner_id) || !canViewAgentWork(db, user, p)) fail(404, "agent_not_accessible");
-    if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",id)) fail(409,'agent_deletion_requested');
-    return p;
+    return workProfile(ctx,ctx.identity.authenticateRequest(req),params(req).agent_id,owner);
   }
   function integer(value: unknown, fallback: number): number {
     if (value === undefined) return fallback;

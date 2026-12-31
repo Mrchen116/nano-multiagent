@@ -1889,7 +1889,7 @@ export default class NanoRuntime {
       },
       'task.execution.changed': value=>{this.tasks.changed(value.agentId);return {ok:true};},
       'task.execution.block': value=>{this.tasks.block(value.sessionId,value.blocked,value.workOperationId);return {ok:true};},
-      'session.interruptTurn': async ({sessionId,agentId,ownerId,turnId,lifecycle_revision}) => {
+      'session.interruptTurn': async ({sessionId,agentId,ownerId,turnId,lifecycle_revision,operationId}) => {
         const agent=ctx.agents.get(SessionId(sessionId));
         const state=lifecycle.current(agentId), binding=this.bindings.get(sessionId);
         if (binding?.ownerId!==ownerId || binding.agentId!==agentId || state.disabled || state.revision!==lifecycle_revision ||
@@ -1910,6 +1910,16 @@ export default class NanoRuntime {
         try {
           // No await from checking the running handle through issuing the scoped user cancellation.
           agent.cancel({kind:'user'},{keepInbox:true});
+          // DSH parks pre-cancel inputs until its next wake. Latch a wake behind this
+          // abort, removing only the wake marker before any input can be claimed.
+          // Never reinsert an actual pending message: that would record it as discarded.
+          if (agent.inbox.nextTurn.length || agent.inbox.nextStep.some(m=>m.source.kind==='nano-system' && m.source.channel==='inbox')) {
+            const id=MessageId('interrupt-wake:'+operationId);
+            agent.followup(freezeMessage({id,role:'user',content:[],source:{
+              kind:'nano-system',actorId:agentId,channel:'interrupt-wake',messageId:id,lifecycle_revision,
+            }}));
+            agent.inbox.remove(id);
+          }
           const interrupted=await Promise.race([terminal.promise,agent.whenIdle().then(()=>false)]);
           if (!interrupted) return {status:'pending'};
           await this.flush(agent);

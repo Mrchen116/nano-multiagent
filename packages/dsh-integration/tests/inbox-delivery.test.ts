@@ -126,12 +126,17 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
       const live = (await observe()).events.findLast(event=>event.type==='turn/start')!.data.turn;
       const target={sessionId:'root',agentId:'a',ownerId:'owner',turnId:String(live),nodeEpoch:1,lifecycle_revision:1,operationId:'one'};
       expect(await client!.rpc.request('session.interruptTurn',{...target,turnId:String(live+1)})).toEqual({status:'stale'});
+      await client!.rpc.request('session.submit',{sessionId:'root',inputId:'queued-next',mode:'followup',
+        content:[{type:'text',text:'Keep this queued message'}],source:{kind:'system',channel:'inbox',actorId:'a',messageId:'queued-next'}});
       expect(await client!.rpc.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
-      await submit('next');
       await expect.poll(() => requests.length).toBe(7);
+      expect(JSON.stringify(requests[6]!.body.messages)).toContain('Keep this queued message');
       expect(await client!.rpc.request('session.interruptTurn',target)).toEqual({status:'stale'});
       respond(6);
       await expect.poll(async ()=>(await observe()).status).toBe('idle');
+      const consumed=(await observe()).events.filter(e=>e.type==='user/message').map(e=>e.data.id);
+      expect(consumed.filter(id=>id==='queued-next')).toHaveLength(1);
+      expect(consumed).not.toContain('interrupt-wake:one');
     }
     await client!.shutdown(); client = undefined;
   } finally {
