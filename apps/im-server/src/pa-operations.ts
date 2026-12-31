@@ -235,7 +235,7 @@ export class PaOperations {
     const show=pending||operation==='team.assemble';
     const dispatch=transaction(this.db,()=>{
       const message=show?msg.records.insert(b.conversation_id,msg.agentUser(b.agent_id).id,'agent',
-        handoff?'请在指定电脑上继续。':pending?'请核对这项操作的范围和影响。':'组队进度',[],null,'completed',{publish:false}):undefined;
+        handoff?'电脑操作进度':pending?'操作确认':'组队进度',[],null,'completed',{publish:false}):undefined;
       this.db.prepare(`INSERT INTO pa_delegated_operations(id,binding_id,source_id,request_key,operation,
         owner_guard,lifecycle_revision,node_epoch,args_json,snapshot_json,message_id,status,card_json,expires_at,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,input.source_message_id,input.request_key,operation,

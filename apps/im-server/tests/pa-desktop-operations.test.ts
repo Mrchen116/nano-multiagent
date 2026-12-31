@@ -82,7 +82,7 @@ it.each([
   [false, '已关闭所选团队的后台在线。'],
   [null, '已从这台电脑移除所选团队。'],
 ] as const)('reports the verified workspace change for keep=%s without exposing the workspace',async(keep,expected)=>{
-  const {request,send,sign,ops,user}=setup('desktop.manage_workspaces');
+  const {request,send,sign,ops,user,db}=setup('desktop.manage_workspaces');
   const {operation_ref:ref}=await request({});
   const input={operation:'desktop.manage_workspaces' as const,node_id:'n',revision:1,context_epoch:7,
     workspace:{tag:'a'.repeat(64),keep}};
@@ -93,5 +93,7 @@ it.each([
   const finished=await send(ref,'finish',{...input,revision,ticket,proof,receipt:{kind:'managed'}});
   expect(finished.json()).toMatchObject({status:'completed',impact:expected,summary:'Windows'});
   expect(ops.view(user,ref).impact).toBe(expected);
+  const message=db.prepare('SELECT content FROM messages m JOIN pa_delegated_operations d ON d.message_id=m.id WHERE d.id=?').get(ref);
+  expect(message?.content).toBe('电脑操作进度');
   expect(JSON.stringify(await request({}))).not.toContain(input.workspace.tag);
 });
