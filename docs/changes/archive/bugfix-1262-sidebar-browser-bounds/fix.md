@@ -1,4 +1,6 @@
-# bugfix-1252: 右侧内嵌浏览器子 WebView 在 Windows 上跑到主窗口左上角
+# bugfix-1262 右侧内嵌浏览器子 WebView 在 Windows 上跑到主窗口左上角
+
+> [PR #1052](https://github.com/Mrchen116/nano-multiagent/pull/1052) 原用 `bugfix-1252`，与先合入的 [PR #1046](https://github.com/Mrchen116/nano-multiagent/pull/1046) 同号。该侧栏修复现归档为 `bugfix-1262`，原分支和历史提交标题保留旧号。
 
 ## 原始报告
 

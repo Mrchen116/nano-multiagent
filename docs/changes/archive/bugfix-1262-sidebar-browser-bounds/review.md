@@ -1,4 +1,4 @@
-# bugfix-1252-sidebar-browser-bounds: Review
+# bugfix-1262 侧栏浏览器位置修复审查
 
 ## 范围与版本
 
@@ -34,4 +34,4 @@
 - 最终 delta 校对（适用时）：no spec delta
 - 多端说明：`Platform-Parity-Exempt`（仅修改 Desktop 侧栏内嵌浏览器共享前端逻辑与单测，不改共享契约或原生协议；macOS/Windows 共用同一前端代码，Web 无原生子 WebView，iOS 无对应实现）。
 - 测试资源回收结果：仅用本机前端依赖与独立 venv 验证，无后台进程或临时文件残留。
-- 交付范围与剩余事项：分支 `unit/bugfix-1252-sidebar-browser-bounds` 的变更单元归档于 `docs/changes/archive/bugfix-1252-sidebar-browser-bounds/`，PR #1052 目标 `develop`，等待远端 CI 与维护者复审。限制：未在 Windows 真机运行 Tauri 窗口复现/验收子 WebView 位置（维护者提出的「WebView2 失败后调整侧栏宽度再重试」真机实测待本机 Windows 打包工具链就绪后补做），当前证据为单测与构建门禁；混合场景（慢的允许请求 + 快的 403 请求）迟到成功响应的原生窗口兜底为后续可跟进项。
+- 交付范围与剩余事项：分支 `unit/bugfix-1252-sidebar-browser-bounds` 的变更单元归档于 `docs/changes/archive/bugfix-1262-sidebar-browser-bounds/`，PR #1052 目标 `develop`，等待远端 CI 与维护者复审。限制：未在 Windows 真机运行 Tauri 窗口复现/验收子 WebView 位置（维护者提出的「WebView2 失败后调整侧栏宽度再重试」真机实测待本机 Windows 打包工具链就绪后补做），当前证据为单测与构建门禁；混合场景（慢的允许请求 + 快的 403 请求）迟到成功响应的原生窗口兜底为后续可跟进项。
