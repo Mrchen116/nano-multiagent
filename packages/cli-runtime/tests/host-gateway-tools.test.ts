@@ -244,6 +244,12 @@ describe('Host tools/list', () => {
     expect(props('send_user_message')).not.toHaveProperty('local_files');
     expect(props('send_message')).toHaveProperty('task_cards.items.required', ['graph_id', 'node_id']);
     expect(props('send_message')).toHaveProperty('interactive.properties.catalog_version.enum', ['nano-iui-1']);
+    expect(props('read_worker')).toMatchObject({
+      action: { enum: ['list', 'summary', 'read'] },
+      view: { enum: ['messages', 'activity'] },
+      limit: { maximum: 30 },
+      text_offset: { minimum: 0 },
+    });
     expect(props('read_worker')).not.toHaveProperty('include_details');
     expect(props('propose_event_source')).toHaveProperty('draft.required', ['source_type', 'display_name']);
     expect(props('external_credential')).toHaveProperty('fields.items.properties.secret.type', 'boolean');

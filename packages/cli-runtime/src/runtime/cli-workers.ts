@@ -1,16 +1,15 @@
+import type { LocalCliWorkersOptions } from './cli-worker-options.js';
+export type { LocalCliWorkersOptions } from './cli-worker-options.js';
+import { CliWorkerInspection } from './cli-worker-inspection.js';
+import { threadInteraction, workerScope } from './global-interaction.js';
 import { randomUUID } from 'node:crypto';
 import {
   isCustomAcpWorkerRuntime,
-  type AgentConfiguration,
-  type WorkerRuntimeCatalogItem,
-  type ExternalCliMainRuntime,
-  type ResolvedAcpWorkerLaunchConfig,
   type RuntimeWorkerDetail,
   type RuntimeWorkCatalog,
   type RuntimeWorkPage,
   type WorkUsage,
 } from '@nano/product-contracts';
-import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
 import {
   PA_RECEIVER_REPRESENTATION_NOTE,
   PA_REPRESENTATION_RULE,
@@ -18,13 +17,8 @@ import {
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { workerReportBridge } from '../drivers/report-bridge.js';
 import { buildCliSkillContext } from '../drivers/cli-skills.js';
-import type { WorkerPermissionHandler } from '../drivers/worker-permissions.js';
-import type { HostEventLedger } from '../ledger/event-ledger.js';
 import { CliWorkerPersistenceAdapter, type PersistableWorkerHandle } from './cli-worker-persistence.js';
-import type { HostComputerExecutor } from '../mcp/host-gateway.js';
 import type { ActiveTurnContext } from '../mcp/security-gate.js';
-import type { HostComputerGateExecutor } from '../computer/computer-gate-executor.js';
-import type { NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
 import {
   createWorkerComputerCall,
   createWorkerThreadBridge,
@@ -40,7 +34,6 @@ import {
   workerRuntimeFingerprintsEqual,
   WorkerWarmPool,
   type WorkerRuntimeFingerprint,
-  type WorkerWarmPoolPolicy,
   type WorkerWarmTier,
 } from './worker-warm-pool.js';
 import {
@@ -60,42 +53,8 @@ interface ManagedWorkerHandle extends PersistableWorkerHandle {
   configDirty?: boolean;
 }
 
-export interface LocalCliWorkersOptions {
-  agentId: string;
-  rootSessionId: string;
-  agentHome?: string;
-  getConfig: () => AgentConfiguration;
-  getWorkerCatalog?: () => readonly WorkerRuntimeCatalogItem[] | undefined;
-  ledger: HostEventLedger;
-  onWorkChanged: (sessionId: string) => void;
-  onProductCall: (
-    method: ProductCallMethod,
-    args: Record<string, unknown>,
-    callId: string,
-    signal: AbortSignal,
-  ) => Promise<unknown>;
-  onWorkerCallback: (workerId: string, label: string, state: CliEndState, text: string, handedBack?: boolean) => void;
-  onThreadTerminated: (event: { workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string }) => void;
-  onThreadConsumed?: (event: { workerId: string; threadTarget: string; bindingCreatedAt?: number; messageIds: string[] }) => void;
-  onPermission?: (
-    action: Parameters<WorkerPermissionHandler>[0],
-    signal: AbortSignal,
-    workerMeta?: { workerId: string; label: string; runtime: string; runtimeDisplayName?: string },
-  ) => ReturnType<WorkerPermissionHandler>;
-  getActiveTurn?: () => ActiveTurnContext | undefined;
-  computer?: HostComputerExecutor;
-  computerGate?: HostComputerGateExecutor;
-  surfaceLock?: NodeSurfaceLockCoordinator;
-  executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
-  resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
-  redact?: (text: string) => string;
-  redactJson?: <T>(value: T) => T;
-  /** Optional shared warm pool across multiple session slots in the same runtime. */
-  warmPool?: WorkerWarmPool;
-  /** Optional warm pool policy override when constructing a standalone `LocalCliWorkers`. */
-  warmPoolPolicy?: Partial<WorkerWarmPoolPolicy>;
-  /** Optional clock provider for deterministic tests. */
-  nowMs?: () => number;
+class ThreadStartCancelled extends Error {
+  constructor() { super('Thread assignment cancelled.'); }
 }
 
 /**
@@ -107,9 +66,11 @@ export interface LocalCliWorkersOptions {
  */
 export class LocalCliWorkers {
   private readonly workers = new Map<string, ManagedWorkerHandle>();
+  private readonly threadStarts = new Map<string, { ready: Promise<boolean>; controller: AbortController }>();
   private readonly threadConsumption = new ThreadConsumptionTracker();
   private readonly warmPool: WorkerWarmPool;
   private readonly workRecorder: CliWorkerWorkRecorder;
+  private readonly inspection: CliWorkerInspection<ManagedWorkerHandle>;
   private readonly persistence: CliWorkerPersistenceAdapter<ManagedWorkerHandle>;
 
   constructor(private readonly options: LocalCliWorkersOptions) {
@@ -129,6 +90,9 @@ export class LocalCliWorkers {
       ledger: options.ledger,
       nowMs: () => this.nowMs(),
     });
+    this.inspection = new CliWorkerInspection(
+      options.rootSessionId, this.workers, this.persistence, () => this.nowMs(), options.redact,
+    );
   }
 
   private nowMs(): number {
@@ -172,6 +136,7 @@ export class LocalCliWorkers {
       ...(worker.runtimeDisplayName ? { runtime_display_name: worker.runtimeDisplayName } : {}),
       thread_target: target, ...(rebind ? { rebind: true } : {}),
     }, callId, signal) as Record<string, unknown>;
+    this.threadStarts.get(worker.workerId)?.controller.signal.throwIfAborted();
     if (result?.ok !== true) throw new Error(String(result?.message ?? result?.error ?? 'Thread delegation refused.'));
     const { thread_target: short, canonical_thread_target: canonical } = result;
     if (typeof short !== 'string' || !short.trim() || typeof canonical !== 'string' || !canonical.trim() ||
@@ -261,6 +226,7 @@ export class LocalCliWorkers {
     worker.state = state;
     const clean = this.options.redact ? this.options.redact(text) : text;
     worker.lastSummary = clean;
+    this.inspection.finish(worker, clean);
     const totalTokens = typeof usage === 'number' ? usage : (usage?.total_tokens ?? null);
     if (totalTokens !== null) worker.settledTokens = (worker.settledTokens ?? 0) + totalTokens;
     else worker.missingTokens = true;
@@ -371,9 +337,12 @@ export class LocalCliWorkers {
       signal.throwIfAborted();
       const driver = await this.ensureWorkerDriver(worker, wasRunning);
       signal.throwIfAborted();
+      this.threadStarts.get(workerId)?.controller.signal.throwIfAborted();
+      this.inspection.assignment(worker, prompt);
       await driver.send(instruction + prompt);
     } catch (error) {
       await this.closeWorkerRuntime(worker);
+      this.threadStarts.get(workerId)?.controller.signal.throwIfAborted();
       if (target && worker.thread) {
         worker.thread = undefined;
         worker.state = 'completed';
@@ -387,6 +356,27 @@ export class LocalCliWorkers {
       throw error;
     }
     return { worker_id: workerId, state: worker.state, ...(target ? { accepted: true, thread_target: target } : {}) };
+  }
+
+  // The host can route follow-ups before bind returns. Publish the barrier before the RPC,
+  // and keep it until the driver accepts the original assignment, including on rebind.
+  private async startThread<T>(workerId: string, start: () => Promise<T>): Promise<T> {
+    if (this.threadStarts.has(workerId)) throw new Error('Worker is already starting a thread.');
+    const controller = new AbortController();
+    const pending = Promise.resolve().then(async () => {
+      controller.signal.throwIfAborted();
+      try {
+        return await start();
+      } finally {
+        controller.signal.throwIfAborted();
+      }
+    });
+    this.threadStarts.set(workerId, { ready: pending.then(() => true, () => false), controller });
+    try {
+      return await pending;
+    } finally {
+      this.threadStarts.delete(workerId);
+    }
   }
 
   /** Handle `delegate_worker` MCP calls for the current root session. */
@@ -413,7 +403,8 @@ export class LocalCliWorkers {
         if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required to send to worker');
         const currentTurn = this.options.getActiveTurn?.();
         if (currentTurn) worker.dispatchTurn = currentTurn;
-        return await this.send(worker, prompt, threadTarget, callId, signal);
+        const send = () => this.send(worker, prompt, threadTarget, callId, signal);
+        return await (threadTarget ? this.startThread(workerId, send) : send());
       } finally {
         worker.switching = false;
         this.maybeEvictWorker(worker);
@@ -463,10 +454,21 @@ export class LocalCliWorkers {
     this.emitWorkerChange(handle, callId);
 
     try {
-      if (threadTarget) await this.bind(handle, threadTarget, callId, signal);
-      await this.launch(handle, prompt);
+      if (threadTarget) {
+        await this.startThread(workerId, async () => {
+          await this.bind(handle, threadTarget, callId, signal);
+          await this.launch(handle, prompt);
+        });
+      } else {
+        await this.launch(handle, prompt);
+      }
     } catch (error) {
+      if (error instanceof ThreadStartCancelled) {
+        await this.closeWorkerRuntime(handle);
+        throw error;
+      }
       handle.state = 'failed';
+      this.inspection.finish(handle, String(error));
       this.persistWorker(handle);
       this.emitWorkerChange(handle, callId);
       await this.closeWorkerRuntime(handle);
@@ -540,6 +542,7 @@ export class LocalCliWorkers {
     const bridge = await workerReportBridge(
       async (reportId, message) => {
         const clean = this.options.redact ? this.options.redact(message) : message;
+        this.inspection.report(handle, reportId, clean);
         this.persistence.recordReport(handle, reportId, clean);
         this.workRecorder.appendEvent(
           handle,
@@ -563,8 +566,8 @@ export class LocalCliWorkers {
         ? PA_RECEIVER_REPRESENTATION_NOTE
         : PA_REPRESENTATION_RULE;
       const baseInstructions = handle.thread
-        ? `You are a delegated thread worker (${label}) for Crewden Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}${skillCtx.instructionsSuffix}`
-        : `You are a delegated background worker (${label}) for Crewden Agent ${this.options.agentId}. Report major milestones via send_message and return a concise final result when done.${skillCtx.instructionsSuffix}`;
+        ? `You are a delegated thread worker (${label}) for Crewden Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}\n${threadInteraction}${skillCtx.instructionsSuffix}`
+        : `You are a delegated background worker (${label}) for Crewden Agent ${this.options.agentId}. Report major milestones via send_message and return a concise final result when done.\n${workerScope}${skillCtx.instructionsSuffix}`;
 
       const runtimeFingerprint = this.computeRuntimeFingerprint(handle, isResume);
       const { model: modelOverride, reasoningEffort: effortOverride } = runtimeFingerprint;
@@ -603,11 +606,13 @@ export class LocalCliWorkers {
           : undefined,
         onReport: async (reportId, message) => {
           const clean = this.options.redact ? this.options.redact(message) : message;
+          this.inspection.report(handle, reportId, clean);
           this.persistence.recordReport(handle, reportId, clean);
           this.options.onWorkChanged(this.options.rootSessionId);
         },
         onDetail: async (_id, detail: RuntimeWorkerDetail) => {
           if (isValidCliModelOutputDetail(detail)) this.flushThreadConsumed(handle);
+          this.inspection.detail(handle, detail);
           this.workRecorder.recordDetail(handle, detail, handle.activeCallId);
         },
         onEnd: async (_id, state, text, usage) => this.finish(handle, state, text, usage, driverRef, bridge),
@@ -628,6 +633,8 @@ export class LocalCliWorkers {
       handle.bridge = bridge;
       handle.driver = driver;
       handle.runtimeFingerprint = runtimeFingerprint;
+      handle.resolvedModel = runtimeFingerprint.resolvedModel;
+      handle.resolvedReasoningEffort = runtimeFingerprint.reasoningEffort;
       if (driver.sessionId) {
         handle.cliSessionId = driver.sessionId;
         this.persistWorker(handle);
@@ -641,11 +648,16 @@ export class LocalCliWorkers {
 
   private async launch(handle: ManagedWorkerHandle, prompt: string) {
     await this.warmPool.prepareForLaunch(handle.workerId);
+    const start = this.threadStarts.get(handle.workerId);
+    start?.controller.signal.throwIfAborted();
     const driver = await this.openWorkerRuntime(handle, false);
+    start?.controller.signal.throwIfAborted();
     handle.state = 'running';
     this.persistWorker(handle);
     this.emitWorkerChange(handle, handle.activeCallId);
-    void driver.send(prompt).catch(error => this.finish(handle, 'failed', String(error)));
+    this.inspection.assignment(handle, prompt);
+    if (handle.thread) await driver.send(prompt);
+    else void driver.send(prompt).catch(error => this.finish(handle, 'failed', String(error)));
   }
 
   /** Gently invalidate warm or running custom ACP workers whose launch configuration changed. */
@@ -662,8 +674,7 @@ export class LocalCliWorkers {
 
   /** Handle `read_worker` MCP calls. */
   async read(args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const workerId = typeof args.worker_id === 'string' ? args.worker_id : undefined;
-    return this.persistence.read(this.workers, workerId);
+    return this.inspection.read(args);
   }
 
   /** Deliver a follow-up thread user message or fallback notice to a thread-bound worker. */
@@ -676,8 +687,10 @@ export class LocalCliWorkers {
     text: string;
     images?: ThreadDeliveryImage[];
   }): Promise<{ delivered: boolean; state: ManagedWorkerHandle['state'] | 'missing' }> {
+    const pending = this.threadStarts.get(params.workerId);
+    const ready = !pending || await pending.ready;
     const worker = this.workers.get(params.workerId);
-    if (!worker || !worker.thread || worker.thread.canonical !== params.threadTarget ||
+    if (!ready || !worker || !worker.thread || worker.thread.canonical !== params.threadTarget ||
         (params.bindingCreatedAt !== undefined && worker.thread.bindingCreatedAt !== params.bindingCreatedAt)) {
       const state = worker?.state ?? this.persistence.lookupColdState(params.workerId);
       return { delivered: false, state };
@@ -696,6 +709,7 @@ export class LocalCliWorkers {
       this.persistWorker(worker);
       const driver = await this.ensureWorkerDriver(worker, wasRunning);
       if (messageId && !wasRunning) this.threadConsumption.recordPending(worker.workerId, messageId);
+      this.inspection.threadInput(worker, mode, params.text);
       await driver.send(deliveryText);
       if (messageId && wasRunning) {
         this.threadConsumption.recordPending(worker.workerId, messageId, { queuedForNextTurn });
@@ -711,6 +725,7 @@ export class LocalCliWorkers {
   async stopThread(workerId: string): Promise<{ stopped: boolean; state: ManagedWorkerHandle['state'] | 'missing' }> {
     const worker = this.workers.get(workerId) ?? this.persistence.hydrate(this.workers, workerId);
     if (!worker) return { stopped: false, state: 'missing' };
+    this.threadStarts.get(workerId)?.controller.abort(new ThreadStartCancelled());
     this.threadConsumption.clear(workerId);
     worker.thread = undefined;
     await worker.driver?.stop().catch(() => {});
@@ -723,6 +738,10 @@ export class LocalCliWorkers {
   }
 
   async releaseThread(workerId: string): Promise<{ released: true }> {
+    if (this.threadStarts.has(workerId)) {
+      await this.stopThread(workerId);
+      return { released: true };
+    }
     const worker = this.workers.get(workerId);
     if (worker) {
       this.threadConsumption.clear(workerId);

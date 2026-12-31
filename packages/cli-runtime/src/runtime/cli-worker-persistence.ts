@@ -1,6 +1,6 @@
 import type { ExternalCliMainRuntime } from '@nano/product-contracts';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
-import type { CliWorkerLedgerStore, PersistedCliWorkerReport } from '../ledger/worker-ledger.js';
+import type { CliWorkerLedgerStore, PersistedCliWorkerRecord, PersistedCliWorkerSummary, PersistedCliWorkerReport } from '../ledger/worker-ledger.js';
 import type { WorkerThreadBinding } from './cli-worker-bridge.js';
 import type { CliWorkerWorkEvent } from './cli-worker-work.js';
 
@@ -14,6 +14,8 @@ export interface PersistableWorkerHandle {
   runtimeDisplayName?: string;
   cwd: string;
   requestedModel?: string;
+  resolvedModel?: string;
+  resolvedReasoningEffort?: string;
   requestedReasoningEffort?: string;
   hadThreadOrigin?: boolean;
   thread?: WorkerThreadBinding;
@@ -115,6 +117,8 @@ export class CliWorkerPersistenceAdapter<H extends PersistableWorkerHandle> {
       runtime: worker.runtime,
       ...(worker.runtimeDisplayName ? { runtimeDisplayName: worker.runtimeDisplayName } : {}),
       cwd: worker.cwd,
+      resolvedModel: worker.resolvedModel,
+      resolvedReasoningEffort: worker.resolvedReasoningEffort,
       ...(worker.requestedModel ? { requestedModel: worker.requestedModel } : {}),
       ...(worker.requestedReasoningEffort ? { requestedReasoningEffort: worker.requestedReasoningEffort } : {}),
       hadThreadOrigin: Boolean(worker.hadThreadOrigin),
@@ -165,6 +169,8 @@ export class CliWorkerPersistenceAdapter<H extends PersistableWorkerHandle> {
       runtime: persisted.runtime,
       ...(persisted.runtimeDisplayName ? { runtimeDisplayName: persisted.runtimeDisplayName } : {}),
       cwd: persisted.cwd,
+      resolvedModel: persisted.resolvedModel,
+      resolvedReasoningEffort: persisted.resolvedReasoningEffort,
       ...(persisted.requestedModel ? { requestedModel: persisted.requestedModel } : {}),
       ...(persisted.requestedReasoningEffort ? { requestedReasoningEffort: persisted.requestedReasoningEffort } : {}),
       hadThreadOrigin: persisted.hadThreadOrigin,
@@ -194,64 +200,26 @@ export class CliWorkerPersistenceAdapter<H extends PersistableWorkerHandle> {
   }
 
   /** Project `read_worker` list or detail payload from SQLite + live hot handles (without re-populating `hotMap`). */
-  read(hotMap: Map<string, H>, workerId?: string): Record<string, unknown> {
+  read(hotMap: Map<string, H>, workerId: string | undefined, clean: (text: string) => string): Record<string, unknown> {
     const store = this.store;
-    if (!workerId) {
-      if (store) {
-        const persisted = store.listWorkersForRoot(this.options.rootSessionId);
-        return {
-          workers: persisted.map(w => {
-            const live = hotMap.get(w.workerId);
-            return {
-              worker_id: w.workerId,
-              label: live?.label ?? w.label,
-              runtime: live?.runtime ?? w.runtime,
-              state: live?.state ?? w.state,
-              ...(live?.thread ? { thread_target: live.thread.target } : {}),
-              summary: live?.lastSummary ?? w.lastSummary,
-              reports_count: w.reportsCount,
-            };
-          }),
-        };
-      }
+    const rootId = this.options.rootSessionId;
+    const project = (row: H | PersistedCliWorkerSummary | PersistedCliWorkerRecord) => {
+      const live = hotMap.get(row.workerId);
       return {
-        workers: [...hotMap.values()].map(w => ({
-          worker_id: w.workerId,
-          label: w.label,
-          runtime: w.runtime,
-          state: w.state,
-          ...(w.thread ? { thread_target: w.thread.target } : {}),
-          summary: w.lastSummary,
-          reports_count: w.reports.length,
-        })),
+        worker_id: row.workerId, label: clean(row.label), runtime: row.runtime, state: row.state,
+        ...(live?.thread ? { thread_target: live.thread.target } : {}),
+        summary: clean(row.lastSummary),
       };
-    }
-
-    const hot = hotMap.get(workerId);
-    if (store) {
-      const persisted = store.getWorker(workerId);
-      const belongs = persisted && persisted.rootSessionId === this.options.rootSessionId;
-      if (!hot && !belongs) throw new Error(`Unknown worker: ${workerId}`);
-      const meta = hot ?? persisted!;
-      return {
-        worker_id: meta.workerId,
-        label: meta.label,
-        runtime: meta.runtime,
-        state: meta.state,
-        ...(hot?.thread ? { thread_target: hot.thread.target } : {}),
-        summary: meta.lastSummary,
-        reports: store.listReports(workerId),
-      };
-    }
-    if (!hot) throw new Error(`Unknown worker: ${workerId}`);
-    return {
-      worker_id: hot.workerId,
-      label: hot.label,
-      runtime: hot.runtime,
-      state: hot.state,
-      ...(hot.thread ? { thread_target: hot.thread.target } : {}),
-      summary: hot.lastSummary,
-      reports: hot.reports,
     };
+    if (!workerId) {
+      const rows = store?.listWorkersForRoot(rootId) ?? [...hotMap.values()];
+      return { workers: rows.filter(row => row.rootSessionId === rootId).map(row => ({
+        ...project(row), reports_count: row.reportsCount,
+      })) };
+    }
+    const row = store ? store.getWorker(workerId) : hotMap.get(workerId);
+    if (!row || row.rootSessionId !== rootId) throw new Error('Worker not found or does not belong to this Global session');
+    const reports = store?.listReports(workerId) ?? hotMap.get(workerId)?.reports ?? [];
+    return { ...project(row), reports: reports.map(report => ({ ...report, text: clean(report.text) })) };
   }
 }

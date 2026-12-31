@@ -72,6 +72,11 @@ ctx.on('llm/stream',async function*(o){
     } else {
       expect(rootNames).not.toContain('read_worker');
     }
+    const system = JSON.stringify(root.system);
+    expect(system.includes('Before starting or delegating substantial work')).toBe(mode === 'global');
+    expect(system.includes('Direct thread delegation')).toBe(superMode);
+    expect(system).not.toContain('skip it and let the worker post first');
+    expect(system).not.toContain('continue current work before handling an ordinary Inbox notification');
     if (native) {
       expect(rootNames).toEqual(expect.arrayContaining(['inbox', 'subagent']));
       expect(JSON.stringify(root)).not.toMatch(/delegate_worker|read_worker|nano-worker-runtimes/);

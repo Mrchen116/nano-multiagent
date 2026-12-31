@@ -1,3 +1,4 @@
+import { readWorkerTool } from '../worker-read-tool.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -447,15 +448,9 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
     },
   },
   {
-    name: 'read_worker',
-    description: 'List this session’s delegated workers or supply worker_id for its status, active thread_target, summary and reports. Do not poll after dispatch.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        worker_id: { type: 'string' },
-      },
-      additionalProperties: true,
-    },
+    name: readWorkerTool.name,
+    description: readWorkerTool.description,
+    inputSchema: readWorkerTool.parameters,
   },
   {
     name: 'personal_sources',
