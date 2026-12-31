@@ -198,3 +198,114 @@
 ### Recommendations
 
 无新增建议。
+
+## Round 3
+
+### Metadata
+
+- **Reviewer**: Codex `/root/design_second`，独立接手，未参与前两轮编写与评审
+- **Target**: `spec/feat-1273-dsh-040-upgrade@09d576dbb3447fedcb3f691090e7013bc6fd091a` 的 `spec.md`、`deferred-opportunities.md`、`design.md`、M1 / M2，代码基线 `aa4b06ae9`
+- **review_mode**: `full`
+- **mode_reason**: 用户要求在原设计汇报后独立二审。已读两轮记录和作者处理，重新从发布包、旧状态写入方、生产组装与交付入口核对。查到共享模型目录、存量恢复和部署边界的实质反例，不能只复核旧问题。
+- **started_at**: `2027-01-01T02:07:29+09:00`
+- **completed_at**: `2027-01-01T02:14:12+09:00`
+- **duration**: `6m43s`
+
+### Verdict
+
+**Issues Found** — `8 CRITICAL / 1 WARNING`
+
+同意用户确定的版本、官方直连归属及暂缓范围。应在 M1 前修订公开 API、升级与验收安排，M2 明确存量模型能力和路由的来源、凭据归属、官方动态目录交付及服务商筛选。以下仅为设计结论，未实施、运行生产服务、发布依赖或调用模型。
+
+### Coverage 与证据
+
+- **基线与职责**。核对 `aa4b06ae9..09d576db` 仅包含 unit 与编号。对照 `SPEC.md:9–11,54–72`、`tests/contract/test_runtime_dependency_contract.py:228–303` 和实际 `prepareProfile` / `prepareModelProbeProfile`。应由 integration 对接 DSH 的公开能力并产出目录数据，由 Node 管理已选服务、配置事务与投影，IM 透传脱敏状态。保留现有零 DSH 冷启动、独立 PA 分区、单工作区和轨迹 iframe，无需新建运行循环或厂商目录。
+- **版本及迁移可行性**。用 `npm pack --ignore-scripts` 独立读取下列同名 npm 发行包的 `package.json`、`lib` 导出及 `src`，下文 DSH 均为 `@deepseek-ai/*@0.4.0-rc.2`，旧版为 `0.2.2-rc.5`。核对 `dsh-base/cordis.patch.yml`、`dsh-tools/src/index.ts:384,553`、`dsh-agent/src/index.ts:162–171,406`、`dsh-session-data/src/data.ts:540–550`、`dsh-ptc-runtime-node/src/config.ts:59–61`。禁用搜索槽位与多工作区、迁移工具表和 seeded 会话、Workflow 包裹函数体的方向可行。新旧 `dsh-session` 逻辑格式均为 4，新 JSONL 仍有 `resolveCurrentLog` 与 `acquireWriteLease`，现有删除范围无需借机重构。M1 仍应按 `SPEC.md:58` 验证旧日志、租约、缓存及只删目标。M1 → M2 顺序合理，仓外 context 兼容包的发布和可安装性仍是实施前置。
+- **需求与增量**。Q1–Q4 和候选清单范围相符。核过 `gateway/agent-capabilities.md:245–266,561–607,1490–1501`、`im/agents-nodes.md:941–969`、`im/ios-client.md:280`、`im/agent-work.md:81–114` 和 `gateway/service-lifecycle.md`。保留 fixed、显式设置、按变化试答、同源凭据、主备选择与轨迹权限。反例是通过公开配置解析器取得默认模型、在授权后只更新候选列表的方案，同样满足目标。delta 应描述“已授权用户看到的候选、默认档位与连续性”，不把内部存储键或自动绑定所有模型作为唯一合格实现。
+- **专项设计检查**。按 `frontend-experience-review` 核对 Web 与 iOS 既有模型行和编辑入口。只读档位、默认标记与切换位置足以指导局部实现，可沿用现有布局并免独立原型。窄屏需保留模型名、安全审核标志及可读档位，原生简单字段可用编译与契约回归，未实测不宣称画面通过。按 `agent-context-review` 与 `product-journey-review` 核对工具可见性、压缩、子执行、旧会话、Web 和实际载体，见 R3-C8。Web 连续录屏有必要，保存要求见 R3-W1。
+
+### 历史问题闭环
+
+| 原 Issue | Author Resolution | 本轮复核证据 | 状态 |
+|---|---|---|---|
+| R1-C1 | accepted | `design.md:256–264` 涵盖 setup 响应、IM 白名单和 PA 快照。新增动态候选及凭据回滚数据还需按 R3-C1/C6 指定返回路径。 | closed（原字段剥离问题） |
+| R1-C2 | accepted | Node 映射、存量编辑、防重、Inspector 与 Solo 导入已列入 §3。服务身份及持久化选择未闭合，见 R3-C1/C3。 | still-open |
+| R1-C3 | accepted | 旧问题列出的 19 处调用、轨迹常量和打包路径已纳入 M1。新发现的导出与 Mini 环境缺口分别见 R3-C5/C7。 | closed（原清单） |
+| R1-W1 | accepted | `design.md:293–297,371` 已列 settings 双端与契约检查，实施时以实际受影响文件为准。 | closed |
+| R1-W2 | accepted | 已设计同版本缓存读取，但未区分旧探测结果和显式配置，见 R3-C2。 | still-open |
+| R1-W3 | accepted | 已纳入 evals、随包 Skill、仓外包与回环请求。回环能验证 Messages 档位，官方列表另需完整投影证据，见 R3-C6。 | closed（原前置） |
+
+### Issues
+
+#### R3-C1 [CRITICAL] 直连判定与凭据桥接会越过服务来源边界
+
+- **位置**。设计 §3 第 1、4、5、6 项及 `design.md:262–264,341`。
+- **证据与后果**。`model-service-editor.tsx:632–657` 允许内置服务覆盖 API 地址，`apps/node/src/model-setup.ts:338–345,388` 仍保存为 native。旧版 `pi-ai@1.6.0/dist/providers/data/deepseek.json` 使用 OpenAI Completions。仅按 native 和名称切换会把既有代理改成 Messages，且将其密钥写入官方 ref。`packages/dsh-integration/src/web.ts:263–277` 先直接取该 ref，再检查其余 profile 域名，可能把代理密钥发往官方搜索，违反当前搜索及同源契约。旧记录、已存在的 ref 和环境值也不能视为同一来源，`dsh-credentials-local/src/index.ts:739–746` 的 resolve 会回退环境。保留旧记录而只换 ref 时，回退旧版本还会读到旧密钥。
+- **修订**。先按实际服务和端点识别官方直连。默认官方地址和已知官方旧 API 路径使用 DSH 官方 Messages 默认根，非官方覆盖地址继续原路由及凭据隔离。只有确认属于该服务的记录才可桥接、跨分区同步或删除。明确已存在 ref 冲突、换钥、回滚与删除时各键的归属，`model.setup.credential` 返回和 `restore` 入参应能还原事务前状态，不能把环境回退值落盘。用不同合成密钥覆盖代理、同名自定义、独立 PA、Solo 合并与失败恢复，断言没有跨源请求。
+
+#### R3-C2 [CRITICAL] 存量探测档位会遮蔽新版能力
+
+- **位置**。设计 §5、`design.md:175–181,314,371`。
+- **证据与后果**。`apps/node/src/model-setup.ts:404–419,511–513` 把验证所得的原生档位直接写成 `model.reasoning`，未区分用户显式覆盖。旧版 pi-ai 对 `deepseek-v4-pro` 的 `thinkingLevelMap.low` 为 null，旧 DSH `dsh-llm-pi-ai/src/models.ts:60–67` 排除该档。因此老节点可能已保存 `off/high/max`。按“持久化 > 实时 > 静态”读取会让服务页、助手设置和 `configuration.ts:395–404` 对 low 的校验继续沿用三档。
+- **修订**。将历史自动探测值与用户设置分开，给无来源标记的旧值明确识别与刷新规则。官方直连的新四档与默认 high 应在冷启动、热缓存、主备链、Worker 及编辑后保持一致，保留合法显式选择、fixed 和自定义映射。用旧版本实际写出的三档配置重启升级，验证可直接选 low 且下一轮请求生效。
+
+#### R3-C3 [CRITICAL] Node 映射无法覆盖已经落盘的会话路由
+
+- **位置**。设计 §3 与 M2 存量兼容范围。
+- **证据与后果**。`packages/dsh-integration/src/history.ts:149–165,253–273` 会直接使用旧分支快照、override 和冻结 Worker 的 `pinnedModelRoute`。`index.ts:646–656` 在 resume 时按 provider 精确比较，旧 `deepseek` 会被判定为未注册。`model-policy.ts:102–109,146–154` 在 Agent revision 不变时沿用已保存的 sticky 备用路由，改运行时 provider 不会自动改变 `packages/product-contracts/src/configuration.ts:105–122` 的产品指纹。上游 pi-ai 只注册有效 profile，移除旧 profile 后不能再用它执行。
+- **修订**。在 integration 实际消费历史路由的边界复用 Node 确认的官方别名，覆盖旧消息点 fork、既有分支、冻结子执行、主备链和粘性选择。保留原始历史与非官方同名服务。以旧版本落盘 fixture 复验这些路径及合法 `/effort`，不能只用新建会话。
+
+#### R3-C4 [CRITICAL] 按支持 OAuth 一律排除会误删主流 API Key 服务商
+
+- **位置**。`design.md:160–167`、目录防漂移测试和 M2。
+- **证据与后果**。`dsh-llm-pi-ai/src/provider-data.ts:12–17` 的 oauth 仅表示存在该方式。`@earendil-works/pi-ai@1.12.0/dist/providers/openai.js:11–19`、`anthropic.js:66–70`、`openrouter.js:16–20`、`xai.js:10–14`、`kimi-coding.js:10–14` 均同时提供 apiKey 和 oauth。按当前谓词过滤会删掉这些用户入口，连既有 `builtin-model-catalog-drift.test.ts` 对 OpenAI 和 Anthropic 的正向断言也无法通过。
+- **修订**。按单密钥表单是否能独立接入筛选，保留双认证可用服务与 Codex 专用登录。对需要额外宿主、IAM 或端点参数的候选保留负例。静态和运行时深比较之外保留核心服务商独立正例，避免同一错误过滤两次仍显示零漂移。
+
+#### R3-C5 [CRITICAL] 目录生成依赖非公开符号，M1 也漏掉已移除的根导出
+
+- **位置**。`design.md:48–49,153,158,193–205,253–255,370–371`。
+- **证据与后果**。核对发行包 `lib/index.js` 与 `lib/types/index.d.ts`，`dsh-llm-deepseek` 未导出 `DEFAULT_MODELS`，`dsh-llm-pi-ai` 未导出 `PROVIDER_DATA`、`getSupportedThinkingLevels`、`impliedReasoningLevel` 和 `recordKeyFor`。后者仍被 `packages/dsh-integration/src/{model-setup.ts,web.ts}:6` 引用，M1 类型检查就会失败。读取运行时内部源码绕开导出违反仓库边界。
+- **修订**。将 `recordKeyFor` 迁移列入 M1，上游 `auth.ts:36–38` 使用公开 `credentialKey('llm-pi-ai', provider)`。由 integration 调用公开 `resolveAdapterOptions({}).models` 和隔离的目录、模型解析接口，如 `listConfigurableProviders`、`discoverModels`、对已挂载路由的 `resolveModelInfo`，脚本只驱动生成。锁定实际解析的 pi-ai，生成时隔离凭据和网络，零 API 端只读生成物。
+
+#### R3-C6 [CRITICAL] 官方列表已拉取不等于用户能看到最新候选
+
+- **位置**。`design.md:153,228–241,262–274,354,371`。
+- **证据与后果**。`apps/node/src/model-setup.ts:180–201,257` 对 status 只返回静态表，save 前的目录 Promise 会缓存未鉴权结果。`runtime-control-rpc.ts:265`、`model-probe.ts:132–146` 和 `model-setup.ts:498–515` 只携带已试答模型的推理结果，验证器随后销毁。设计未将鉴权后的官方候选更新传到下次 status 和编辑器。`dsh-llm-deepseek-api-key/src/config.ts` 还要求官方 origin 且保留内置目录，回环 `DEEPSEEK_BASE_URL` 会关闭官方列表跟踪。仅测上游 load 或看到两个默认模型无法发现此断链。
+- **修订**。明确从公开 `ctx.llm.listModels('deepseek-official')` 到 Node 的刷新时机、失效与回退，区分安装包内置基线、鉴权后候选和用户明确保存的模型，保持冷 status 不等待 DSH。可利用原生 `llm/models-updated` 或合适的现有刷新入口。受控测试在官方 origin 下拦截请求，返回一个静态表没有的模型，并验证保存后重开编辑页能选到，换钥、移除及列表失败不串用上一凭据的候选。回环 Messages 另验四档请求，不发公网实调。
+
+#### R3-C7 [CRITICAL] “无一次性部署迁移”遗漏 Mini 固定的源码运行时
+
+- **位置**。`design.md:110–118,337–347,360–362` 和 M1。
+- **证据与后果**。`dsh/package.json:190–192` 指定 `^24.22.3 || >=26.13.1`。`docs/operations/prod-fleet.md:71–73` 与 `.agents/skills/prod-fleet-deploy/references/runbook.md:61,83–92` 表明 Mini 源码 IM、Gateway 和子进程使用固定 24.22.1 路径与受管启动项，更新 Desktop 与 Docker 不会切换它们。`docs/development/testing.md:214` 还说明 Mini CI 的只读工具链和脚本在 checkout 外。只改仓库中的精确版本断言无法同步这些环境。Reviewer 前置写成 `>=24.22.3` 也会错误接受 Node 25。
+- **修订**。按 `docs/changes/README.md` 补并链接条件式 `deployment-prompt.md`，复用已有 Node 升级操作单。预检适用版本与真实路径，候选校验、备份、空闲后切换 IM 启动器及 Gateway PATH/自启，核对实际可执行文件和就绪，列明跳过、失败回退及中断恢复。分清 Air Desktop、Mini 源码和独立 CI 工具链，CI 另列兼容前置与受信脚本同步，不默认修改任何机器。生产只做授权部署所需的有限核对。
+
+#### R3-C8 [CRITICAL] 真实模型与构建产物的验收安排不足
+
+- **位置**。`design.md:282–287,294–305,349–371`。
+- **证据与后果**。编组 2、3 只有受控模型、单测和源码 Web 栈。工具参数、可见性及 guidance、当轮 fork 和随包 Skill 已涉及模型行动。缓存检查明确排除 fork / Workflow 子执行，不能由其推断模型实际收到并正确使用当轮内容。桌面 Mac 仅列 Rust 与 Python 测试，Docker 未列真实产物验证，无法检出裁剪后缺少运行依赖或镜像缺少轨迹资源。
+- **修订**。保留受控端点的确定性结构对照，另用已获授权的代表性真实模型在隔离入口进行一条相关任务，核对初次请求、工具结果后的续轮、fork 子请求与最终动作，按实际变更观察 Skill 加载，留脱敏定位。无可用授权时明确该项未验证，禁止无授权付费调用。实际载体优先复用同版本 `.github/workflows/desktop-candidate.yml:84–89,205–217` 的 DMG / Windows 安装与 DSH smoke，以及 `.github/workflows/docker-im.yml:231–289` 的真实容器启动，核对目标版本、运行时和资源。注明独立审查时可查的产物、入口和清理时机，不能用源码进程替代产物，或把待运行的 CI 记为已验。
+
+#### R3-W1 [WARNING] 录屏保存位置与交付规范冲突
+
+- **位置**。`design.md:307,371` 将录屏和截图放在 unit 根目录的 evidence。
+- **证据与后果**。`docs/development/journey-recording.md:118–122` 与 `docs/development/evidence.md:36–37` 要求媒体放仓外或忽略目录。当前写法容易把测试画面随 PR 提交，或在清理工作树后丢失。
+- **修订**。录屏原件和 README 使用 `~/.cache/nano-evidence/journeys/feat-1273-dsh-040-upgrade/`，只向用户交付。截图及请求原件受保护保存，`M*/evidence/` 和 `review.md` 仅记录脱敏结论、版本和定位。
+
+### Recommendations
+
+- **R3-R1**。在部署提示中写明分批升级时的轨迹版本边界。`packages/dsh-integration/src/trajectory.ts:129` 返回节点版本，`agent-trajectory.tsx:177,256` 传给 IM 的 iframe，`boot.jsx:73–75` 会拒绝版本不一致。保留明确诊断，验证同版本可看旧历史与混合版本提示即可，不要求额外维护两套查看器。
+
+### Author Resolutions
+
+| ID | 决定 | 调整与依据 |
+|---|---|---|
+| R3-C1 | accepted | §3 按端点、认证来源和 profile 识别直连。保留原代理记录，受管快照只含已配置的文件密钥。覆盖并存、换钥、撤销、回退和独立 PA。 |
+| R3-C2 | accepted | §5 识别旧自动探测的三档，保留显式选择。已核实旧保存路径直接写 model.reasoning。 |
+| R3-C3 | accepted | 二审补充范围明确恢复旧快照、冻结 Worker 与 sticky 时依据旧官方别名规范化，保留历史事件。 |
+| R3-C4 | accepted | §4 保留双认证入口，独立正例覆盖 OpenAI、Anthropic 等。 |
+| R3-C5 | accepted | §3–4 和 M1 补充范围改用发行包公开的凭据键、配置解析和模型目录，生成过程与环境隔离。 |
+| R3-C6 | accepted | §4 区分静态基线、鉴权后候选与保存的条目，保留官方 origin 拦截列表，验证到状态查询和编辑器。 |
+| R3-C7 | accepted | 增补 deployment-prompt.md、版本范围和 Mini 独立工具链前置。 |
+| R3-C8 | accepted | 编组 2/3 与 Runbook 增补隔离真实模型任务和实际交付载体，保留 HTTP 字段对照和原始产物。 |
+| R3-W1 | accepted | 录屏调整至用户缓存，仓内只记录脱敏结论与定位。 |
+| R3-R1 | accepted | 部署提示说明分批更新时版本不一致的边界。 |

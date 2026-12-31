@@ -46,7 +46,7 @@
 ### 可复用能力
 
 - **复用 `dsh-base@0.4.0-rc.2` 内置的 `llm-deepseek` + `deepseek-auth`**：上游已完整实现 Anthropic Messages 协议、官方 `/models` 动态目录缓存（`createModelListingCache`）、`off/low/high/max` 四档推理及默认 `high` 强度、`systemPromptUpdate: 'in-history'` 与 `toolUpdate: 'addition-only'` 缓存优化，直接通过 `ctx.llm` / `ctx.credentials` 公开接口接入，不自建 DeepSeek 协议适配器。
-- **复用 `dsh-llm-pi-ai@0.4.0-rc.2` 的 `impliedReasoningLevel` 与 `PROVIDER_DATA`**：上游已修正无显式档位时 `defaultEffort: 'off'` 与真实发包对齐，并在 `providerDefaultsOf` 暴露 `nativeAuth: { env, oauth }` 与 `baseURLEnv` 供过滤坏入口，直接复用。
+- **复用 DSH 的公开服务商目录和模型解析结果**：上游已修正无显式档位时 `defaultEffort: 'off'` 与真实发包对齐，并在可配置服务商列表提供 `nativeAuth: { env, oauth }` 与 `baseURLEnv` 供过滤坏入口，直接复用。
 - **复用 `packages/dsh-trajectory-viewer` 的独立 iframe 隔离架构**：轨迹查看器自带独立打包的 React 与静态模块表，React 19 升级天然收敛在 `@nano/trajectory-ui` 与 `@nano/dsh-trajectory-viewer` 内部，不影响 `src/IM/frontend` 的 React 18。
 - **复用 `packages/dsh-integration/src/model-setup.ts` 的 `NativeModelSetup` 事务模型与 `model-probe-runtime.ts` 一次性验证器**：扩展其同时编排 `llm-pi-ai` 与 `llm-deepseek`（含回滚、快照同步与推理探测），不另起第二套模型设置 RPC。
 - **复用 `packages/product-contracts/src/node-rpc.ts:276` 既有的 `reasoning` 判别联合 Schema**：将其复用至 `node.setup` 输出与 `apps/im-server/src/onboarding.ts` 透传，避免重复造模型推理类型。
@@ -54,6 +54,12 @@
 ### 相关历史
 
 - `feat-787-dsh-022-upgrade`（`docs/changes/archive/feat-787-dsh-022-upgrade/`）：上次 DSH 升级至 `0.2.2-rc.5` 的完整蓝图，确立了轨迹 UI fork 补丁重基线、`ALTERNATE_CLI_PACKAGES` 同步、`dsh-agent-context` 同步升级与全链路验证基线。本次沿用其升级纪律，并补齐其遗留的 `llm-deepseek` 过滤缺口与静态目录防漂移缺口。
+
+## 二审补充范围
+
+- 配套库以实际消费的 `v0.3.0-rc.12` 为基线，维护独立兼容预发行包。M1 先验证独立包，集成锁定该 tarball。M1 同步替换两处已撤出的 `recordKeyFor` 根导出。无相互依赖的准备和验证允许并行，按 M1、M2 顺序验收。
+- 恢复边界覆盖 `history.ts` 中的快照、分支覆盖、冻结 Worker 和 `model-policy.ts` 中同 revision 的 sticky 路由。在已确认的旧官方 profile 存在时，把旧路由规范化后再用于注册校验和发起下一轮，保留历史事件与真实尝试记录。增加旧格式夹具验证恢复、fork 和备用链，避免把旧代理认成官方。
+- 矩阵与里程碑中提到的旧 deepseek 均指官方端点。旧代理使用原协议，不触及官方 ref。兼容旧版是保留原服务引用，回退新建或修改过的配置须恢复同一备份。一次性 Node 迁移、真实模型观察与发行载体纳入 M1/M2 验收范围。
 
 ## 架构总览
 
@@ -67,7 +73,7 @@ flowchart LR
   end
 
   subgraph IM["apps/im-server + product-contracts"]
-    Contracts["node-rpc / im-onboarding-http / runtime-control-rpc\n放行只读 reasoning + deepseek/refs 同步契约"]
+    Contracts["node-rpc / im-onboarding-http / runtime-control-rpc\n放行只读 reasoning 与目录属性"]
   end
 
   subgraph Node["apps/node（控制面单一事实源）"]
@@ -78,7 +84,7 @@ flowchart LR
   subgraph DSH["packages/dsh-integration + DSH 0.4.0-rc.2"]
     NativeSetup["NativeModelSetup + ModelProbeRuntime + Inspector"]
     DSAdapter["llm-deepseek (deepseek-official)\nrefs.DEEPSEEK_API_KEY + 官方 /models\noff/low/high/max · 默认 high"]
-    PiAi["llm-pi-ai (其余内置 + 自定义 API)\nrecords['llm-pi-ai/<provider>']\npi-ai@1.12.0 · impliedReasoningLevel"]
+    PiAi["llm-pi-ai (其余内置 + 自定义 API)\nrecords['llm-pi-ai/<provider>']\npi-ai@1.12.0 · resolveModelInfo"]
     Core["DSH 0.4.0-rc.2 核心\ndsh-session-store / sessionData / tools.getAll\nscoped-repl + IIFE / dsh-agent-context 0.4.x"]
   end
 
@@ -99,7 +105,7 @@ flowchart LR
   - `node.setup` 契约与 IM 路由未透传内置模型只读推理字段，模型服务页仅自定义 API 渲染推理区。
 - **After**：
   - 全仓 DSH 运行时及客户端升级至 `0.4.0-rc.2`（Cordis `~4.3.0`、Schemastery `~3.21.0`、Node `^24.22.3 || >=26.13.1`），同步发布/锁定兼容版 `dsh-agent-context`（`0.4.0-rc.x`）与 React 19 隔离轨迹查看器，全链路 Node 交付载体统一对齐 `24.22.3`。
-  - DeepSeek 官方直连（新建 `deepseek-official` 与存量 `native: true, name: 'deepseek'`）统一路由至 DSH 原生 `llm-deepseek`（`@deepseek-ai/dsh-llm-deepseek-api-key` + `deepseek-auth`），通过 `refs.DEEPSEEK_API_KEY` 鉴权，自动同步官方 `/models`，支持 `off/low/high/max` 四档且默认 `high`，覆盖对话、备用链、安全审核、DSH Worker、`/effort`、独立 PA 分区与 Solo→Team 导入，存量老节点无须用户重配。
+  - DeepSeek 官方直连（新建 `deepseek-official` 与存量使用官方端点的内置 `deepseek`）统一路由至 DSH 原生 `llm-deepseek`（`@deepseek-ai/dsh-llm-deepseek-api-key` + `deepseek-auth`），通过 `refs.DEEPSEEK_API_KEY` 鉴权，自动同步官方 `/models`，支持 `off/low/high/max` 四档且默认 `high`，覆盖对话、备用链、安全审核、DSH Worker、`/effort`、独立 PA 分区与 Solo→Team 导入，存量老节点无须用户重配。
   - `BUILTIN_MODEL_CATALOG` 改为脚本直接从已锁定 DSH `0.4.0-rc.2`（`llm-deepseek` + `llm-pi-ai`）确定性生成（含每个内置模型的静态推理能力兜底，过滤不适用单 API Key 表单的坏入口，保留存量已配置服务商编辑权，移除过时 `openai-codex` 补丁），由严格等价测试防漂移。
   - `resolveModelReasoning` 与 `defaultReasoning` 共享同一默认值契约（带 `provider` 语境），消除任意内置或自定义模型的“界面显示与实际请求割裂”；`node-rpc` / `im-onboarding-http` / `apps/im-server/src/onboarding.ts` 完整透传只读 `reasoning`，Web/Desktop 与 iOS 模型服务页为内置模型呈现只读推理档位与切换入口提示。
 
@@ -128,64 +134,36 @@ flowchart LR
 - **理由**：`dsh-base@0.4.0-rc.2` 中 `session-environment` 在检测到 `workspace` 服务（`nano-workspace`）时会把附加目录变为可写且对模型可见，必须显式禁用以守住单工作区审批边界；其余禁用项直接兑现 Q4 边界并避免无用后台索引/模型调用。
 - **拒绝备选**：不保留空跑的 `auxiliary-model` 或 `session-search-sqlite` 行。
 
-### 3. DeepSeek 官方直连走 DSH 原生 `llm-deepseek`，全控制面对存量 `deepseek` 老节点透明无损兼容
+### 3. 原生 DeepSeek 路由、凭据和事务
 
-**新配置 DeepSeek 官方服务统一使用 DSH 原生路由 `deepseek-official`（`llm-deepseek` / `@deepseek-ai/dsh-llm-deepseek-api-key` + `deepseek-auth`），凭据规范存储在 `.credentials.yaml` 的 `refs.DEEPSEEK_API_KEY`；从新增目录中隐藏 `llm-pi-ai` 的重复 `deepseek` 条目；对于升级前已保存 `native: true, name: 'deepseek'` 的存量节点，通过单一映射辅助函数在全部 Node 控制面与客户端目录查找点透明映射至 `deepseek-official` 并幂等桥接旧凭据，不破坏存量 `config.yaml`、Agent `default_model`、`model_fallbacks`、`tool_approval_model` 或 IM 历史记录。**
+- 在 Node 的 `providers.ts` 判断路由。对内置 `deepseek-official`、原内置 `deepseek` 的官方默认地址或已知官方 API 地址使用 `effectiveDshProvider` 映射到 `deepseek-official`。要求 HTTPS、官方 origin、无 URL 凭据。旧配置显式覆盖第三方端点的保留 pi-ai 路径和原凭据；其他自定义模型绝不按名称或模型 ID 猜测路由。新官方直连固定官方地址，界面不提供改址入口，后端拒绝非官方覆盖。转发服务使用已有「自定义 API」。旧代理不得在编辑时隐式切换到直连。
+- 存量保留服务引用和模型名。映射覆盖主/备用、安全审核、Worker、PA、能力反查、验证、配置预览及 Solo→Team。在对外服务投影中保留可寻址的 provider，source 表明实际目录；新建按规范路由去重；过滤仅约束新增，已有服务仍可编辑、删除。客户端不自行猜测某个旧地址是否官方。
+- 沿用 `providers` 传送已配置路由和已选模型 ID。integration 只在写入 `llm-pi-ai` 的补丁和运行中配置时剥离 `deepseek-official`，包括快照恢复、检查器和评测。复用 base 自带的 `llm-deepseek`；一次性探测器也挂载认证和协议依赖。**绝不将已选模型覆写到官方插件 models**，否则 DSH 判为自定义目录并关闭官方列表同步。
+- 沿用可信 stdio 的 `providerSnapshot.records` 和 `model.setup.credential/restore`。integration 把官方 API Key 的存储映射到 `credentialRef('DEEPSEEK_API_KEY')`，其他项用公开 `credentialKey('llm-pi-ai', provider)`。只同步配置所属的文件凭据，旧官方配置在 profile 中携带仅供 integration 读取的旧来源标识，写入 DSH 设置前剥离。不扩大到任意 refs，不持久化进程环境变量。旧内置官方服务在缺少文件 ref 时才从旧 `llm-pi-ai/deepseek` API Key 桥接，保留已有 ref，旧代理不得参与。避免新服务或删除后从残留记录复活。仅管理当前连接的凭据，官方搜索不得拿代理密钥。
+- 旧官方服务保留兼容记录，显式换钥、移除同时更新或清除其旧记录。stage 前保存受影响的文件值，失败与取消逐项恢复（含旧记录、缺失状态）；仅当旧记录属于该官方服务时才操作它。不得误删同时存在的同名代理记录。PA 及 Solo→Team 按同样规则合并，保留其他凭据。只测变动模型，变更密钥重测全部，不能跨源复用。新增、换钥失败、删除后冷启动、跨分区及代理同存均做回归。
 
-- **单一映射函数（`apps/node/src/providers.ts`）**：
-  - `isNativeDeepSeekProvider(provider)`：`Boolean(provider.native) && (provider.name === 'deepseek-official' || provider.name === 'deepseek')`。
-  - `effectiveDshProvider(provider)`：`isNativeDeepSeekProvider(provider) ? 'deepseek-official' : provider.name`。
-  - `canonicalCatalogProvider(source)`：`source === 'deepseek' ? 'deepseek-official' : source`。
-- **全控制面闭环要求（逐点闭合，零遗漏）**：
-  1. **执行与审核路由**：`NodeConfiguration.runtime()`（主模型、备用链 `modelFallbacks`、`approval.reviewer`）、`resolveEffectiveGuardrailReviewer()`（`apps/node/src/guardrail-service.ts`）与 `apps/node/src/worker-models.ts` 全部通过 `effectiveDshProvider(provider)` 产生 DSH 路由名 `'deepseek-official'`。
-  2. **能力反查与 `/effort`**：`apps/node/src/capabilities.ts` 反查当前 Agent 模型时按 `effectiveDshProvider(p) === agent.provider` 匹配，且查询 `model_reasoning` 缓存统一按 `${effectiveDshProvider(provider)}\u0000${model.id ?? model.name}` 查表（兼顾旧键回退），确保存量 `deepseek` 老节点的 `/effort` 完整保留。
-  3. **模型设置增删改与防重（`apps/node/src/model-setup.ts` + Web/iOS 编辑器）**：
-     - 目录白名单校验 **仅约束新建服务（`!previous`）**；编辑任意已保存在 `config.yaml` 中的存量内置服务商（含存量 `deepseek` 及下文被过滤服务商）始终放行。
-     - 防重复配置校验按 `effectiveDshProvider` 等价去重：老节点已有 `native: true, name: 'deepseek'` 时，禁止再新增第二个 `deepseek-official`（Web `model-services-panel.tsx` 与 iOS `ModelServicesState.availableCatalog` 同步按 `canonicalCatalogProvider` 隐藏已存在的 `deepseek-official`）；编辑存量 `source === 'deepseek'` 时，Web `model-service-editor.tsx` 与 iOS `ModelServicesView.swift` 按 `canonicalCatalogProvider(draft.source)` 查表命中 `deepseek-official` 目录模型列表。
-     - `model-setup.ts` 的 `run()` 解构 `{ providers: profiles, deepseek } = providerProfiles(next)`：对 `isNativeDeepSeekProvider(provider)` **绝不访问 `profiles[provider.name]`**，而是将 `deepseek` 配置与规范路由 `'deepseek-official'` 传入 `probe()`、`model.setup.stage`、`model.setup.credential` 与 `rollback`/`model.setup.restore`。
-  4. **Profile 补丁与 `ConfigurationInspector` 快路径**：在 `packages/dsh-integration/src/client.ts` 提供单一函数 `buildProviderPatches(providers, deepseek)`（仅在 `deepseek?.baseURL` 显式存在时追加 `{ id: 'llm-deepseek', config: { baseURL } }`；默认官方端点下**绝不覆写 `llm-deepseek.models`** 以保持 `isBuiltInCatalog === true` 及官方 `/models` 自动跟踪）。`runtime-hosts.ts`、`evaluation-archive.ts`、`capability-requests.ts`、`index.ts` 与 `configuration-inspector.ts`（含 `installedProfile()` 比对与隔离 worker `initialize`）全部统一透传 `deepseek` 并复用 `buildProviderPatches()`，保持 resident preview 与空工作区快路径不退化。
-  5. **凭据桥接、跨分区同步与清理**：
-     - `NativeModelSetup` 读写 `deepseek-official` 时使用 `ctx.credentials.set/unset/resolve(credentialRef('DEEPSEEK_API_KEY'))`。
-     - 冷启动 `apply()`、读取凭据与 `snapshot()` 若发现 `refs.DEEPSEEK_API_KEY` 为空且存在旧 `records['llm-pi-ai/deepseek']`（`kind: 'api-key'`），自动幂等提升写入 `refs.DEEPSEEK_API_KEY`（不覆盖已有 `refs.DEEPSEEK_API_KEY`，也不删除旧记录以保留版本回退安全）。
-     - 显式移除原生 DeepSeek 服务（`deepseek` 或 `deepseek-official`）时，同时清理 `refs.DEEPSEEK_API_KEY` 与遗留 `records['llm-pi-ai/deepseek']`。
-     - `NativeModelSetup.snapshot()` / `sync()` 与 `runtime-control-rpc.ts` 扩展携带 `deepseek` 与受管 `refs`（仅限 `DEEPSEEK_API_KEY`），`apps/node/src/runtime-partitions.ts:270` 完整透传至独立 PA 分区。
-     - `apps/node/src/solo-bridge.ts`：`findMatchingTeamProvider` 将任意两个 `isNativeDeepSeekProvider` 归并为同一服务；`readDshCredentialsRecords` / `mergeWriteDshCredentialsRecords` / `createDaemonModelImporter` / `syncDiskPersonalPartitionCredentials` 同步读写 `refs.DEEPSEEK_API_KEY`（回退读旧 `records['llm-pi-ai/deepseek']`）并传递 `deepseek` 配置。
-  6. **一次性验证器、目录浏览与联网搜索**：`prepareModelProbeProfile()`（`client.ts`）补充挂载 `deepseek-auth`、`deepseek-llm-api-extensions` 与 `llm-deepseek`；`NativeModelSetup.catalog()` 在未鉴权浏览时回退 `@deepseek-ai/dsh-llm-deepseek` 公开导出的 `DEFAULT_MODELS`，已鉴权时调用 `llm-deepseek` 实时列表；`packages/dsh-integration/src/web.ts` 继续经 `credentialRef('DEEPSEEK_API_KEY')` 识别官方密钥，无缝支持 DeepSeek Search API。
-- **拒绝备选**：不把 DeepSeek 继续留在 `llm-pi-ai` 手工打补丁；不做强制改写 IM 数据库的破坏性重命名迁移。
+### 4. 从锁定包生成内置目录并跟踪鉴权后变化
 
-### 4. `BUILTIN_MODEL_CATALOG` 改为由锁定 DSH 确定性生成 + 强防漂移校验，过滤坏入口并保护存量
-
-**新增生成脚本 `scripts/generate-builtin-model-catalog.mjs` 直接从已锁定的 DSH `0.4.0-rc.2`（`llm-deepseek` `DEFAULT_MODELS` + `llm-pi-ai` `builtinProviders()` / `PROVIDER_DATA` / `getSupportedThinkingLevels` / `impliedReasoningLevel`）确定性生成 `packages/product-contracts/src/builtin-model-catalog.ts`（附带每个内置模型的只读 `reasoning` 元数据），升级 `builtin-model-catalog-drift.test.ts` 做全量深比对，并清理 `packages/dsh-integration/src/model-setup.ts` 过时的 `openai-codex` 手工模型补丁。**
-
-- **新增目录过滤规则（静态与实时 `model.setup.catalog` 共享同一过滤谓词）**：
-  1. **去重 DeepSeek**：抑制 `llm-pi-ai` 的 `deepseek`（由 `llm-deepseek` 的 `deepseek-official` 承接）。
-  2. **过滤不适用单 API Key 接入表单的内置服务商**（`openai-codex` 例外，走专用 OAuth 设备码登录）：
-     - 排除 `nativeAuth.env.length === 0` 的纯 OAuth/宿主工厂服务商（例如 `google-ai-ultra` 及未来新增同类）；
-     - 排除 `nativeAuth.oauth === true` 的 OAuth 服务商（例如 `github-copilot`）；
-     - 排除无固定 `defaultBaseURL` 且依赖多环境变量/云区域 IAM 凭据（`baseURLEnv.length > 0` 如 `amazon-bedrock`、`google-vertex`、`cloudflare-ai-gateway`、`cloudflare-workers-ai`、`azure`）的服务商（需要云网关端点时用户可走「自定义 API」）。
-  3. **存量保护**：过滤仅约束新增候选目录；已配置在老节点 `config.yaml` 中的任意内置服务商继续可运行、可编辑、可移除（见决策 3.3）。
-- **理由**：彻底消除升级 DSH 后静态目录漂移、零 API 节点与运行中节点目录不一致及坏表单入口；`pi-ai@1.12.0` 已原生包含 `gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.3-astra`，移除过时补丁消除重复冲突。
+- 生成器由 integration 承担 DSH 接入。用隔离的无密钥环境，通过公开目录 `ctx.llm.listConfigurableProviders()`、`discoverModels` 和已注册模型的 `resolveModelInfo` 读取实际可用模型、上限、模态和默认推理。必要的目录路由只在生成进程注册。DeepSeek 静态条目取公开 `resolveAdapterOptions({}).models`，无须调用私有模块。生成 `packages/product-contracts/src/builtin-model-catalog.ts` 并在测试中全量深比对，移除旧 Codex 手补模型。不得由 Node、contracts 或根脚本直接 import DSH。
+- API Key 候选要求支持此表单。排除重复 deepseek、无单 Key 认证的服务、强依赖区域/租户/额外地址的网关与需要专用登录的 GitHub Copilot。保留同时支持 Key 与 OAuth 的 OpenAI、Anthropic 等。openai-codex 仅走原设备授权入口。由锁文件固定实际 pi-ai 版本，独立正例守护核心入口，零 API 节点只读生成结果，不拉起 DSH。
+- 运行时复用生成目录；已配置官方服务的状态查询通过 `model.setup.catalog` 合并当前 `ctx.llm` 上报的官方模型与能力。认证、换钥、移除后下一次状态查询必须反映当前视图，不永久缓存鉴权前结果；只合并可选目录，不自动选中或重写已保存模型。根据 DSH 认证状态和失败信号使用其内置/上次成功列表或生成目录。保留官方 origin，用隔离测试进程的 HTTP 拦截返回一个生成目录没有的新型号，经真实 DSH 列表和模型解析、保存后重开编辑器验证新增模型、失败恢复、撤去凭据以及贯穿 Node/IM 的返回。
 
 ### 5. 统一默认推理档位单一事实源（带 `provider` 语境），全链路透传并在 Web / Desktop / iOS 模型服务页只读展示
 
 **修正 `apps/node/src/providers.ts` 使 `resolveModelReasoning` 与 `defaultReasoning` 接收可选 `provider` 语境并严格共享同一默认值契约；打通 `node-rpc` → `im-onboarding-http` → `apps/im-server/src/onboarding.ts` → Web/Desktop & iOS 模型服务页的只读 `reasoning` 透传，统一双端中文档位译名。**
 
-- **默认档位单一事实源规则**：
-  - 统一签名：`resolveModelReasoning(model, runtimeFallback?, context?: { provider?: string; native?: boolean })`、`defaultReasoning(model, runtimeFallback?, context?)`、`supportedReasoningLevels(model, runtimeFallback?, context?)`。全部调用点（`configuration.ts`、`capabilities.ts`、`model-setup.ts`、`worker-models.ts`）统一传入 `{ provider: provider.name, native: Boolean(provider.native) }`。
-  - 优先级链：`config.yaml` 显式 `model.reasoning.default` > 运行时 DSH `resolveModelInfo` 返回的 `defaultEffort` >（**仅 `context.native === true`**）静态兜底：对于 `isNativeDeepSeekProvider` 恒为 `{ levels: ['off', 'low', 'high', 'max'], default: 'high' }`（覆盖官方 `/models` 动态新增的 DeepSeek 模型），其余内置服务商按 `(provider, model.id)` 查 `BUILTIN_MODEL_CATALOG`。
-  - 当上述权威默认值仍缺失但存在可选 `levels` 时：
-    - 若 `levels` 包含 `'off'`：默认档位统一为 `'off'`（与 `dsh-llm-pi-ai` 的 `impliedReasoningLevel` 真实发包完全一致）；
-    - 若 `levels` 不含 `'off'`（如 Gemini `minimal/low/medium/high` 或 `openai-codex`）：`resolveModelReasoning` 与 `defaultReasoning` 共享 `pickDefaultLevel(levels)`，且 `NodeConfiguration.runtime()` 在 `agent.reasoning_effort` 未设置时显式传递该档位，保证 UI 与出站请求 100% 一致。
+- **推理能力与默认值**：统一 `resolveModelReasoning`、`defaultReasoning`、`supportedReasoningLevels` 的 provider 语境。旧版验证会把探测结果写进 `model.reasoning`。无来源标记时，原官方内置型号的旧标准档位组合（包括 Pro 的 off/high/max）按历史探测值处理，非标准的显式覆盖仍保留。对内置官方 DeepSeek 两个型号，用当前 DSH 目录替换旧探测档位，缺缓存时使用生成目录。明确的助手档位优先，非法档位继续明确拒绝；手工固定、显式映射与自定义配置不当作旧探测缓存。保留普通服务有效的显式默认值，无显式覆盖时优先采用 DSH 模型默认值。其余可调模型有 off 时默认 off，若不含 off 且无默认值，选择合法档位并显式下发。无可调能力的模型保持 fixed 或未声明；自定义 API 未设置时不合成档位。用旧 Pro 缺 low 的已保存配置回归登录、冷启动、能力刷新、默认 high 和四档切换，再检查未配置推理的代理不会被覆盖。
+
 - **缓存注入与模型服务页只读展示（增量设计，不需单独原型）**：
-  - **缓存共享闭合**：`CapabilityRequests` 暴露只读方法 `getModelReasoningCache()`（按当前 `modelRevision` 校对，过期返回 `undefined`）；`apps/node/src/main.ts` 构造 `ModelSetup` 时注入 `getCachedModelReasoning` 回调，使 `ModelSetup.handle('status')` 始终遵循 `config.yaml 持久化 reasoning > 实时缓存 model_reasoning > 内置目录静态兜底` 三级顺序生成只读 `reasoning`。
+  - **缓存共享闭合**：`CapabilityRequests` 暴露只读方法 `getModelReasoningCache()`（按当前 `modelRevision` 校对，过期返回 `undefined`）；`apps/node/src/main.ts` 构造 `ModelSetup` 时注入 `getCachedModelReasoning` 回调，使 `ModelSetup.handle('status')` 始终遵循 `显式覆盖（排除旧探测值）> 当前 model_reasoning > 生成目录` 三级顺序生成只读 `reasoning`。
   - **跨层透传契约**：`packages/product-contracts/src/node-rpc.ts` 在 `setup` 输出的 `services[].models[]` 与 `catalog[].models[]` 复用既有 `readonlyModelReasoning` Schema（仅响应输出，不改 `setupInput` / `sealedModel` 严格入参）；`packages/product-contracts/src/im-onboarding-http.ts` 自动继承类型；`apps/im-server/src/onboarding.ts` 的 `setupStatus()` 白名单同步校验并透传 `reasoning`。
   - **Web / Desktop（共享）**：
     - `compact-model-row.tsx`：在 `!custom` 行的「模型能力」展开区展示只读推理块（复用 `.model-reasoning` / `.model-hint`）：可调模型显示支持档位与默认标注（如 `关闭 / 低 / 高（默认）/ 最高`）及提示「内置模型推理档位由模型目录决定，请在「助手设置」或对话 `/effort` 中切换」；`fixed` 显示「固定（由模型自动控制）」；不支持可调推理显示「不支持可调档位」。
     - `model-services-list-view.tsx`：在已连接服务展开的模型列表中，为具备可调推理的内置模型附带紧凑只读摘要标签，不挤压模型名、ID 与 `✓ 安全审核` 徽章。
-    - `model-service-editor.tsx`：`KNOWN_PROVIDER_BRAND_NAMES` 补充 `'deepseek-official': 'DeepSeek'`，且按 `canonicalCatalogProvider` 兼容存量 `source === 'deepseek'` 查找目录模型。
+    - `model-service-editor.tsx`：`KNOWN_PROVIDER_BRAND_NAMES` 补充 `'deepseek-official': 'DeepSeek'`，且按 Node 投影的 source 查找目录模型，官方直连隐藏改址控件，存量代理保留原地址和编辑权。
   - **iOS（原生同步）**：
     - `ModelServiceModels.swift`：为 `ModelServiceModel` 与 `ModelServiceCatalog.Model` 增加可选只读 `reasoning` 解码结构（缺省兼容旧节点）；核对并统一 `reasoningLevelLabel` 中 `off` / `max` 与 Web 助手设置页及模型服务页的中文译名（统一为「关闭」/「最高」等既有主产品术语，避免双端一处叫「最大」一处叫「最高」）。
-    - `ModelServicesView.swift`：在服务列表模型行及非自定义模型编辑器能力区同步展示本地化只读推理档位与切换提示，并在 `availableCatalog` 与目录查表中按 `canonicalCatalogProvider` 兼容存量 `deepseek`。
+    - `ModelServicesView.swift`：在服务列表模型行及非自定义模型编辑器能力区同步展示本地化只读推理档位与切换提示，并在 `availableCatalog` 与目录查表中使用与 Web 相同的 source 及改址规则。
   - **不做独立原型的依据**：本次前端改动属于已有「模型服务列表行」与「模型能力折叠面板」内的单行只读信息补充，不新增页面、不改布局骨架或交互流程，遵循 [Nano 前端体验与验收](../../development/frontend-experience.md) 直接以设计条款指导实施，并在真实 Web/Desktop 浏览器与 iOS 编译/单测中完整验收。
 
 ### 6. DSH `0.4.0-rc.2` 核心运行时破坏性 API 迁移策略
@@ -237,41 +215,22 @@ sequenceDiagram
   DS-->>Probe: READY + 官方可用模型
   Probe->>Probe: resolveModelReasoningInfo("deepseek-official", model) -> off/low/high/max, default=high
   Probe-->>Node: resolved_models
-  Node->>Live: model.setup.stage (refs.DEEPSEEK_API_KEY + deepseek 配置)
+  Node->>Live: model.setup.stage (官方路由，受管文件凭据)
   Node-->>UI: 保存成功；模型服务页显示只读档位；助手设置默认“高”
 
   Note over UI,DS: 场景 B：存量老节点（config.yaml 保留 provider=deepseek）升级启动
   Node->>Node: effectiveDshProvider(deepseek, native=true) -> "deepseek-official"
-  Node->>Live: initialize(providers, deepseek) [普通分区 & PA 分区经 runtime-control-rpc 同步]
-  Live->>Live: 若 refs.DEEPSEEK_API_KEY 为空且 records['llm-pi-ai/deepseek'] 存在 -> 幂等写入 refs.DEEPSEEK_API_KEY
+  Node->>Live: initialize(providers) [普通分区 & PA 分区经 runtime-control-rpc 同步]
+  Live->>Live: 仅原内置官方路由，若 refs.DEEPSEEK_API_KEY 为空且 records['llm-pi-ai/deepseek'] 存在 -> 幂等写入 refs.DEEPSEEK_API_KEY
   Live->>Live: llm-pi-ai 仅接收非 DeepSeek providers；llm-deepseek 接管 deepseek-official
   Live->>DS: 历史会话、备用链、安全审核与 Worker 均以 deepseek-official 运行，未选档位默认 high
 ```
 
 ### 跨层契约与模块接口增量清单
 
-1. **`packages/product-contracts/src/builtin-model-catalog.ts` & `scripts/generate-builtin-model-catalog.mjs`**：
-   - `BuiltinModelCatalogModel` 新增 `readonly reasoning?: { readonly default?: string; readonly levels: readonly string[] }`。
-   - 生成脚本直接读取锁定 DSH `0.4.0-rc.2` 生成完整目录并按决策 4 过滤坏入口。
-2. **`packages/product-contracts/src/{node-rpc.ts,im-onboarding-http.ts,trajectory.ts}` & `apps/im-server/src/onboarding.ts`**：
-   - `node-rpc.ts`：复盘复用 `readonlyModelReasoning`（`{ kind: 'selectable', default, levels } | { kind: 'fixed' }`），挂载至 `setup.services[].models[]` 与 `setup.catalog[].models[]`（输出字段，不改动 `setupInput` / `sealedModel` 严格入参）。
-   - `im-onboarding-http.ts`：自动继承上述输出 Schema；同步核对 `pnpm check:client-contracts`。
-   - `apps/im-server/src/onboarding.ts`（`setupStatus`）：白名单新增 `sanitizeReadonlyReasoning(...)` 透传 `services[].models[].reasoning` 与 `catalog[].models[].reasoning`。
-   - `trajectory.ts:3`：`TRAJECTORY_VERSION = '0.4.0-rc.2'`。
-3. **`packages/product-contracts/src/runtime-control-rpc.ts` & `apps/node/src/runtime-partitions.ts`**：
-   - 新增 `deepseekRouteConfig = z.object({ baseURL: id.optional(), models: z.array(z.object({ id })).optional() })` 与 `managedRefs = z.record(id, text.nullable())`。
-   - 扩展 `providerSnapshot`（新增 `deepseek: deepseekRouteConfig.nullable().optional()`、`refs: managedRefs.optional()`）、`setupCandidate`（新增 `deepseek`）、`initialize`（新增 `deepseek`）、`model.setup.restore`（新增 `deepseek`、`refValue`）、`model.setup.catalog`（补齐 `contextWindow`/`maxTokens`/`inputModalities`/`reasoning`）及 `configuration.inspect`（新增 `deepseek`）。
-   - `apps/node/src/runtime-partitions.ts:270` 通过更新后的 `providerSnapshot` schema 完整透传 `deepseek` 与 `refs` 到独立 PA 分区。
-4. **`apps/node/src/` 控制面闭环**：
-   - `providers.ts`：导出 `isNativeDeepSeekProvider`、`effectiveDshProvider`、`canonicalCatalogProvider`；`providerProfiles(config.llm)` 返回 `{ providers, deepseek, env }`；`resolveModelReasoning` / `defaultReasoning` / `supportedReasoningLevels` 增加可选 `context?: { provider?: string; native?: boolean }` 参数并统一默认档位契约。
-   - `capability-requests.ts` & `main.ts`：`CapabilityRequests` 暴露 `getModelReasoningCache()` 并注入 `ModelSetup`；`capability-requests.ts:220, 259` 向 `ConfigurationInspector` 透传 `deepseek`。
-   - `model-setup.ts`：放行已配置存量内置服务商编辑、按 `effectiveDshProvider` 防重、对原生 DeepSeek 避免访问 `profiles[provider.name]` 并透传 `deepseek` 至 `probe`/`stage`/`restore`、向 `services[].models[]` 投影只读 `reasoning`。
-   - `configuration.ts`、`guardrail-service.ts`、`worker-models.ts`、`capabilities.ts`：统一使用 `effectiveDshProvider` 与新 `context` 参数；`capabilities.ts` 按规范 DSH provider 反查当前 Agent 模型以保证 `/effort` 完整。
-   - `solo-bridge.ts`：`findMatchingTeamProvider` 归并 `deepseek` 与 `deepseek-official`；凭据读写与 `createDaemonModelImporter` / `syncDiskPersonalPartitionCredentials` 同步覆盖 `refs.DEEPSEEK_API_KEY` 与 `deepseek` 配置。
-5. **`packages/dsh-integration/src/`**：
-   - `client.ts`：导出 `buildProviderPatches(providers, deepseek)`；`prepareModelProbeProfile` 挂载 `deepseek-auth`、`deepseek-llm-api-extensions`、`llm-deepseek`。
-   - `configuration-inspector.ts`：`installedProfile()` 与隔离 inspection worker `initialize` 统一接入 `deepseek` + `buildProviderPatches`。
-   - `model-setup.ts` & `index.ts`：`NativeModelSetup` 双向编排 `llm-pi-ai` + `llm-deepseek`（含 `refs.DEEPSEEK_API_KEY` 读写、旧记录幂等提升、删除双清理与跨分区快照同步）；`resolveModelReasoningMap()` 同时枚举 `llm-pi-ai` 与 `deepseek-official` 声明模型；`initialize` 返回 `version: '0.4.0-rc.2'`。
+1. 生成目录只含可公开的模型属性和可选推理元数据。复用现有 `kind: selectable | fixed` 输出类型，贯通 `node-rpc`、`im-onboarding-http` 和 IM 白名单，保留旧节点缺省语义；输入和密封负载不回传只读字段。
+2. `runtime-control-rpc` 的 `model.setup.catalog` 保留上下文窗口、输出上限、模态、推理信息。已选官方模型仅通过已有 providers 传送，存储适配由 integration 负责，不新增通用凭据读写面。事务恢复如需区分旧记录，快照仅传与该条路由对应的必要值。
+3. 配置、检查器、探测器、运行中更新、分区与离线归档共享同一份 provider 投影，Node 通过 `@nano/dsh-integration/client` 取得 profile 补丁。模型引用与上游路由名分离。Agent 的能力、Worker 和默认调用复用同一选择结果。
 
 ### Agent Context Engineering 影响与验证
 
@@ -301,10 +260,10 @@ sequenceDiagram
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
 | **编组 1：架构、契约与代码正确性审查** | DSH `0.4.0-rc.2` 全部破坏性 API 迁移（含 19 处 `tools.schemas`）、Node `24.22.3` 全交付载体同步、`cordis.patch.yml` 禁用收敛、`product-contracts` / `onboarding.ts` / `runtime-control-rpc.ts` 契约闭环、`deepseek-official` 原生直连与全控制面存量 `deepseek` 兼容、`BUILTIN_MODEL_CATALOG` 生成与坏入口过滤、React 19 轨迹 fork 重基线、离线评测宿主与 Desktop 打包图是否完整无遗漏且不破坏架构红线？ | `change-code-review`（M1 与 M2 终检） | 审查完整 `git diff`、delta-spec 与自动化证据：`pnpm typecheck`、`pnpm build`、`pnpm check:client-contracts`、`tsc -p evals/tsconfig.json --noEmit`、`cargo test`、`tests/contract/test_runtime_dependency_contract.py`、`tests/contract/test_trajectory_fork_materialization.py`、`tests/unit/test_desktop_packaging.py`、`python3 scripts/check_platform_parity.py`、`builtin-model-catalog-drift.test.ts`、`sync-builtin-skills.test.ts`、`packages/dsh-integration` / `apps/node` / `apps/im-server` 与 iOS 测试结果。 |
-| **编组 2：模型上下文、出站请求与缓存前缀审查** | 升级至 `0.4.0-rc.2` + `dsh-agent-context@0.4.x` 后，模型实际可见的系统提示词、工具清单、压缩保推理档位、`subagent_fork` 上下文、禁用插件隔离（无 `session-environment` / `session-search-sqlite` 泄漏）、随包 Skills 准确性，以及 DeepSeek 原生直连与 `llm-pi-ai` 默认推理档位的**真实出站 HTTP 请求体**是否与界面声明 100% 一致且不破坏提示缓存前缀？ | `agent-context-review`（M2 终检，复用编组 3 同一隔离真栈与受控本地 Mock 上游） | 使用隔离真栈 + 受控本地 Mock Anthropic/OpenAI 上游抓包核验实际发出的 HTTP 请求（DeepSeek 默认 `high`、切换 `off/low/high/max`、`llm-pi-ai` 默认与显式档位）；执行 `verify-context-cache-prefix` 校验 Global/PA/子 Agent 提示词前缀稳定性；抽检 `prompt-assembly` 快照与 `nanoassistant-docs` / `nano-plugin-development` 文案。 |
-| **编组 3：多端模型配置体验与完整用户旅程审查** | 终端用户在真实隔离栈中能否清晰完成：① 新节点添加 DeepSeek 官方直连、查看模型服务页只读推理档位、在助手设置与 `/effort` 中切换四档且默认行为一致；② 存量 `deepseek` 老节点升级后无感恢复对话、保留 `/effort`、安全审核正常并支持编辑该服务；③ 浏览更新后的内置目录无坏入口且自定义 API/外部 CLI 互不混同；④ 在 Agent Work 中正常打开活跃与历史执行轨迹（React 19 同步后无白屏/错乱）？ | `frontend-experience-review` + `product-journey-review`（M2 终检，复用同一隔离真栈） | 通过 `./scripts/e2e-up.sh` 启动隔离 IM + Node + DSH `0.4.0-rc.2` 真栈 + 受控本地 Mock DeepSeek/OpenAI 端点（不发起付费实调），在真实 Web 浏览器（桌面 `1440×900` 与窄屏 `390×844`）操作完整用户旅程并检查画面/交互/轨迹 iframe，复用 iOS 编译与单测结果核对双端一致性。 |
+| **编组 2：模型上下文、出站请求与缓存前缀审查** | 升级至 `0.4.0-rc.2` + `dsh-agent-context@0.4.x` 后，模型实际可见的系统提示词、工具清单、压缩保推理档位、`subagent_fork` 上下文、禁用插件隔离（无 `session-environment` / `session-search-sqlite` 泄漏）、随包 Skills 准确性，以及 DeepSeek 原生直连与 `llm-pi-ai` 默认推理档位的**真实出站 HTTP 请求体**是否与界面声明 100% 一致且不破坏提示缓存前缀？ | `agent-context-review`（M2 终检，真实模型交互另见 Runbook，抓包复用编组 3 隔离真栈） | 使用隔离真栈 + 受控本地 Mock Anthropic/OpenAI 上游抓包核验实际发出的 HTTP 请求（DeepSeek 默认 `high`、切换 `off/low/high/max`、`llm-pi-ai` 默认与显式档位）；执行 `verify-context-cache-prefix` 校验 Global/PA/子 Agent 提示词前缀稳定性；抽检 `prompt-assembly` 快照与 `nanoassistant-docs` / `nano-plugin-development` 文案。 |
+| **编组 3：多端模型配置体验与完整用户旅程审查** | 终端用户在真实隔离栈中能否清晰完成：① 新节点添加 DeepSeek 官方直连、查看模型服务页只读推理档位、在助手设置与 `/effort` 中切换四档且默认行为一致；② 存量 `deepseek` 老节点升级后无感恢复对话、保留 `/effort`、安全审核正常并支持编辑该服务；③ 浏览更新后的内置目录无坏入口且自定义 API/外部 CLI 互不混同；④ 在 Agent Work 中正常打开活跃与历史执行轨迹（React 19 同步后无白屏/错乱）？ | `frontend-experience-review` + `product-journey-review`（M2 终检，复用同一隔离真栈） | 通过 `./scripts/e2e-up.sh` 启动隔离 IM + Node + DSH `0.4.0-rc.2` 真栈 + 受控本地 Mock DeepSeek/OpenAI 端点（不发起付费实调），在真实 Web 浏览器（桌面 `1440×900` 与窄屏 `390×844`）操作完整用户旅程并检查画面/交互/轨迹 iframe，复用 iOS 编译与单测结果核对双端一致性，核验 Runbook 的真实交付载体。 |
 
-**关键旅程录屏**: **需要交付录屏**。录制平台与视口：Web（桌面 `1440×900`），针对真实隔离真栈（通过 `DEEPSEEK_BASE_URL` 接入受控本地 Mock DeepSeek 端点）录制一条连续旅程（无需前后对照，重点验证目标能力闭环）：① 模型服务页浏览已同步内置目录 → 添加内置 DeepSeek 服务并验证保存 → 查看内置模型只读推理档位与切换入口提示；② 助手设置页查看 DeepSeek 默认推理档位（高）与四档选项（关闭/低/高/最高）并切换；③ 聊天发起对话及 `/effort` 切换并在 Agent Work 中打开原生执行轨迹验证渲染与父子范围导航正常。录屏与关键截图保存至 `docs/changes/feat-1273-dsh-040-upgrade/evidence/` 并在 `review.md` 索引。
+**关键旅程录屏**: **需要交付录屏**。录制平台与视口：Web（桌面 `1440×900`），针对真实隔离真栈（通过 `DEEPSEEK_BASE_URL` 接入受控本地 Mock DeepSeek 端点）录制一条连续旅程（无需前后对照，重点验证目标能力闭环）：① 模型服务页浏览已同步内置目录 → 添加内置 DeepSeek 服务并验证保存 → 查看内置模型只读推理档位与切换入口提示；② 助手设置页查看 DeepSeek 默认推理档位（高）与四档选项（关闭/低/高/最高）并切换；③ 聊天发起对话及 `/effort` 切换并在 Agent Work 中打开原生执行轨迹验证渲染与父子范围导航正常。录屏按仓库规则留在 `~/.cache/nano-evidence/journeys/feat-1273-dsh-040-upgrade/`，不提交、不放进 PR；审查仅记观察和版本。
 
 ## 契约层增量 (delta-spec)
 
@@ -314,11 +273,11 @@ sequenceDiagram
     - *更新 Scenario `内置服务商模型自动继承 DSH 目录推理能力` 并新增 Scenario `DeepSeek 官方直连走 DSH 原生模块且默认推理档位与实际请求一致`*：明确 ① DeepSeek 官方 API Key 直连由 DSH 原生 `llm-deepseek`（`deepseek-official`）承接，支持 `off/low/high/max` 四档且默认高强度（`high`），并平滑兼容升级前已保存 `native: true, name: 'deepseek'` 的存量节点（含主对话、备用链、安全审核、DSH Worker、`/effort` 与独立 PA 分区）；② 对任意内置或自定义可调推理模型，未显式指定 `reasoning_effort` 时，Gateway 上报给客户端展示的默认档位与实际发往模型的推理行为严格一致；③ 静态内置目录与锁定 DSH 版本确定性同步并过滤不适用单 API Key 表单的服务商（不影响存量已配置服务商）。
   - **更新 Requirement `由节点验证并持久化模型连接` / `模型服务修改经验证后持久生效`**：
     - *保留既有 Scenario*：全部既有验证、密封、按变化测试、依赖保护与防跨源凭据 Scenario 保持不变。
-    - *补充 Scenario 条款*：`model.setup` 状态投影为内置服务商模型（及目录模型）提供只读 `reasoning` 元数据；`deepseek-official` 凭据按 DSH 原生引用 `DEEPSEEK_API_KEY` 存储（冷启动幂等桥接旧 `llm-pi-ai/deepseek` 记录，移除服务时双清理，Solo→Team 导入同步归并）。
+    - *补充 Scenario 条款*：模型状态与目录投影提供只读推理档位，官方连接鉴权后反映当前候选但不擅自添加模型。旧官方服务继续可用，代理凭据按来源隔离，换钥失败可恢复，移除服务清理所属凭据，Solo→Team 可识别原服务。
 - `im`（`docs/specs/im/agents-nodes.md`）：
   - **更新 Requirement `API 接入与日常模型服务管理共用电脑上下文`**：
     - *保留既有 Scenario*：`局域网团队分批升级节点凭据保护`、`首次 API 接入`、`编辑模型服务的验证反馈`、`未完成保存保留草稿`、`依赖保护`。
-    - *更新 Scenario `日常新增和编辑`*：补充在 Web / Desktop 模型服务页对内置服务商模型以只读方式展示支持的推理档位与切换入口提示，新增服务商目录过滤不适用单 API Key 表单的服务商并按规范映射兼容存量 `deepseek` 编辑，自定义 API 与外部 CLI 边界保持独立。
+    - *更新 Scenario `日常新增和编辑`*：补充在 Web / Desktop 模型服务页对内置服务商模型以只读方式展示支持的推理档位与切换入口提示，官方直连地址固定，旧代理保留既有编辑。新增服务商目录过滤不适用单 API Key 表单的服务商并按规范映射兼容存量 `deepseek` 编辑，自定义 API 与外部 CLI 边界保持独立。
 - `im`（`docs/specs/im/ios-client.md`）：
   - **更新 Scenario `创建与模型服务`（`docs/specs/im/ios-client.md:280`）**：补充 iOS 原生模型服务列表与编辑页对内置服务商模型同步以只读方式展示支持的推理档位与切换入口提示，并与 Web 统一档位中文译名及存量 `deepseek` 兼容。
 - `im`（`docs/specs/im/agent-work.md`）：`no spec delta`（轨迹查看器同步至 DSH `0.4.0-rc.2` 与 React 19 保持既有全部用户可观察行为不变）。
@@ -329,7 +288,7 @@ sequenceDiagram
 - **风险 1：`dsh-agent-context` 外部包协同升级延迟或 API 细微漂移**
   - *缓解*：作为 M1 Step 0 先行发布兼容 `0.4.0-rc.2` 的 Release tarball（核对 `tools.getAll`、`dsh-session-store`、`@deepseek-ai/dsh-llm/types`），并在 Crewden 隔离单测中运行 `agent-context-default.test.ts` 与 `verify-context-cache-prefix`。
 - **风险 2：存量节点 `deepseek` 配置与凭据在普通分区 / PA 分区 / Solo→Team 导入 / 安全审核中的边界遗漏**
-  - *缓解*：全部控制面统一走 `isNativeDeepSeekProvider` / `effectiveDshProvider` / `buildProviderPatches`，且 `runtime-control-rpc.ts` 强 Schema 校验放行 `deepseek` 与受管 `refs`；M2 编写覆盖「老节点冷启动读取旧 `records['llm-pi-ai/deepseek']` 并发起对话/保留 `/effort`/运行安全审核」「PA 独立分区同步」「编辑存量 `deepseek` 与禁止重复添加 `deepseek-official`」「Solo→Team 导入归并」「移除老 `deepseek` 双清理」的全链路自动化测试。
+  - *缓解*：全部控制面统一走官方路由判断与 profile 拆分，且 `runtime-control-rpc.ts` 通过已有受管快照传递，不透传任意 refs；M2 编写覆盖「老节点冷启动读取旧 `records['llm-pi-ai/deepseek']` 并发起对话/保留 `/effort`/运行安全审核」「PA 独立分区同步」「编辑存量 `deepseek` 与禁止重复添加 `deepseek-official`」「Solo→Team 导入归并」「移除老 `deepseek` 双清理」的全链路自动化测试。
 - **风险 3：`scoped-repl` 下 Workflow 脚本语义边缘差异**
   - *缓解*：`workflowProgram` 使用 `await (async () => { ... })();` 精准还原 `per-call` 函数体语义，M1 跑通全部 7 个 `workflow-*.test.ts` 套件验证。
 - **风险 4：`@nano/trajectory-ui` 6 个 fork patch 重基线与 React 19 运行时兼容**
@@ -338,20 +297,21 @@ sequenceDiagram
   - *缓解*：统一更新 `package.json`、`Dockerfile`、CI、`scripts/build-desktop-archives.py`、`apps/desktop/src/local_node/*`、`packaging/desktop/*`、`scripts/mini_ios/*` 与随包文档，并通过 `cargo test`、`test_desktop_packaging.py` 与契约测试门禁拦截遗漏。
 - **回退方案**：
   - 所有变更严格限定在 `unit/feat-1273-dsh-040-upgrade` 独立分支与 PR，合并前零影响主干；
-  - 存量节点升级后不会破坏性改写 `config.yaml` 中旧 `deepseek` 服务名或删除旧 `records['llm-pi-ai/deepseek']`（仅在缺失时幂等补充写入 `refs.DEEPSEEK_API_KEY`），即使版本回退至旧版 Crewden，存量节点仍可直接读取旧 `config.yaml` 与旧凭据记录无缝恢复。
+  - 不改存量服务引用，回退时按部署提示词恢复旧版程序、配置与匹配的凭据快照。
 
 ## 一次性部署迁移
 
-无。
-
-- **说明**：存量节点的 `deepseek` 配置与 `.credentials.yaml` 旧记录由产品运行时幂等兼容桥接（且不删除旧键以保回退安全），无需人工或部署 Agent 执行离线数据改写；Desktop 安装包与 Docker 镜像自动随版本更新内置 Node 至 `24.22.3`。
+首次部署含该升级的源码节点必须先核对 Node，见 [部署提示词](deployment-prompt.md)。Desktop 与容器自带运行时。存量模型由正常读写路径兼容，不执行离线用户数据改写。
 
 ## Runbook for Reviewer
+
+- **真实交互**：另起 daily 隔离实例，复用项目现有订阅测试路由及合成任务，取证真实模型收到的指令、工具、随包 Skill、调用结果后的继续请求、fork 当轮上下文和最后交付；不接个人付费 API。受控上游只用于可重复的请求字段、出错场景、升级和浏览器流程。观察者可访问活栈和脱敏原始材料，全部收口再回收。
+- **交付载体**：用实装的 24.22.3 冻结安装、打包并从实际产物启动，核对进程、依赖裁剪和功能。参照 desktop-candidate 的安装与 DSH smoke 以及 docker-im 的镜像构建、容器启动和轨迹资源检查；不得发布安装器或镜像。隔离副本重演旧版切换、幂等复检和恢复。运行 macOS 归档 / 原生冒烟和 Windows CI 相应作业，检查 Dockerfile 与镜像实际构建条件，按最终结果逐项记录环境限制。不得用源码断言代替载体实测。
 
 | 服务 | 停止命令 | 启动命令 | 健康检查 |
 |---|---|---|---|
 | 隔离 E2E 全栈（IM Server + Web 前端 + Node/Gateway + DSH `0.4.0-rc.2`） | `./scripts/e2e-down.sh`（工作树根目录执行） | `pnpm install --frozen-lockfile && pnpm build && ./scripts/e2e-up.sh` | `curl -sf http://127.0.0.1:<im_port>/healthz`（具体隔离端口见 `e2e-up.sh` 输出状态文件）且目标节点状态为 `online` |
-| 受控本地 Mock 上游（DeepSeek Messages + OpenAI 兼容端点） | 随验收脚本退出清理（`Ctrl+C` 或停止进程） | 启动本 unit 验收夹具的本机回环 HTTP Mock 服务（记录实际出站请求头与请求体 `thinking` / `output_config.effort` / `reasoning_effort`），并在启动隔离节点环境变量中注入 `DEEPSEEK_BASE_URL=http://127.0.0.1:<mock_port>`（`dsh-llm-deepseek@0.4.0-rc.2` 原生支持从可信启动环境读取 `DEEPSEEK_BASE_URL` 覆盖官方默认地址，同时保持 `DEFAULT_MODELS` 与四档默认 `high` 行为不变；官方 `https://api.deepseek.com/models` 在线列表拉取与缓存刷新另由单测/集成测试用受控 `load`/fetch 桩独立验证，全程零公网付费调用） | `curl -sf http://127.0.0.1:<mock_port>/health` 返回 `200` |
+| 受控本地 Mock 上游（DeepSeek Messages + OpenAI 兼容端点） | 随验收脚本退出清理（`Ctrl+C` 或停止进程） | 启动本 unit 验收夹具的本机回环 HTTP Mock 服务（记录实际出站请求头与请求体 `thinking` / `output_config.effort` / `reasoning_effort`），并在启动隔离节点环境变量中注入 `DEEPSEEK_BASE_URL=http://127.0.0.1:<mock_port>`（`dsh-llm-deepseek@0.4.0-rc.2` 原生支持从可信启动环境读取 `DEEPSEEK_BASE_URL` 覆盖官方默认地址，同时保持 `DEFAULT_MODELS` 与四档默认 `high` 行为不变；官方列表拉取与刷新按 §4 保持官方 origin 并在隔离进程拦截 HTTP 到编辑器验证，全程零公网付费调用） | `curl -sf http://127.0.0.1:<mock_port>/health` 返回 `200` |
 
 **Review 驱动方式**:
 - **M1 验收**：在工作树内执行 `pnpm typecheck && pnpm build`、`tsc -p evals/tsconfig.json --noEmit`、`cargo test`（`apps/desktop`）、Python 契约/打包单测、`packages/dsh-integration` 全量 Vitest 回归、`sync-builtin-skills.test.ts` 与 `verify-context-cache-prefix`。
@@ -359,7 +319,7 @@ sequenceDiagram
 
 **验收前置**:
 - **仓外先决条件**：`Mrchen116/dsh-agent-context` 兼容 `0.4.0-rc.2` 的 Release tarball 已发布并可在 npm/GitHub Release 拉取（M1 Step 0 完成）。
-- **本机环境**：Node.js `>= 24.22.3`（运行 `node -v` 核验）、`pnpm`、Rust `cargo`（校验 `apps/desktop`）及 macOS Xcode（`xcodebuild -version`，执行 iOS 单测）。无需真实付费 LLM API Key（严禁无授权发起付费调用）。
+- **本机环境**：Node.js `^24.22.3 || >=26.13.1`（运行 `node -v` 核验）、`pnpm`、Rust `cargo`（校验 `apps/desktop`）及 macOS Xcode（`xcodebuild -version`，执行 iOS 单测）。无需真实付费 LLM API Key（严禁无授权发起付费调用）。
 
 ## Milestones
 
