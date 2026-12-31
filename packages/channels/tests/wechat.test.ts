@@ -1,3 +1,5 @@
+import { ChannelKey } from "../src/channel-credentials.js";
+import { channelSecretAad, wechatSetupAad } from "@nano/product-contracts/node-rpc";
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -104,6 +106,7 @@ it('filters unsupported WeChat markdown and chunks long text without breaking co
 
 it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expiry, binded_redirect, and cancel', async () => {
   let qrCalls = 0;
+  let cancelledQr: string | undefined;
   let lastQrBody = '';
   const statusQueue: Record<string, unknown>[] = [];
   const seenStatusUrls: string[] = [];
@@ -119,7 +122,10 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     }
     if (url.startsWith('/ilink/bot/get_qrcode_status')) {
       seenStatusUrls.push(url);
-      const next = statusQueue.shift() ?? { status: 'wait' };
+      // A request already on the wire at cancellation belongs to the old QR. It must not
+      // consume the following QR's first expiry response.
+      const qr = new URL(url,'http://localhost').searchParams.get('qrcode');
+      const next = (qr !== cancelledQr ? statusQueue.shift() : undefined) ?? { status: 'wait' };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(next));
       return;
@@ -204,6 +210,7 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     const rebindRevokedStatus = await status(rebindRevoked.setup_id!);
     expect(rebindRevokedStatus.state).toBe('waiting_scan');
     expect(JSON.parse(lastQrBody).local_token_list).toEqual([]);
+    cancelledQr = `qr_${qrCalls}`;
     await coordinator.handle({ action: 'cancel', agent_id: 'agent-1', setup_id: rebindRevoked.setup_id! });
 
     // 4. Auto-renew expired up to 3 times, then surface expired
@@ -473,4 +480,49 @@ it('retains confirmed WeChat binding across concurrent verify_code and status po
     await coordinator.stop();
     await twin.close();
   }
+});
+
+it('protects the QR, PIN and final bot token independently and rejects legacy reads of sealed sessions', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'wechat-sealed-'));
+  const key = await ChannelKey.load(join(dir,'node.pem'));
+  const browser = await ChannelKey.load(join(dir,'browser.pem'));
+  const twin = await startMockILinkServer((req,_body,res) => {
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify(req.url?.includes('get_bot_qrcode')
+      ? {qrcode:'qr',qrcode_img_content:'https://weixin.qq.com/test'}
+      : req.url?.includes('verify_code=000000') ? {status:'verify_code_blocked'}
+      : req.url?.includes('verify_code=482916')
+        ? {status:'confirmed',bot_token:'synthetic-secret-token',ilink_bot_id:'bot',ilink_user_id:'owner',baseurl:twin.url}
+        : {status:'need_verifycode'}));
+  });
+  const login = new WeChatLoginCoordinator({env:{NANO_WECHAT_E2E_BASE_URL:twin.url}});
+  const session = {owner_id:'owner',node_id:'node',agent_id:'agent',channel_id:'channel',credential_revision:1,
+    key_id:key.registration.credential_key_id,reply_public_key:browser.registration.credential_public_key};
+  try {
+    const start = await login.handleSealed({...session,action:'start'},key);
+    expect(JSON.stringify(start)).not.toContain('<svg');
+    const setup_id = start.setup_id!;
+    const aad = wechatSetupAad(session,setup_id);
+    expect(browser.openSecret('wechat.reply',start.reply!,aad).qr_svg).toContain('<svg');
+    expect(await login.handle({agent_id:'agent',setup_id,action:'status'})).toMatchObject({state:'failed'});
+    await expect.poll(async () => (await login.handleSealed({...session,setup_id,action:'status'},key)).state).toBe('need_verify_code');
+    const request = {...session,setup_id,action:'verify_code' as const,envelope:key.sealSecret('wechat',{code:'482916'},aad)};
+    const confirmed = await login.handleSealed(request,key);
+    expect(confirmed.state).toBe('confirmed');
+    expect(JSON.stringify(confirmed)).not.toMatch(/bot_token|synthetic-secret-token|482916/);
+    const {envelope,...config} = confirmed.binding!;
+    expect(key.openSecret('channel',envelope,channelSecretAad('owner',{...session,provider:'wechat',credential_key_id:session.key_id,config})))
+      .toEqual({bot_token:'synthetic-secret-token'});
+    expect(await login.handleSealed(request,key)).toMatchObject({state:'failed'});
+    const retry = await login.handleSealed({...session,action:'start'},key);
+    const id = retry.setup_id!;
+    const retryAad = wechatSetupAad(session,id);
+    await expect.poll(async () => (await login.handleSealed({...session,setup_id:id,action:'status'},key)).state).toBe('need_verify_code');
+    const failed = await login.handleSealed({...session,setup_id:id,action:'verify_code',
+      envelope:key.sealSecret('wechat',{code:'000000'},retryAad)},key);
+    expect(failed.state).toBe('failed');
+    expect(browser.openSecret('wechat.reply',failed.reply!,retryAad)).toEqual({
+      message:'验证码多次输入错误，本次二维码已失效，请重新获取二维码。',
+    });
+  } finally { await login.stop(); await twin.close(); await rm(dir,{recursive:true,force:true}); }
 });

@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - External Channels Specification
 
-> 对齐: refactor-881
+> 对齐: feat-1252
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -431,6 +431,10 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 ### Requirement: IM 托管的外部 channel 可热调和并离线自治
 
 用户经 IM 通道页保存的完整 desired manifest 是托管 external channel 的权威配置。Gateway 在 register 成功后接收完整 manifest，由唯一 ChannelManager 幂等执行新增、替换、启停、重连和删除；不要求改本地 `config.yaml` 或重启 Gateway。Gateway 只在内存中解封节点公钥 envelope，并把同一密文 manifest 原子缓存到本机；因此 IM 暂时不可达或 Gateway 重启时，已应用 channel 仍可启动和收发。同一 Agent 可按 provider 同时托管独立的 `feishu:<agent_id>` 与 `wechat:<agent_id>` 实例，每个实例严格维持单一活动长连接/长轮询（替换、重连、停用或删除时均异步等待在途旧轮询完全退出后再进入下一步，防止双轮询互抢消息）。当微信上游明确返回连接凭据已失效或已在别处重新绑定时，Gateway 立即停止该微信轮询、清理本地受保护会话游标与引用缓存，并上报可操作的失效重绑状态，不无限退避重试。内置 `web_relay` 不进入该 managed manifest。旧 standalone YAML、历史 backup 或 legacy export 不属于本契约。
+
+#### Scenario: 旧通道升级、扫码及交接
+- **WHEN** 已登记节点恢复旧清单或首次引导本机既有通道
+- **THEN** 继续读取旧密文，向支持新协议的空中心引导时由节点封装。应用新凭据前检查目标，微信扫码在节点封装令牌，原本能交接的通道按新归属重封。离线只读和已受理变更在重连后继续的边界不变。
 
 #### Scenario: 在线保存后热连接且凭据不落普通配置
 - **GIVEN** 节点在线且 IM 下发一个有效飞书或微信 desired item

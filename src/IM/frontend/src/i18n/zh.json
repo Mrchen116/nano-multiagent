@@ -1,5 +1,6 @@
 {
   "app": {
+    "legacyNodeConnection": "当前使用旧版连接，升级后将自动启用端到端加密。",
     "routeError": {
       "title": "页面遇到了一些问题",
       "descriptionReloadOnly": "当前页面加载或渲染失败，请刷新页面重试。",
@@ -755,7 +756,7 @@
         "secretModeLabel": "环境变量凭据处理",
         "secretKeep": "保留现有凭据",
         "secretReplace": "替换或清空凭据",
-        "secretLabel": "环境变量凭据（可选，每行 KEY=VALUE，端到端加密下发节点）",
+        "secretLabel": "环境变量凭据（可选，每行 KEY=VALUE）",
         "defaultGmailName": "个人 Gmail 邮箱",
         "defaultWebhookName": "快捷指令推送",
         "defaultPluginName": "本机自定义监听",

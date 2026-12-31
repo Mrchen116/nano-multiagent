@@ -22,7 +22,7 @@ export function connectionConfigPathForOrigin(origin: string, explicitConfigPath
   if (explicitConfigPath) return resolve(explicitConfigPath);
   const url = new URL(origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Nano IM service');
+    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Crewden IM service');
   }
   return connectionPath(url.origin);
 }

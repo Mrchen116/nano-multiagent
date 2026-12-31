@@ -330,7 +330,7 @@ export async function downloadAttachment(config: {
 
   if (targetUrl.startsWith('external:')) {
     if (!config.resolveExternalAttachment) {
-      throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
+      throw new Error('Only native Crewden IM attachments can be downloaded with download_attachment');
     }
     const resolved = config.resolveExternalAttachment(targetUrl, input.agentId);
     if ('source' in resolved && resolved.source === 'mirrored') {
@@ -370,7 +370,7 @@ export async function downloadAttachment(config: {
   }
 
   if (!NATIVE_ATTACHMENT_URL_RE.test(targetUrl)) {
-    throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
+    throw new Error('Only native Crewden IM attachments can be downloaded with download_attachment');
   }
   const { target, response } = await openAuthorizedMediaResponse(config, targetUrl, input.agentId, input.signal);
   if (!response.ok || !response.body) {

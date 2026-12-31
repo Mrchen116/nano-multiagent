@@ -476,7 +476,7 @@ class WorkspaceOwner {
     // Reads must never sit behind an operation waiting for the calling Agent to become idle.
     if (args.action === 'list_bundles') return this.managerRoot.pluginManager.listBundles().then(entries => ({profileDir: this.dir, entries: entries.filter(bundle => bundle.installed || bundle.name === agentContextBundle), diagnostics: this.diagnostics, ...(this.pending ? {pending: this.pending} : {})}));
     if (args.action === 'describe_api') return Promise.resolve(describePluginApi(this.workspace, args.topic));
-    if (this.pending) return Promise.resolve({application:'failed', error:{code:'busy',diagnostic:'A workspace plugin change is pending. Finish this turn and retry later.'}});
+    if (this.pending) return Promise.resolve({application:'failed', error:{code:'busy',diagnostic:'A plugin change for this Agent is pending. Finish this turn and retry later.'}});
     const task = this.chain.then(() => this.execute(args, callId, signal));
     this.chain = task.catch(() => {});
     return task;
@@ -511,7 +511,7 @@ class WorkspaceOwner {
           }
         } else {
           const selected = (await manager.listBundles()).find(bundle => bundle.name === args.target && (bundle.installed || bundle.name === agentContextBundle));
-          if (!selected) throw new Error('Bundle is not installed in this workspace');
+          if (!selected) throw new Error('Bundle is not installed for this Agent');
           if (args.action === 'remove_bundle' && !selected.removable) throw new Error('Shipped bundle cannot be removed; disable it instead');
           if (args.action === 'set_bundle') {
             if (args.enabled === undefined) throw new Error('enabled is required');

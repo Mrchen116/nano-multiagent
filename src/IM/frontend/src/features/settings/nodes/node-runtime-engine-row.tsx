@@ -117,7 +117,7 @@ export function NodeRuntimeEngineRow({
     isCustom && entry?.acp
       ? `${entry.acp.command}${entry.acp.args.length ? ` ${entry.acp.args.join(" ")}` : ""}${
           entry.acp.env_keys && entry.acp.env_keys.length > 0
-            ? text(` · ${entry.acp.env_keys.length} 项密文环境变量`, ` · ${entry.acp.env_keys.length} secret env`)
+            ? text(` · ${entry.acp.env_keys.length} 项环境变量`, ` · ${entry.acp.env_keys.length} env vars`)
             : ""
         }`
       : null;

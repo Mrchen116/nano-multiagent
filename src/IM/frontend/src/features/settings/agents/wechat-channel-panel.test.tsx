@@ -138,7 +138,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     await user.click(within(dialog).getByRole("button", { name: /微信/ }));
 
     expect(await screen.findByText("请使用本人手机微信扫描二维码")).toBeInTheDocument();
-    expect(wechatSetupMocks.setupWeChatChannel).toHaveBeenCalledWith("agent-1", { action: "start" });
+    expect(wechatSetupMocks.setupWeChatChannel).toHaveBeenCalledWith("agent-1", { action: "start" }, expect.objectContaining({nodeId:"node-1"}),false);
 
     expect(await screen.findByText(/已扫码，请在手机微信上点击确认/)).toBeInTheDocument();
     const pinInput = await screen.findByLabelText("输入手机微信显示的数字验证码", {}, { timeout: 4000 });
@@ -197,7 +197,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     expect(wechatSetupMocks.setupWeChatChannel).toHaveBeenCalledWith("agent-1", {
       action: "cancel",
       setup_id: "setup_fresh",
-    });
+    },expect.objectContaining({nodeId:"node-1"}));
   });
 
   it("hides useless Reconnect and promotes Re-scan QR when WeChat token is revoked", async () => {
@@ -235,7 +235,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       action: "start",
       editing_channel_id: "ch_wechat",
       channel_revision: 2,
-    });
+    },expect.objectContaining({nodeId:"node-1"}),false);
   });
 
   it("hides Feishu permission diagnostics on WeChat cards, deduplicates revoked copy, survives background refetches on confirm, and cancels on passive unmount", async () => {
@@ -285,7 +285,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       expect(wechatSetupMocks.setupWeChatChannel).toHaveBeenCalledWith("agent-1", {
         action: "status",
         setup_id: "setup_race",
-      });
+      },expect.objectContaining({nodeId:"node-1"}));
     });
 
     const updatedChannel = wechatChannel({
@@ -326,6 +326,6 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     expect(wechatSetupMocks.setupWeChatChannel).toHaveBeenCalledWith("agent-1", {
       action: "cancel",
       setup_id: "setup_unmount",
-    });
+    },expect.objectContaining({nodeId:"node-1"}));
   });
 });

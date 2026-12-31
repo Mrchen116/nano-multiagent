@@ -120,6 +120,7 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         oauth_providers: [],
         setup_required: true,
         desktop_oauth_supported: true,
+        node_secret_policy: "compatible",
         solo_mode: false,
         team_name: 'Crewden',
         team_welcome_note: null,

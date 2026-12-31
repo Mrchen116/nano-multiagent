@@ -365,7 +365,7 @@ async function request(params: Endpoint, post?: JsonPost): Promise<string> {
       ...(signal ? { signal } : {}),
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`WeChat ${method} ${params.endpoint} failed (${res.status})`);
+    if (!res.ok) throw new Error(`WeChat ${method} ${params.endpoint.split("?",1)[0]} failed (${res.status})`);
     return text;
   } finally {
     cleanup();

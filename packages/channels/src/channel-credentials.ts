@@ -1,3 +1,6 @@
+import { secretEnvelopeSchema, secretInfo, type SecretPolicy } from '@nano/product-contracts/node-secrets';
+import { sealSecret } from '@nano/product-contracts/node-secret-crypto';
+import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-http';
 import { execFile } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
@@ -212,6 +215,20 @@ export class ChannelKey {
     }
     return this.openWithContext(envelope, aad, credentialHandoffContext);
   }
+  /** Negotiated per registration. Older IMs omit this field. */
+  secretPolicy?: SecretPolicy;
+
+  /** Encrypt a credential for local persistence or an explicit reply recipient. */
+  sealSecret(purpose:string, values:Record<string,string>, aad:object, publicKey=this.registration.credential_public_key) {
+    return sealSecret(publicKey,purpose,values,aad);
+  }
+
+  /** Open only v2 envelopes, with the receiver's reconstruction of the request. */
+  openSecret(purpose:string, envelope:CredentialEnvelope, aad:object): Record<string,string> {
+    if (!secretEnvelopeSchema.safeParse(envelope).success) throw new Error('credential envelope invalid');
+    return this.openWithContext(envelope,aad,secretInfo(purpose),2);
+  }
+
   private sealWithContext(secret: Record<string, string>, aad: object, info: string): CredentialEnvelope {
     const ephemeral = generateKeyPairSync('x25519'); const salt = randomBytes(32); const nonce = randomBytes(12);
     const shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: createPublicKey(this.key) });
@@ -219,14 +236,14 @@ export class ChannelKey {
     cipher.setAAD(encodeCredentialRecord(aad)); const encrypted = Buffer.concat([cipher.update(encodeCredentialRecord(secret)), cipher.final(), cipher.getAuthTag()]);
     return { version: 1, algorithm, ephemeral_public_key: publicBytes(ephemeral.privateKey).toString('base64'), salt: salt.toString('base64'), nonce: nonce.toString('base64'), ciphertext: encrypted.toString('base64') };
   }
-  private openWithContext(envelope: CredentialEnvelope, aad: object, info: string): Record<string, string> {
+  private openWithContext(envelope: CredentialEnvelope, aad: object, info: string, version = 1): Record<string, string> {
     try {
-      if (envelope.version !== 1 || envelope.algorithm !== algorithm) throw new Error('Unsupported envelope');
+      if (envelope.version !== version || envelope.algorithm !== algorithm) throw new Error('Unsupported envelope');
       const remote = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(envelope.ephemeral_public_key, 'base64').toString('base64url') }, format: 'jwk' });
       const shared = diffieHellman({ privateKey: this.key, publicKey: remote });
       const key = Buffer.from(hkdfSync('sha256', shared, Buffer.from(envelope.salt, 'base64'), info, 32));
       const encrypted = Buffer.from(envelope.ciphertext, 'base64'); const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.nonce, 'base64'));
-      decipher.setAAD(encodeCredentialRecord(aad)); decipher.setAuthTag(encrypted.subarray(-16));
+      decipher.setAAD(version === 2 ? Buffer.from(sortedJsonUtf8(aad)) : encodeCredentialRecord(aad)); decipher.setAuthTag(encrypted.subarray(-16));
       const decoded: unknown = JSON.parse(Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]).toString('utf8'));
       if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded) || !Object.values(decoded).every(value => typeof value === 'string')) throw new Error('Invalid credentials');
       return decoded as Record<string, string>;

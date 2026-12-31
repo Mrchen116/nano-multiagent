@@ -5,7 +5,7 @@ Adapted from the local OpenAI Codex bundled system skill at
 The accompanying `license.txt` is copied verbatim from that source (Apache-2.0).
 
 The upstream SKILL.md supplies the writing principles and progressive disclosure
-structure. Nano adaptation replaces Codex paths, initialization and UI metadata
+structure. Crewden adaptation replaces Codex paths, initialization and UI metadata
 instructions with the existing `skill_manage` interface, agent-default scope,
 existing global authorization and actual save receipts. UI metadata, icons and
 Codex helper scripts are not distributed; the migrated entrypoint has no missing

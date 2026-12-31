@@ -400,9 +400,49 @@ struct ModelServiceDraft: Equatable {
     }
 }
 
+private struct SealedModelSetup: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.onboardingSealedSetup]
+    struct Submission: Encodable, Sendable {
+        let key_id: String
+        let node_epoch: Int
+        let connection_id, challenge, operation_id: String
+        let envelope: CredentialHandoffEnvelope
+    }
+    private struct Binding: Encodable {
+        let purpose = "model"
+        let node_id, owner_id, key_id: String
+        let node_epoch: Int
+        let connection_id, challenge, operation_id: String
+        let input: ModelServiceSetupInput
+    }
+    let input: ModelServiceSetupInput
+    let submission: Submission
+
+    init(input: ModelServiceSetupInput, target: NodeCredentialTarget, key: String) throws {
+        var publicInput = input
+        publicInput.api_key = nil
+        self.input = publicInput
+        let id = input.operation_id ?? UUID().uuidString
+        let binding = Binding(node_id: target.node_id, owner_id: target.owner_id, key_id: target.key_id,
+                              node_epoch: target.node_epoch, connection_id: target.connection_id,
+                              challenge: target.challenge, operation_id: id, input: publicInput)
+        do {
+            let envelope = try CredentialHandoffCrypto.seal(nodePublicKeyBase64: target.public_key,
+                values: ["api_key": key], aad: binding, purpose: .model)
+            submission = Submission(key_id: target.key_id, node_epoch: target.node_epoch,
+                connection_id: target.connection_id, challenge: target.challenge, operation_id: id, envelope: envelope)
+        } catch { throw NodeCredentialError(nodeID: target.node_id) }
+    }
+}
+
 extension IMClient {
     func modelServices(nodeID: String, input: ModelServiceSetupInput = .init(action: .status)) async throws -> ModelServiceSetupStatus {
-        try await send("/im/v1/nodes/\(nodeID.pathComponent)/setup", body: input)
+        let path = "/im/v1/nodes/\(nodeID.pathComponent)/setup"
+        guard let key = input.api_key, !key.isEmpty else { return try await send(path, body: input) }
+        let route = try await credentialRoute(nodeID: nodeID, purpose: .model)
+        guard let target = route.target else { return try await send(path, body: input, credential: route) }
+        let sealed = try SealedModelSetup(input: input, target: target, key: key)
+        return try await send(path + "/sealed", body: sealed, credential: route)
     }
 }
 
@@ -574,7 +614,7 @@ enum ModelServiceReviewReason: Equatable, Sendable {
                 self.discoveredModels = models
             } catch is CancellationError {} catch {
                 guard self.discoverGeneration == requestGeneration, self.draft?.source == "custom" else { return }
-                self.discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
+                self.discoverError = (error as? NodeCredentialError)?.errorDescription ?? L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
             }
         }
         discoverTask = task
@@ -638,6 +678,10 @@ enum ModelServiceReviewReason: Equatable, Sendable {
         } catch {
             guard input.operation_id == trackedID else { return }
             trackedID = nil; trackedAction = nil; verificationDraft = nil
+            if let failure = error as? NodeCredentialError {
+                self.error = .init(code: "credential_unavailable", message: failure.localizedDescription)
+                return
+            }
             uncertainSubmission = true; needsReview = true; reviewReason = .unconfirmed
             readError = settingsError(error)
         }

@@ -1164,6 +1164,14 @@ CREATE TABLE IF NOT EXISTS agent_credential_wakeups (
 );
 CREATE INDEX IF NOT EXISTS agent_credential_wakeups_pending ON agent_credential_wakeups(agent_id, node_id, state, lifecycle_revision);
 
+-- Survives consumption and expiry of the state so late OAuth exchanges cannot win.
+CREATE TABLE IF NOT EXISTS gmail_authorization_heads (
+  source_id TEXT PRIMARY KEY REFERENCES agent_event_sources(source_id) ON DELETE CASCADE,
+  state_digest TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  grant_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS oauth_pending_states (
   state_token TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,

@@ -488,7 +488,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
   };
   try {
     await request('initialize', {
-      clientInfo: { name: 'nano_worker', title: 'Nano worker', version: '1' },
+      clientInfo: { name: 'nano_worker', title: 'Crewden worker', version: '1' },
       capabilities: { experimentalApi: true },
     });
     await proc.write({ method: 'initialized' });
@@ -713,7 +713,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
           deny('No matching live worker turn.');
         } else if (options.prohibitNativeSubagents && isNativeSubagentToolName(request.tool_name)) {
           reportedDenials.add(request.tool_use_id);
-          deny('Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.');
+          deny('Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.');
         } else if (request.tool_name === 'AskUserQuestion') {
           deny('Question forwarded to the parent.');
           reportedDenials.add(request.tool_use_id);

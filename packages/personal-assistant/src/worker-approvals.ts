@@ -66,7 +66,7 @@ export class WorkerApprovals {
       if (pending && !pending.terminal) {
         this.pending.delete(request.requestId);
         await runtime.request('approval.answer', {
-          requestId: request.requestId, decision: 'rejected', reason: 'The owner approval card could not be delivered to Nano IM.',
+          requestId: request.requestId, decision: 'rejected', reason: 'The owner approval card could not be delivered to Crewden IM.',
         }).catch(this.options.onError);
       }
       this.options.onError(error);

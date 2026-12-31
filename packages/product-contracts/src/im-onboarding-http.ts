@@ -20,6 +20,7 @@ const catalog = statusFields.catalog.unwrap().element.extend({
   models: z.array(statusFields.catalog.unwrap().element.shape.models.element.extend({inputModalities: input.optional()})),
 });
 const status = z.object({
+  protected_login:statusFields.protected_login,reply_envelope:statusFields.reply_envelope,
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
   discovered_models: z.array(discoveredModel).optional(),
   main_runtimes: statusFields.main_runtimes,
@@ -34,7 +35,12 @@ const agent = z.object({
 });
 const browser = nodeCommands['node.browser.request'];
 const fields = browser.result.shape;
+import {targetResponseSchema} from './node-secrets.js';
 export const onboardingHttp = {
+  credentialTarget: imJsonOperation('/im/v1/nodes/:node_id/credential-target','GET',targetResponseSchema),
+  sealedSetup: imJsonOperation('/im/v1/nodes/:node_id/setup/sealed','POST',status,nodeCommands['node.setup.sealed'].input.strict()),
+  sealedBrowser: imJsonOperation('/im/v1/nodes/:node_id/browser/sealed','POST',
+    z.object({browser:fields.browser.unwrap(),opened:fields.opened}),nodeCommands['node.browser.sealed'].input.strict()),
   onboarding: imJsonOperation('/im/v1/onboarding', 'GET', z.object({nodes:z.array(node), agents:z.array(agent), install:publicInstall.schema})),
   setup: imJsonOperation('/im/v1/nodes/:node_id/setup', 'POST', status, setup.input),
   browser: imJsonOperation('/im/v1/nodes/:node_id/browser', 'POST',

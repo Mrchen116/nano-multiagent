@@ -2924,7 +2924,7 @@ export class CliMainRuntime {
     if (cfg?.mode === 'global' && cfg.executionMode !== 'native' && isNativeSubagentToolName(toolName)) {
       return {
         allow: false,
-        reason: 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.',
+        reason: 'Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.',
         report: true,
       };
     }
@@ -3149,7 +3149,7 @@ export class CliMainRuntime {
     if (action === 'compact') {
       return {
         success: false,
-        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Nano 内置 /compact。`,
+        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Crewden 内置 /compact。`,
       };
     }
     if (action === 'workflows') {

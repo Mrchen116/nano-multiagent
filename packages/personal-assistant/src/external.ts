@@ -787,7 +787,7 @@ export class ExternalChannels {
       const target = String(publication.to).replace(/^conversation:/, '');
       const chat = this.state.chat(target);
       if (chat) {
-        if (publication.reply_to_message_id !== undefined) throw new Error('Quoted replies require a Nano IM destination');
+        if (publication.reply_to_message_id !== undefined) throw new Error('Quoted replies require a Crewden IM destination');
         const agentId = String(publication.from_session_id).split('|')[0];
         if (chat.agentId !== agentId) throw new Error('External target belongs to another Agent');
         this.assertOutboundScopeAllowed(agentId, chat);

@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
 import { copyText } from '../../../clipboard';
 import { useDesktopUnsavedForm } from '../../../desktop/use-desktop-unsaved-form';
+import { useCredentialProtection } from '../../node-secrets';
 import { useAuthStore } from '../../auth/auth-store';
 import { setupNode, type DiscoveredModel, type ModelService, type OnboardingNode, type SetupError, type SetupInput, type SetupStatus } from '../../onboarding/onboarding-api';
 import { ProviderBrandTile } from '../shared/brand-logo';
@@ -127,7 +128,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     if (operation_id) void setupNode(node.node_id, {action:"cancel", operation_id}).catch(() => {});
   }, [node.node_id, draft]);
   const mutation = useMutation({
-    mutationFn: (input: SetupInput) => setupNode(node.node_id, input),
+    mutationFn: (input: SetupInput) => setupNode(node.node_id,
+      input.action==='verify_save' && draft?.api_key.trim() ? {...input,api_key:draft.api_key.trim()} : input),
     onMutate: () => ({onConnected}),
     onSuccess: (result, input, submitted) => {
       if (input.action === "verify_save" && pendingSave.current !== input.operation_id) return;
@@ -333,7 +335,6 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     mutation.mutate({
       action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: resolvedDisplayName, protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
-      ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
       models: draft.models.map(({ row_key: _rowKey, reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
         const serializedReasoning = serializeReasoningEfforts(draft.models[idx]!, custom);
         return {
@@ -351,6 +352,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const latestService = draft?.provider ? comparison?.services.find(s => s.provider === draft.provider) : undefined;
   const codex = data?.catalog.find(p => p.provider === 'openai-codex');
   const codexConnected = data?.services.some(s => s.provider === 'openai-codex');
+  const legacyHint = useCredentialProtection(
+    node.status === 'online' && (draft || (codex && !codexConnected)) ? node.node_id : null, 'model',
+  ) === 'legacy' ? t('app.legacyNodeConnection') : null;
   const preferredChatGptModelId =
     PREFERRED_CHATGPT_MODEL_IDS.find(id => codex?.models.some(m => m.id === id))
     ?? codex?.models.at(-1)?.id
@@ -502,6 +506,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       </div>
       <div className="model-subscription-fields">
         <p className="model-hint">{text("登录后将验证所选模型能否回复，可能使用少量额度。","After sign-in, a test reply from the selected model may use a small amount of credit.")}</p>
+        {legacyHint && <p className="model-hint">{legacyHint}</p>}
         <button className="model-primary model-subscription-submit" disabled={!canWrite || !preferredChatGptModelId || (!firstConnection && conflict)} onClick={() => { setNotice(''); setError(null); setCodeCopied(false); setSubscriptionFeedback(true); mutation.mutate({ action: 'login', revision: data!.revision, provider: 'openai-codex', model: preferredChatGptModelId }); }}>{text('登录 ChatGPT 账号', 'Sign in with ChatGPT')}</button>
       </div>
     </div>}
@@ -549,6 +554,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       </>}
       {!catalog.length && <p className="model-hint">{text('服务商目录暂不可用。可继续使用自定义 API，或重新检查连接。', 'The provider catalog is unavailable. You can use a custom API or check the connection again.')}</p>}
       <ModelServiceEditor
+        legacyHint={legacyHint}
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
         disabled={busy}

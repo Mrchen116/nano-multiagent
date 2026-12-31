@@ -199,21 +199,21 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       ...(clientSecret ? { client_secret: clientSecret } : {}),
     });
     const res = await this.fetchImpl(this.tokenUrl, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
       signal: this.requestSignal(),
     });
     const data = gmailReplies.token.parse(await res.json().catch(() => ({})));
     if (!res.ok || !data.access_token) {
-      const code = data.error ?? `http_${res.status}`;
+      const code = data.error === 'invalid_grant' ? 'invalid_grant' : `http_${res.status}`;
       if (code === 'invalid_grant' || res.status === 400 || res.status === 401) {
-        const err = new Error(data.error_description || 'Gmail refresh token expired or revoked');
+        const err = new Error('Gmail refresh token expired or revoked');
         (err as Error & { authExpired?: boolean; code?: string }).authExpired = true;
         (err as Error & { code?: string }).code = code;
         throw err;
       }
-      const err = new Error(data.error_description || `OAuth token refresh failed (${res.status})`);
+      const err = new Error(`OAuth token refresh failed (${res.status})`);
       (err as Error & { status?: number; code?: string }).status = res.status;
       (err as Error & { code?: string }).code = code;
       throw err;
@@ -237,7 +237,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       : '';
     const targetPath = extra ? `${path}${path.includes('?') ? '&' : '?'}${extra}` : path;
     const res = await this.fetchImpl(`${this.apiBase}${targetPath}`, {
-      headers: { authorization: `Bearer ${accessToken}` },
+      redirect: 'error', headers: { authorization: `Bearer ${accessToken}` },
       signal: this.requestSignal(),
     });
     const data = res.ok ? schema.parse(await res.json()) : undefined;
@@ -249,6 +249,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       const accessToken = await this.ensureAccessToken();
       if (this.stopped) return;
       let cursor = await this.readCursor();
+      // A new grant may be for a different account. History IDs only apply to one mailbox.
+      if (this.options.config.account_email && cursor.emailAddress !== this.options.config.account_email) cursor = {};
 
       // Bootstrap cursor on first run without replaying existing old mail.
       if (!cursor.historyId) {
@@ -411,7 +413,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         this.handleAuthExpired(typed.code ?? 'invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
         return;
       }
-      this.handleTransientError(typed.status ?? 0, typed.message || String(error));
+      this.handleTransientError(typed.status ?? 0, 'Gmail 同步失败，请检查网络并重试。');
     }
   }
 

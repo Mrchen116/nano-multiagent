@@ -18,7 +18,7 @@ const fields = {
   main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',
   default_model:'For dsh use defaults.default_model or a name from capabilities.models. External engines accept a model ID or null to follow the engine default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
-  execution_mode:'Native (native, default) works directly with engine-native assistance. Super (super) enables Nano background Workers.',
+  execution_mode:'Native (native, default) works directly with engine-native assistance. Super (super) enables Crewden background Workers.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',

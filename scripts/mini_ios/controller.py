@@ -17,14 +17,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 if __package__:
-    from . import admission, failure_logs, release, release_worker, source_cache
+    from . import (
+        admission,
+        ci_paths,
+        failure_logs,
+        release,
+        release_worker,
+        source_cache,
+    )
 else:
     # launchd uses python -I, so only add the trusted install directory.
     sys.path.insert(0, str(ROOT))
-    import admission, failure_logs, release, release_worker, source_cache
+    import admission, ci_paths, failure_logs, release, release_worker, source_cache
 
 TASKS = ("ios", "desktop", "archive")
-PROTECTED = (".github/", "scripts/ci_", "scripts/mini_ios/", "src/IM/ios/scripts/")
 
 
 def task_of(job):
@@ -201,18 +207,32 @@ def current(run, job, claimed_sha=None):
 
 def safe_files(run):
     number = run["pull_requests"][0]["number"]
-    changed = api(f"pulls/{number}/files?per_page=100")
-    pr = api(f"pulls/{number}")
-    return (
-        pr["head"]["sha"] == run["head_sha"]
-        and 0 < len(changed) == pr["changed_files"]
-        and all(
-            file["filename"]
-            and not file["filename"].startswith(PROTECTED)
-            and not file.get("previous_filename", "").startswith(PROTECTED)
-            for file in changed
+    path = f"pulls/{number}"
+    pr = api(path)
+    count = pr["changed_files"]
+    if pr["head"]["sha"] != run["head_sha"] or count <= 0:
+        return False
+    seen = set()
+    for offset in range(0, count, 100):
+        files = api(f"{path}/files?per_page=100&page={offset // 100 + 1}")
+        if len(files) != min(100, count - offset):
+            return False
+        for file in files:
+            name = file["filename"]
+            if not name or name in seen or ci_paths.protected(name):
+                return False
+            if ci_paths.protected(file.get("previous_filename", "")):
+                return False
+            seen.add(name)
+    # A PR may move between pages. Never grant a mixed file list.
+    if count > 100:
+        live = api(path)
+        return (
+            live["head"]["sha"] == run["head_sha"]
+            and live["base"]["sha"] == pr["base"]["sha"]
+            and live["changed_files"] == count
         )
-    )
+    return True
 
 
 def supports_standby(job):

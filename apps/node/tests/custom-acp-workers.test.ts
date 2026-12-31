@@ -443,6 +443,20 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     expect(leakProbe.detail).not.toContain(secretVal);
     expect(leakProbe.detail).toContain('[redacted]');
 
+    for (const echo of [
+      {models:[{id:'model-'+secretVal}]}, {default_model:secretVal},
+      {available_modes:[{id:secretVal}]}, {default_mode:secretVal},
+    ]) {
+      const result = await probeAcpWorkerDraft({
+        input:{runtime_id:'acp:existing',command:process.execPath,args:[FIXTURE]},
+        existingLaunches:await config.resolveAcpWorkerLaunchConfigs(),
+        baseEnv:process.env,
+        probeCustomAcp:async()=>({outcome:'ready',models:[],default_model:null,...echo}),
+      });
+      expect(result.available).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(secretVal);
+    }
+
     // Unknown/deleted runtime_id probes gracefully without throwing 404
     const unknownProbe = await probeAcpWorkerDraft({
       input: {
@@ -723,6 +737,17 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const goodYaml = await readFile(config.path, 'utf8');
     const goodSecrets = await readFile(join(ownerRoot, 'acp-worker-secrets.json'), 'utf8');
     expect(goodSecrets).toContain('secret-good-1');
+
+    await expect(upsertLocalNodeAcpWorker({
+      origin:'http://127.0.0.1:8011',ownerId:'owner-1',runtimeId:'acp:good',
+      input:{display_name:'Good ACP', command:process.execPath,args:[FIXTURE,'--echo'],mode:'auto'},
+      configPath:config.path,
+      proberDeps:{probeCustomAcp:async launch=>({
+        outcome:'ready',default_model:null,models:[{id:launch.env.API_KEY!}],
+      })},
+    })).rejects.toMatchObject({status:422,errorCode:'acp_worker_probe_failed'});
+    expect(await readFile(config.path, 'utf8')).toBe(goodYaml);
+    expect(await readFile(join(ownerRoot,'worker-models-cache.json'), 'utf8')).not.toContain('secret-good-1');
 
     // 3. Offline edit with broken args + new secret -> 422, original config.yaml & secrets 100% preserved, secret scrubbed!
     probeCalls = 0;

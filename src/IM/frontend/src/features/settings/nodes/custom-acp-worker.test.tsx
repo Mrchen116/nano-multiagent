@@ -407,6 +407,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         expect.objectContaining({ command: "opencode", mode: "auto" }),
       ),
     );
+    expect(upsertSpy.mock.calls[0][2]).not.toHaveProperty("env_updates");
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
     expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
 

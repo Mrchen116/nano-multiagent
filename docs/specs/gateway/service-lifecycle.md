@@ -107,7 +107,9 @@
 
 ### Requirement: Gateway 的默认本机 home 与默认 Agent workspace 有唯一归属
 
-Gateway 的默认本机 config、持久状态与节点共享扩展（`~/.nanoassistant/plugins/plugins.json`）归入 `~/.nanoassistant/`；每个 Agent 的个体资产与运行维护态归入 `~/.nanoassistant/agents/<agent-id>/`（`ROLE.md`、`HEARTBEAT.md`、`memory/`、`memory-backups/`、`maintenance/`、`plugins/`、`workflows/`）；随包内置 Skill 统一独立托管于 `~/.nanoassistant/builtin-skills/`；未显式指定 workspace 的 Agent 创建纯产出默认工作台 `~/.nanoassistant/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动，且不再向 `<workspace>` 写入 `.nanoassistant/` 或 `<workspace>/.nanoassistant/config.yaml`。
+节点数据根 `<nodeDataRoot>` 按 `gateway.environment.NANO_OWNER_CONFIG_ROOT`、进程的 `NANO_OWNER_CONFIG_ROOT`、`~/.nanoassistant/` 的顺序解析。setup/pair 新建配置时指定该连接的配置目录。除非另有说明，本文及能力契约中的 `~/.nanoassistant/` 下的 Agent 和节点资产路径以回退配置为例，实际按当前连接的数据根解析。
+
+Gateway 的持久状态与节点共享扩展（`<nodeDataRoot>/plugins/plugins.json`）归入 `<nodeDataRoot>/`；每个 Agent 的个体资产与运行维护态归入 `<nodeDataRoot>/agents/<agent-id>/`（`ROLE.md`、`HEARTBEAT.md`、`memory/`、`memory-backups/`、`maintenance/`、`plugins/`、`workflows/`）；随包内置 Skill 统一独立托管于 `<nodeDataRoot>/builtin-skills/`；未显式指定 workspace 的 Agent 创建纯产出默认工作台 `<nodeDataRoot>/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动，且不再向 `<workspace>` 写入 `.nanoassistant/` 或 `<workspace>/.nanoassistant/config.yaml`。
 
 #### Scenario: 未指定 workspace 的 Agent 落到默认产品 home
 - **WHEN** Gateway 创建一个未显式提供 workspace_root 的 Agent

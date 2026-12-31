@@ -160,7 +160,7 @@ export function validateInteractiveSource(source: string): InteractiveSchema & C
       if (child.name === 'ComposeMessage') {
         kinds.add('compose');
         const target = evaluate(child.args[0], context), text = evaluate(child.args[1], context);
-        if (typeof target !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(target)) throw new Error('ComposeMessage target must be an explicit Nano IM conversation id');
+        if (typeof target !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(target)) throw new Error('ComposeMessage target must be an explicit Crewden IM conversation id');
         if (typeof text !== 'string') throw new Error('ComposeMessage text must evaluate to a string');
       }
       if (child.name === 'SendToChat' || child.name === 'ToAssistant' || child.name === 'Mutation') kinds.add('send');

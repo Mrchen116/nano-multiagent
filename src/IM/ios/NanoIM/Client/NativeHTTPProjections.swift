@@ -10,7 +10,7 @@ extension AgentCapabilities: IMHTTPReply {
 }
 
 extension AgentChannel: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.channelsCreate, .channelsEdit, .channelsReconnect, .channelsRemove, .channelsRetryRemoval]
+    static let imReplies: Set<IMNativeOperation> = [.channelsCreate, .channelsEdit, .channelsSealedCreate, .channelsSealedEdit, .channelsReconnect, .channelsRemove, .channelsRetryRemoval]
 }
 
 extension AgentChatCreated: IMHTTPReply {
@@ -115,7 +115,7 @@ extension ModelServiceSetupInput: IMHTTPBody {
 }
 
 extension ModelServiceSetupStatus: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.onboardingSetup]
+    static let imReplies: Set<IMNativeOperation> = [.onboardingSetup, .onboardingSealedSetup]
 }
 
 extension NativePersonalAgentState: IMHTTPReply {

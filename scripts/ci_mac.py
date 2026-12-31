@@ -4,7 +4,10 @@ import os
 from pathlib import Path
 import subprocess
 
-CI_PATHS = (".github/", "scripts/ci_", "scripts/mini_ios/", "src/IM/ios/scripts/")
+if __package__:
+    from .mini_ios.ci_paths import CI_PATHS, protected
+else:
+    from mini_ios.ci_paths import CI_PATHS, protected
 
 
 def routes(
@@ -55,7 +58,7 @@ def main() -> None:
                 )
             except (subprocess.SubprocessError, UnicodeError):
                 print("::warning::Cannot classify Mac paths, using hosted 26")
-    safe = bool(paths) and not any(p.startswith(CI_PATHS) for p in paths)
+    safe = bool(paths) and not any(protected(p) for p in paths)
     mac15, mac26 = routes(
         event,
         env.get("GITHUB_REF", ""),

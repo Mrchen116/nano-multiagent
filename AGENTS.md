@@ -1,6 +1,8 @@
 # AGENTS.md
 
-nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`apps/node` 管理用户节点，`packages/personal-assistant` 持有产品路由与交付，`apps/im-server` 提供独立中心服务，Web/原生 iOS 客户端保留在 `src/IM/`。产品入口见 [README.md](README.md)，跨包架构见 [SPEC.md](SPEC.md)。
+Crewden 是本项目的产品名，个人助手（PA）是产品中的角色。`nano-multiagent` 是仓库名，`@nano/*`、`nano-*` 和 `~/.nanoassistant/` 等技术标识保持原样。
+
+本项目是使用 DSH 执行运行时的多节点个人助手项目。`apps/node` 管理用户节点，`packages/personal-assistant` 持有产品路由与交付，`apps/im-server` 提供独立中心服务，Web/原生 iOS 客户端保留在 `src/IM/`。产品入口见 [README.md](README.md)，跨包架构见 [SPEC.md](SPEC.md)。
 
 ## 架构红线
 

@@ -279,19 +279,19 @@ export class NodeConfiguration {
   defaultWorkspace(agentId: string): string {
     return resolve(this.value.node.workspace_base ?? join(this.ownerRoot, 'workspaces'), agentId);
   }
-  /** Resolve the dedicated Agent Home root (`~/.nanoassistant/agents/<agentId>`). */
+  /** Resolve the dedicated Agent Home within this connection. */
   agentHome(agentId: string): string {
     return resolve(this.ownerRoot, 'agents', agentId);
   }
-  /** Resolve the Agent-private skills root (`~/.nanoassistant/agents/<agentId>/skills`). */
+  /** Resolve the Agent-private skills root (`<nodeDataRoot>/agents/<agentId>/skills`). */
   agentSkillsDir(agentId: string): string {
     return resolve(this.agentHome(agentId), 'skills');
   }
-  /** Resolve the node-managed shared ecosystem tools directory (`~/.nanoassistant/tools`). */
+  /** Resolve the node-managed shared ecosystem tools directory (`<nodeDataRoot>/tools`). */
   sharedToolsRoot(): string {
     return resolve(this.ownerRoot, 'tools');
   }
-  /** Resolve the node-managed read-only builtin skills root (`~/.nanoassistant/builtin-skills`). */
+  /** Resolve the node-managed read-only builtin skills root (`<nodeDataRoot>/builtin-skills`). */
   builtinSkillsRoot(): string {
     return resolve(this.ownerRoot, 'builtin-skills');
   }
@@ -523,7 +523,7 @@ export class NodeConfiguration {
         throw Object.assign(new Error('External CLI main runtimes do not support model_fallbacks'), { error_code: 'unsupported_for_main_runtime' });
       }
       if (candidate.approval_mode !== null && candidate.approval_mode !== undefined) {
-        throw Object.assign(new Error('External CLI main runtimes do not support Nano approval_mode'), { error_code: 'unsupported_for_main_runtime' });
+        throw Object.assign(new Error('External CLI main runtimes do not support Crewden approval_mode'), { error_code: 'unsupported_for_main_runtime' });
       }
       if (candidate.features?.plugin_management === true) {
         throw Object.assign(new Error('External CLI main runtimes do not support plugin_management'), { error_code: 'unsupported_for_main_runtime' });

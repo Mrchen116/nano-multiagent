@@ -20,6 +20,7 @@ function budget(command: NodeCommand, windows: boolean, action?: SetupAction) {
   const short = {ms: 10_000, deadline: false};
   if (nodeCommands[command].inspection) return timed(inspectionTimeouts(windows, command === 'node.capabilities.resolve').rpcMs);
   switch (command) {
+    case 'node.setup.sealed': return timed(windows ? 60_000 : 30_000);
     case 'node.setup.request':
       if (windows || action === 'refresh_cli') return timed(60_000);
       if (action === 'status' || action === 'cancel' || action === 'remove') return short;
@@ -31,6 +32,8 @@ function budget(command: NodeCommand, windows: boolean, action?: SetupAction) {
     case 'agent.config.apply':
     case 'agent.runtime.restart':
     case 'agent.runtime.reconnect': return timed(windows ? 60_000 : 45_000);
+    case 'node.acp_workers.probe.sealed':
+    case 'node.acp_workers.upsert.sealed':
     case 'node.workers.refresh':
     case 'node.acp_workers.probe':
     case 'node.acp_workers.upsert':
@@ -39,6 +42,7 @@ function budget(command: NodeCommand, windows: boolean, action?: SetupAction) {
     case 'node.acp_workers.delete':
     case 'node.runtime_settings.update':
     case 'node.desktop_control.ensure': return timed(15_000);
+    case 'node.event_source.gmail.finish': return timed(30_000);
     case 'node.work.query': return timed(5_000);
     case 'node.runtime.verify': return timed(40_000);
     default: return short;

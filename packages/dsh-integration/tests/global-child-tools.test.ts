@@ -238,14 +238,15 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     for(const row of [root,wire.find(row=>row.depth===1)!]){
       const system=JSON.stringify(row.system);
       expect(system.includes('sender.is_owner establishes identity')).toBe(personal);
-      expect(system.includes('Nano PA representation rule')).toBe(!personal && row.depth === 0);
+      expect(system.includes('Crewden PA representation rule')).toBe(!personal && row.depth === 0);
       expect(system.includes('delivery=observer')).toBe(personal);
       expect(system.includes('pursue goals across work and everyday life')).toBe(personal && row.depth === 0);
     }
     const rootSystem = JSON.stringify(root.system);
+    expect(rootSystem).toContain('Product: Crewden');
     if (personal) {
       expect(rootSystem).toContain('load nano-interactive-ui and use send_message to give the owner an editable TextArea');
-      expect(rootSystem).toContain('Deliver the draft card in your private Nano IM conversation with the owner');
+      expect(rootSystem).toContain('Deliver the draft card in your private Crewden IM conversation with the owner');
       expect(rootSystem).toContain('continuing your own conversation after checking with the owner');
       expect(rootSystem).toContain('Use send_user_message when the owner delegates their reply');
       expect(rootSystem).toContain('Both tools use the same outbound review for messages to others');

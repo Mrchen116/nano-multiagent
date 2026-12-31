@@ -56,7 +56,7 @@ output/triage/<YYYYMMDD>-<topic>.md
 
 ## 3. 多 Worktree 并行推进与流程合规
 
-按 [仓库约束](../../../AGENTS.md) 与 [Nano 开发流程](../../../docs/development/change-workflow.md) 推进所有待修分组：
+按 [仓库约束](../../../AGENTS.md) 与 [Crewden 开发流程](../../../docs/development/change-workflow.md) 推进所有待修分组：
 
 1. **统一对齐基线并原子拿号**：先在主仓 `git fetch origin`，以最新 `origin/develop` 为基线；按 [命名与编号](../../../docs/changes/README.md#命名与编号) 在主仓依次运行 `next_unit_id.py <type>` 为各待修分组预留唯一 Change Unit 编号，避免并行撞号。
 2. **独立 Worktree 并行派发**：为每个待修分组基于 `origin/develop` 建立独立 worktree，并行派发子 Agent 分别交付（模式二仅派发纯修复分组）。若两个分组会改动同一批热点文件且大概率冲突，显式安排串行或注明合并顺序。

@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 const topics = {
   tool: { packages: ['@deepseek-ai/dsh-tools'], supported: 'Register new workspace tools using the public defineTool DSL or its supported raw schema subset, output schema/render and execute. Do not shadow existing tools or bypass their permissions.' },
   prompt: { packages: ['@deepseek-ai/dsh-system-prompt'], supported: 'Contribute uniquely named section/context entries. Do not use complete, shadow host sections, suppress runtime context or change identity/approval/delivery rules.' },
-  service: { packages: ['@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader', '@deepseek-ai/dsh-tool-cordis'], supported: 'Provide plugin-private services inside a shared group with isolate. Own resources through ctx.effect cleanup. Each Agent preset mounts its own instance; workspace installation state is shared. When cordis_inspect_list and cordis_inspect_query are enabled, use them to inspect available plugin schemas and package metadata read-only.' },
+  service: { packages: ['@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader', '@deepseek-ai/dsh-tool-cordis'], supported: 'Provide plugin-private services inside a shared group with isolate. Own resources through ctx.effect cleanup. Each Agent preset mounts its own instance; installation state belongs to that Agent Home, even when Agents share a workspace. When cordis_inspect_list and cordis_inspect_query are enabled, use them to inspect available plugin schemas and package metadata read-only.' },
   events: { packages: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope'], supported: 'Passively observe scope-filtered tools/result, filtering your own tool names. Do not mutate frozen results or dispatch more tools from the observer. tools/change and system-prompt/change are unfiltered, not private workspace events. File watchers must target explicit workspace data and close on disposal.' },
   compaction: { packages: ['@deepseek-ai/dsh-compaction', '@deepseek-ai/dsh-compaction-basic'], supported: 'Use an isolated compaction provider. Prefer BasicCompactionEngine configuration or its public summarize hook; preserve native transactions, cancellation and tool pairing. Keep native defaults for ordinary work and report which compaction paths were actually observed.' },
 } as const;
@@ -46,6 +46,6 @@ export function describePluginApi(workspace: string, topic?: PluginApiTopic) {
   if (!topic || !Object.hasOwn(topics, topic)) throw new Error(`describe_api requires topic: ${pluginApiTopics.join(', ')}`);
   const runtime = JSON.parse(readFileSync(require.resolve('@deepseek-ai/dsh/package.json'), 'utf8')) as Manifest;
   return { workspace, runtimeVersion: runtime.version, topic, supported: topics[topic].supported,
-    boundary: 'Public declarations may include host APIs outside Nano support. Use nano-plugin-development when available. Workspace scope is not an OS sandbox for untrusted JavaScript.',
+    boundary: 'Public declarations may include host APIs outside Crewden support. Use nano-plugin-development when available. Workspace scope is not an OS sandbox for untrusted JavaScript.',
     packages: topics[topic].packages.map(installedPackage) };
 }

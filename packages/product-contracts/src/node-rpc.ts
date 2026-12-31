@@ -1,3 +1,6 @@
+import {secretEnvelopeSchema,submissionSchema} from './node-secrets.js';
+import {gmailGrant,localPluginConfigSchema} from './event-sources.js';
+export { channelSecretAad, wechatSetupAad } from './channel-secrets.js';
 import {workStopTarget} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
 import {guardrailStatusSchema, type GuardrailStatus} from './guardrail.js';
@@ -140,7 +143,15 @@ const setupInput = z.discriminatedUnion('action',[
   setupFields.extend({action:z.literal('login'),revision:text,provider:text,model:text}),
   setupFields.extend({action:z.literal('discover'),protocol:modelProtocol,base_url:id}),
 ]);
-const setup = z.object({revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
+const sealedModel = setupFields.omit({api_key:true}).extend({
+  action:z.enum(['discover','save','verify_save','login','status']),
+  models:z.array(model.strict()).optional(),
+}).strict();
+const sealedBrowser = z.object({action:z.literal('pair'),profile:text.optional()}).strict();
+const sealedProbe = customAcpWorkerProbeInputSchema.omit({env_updates:true}).strict();
+const sealedUpsert = customAcpWorkerUpsertInputSchema.omit({env_updates:true}).extend({runtime_id:customAcpWorkerRuntimeSchema}).strict();
+function sealedInput<I extends z.ZodType>(input:I) {return z.object({input,submission:submissionSchema});}
+const setup = z.object({protected_login:z.boolean().optional(),reply_envelope:secretEnvelopeSchema.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
     protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),models:z.array(model.extend({name:text.optional()}))})).optional(),
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
@@ -190,6 +201,20 @@ const wechatSetupResult = z.object({
   binding:z.object({bot_token:id,bot_id:id,owner_user_id:id,base_url:id}).optional(),
   ...failure,
 });
+const wechatSealedSession = agent.extend({
+  owner_id:id, node_id:id, key_id:id, channel_id:id, credential_revision:z.int().positive(),
+  reply_public_key:z.base64().length(44),
+});
+const wechatSealedInput = z.discriminatedUnion('action',[
+  wechatSealedSession.extend({action:z.literal('start'),editing_channel_id:id.optional()}),
+  wechatSealedSession.extend({action:z.literal('status'),setup_id:id}),
+  wechatSealedSession.extend({action:z.literal('verify_code'),setup_id:id,envelope:secretEnvelopeSchema}),
+  wechatSealedSession.extend({action:z.literal('cancel'),setup_id:id}),
+]);
+const wechatSealedResult = wechatSetupResult.omit({qr_svg:true,message:true,binding:true}).extend({
+  request_id:text.optional(), node_id:id.optional(), reply:secretEnvelopeSchema.optional(),
+  binding:z.object({bot_id:id,owner_user_id:id,base_url:id,envelope:secretEnvelopeSchema}).strict().optional(),
+}).strict();
 const fork = z.discriminatedUnion('ok',[
   z.object({ok:z.literal(true),new_session_id:text.optional(),id_map:z.record(text,text),error:z.never().optional()}),
   z.object({ok:z.literal(false),error:text,id_map:z.never().optional()}),
@@ -207,7 +232,25 @@ function inspection<const Name extends string,I extends z.ZodType,O extends type
 }
 
 /** The wire names are intentionally explicit, including older irregular spellings. */
+const acpProbeResult = z.object({
+      probe:customAcpWorkerProbeResultSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'probe' | 'error_code'> => p.probe !== undefined || !!p.error_code,
+    );
+const acpUpsertResult = z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      catalog_item:workerRuntimeCatalogItemSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    );
 export const nodeCommands = {
+  'node.secret.challenge':command('node.secret.challenge.result',z.object({}),z.object({challenge:id,connection_id:id})),
+  'node.setup.sealed':command('node.setup.sealed.result',sealedInput(sealedModel),setup,{error_code:'credential_invalid'}),
+  'node.browser.sealed':command('node.browser.sealed.result',sealedInput(sealedBrowser),browserReply,{error_code:'credential_invalid'}),
+  'node.acp_workers.probe.sealed':command('node.acp_workers.probe.sealed.result',sealedInput(sealedProbe),acpProbeResult,{error_code:'credential_invalid'}),
+  'node.acp_workers.upsert.sealed':command('node.acp_workers.upsert.sealed.result',sealedInput(sealedUpsert),acpUpsertResult,{error_code:'credential_invalid'}),
   'node.runtime.verify':command('node.runtime.verify.result',verifyInput,verifyResult,{status:'failed',code:'connection_failed'}),
   'agent.runtime.restart':command('agent.runtime.restart.result',agent.extend({lifecycle_revision:z.int()}),
     z.object({ok:z.boolean(),resumed:z.boolean().optional(),message:text.optional()}),{ok:false}),
@@ -269,24 +312,13 @@ export const nodeCommands = {
   'node.acp_workers.probe':command(
     'node.acp_workers.probe.result',
     customAcpWorkerProbeInputSchema,
-    z.object({
-      probe:customAcpWorkerProbeResultSchema.optional(),
-      ...failure,
-    }).refine(
-      (p): p is WithField<typeof p, 'probe' | 'error_code'> => p.probe !== undefined || !!p.error_code,
-    ),
+    acpProbeResult,
     {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker probe configuration.'},
   ),
   'node.acp_workers.upsert':command(
     'node.acp_workers.upsert.result',
     customAcpWorkerUpsertInputSchema.extend({runtime_id:customAcpWorkerRuntimeSchema}),
-    z.object({
-      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
-      catalog_item:workerRuntimeCatalogItemSchema.optional(),
-      ...failure,
-    }).refine(
-      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
-    ),
+    acpUpsertResult,
     {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker configuration.'},
   ),
   'node.acp_workers.delete':command(
@@ -341,6 +373,7 @@ export const nodeCommands = {
     z.object({desktop_permissions:desktopPermissions,recovered:z.boolean()}),
     {desktop_permissions:{platform:'other',available:false,state:'start_failed',message:'Desktop control recovery is unavailable'},recovered:false},
   ),
+  'node.wechat.setup.sealed.request':command('node.wechat.setup.sealed.result',wechatSealedInput,wechatSealedResult,{state:'failed',error_code:'setup_invalid'}),
   'node.wechat.setup.request':command('node.wechat.setup.result',wechatSetupInput,wechatSetupResult,{state:'failed',error_code:'setup_invalid',message:'WeChat setup is unavailable'}),
   'node.distill.prompt.request':command('node.distill.prompt',z.object({sources:z.array(z.object({conversation_id:id,source_agent_id:id,
     external_source:text.optional(),external_chat_id:text.optional()})).nonempty(),execution_agent_id:id,target_scope:z.enum(['agent','global'])}),
@@ -394,6 +427,14 @@ export const nodeCommands = {
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
   'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
+  'node.event_source.gmail.begin':command('node.event_source.gmail.begin.result',
+    z.object({grant:gmailGrant,app:secretEnvelopeSchema}), z.object({challenge:text.regex(/^[A-Za-z0-9_-]{43}$/).optional()}), {}),
+  'node.event_source.gmail.finish':command('node.event_source.gmail.finish.result',
+    z.object({grant:gmailGrant,authorization:secretEnvelopeSchema}),
+    z.object({credential:z.object({account_email:text.min(1).max(256),envelope:secretEnvelopeSchema}).optional()}), {}),
+  'node.event_source.reseal':command('node.event_source.reseal.result',
+    agent.extend({source_id:id,key_id:id,source_revision:z.int(),secret_revision:z.int(),config:localPluginConfigSchema}),
+    z.object({envelope:secretEnvelopeSchema.optional()}), {}),
   'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
   'node.credential.handoff':command(
     'node.credential.handoff.result',

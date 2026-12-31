@@ -1,3 +1,4 @@
+import {secretEnvelopeSchema} from './node-secrets.js';
 import {z} from 'zod';
 import {imJsonOperation} from './im-json-operation.js';
 import {nodeCommands} from './node-rpc.js';
@@ -15,7 +16,7 @@ const observed = z.object({
 });
 const commonChannel = z.object({
   channel_id:text, enabled:z.boolean(),
-  secret_configured:z.boolean(), channel_revision:z.int(), sync_state:z.enum(['pending','applied','failed']),
+  secret_configured:z.boolean(), credential_revision:z.int().positive().optional(), channel_revision:z.int(), sync_state:z.enum(['pending','applied','failed']),
   apply_error:failure, observed:observed.nullable(), updated_at:text,
 });
 const channel = z.discriminatedUnion('provider', [
@@ -28,7 +29,7 @@ const removal = z.object({
   deletion_manifest_revision:z.int(), apply_state:z.enum(['pending','failed']), apply_error:failure, created_at:text,
 });
 const credentials = z.discriminatedUnion('mode',[
-  z.object({mode:z.literal('keep')}), z.object({mode:z.literal('replace'),app_secret:text}),
+  z.object({mode:z.literal('keep')}).strict(), z.object({mode:z.literal('replace'),app_secret:text}).strict(),
 ]);
 export const channelForm = z.object({config:configuration,credentials});
 const create = channelForm.extend({provider:text,enabled:z.boolean().optional()});
@@ -45,6 +46,17 @@ export const wechatInput = z.discriminatedUnion('action',[
 const setupResult = setupRPC.result.omit({binding:true}).extend({
   request_id:text.optional(), channel:channel.optional(), error_message:text.optional(),
 }).strict();
+const sealedCredentials = z.object({mode:z.literal('sealed'), channel_id:text.min(1), key_id:text.min(1),
+  credential_revision:z.int().positive(), envelope:secretEnvelopeSchema}).strict();
+const sealedForm = z.object({config:feishu,credentials:sealedCredentials}).strict();
+const sealedRPC = nodeCommands['node.wechat.setup.sealed.request'];
+const [secureStart,secureStatus,secureVerify,secureCancel] = sealedRPC.input.options;
+const internal = {agent_id:true,owner_id:true,node_id:true} as const;
+const sealedWechat = z.discriminatedUnion('action',[
+  secureStart.omit(internal).extend({channel_revision:z.int().positive().optional()}).strict(),
+  secureStatus.omit(internal).strict(),secureVerify.omit(internal).strict(),secureCancel.omit(internal).strict(),
+]);
+const sealedResult = sealedRPC.result.omit({binding:true,request_id:true,node_id:true}).extend({channel:channel.optional()});
 const agent = '/im/v1/agents/:agent_id';
 const channels = '/im/v1/agents/:agent_id/channels';
 const empty = z.object({});
@@ -59,6 +71,12 @@ export const channelHttp = {
   }},
   reconnect:imJsonOperation(`${channels}/:channel_id/actions/reconnect`,'POST',channel,empty),
   retryRemoval:imJsonOperation(`${agent}/channel-removals/:channel_id/actions/retry`,'POST',removal,empty),
+  sealedCreate:imJsonOperation(`${channels}/sealed`,'POST',channel,sealedForm.extend({provider:z.literal('feishu'),enabled:z.boolean().optional()})),
+  sealedEdit:imJsonOperation(`${channels}/:channel_id/sealed`,'PATCH',channel,sealedForm.extend({channel_revision:z.int().positive(),enabled:z.boolean()})),
+  pendingWechat:imJsonOperation(`${channels}/wechat/setup/sealed`,'GET',z.object({
+    setup_id:text,channel_id:text,credential_revision:z.int().positive(),editing_channel_id:text.optional(),channel_revision:z.int().positive().optional(),
+  }).nullable()),
+  sealedWechat:imJsonOperation(`${channels}/wechat/setup/sealed`,'POST',sealedResult,sealedWechat),
   wechat:imJsonOperation(`${channels}/wechat/setup`,'POST',setupResult,wechatInput),
 };
 export type WeChatChannelSetupInput = z.input<typeof wechatInput>;

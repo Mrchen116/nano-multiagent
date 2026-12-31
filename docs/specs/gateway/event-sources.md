@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Event Sources Specification
 
-> 对齐: feat-1169
+> 对齐: feat-1252
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -12,6 +12,10 @@
 ### Requirement: Gateway 托管全局模式 Agent 的多实例事件源期望状态、密文离线自治与重启恢复
 
 Gateway 为同一节点上任意处于 `global` 工作模式的 PA 或普通数字员工维护多实例外部事件源（包括通用外部推送、节点托管自定义本地监听插件与内置官方源 Gmail），沿用节点绑定的非对称密文信封同步敏感凭据、支持断网离线自治，并在节点重启后自动恢复已启用监听，且所有托管子进程与 Gateway 共享退出生命周期。`single_thread` 模式 Agent 不支持挂载外部事件源。
+
+#### Scenario: 新旧密文并存与授权恢复
+- **WHEN** 节点恢复本地监听或 Gmail 授权，或同一聊天提案再次确认
+- **THEN** 继续读取既有密文，核验新密文的归属和目标。新 Gmail 授权由节点直接换取令牌，失败不将授予节点的凭据发往 IM。重复确认沿用同一来源，超时后可从原来源重新授权。
 
 #### Scenario: 在线调和多实例事件源且凭据不落明文配置
 - **GIVEN** 节点在线且 IM 下发包含同一全局模式 Agent 多个事件源（如 Gmail、自定义外部推送与节点本地监听）的期望状态清单

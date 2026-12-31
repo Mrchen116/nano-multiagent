@@ -43,6 +43,9 @@ SHARED_IM_STATIC_DATA_DIR = ROOT / "src/IM/shared"
 ALLOWED = {
     "packages/product-contracts": set(),
     "packages/channels": {
+        "@nano/product-contracts/node-secrets",
+        "@nano/product-contracts/serialization",
+        "@nano/product-contracts/node-secret-crypto",
         "@nano/product-contracts/im-device-http",
         "@nano/product-contracts",
         "@nano/product-contracts/node-rpc",
@@ -97,6 +100,9 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/event-sources",
+        "@nano/product-contracts/node-secrets",
+        "@nano/product-contracts/serialization",
         "@nano/product-contracts/im-usage-http",
         "@nano/product-contracts/im-http-error",
         "@nano/product-contracts/credential-requests",
@@ -145,6 +151,8 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
     },
     "apps/im-server": {
+        "@nano/product-contracts/node-secrets",
+        "@nano/product-contracts/node-secret-crypto",
         "@nano/product-contracts/im-http-wire",
         "@nano/product-contracts/im-usage-http",
         "@nano/product-contracts/event-sources",
@@ -179,6 +187,9 @@ ALLOWED = {
         "@nano/product-contracts/workspace-path",
     },
     "apps/node": {
+        "@nano/product-contracts/event-sources",
+        "@nano/product-contracts/node-secrets",
+        "@nano/product-contracts/serialization",
         "@nano/product-contracts/im-chat-http",
         "@nano/product-contracts/window-bridge",
         "@nano/product-contracts/im-identity-http",

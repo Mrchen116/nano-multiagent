@@ -1,3 +1,4 @@
+import { rejectSecretEcho } from './node-secrets.js';
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
@@ -129,6 +130,7 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
+  private privateLoginId?: string;
   private activeAction?: SetupRequest['action'];
   private pending?: Promise<void>;
   private abort?: AbortController;
@@ -175,7 +177,7 @@ export class ModelSetup {
   /** Whether the next ordinary launch must restore an interrupted provider change. */
   get needsRecovery(): boolean { return !!this.rollback; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
-  async handle(input: SetupRequest) {
+  async handle(input: SetupRequest, protectedRequest = false) {
     // Serve static zero-DSH catalog unless this action actually needs live DSH provider metadata.
     const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
     const existingForCatalog = input.provider
@@ -221,7 +223,7 @@ export class ModelSetup {
         discoveredModels = await this.discover(input);
       } else if (['save', 'verify_save', 'remove', 'login'].includes(input.action)) {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
-        this.start(input, catalog);
+        this.start(input, catalog, protectedRequest);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
     if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
@@ -259,9 +261,18 @@ export class ModelSetup {
       default_model: llm.default_model,
       guardrail: this.configuration.guardrailStatus(),
       workspace_base: dirname(this.configuration.defaultWorkspace('placeholder')),
-      ...(this.operation ? { operation: { ...this.operation } } : {}),
+      ...this.operationView(protectedRequest),
       ...(error ? { error } : {}),
     };
+  }
+  // Every setup response can include the active operation, including legacy status polls.
+  private operationView(protectedRequest:boolean) {
+    const operation=this.operation;
+    if (!operation) return {};
+    if (this.privateLoginId===operation.id && operation.state==='waiting') {
+      return {protected_login:true,operation:protectedRequest ? {...operation} : {id:operation.id,state:operation.state}};
+    }
+    return {operation:{...operation}};
   }
   private async discover(input: Extract<SetupRequest, { action: 'discover' }>): Promise<DiscoveredModel[]> {
     const base = input.base_url?.trim();
@@ -288,14 +299,14 @@ export class ModelSetup {
         protocol: input.protocol,
         ...(key ? { api_key: key } : {}),
       }) as { models?: DiscoveredModel[] };
-      return response?.models ?? [];
+      return rejectSecretEcho(response?.models ?? [], [key]);
     } catch (error) {
       if (error instanceof ModelSetupError) throw error;
       if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
       throw new ModelSetupError('connection_failed', 'Could not fetch models from this service. Check the URL, protocol and API key, or add models manually.');
     }
   }
-  private start(input: SetupRequest, catalog: CatalogEntry[]) {
+  private start(input: SetupRequest, catalog: CatalogEntry[], protectedRequest:boolean) {
     if (input.revision !== this.configuration.modelRevision) throw new ModelSetupError('conflict', 'Model services changed in another page. Review the latest configuration before saving.');
     const current = this.configuration.value.llm;
     const previous = current.providers.find(provider => provider.name === input.provider);
@@ -383,6 +394,7 @@ export class ModelSetup {
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
     this.configuration.assertModelUpdate(next, input.revision!);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
+    this.privateLoginId = protectedRequest && input.action === 'login' ? operation.id : undefined;
     this.operation = operation;
     this.activeAction = input.action;
     this.verified = undefined;

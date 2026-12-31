@@ -13,7 +13,7 @@ import {
 
 const encoder = new TextEncoder();
 
-function base64ToBytes(b64: string): Uint8Array {
+export function base64ToBytes(b64: string): Uint8Array {
   if (typeof Buffer !== "undefined") {
     return new Uint8Array(Buffer.from(b64, "base64"));
   }
@@ -23,7 +23,7 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
@@ -32,7 +32,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function randomBytes(length: number): Uint8Array {
+export function randomBytes(length: number): Uint8Array {
   const out = new Uint8Array(length);
   globalThis.crypto.getRandomValues(out);
   return out;
@@ -78,6 +78,13 @@ export function sealCredentialHandoffEnvelope(
     nonce?: Uint8Array;
   },
 ): CredentialHandoffEnvelope {
+  return {...encryptFields(nodePublicKeyBase64, canonicalCredentialPayloadJson(values),
+    canonicalCredentialAadJson(aad), CREDENTIAL_HANDOFF_HKDF_INFO, deterministic), version:1};
+}
+
+/** Shared X25519 envelope primitive. Callers own domain separation and wire encoding. */
+export function encryptFields(nodePublicKeyBase64:string, payload:string, associatedData:string, info:string,
+  deterministic?: {ephemeralPrivateKey?:Uint8Array; salt?:Uint8Array; nonce?:Uint8Array}) {
   const nodePub = base64ToBytes(nodePublicKeyBase64);
   if (nodePub.length !== 32) {
     throw new Error("Invalid node X25519 public key length");
@@ -94,20 +101,19 @@ export function sealCredentialHandoffEnvelope(
   try {
     const ephPub = x25519.getPublicKey(ephPriv);
     shared = x25519.getSharedSecret(ephPriv, nodePub);
-    const infoBytes = encoder.encode(CREDENTIAL_HANDOFF_HKDF_INFO);
+    const infoBytes = encoder.encode(info);
     aesKey = hkdf(sha256, shared, salt, infoBytes, 32);
-    const aadBytes = encoder.encode(canonicalCredentialAadJson(aad));
-    plaintextBytes = encoder.encode(canonicalCredentialPayloadJson(values));
+    const aadBytes = encoder.encode(associatedData);
+    plaintextBytes = encoder.encode(payload);
     const ciphertextWithTag = gcm(aesKey, nonce, aadBytes).encrypt(plaintextBytes);
 
     return {
-      version: 1,
       algorithm: CREDENTIAL_HANDOFF_ALGORITHM,
       ephemeral_public_key: bytesToBase64(ephPub),
       salt: bytesToBase64(salt),
       nonce: bytesToBase64(nonce),
       ciphertext: bytesToBase64(ciphertextWithTag),
-    };
+    } as const;
   } finally {
     ephPriv.fill(0);
     shared?.fill(0);

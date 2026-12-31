@@ -1,3 +1,4 @@
+import { useCredentialProtection } from "../../node-secrets";
 import type {
   AcpDraftProbeOutcome,
   CustomAcpModeOption,
@@ -39,6 +40,7 @@ export type EditableCustomAcpItem = Pick<
   Partial<Pick<WorkerRuntimeCatalogItem, "available" | "detail" | "models" | "default_model" | "resolved_path">>;
 
 export interface CustomAcpWorkerModalProps {
+  nodeId?: string;
   open: boolean;
   editingItem?: EditableCustomAcpItem | null;
   existingIds: readonly string[];
@@ -58,6 +60,7 @@ export interface CustomAcpWorkerModalProps {
 
 /** Shared create (2-stage connect -> mode discovery) and edit (single-page + rich mode dropdown) modal for custom ACP v1 engines. */
 export function CustomAcpWorkerModal({
+  nodeId,
   open,
   editingItem,
   existingIds,
@@ -68,9 +71,10 @@ export function CustomAcpWorkerModal({
   onProbe,
   onSubmit,
 }: CustomAcpWorkerModalProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const protection=useCredentialProtection(open ? nodeId : undefined,'acp');
   const titleId = useId();
   const isEdit = Boolean(editingItem);
   const targetRuntimeKey = editingItem?.runtime ?? "__create__";
@@ -424,6 +428,10 @@ export function CustomAcpWorkerModal({
 
   function renderEnvSection() {
     return (
+      <>
+      {protection === "legacy" && (newEnvRows.length > 0 || existingEnvRows.length > 0) && (
+        <p className="text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
+      )}
       <AcpEnvSection
         existingEnvRows={existingEnvRows}
         newEnvRows={newEnvRows}
@@ -457,6 +465,7 @@ export function CustomAcpWorkerModal({
           clearErrors();
         }}
       />
+      </>
     );
   }
 

@@ -2,6 +2,7 @@
 
 ARG NODE_VERSION=24.22.1
 ARG PNPM_VERSION=11.7.0
+ARG PREVIOUS_IM_IMAGE=prod-deps
 
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
 ARG PNPM_VERSION
@@ -77,6 +78,10 @@ RUN node -e "\
   && test ! -d /app/node_modules/@deepseek-ai \
   && test -z "$(find /app/node_modules/.pnpm -maxdepth 1 -name '@deepseek-ai+*')"
 
+# Local builds without a previous image use an empty asset directory.
+RUN mkdir -p /app/src/IM/frontend/dist/assets
+FROM ${PREVIOUS_IM_IMAGE} AS previous-web
+
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 WORKDIR /app
 
@@ -91,6 +96,9 @@ COPY --from=builder /src/apps/im-server/package.json ./apps/im-server/package.js
 COPY --from=builder /src/apps/im-server/lib ./apps/im-server/lib
 COPY --from=builder /src/apps/im-server/assets ./apps/im-server/assets
 COPY --from=builder /src/src/IM/frontend/dist ./src/IM/frontend/dist
+# Keep exactly one preceding bundle, never copy its HTML or its own fallback directory.
+COPY --from=previous-web /app/src/IM/frontend/dist/assets ./previous-web/assets
+ENV IM_PREVIOUS_FRONTEND_DIST_DIR=/app/previous-web
 COPY --from=builder /src/packages/dsh-trajectory-viewer/dist ./packages/dsh-trajectory-viewer/dist
 
 RUN mkdir -p /data/uploads && chown -R node:node /data

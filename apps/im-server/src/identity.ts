@@ -1,4 +1,5 @@
 import { DEVICE_BINDING_ERROR_CODES } from "@nano/product-contracts/im-device-http";
+import { secretEnvelopeSchema } from "@nano/product-contracts/node-secrets";
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
 import {
   identityHttp,
@@ -2249,9 +2250,15 @@ export class Identity {
         message: "company agents require an active company recipient",
       });
   }
-  devicePrepare(id: string, token: string): Row {
+  private requireChannelReader(nodeId: string, dualReader: boolean) {
+    if (!dualReader && this.get(
+      "SELECT 1 FROM agent_channels WHERE node_id=? AND json_extract(credential_envelope_json,'$.version')=2", nodeId,
+    )) throw new IdentityError(409, "请先更新这台电脑的客户端，以恢复已加密的通道配置。");
+  }
+  devicePrepare(id: string, token: string, dualReader = false): Row {
     return this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (["awaiting_proof", "cancelled"].includes(op.state))
         throw new IdentityError(409, "device proof required");
       if (op.state !== "awaiting_local_confirmation") return { state: op.state };
@@ -2278,10 +2285,11 @@ export class Identity {
       };
     });
   }
-  deviceCommit(id: string, token: string, proof: string, envelopes: Row) {
+  deviceCommit(id: string, token: string, proof: string, envelopes: Row, dualReader = false) {
     let withdrawals: ChatMessage[] = [];
     const result = this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (op.state === "committed") return { state: "committed" };
       if (op.state !== "awaiting_local_confirmation" || !op.snapshot_json)
         throw new IdentityError(409, "local confirmation required");
@@ -2327,6 +2335,8 @@ export class Identity {
         if (
           !envelope ||
           typeof envelope !== "object" ||
+          envelope.version !== JSON.parse(channel.credential_envelope_json).version ||
+          (envelope.version === 2 && !secretEnvelopeSchema.safeParse(envelope).success) ||
           !["ciphertext", "nonce", "salt", "ephemeral_public_key"].every((k) => k in envelope)
         )
           throw new IdentityError(409, "invalid channel envelope");
@@ -2430,8 +2440,9 @@ export class Identity {
     this.run("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id IN (SELECT binding_id FROM personal_agent_bindings WHERE node_id=?) AND state IN ('prepared','allowed')",node);
     this.run("UPDATE agent_config_operations SET status='rejected',error_code='node_epoch_changed',updated_at=datetime('now') WHERE node_id=? AND agent_id IN (SELECT agent_id FROM personal_agent_bindings WHERE node_id=?) AND status IN ('pending','gateway_applied')",node,node);
   }
-  deviceRecover(id: string, token: string): Row {
+  deviceRecover(id: string, token: string, dualReader = false): Row {
     const op = this.operation(id, token);
+    this.requireChannelReader(op.node_id,dualReader);
     if (op.state !== "committed") throw new IdentityError(409, "binding not committed");
     const identity = this.authenticateRuntime(op.runtime_token);
     if (!identity) throw new IdentityError(409, "binding runtime revoked");
@@ -2445,9 +2456,10 @@ export class Identity {
     this.run("UPDATE agent_deletions SET node_epoch=? WHERE node_id=? AND owner_id=? AND node_epoch=? AND state!='deleted'",
       previous+1,node,owner,previous);
   }
-  deviceRecoverDevice(id: string, token: string) {
+  deviceRecoverDevice(id: string, token: string, dualReader = false) {
     return this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (op.state !== "awaiting_account")
         throw new IdentityError(409, "fresh device proof required");
       const node = this.get(

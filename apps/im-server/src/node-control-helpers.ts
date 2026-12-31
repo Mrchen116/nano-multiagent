@@ -1,3 +1,4 @@
+import {requireLegacySecrets} from './node-secrets.js';
 import {
   MAX_CUSTOM_ACP_MODES,
   MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
@@ -329,6 +330,7 @@ export async function probeNodeAcpWorker(
   ownerId: string,
   nodeId: string,
   raw: unknown,
+  sealed?: NodeInput<'node.acp_workers.probe.sealed'>,
 ): Promise<{ node_id: string; probe: CustomAcpWorkerProbeResult }> {
   requireOwnedNode(ctx, nodeId, ownerId);
   if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
@@ -345,13 +347,17 @@ export async function probeNodeAcpWorker(
     });
   }
   const payload: NodeInput<'node.acp_workers.probe'> = normalized;
+  if (!sealed && payload.env_updates?.some(item=>item.value!==null)) requireLegacySecrets();
+  if (!sealed && isRecord(raw) && ('submission' in raw || 'envelope' in raw)) fail(422,'Unexpected credential fields');
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker probe timed out'), { statusCode: 504 })),
     CLI_PROBE_REQUEST_TIMEOUT_MS,
   );
   try {
-    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.probe', payload, controller.signal);
+    const response = sealed
+      ? await ctx.gateway.request(nodeId,'node.acp_workers.probe.sealed',sealed,controller.signal)
+      : await ctx.gateway.request(nodeId,'node.acp_workers.probe',payload,controller.signal);
     if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
     if ('error_code' in response && response.error_code && !response.probe) {
       const code = response.error_code;
@@ -392,6 +398,7 @@ export async function upsertNodeAcpWorker(
   nodeId: string,
   runtimeId: string,
   raw: unknown,
+  sealed?: NodeInput<'node.acp_workers.upsert.sealed'>,
 ): Promise<{
   node_id: string;
   worker_runtimes: NormalizedWorkerRuntimeItem[];
@@ -415,13 +422,17 @@ export async function upsertNodeAcpWorker(
     runtime_id: normalized.runtimeId,
     ...normalized.input,
   };
+  if (!sealed && payload.env_updates?.some(item=>item.value!==null)) requireLegacySecrets();
+  if (!sealed && isRecord(raw) && ('submission' in raw || 'envelope' in raw)) fail(422,'Unexpected credential fields');
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker save timed out'), { statusCode: 504 })),
     CLI_PROBE_REQUEST_TIMEOUT_MS,
   );
   try {
-    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.upsert', payload, controller.signal);
+    const response = sealed
+      ? await ctx.gateway.request(nodeId,'node.acp_workers.upsert.sealed',sealed,controller.signal)
+      : await ctx.gateway.request(nodeId,'node.acp_workers.upsert',payload,controller.signal);
     if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
     if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
       const code = response.error_code;
