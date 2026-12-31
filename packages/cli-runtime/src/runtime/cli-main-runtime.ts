@@ -1022,6 +1022,9 @@ export class CliMainRuntime {
       case 'session.submit':
         return this.handleSessionSubmit(params);
 
+      case 'session.interruptTurn':
+        return this.interruptTurn(params);
+
       case 'session.cancel':
         return this.handleSessionCancel(params);
 
@@ -3128,6 +3131,37 @@ export class CliMainRuntime {
       agentId: slot.agentId,
       ownerId: cfg.personal?.ownerId ?? sessionHeader?.ownerId ?? '',
     });
+  }
+
+  private async interruptTurn(params:Record<string,unknown>) {
+    const slot=this.sessions.get(String(params.sessionId));
+    if (!slot || slot.agentId!==params.agentId || this.disabledAgents.has(slot.agentId) ||
+        this.agents.get(slot.agentId)?.mode!=='global' || this.recovering.has(slot.agentId) ||
+        !params.operationId || !params.nodeEpoch || !params.lifecycle_revision || !params.ownerId ||
+        this.ledgerFor(slot.agentId).getSession(slot.sessionId)?.ownerId!==params.ownerId) return {status:'stale'};
+    if (slot.state!=='running' || !slot.activeTurn) return {status:'ended'};
+    if (String(slot.activeTurnNumber)!==params.turnId || slot.interrupting) return {status:'stale'};
+    const {driver,controller,activeTurn,activeTurnId,activeTurnDone,activeTurnPromise}=slot;
+    if (!driver || driver.ended || !activeTurnDone || !activeTurnPromise || !slot.activeTurnPromptSent)
+      return {status:'unavailable'};
+    // Capture the driver generation before requesting stop. Never detach a replacement after an await.
+    slot.interrupting=true;
+    try {
+      await acknowledged(driver.stop(),'CLI turn cancellation',1000).catch(()=>{});
+      if (slot.driver!==driver || slot.controller!==controller || slot.activeTurn!==activeTurn) return {status:'pending'};
+      const closing=this.detachDriver(slot);
+      activeTurnDone.resolve({state:'interrupted',text:'Owner interrupted this turn'});
+      await Promise.all([closing,activeTurnPromise]);
+      const run=this.ledgerFor(slot.agentId).listModelRuns(slot.sessionId).find(r=>r.id===activeTurnId);
+      const end=run?.terminal;
+      return {status:end && typeof end==='object' && 'kind' in end && end.kind==='cancelled'?'interrupted':'pending'};
+    } finally {
+      slot.interrupting=false;
+      if (!slot.activeTurn && !this.hasOwnedRuntime(slot) && !this.recovering.has(slot.agentId)) {
+        slot.state='hibernated';
+        this.startQueuedTurn(slot);
+      }
+    }
   }
 
   private async handleSessionCancel(params: Record<string, unknown>): Promise<{ stopped: true; wasRunning: boolean }> {

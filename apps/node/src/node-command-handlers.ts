@@ -411,6 +411,7 @@ export function createNodeCommands(services: CommandServices) {
       history.distill(input).catch((error) => ({ error_code: 'runtime_unavailable', message: String(error) })),
     'session.fork.request': (input) => history.fork(input),
     'agent.work.stop': (input) => tasks.stopWork(input).catch(() => ({ status: 'pending' as const })),
+    'agent.work.interrupt_turn': (input) => tasks.interruptTurn(input).catch(() => ({status:'pending' as const})),
     'agent.work.cancel': (input) => tasks.cancelActiveWork(input).catch(() => ({ status: 'pending' as const })),
     'node.work.query': async (input) => {
       if (input.owner_id !== config.node.user_id) return { ok: false as const, error: 'unauthorized' as const };

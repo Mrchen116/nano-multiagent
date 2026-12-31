@@ -92,6 +92,7 @@ const NODE_RPC_POLICIES = {
   'node.distill.prompt.request': ordinary,
   'session.fork.request': ordinary,
   'agent.work.stop': ordinary,
+  'agent.work.interrupt_turn': ordinary,
   'agent.work.cancel': ordinary,
   'node.work.query': {...temporary, budget: timed(5_000)},
   'agent.work.permission': ordinary,

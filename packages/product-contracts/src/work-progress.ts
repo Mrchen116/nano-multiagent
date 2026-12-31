@@ -5,6 +5,10 @@ const count = z.int().nonnegative();
 const reason = z.enum(['timeout','connection','interrupted','unknown']);
 const phase = z.enum(['preparing','waiting','generating','tool','retrying','unknown']);
 const identity = {session_id:id,turn_id:id};
+export const paWorkTurn = z.strictObject({agent_id:id,...identity});
+export const paWorkInterrupt = z.strictObject({targets:paWorkTurn.array().min(1)});
+export const paWorkFilter = z.strictObject({agent_id:id.optional()});
+export const turnInterruption = z.strictObject({status:z.enum(['interrupted','stale','ended','unavailable','pending'])});
 export const workStopTarget = z.strictObject({...identity,native_turn:count,segment_id:id,node_epoch:count});
 export type WorkStopTarget = z.output<typeof workStopTarget>;
 

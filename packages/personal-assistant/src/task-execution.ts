@@ -142,6 +142,48 @@ export class TaskExecution {
     return Number(result.paused);
   }
 
+  /** Interrupt one exact main turn. A lost reply never becomes a broad recovery stop.
+   *
+   * Args:
+   *   request: Authenticated node command with a frozen Work target and execution generation.
+   * Returns:
+   *   The recorded terminal outcome, or pending if the runtime may have accepted the claim.
+   */
+  async interruptTurn(request:NodeParams<'agent.work.interrupt_turn'>):Promise<NodeReply<'agent.work.interrupt_turn'>> {
+    const {store,agents,runtime,authorityEpoch}=this.options;
+    const {agent_id,session_id,turn_id,owner_id,lifecycle_revision,node_epoch,operation_id,check_only}=request;
+    const binding=store.bindingFor(agent_id,'global:'+agent_id);
+    if (!operation_id || !turn_id || !session_id || !agent_id || !owner_id || !node_epoch || !lifecycle_revision ||
+        binding?.sessionId!==session_id || binding.ownerId!==owner_id || owner_id!==this.options.ownerId ||
+        authorityEpoch?.()!==node_epoch || !store.lifecycle.allowed(agent_id,lifecycle_revision) ||
+        !agents.some(a=>a.agentId===agent_id && a.mode==='global')) return {status:'stale'};
+
+    // The normal work_stop_claims table restores pause fences after a restart.
+    // These append-only receipts must never participate in that recovery path.
+    const claim='interrupt-turn:claim:'+operation_id, receipt='interrupt-turn:result:'+operation_id;
+    const target=JSON.stringify([agent_id,session_id,turn_id,owner_id,lifecycle_revision,node_epoch]);
+    const previous=store.command(claim);
+    if (previous && previous!==target) return {status:'stale'};
+    const saved=store.command(receipt);
+    if (saved) return JSON.parse(saved);
+    if (previous || check_only) return {status:'pending'};
+    store.saveCommand(claim,target);
+    try {
+      const result=await store.lifecycle.run(agent_id,lifecycle_revision,()=>runtime.request('session.interruptTurn',{
+        sessionId:session_id,agentId:agent_id,turnId:turn_id,ownerId:owner_id,nodeEpoch:node_epoch,
+        operationId:operation_id,lifecycle_revision,
+      }));
+      store.saveCommand(receipt,JSON.stringify(result));
+      return result;
+    } catch (error) {
+      if (error instanceof Error && /unsupported|method not found/i.test(error.message)) {
+        store.saveCommand(receipt,JSON.stringify({status:'unavailable'}));
+        return {status:'unavailable'};
+      }
+      return {status:'pending'};
+    }
+  }
+
   private readonly activeStops=new Map<string,Promise<NodeReply<'agent.work.stop'>>>();
   private readonly activeCancels=new Map<string,Promise<NodeReply<'agent.work.cancel'>>>();
   /** Interrupt any running main turn for an owned Global Agent with durable claim + scoped stop fence. */

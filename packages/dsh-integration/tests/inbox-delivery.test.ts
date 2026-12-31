@@ -120,6 +120,19 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
       respond(7);
       await expect.poll(async () => (await observe()).status).toBe('idle');
     }
+    if (failure === 'http-error') {
+      await submit('interrupt-now');
+      await expect.poll(() => requests.length).toBe(6);
+      const live = (await observe()).events.findLast(event=>event.type==='turn/start')!.data.turn;
+      const target={sessionId:'root',agentId:'a',ownerId:'owner',turnId:String(live),nodeEpoch:1,lifecycle_revision:1,operationId:'one'};
+      expect(await client!.rpc.request('session.interruptTurn',{...target,turnId:String(live+1)})).toEqual({status:'stale'});
+      expect(await client!.rpc.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
+      await submit('next');
+      await expect.poll(() => requests.length).toBe(7);
+      expect(await client!.rpc.request('session.interruptTurn',target)).toEqual({status:'stale'});
+      respond(6);
+      await expect.poll(async ()=>(await observe()).status).toBe('idle');
+    }
     await client!.shutdown(); client = undefined;
   } finally {
     if (client) {client.process.kill('SIGKILL');await client.exited;}

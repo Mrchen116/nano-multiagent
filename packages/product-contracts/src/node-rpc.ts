@@ -1,7 +1,7 @@
 import {secretEnvelopeSchema,submissionSchema} from './node-secrets.js';
 import {gmailGrant,localPluginConfigSchema} from './event-sources.js';
 export { channelSecretAad, wechatSetupAad } from './channel-secrets.js';
-import {workStopTarget} from './work-progress.js';
+import {workStopTarget,turnInterruption} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
 import {guardrailStatusSchema, type GuardrailStatus} from './guardrail.js';
 export {guardrailStatusSchema, type GuardrailStatus};
@@ -383,6 +383,9 @@ export const nodeCommands = {
   'agent.work.stop':command('agent.work.stop.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,target:workStopTarget,check_only:z.boolean(),
   }),z.object({status:z.enum(['stopped','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'agent.work.interrupt_turn':command('agent.work.interrupt_turn.result',agent.extend({
+    owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().positive(),session_id:id,turn_id:id,check_only:z.boolean(),
+  }),turnInterruption,{status:'pending'}),
   'agent.work.cancel':command('agent.work.cancel.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().nonnegative().optional(),session_id:id.optional(),turn_id:id.optional(),check_only:z.boolean().optional(),
   }),z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),

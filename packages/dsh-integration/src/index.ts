@@ -1889,6 +1889,33 @@ export default class NanoRuntime {
       },
       'task.execution.changed': value=>{this.tasks.changed(value.agentId);return {ok:true};},
       'task.execution.block': value=>{this.tasks.block(value.sessionId,value.blocked,value.workOperationId);return {ok:true};},
+      'session.interruptTurn': async ({sessionId,agentId,ownerId,turnId,lifecycle_revision}) => {
+        const agent=ctx.agents.get(SessionId(sessionId));
+        const state=lifecycle.current(agentId), binding=this.bindings.get(sessionId);
+        if (binding?.ownerId!==ownerId || binding.agentId!==agentId || state.disabled || state.revision!==lifecycle_revision ||
+            this.tasks.workStop(sessionId)) return {status:'stale'};
+        if (!agent || agent.status!=='running') return {status:'ended'};
+        const native=progress.snapshot(sessionId)?.native_turn;
+        if (native===undefined || agent.session.header.parentSession || configurationService.forAgent(agent)?.mode!=='global' ||
+            !updateServices) return {status:'unavailable'};
+        if (String(updateServices.models.fallback.workModel(sessionId,native)?.turn ?? native)!==turnId) return {status:'stale'};
+
+        // Listen to this exact native boundary. Waiting for session idle can include a successor.
+        const terminal=Promise.withResolvers<boolean>();
+        const dispose=ctx.on('session/event',(session,event)=>{
+          if (session!==agent.session || event.type!=='turn/end' || event.data.turn!==native) return;
+          const {reason}=event.data;
+          terminal.resolve(reason.kind==='aborted' && reason.reason.kind==='user');
+        });
+        try {
+          // No await from checking the running handle through issuing the scoped user cancellation.
+          agent.cancel({kind:'user'},{keepInbox:true});
+          const interrupted=await Promise.race([terminal.promise,agent.whenIdle().then(()=>false)]);
+          if (!interrupted) return {status:'pending'};
+          await this.flush(agent);
+          return {status:'interrupted'};
+        } finally { dispose(); }
+      },
       'session.cancelRetry': ({sessionId,agentId,target,operationId,stoppedAt,lifecycle_revision}) => {
         const agent=ctx.agents.get(SessionId(sessionId));
         const state=lifecycle.current(agentId);
