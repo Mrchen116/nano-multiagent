@@ -1,8 +1,10 @@
 import { openChannelNode, bindOwnerNode } from './channel-node-fixture.js';
 import { temporaryDirectory } from './server-fixture.js';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { FeishuFileValidationError, FeishuPermissionError } from '@nano/channels';
+import { FeishuFileValidationError, FeishuPermissionError, type ProtocolFrame } from '@nano/channels';
+import { checkNodeChatOperation } from '@nano/product-contracts/im-chat-http';
 import { ExternalChannels } from '../../../packages/personal-assistant/src/external.js';
 
 it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapter and recovers a lost receipt once (personal=%s)', async personal => {
@@ -72,11 +74,16 @@ it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapte
   }
 }, 30_000); // Includes real HTTP, SQLite close/reopen and recovery after a lost receipt.
 
-it.each([true, false])('marks deterministic Feishu inbound media failures scope_skipped so IM shadow mirroring never extra-wakes PA (paOwnChannel=%s)', async paOwnChannel => {
-  const directory = temporaryDirectory(`nano-external-pa-nowake-${paOwnChannel}-`);
+it.each([
+  { label: 'pa_owner_dm', paOwnChannel: true, isGroup: false },
+  { label: 'worker_dm_observed_by_pa', paOwnChannel: false, isGroup: false },
+  { label: 'pa_team_group_mentioned', paOwnChannel: true, isGroup: true },
+])('mirrors deterministic Feishu inbound media failures as non-waking system notices over real IM gateway ($label)', async ({ paOwnChannel, isGroup }) => {
+  const directory = temporaryDirectory(`nano-external-pa-nowake-${paOwnChannel}-${isGroup}-`);
   const { app, store, connect, listen, close } = await openChannelNode(directory, 'isolated-external-pa-nowake-secret');
   let external: ExternalChannels | undefined;
   const wakeFrames: unknown[] = [];
+  const errors: unknown[] = [];
   try {
     const { db } = app.im;
     const now = new Date().toISOString();
@@ -94,14 +101,15 @@ it.each([true, false])('marks deterministic Feishu inbound media failures scope_
     }
     db.prepare("INSERT INTO agent_channels VALUES('channel','owner',?,'node','feishu',1,'{\"app_id\":\"app\"}','fp',1,'{\"owner_open_id\":\"sender\"}','{}','key',1,1,?,?)").run(targetAgentId, now, now);
 
-    connect({ send(frame: unknown) { wakeFrames.push(frame); } });
+    const conn = connect({ send(raw: string) { wakeFrames.push(JSON.parse(raw)); } });
     const nodeHttp = await listen();
     const sentToFeishu: string[] = [];
     const localReceiveCalls: unknown[] = [];
     let allowFileSuccess = false;
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+    const extDbPath = join(directory, 'external.sqlite3');
 
-    external = new ExternalChannels(join(directory, 'external.sqlite3'), {
+    external = new ExternalChannels(extDbPath, {
       nodeId: 'node',
       ownerId: 'owner',
       store,
@@ -109,16 +117,15 @@ it.each([true, false])('marks deterministic Feishu inbound media failures scope_
       relay: {
         ready: true,
         request: async (type, payload) => {
-          if (type === 'node.streaming_delta' && payload.kind === 'turn_start') {
-            return { type: 'ack', payload: { message_id: `im_notice_${Date.now()}` } };
-          }
-          return { type: 'ack', payload: {} };
+          const full = { ...payload, node_id: 'node' };
+          checkNodeChatOperation(type, full);
+          return await app.im.gateway.handle(conn, type, full) as ProtocolFrame;
         },
       },
       im: (path, init) => nodeHttp(path, init),
       receive: async input => { localReceiveCalls.push(input); },
       permission: async () => {},
-      onError: () => {},
+      onError: error => { errors.push(error); },
     });
 
     external.add(targetAgentId, {
@@ -139,36 +146,40 @@ it.each([true, false])('marks deterministic Feishu inbound media failures scope_
       updateCard: async () => {},
     }, 'feishu');
 
-    // 1. Oversized inbound file fails deterministically -> notice sent, mirrored with scope_skipped=true, 0 pa_source_events
+    const senderId = isGroup ? 'ou_colleague' : 'sender';
+    const chatId = isGroup ? 'oc_grp_1' : 'oc_dm';
+
+    // 1. Oversized inbound file fails deterministically -> notice sent, mirrored as non-waking system_notice, 0 pa_source_events
     await external.receive(targetAgentId, {
       messageId: 'om_fail_file',
-      chatId: 'oc_dm',
-      senderId: 'sender',
-      isGroup: false,
-      mentioned: false,
+      chatId,
+      senderId,
+      isGroup,
+      mentioned: isGroup,
       time: '1700000001000',
       parts: [{ type: 'file', key: 'fk_huge', fileName: 'huge.zip' }],
     }, 'feishu');
 
-    // 2. Permission-denied inbound image fails deterministically -> notice sent, mirrored with scope_skipped=true, 0 pa_source_events
+    // 2. Permission-denied inbound image fails deterministically -> notice sent, mirrored as non-waking system_notice, 0 pa_source_events
     await external.receive(targetAgentId, {
       messageId: 'om_fail_img',
-      chatId: 'oc_dm',
-      senderId: 'sender',
-      isGroup: false,
-      mentioned: false,
+      chatId,
+      senderId,
+      isGroup,
+      mentioned: isGroup,
       time: '1700000002000',
       parts: [{ type: 'image', key: 'img_denied' }],
     }, 'feishu');
     await external.recover(targetAgentId);
 
+    expect(errors).toEqual([]);
     expect(sentToFeishu).toHaveLength(2);
     expect(sentToFeishu[0]).toContain('超过 25 MiB 上限');
     expect(sentToFeishu[1]).toContain('im:resource');
     expect(localReceiveCalls).toHaveLength(0);
 
-    const fileRow = db.prepare("SELECT id, content FROM messages WHERE caller_idempotency_key=?").get(`shadow:external:${targetAgentId}:app:om_fail_file`) as { id: string; content: string } | undefined;
-    const imgRow = db.prepare("SELECT id, content FROM messages WHERE caller_idempotency_key=?").get(`shadow:external:${targetAgentId}:app:om_fail_img`) as { id: string; content: string } | undefined;
+    const fileRow = db.prepare("SELECT id, conversation_id, content FROM messages WHERE caller_idempotency_key=?").get(`shadow:external:${targetAgentId}:app:om_fail_file`) as { id: string; conversation_id: string; content: string } | undefined;
+    const imgRow = db.prepare("SELECT id, conversation_id, content FROM messages WHERE caller_idempotency_key=?").get(`shadow:external:${targetAgentId}:app:om_fail_img`) as { id: string; conversation_id: string; content: string } | undefined;
     expect(fileRow?.content).toBe('[文件: huge.zip]');
     expect(imgRow?.content).toBe('[图片]');
 
@@ -177,18 +188,43 @@ it.each([true, false])('marks deterministic Feishu inbound media failures scope_
     expect(fileFacts.scope_skipped).toBe(true);
     expect(imgFacts.scope_skipped).toBe(true);
 
+    // Verify failure notices were persisted as `inbound_media_rejected` system messages in the IM shadow chat with zero stuck frames
+    const noticeRows = db.prepare("SELECT sender_type, content, system_notice_json FROM messages WHERE conversation_id=? AND sender_type='system' ORDER BY rowid").all(fileRow!.conversation_id) as Array<{ sender_type: string; content: string; system_notice_json: string }>;
+    expect(noticeRows).toHaveLength(2);
+    expect(noticeRows[0]!.content).toContain('超过 25 MiB 上限');
+    expect(JSON.parse(noticeRows[0]!.system_notice_json)).toMatchObject({ kind: 'inbound_media_rejected', source_agent_id: targetAgentId });
+    expect(noticeRows[1]!.content).toContain('im:resource');
+    expect(JSON.parse(noticeRows[1]!.system_notice_json)).toMatchObject({ kind: 'inbound_media_rejected', source_agent_id: targetAgentId });
+
+    const extDb = new DatabaseSync(extDbPath, { readOnly: true });
+    const unmirroredFrames = extDb.prepare('SELECT COUNT(*) AS cnt FROM frames WHERE mirrored=0').get() as { cnt: number };
+    extDb.close();
+    expect(unmirroredFrames.cnt).toBe(0);
+
+    // Zero PA source events & zero PA wakes across ALL 3 topologies (including worker DM and PA team group!)
     const paEventsAfterFailure = db.prepare('SELECT * FROM pa_source_events').all();
     expect(paEventsAfterFailure).toHaveLength(0);
-    expect(wakeFrames.filter(f => JSON.stringify(f).includes('pa.') || JSON.stringify(f).includes('observation'))).toHaveLength(0);
+    expect(wakeFrames.filter(f => JSON.stringify(f).includes('pa.'))).toHaveLength(0);
 
-    // 3. Subsequent valid inbound file still wakes PA normally (scope_skipped=false)
+    // 3. Reject `inbound_media_rejected` against an internal non-external conversation
+    await expect(
+      app.im.gateway.handle(conn, 'node.system_message', {
+        node_id: 'node',
+        conversation_id: 'owner-pa-chat',
+        agent_id: targetAgentId,
+        text: 'forged',
+        system_notice: { kind: 'inbound_media_rejected', source_agent_id: targetAgentId },
+      }),
+    ).rejects.toThrow(/external_shadow_required|incoming_source_not_verified/);
+
+    // 4. Subsequent valid inbound file still wakes PA normally (scope_skipped=false)
     allowFileSuccess = true;
     await external.receive(targetAgentId, {
       messageId: 'om_ok_file',
-      chatId: 'oc_dm',
-      senderId: 'sender',
-      isGroup: false,
-      mentioned: false,
+      chatId,
+      senderId,
+      isGroup,
+      mentioned: isGroup,
       time: '1700000003000',
       parts: [{ type: 'file', key: 'fk_ok', fileName: 'ok.csv' }],
     }, 'feishu');

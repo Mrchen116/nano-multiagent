@@ -501,6 +501,9 @@ export class ExternalChannels {
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
     const scopeSkipped = Boolean(row.input.metadata.scope_skipped);
     const contextOnly = Boolean(row.message.contextOnly);
+    const backgroundGroupMessage = Boolean(
+      contextOnly || (row.message.isGroup && row.input.metadata.addressed_to_agent === false),
+    );
 
     // Persist actual image/file bytes before admitting the input so restart never changes its content.
     for (const part of row.message.parts) {
@@ -514,8 +517,8 @@ export class ExternalChannels {
         } catch (error) {
           const deterministicMessage = formatDeterministicInboundMediaError(error, 'image', part.fileName);
           if (!deterministicMessage) throw error;
-          if (contextOnly) {
-            // Historical group images that fail deterministically degrade quietly without blocking admission or spamming the group.
+          if (backgroundGroupMessage) {
+            // Historical or unmentioned group images that fail deterministically degrade quietly without spamming the group or dropping text context.
             this.options.onError(error);
             continue;
           }
@@ -538,6 +541,11 @@ export class ExternalChannels {
         } catch (error) {
           const deterministicMessage = formatDeterministicInboundMediaError(error, 'file', part.fileName);
           if (!deterministicMessage) throw error;
+          if (backgroundGroupMessage) {
+            // Unmentioned group files that fail deterministically degrade quietly without spamming the group.
+            this.options.onError(error);
+            continue;
+          }
           await this.reportInboundMediaFailure(row, chat, deterministicMessage);
           return;
         }
@@ -731,26 +739,23 @@ export class ExternalChannels {
     this.state.accept(row.id);
 
     const output = this.state.prepare(chat.id, noticeOp, row.id, revision);
-    this.state.frame(output.id, {
-      lifecycle_revision: revision,
-      kind: 'turn_start',
-      conversation_id: chat.id,
-      agent_id: chat.agentId,
-      idempotency_key: output.operationId,
-    });
-    const complete: CompletedMessage = {
-      lifecycle_revision: revision,
-      kind: 'message_completed',
-      message_id: output.id,
-      final_content: reason,
-      delivery_status: 'completed',
-    };
     try {
       // Gateway-authored deterministic inbound failure notices contain no owner private data and must not be dropped by PA review or pending shadowId sync.
-      await this.finish(output, complete, undefined, undefined, { bypassPersonalReview: true });
+      await this.publish(output, reason, undefined, undefined, undefined, { bypassPersonalReview: true });
     } catch (error) {
       this.options.onError(error);
     }
+    // Mirror the deterministic failure notice as a non-waking `inbound_media_rejected` system notice so neither
+    // ordinary-Agent shadows nor PA group/non-owner shadows wake PA or fail `personal_reviewed_delivery_required`.
+    this.state.frame(output.id, {
+      lifecycle_revision: revision,
+      kind: 'system_notice',
+      conversation_id: chat.id,
+      agent_id: chat.agentId,
+      idempotency_key: output.operationId,
+      text: reason,
+      system_notice: { kind: 'inbound_media_rejected', source_agent_id: chat.agentId },
+    });
     await this.removeReaction(row.id);
     await this.stopTyping(chat);
     void this.flush().catch(this.options.onError);

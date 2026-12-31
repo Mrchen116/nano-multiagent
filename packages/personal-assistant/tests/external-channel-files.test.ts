@@ -43,7 +43,7 @@ describe('External channel bidirectional files, group local_images, and safety b
       relay: {
         get ready() { return online; },
         request: async (type, payload): Promise<ProtocolFrame> => {
-          if (type === 'node.streaming_delta' && payload.kind === 'turn_start') {
+          if (type === 'node.system_message' || (type === 'node.streaming_delta' && payload.kind === 'turn_start')) {
             return { type: 'ack', payload: { message_id: `im_out_${Date.now()}` } };
           }
           return { type: 'ack', payload: {} };
@@ -365,7 +365,7 @@ describe('External channel bidirectional files, group local_images, and safety b
       relay: {
         ready: true,
         request: async (type, payload): Promise<ProtocolFrame> => {
-          if (type === 'node.streaming_delta' && payload.kind === 'turn_start') {
+          if (type === 'node.system_message' || (type === 'node.streaming_delta' && payload.kind === 'turn_start')) {
             return { type: 'ack', payload: { message_id: `im_out_${Date.now()}` } };
           }
           return { type: 'ack', payload: {} };
@@ -408,6 +408,9 @@ describe('External channel bidirectional files, group local_images, and safety b
           throw new FeishuFileValidationError('Feishu image exceeds 20971520 bytes', 'feishu_image_too_large');
         }
         return { data: PNG_1X1, mediaType: 'image/png' };
+      },
+      file: async () => {
+        throw new FeishuFileValidationError('Feishu file exceeds 26214400 bytes', 'feishu_file_too_large');
       },
       updateCard: async () => {},
     }, 'feishu');
@@ -510,6 +513,38 @@ describe('External channel bidirectional files, group local_images, and safety b
       expect(loggedErrors.length).toBeGreaterThan(errorsBeforeCtxFail);
       expect(admitted).toHaveLength(2);
       expect(admitted[1]!.message.attachments).toHaveLength(0);
+
+      // 5. Real-time unmentioned team group Post (text + failing image) & unmentioned failing file degrade quietly and preserve text context
+      const noticesBeforeUnmentioned = sentNotices.length;
+      const errorsBeforeUnmentioned = loggedErrors.length;
+      imageBehavior = 'perm_denied';
+      await external.receive('agent-1', {
+        messageId: 'om_grp_unmentioned_post',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_colleague',
+        isGroup: true,
+        mentioned: false,
+        time: '1700000008000',
+        parts: [
+          { type: 'text', text: '大家看下今天发布进度' },
+          { type: 'image', key: 'img_unmentioned' },
+        ],
+      }, 'feishu');
+      await external.receive('agent-1', {
+        messageId: 'om_grp_unmentioned_file',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_colleague',
+        isGroup: true,
+        mentioned: false,
+        time: '1700000009000',
+        parts: [{ type: 'file', key: 'fk_unmentioned', fileName: 'huge.zip' }],
+      }, 'feishu');
+      expect(sentNotices).toHaveLength(noticesBeforeUnmentioned);
+      expect(loggedErrors.length).toBeGreaterThanOrEqual(errorsBeforeUnmentioned + 2);
+      expect(admitted).toHaveLength(4);
+      expect(admitted[2]!.message.content).toBe('大家看下今天发布进度');
+      expect(admitted[2]!.message.attachments).toHaveLength(0);
+      expect(admitted[2]!.metadata.scope_skipped).toBe(false);
     } finally {
       await external.stop();
       store.close();
