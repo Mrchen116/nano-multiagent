@@ -239,7 +239,7 @@ struct IMProtectedInviteList: IMHTTPReply {
 }
 
 struct IMProtectedInviteClaim: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.identityClaimProtectedInvite]
+    static let imReplies: Set<IMNativeOperation> = [.identityClaimProtectedInvite, .identityClaimPublishedInvite]
     let invite_url: String
 }
 

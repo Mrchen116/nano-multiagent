@@ -342,6 +342,7 @@ export const identityHttp = {
   members: {route: route('/im/v1/company/members','GET'), query: memberQuery, response: z.object({members:z.array(member),next_cursor:z.string().nullable()})},
   changeMember: {route: route('/im/v1/company/members/:user_id/:action','POST'), params: memberParams, response: identityUser},
   createMemberResetLink: {route: route('/im/v1/company/members/:user_id/password-reset-link','POST'), response: memberResetLinkResponse},
+  claimPublishedInvite: {route: route('/im/v1/team/invite-publications/:proposal_ref/claim','POST'), response:z.strictObject({invite_url:z.string().min(1)})},
   protectedInvites: {route: route('/im/v1/company/protected-invites','GET'), response:z.object({invites:z.array(protectedInvite)})},
   claimProtectedInvite: {route: route('/im/v1/company/protected-invites/:invite_id/claim','POST'), response:z.strictObject({invite_url:z.string().min(1)})},
   revokeProtectedInvite: {route: route('/im/v1/company/protected-invites/:invite_id/revoke','POST'), response:protectedInvite},
@@ -503,6 +504,10 @@ export const identityRequests = {
     const op = identityHttp.createMemberResetLink;
     const path = op.route.url.replace(':user_id', encodeURIComponent(userId));
     return request(op.route, op.response, {path, body:{}});
+  },
+  claimPublishedInvite(ref: string) {
+    const op = identityHttp.claimPublishedInvite;
+    return request(op.route, op.response, {path:op.route.url.replace(':proposal_ref',encodeURIComponent(ref)),body:{}});
   },
   protectedInvites() {
     const op = identityHttp.protectedInvites;

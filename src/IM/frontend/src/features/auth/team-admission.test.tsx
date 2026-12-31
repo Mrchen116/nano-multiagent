@@ -289,3 +289,19 @@ it("blocks invalid optional invite on email-verified Step 1 and retries cleanly 
   await userEvent.click(screen.getByRole("button", { name: /Continue/i }));
   await waitFor(() => expect(sendCodeCalls).toBe(1));
 });
+
+it("requires the logged-in recipient to claim a publication without exposing it in the URL or page",async()=>{
+  const recipient=testAuthUser("r","recipient","Recipient");
+  useAuthStore.getState().setSession({access_token:"session",user:recipient},true);
+  const user=userEvent.setup();
+  const copy=vi.spyOn(navigator.clipboard,"writeText").mockResolvedValue(undefined);
+  const link="https://crew.example/register?invite=fixture";
+  const fetch=vi.spyOn(globalThis,"fetch").mockResolvedValue(json({invite_url:link}));
+  mount("/join?invitation_ref=publication");
+  const claim=await screen.findByRole("button",{name:"Claim and copy"});
+  expect(copy).not.toHaveBeenCalled();
+  await user.click(claim);
+  await waitFor(()=>expect(copy).toHaveBeenCalledWith(link));
+  expect(fetch.mock.calls.some(([url,init])=>String(url).endsWith("/team/invite-publications/publication/claim") && init?.method==="POST")).toBe(true);
+  expect(document.body.textContent).not.toContain(link);
+});

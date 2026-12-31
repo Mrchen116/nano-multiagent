@@ -245,6 +245,11 @@ actor IMClient {
         return reply.invites
     }
 
+    func claimPublishedInvite(ref: String) async throws -> String {
+        let reply: IMProtectedInviteClaim = try await send("/im/v1/team/invite-publications/\(ref.pathComponent)/claim", body: SettingsActionBody())
+        return reply.invite_url
+    }
+
     func claimProtectedInvite(id: String) async throws -> String {
         let reply: IMProtectedInviteClaim = try await send("/im/v1/company/protected-invites/\(id.pathComponent)/claim", body: SettingsActionBody())
         return reply.invite_url

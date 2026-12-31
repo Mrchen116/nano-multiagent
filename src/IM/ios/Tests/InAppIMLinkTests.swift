@@ -4,6 +4,13 @@ import XCTest
 final class InAppIMLinkTests: XCTestCase {
     private let origin = URL(string: "https://im.nanoim.win")!
 
+    func testInvitationLinkCarriesOnlyTheCurrentServerPublicationReference() throws {
+        let url = try XCTUnwrap(InAppIMLinkResolver.resolveOpenURL("/join?invitation_ref=publication", origin: origin))
+        XCTAssertEqual(InAppIMRoute.parse(url, origin: origin), .invitation(ref: "publication"))
+        XCTAssertNil(InAppIMRoute.parse(URL(string: "https://other.example/join?invitation_ref=publication")!, origin: origin))
+        XCTAssertNil(InAppIMRoute.parse(origin.appendingPathComponent("join"), origin: origin))
+    }
+
     private func makeUser(id: String = "user-1", ownerID: String = "owner-1") -> AuthUser {
         AuthUser(
             id: id,

@@ -1,3 +1,4 @@
+import { redactPublishedInvites } from './pa-invite-publication.js';
 import { agentMessageSources } from './pa-principal.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import { chatHttp, chatRelayHttp, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
@@ -902,7 +903,7 @@ export class Messaging {
     if(!Array.isArray(attachments)||attachments.length>MAX_MESSAGE_ATTACHMENTS)fail(422,'invalid_attachments');
     const key=req.headers['idempotency-key'];if(typeof key!=='string'||!key.startsWith('shadow:'))fail(422,'incoming_receipt_required');
     const old=one(this.db,'SELECT id FROM messages WHERE conversation_id=? AND caller_idempotency_key=?',id,key);if(old)return this.message(old.id);
-    const content=this.validateReferences(p,id,b.content,agentId);
+    const content=this.validateReferences(p,id,redactPublishedInvites(this.db,b.content),agentId);
     const safeAttachments=attachments.map(a=>({url:this.validateReferences(p,id,a.url!,agentId),content_type:a.content_type,file_name:a.file_name}));
     return this.insertMessage(id,c.owner_user_id,'user',content,safeAttachments,key,'completed',{
       sender_source_id:b.sender_source_id,sender_display_name:b.sender_display_name,created_at:b.created_at,timezone:b.timezone,provider_facts:providerFacts(b.provider_facts),trackReceipts:true,
@@ -1388,6 +1389,7 @@ export class Messaging {
     if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker && !b.attachment_annotations?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
+    if (p.kind==='gateway' && c.external_source && b.content) b.content=redactPublishedInvites(this.db,b.content);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
     for (const a of attachments) a.url = this.validateReferences(p, id, a.url!, agentId);
     const old=key?this.records.attempt(id,key):undefined;

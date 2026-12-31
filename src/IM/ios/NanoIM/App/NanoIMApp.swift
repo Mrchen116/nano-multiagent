@@ -1309,6 +1309,9 @@ private struct RootTabs: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
             }
 
+        case .invitation(let ref):
+            PublishedInvitationView(client: client, reference: ref)
+
         case .settingsAccount:
             NavigationStack {
                 SettingsAccountView(client: client, onAccountUpdated: accountUpdated)
@@ -1386,6 +1389,9 @@ private struct RootTabs: View {
 
         case .settingsPolicies:
             presentLinkSheet(.settingsPolicies)
+
+        case .invitation(let ref):
+            presentLinkSheet(.invitation(ref: ref))
 
         case .settingsAccount:
             presentLinkSheet(.settingsAccount)
@@ -1509,6 +1515,7 @@ private enum InAppLinkSheet: Identifiable {
     case settingsCompany
     case settingsPolicies
     case settingsAccount
+    case invitation(ref: String)
 
     var id: String {
         switch self {
@@ -1519,6 +1526,7 @@ private enum InAppLinkSheet: Identifiable {
         case .settingsModels: return "settingsModels"
         case .settingsCompany: return "settingsCompany"
         case .settingsPolicies: return "settingsPolicies"
+        case .invitation(let ref): return "invitation:\(ref)"
         case .settingsAccount: return "settingsAccount"
         }
     }

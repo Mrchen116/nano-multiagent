@@ -1,3 +1,4 @@
+import { claimPublishedInvite } from "./pa-invite-publication.js";
 import { teamOrigin, publishApplications, listTeamMembers, changeMember, updateTeam } from "./team-administration.js";
 import {nodeSecretPolicy} from './node-secrets.js';
 import { broadcastContactDirectoryChange, captureContactChanges } from './contact-changes.js';
@@ -1123,6 +1124,15 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: async (request) => {
       const actor = admin(request), { user_id, action } = params(request);
       return identityHttp.changeMember.response.parse(await changeMember(ctx, actor.id, user_id, action));
+    },
+  });
+
+  app.route({
+    ...identityHttp.claimPublishedInvite.route,
+    handler: (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      return identityHttp.claimPublishedInvite.response.parse(
+        claimPublishedInvite(ctx, identity.authenticateRequest(request), params(request).proposal_ref));
     },
   });
 

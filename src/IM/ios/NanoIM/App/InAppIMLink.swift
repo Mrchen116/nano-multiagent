@@ -57,6 +57,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
     case settingsCompany
     case settingsPolicies
     case settingsAccount
+    case invitation(ref: String)
 
     /// Parses a URL pointing at the connected IM `origin` into a native route.
     ///
@@ -95,6 +96,9 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
         switch segments.count {
         case 1:
             switch segments[0] {
+            case "join":
+                guard let ref = queryValue("invitation_ref") else { return nil }
+                return .invitation(ref: ref)
             case "chat":
                 return .chatList
             case "tasks":
@@ -270,6 +274,8 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
         case .settingsPolicies:
             return text("存储容量", "Storage capacity")
 
+        case .invitation:
+            return text("领取团队邀请", "Claim team invitation")
         case .settingsAccount:
             return text("账号设置", "Account settings")
         }

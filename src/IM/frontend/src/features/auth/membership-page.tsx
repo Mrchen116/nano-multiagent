@@ -12,6 +12,7 @@ import { TeamInviteForm } from "./team-invite-form";
 import { useAuthConfig } from "./use-auth-config";
 
 export function safeReturnPath(value: unknown): string {
+  if (typeof value === "string" && /^\/join\?invitation_ref=[\w-]+$/.test(value)) return value;
   return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/^\/(login|register|membership|join)([/?#]|$)/.test(value) ? value : "/chat";
 }
 

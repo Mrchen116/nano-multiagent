@@ -247,6 +247,10 @@ export function createMemberResetLink(userId: string): Promise<{ reset_url: stri
   return sendAuthed(identityRequests.createMemberResetLink(userId));
 }
 
+export function claimPublishedInvite(ref: string) {
+  return sendAuthed(identityRequests.claimPublishedInvite(ref));
+}
+
 export function listProtectedInvites() {
   return sendAuthed(identityRequests.protectedInvites());
 }

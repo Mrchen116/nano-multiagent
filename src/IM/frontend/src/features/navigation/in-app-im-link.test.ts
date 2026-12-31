@@ -63,6 +63,7 @@ const t = (key: string, params?: Record<string, string>) => {
 describe("in-app-im-link", () => {
   it("resolves all known main app routes for Desktop imOrigin and preserves canonical public href", () => {
     const cases: Array<[string, string, string]> = [
+      ["https://im.nanoim.win/join?invitation_ref=ref", "invitation", "/join?invitation_ref=ref"],
       ["https://im.nanoim.win/chat", "chat_list", "/chat"],
       ["https://im.nanoim.win/chat/c_a3lezz", "chat_conversation", "/chat/c_a3lezz"],
       ["https://im.nanoim.win/chat/c_a3lezz?message_id=m_1", "chat_conversation", "/chat/c_a3lezz?message_id=m_1"],

@@ -1983,14 +1983,21 @@ export class Identity {
     });
   }
 
+  /** Resolve a live invitation after the caller verifies the intended delivery recipient. */
+  usableInvite(id: string, publicUrl: string) {
+    const row = this.get("SELECT * FROM auth_invite_codes WHERE id=?", id);
+    if (!row) throw new IdentityError(404, "invite not found");
+    const invite = this.formatInviteRow(row, publicUrl);
+    if (invite.status !== "active") throw new IdentityError(409, "invitation no longer active");
+    return invite;
+  }
+
   /** Only the original, still-active administrator can receive a live link. */
   claimProtectedInvite(actorId: string, id: string, publicUrl: string) {
     requireCompanyAdmin(this.user(actorId) ?? {});
     const row = this.protectedInviteRow(id);
     if (row.created_by !== actorId || row.owner_user_id !== actorId) throw new IdentityError(403, "invite owner required");
-    const invite = this.formatInviteRow(row, publicUrl);
-    if (invite.status !== "active") throw new IdentityError(409, "invitation no longer active");
-    return {invite_url: invite.invite_url};
+    return {invite_url: this.usableInvite(id, publicUrl).invite_url};
   }
 
   /** All current administrators can revoke, without receiving any credential. */
