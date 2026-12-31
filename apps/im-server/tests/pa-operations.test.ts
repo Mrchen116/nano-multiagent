@@ -203,3 +203,35 @@ it('distinguishes a definitive workspace rejection from a lost receipt and offer
  expect(after.impact).toContain('目录授权');
  expect(after.steps?.[0]?.status).toBe('已拒绝');
 });
+
+it.each(['resume','cancel'] as const)('keeps accepted slots when the second create loses its acknowledgement and the owner chooses %s',async decision=>{
+ const f=assembly();
+ const request=f.ctx.gateway.request;
+ const attempts:string[]=[];
+ let accepted:any;
+ let online=false;
+ f.ctx.gateway.request=async(node,method,args)=>{
+   if(method==='agent.config.operation.status')return online&&args.operation_id===accepted?.operation_id?accepted:null;
+   const response=await request(node,method,args);
+   if(method!=='agent.create')return response;
+   attempts.push(args.operation_id);
+   if(attempts.length!==2)return response;
+   accepted=response;
+   return null;
+ };
+ const first=await f.call(f.request);
+ expect(first.status).toBe('unknown');
+ expect(first.steps.map((s:any)=>s.status)).toEqual(['已创建','待核实','未创建']);
+ expect(attempts).toHaveLength(2);
+ expect(await f.call(f.request)).toEqual(first);
+ expect(attempts).toHaveLength(2);
+ expect(f.db.prepare("SELECT 1 FROM conversations WHERE title='春季发布'").get()).toBeUndefined();
+ online=true;
+ const result=await f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision});
+ expect(result.status).toBe(decision==='resume'?'completed':'stopped');
+ expect(attempts).toHaveLength(decision==='resume'?3:2);
+ expect(new Set(attempts).size).toBe(attempts.length);
+ expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()?.n).toBe(decision==='resume'?1:0);
+ expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE agent_id LIKE 'team-%'").get()?.n).toBe(decision==='resume'?3:1);
+ await expect(f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision})).rejects.toBeDefined();
+});
