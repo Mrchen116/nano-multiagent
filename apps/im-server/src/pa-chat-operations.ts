@@ -178,7 +178,7 @@ function chatResult(chat:Row) {
  *   Server-derived impact and a single submission function. Replan and compare the
  *   snapshot on approval. Never retain these closures while waiting for a decision.
  */
-export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Record<string,unknown>,sourceAllowed:SourceAllowed):ChatPlan {
+export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Record<string,unknown>,sourceAllowed:SourceAllowed,onGroupCreated?:(id:string)=>void):ChatPlan {
   const {db,messaging:s} = ctx;
   const input = parseChatOperation(action,args);
   if (!input || chatQueries.includes(action)) fail(400,'invalid_arguments');
@@ -209,7 +209,7 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
     const external = members.some(m=>m.owner_id!==owner.owner_id);
     const project = projectImpact(ctx,members);
     const prepared = s.prepareCreateConversation(owner,{title,type:group?'group':'direct',participants,visibility,
-      confirm_project_context_share:group && external});
+      confirm_project_context_share:group && external},false,group?onGroupCreated:undefined);
     if (prepared.existingId) source(ctx,owner,prepared.existingId,sourceAllowed);
     Object.assign(snapshot,{members,existingId:prepared.existingId,project});
     details.push(...members.map(m=>({label:group?'群成员':'联系人',value:memberLabel(m)})));

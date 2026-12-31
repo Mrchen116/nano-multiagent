@@ -9,10 +9,9 @@ import { MessageContents } from "./message-contents";
 import { OperationOwner } from "./pa-operation-card";
 
 const card: PaOperationCard = {
-  operation_ref: "pa-op", revision: 2, action: "team.assemble", status: "pending",
-  title: "组建发布团队", summary: "在工作电脑创建 3 位助手", impact: "小雨将能读写已有目录 /Projects/design",
-  steps: [{ label: "小雨 · 设计师", value: "出图", status: "未创建" }],
-  details: [{ label: "完整职责", value: "交付交互稿" }], confirm_label: "确认创建并建群",
+  operation_ref: "pa-op", revision: 2, action: "agent.create", status: "pending",
+  title: "创建助手", summary: "小雨 · 设计师", impact: "小雨将能读写已有目录 /Projects/design",
+  details: [{ label: "完整职责", value: "交付交互稿" }], confirm_label: "确认创建助手",
   expires_at: "2099-01-01T00:00:00Z", actions: ["confirm", "cancel"],
 };
 const fetcher = vi.fn<typeof fetch>();
@@ -37,23 +36,30 @@ function mount(operation: PaOperationCard, props: { group?: boolean; readOnly?: 
 }
 
 it("keeps the access scope visible, expands details and submits only this revision and choice", async () => {
-  const completed = { ...card, status: "completed", actions: [], result_conversation_id: "release", revision: 3 };
-  fetcher.mockResolvedValueOnce(Response.json(card)).mockResolvedValueOnce(Response.json(completed))
-    .mockResolvedValueOnce(Response.json(testConversation("release", "发布", "u", { type: "group",
-      participants: [{ id: "a", type: "agent", display_name: "小雨" }] })));
+  const completed = { ...card, status: "completed", actions: [], revision: 3 };
+  fetcher.mockResolvedValueOnce(Response.json(card)).mockResolvedValueOnce(Response.json(completed));
   mount(card);
   expect(screen.getByText(card.impact)).toBeVisible();
   expect(screen.getByText("交付交互稿")).not.toBeVisible();
   fireEvent.click(screen.getByText("查看配置和完整职责"));
   expect(screen.getByText("交付交互稿")).toBeVisible();
-  fireEvent.click(await screen.findByRole("button", { name: "确认创建并建群" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认创建助手" }));
   expect(await screen.findByText("已完成")).toBeVisible();
   const [path, init] = fetcher.mock.calls[1]!;
   expect(String(path)).toMatch(/\/im\/v1\/pa\/operations\/pa-op\/decision$/);
   expect(init?.method).toBe("POST");
   expect(JSON.parse(String(init?.body))).toEqual({ revision: 2, decision: "confirm" });
   expect(owner.updated).toHaveBeenCalledWith("card", completed);
-  expect(screen.getByText("打开群聊")).toHaveAttribute("href", "/chat/release");
+  expect(screen.queryByText("打开群聊")).toBeNull();
+});
+
+it("shows the group result only on the separate chat operation",async()=>{
+  const created:PaOperationCard={ ...card,action:"chat.create_group",title:"创建群聊",summary:"发布",impact:"已建群",
+    status:"completed",actions:[],result_conversation_id:"release",revision:3 };
+  fetcher.mockResolvedValueOnce(Response.json(testConversation("release", "发布", "u", { type: "group",
+      participants: [{ id: "a", type: "agent", display_name: "小雨" }] })));
+  mount(created);
+  expect(await screen.findByText("打开群聊")).toHaveAttribute("href", "/chat/release");
   fireEvent.click(screen.getByText("查看群成员"));
   expect(await screen.findByText("小雨")).toBeVisible();
 });
@@ -71,23 +77,20 @@ it("rechecks a conflict once and retires both decisions", async () => {
 it.each([{ group: true }, { readOnly: true }, { detached: true }])("keeps a copy read-only %j", props => {
   mount(card, props);
   expect(screen.getByText(card.title)).toBeVisible();
-  expect(screen.queryByText("确认创建并建群")).toBeNull();
+  expect(screen.queryByText("确认创建助手")).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("retires expired decisions without a user action", () => {
   mount({ ...card, expires_at: "2000-01-01T00:00:00Z" });
   expect(screen.getByText("已过期")).toBeVisible();
-  expect(screen.queryByText("确认创建并建群")).toBeNull();
+  expect(screen.queryByText("确认创建助手")).toBeNull();
 });
 
-it("offers only verification or stopping when a step is uncertain", async () => {
-  const lost: PaOperationCard = { ...card, status: "unknown", actions: ["resume", "cancel"], expires_at: null };
-  fetcher.mockResolvedValueOnce(Response.json(lost))
-    .mockResolvedValueOnce(Response.json({ ...lost, status: "stopped", revision: 3, actions: [] }));
+it("does not offer to replay an unknown creation",async()=>{
+  const lost: PaOperationCard = { ...card, status: "unknown", actions: [], expires_at: null };
+  fetcher.mockResolvedValueOnce(Response.json(lost));
   mount(lost);
-  expect(await screen.findByText("核实后继续")).toBeVisible();
-  expect(screen.queryByText("确认创建并建群")).toBeNull();
-  fireEvent.click(screen.getByText("到此为止"));
-  expect(await screen.findByText("已停止后续步骤")).toBeVisible();
+  expect(await screen.findByText(card.impact)).toBeVisible();
+  expect(screen.queryByRole("button", {name:/继续|取消|确认创建/})).toBeNull();
 });

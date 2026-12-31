@@ -36,12 +36,12 @@ it('pins only for the owner and rejects a changed request replay',async()=>{
 
 import {PaOperations} from '../src/pa-operations.js';
 import {connectFixtureGateway} from './control-fixture.js';
-function assembly(path=false) {
+function creation(path=false) {
  const f=setup();
  connectFixtureGateway(f);
  const creations=new Set<string>();
- const request={...f.pin,operation:'team.assemble',args:{title:'春季发布',pinned:true,
-   agents:['产品','设计','开发'].map((display_name,i)=>({display_name,initial_role:'负责'+display_name,...(path&&i===1?{workspace_root:'/design'}:{})}))}};
+ const request={...f.pin,operation:'agent.create',request_key:'design',
+   args:{display_name:'设计',initial_role:'负责设计',...(path?{workspace_root:'/design'}:{})}};
  f.ctx.gateway.request=async(_node,method,args)=>{
    if(method==='node.capabilities.resolve')return {capabilities:{skills:[],tools:[],features:[],models:[{name:'test'}],platform_default_model:'test'}};
    if(method==='agent.create'){
@@ -53,18 +53,61 @@ function assembly(path=false) {
  return {...f,request,creations,ops:new PaOperations(f.service),owner:f.ctx.identity.user('u1')!,other:f.ctx.identity.user('u2')!};
 }
 
-it('creates three assistants, a private owner group and pin with no approval',async()=>{
- const f=assembly();
- const r=await f.call(f.request);
- expect(r).toMatchObject({status:'completed',result:{pinned:true,creator_id:'u1'}});
+
+function createInput(f:ReturnType<typeof creation>,name:string) {
+  return {...f.request,request_key:name,args:{display_name:name,initial_role:'负责'+name}};
+}
+
+it('leaves sequencing to the PA and rejects retired composite requests',async()=>{
+ const f=creation();
+ expect((await f.call({action:'describe'})).operations).not.toHaveProperty(['team.assemble']);
+ await expect(f.call({...f.request,operation:'team.assemble',args:{title:'合并',agents:[f.request.args]}})).rejects.toBeDefined();
+ for(const args of [{agents:[]},{pinned:true},{agent_id:'agent'},{confirm_existing_workspace:true},{approval_mode:'auto'}])
+   await expect(f.call({...f.request,args:{...f.request.args,...args}})).rejects.toBeDefined();
+ expect(f.creations.size).toBe(0);
+ const participants=[];
+ for(const name of ['产品','设计','开发']){
+   const input=createInput(f,name);
+   const r=await f.call(input);
+   expect(r.status).toBe('completed');
+   expect(await f.call(input)).toEqual(r);
+   expect(await f.call({...input,request_key:'alternate-'+name})).toEqual(r);
+   participants.push({type:'agent',id:r.result.agent_id});
+ }
  expect(f.creations.size).toBe(3);
- const members=f.db.prepare('SELECT user_id FROM conversation_participants WHERE conversation_id=?').all(r.result.conversation_id).map(x=>x.user_id);
- expect(members).toHaveLength(4); expect(members).toContain('u1');expect(members).not.toContain('a1');
- expect(await f.call(f.request)).toEqual(r);
+ expect(f.db.prepare("SELECT 1 FROM conversations WHERE title='春季发布'").get()).toBeUndefined();
+ const group={...f.pin,operation:'chat.create_group',request_key:'group',args:{title:'春季发布',participants}};
+ const r=await f.call(group);
+ expect(r).toMatchObject({status:'completed',result:{pinned:false,creator_id:'u1',visibility:'private'}});
+ const cid=r.result.conversation_id;
+ const members=f.db.prepare('SELECT user_id FROM conversation_participants WHERE conversation_id=?').all(cid).map(x=>x.user_id);
+ expect(members).toHaveLength(4);expect(members).toContain('u1');expect(members).not.toContain('a1');
+ expect(await f.call(group)).toEqual(r);
+ expect((await f.call({...f.pin,args:{conversation_id:cid,pinned:true}})).status).toBe('completed');
+ expect(f.ctx.messaging.conversation(cid,'u1').is_pinned).toBe(true);
+ expect(f.db.prepare('SELECT 1 FROM pa_delegated_operations WHERE message_id IS NOT NULL').get()).toBeUndefined();
 });
 
-it('only accepts the owner’s card decision for the frozen team once',async()=>{
- const f=assembly(true);
+it('requires a separate decision for each protected creation and preserves the first on cancellation',async()=>{
+ const f=creation(true);
+ const args={...f.request.args,main_runtime:'dsh',default_model:'test',collaboration_scope:'project'};
+ const first=await f.call({...f.request,args});
+ const card=f.ops.view(f.owner,first.operation_ref);
+ expect(card.status).toBe('pending');
+ expect(JSON.stringify(card.details)).toContain('test');
+ expect(JSON.stringify(card.details)).toContain('项目');
+ expect(f.creations.size).toBe(0);
+ await f.ops.decide(f.owner,first.operation_ref,{decision:'confirm',revision:1});
+ const second=await f.call({...f.request,request_key:'second',args:{display_name:'编辑',workspace_root:'/edit'}});
+ expect(second.status).toBe('pending');
+ await f.ops.decide(f.owner,second.operation_ref,{decision:'cancel',revision:1});
+ expect(f.creations.size).toBe(1);
+ expect(f.db.prepare("SELECT collaboration_scope FROM agent_profiles WHERE display_name='设计'").get()?.collaboration_scope).toBe('project');
+ expect(f.db.prepare("SELECT 1 FROM agent_profiles WHERE display_name='编辑'").get()).toBeUndefined();
+});
+
+it('only accepts the owner’s card decision for the frozen assistant once',async()=>{
+ const f=creation(true);
  const r=await f.call(f.request);
  expect(r.status).toBe('pending');expect(f.creations.size).toBe(0);
  expect(f.ops.view(f.owner,r.operation_ref).impact).toContain('设计将能读写已有目录 /design');
@@ -76,11 +119,11 @@ it('only accepts the owner’s card decision for the frozen team once',async()=>
  const results=await Promise.allSettled([f.ops.decide(f.owner,ref,decision),f.ops.decide(f.owner,ref,decision)]);
  expect(results.filter(x=>x.status==='fulfilled')).toHaveLength(1);
  expect(f.ops.view(f.owner,ref).status).toBe('completed');
- expect(f.creations.size).toBe(3);
+ expect(f.creations.size).toBe(1);
  await expect(f.ops.decide(f.owner,ref,decision)).rejects.toBeDefined();
 });
 it('cancels a plan before creating anything',async()=>{
- const f=assembly(true), r=await f.call(f.request);
+ const f=creation(true), r=await f.call(f.request);
  const card=await f.ops.decide(f.owner,r.operation_ref,{revision:1,decision:'cancel'});
  expect(card.status).toBe('cancelled');expect(f.creations.size).toBe(0);
 });
@@ -131,29 +174,34 @@ it('keeps a high-impact delivery behind both review and an owner decision',async
  expect(sent()).toBe(1);
 });
 
-it('recovers a lost pin receipt after restart without creating another group or agent',async()=>{
- const f=assembly();
- const update=f.ctx.messaging.updateConversation.bind(f.ctx.messaging);
- f.ctx.messaging.updateConversation=()=>{throw Error('offline');};
- const op=await f.call(f.request);
- expect(op.status).toBe('failed');
+it('recovers the original group after a lost receipt and retries only a verified failed pin',async()=>{
+ const f=creation();
+ const a=await f.call(f.request);
+ const group={...f.pin,operation:'chat.create_group',request_key:'group',args:{title:'春季发布',participants:[{type:'agent',id:a.result.agent_id}]}};
+ const op=await f.call(group);
+ const cid=op.result.conversation_id;
  const row=f.db.prepare('SELECT * FROM pa_delegated_operations WHERE id=?').get(op.operation_ref)!;
- const chat=JSON.parse(String(row.progress_json)).conversation_id;
- expect(chat).toBeTruthy();
- f.ctx.messaging.updateConversation=update;
- // Model a process loss just after committing the group and before receiving a pin result.
+ expect(JSON.parse(String(row.progress_json))).toMatchObject({conversation_id:cid});
  f.ops.update(row,{status:'running',actions:[]});
+ f.db.prepare('UPDATE pa_delegated_operations SET result_json=NULL WHERE id=?').run(op.operation_ref);
  f.ops.recoverInterrupted();
- const current=f.ops.view(f.owner,op.operation_ref);
- expect(current.status).toBe('unknown');
- const done=await f.ops.decide(f.owner,op.operation_ref,{decision:'resume',revision:current.revision});
- expect(done).toMatchObject({status:'completed',result_conversation_id:chat});
- expect(f.creations.size).toBe(3);
+ expect(await f.call(group)).toMatchObject({status:'completed',result:{conversation_id:cid}});
+ const pin={...f.pin,args:{conversation_id:cid,pinned:true}};
+ const update=f.ctx.messaging.prepareUpdateConversation.bind(f.ctx.messaging);
+ f.ctx.messaging.prepareUpdateConversation=()=>()=>{throw Error('offline');};
+ await expect(f.call(pin)).rejects.toThrow('offline');
+ f.ctx.messaging.prepareUpdateConversation=update;
+ expect((await f.call(pin)).status).toBe('failed');
+ expect(f.ctx.messaging.conversation(cid,'u1').is_pinned).toBe(false);
+ const next=f.ctx.messaging.insertMessage('chat','u1','user','Continue',[],'next','completed');
+ expect((await f.call({...pin,source_message_id:next.id,request_key:'pin-again'})).status).toBe('completed');
+ expect(f.ctx.messaging.conversation(cid,'u1').is_pinned).toBe(true);
+ expect(f.creations.size).toBe(1);
  expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()!.n).toBe(1);
 });
 
 it('does not resurrect a pending card after the owner changed source permissions',async()=>{
- const f=assembly(true);
+ const f=creation(true);
  const r=await f.call(f.request);
  const binding=f.service.binding(f.owner.owner_id)!;
  const policy=f.service.policy(binding.binding_id);
@@ -192,7 +240,7 @@ it('shows only safe Solo device and hosting facts, protects the host, and revoke
 });
 
 it('distinguishes a definitive workspace rejection from a lost receipt and offers no dead-end retry',async()=>{
- const f=assembly(true);
+ const f=creation(true);
  const request=f.ctx.gateway.request;
  f.ctx.gateway.request=async(node,method,args)=>method==='agent.create'?
    {status:'rejected',operation_id:args.operation_id,candidate_fingerprint:args.candidate_fingerprint,error_code:'workspace_confirmation_required',message:'Workspace target requires confirmation.'}:request(node,method,args);
@@ -201,12 +249,11 @@ it('distinguishes a definitive workspace rejection from a lost receipt and offer
  expect(after.status).toBe('failed');
  expect(after.actions).toEqual([]);
  expect(after.impact).toContain('目录授权');
- expect(after.steps?.[0]?.status).toBe('已拒绝');
+ expect(after.impact).toContain('拒绝');
 });
 
-it.each([['resume',false],['cancel',false],['cancel',true]] as const)(
- 'keeps accepted slots on lost acknowledgement, decision %s with late receipt %s',async (decision,received)=>{
- const f=assembly();
+it.each(['continue','stop'])('reconciles the second creation on lost acknowledgement before %s',async choice=>{
+ const f=creation();
  const request=f.ctx.gateway.request;
  const attempts:string[]=[];
  let accepted:any;
@@ -220,27 +267,27 @@ it.each([['resume',false],['cancel',false],['cancel',true]] as const)(
    accepted=response;
    return null;
  };
- const first=await f.call(f.request);
- expect(first).toMatchObject({status:'unknown',owner_notified:true});
- expect(await f.call({action:'status',operation_ref:first.operation_ref})).toMatchObject({
-   owner_notified:true,revision:first.revision,status:'unknown',
- });
- expect(first.steps.map((s:any)=>s.status)).toEqual(['已创建','待核实','未创建']);
- expect(attempts).toHaveLength(2);
- expect(await f.call(f.request)).toEqual(first);
+ const first=await f.call(createInput(f,'产品'));
+ const input=createInput(f,'设计');
+ const second=await f.call(input);
+ expect(second.status).toBe('unknown');
+ expect((await f.call(input)).status).toBe('unknown');
  expect(attempts).toHaveLength(2);
  expect(f.db.prepare("SELECT 1 FROM conversations WHERE title='春季发布'").get()).toBeUndefined();
  online=true;
- if(received){
-   const receipt=await f.service.handle(f.principal,'pa.agent.creation',{...f.args,action:'status',request_key:'team:'+first.operation_ref+':1'});
-   expect(receipt.status).toBe('created');
+ const checked=await f.call({action:'status',operation_ref:second.operation_ref});
+ expect(checked.status).toBe('completed');
+ expect(checked.result.agent_id).not.toBe(first.result.agent_id);
+ expect(await f.call(input)).toEqual(checked);
+ if(choice==='continue'){
+   const next=f.ctx.messaging.insertMessage('chat','u1','user','Continue',[],'next','completed');
+   const last=await f.call({...createInput(f,'开发'),source_message_id:next.id});
+   const participants=[first,checked,last].map(r=>({type:'agent',id:r.result.agent_id}));
+   const group=await f.call({...f.pin,source_message_id:next.id,operation:'chat.create_group',request_key:'group',args:{title:'春季发布',participants}});
+   expect(group.result.participant_ids).toHaveLength(4);
  }
- const result=await f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision});
- expect(result.status).toBe(decision==='resume'?'completed':'stopped');
- expect(result.steps?.map(s=>s.status)).toEqual(['已创建',received||decision==='resume'?'已创建':'待核实',decision==='resume'?'已创建':'未创建']);
- expect(attempts).toHaveLength(decision==='resume'?3:2);
+ expect(attempts).toHaveLength(choice==='continue'?3:2);
  expect(new Set(attempts).size).toBe(attempts.length);
- expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()?.n).toBe(decision==='resume'?1:0);
- expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE agent_id LIKE 'team-%'").get()?.n).toBe(decision==='resume'?3:received?2:1);
- await expect(f.ops.decide(f.owner,first.operation_ref,{revision:first.revision,decision})).rejects.toBeDefined();
+ expect(f.db.prepare("SELECT count(*) n FROM conversations WHERE title='春季发布'").get()?.n).toBe(choice==='continue'?1:0);
+ expect(f.db.prepare("SELECT count(*) n FROM agent_profiles WHERE display_name IN ('产品','设计','开发')").get()?.n).toBe(choice==='continue'?3:2);
 });

@@ -281,8 +281,8 @@ final class ChatRepositoryTests: XCTestCase {
     func testPAOperationSurvivesRestartAndRejectsOlderHistory() async throws {
         let (repo, context) = try await openConversation("a")
         var card: [String: Any] = [
-            "operation_ref": "team", "action": "team.assemble", "revision": 1, "status": "pending",
-            "actions": ["confirm", "cancel"], "title": "组建团队", "summary": "设计师小雨",
+            "operation_ref": "team", "action": "agent.create", "revision": 1, "status": "pending",
+            "actions": ["confirm", "cancel"], "title": "创建助手", "summary": "设计师小雨",
             "details": [["label": "职责", "value": "出图"]], "impact": "小雨可读写 /Projects/design",
             "expires_at": "2099-01-01T00:00:00Z"
         ]

@@ -35,17 +35,8 @@ struct ChatPAOperationCard: View {
                 Text(card.title).font(.subheadline.weight(.semibold))
                 CrewdenStatusPill(text: statusLabel(status), tone: tone(status))
                 if !card.summary.isEmpty { Text(card.summary) }
-                ForEach(Array((card.steps ?? []).enumerated()), id: \.offset) { index, step in
-                    Divider()
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(index + 1). \(step.label)").fontWeight(.semibold)
-                        Text(step.value)
-                        if !step.status.isEmpty { Text(step.status).foregroundStyle(NanoTheme.muted) }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
                 if !card.details.isEmpty {
-                    DisclosureGroup(card.action == "team.assemble"
+                    DisclosureGroup(card.action == "agent.create"
                         ? L("查看配置和完整职责", "View settings and full responsibilities")
                         : L("查看详情", "View details")) {
                         ForEach(Array(card.details.enumerated()), id: \.offset) { _, item in
@@ -127,7 +118,6 @@ struct ChatPAOperationCard: View {
     private func label(_ decision: ChatPAOperation.Decision) -> String {
         switch decision {
         case .confirm: card.confirm_label ?? L("确认\(card.title)", "Confirm \(card.title)")
-        case .resume: card.resume_label ?? L("核实后继续", "Verify and continue")
         case .cancel: card.status == "pending" ? L("取消", "Cancel") : L("到此为止", "Stop here")
         }
     }

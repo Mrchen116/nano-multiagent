@@ -17,15 +17,14 @@ import {all,fail,now,one,transaction,type Row} from './context.js';
 import type {User} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {assertChatReceiptAccess,planChatOperation,queryChatOperation} from './pa-chat-operations.js';
-import {planTeam,teamGuide} from './pa-team.js';
+import {checkCreatedAgent,createAgentGuide,planAgentCreation} from './pa-create-agent.js';
 
-type Decision='confirm'|'cancel'|'resume';
+type Decision='confirm'|'cancel';
 export interface OperationPlan {
   title:string;
   summary:string;
   impact:string;
   details:PaOperationCard['details'];
-  steps?:PaOperationCard['steps'];
   confirm_label?:string;
   requiresConfirmation:boolean;
   reviewAfterDecision?:boolean;
@@ -42,7 +41,7 @@ export function requirePaTool(pa:PersonalAgents,b:Row,tool:string) {
 function projection(row:Row) {
   const card:PaOperationCard=JSON.parse(row.card_json);
   return {operation_ref:row.id,action:row.operation,status:card.status,revision:card.revision,
-    summary:card.summary,impact:card.impact,steps:card.steps,
+    summary:card.summary,impact:card.impact,
     ...(row.message_id&&card.actions.length>0?{owner_notified:true,reply_guidance:'The card already shows the steps and choices. End here. Do not repeat its request or status. The owner may have already acted.'}:{}),
     ...(row.result_json?{result:JSON.parse(row.result_json)}:{})};
 }
@@ -64,7 +63,7 @@ export class PaOperations {
           continue;
         }
       }
-      this.update(row,{status:'unknown',actions:row.operation==='team.assemble'?['resume','cancel']:[],impact:'服务中断，结果待核实。'});
+      this.update(row,{status:'unknown',actions:[],impact:'服务中断，结果待核实。'});
     }
   }
 
@@ -134,8 +133,7 @@ export class PaOperations {
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
       if(tools.includes('task_graph'))operations['task.delete']='For private or shared tasks use this operation with graph_id, optional node_id, base_revision. The owner can delegate deletion of their own task in a writable chat even if the PA did not create it. Owner card and shared disclosure review are automatic.';
       if(tools.includes('agent_creation')){
-        operations['team.assemble']=teamGuide;
-        operations['agent.create']='Create one private Agent with optional existing directory. {display_name,initial_role?,node_id?,workspace_root?,extra_tools?:string[],extra_features?:(computer_use|plugin_management)[]}. Existing directories and extra permissions require an owner approval card.';
+        operations['agent.create']=createAgentGuide;
       }
       if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
       return {operations:operation?{[operation]:operations[operation]}:operations,queries:['account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
@@ -189,7 +187,7 @@ export class PaOperations {
       if(!chatQueries.includes(operation))fail(422,'unknown_query');
       return queryChatOperation(this.ctx,owner,operation,args,allowed);
     }
-    if(['status','resume','cancel'].includes(input.action)){
+    if(['status','cancel'].includes(input.action)){
       const ref=input.operation_ref??(input.action==='status'&&input.source_message_id&&input.request_key?
         one(this.db,'SELECT id FROM pa_delegated_operations WHERE binding_id=? AND source_id=? AND request_key=?',
           b.binding_id,input.source_message_id,input.request_key)?.id:undefined);
@@ -198,7 +196,7 @@ export class PaOperations {
       if(input.action==='status')return this.receipt(owner,b,row);
       this.assertSource(b,input.source_message_id);
       if(row.source_id===input.source_message_id)fail(403,'new_owner_message_required');
-      return projection(await this.advance(b,row,input.action,input.source_message_id));
+      return projection(await this.advance(b,row,input.action));
     }
     if(input.action!=='request'||!input.request_key||!operation)fail(422,'invalid_operation_request');
     this.assertSource(b,input.source_message_id);
@@ -218,7 +216,7 @@ export class PaOperations {
     }
     const guard=this.pa.authorizationGuard(b);
     const id=randomUUID();
-    const plan=await this.plan(b,owner,operation,args,id,input.source_message_id,{});
+    const plan=await this.plan(b,owner,operation,args,id,input.source_message_id);
     this.actor(b,input.lifecycle_revision);
     this.assertSource(b,input.source_message_id);
     if(guard!==this.pa.authorizationGuard(b))fail(409,'owner_instruction_changed');
@@ -227,15 +225,14 @@ export class PaOperations {
     const pending=plan.requiresConfirmation||handoff;
     const card=paOperationCard.parse({
       operation_ref:id,revision:1,action:operation,title:plan.title,summary:plan.summary,
-      impact:plan.impact,details:plan.details,steps:plan.steps,confirm_label:plan.confirm_label,
+      impact:plan.impact,details:plan.details,confirm_label:plan.confirm_label,
       status:handoff?'needs_owner':pending?'pending':'running',actions:handoff?['cancel']:pending?['confirm','cancel']:[],
       expires_at:pending?new Date(Date.now()+30*60*1000).toISOString():null,
     });
     const msg=this.ctx.messaging;
-    const show=pending||operation==='team.assemble';
     const dispatch=transaction(this.db,()=>{
-      const message=show?msg.records.insert(b.conversation_id,msg.agentUser(b.agent_id).id,'agent',
-        handoff?'电脑操作进度':pending?'操作确认':'组队进度',[],null,'completed',{publish:false}):undefined;
+      const message=pending?msg.records.insert(b.conversation_id,msg.agentUser(b.agent_id).id,'agent',
+        handoff?'电脑操作进度':'操作确认',[],null,'completed',{publish:false}):undefined;
       this.db.prepare(`INSERT INTO pa_delegated_operations(id,binding_id,source_id,request_key,operation,
         owner_guard,lifecycle_revision,node_epoch,args_json,snapshot_json,message_id,status,card_json,expires_at,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,input.source_message_id,input.request_key,operation,
@@ -251,6 +248,8 @@ export class PaOperations {
   }
 
   private async receipt(owner:User,b:Row,row:Row) {
+    if(row.status==='pending'&&this.pa.authorizationGuard(b)!==row.owner_guard)
+      return projection(this.update(row,{status:'stale',actions:[],impact:'原委托已变化，请核对最新要求。'}));
     const result=row.result_json?JSON.parse(row.result_json):undefined;
     const allowed=(id:string)=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(id);
     if(row.operation==='account.update_policies'||Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(owner);
@@ -270,10 +269,25 @@ export class PaOperations {
       if(status!==row.status||current.impact!==result.impact)return projection(this.update(row,{status,impact:current.impact},current));
     }
     if(row.operation.startsWith('chat.'))assertChatReceiptAccess(this.ctx,owner,row.operation,JSON.parse(row.args_json),result,allowed);
-    if(row.operation==='team.assemble'||row.operation==='agent.create'){
+    if(row.operation==='chat.create_group'&&row.status==='unknown'){
+      const {conversation_id}=JSON.parse(row.progress_json);
+      if(conversation_id){
+        const created={conversation_id,creator_id:owner.id};
+        assertChatReceiptAccess(this.ctx,owner,row.operation,JSON.parse(row.args_json),created,allowed);
+        return projection(this.update(row,{status:'completed',result_conversation_id:conversation_id,impact:'群聊已创建。'},created));
+      }
+    }
+    if(row.operation==='agent.create'){
       requirePaTool(this.pa,b,'agent_creation');
-      if(result?.conversation_id&&(!allowed(result.conversation_id)||!this.ctx.messaging.access(owner,result.conversation_id).is_member))
-        fail(403,'source_excluded');
+      if(row.status==='unknown'){
+        const current=await checkCreatedAgent(this.pa,b,row.id);
+        this.actor(b,row.lifecycle_revision);
+        this.assertSource(b,row.source_id);
+        requirePaTool(this.pa,b,'agent_creation');
+        const fresh=this.record(b,row.id);
+        if(fresh.revision!==row.revision)return projection(fresh);
+        if(current.status!=='unknown')return projection(this.update(row,{status:current.status,impact:current.impact},current));
+      }
     }
     if(row.operation==='task.delete'){
       const cid=JSON.parse(row.snapshot_json).cid;
@@ -295,7 +309,7 @@ export class PaOperations {
     return projection(row);
   }
 
-  private async plan(b:Row,owner:User,operation:string,args:Row,id:string,source:string,progress:Row,previous?:unknown):Promise<OperationPlan>{
+  private async plan(b:Row,owner:User,operation:string,args:Row,id:string,source:string,previous?:unknown):Promise<OperationPlan>{
     if(operation==='solo.revoke_device'||operation==='solo.update_hosting'){
       requirePaTool(this.pa,b,'node_management');
       return planSolo(this.ctx,owner,operation,args);
@@ -315,14 +329,11 @@ export class PaOperations {
     if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='work.stop')return planWorkStop(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='task.delete')return planTaskDeletion(this.pa,b,owner,args,source,id,previous as Row|undefined);
-    if(operation==='agent.create'){
-      const {node_id,...agent}=args;
-      if(Object.hasOwn(agent,'agent_id'))fail(422,'invalid_agent_creation_fields');
-      return planTeam(this.pa,b,owner,{title:agent.display_name,agents:[agent],node_id},id,source,progress,true);
-    }
-    if(operation==='team.assemble')return planTeam(this.pa,b,owner,args,id,source,progress);
+    if(operation==='agent.create')return planAgentCreation(this.pa,b,args,id,source);
     return planChatOperation(this.ctx,owner,operation,args,
-      cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid));
+      cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid),
+      cid=>this.db.prepare("UPDATE pa_delegated_operations SET progress_json=? WHERE id=? AND status='running'")
+        .run(JSON.stringify({conversation_id:cid}),id));
   }
 
   update(row:Row,change:Partial<PaOperationCard>,result?:Row):Row {
@@ -343,34 +354,18 @@ export class PaOperations {
     return saved;
   }
 
-  private async advance(b:Row,row:Row,decision:Decision,newSource?:string) {
+  private async advance(b:Row,row:Row,decision:Decision) {
     const card:PaOperationCard=JSON.parse(row.card_json);
     if(!card.actions.includes(decision))fail(409,'operation_decision_unavailable');
-    if(decision==='cancel'){
-      // A delayed creation receipt may have arrived since the recovery card was shown.
-      // Stopping only reads the original receipt. It must never dispatch another create.
-      if(row.operation==='team.assemble'){
-        const slot=JSON.parse(row.progress_json).waiting;
-        const step=card.steps?.[slot];
-        if(step&&step.status==='待核实'){
-          const receipt=one(this.db,`SELECT o.status FROM pa_agent_creations c
-            JOIN agent_config_operations o ON o.operation_id=c.operation_id
-            WHERE c.binding_id=? AND c.request_key=?`,row.binding_id,'team:'+row.id+':'+slot);
-          if(receipt?.status==='committed')step.status='已创建';
-          if(receipt?.status==='rejected')step.status='已拒绝';
-        }
-      }
-      return this.update(row,{status:['pending','needs_owner'].includes(row.status)?'cancelled':'stopped',
-        steps:card.steps,actions:[],impact:'已停止后续步骤，已完成的内容保持不变。'});
-    }
+    if(decision==='cancel')return this.update(row,{status:'cancelled',actions:[],impact:'已取消，本次操作未执行。'});
     this.assertSource(b,row.source_id);
-    if(row.node_epoch!==b.node_epoch||(!newSource&&decision==='confirm'&&this.pa.authorizationGuard(b)!==row.owner_guard))
+    if(row.node_epoch!==b.node_epoch||this.pa.authorizationGuard(b)!==row.owner_guard)
       return this.update(row,{status:'stale',actions:[],impact:'原计划已失效，请重新核对目标与范围。'});
     const owner=this.actor(b,row.lifecycle_revision);
     const guard=this.pa.authorizationGuard(b);
     let plan:OperationPlan;
     try{
-      plan=await this.plan(b,owner,row.operation,JSON.parse(row.args_json),row.id,row.source_id,JSON.parse(row.progress_json),JSON.parse(row.snapshot_json));
+      plan=await this.plan(b,owner,row.operation,JSON.parse(row.args_json),row.id,row.source_id,JSON.parse(row.snapshot_json));
     }catch(error){
       if(decision!=='confirm')throw error;
       return this.update(row,{status:'stale',actions:[],impact:'操作对象或可用条件已改变，请重新核对。'});
@@ -399,19 +394,13 @@ export class PaOperations {
       }
       const result=plan.executeAsync?await plan.executeAsync(check):plan.execute!();
       const pending=result.status==='pending'||result.status==='unknown';
-      return this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:pending&&row.operation==='team.assemble'?['resume','cancel']:[],
-        ...(result.steps?{steps:result.steps}:{}),...(result.conversation_id?{result_conversation_id:result.conversation_id}:{}),
+      return this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
+        ...(result.conversation_id?{result_conversation_id:result.conversation_id}:{}),
         ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
     }catch(err){
       if(this.record(b,row.id).revision!==row.revision)throw err;
-      const recover=row.operation==='team.assemble';
-      const progress=JSON.parse(this.record(b,row.id).progress_json);
-      const steps=plan.steps?.map((s,i)=>progress.agents?.[i]?{...s,status:'已创建'}:progress.waiting===i?{...s,status:'待核实'}:s);
-      if(recover){
-        const groupReady=steps?.every(s=>s.status==='已创建'||s.status==='已选定');
-        return this.update(row,{status:'failed',actions:['resume','cancel'],steps,
-          resume_label:progress.conversation_id?'重试置顶':groupReady?'重试建群和置顶':'核实后继续',
-          impact:progress.conversation_id?'群已建好，置顶未完成。':groupReady?'助手均已就绪，建群未完成。':'已保留已完成步骤，继续前将核实原结果。'});
+      if(row.operation==='chat.create_group'&&JSON.parse(this.record(b,row.id).progress_json).conversation_id){
+        return this.update(row,{status:'unknown',actions:[],impact:'建群结果待核实。'});
       }
       this.update(row,{status:'failed',actions:[],impact:'操作未完成，请核实当前条件。'});
       throw err;

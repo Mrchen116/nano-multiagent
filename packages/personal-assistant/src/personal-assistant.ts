@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 import type {PersonalAgentMethod} from '@nano/product-contracts';
 import { externalTaskCardText } from './external-task-cards.js';
@@ -470,7 +471,7 @@ export class PersonalAssistant {
   }
 
   /** Forward a bound main PA operation and preserve the original recovery key on lost acknowledgements. */
-  async operate(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+  async operate(config: AgentConfiguration, binding: SessionBinding, call: ProductCall, signal?: AbortSignal): Promise<unknown> {
     if (config.mode !== 'global' || binding.conversationId.startsWith('history:') || call.sessionId !== binding.sessionId || call.rootSessionId !== binding.sessionId) {
       throw new Error('Only the bound main PA can use Crewden operations');
     }
@@ -494,9 +495,9 @@ export class PersonalAssistant {
         });
         if(proposal.state==='pending_approval')return {status:proposal.status,operation_ref:proposal.operation_ref};
         if(!proposal.proposal_ref||proposal.state!=='prepared')throw new Error('No fresh delivery proposal. Check the original request status.');
-        return await this.submitOperation(config,call,{...args,args:{proposal_ref:proposal.proposal_ref}});
+        return await this.submitOperation(config,call,{...args,args:{proposal_ref:proposal.proposal_ref}},signal);
       }
-      return await this.submitOperation(config,call,args);
+      return await this.submitOperation(config,call,args,signal);
     } catch (error) {
       if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
       return {
@@ -520,8 +521,24 @@ export class PersonalAssistant {
     }
   }
 
-  private async submitOperation(config:AgentConfiguration,call:ProductCall,args:Data){
-    const result=await this.request(config,'pa.operation',{...args,lifecycle_revision:call.lifecycle_revision},{timeoutMs:90_000});
+  private async submitOperation(config:AgentConfiguration,call:ProductCall,input:Data,signal?:AbortSignal){
+    const {wait_for_decision,...args}=input;
+    signal?.throwIfAborted();
+    const lifecycle_revision=call.lifecycle_revision;
+    let result=await this.request(config,'pa.operation',{...args,lifecycle_revision},{timeoutMs:90_000});
+    // Keep the current owner turn for dependent work. Waiting can only observe the original operation.
+    const shouldWait=wait_for_decision??args.operation==='agent.create';
+    if(args.action==='request'&&shouldWait&&result.status==='pending'&&typeof result.operation_ref==='string'){
+      const operation_ref=result.operation_ref;
+      const deadline=this.now()+30*60_000;
+      let delay=500;
+      while((result.status==='pending'||result.status==='running')&&this.now()<deadline){
+        await wait(delay,undefined,{signal});
+        delay=Math.min(delay*2,5000);
+        result=await this.request(config,'pa.operation',{action:'status',operation_ref,lifecycle_revision});
+        signal?.throwIfAborted();
+      }
+    }
     // After reconnect the first observable card may come from a status lookup.
     if(result.owner_notified&&typeof result.operation_ref==='string'&&typeof result.revision==='number'){
       const position=await this.ownerReplyPosition(call);

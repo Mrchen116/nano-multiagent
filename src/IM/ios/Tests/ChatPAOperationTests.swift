@@ -17,13 +17,10 @@ private actor OperationTransport: HTTPTransport {
             let cancel = request.httpMethod == "POST"
             if cancel { writes.append(request) }
             let result: [String: Any] = [
-                "action": "team.assemble", "operation_ref": "team", "title": "组建春季发布团队",
-                "summary": "在工作电脑创建 3 位私有助手，使用本机推荐配置。", "impact": "小雨将能读写已有目录 /Projects/spring-release/design-interface-and-visual-assets 内的资料。批准前不会创建任何助手。",
+                "action": "agent.create", "operation_ref": "team", "title": "创建助手",
+                "summary": "在工作电脑创建私有助手小雨。", "impact": "小雨将能读写已有目录 /Projects/spring-release/design-interface-and-visual-assets 内的资料。批准前不会创建任何助手。",
                 "details": [["label": "完整职责", "value": "小雨交付交互稿。"]],
-                "steps": [["label": "小满 · 产品经理", "value": "需求与发布范围", "status": ""],
-                          ["label": "小雨 · 设计师", "value": "交互与视觉稿", "status": ""],
-                          ["label": "小川 · 开发", "value": "实现与回归验证", "status": ""]],
-                "confirm_label": "确认创建并建群", "revision": cancel ? 3 : 2, "status": cancel ? "cancelled" : "pending",
+                "confirm_label": "确认创建助手", "revision": cancel ? 3 : 2, "status": cancel ? "cancelled" : "pending",
                 "actions": cancel ? [] : ["confirm", "cancel"], "expires_at": "2099-01-01T12:00:00Z"
             ]
             data = try JSONSerialization.data(withJSONObject: result)

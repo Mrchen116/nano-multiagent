@@ -468,3 +468,32 @@ it.each([
  expect(held).toMatchObject({status:'held_for_revalidation',current_status:after});
  expect(f.calls.filter(c=>c.type==='agent.message')).toHaveLength(0);
 });
+
+it.each(['completed','cancelled','stale','unknown'])('returns %s from a protected creation without resubmitting it',async status=>{
+ const f=fixture('allow');
+ const requests:Record<string,unknown>[]=[];
+ f.relay.request=async(type,payload)=>{
+   requests.push(payload);
+   const result=payload.action==='request'?{operation_ref:'one',status:'pending',revision:1,owner_notified:true}:
+     {operation_ref:'one',status,revision:3};
+   return {type,payload:{ok:true,result}};
+ };
+ const args={action:'request',operation:'agent.create',source_message_id:'owner',request_key:'stable',args:{display_name:'Editor'}};
+ expect(await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args})).toMatchObject({status,revision:3});
+ expect(requests.map(r=>r.action)).toEqual(['request','status']);
+ expect(requests[1]).toMatchObject({operation_ref:'one'});
+});
+
+it('cancels the active wait without acting on the card or publishing a new owner instruction',async()=>{
+ const f=fixture('allow'),controller=new AbortController();
+ let calls=0;
+ f.relay.request=async(type,payload)=>{
+   calls++;
+   expect(payload).not.toHaveProperty('wait_for_decision');
+   controller.abort();
+   return {type,payload:{ok:true,result:{operation_ref:'one',status:'pending',revision:1,owner_notified:true}}};
+ };
+ const args={action:'request',operation:'chat.add_participants',source_message_id:'owner',request_key:'key',wait_for_decision:true};
+ await expect(f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args},controller.signal)).rejects.toMatchObject({name:'AbortError'});
+ expect(calls).toBe(1);
+});

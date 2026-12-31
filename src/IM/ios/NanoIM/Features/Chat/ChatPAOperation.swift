@@ -3,12 +3,7 @@ import Foundation
 struct ChatPAOperation: Codable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.personalOperation, .personalDecideOperation]
 
-    struct Step: Codable, Sendable {
-        let label: String
-        let value: String
-        let status: String
-    }
-    enum Decision: String, Codable, Sendable { case confirm, cancel, resume }
+    enum Decision: String, Codable, Sendable { case confirm, cancel }
     let operation_ref: String
     let revision: Int
     let action: String
@@ -16,13 +11,11 @@ struct ChatPAOperation: Codable, Sendable, IMHTTPReply {
     let summary: String
     let impact: String
     let details: [ChatEventSourceProposalItem]
-    let steps: [Step]?
     let status: String
     let expires_at: String?
     let actions: [Decision]
     let result_conversation_id: String?
     let confirm_label: String?
-    let resume_label: String?
 
     func newer(_ candidate: ChatPAOperation?) -> ChatPAOperation {
         guard let candidate, candidate.operation_ref == operation_ref, candidate.revision > revision else { return self }

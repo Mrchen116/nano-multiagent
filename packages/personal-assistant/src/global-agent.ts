@@ -1749,7 +1749,7 @@ export class GlobalAgent {
       }
       if (call.method === 'crewden') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
-        return this.personal.operate(personalConfig, binding, call);
+        return await this.personal.operate(personalConfig, binding, call, controller.signal);
       }
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');

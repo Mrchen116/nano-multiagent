@@ -66,7 +66,6 @@ export function OperationCard({ message, operation, readOnly }: {
   const labels = {
     confirm: card.confirm_label ?? t("pa.operation.confirm", { title: card.title }),
     cancel: t(status === "pending" ? "agents.eventSources.proposal.cancel" : "pa.operation.stop"),
-    resume: card.resume_label ?? t("pa.operation.resume"),
   };
   const actionable = ["pending", "unknown", "failed", "needs_owner", "running"].includes(status);
   const canDecide = allowed && actionable && live.isSuccess && live.isFetchedAfterMount;
@@ -96,16 +95,9 @@ export function OperationCard({ message, operation, readOnly }: {
           client.setQueryData<PaOperationCard>(key, previous => latestOperation(previous, receipt));
           owner.updated(message.id, receipt);
         }} />}
-      {card.steps?.map((item, index) => (
-        <div key={index} className="flex items-start gap-2 border-b border-[var(--im-border)] py-2">
-          <span className="rounded-lg bg-[var(--im-tint)] px-2 text-[var(--im-text)]">{index + 1}</span>
-          <div className="min-w-0 flex-1"><strong>{item.label}</strong><br />{item.value}</div>
-          <span className="max-w-[35%] text-xs text-slate-600">{item.status}</span>
-        </div>
-      ))}
       {card.details.length > 0 && <details className="mt-3">
         <summary className="cursor-pointer font-medium text-[var(--im-action)]">
-          {t(card.action === "team.assemble" ? "pa.operation.roles" : "pa.operation.details")}
+          {t(card.action === "agent.create" ? "pa.operation.roles" : "pa.operation.details")}
         </summary>
         <dl>{card.details.map((item, index) => <div key={index} className="mt-2">
           <dt className="font-semibold">{item.label}</dt><dd className="m-0">{item.value}</dd>
