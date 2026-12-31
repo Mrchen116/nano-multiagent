@@ -176,7 +176,7 @@ flowchart LR
   - **iOS（原生同步）**：
     - `ModelServiceModels.swift`：为 `ModelServiceModel` 与 `ModelServiceCatalog.Model` 增加可选只读 `reasoning` 解码结构（缺省兼容旧节点）；核对并统一 `reasoningLevelLabel` 中 `off` / `max` 与 Web 助手设置页及模型服务页的中文译名（统一为「关闭」/「最高」等既有主产品术语，避免双端一处叫「最大」一处叫「最高」）。
     - `ModelServicesView.swift`：在服务列表模型行及非自定义模型编辑器能力区同步展示本地化只读推理档位与切换提示，并在 `availableCatalog` 与目录查表中使用与 Web 相同的 source 及改址规则。
-  - **不做独立原型的依据**：本次前端改动属于已有「模型服务列表行」与「模型能力折叠面板」内的单行只读信息补充，不新增页面、不改布局骨架或交互流程，遵循 [Nano 前端体验与验收](../../development/frontend-experience.md) 直接以设计条款指导实施，并在真实 Web/Desktop 浏览器与 iOS 编译/单测中完整验收。
+  - **不做独立原型的依据**：本次前端改动属于已有「模型服务列表行」与「模型能力折叠面板」内的单行只读信息补充，不新增页面、不改布局骨架或交互流程，遵循 [Nano 前端体验与验收](../../../development/frontend-experience.md) 直接以设计条款指导实施，并在真实 Web/Desktop 浏览器与 iOS 编译/单测中完整验收。
 
 ### 6. DSH `0.4.0-rc.2` 核心运行时破坏性 API 迁移策略
 
@@ -247,7 +247,7 @@ sequenceDiagram
 
 ### Agent Context Engineering 影响与验证
 
-本 unit 涉及模型可见上下文、工具声明装配、上下文压缩与内置随包 Skill 更新，按 [Agent Context Engineering](../../development/agent-context-engineering.md) 明确影响与验证：
+本 unit 涉及模型可见上下文、工具声明装配、上下文压缩与内置随包 Skill 更新，按 [Agent Context Engineering](../../../development/agent-context-engineering.md) 明确影响与验证：
 
 - **Consumer**：全部 DSH 主 Agent（Global / PA / SingleThread）、子 Agent、Workflow 子执行、独立安全审核员（`review-session.ts`），以及按需加载 `nanoassistant-docs` / `nano-plugin-development` 的 Agent。
 - **Context Lifecycle & Before/After**：

@@ -1,0 +1,58 @@
+# feat-1273-dsh-040-upgrade Review
+
+## 范围与版本
+
+- 审查依据为 [需求](spec.md)、[技术方案](design.md)、[独立设计复审](design-review.md) 与 [首次部署提示](deployment-prompt.md)。第一轮方案交付后，用户授权独立二审、优化、实施与验证。设计复审至 Round 7，确认冷读无唤醒、旧连接迁移、原生分支、工作流结构化终态保护和多端范围后进入实施。
+- executed_base: `aa4b06ae9de30132a6d17559fa6e8caea5114223`
+- validated_at: `f9ecbcbd09cc1934261e9c676f02f511e8867d06` 首轮整树，`aa0cd6dd8` 为产品旅程复审基线，`1f16edb25` 和 `63208b414` 为模型恢复及工具目录复验，`40afad09e` 为 Work 分页修复，`61df05e32` 为桌面测试与逐字契约核对，`f020a75743df37a83aea20429f3260ce7363dc3c` 为退出清理复验。
+- effective_base: `aa4b06ae9de30132a6d17559fa6e8caea5114223`（`origin/develop`）
+- effective_through: `f020a75743df37a83aea20429f3260ce7363dc3c`。之后只归档本单、修复归档相对链接并保存验收摘要。
+- 整体结论: Approved
+
+## 审查结果
+
+| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
+|---|---|---|---|
+| 包界、DSH 原生 API、工作流、交付物、旧状态、密钥与推理语义 | `change-code-review`，独立 `review_code`，full、patch、closure | pass | 固定版本、协议与产品边界核对。各项发现按下节关闭。真实桌面归档及注入失败后的恢复见 [M1 验证](M1/evidence/verification.md) |
+| 系统指令、工具可见性、上下文恢复与出站载荷 | `agent-context-review`，独立 `review_context`，full 及定向复验 | pass | 独立读取真实根会话、fork、工作流子会话和回执，核对审核、摘要、工具与出站；另检查同 revision 备用路由。详见 [M1 事件定位](M1/evidence/verification.md) 与 [M2 协议对照](M2/evidence/verification.md) |
+| 新建和编辑服务、助手选档、聊天切档、旧版升级、审批、派工及轨迹 | `product-journey-review`，独立 `review_journey`，真实产品旅程与跨版复核 | pass | 首次要求补齐真正的旧程序到新程序续聊，二次独立解压比对历史，核对原服务编辑、旧凭据与独立审核，详见 [M2](M2/evidence/verification.md) |
+| 模型服务与轨迹在宽窄屏的呈现、入口与返回 | `frontend-experience-review`，独立 `review_journey`，现场检查与复录复核 | pass | 1440×900 与 390×844 实际页面、动作和原始请求，另独立复验 4 文件 114 项 Web 测试。iOS 有编译、场景测试与模型契约。无桌面系统交互入口变化 |
+| 需求 delta 与代码、测试、最终长期契约 | `change-code-review`，独立 `review_code`，corrected-delta | aligned | 逐字比对 Gateway agent-capabilities、IM agents-nodes 与 ios-client 三份归并内容。轨迹和服务生命周期保持既有对外保证 |
+| 全量运行和平台边界 | 主 Agent 自验，集成回归 | pass | 见下文的本地实测范围。Windows 专属与 Docker 镜像按 PR CI 执行，结果单独记录在对应提交的检查中 |
+
+## Findings 与关闭
+
+| 发现 | 触发与影响 | 修复和独立复验 |
+|---|---|---|
+| C1，高，出站附带额外数据 | 原生官方域钩子额外写入会话日志与本机插件清单。由回环 HTTP 原包定位 | `aa0cd6dd8` 禁用两插件并以保留官方 origin 的回归锁定。`review_context` 检查新建与旧版旅程 64 行请求，两个字段均消失 |
+| C2，高，分支身份提示丢失 | DSH 改用父级 `agent-message`，旧插入点不再生效 | `aa0cd6dd8` 按可信父级送入边界。`review_context` 核对 fork 和工作流的真实任务尾部、工具、输出及根回执 |
+| R1，P1，休眠 PA 与旧凭据可能不同步 | 旧官方凭据与当前受管密钥可共存。停用、换钥和跨模式导入可能复用过期值或覆盖独立记录 | `aa0cd6dd8` 分开保存路由所属记录及同步归属，`1f16edb25` 区分实际替换与导入无关服务。`review_code` 复查回滚、删除、活跃及离线分区 |
+| R2，P2，手动限制和实际请求不一致 | 固定、缩减与别名值可能被上游默认能力覆盖。网页提取沿用未映射逻辑值。原有临时档位失效可使会话重启失败 | `aa0cd6dd8` 到 `1f16edb25` 统一候选与原生映射，重检临时选择。`review_code` 以同版本配置重启案例、31 项定向回归和网页提取路径核实 |
+| R3，P2，升级丢失备用模型 | 同 revision 的旧路由名改变了串行化链标识。重检临时 `low` 时曾从备用 Pro 错回主 Flash | `63208b414` 重新对齐旧官方连接的链标识。`review_code` 与 `review_context` 核对 v1 存储样本启动真实 DSH 后首个流请求为备用 Pro、low |
+| V1，回归，工具目录和执行声明 | 条件工具在常驻、独立目录结果间不一致。诊断预览显示未生效的退役项。两个审核夹具少了新服务 | `1f16edb25` 统一配置候选。原生工具声明及 allowlist 保持隔离。`review_context` 核对模型实包及 40 项复测，`review_code` 检查原断言保留 |
+| V2，回归，Work 额外失败 | 分页恢复时，DSH 在继承边界之后补入父级 `turn/end(forked)`，原本映射成子任务失败 | `40afad09e` 仅在逻辑投影跳过该合成结束。保留真实中断、错误、成功和原始游标。`review_code` 在有断线、超长工具结果场景核对分页与单次正常结束，62 项通过 |
+| V3，验证，桌面归档缺件被宿主解析掩盖 | 模拟归档缺少真实包导出和本地 Channels，删除入口后仍可能从 pnpm 工作区导入 | `330fb5fb9` 对齐归档夹具。`review_code` 核验有无 pnpm shim 两种启动方式和真实归档，未放宽损坏拒绝及并发恢复断言 |
+| V4，回归，macOS 冻结的 Gateway 无法回收退出的子进程 | 已退出的独立进程组仍在进程表中，macOS 返回 `EPERM`，后续存活工具可能无法清理 | `cfd19e03d` 初版过滤僵尸行后可能漏掉同组活工具。`f020a7574` 保留所有组长的归属，只向有存活成员的组发信号，保留正常权限错误。`review_code` 独立复核确定性夹具和真实 macOS 进程树，四个测试进程全部退出 |
+
+## 关键场景保留
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| creation/Web | retained | src/IM/frontend/src/features/settings/agents/cli-main-runtime.test.tsx | 创建页继续使用节点对所选引擎上报的候选。改动落在模型服务页和内置来源，不改变 CLI 登录、选择和创建入口 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 编辑助手仍以所选引擎和模型的能力填充现有选档控件。受影响的服务页另有只读展示测试，真实旅程确认助手设置与聊天命令 |
+
+## 集成自验
+
+- 冻结安装、构建、类型检查、evals、共享契约、iOS 运行时、内置目录防漂移和 `inventory:contracts` 均通过，54 个实际 IM 请求探测均有挂载。`critical-im-client.mjs` 核对真实 IM 和 Python 驱动。
+- `63208b414` 的 DSH 全套 199 个文件，798 项通过，Windows 两项按平台跳过。之后 DSH 包没有再改。退出清理增量另行复验桌面退出、独立进程组、运行时健康、监督和模型重试。
+- `cfd19e03d` 的 Node、PA、共享契约、轨迹组件及 evals 共 215 文件，1,293 项通过，3 项依平台跳过。`f020a7574` 在上述基础上保留同组存活工具的清理能力。退出故障先验证外部网关会被拒绝，再在原超时和锁条件下复验受管网关。
+- 按 CI 的两个 Python 集合分别跑出 985 项和 22 项通过。Web 模型、创建、编辑、轨迹 5 个文件 133 项通过。官方 API HTTP、真实订阅模型、iOS、Rust、归档升级、回滚及其证据边界分列于 M1、M2。
+
+## 流程收口
+
+- 重要目标覆盖见 [M1](M1/evidence/verification.md) 与 [M2](M2/evidence/verification.md)。[后续候选](deferred-opportunities.md) 保持本单范围外。
+- 开放问题: 无
+- 三份增量已归并，未引入额外用户配置或更换工作区、历史存储模型。确认生产首次切换的 [部署提示](deployment-prompt.md) 与已演练的启动、回滚、幂等判断一致。
+- 旅程取证版本 `aa0cd6dd8`。之后的更改涉及导入时凭据、手动档位、旧备用链、配置工具预览、原生 fork 的父轮次收尾、升级测试包和退出清理，不改变所录新建服务、标准四档、独立委派及父子轨迹界面。主 Agent 复看了录制结果并独立交付给 owner。
+- 已关闭四个隔离栈和三个模型端点，核实进程、端口和本轮临时数据清理。临时 iOS 模拟器已关机并删除。受控请求仅保留脱敏摘要，未把截图、数据库、密钥或完整会话入库。
+- 交付目标为 `develop` 的 PR。Windows 与 Docker 对应作业以远端实际结果为准。生产更新及客户端发行另行授权。
