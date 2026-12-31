@@ -87,15 +87,20 @@ export async function terminateRuntimeTree(
   signal(pid,'SIGSTOP');
   try {
     const {stdout}=await execute('ps',['-axo','pid=,ppid=,pgid=,stat='],{timeout:2000});
-    // A stopped gateway cannot reap its exited children. On macOS, signaling
-    // a group containing only zombies fails with EPERM and skips live tools.
-    const rows=stdout.trim().split('\n').map(line=>line.trim().split(/\s+/))
-      .filter(([, , , status])=>!status?.startsWith('Z'))
-      .map(([child,parent,group])=>[Number(child),Number(parent),Number(group)]);
-    const owned=new Set([pid]);
-    for(let size=-1;size!==owned.size;) {size=owned.size;for(const [child,parent] of rows)if(owned.has(parent!))owned.add(child!);}
-    const groups=new Set(rows.filter(([child,,group])=>owned.has(child!)&&owned.has(group!)).map(([, ,group])=>group!));
-    for(const group of groups)if(group!==pid)signal(-group,'SIGKILL');
-    for(const child of owned)if(child!==pid)signal(child,'SIGKILL');
+    const rows = stdout.trim().split('\n').map(line => {
+      const [child, parent, group, status] = line.trim().split(/\s+/);
+      return { child: Number(child), parent: Number(parent), group: Number(group), zombie: status?.startsWith('Z') };
+    });
+    // Keep exited leaders for ownership: a reparented tool can still be in
+    // their group. macOS rejects signals to all-zombie groups with EPERM.
+    const owned = new Set([pid]);
+    for (let size = -1; size !== owned.size;) {
+      size = owned.size;
+      for (const { child, parent } of rows) if (owned.has(parent)) owned.add(child);
+    }
+    const live = rows.filter(row => !row.zombie);
+    const groups = new Set(live.map(row => row.group).filter(group => owned.has(group)));
+    for (const group of groups) if (group !== pid) signal(-group, 'SIGKILL');
+    for (const { child } of live) if (child !== pid && owned.has(child)) signal(child, 'SIGKILL');
   } finally {signal(-pid,'SIGKILL');}
 }
