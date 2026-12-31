@@ -54,7 +54,7 @@ function render(phase='ready'){
 
  el('shell').hidden=!(admin||invite||directory);
  if(!admin&&!invite&&!directory){
-  const copy=done?'春季发布已建好并为你置顶。你是群主，群里还有产品经理小满、设计师小雨和开发小川。我没有入群。':halted?'已停止。小满保留，小雨的结果未核实，我没有继续创建小川或群聊。':failed?'三位助手已创建。建群请求失败，确认没有建群和置顶。回复「继续」可只补建群与置顶。':retry?'我正在核对三位助手和原群。':checking?'正在查小雨原来的创建记录，不会重复创建。':'小满已创建。创建小雨时电脑断线，结果待核实。小川和群聊还没创建。恢复连接后回复「继续」，或者说「到此为止」。';
+  const copy=done?'春季发布已建好并为你置顶。你是群主，群里还有产品经理小满、设计师小雨和开发小川。我没有入群。':halted&&mode==='failed'?'已停止。三位助手已保留，未建群，也没有置顶。':halted?'已停止。小满保留，小雨的结果未核实，我没有继续创建小川或群聊。':failed?'三位助手已创建。建群请求失败，确认没有建群和置顶。回复「继续」可只补建群与置顶。':retry?'我正在核对三位助手和原群。':checking?'正在查小雨原来的创建记录，不会重复创建。':'小满已创建。创建小雨时电脑断线，结果待核实。小川和群聊还没创建。恢复连接后回复「继续」，或者说「到此为止」。';
   el('lead').textContent=copy;
   const note=el('notice');note.replaceChildren();
   if(done)note.textContent='打开「春季发布」 · 查看成员';
@@ -68,7 +68,7 @@ function render(phase='ready'){
   }
   return;
  }
- el('lead').textContent=stopped?'已取消，没有改动。':busy?'正在办理。':stale||phase==='expired'?'原审批已失效，没有执行。':admin?(done?'已停用林辰的账号。':'请核对账号和停用影响。'):invite?(done?'周晴已经入群。':'已找到设计组的周晴。请先看一下她加入后能看到的内容。'):done?'已建好三个助手和私密群，分工如下。':directory?'设计师要使用已有目录，请先核对访问范围。':'我会保留已完成的步骤，以下是目前的进度。';
+ el('lead').textContent=stopped?'已取消，没有改动。':busy?'正在办理。':stale||phase==='expired'?'原审批已失效，没有执行。':admin?(done?'已停用林辰的账号。':'请核对账号和停用影响。'):invite?(done?'周晴已经入群。':'已找到设计组的周晴。请先看一下她加入后能看到的内容。'):done?'已按你的决定创建小雨。':directory?'设计师要使用已有目录，请先核对访问范围。':'我会保留已完成的步骤，以下是目前的进度。';
  el('heading').textContent=admin?'停用团队成员':invite?'邀请周晴加入秋季展览':'创建助手';
  el('state').className='pill '+(done?'good':stale||partial||failed?'warn':stopped||halted||phase==='expired'?'muted':'');
  el('state').textContent=({failed:'建群失败',retry:'正在重新建群',ready:'待你确认',busy:'正在办理',done:'已完成',partial:'等待核实',halted:'已停止后续步骤',checking:'正在核对',changed:'需要重新确认',stopped:'已取消',expired:'已过期'})[phase];
