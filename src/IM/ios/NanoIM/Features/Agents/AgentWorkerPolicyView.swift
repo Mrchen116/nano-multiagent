@@ -251,6 +251,8 @@ struct AgentWorkerPolicyDetailView: View {
                                 NavigationLink {
                                     AgentWorkerRuntimeModelsView(
                                         runtime: rt,
+                                        client: client,
+                                        nodeID: nodeID,
                                         entry: entry,
                                         dshModels: capabilities?.models ?? [],
                                         platformDefaultModel: capabilities?.platform_default_model,
@@ -445,6 +447,8 @@ struct AgentWorkerPolicyDetailView: View {
 /// Level 2 native SwiftUI screen: per-runtime default model override and allowlist restriction.
 struct AgentWorkerRuntimeModelsView: View {
     let runtime: String
+    var client: IMClient?
+    var nodeID: String?
     let entry: WorkerRuntimeCatalogItem?
     let dshModels: [AgentModelOption]
     let platformDefaultModel: String?
@@ -467,10 +471,14 @@ struct AgentWorkerRuntimeModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmScopeWiden = false
 
+    @State private var refreshedModels: [AgentModelOption]?
+    @State private var setupError: String?
+
     private var discoveredModels: [WorkerModelOption] {
         if runtime == "dsh" {
+            let dshModels = refreshedModels ?? self.dshModels
             let metaByName = Dictionary(dshModels.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-            if let existing = entry?.models, !existing.isEmpty {
+            if refreshedModels == nil, let existing = entry?.models, !existing.isEmpty {
                 return existing.map { item in
                     if let efforts = item.reasoning_efforts, !efforts.isEmpty { return item }
                     let meta = metaByName[item.id]
@@ -634,6 +642,27 @@ struct AgentWorkerRuntimeModelsView: View {
                         }
                     }
                     .padding(14)
+                }
+
+                if runtime == "dsh", let client, let nodeID {
+                    ModelSetupLink(client: client, nodeID: nodeID, purpose: .worker, selectEnabled: isRestricted) { requested, model in
+                        guard requested == nodeID, draft.execution_mode == .super else { return }
+                        do {
+                            let updated = try await client.nodeCapabilities(nodeID: requested)
+                            guard updated.node_id == requested, draft.execution_mode == .super else { return }
+                            refreshedModels = updated.models
+                            setupError = nil
+                            if let model, isRestricted, !whitelist.contains(model),
+                               updated.models.contains(where: { $0.name == model }) {
+                                updateModelPolicy(defaultModel: currentModelPolicy?.default_model, allowedModels: whitelist + [model])
+                            }
+                            await onRefreshWorkers?()
+                        } catch { setupError = agentError(error) }
+                    }.disabled(disabled || refreshing).padding(.horizontal, 14)
+                    if let setupError { ErrorNotice(message: setupError) }
+                } else if runtime != "dsh", hasDiscovered, let onRefreshWorkers {
+                    Button(L("刷新可用模型", "Refresh available models")) { Task { await onRefreshWorkers() } }
+                        .disabled(disabled || refreshing).padding(.horizontal, 14)
                 }
 
                 let effectiveSelectedModel = currentModelPolicy?.default_model ?? catalogDefaultModel

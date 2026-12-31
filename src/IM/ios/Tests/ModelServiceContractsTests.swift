@@ -3,6 +3,87 @@ import Testing
 @testable import NanoIM
 
 struct ModelServiceContractsTests {
+    @MainActor @Test func editingAnUpstreamIDPreservesOnlyTheOriginalReference() throws {
+        var raw = try #require(JSONSerialization.jsonObject(with: snapshotData(revision: "r1")) as? [String: Any])
+        raw["usage_revision"] = "usage-1"
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: JSONSerialization.data(withJSONObject: raw))
+        let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
+        state.status = status
+        state.open(status.services.first)
+        state.draft?.models[0].id = "updated"
+        state.draft?.models.append(ModelServiceModel(id: "trial"))
+        let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(state.draft?.payload)) as? [String: Any])
+        let models = try #require(body["models"] as? [[String: Any]])
+        #expect(body["usage_revision"] as? String == "usage-1")
+        #expect(models.first?["original_name"] as? String == "team/research-model")
+        #expect(models.first?["name"] == nil)
+        #expect(models.last?["original_name"] == nil)
+    }
+
+    @MainActor @Test func copyAndServiceRemovalRespectTheDependencySnapshot() throws {
+        let raw = #"""
+        {"revision":"r1","usage_revision":"users","catalog":[],"services":[
+          {"provider":"team","display_name":"Team","source":"custom","native":false,"credential_stored":true,"models":[
+            {"name":"team/main","id":"atlas","usage":[{"agent_id":"alice","display_name":"Alice","role":"main"}]},
+            {"name":"team/review","id":"guard","usage":[{"agent_id":"","display_name":"","role":"system:approval"}]},
+            {"name":"team/default","id":"light","usage":[{"agent_id":"","display_name":"","role":"system:auto_approval"}]}]},
+          {"provider":"local","display_name":"Local","source":"custom","native":false,"credential_stored":true,
+            "models":[{"name":"local/fast","id":"fast"}]}]}
+        """#
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
+        state.status = status
+        let team = try #require(status.services.first)
+        state.open(team)
+        var copy = try #require(state.draft)
+        copy.models[0].id = "trial"
+        copy.keepOriginalAndTryCopy(copy.models[0].editorID)
+        #expect(copy.payload.models?[0].original_name == "team/main")
+        #expect(copy.payload.models?[0].id == "atlas")
+        #expect(copy.payload.models?[1].original_name == nil)
+        #expect(copy.payload.models?[1].id == "trial")
+        #expect(copy.requiredNames.isEmpty)
+
+        state.open(team, removing: true)
+        var removal = try #require(state.draft)
+        #expect(removal.requiredNames == ["team/main", "team/review"])
+        removal.replacements = ["team/main": "local/fast", "team/review": "team/default"]
+        #expect(!removal.replacementsReady(status.services))
+        removal.replacements["team/review"] = "local/fast"
+        #expect(removal.replacementsReady(status.services))
+        #expect(removal.payload.action == .remove)
+        #expect(removal.payload.models == nil)
+        #expect(removal.payload.replacements == [.init(from: "team/main", to: "local/fast"), .init(from: "team/review", to: "local/fast")])
+        state.status?.usage_revision = "changed"
+        #expect(state.conflict)
+    }
+
+    @Test func selectionOnlyChangesTheRequestedModelRole() {
+        let caps = AgentCapabilities(node_id: "studio", models: [.init(name: "primary"), .init(name: "fallback")], skills: [], tools: [], features: [])
+        var draft = AgentDraft()
+        draft.default_model = "primary"
+        draft.collaboration_scope = "owner_only"
+        draft.execution_mode = .native
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh",
+                                                runtime_models: ["dsh": .init(default_model: "sleeping")])
+        let policy = draft.worker_policy
+        let missing = draft.useConfiguredModel("missing", fallback: false, capabilities: caps)
+        #expect(!missing)
+        let repeated = draft.useConfiguredModel("primary", fallback: true, capabilities: caps)
+        #expect(!repeated)
+        let added = draft.useConfiguredModel("fallback", fallback: true, capabilities: caps)
+        #expect(added)
+        #expect(draft.default_model == "primary")
+        #expect(draft.model_fallbacks == ["fallback"])
+        let switched = draft.useConfiguredModel("fallback", fallback: false, capabilities: caps)
+        #expect(switched)
+        #expect(draft.model_fallbacks.isEmpty)
+        #expect(draft.collaboration_scope == "owner_only" && draft.worker_policy == policy)
+        draft.switchMainRuntime(to: "codex")
+        let external = draft.useConfiguredModel("primary", fallback: false, capabilities: caps)
+        #expect(!external)
+    }
+
     @Test func editingSnapshotPreservesModelMetadataAndOmitsBlankStoredKey() throws {
         let status = try snapshot(revision: "original")
         var draft = ModelServiceDraft(service: try #require(status.services.first), revision: status.revision)

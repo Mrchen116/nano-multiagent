@@ -37,6 +37,9 @@ struct TasksView: View {
 
     @State private var quickTitle = ""
     @State private var captureConversationID = ""
+    @State private var newChat = false
+    @State private var chatError: String?
+    @State private var chatRead = UUID()
     @State private var quickSaving = false
     @State private var conversations: [Conversation] = []
     @State private var directory = ContactDirectoryPages(allPages: true)
@@ -62,11 +65,11 @@ struct TasksView: View {
     }
 
     private var writableConversations: [Conversation] {
-        conversations.filter { $0.can_write == true && $0.dissolved_at == nil }
+        conversations.filter(\.isTaskWritable)
     }
 
     private var selectedCaptureChat: Conversation? {
-        writableConversations.first { $0.id == captureConversationID } ?? writableConversations.first
+        writableConversations.first { $0.id == captureConversationID }
     }
 
     private var ownerActors: [ActorRef] {
@@ -99,8 +102,11 @@ struct TasksView: View {
                         .focused($searchFocused)
                         .onAppear { searchFocused = true }
                 }
-                if !writableConversations.isEmpty {
-                    quickCaptureBar
+                quickCaptureBar
+                if let chatError {
+                    CrewdenFeedbackBanner(error: chatError, retryTitle: L("重试", "Retry")) {
+                        Task { await loadConversations() }
+                    }
                 }
                 if scope == "assignee" {
                     Button { choosingOwner = true } label: {
@@ -232,6 +238,13 @@ struct TasksView: View {
                                  })
             }
         }
+        .sheet(isPresented: $newChat) {
+            TaskChatCreation(client: client) { chat in
+                newChat = false
+                captureConversationID = chat.id
+                Task { await loadConversations() }
+            }
+        }
         .sheet(isPresented: $choosingOwner) {
             TaskActorPicker(actors: ownerActors, selectedKey: ownerKey, allowUnassigned: false,
                             context: L("跨目标汇总该主体负责的事项", "Filter tasks owned by this member or agent")) {
@@ -345,7 +358,7 @@ struct TasksView: View {
                         }
                     }
 
-                    if !writableConversations.isEmpty {
+                    Group {
                         Button { creatingGoal = true } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -409,21 +422,23 @@ struct TasksView: View {
     private var quickCaptureBar: some View {
         let canSubmitQuick = !quickSaving && !quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedCaptureChat != nil
         return VStack(alignment: .leading, spacing: 8) {
-            if let chat = selectedCaptureChat {
-                let isPA = chat.category == "agent"
+            if !writableConversations.isEmpty {
+                let chat = selectedCaptureChat
+                let isPA = chat?.category == "agent"
                 HStack(spacing: 6) {
                     Menu {
+                        Button(L("新建聊天", "New conversation"), systemImage: "square.and.pencil") { newChat = true }
                         ForEach(writableConversations) { option in
                             Button {
                                 captureConversationID = option.id
                             } label: {
-                                Label(option.title, systemImage: option.id == chat.id ? "checkmark" : (option.category == "agent" ? "sparkles" : "person.2"))
+                                Label(option.title, systemImage: option.id == chat?.id ? "checkmark" : (option.category == "agent" ? "sparkles" : "person.2"))
                             }
                         }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: isPA ? "sparkles" : "person.2")
-                            Text(chat.title).lineLimit(1)
+                            Text(chat?.title ?? L("请选择聊天", "Choose a conversation")).lineLimit(1)
                             Image(systemName: "chevron.down").font(.caption2)
                         }
                         .font(.caption.weight(.semibold))
@@ -434,6 +449,9 @@ struct TasksView: View {
                     }
                     Spacer(minLength: 0)
                 }
+            } else {
+                Button(L("新建聊天", "New conversation"), systemImage: "square.and.pencil") { newChat = true }
+                    .font(.subheadline.weight(.medium))
             }
 
             HStack(spacing: 8) {
@@ -1035,12 +1053,21 @@ struct TasksView: View {
     }
 
     private func loadConversations() async {
-        if let page: ItemsPage<Conversation> = try? await client.get("/im/v1/conversations") {
+        let id = UUID()
+        chatRead = id
+        do {
+            let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations")
+            guard chatRead == id, !Task.isCancelled else { return }
             conversations = page.items
+            chatError = nil
             if captureConversationID.isEmpty {
-                let writable = page.items.filter { $0.can_write == true && $0.dissolved_at == nil }
-                captureConversationID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
+                captureConversationID = writableConversations.first(where: { $0.category == "agent" })?.id ?? writableConversations.first?.id ?? ""
+            } else if selectedCaptureChat == nil {
+                chatError = L("原聊天暂不可写，请重新选择。", "That conversation is no longer writable. Choose another.")
             }
+        } catch {
+            guard chatRead == id, !Task.isCancelled else { return }
+            chatError = error.localizedDescription
         }
     }
 
@@ -1238,6 +1265,7 @@ struct TasksView: View {
             await load()
         } catch {
             self.mutationError = error.localizedDescription
+            if [403, 404].contains((error as? APIError)?.status ?? 0) { await loadConversations() }
         }
     }
 
@@ -1292,6 +1320,24 @@ struct TasksView: View {
             pushedGraph = GoalRoute(graphID: item.graph_id, scopeID: item.effectiveNodeID)
         } catch {
             self.mutationError = error.localizedDescription
+        }
+    }
+}
+
+extension Conversation {
+    var isTaskWritable: Bool { can_write == true && dissolved_at == nil && is_observer != true && is_member != false }
+}
+
+struct TaskChatCreation: View {
+    let client: IMClient
+    let completed: (Conversation) -> Void
+    @State private var user: AuthUser?
+
+    var body: some View {
+        if let user {
+            NewChatView(client: client, user: user, completed: completed)
+        } else {
+            ProgressView().task { user = await client.session.currentUser() }
         }
     }
 }

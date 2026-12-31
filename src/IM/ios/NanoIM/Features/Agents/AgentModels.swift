@@ -258,6 +258,20 @@ struct AgentDraft: Equatable, Sendable {
         "agent_creation", "agent_management", "node_management"
     ]
 
+    mutating func useConfiguredModel(_ name: String, fallback: Bool, capabilities: AgentCapabilities) -> Bool {
+        guard main_runtime == "dsh", capabilities.models.contains(where: { $0.name == name }) else { return false }
+        let primary = default_model.isEmpty ? capabilities.defaultModel(for: main_runtime) : default_model
+        if fallback {
+            guard primary != name else { return false }
+            if !model_fallbacks.contains(name) { model_fallbacks.append(name) }
+        } else if default_model != name {
+            default_model = name
+            reasoning_effort = ""
+            model_fallbacks.removeAll { $0 == name }
+        }
+        return true
+    }
+
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
         main_runtime = next

@@ -53,7 +53,9 @@ struct AgentCreateView: View {
     @State private var choosingAppearance = false
     @State private var advanced = false
     @State private var openingChat = false
-    init(client: IMClient, nodeID: String? = nil) {
+    private let selectChat: ((Conversation) -> Void)?
+    init(client: IMClient, nodeID: String? = nil, selectChat: ((Conversation) -> Void)? = nil) {
+        self.selectChat = selectChat
         self.client = client; self.nodeID = nodeID
         let initial = AgentDraft()
         _draft = State(initialValue: initial); _initialDraft = State(initialValue: initial)
@@ -100,7 +102,7 @@ struct AgentCreateView: View {
                         AvatarView(id: .created(created), size: 84)
                         Text(created.display_name).font(.title2.bold()).foregroundStyle(NanoTheme.ink)
                         CrewdenStatusPill(text: L("助手已创建", "Assistant created"), tone: .success, dot: .green)
-                        Button(openingChat ? L("正在打开…", "Opening…") : L("开始聊天", "Start chatting")) {
+                        Button(openingChat ? L("正在打开…", "Opening…") : selectChat == nil ? L("开始聊天", "Start chatting") : L("选择此聊天", "Use this conversation")) {
                             Task { await openCreatedChat(created) }
                         }
                         .buttonStyle(.crewdenPrimaryFull)
@@ -232,16 +234,6 @@ struct AgentCreateView: View {
                         }
                         if !selectedNode.isEmpty {
                             CrewdenDivider()
-                            NavigationLink {
-                                ModelServicesView(client: client, nodeID: selectedNode, nodeName: selectedNodeObj?.name)
-                            } label: {
-                                CrewdenNavRow(
-                                    title: L("管理此节点的模型服务", "Manage this node's models"),
-                                    symbol: "square.stack.3d.up",
-                                    tone: .neutral
-                                )
-                            }
-                            .buttonStyle(.plain)
                             if capabilities?.models.isEmpty == true && catalog.ready.isEmpty {
                                 Text(L("还没有可用模型，请先添加模型服务或使用电脑端登录外部 CLI。", "No models are available. Add a model service or sign in to a local CLI on your computer."))
                                     .font(.caption)
@@ -455,6 +447,19 @@ struct AgentCreateView: View {
         }
     }
 
+    private func setupLink(_ purpose: ModelSetupLink.Purpose) -> some View {
+        ModelSetupLink(client: client, nodeID: selectedNode, nodeName: nodes.first { $0.id == selectedNode }?.name, purpose: purpose) { requested, model in
+            guard requested == selectedNode else { return }
+            await loadCapabilities()
+            guard requested == selectedNode, nodeOnline, let capabilities, let model else { return }
+            if !draft.useConfiguredModel(model, fallback: purpose == .fallback, capabilities: capabilities) {
+                catalogError = L("请从最新列表选择有效的模型，主模型和备用模型不能重复。", "Choose an available model. Primary and fallback models must be distinct.")
+            }
+        }
+        .disabled(!nodeOnline || busy)
+        .padding(.horizontal, 14)
+    }
+
     private var createModelAndEngineSection: some View {
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
@@ -470,7 +475,8 @@ struct AgentCreateView: View {
             Text(L("主引擎与你对话，理解需求并安排工作。", "The main engine chats with you and plans the work."))
                 .font(.caption).foregroundStyle(NanoTheme.muted).padding(14)
             if capabilities != nil {
-                RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
+                RuntimePicker(catalog: catalog, runtime: draft.main_runtime, client: client, nodeID: selectedNode,
+                              refresh: { await loadCapabilities() },
                               computer: nodes.first { $0.id == selectedNode }?.name ?? selectedNode) {
                     draft.switchMainRuntime(to: $0)
                     if let capabilities { draft.revalidateModel(in: capabilities) }
@@ -511,6 +517,7 @@ struct AgentCreateView: View {
             .buttonStyle(.plain)
             .disabled(capabilities == nil)
 
+            if !isExternalCli { setupLink(.primary) }
             CrewdenDivider()
 
             if reasoning?.kind == "selectable" {
@@ -581,6 +588,7 @@ struct AgentCreateView: View {
                                 .background(NanoTheme.softAccent, in: Capsule())
                         }
                         .disabled(capabilities == nil || candidates.isEmpty)
+                        setupLink(.fallback)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
@@ -609,8 +617,10 @@ struct AgentCreateView: View {
         do {
             let user = await client.session.currentUser()
             guard let user else { return }
-            let body: [String: JSONValue] = ["title": .string(agent.display_name), "type": .string("direct"), "participants": .array([.object(["type": .string("user"), "id": .string(user.id)]), .object(["type": .string("agent"), "id": .string(agent.agent_id)])])]
-            let result: AgentChatCreated = try await client.send("/im/v1/conversations", body: body)
+            let result = try await client.createConversation(title: agent.display_name, type: "direct",
+                participants: [ActorRef(type: "agent", id: agent.agent_id)], userID: user.id)
+            guard await client.session.currentUser()?.id == user.id else { return }
+            if let selectChat { selectChat(result); return }
             dismiss()
             openURL(client.baseURL.appendingPathComponent("chat").appendingPathComponent(result.id))
         } catch { self.error = agentError(error) }
@@ -619,7 +629,7 @@ struct AgentCreateView: View {
         capabilityToast = nil
         guard let capabilities else { return }
         if let block = draft.changeCapabilities(actions, capabilities: capabilities).first {
-            capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+            capabilityToast = .blocked(block, client: client, draft: $draft, capabilities: capabilities, change: changeCapabilities)
         } else {
             selectionEdited = true
             if draft.work_mode == "global", let toggle = actions.last(where: { $0.kind == "feature" && $0.name == "proactive_planning" }) {

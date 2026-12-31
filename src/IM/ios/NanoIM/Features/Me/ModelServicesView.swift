@@ -87,28 +87,35 @@ struct ModelServicesView: View {
     let nodeID: String
     let settingsNode: SettingsNode?
     @State private var state: ModelServicesState
-    @State private var removing: ModelService?
-    @State private var removalRevision = ""
+    @Environment(\.dismiss) private var dismiss
+    private let purpose: ModelSetupLink.Purpose?
+    private let onUse: ((String) -> Void)?
     @State private var confirmLeave = false
     @Environment(\.scenePhase) private var scenePhase
 
     private let onVerified: ((String) -> Void)?
 
-    init(client: IMClient, nodeID: String, nodeName: String? = nil, settingsNode: SettingsNode? = nil, onVerified: ((String) -> Void)? = nil) {
+    init(client: IMClient, nodeID: String, nodeName: String? = nil, settingsNode: SettingsNode? = nil, onVerified: ((String) -> Void)? = nil,
+         purpose: ModelSetupLink.Purpose? = nil, onUse: ((String) -> Void)? = nil) {
+        self.purpose = purpose; self.onUse = onUse
         self.onVerified = onVerified
         self.client = client; self.nodeID = nodeID; self.settingsNode = settingsNode
         _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
 
     private var saveTitle: String {
-        state.draft?.provider == nil ? L("测试并保存", "Test and save") : L("保存修改", "Save changes")
+        if state.draft?.removingService == true { return L("确认移除", "Confirm removal") }
+        return state.draft?.provider == nil ? L("测试并保存", "Test and save") : L("保存修改", "Save changes")
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             CrewdenFormPage {
-                if state.draft != nil {
-                    editor
+                if let draft = state.draft {
+                    if draft.removingService || !draft.removedModels.isEmpty {
+                        VStack(spacing: 12) { impact(draft) }.id("model-impact")
+                    }
+                    if !draft.removingService { editor }
                     feedback.id("model-feedback")
                     if state.conflict { conflictReview }
                 } else {
@@ -118,19 +125,24 @@ struct ModelServicesView: View {
             } footer: {
                 if state.draft != nil && state.dirty && !state.pending && !state.conflict {
                     VStack(spacing: 0) {
-                        Text(state.draft?.provider == nil ? L("试答所选模型可能使用少量额度。", "Testing selected models may use a small amount of credit.") : L("改名不试答。修改模型只测改动项，改连接测试全部，试答可能使用少量额度。", "Renaming skips testing. Only changed models are tested unless connection settings change. Tests may use a small amount of credit."))
+                        if state.draft?.removingService != true {
+                            Text(state.draft?.provider == nil ? L("试答所选模型可能使用少量额度。", "Testing selected models may use a small amount of credit.") : L("改名不试答。修改模型只测改动项，改连接测试全部，试答可能使用少量额度。", "Renaming skips testing. Only changed models are tested unless connection settings change. Tests may use a small amount of credit."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).padding(.vertical, 6)
+                        }
                         CrewdenSaveBar(
                             dirty: true,
-                            canSave: state.canWrite,
+                            canSave: state.canWrite && state.draft?.replacementsReady(state.status?.services ?? []) == true,
                             busy: state.busy || state.pending,
                             saveTitle: saveTitle,
                             busyTitle: L("保存中…", "Saving…"),
-                            onDiscard: { confirmLeave = true },
+                            onDiscard: { leaveEditor() },
                             onSave: { Task { await state.save() } }
                         )
                     }.background(NanoTheme.surface)
                 }
+            }
+            .onChange(of: state.draft?.removedModels.map(\.editorID)) { old, next in
+                if (next?.count ?? 0) > (old?.count ?? 0) { proxy.scrollTo("model-impact", anchor: .top) }
             }
             .onChange(of: state.verifying) { if state.verifying { proxy.scrollTo("model-feedback", anchor: .top) } }
             .onChange(of: state.verifiedSetupID) { _, value in if let value { onVerified?(value) } }
@@ -142,22 +154,23 @@ struct ModelServicesView: View {
             state.cancelVerification()
             state.cancelDiscovery()
         }
-        .navigationTitle(state.draft == nil ? L("模型服务", "Model services") : state.draft?.provider == nil ? L("添加模型服务", "Add model service") : L("编辑模型服务", "Edit model service"))
+        .interactiveDismissDisabled(state.dirty || state.pending || state.busy)
+        .navigationTitle(state.draft?.removingService == true ? L("移除模型服务", "Remove model service") : state.draft == nil ? L("模型服务", "Model services") : state.draft?.provider == nil ? L("添加模型服务", "Add model service") : L("编辑模型服务", "Edit model service"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(state.draft != nil)
         .toolbar {
             if state.draft != nil {
                 ToolbarItem(placement: .navigation) {
                     Button(L("模型服务", "Services"), systemImage: "chevron.left") {
-                        if state.dirty || state.pending || state.busy { confirmLeave = true } else { state.closeEditor() }
+                        leaveEditor()
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(state.busy || state.pending ? L("保存中…", "Saving…") : saveTitle) {
-                        Task { await state.save() }
-                    }.fontWeight(.semibold).disabled(!state.canWrite || state.conflict || !state.dirty)
-                }
             } else {
+                if let purpose {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(purpose == .approval ? L("返回审核设置", "Back to review settings") : L("返回助手", "Back to assistant")) { dismiss() }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("添加服务", "Add service"), systemImage: "plus") { state.open() }
                         .disabled(!state.canWrite)
@@ -174,24 +187,6 @@ struct ModelServicesView: View {
                 Text(L("节点上的验证可能继续。返回列表后仍需重读结果，不能立即再次保存。", "Verification may continue on the node. Reload its result before saving again."))
             }
         }
-        .confirmationDialog(L("移除模型服务？", "Remove model service?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            if let service = removing {
-                Button(L("移除 \(service.display_name)", "Remove \(service.display_name)"), role: .destructive) {
-                    let revision = removalRevision
-                    Task { await state.remove(service, revision: revision) }
-                    removing = nil
-                }
-            }
-            Button(L("保留服务", "Keep service"), role: .cancel) { removing = nil }
-        } message: {
-            if (state.status?.services.count ?? 0) <= 1 {
-                Text(L("这是该节点上最后一个模型服务。移除后，现有外部助手仍可继续使用，但对外协作与电脑操作将不再运行额外的 AI 安全把关（基础权限与公开范围设置仍正常生效）。在用模型需先为对应助手更换。", "This is the last model service on this node. External assistants keep working after removal, but extra AI safety checks for team chats and computer actions will turn off (your regular permissions and visibility settings still apply). Switch any assistants using its models first."))
-            } else {
-                Text(removing?.provider == "openai-codex"
-                    ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
-                    : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
-            }
-        }
         .task(id: scenePhase) { if scenePhase == .active { await state.load() } }
         .task(id: state.shouldPoll && scenePhase == .active) {
             guard state.shouldPoll, scenePhase == .active else { return }
@@ -201,6 +196,60 @@ struct ModelServicesView: View {
             }
         }
         .refreshable { await state.load() }
+    }
+
+    private func leaveEditor() {
+        if state.dirty && state.draft?.removingService != true || state.pending || state.busy {
+            confirmLeave = true
+        } else {
+            state.closeEditor()
+        }
+    }
+
+    @ViewBuilder private func impact(_ draft: ModelServiceDraft) -> some View {
+        if draft.removingService {
+            CrewdenSection {
+                CrewdenRow(draft.display_name,
+                           subtitle: draft.provider == "openai-codex"
+                            ? L("仅移除模型路由，保留订阅授权。", "Removes model routes and keeps subscription authorization.")
+                            : L("服务和密钥会从这台电脑移除。", "The service and key will be removed from this computer."),
+                           symbol: "trash", tone: .warm)
+                if (state.status?.services.count ?? 0) <= 1 {
+                    Text(L("这是最后一个模型服务。移除后，外部助手仍可使用，但对外协作和电脑操作将失去额外的 AI 安全把关。基础权限与公开范围不变。", "Removing the last service turns off extra AI safety checks for team chats and computer actions. External assistants, permissions and visibility settings are unaffected."))
+                        .font(.footnote).foregroundStyle(NanoTheme.warmText).padding(14)
+                }
+            }
+        }
+        let targets = draft.replacementOptions(state.status?.services ?? [])
+        ForEach(draft.removedModels, id: \.editorID) { removed in
+            if let name = removed.name {
+                CrewdenSection {
+                    ModelUsageView(model: removed, title: L("移除 ", "Remove ") + removed.id)
+                    if draft.requiredNames.contains(name) {
+                        if targets.isEmpty {
+                            Text(L("没有可替代的模型。请保留此项，先添加另一个模型。", "Keep this model and add another before removing it."))
+                                .font(.footnote).foregroundStyle(NanoTheme.warmText).padding(14)
+                        } else {
+                            Picker(L("改用", "Replace with"), selection: Binding(
+                                get: { state.draft?.replacements[name] ?? "" },
+                                set: { state.draft?.replacements[name] = $0 }
+                            )) {
+                                Text(L("选择保留的模型", "Choose a retained model")).tag("")
+                                ForEach(targets, id: \.editorID) { target in
+                                    if let key = target.name { Text(key.hasSuffix("/" + target.id) ? key : "\(key) · \(target.id)").tag(key) }
+                                }
+                            }.pickerStyle(.menu).padding(.horizontal, 14)
+                        }
+                    }
+                    if !draft.removingService {
+                        Button(L("保留此模型", "Keep this model")) {
+                            state.draft?.models.append(removed)
+                            state.draft?.replacements[name] = nil
+                        }.padding(14)
+                    }
+                }.disabled(state.pending || state.busy)
+            }
+        }
     }
 
     @ViewBuilder private var serviceList: some View {
@@ -283,6 +332,11 @@ struct ModelServicesView: View {
                                         }
                                     }
                                     Spacer(minLength: 4)
+                                    if let onUse, let purpose, let name = model.name {
+                                        Button(purpose.title) { onUse(name); dismiss() }
+                                            .buttonStyle(.crewdenChip)
+                                            .disabled(!state.canWrite)
+                                    }
                                     if isGuardrailModel {
                                         CrewdenStatusPill(text: L("✓ 安全审核", "✓ Safety review"), tone: .success)
                                     }
@@ -303,7 +357,7 @@ struct ModelServicesView: View {
                         }
                         Spacer()
                         Button(L("移除服务", "Remove service"), role: .destructive) {
-                            state.clearFeedback(); removalRevision = status.revision; removing = service
+                            state.open(service, removing: true)
                         }
                         .buttonStyle(.crewdenDestructive)
                         .disabled(!state.canWrite)
@@ -528,8 +582,10 @@ private struct ModelServiceEditorFields: View {
             if draft.provider == nil {
                 Menu {
                     Picker(L("连接方式", "Connection type"), selection: Binding(get: { draft.source }, set: { source in
+                        let usage = draft.usageRevision
                         if let item = catalog.first(where: { $0.provider == source }) { draft = .init(catalog: item, revision: draft.revision) }
                         else { draft = .init(revision: draft.revision) }
+                        draft.usageRevision = usage
                     })) {
                         Text(L("自定义 API", "Custom API")).tag("custom")
                         ForEach(catalog) { item in Text(item.display_name).tag(item.provider) }
@@ -626,13 +682,25 @@ private struct ModelServiceEditorFields: View {
                     get: { model.id },
                     set: { model.editID($0, catalog: provider) }
                 ), monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
+                if let name = model.name, let old = draft.originals.first(where: { $0.name == name }) {
+                    let changed = old.id != model.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !old.usage.isEmpty {
+                        ModelUsageView(model: old, title: changed ? "\(old.id) → \(model.id)" : L("使用情况", "Usage"))
+                    }
+                    if changed && draft.usageRevision != nil {
+                        Button(L("保留原模型，另加一份", "Keep original and add separately")) {
+                            draft.keepOriginalAndTryCopy(model.editorID)
+                        }.font(.footnote).padding(12)
+                    }
+                }
                 if let provider, !provider.models.isEmpty {
                     CrewdenDivider()
                     Menu {
                         ForEach(provider.models) { catalogModel in
                             Button(catalogModel.name.map { "\($0) · \(catalogModel.id)" } ?? catalogModel.id) {
                                 let rowID = model.editorID
-                                model = catalogModel.draft; model.editorID = rowID
+                                let name = model.name
+                                model = catalogModel.draft; model.editorID = rowID; model.name = name
                             }
                         }
                     } label: {
@@ -946,5 +1014,71 @@ private func modelServiceProtocolName(_ value: String?) -> String {
     case "anthropic-messages": return "Anthropic Messages"
     case "google-generative-ai": return "Gemini API"
     default: return value ?? L("服务商默认协议", "Provider default protocol")
+    }
+}
+
+private struct ModelUsageView: View {
+    let model: ModelServiceModel
+    let title: String
+
+    var body: some View {
+        let count = Set(model.usage.map(\.agent_id).filter { !$0.isEmpty }).count
+        DisclosureGroup {
+            ForEach(Array(model.usage.enumerated()), id: \.offset) { _, item in
+                Text(item.agent_id.isEmpty ? item.roleLabel : item.display_name + " · " + item.roleLabel)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: {
+            Text(title + (count > 0 ? L(" · \(count) 位助手", " · \(count) assistants") : " · " + model.usage.map(\.roleLabel).joined(separator: " / ")))
+                .fontWeight(.medium)
+        }
+        .font(.footnote).padding(14)
+    }
+}
+
+/// Keep the chooser mounted while editing the computer's independent configuration.
+struct ModelSetupLink: View {
+    enum Purpose: String {
+        case primary, fallback, worker, approval, builtIn
+        var title: String {
+            switch self {
+            case .primary: L("用作主模型", "Use as primary")
+            case .fallback: L("添加到备用", "Add fallback")
+            case .worker: L("允许此模型", "Allow model")
+            case .approval: L("用作审核模型", "Use for review")
+            case .builtIn: L("配置内置引擎", "Configure built-in engine")
+            }
+        }
+    }
+    let client: IMClient
+    let nodeID: String
+    var nodeName: String?
+    let purpose: Purpose
+    var onVerified: ((String) -> Void)? = nil
+    var selectEnabled = true
+    let returned: (String, String?) async -> Void
+    @State private var presented = false
+    @State private var chosen: String?
+
+    var body: some View {
+        Button {
+            chosen = nil
+            presented = true
+        } label: {
+            Label(purpose == .builtIn ? purpose.title : L("添加或管理模型", "Add or manage models"), systemImage: "plus.circle")
+                .font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.accent)
+                .frame(minHeight: 40)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("setup." + purpose.rawValue)
+        .sheet(isPresented: $presented, onDismiss: {
+            let name = chosen
+            Task { await returned(nodeID, name) }
+        }) {
+            NavigationStack {
+                ModelServicesView(client: client, nodeID: nodeID, nodeName: nodeName, onVerified: onVerified,
+                                  purpose: purpose, onUse: selectEnabled ? { chosen = $0 } : nil)
+            }
+        }
     }
 }
