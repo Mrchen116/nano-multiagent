@@ -10,7 +10,7 @@ export const SendToChat = defineAction({
 
 export const ComposeMessage = defineAction({
   name: 'ComposeMessage',
-  description: 'Adopt text into the signed-in user’s composer for an explicit Nano IM conversation id. Does not send or ask an Agent.',
+  description: 'Adopt text into the signed-in user’s composer for an explicit Crewden IM conversation id. Does not send or ask an Agent.',
   params: z.object({target: z.string(), text: z.string()}),
 });
 

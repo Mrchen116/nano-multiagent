@@ -44,6 +44,7 @@ it('queries real owner-scoped options and creates one durable independently usab
   const options=await f.call({action:'options'});
   expect(options).toMatchObject({node_id:'n',recommended_node_id:'n',capabilities:{platform_default_model:'model'}});
   expect(options.configuration_fields).toHaveProperty('initial_role');
+  expect(options.configuration_fields.execution_mode).toContain('Crewden background Workers');
   expect(options.configuration_fields).not.toHaveProperty('approval_mode');
   expect(options.defaults).not.toHaveProperty('approval_mode');
   // The PA-facing recommendation must match the creation default users get.

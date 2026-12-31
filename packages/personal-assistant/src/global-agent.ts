@@ -2135,8 +2135,8 @@ export class GlobalAgent {
     const info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
     const isExternalChannel = info?.channel === 'feishu' || info?.channel === 'wechat' || info?.channel === 'external' || targetBase.startsWith('external:');
     const allowsExternalImages = (info?.channel === 'wechat' || info?.channel === 'feishu') && info?.type === 'direct' && !filePaths?.length && !!this.options.stageExternalImage;
-    if((replyTo || inThread) && info?.channel && info.channel!=='web')throw new Error('Quoted replies and topics require a Nano IM destination');
-    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalImages))) throw new Error('Local attachments require a writable Nano IM conversation');
+    if((replyTo || inThread) && info?.channel && info.channel!=='web')throw new Error('Quoted replies and topics require a Crewden IM destination');
+    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalImages))) throw new Error('Local attachments require a writable Crewden IM conversation');
     let outboundText = text;
     if (isExternalChannel && taskCards?.length) {
       outboundText = await externalTaskCardText(this.options, binding.agentId, text, taskCards);
@@ -2839,7 +2839,7 @@ export class GlobalAgent {
       return {
         ok: false,
         code: 'external_channel_not_delegable',
-        message: 'External channels (Feishu/WeChat) do not support Nano IM thread delegation.',
+        message: 'External channels (Feishu/WeChat) do not support Crewden IM thread delegation.',
       };
     }
     let conversationId = base.startsWith('conversation:') ? base.slice(13) : base;
@@ -2852,7 +2852,7 @@ export class GlobalAgent {
       return {
         ok: false,
         code: 'external_channel_not_delegable',
-        message: 'Thread delegation is only supported on Nano IM web conversations.',
+        message: 'Thread delegation is only supported on Crewden IM web conversations.',
       };
     }
     if (config.personal && conversationId !== config.personal.conversationId) {

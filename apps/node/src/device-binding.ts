@@ -173,7 +173,7 @@ export async function bindDevice(
       if (bindingUrl.origin !== base.origin || bindingUrl.username || bindingUrl.password || !['http:', 'https:'].includes(bindingUrl.protocol))
         throw new Error("The device confirmation link belongs to a different IM service");
       options.report(
-        "Open this link and confirm your Nano account:\n" +
+        "Open this link and confirm your Crewden account:\n" +
           operation.bind_url,
       );
       await options.open(bindingUrl.href);

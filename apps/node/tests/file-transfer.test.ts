@@ -166,7 +166,7 @@ it('streams authorized attachments to managed workspace dir, sanitizes traversal
       attachmentId: 'a_ext001',
       url: 'https://evil.example/file.zip',
       signal,
-    })).rejects.toThrow('Only native Nano IM attachments');
+    })).rejects.toThrow('Only native Crewden IM attachments');
 
     // Surfaces revoked access errors cleanly.
     mode = 'forbidden';

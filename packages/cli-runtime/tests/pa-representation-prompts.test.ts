@@ -112,6 +112,7 @@ describe('buildCliMainSystemPrompt role separation and bound administrator owner
       ownerRef: 'u_owner_short',
       ownerId: 'u_owner_1',
     });
+    expect(built.prompt).toContain('Product: Crewden');
     expect(countOccurrences(built.prompt, PA_RECEIVER_REPRESENTATION_NOTE)).toBe(1);
     expect(countOccurrences(built.prompt, PA_REPRESENTATION_RULE)).toBe(0);
     expect(built.prompt).not.toContain('Your bound administrator (owner) user reference is');

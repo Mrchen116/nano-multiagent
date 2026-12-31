@@ -3,7 +3,7 @@
 - **官方形态**：美团官方维护的跑腿客户端 Skill/CLI 仓库 `https://github.com/meituan/MT-Paotui-For-Client`（内置 `pt-passport` 离线安装包、`run.sh` / `paotui.js` 与官方 `SKILL.md`）。
 - **明确适用范围**：**仅覆盖美团跑腿**（帮取送、帮买、帮取号/排队/搬装/扔杂物等官方跑腿服务的费用预览与发单/支付跳转流程）。
 - **严禁越界**：**绝不将本入口冒充为通用美团外卖或大众点评检索**；若用户要求点外卖或查大众点评，必须如实说明未接入且仅覆盖美团跑腿。
-- **安装落点**：官方仓库统一克隆至共享工具目录 `<sharedToolsDir>/MT-Paotui-For-Client`（即运行时上下文给出的 `Shared ecosystem tools directory`，默认 `~/.nanoassistant/tools/MT-Paotui-For-Client`），**不再直接克隆到 `$HOME/MT-Paotui-For-Client` 或写入工作目录**；同时兼容复用老环境中既有的 `$HOME/MT-Paotui-For-Client`。
+- **安装落点**：官方仓库统一克隆至共享工具目录 `<sharedToolsDir>/MT-Paotui-For-Client`（即运行时上下文给出的 `Shared ecosystem tools directory`），**不再直接克隆到 `$HOME/MT-Paotui-For-Client` 或写入工作目录**；同时兼容复用老环境中既有的 `$HOME/MT-Paotui-For-Client`。
 
 ## 1. 最小只读环境探测（第一步）
 

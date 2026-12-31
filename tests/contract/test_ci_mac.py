@@ -300,6 +300,10 @@ def test_mac_sensitive_sources(path):
         ("apps/node/src/chat.ts", True, ("false", "true", "true")),
         ("apps/node/src/chat.ts", False, ("false", "true", "true")),
         ("apps/desktop/src/app.rs", True, ("false", "true", "true")),
+        (".github/pull_request_template.md", True, ("false", "true", "true")),
+        (".github/ISSUE_TEMPLATE/config.yml", True, ("false", "true", "true")),
+        (".github/workflows/ci.yml", True, ("false", "true", "false")),
+        (".github/scripts/mini-wait.sh", True, ("false", "true", "false")),
         ("scripts/mini_ios/worker.py", True, ("false", "true", "false")),
     ],
 )

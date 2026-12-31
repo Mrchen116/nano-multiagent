@@ -79,13 +79,14 @@ CI 仍运行 Web 组件、Chromium 和 iOS 测试。创建与助手设置还触�
 
 ### 随包内置 Skill 同步
 
-产品随包内置 Skills 位于 [`packages/personal-assistant/assets/skills/`](../../packages/personal-assistant/assets/skills/)，属于模型与用户可见的产品契约面。设计阶段须识别本次改动是否影响随包内置 Skills，收尾前完成同步并在审查中核对：
+产品随包内置 Skills 分布在 [PA 专属目录](../../packages/personal-assistant/assets/personal-skills/) 和 [`packages/personal-assistant/assets/skills/`](../../packages/personal-assistant/assets/skills/)，属于模型与用户可见的产品契约面。设计阶段须识别本次改动是否影响随包内置 Skills，收尾前完成同步并在审查中核对：
 
-- **必须核对的触发条件**：变更新增、重命名、移除或改变了用户/Agent 可见的工具参数、Feature 依赖、配置项、工作模式、协作/权限边界、外部渠道或主动机制。
+- **必须核对的触发条件**：变更新增、重命名、移除或改变了产品名称、角色称谓、操作入口、用户/Agent 可见的工具参数、Feature 依赖、配置项、工作模式、协作/权限边界、外部渠道或主动机制。
 - **核对范围**：
   - 对应专项 Skill（如 `nano-agent-creation`、`nano-memory`、`nano-ongoing-work`、`nano-plugin-development`、`nano-proactive-care`、`nano-role-agreement`、`nano-computer-use` 等）是否与最新工具 schema、运行边界及提示分工一致；
   - 跨功能产品手册 [`nanoassistant-docs`](../../packages/personal-assistant/assets/skills/nanoassistant-docs/SKILL.md) 及其受影响 `references/*.md` 是否需要同步，避免保留已下线概念或过时配置指引；
-  - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成（由前端 `pretest` 的 `check:interactive-assets` 自动防漂移，不手改生成产物）。
+  - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成。先运行 `pnpm exec tsx scripts/generate-interactive-ui.ts`。若共享目录产物变化，再运行 `pnpm exec tsx scripts/generate-ios-interactive.ts`，同时核对前端 `check:interactive-assets` 与仓库根 `pnpm check:ios-runtime`。不手改生成产物。
+- **交付证据**：触发上述条件时，在 unit 审查结果中记录一个受影响的用户问题、当前实现或契约依据、已更新的输入和验证结果。若无需改动，指出已有文本如何覆盖。沿主引擎（DSH 与外部 CLI）、工具说明、Skill 发现描述和按需读取的正文核对，区分产品名和技术标识。涉及生成或分平台内容时检查同步到临时目录的实际版本。回归入口见 [随包同步测试](../../packages/personal-assistant/tests/sync-builtin-skills.test.ts)。
 - **审查归属**：涉及随包内置 Skill 内容修改时，按 [Nano Agent Context Engineering](agent-context-engineering.md) 在本次审查安排中纳入 `agent-context-review`（可与代码审查合并）。
 
 ### 离线评测底座同步

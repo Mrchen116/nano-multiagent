@@ -5,11 +5,11 @@ description: "Use when writing, testing, proposing, or debugging a custom node-h
 
 # Custom Node-Hosted Local Event Sources
 
-Use this guide when the owner asks you to build a proactive event listener for an external product, device SDK, or local API that is not built into Nano.
+Use this guide when the owner asks you to build a proactive event listener for an external product, device SDK, or local API that is not built into Crewden.
 
 ## 1. Architecture & Responsibility Boundary
 
-- Your listener runs as a **supervised child process** managed by the Nano node (`shell: false`, isolated from the Agent runtime).
+- Your listener runs as a **supervised child process** managed by the Crewden node (`shell: false`, isolated from the Agent runtime).
 - **Your script owns domain filtering, source-side deduplication, and delivery classification.** Before writing code, classify the external system into one of two archetypes:
   1. **Stateful systems that already have live query tools (MCP / Skill / CLI)** — e.g. Gmail, Calendar, Feishu, GitHub, Linear:
      - Role of the event source = **Doorbell**, not a mirror database.
@@ -20,7 +20,7 @@ Use this guide when the owner asks you to build a proactive event listener for a
   2. **Push-only, ephemeral, or streaming sources without a history query API or MCP** — e.g. webhooks, IoT/smart-home sensors, local logs, price/metric alerts, lightweight custom scripts:
      - Role of `silent_inbox` = **Local answering machine / buffer** (once missed, there is no upstream MCP to query back).
      - Ignore pure noise; emit `delivery: "silent_inbox"` for routine updates the owner may ask about later or digest via a dedicated scheduled job; emit `delivery: "immediate_wake"` for urgent anomalies or script-aggregated batches.
-- The Nano node handles process supervision, restart recovery, backoff, idempotent ingestion, and security boundaries.
+- The Crewden node handles process supervision, restart recovery, backoff, idempotent ingestion, and security boundaries.
 - **Handle transient upstream jitter inside your script**: catch temporary network disconnects, HTTP timeouts, 429 rate limits, and 5xx glitches with bounded exponential backoff + retry instead of crashing out or emitting `{"type":"error",...}` on a single momentary blip. Only crash or emit `type: "error"` when a fault persists or genuinely prevents polling—the node intentionally surfaces real script crashes/errors directly back to you so you can harden your script or recognize upstream instability.
 
 ## 2. Batching & Digest Patterns (Choosing Between `schedule_create` vs Source Aggregation)

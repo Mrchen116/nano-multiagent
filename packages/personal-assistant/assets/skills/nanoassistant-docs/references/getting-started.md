@@ -24,43 +24,10 @@
 
 ### 1. 准备环境和 Gateway 配置
 
-项目要求 Node.js 24.22.1 LTS（`package.json` `engines` 为 `^24.22.1 || ^26.12.1`）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。默认 Gateway 配置位于 `~/.nanoassistant/config.yaml`。最小结构如下：
+项目要求 Node.js 24.22.1 LTS（`package.json` `engines` 为 `^24.22.1 || ^26.12.1`）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。首次接入可用下方的 `setup` 自动生成空节点配置，无需预先手写助手、渠道或模型清单。
 
-```yaml
-node:
-  node_id: my-macbook
-
-agents:
-  - agent_id: assistant
-    title: My Assistant
-
-channels:
-  - name: web_relay
-    enabled: true
-
-im_service:
-  url: http://127.0.0.1:8011
-
-gateway:
-  autostart: true
-  environment:
-    SEARXNG_URL: http://127.0.0.1:8888
-
-llm:
-  default_model: <model-id>
-  providers:
-    - name: anthropic
-      base_url: <anthropic-compatible-base-url>
-      models:
-        - name: <model-id>
-```
-
-关键约束：
-
-- 使用内置 `dsh` 引擎时 `llm` 必填且 `llm.default_model` 必须登记在某个 `llm.providers[].models[]` 中；若仅使用外部 CLI / 自定义 ACP 引擎，`llm` 可省略（零 API 可直接启动，之后随时补配任意轻量 LLM API 即可为整个节点开启独立 AI 安全审核，无需更换外部引擎）。
-- provider 使用 `anthropic` 或 `openai_compat`，并与上游协议匹配。
-- 配置 `im_service` 时启用内置 `web_relay`。
-- 省略 `agents[].workspace_root` 时，默认使用 `~/.nanoassistant/workspaces/<agent_id>/` 并自动创建。
+- 使用内置 `dsh` 引擎前须配置可用的 LLM API，所选模型须在节点服务商目录中。若仅使用外部 CLI / 自定义 ACP 引擎，`llm` 可省略。之后补配 LLM API 可为整个节点开启独立 AI 安全审核。
+- 默认工作区在节点数据目录的 `workspaces/<agent_id>/` 下，节点可通过 `node.workspace_base` 指定其他基目录。
 - 配置、密钥、状态文件和日志属于本机运行数据，不应作为普通项目文件分享。
 
 ### 2. 启动 IM
@@ -82,23 +49,28 @@ pnpm im --host 0.0.0.0 --port 8011
 
 ### 3. 启动 Gateway
 
-```bash
-pnpm pa
-```
-
-常用生命周期命令：
+首次接入自部署 IM 时，用实际 IM 地址替换示例值。以下命令会为该服务创建或复用连接，启动节点并按需引导绑定：
 
 ```bash
-pnpm pa stop
-pnpm pa restart
-pnpm pa --foreground
+pnpm pa setup --im-service-url http://127.0.0.1:8011
 ```
 
-使用非默认配置时，start、stop、restart、pair 都传同一 `--config /absolute/path/to/config.yaml`。`--im-service-url` 覆盖连接的 IM 地址；`--auto-bind` 用于自动化，日常使用通过浏览器确认绑定，或使用本机托管团队签发的 10 分钟一次性节点配对码执行单命令自举绑定并启动后台节点：
+若本机托管团队已签发 10 分钟一次性节点配对码，也可直接使用配对命令：
 
 ```bash
 pnpm pa pair --im-service-url <im-origin> --pairing-code <CRWD-XXXX-XXXX-XXXX>
 ```
+
+`setup` 和 `pair` 默认按服务地址隔离配置，通常位于 `~/.nanoassistant/connections/<origin-hash>/config.yaml`。以实际配置路径为准，后续状态查询或启停传同一绝对路径：
+
+```bash
+pnpm pa status --config <config-path>
+pnpm pa stop --config <config-path>
+pnpm pa start --config <config-path>
+pnpm pa restart --config <config-path>
+```
+
+直接运行 `pnpm pa` 等同于启动已有配置的节点，不传 `--config` 时读取 `~/.nanoassistant/config.yaml`。同一配置只启动一个实例，前台排障可在停止后使用 `pnpm pa --foreground --config <config-path>`。
 
 macOS 默认使用当前用户的 LaunchAgent，登录后启动并在异常退出时恢复；`gateway.autostart: false` 改用普通后台进程。配置变更在停止状态的下一次启动或 `restart` 时应用。人工 `stop` 只暂停当前登录期间的服务，配置仍开启时下次登录会恢复；`--foreground` 不修改自启设置。
 
@@ -106,7 +78,9 @@ macOS 默认使用当前用户的 LaunchAgent，登录后启动并在异常退�
 
 ### 4. 绑定并聊天
 
+当前连接的节点数据根（`<nodeDataRoot>`）由配置 `gateway.environment.NANO_OWNER_CONFIG_ROOT` 指定，其次取同名环境变量，均未设置时才回退到 `~/.nanoassistant/`。新建连接通常使用该连接的配置目录。Agent Home（`<agentHome>`）位于 `<nodeDataRoot>/agents/<agentId>/`，核对路径时优先使用宿主提供的实际值。
+
 - 首次连接未绑定节点时，按终端显示的链接打开绑定页，并在本机终端确认设备及 Agent 移交。
-- 节点已绑定且 online 后，打开 `/chat` 发送消息；首次与 PA 或全局助手私聊时，可在对话中顺便商定长期职责（保存于 `~/.nanoassistant/agents/<agentId>/ROLE.md`），也可先直接交办第一件具体任务。
+- 节点已绑定且 online 后，若是空节点，先按引导连接模型服务或选择已就绪的外部引擎并创建助手。打开 `/chat` 发送消息；首次与 PA 或全局助手私聊时，可在对话中顺便商定长期职责（保存于 `<agentHome>/ROLE.md`），也可先直接交办第一件具体任务。
 - 输入区显示 `Chat unavailable` 时，按卡片提示先完成绑定或恢复 Gateway online。
 - 发送瞬间节点失效时，客户端保留草稿并显示失败，不要求重新输入。

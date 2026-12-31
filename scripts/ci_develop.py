@@ -8,7 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from scripts import ci_change_scope as scope
-from scripts.ci_mac import CI_PATHS
+from scripts.mini_ios.ci_paths import protected
 
 WORKFLOW = "actions/workflows/ci.yml/runs"
 TOOLING = "Documentation, parity and Python tooling"
@@ -327,7 +327,7 @@ def plan(base, head):
                     )
                     paths += delta
                     packages += extra
-            safe &= not any(p.startswith(CI_PATHS) for p in paths)
+            safe &= not any(protected(p) for p in paths)
             needed = required(paths, packages)
             covered.update(done)
             pending.update(needed - covered)

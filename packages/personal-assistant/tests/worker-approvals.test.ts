@@ -85,7 +85,7 @@ it('rejects a failed private publication through the live independent approval R
   const {product, request, click, ack, relay, rpc, notify, onError} = fixture();
   notify('approval.request', request);
   ack.reject(new Error('disconnected'));
-  await expect.poll(() => rpc.mock.calls).toEqual([['approval.answer', {requestId: 'request', decision: 'rejected', reason: expect.stringContaining('Nano IM')}]]);
+  await expect.poll(() => rpc.mock.calls).toEqual([['approval.answer', {requestId: 'request', decision: 'rejected', reason: expect.stringContaining('Crewden IM')}]]);
   await expect(product.answer(click)).resolves.toBe(false);
   expect(onError).toHaveBeenCalledWith(expect.objectContaining({message: 'disconnected'}));
   expect(relay).toHaveBeenCalledTimes(1);

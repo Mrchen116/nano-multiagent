@@ -529,7 +529,7 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
         }
         if (options.prohibitNativeSubagents && isNativeSubagentToolName(name)) {
           reply(reject);
-          report(false, 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.');
+          report(false, 'Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.');
           return;
         }
         const hasTarget =
@@ -649,7 +649,7 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
       };
     }>('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'nano_worker', title: 'Nano worker', version: '1' },
+      clientInfo: { name: 'nano_worker', title: 'Crewden worker', version: '1' },
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,

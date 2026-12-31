@@ -6,6 +6,7 @@ import {
   COMPUTER_USE_BUILTIN_SKILLS,
   removeSkillDirectoryWithRetry,
   renameSkillDirectoryWithRetry,
+  renderNanoComputerUseSkill,
   ROOT_ONLY_BUILTIN_SKILLS,
   SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
   syncBuiltinSkills,
@@ -28,6 +29,24 @@ it('syncs builtin skills into isolated root, shared, computer, single-thread, an
     await writeFile(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'), 'legacy-pa-eco');
 
     const first = await syncBuiltinSkills(dest);
+
+    const handbook = join(dest, 'root', 'nanoassistant-docs');
+    const entry = await readFile(join(handbook, 'SKILL.md'), 'utf8');
+    expect(entry).toMatch(/^description: .*Crewden/m);
+    const topics = [...entry.matchAll(/\]\(references\/([\w-]+\.md)\)/g)].map(match => match[1]);
+    expect(topics.sort()).toEqual((await readdir(join(handbook, 'references'))).filter(name => name.endsWith('.md')).sort());
+    expect(await readFile(join(handbook, 'references/overview.md'), 'utf8')).toContain('Crewden 是');
+    // Check the installed tree: it includes personal skills and generated platform guidance.
+    for (const file of await readdir(dest, { recursive: true })) {
+      if (file.endsWith('.md')) {
+        const content = await readFile(join(dest, file), 'utf8');
+        expect(content, file).not.toMatch(/\bNano\b/);
+        expect(content, file).not.toMatch(/~\/\.nanoassistant\/(?:agents|builtin-skills|tools)\//);
+      }
+    }
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      expect(renderNanoComputerUseSkill(platform)).toContain('Crewden');
+    }
 
     expect(first.root.sort()).toEqual([...ROOT_ONLY_BUILTIN_SKILLS].sort());
     expect(first.computer.sort()).toEqual([...COMPUTER_USE_BUILTIN_SKILLS].sort());

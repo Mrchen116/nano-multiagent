@@ -780,3 +780,52 @@ def test_completed_dispatch_can_only_continue_the_verified_lease(fixture):
     run["status"] = "in_progress"
     job["steps"][-1]["conclusion"] = "skipped"
     assert not c.matches(run, pr, job, sha)
+
+
+@pytest.mark.parametrize(
+    "case", ["clean", "workflow", "rename", "short", "repeat", "head", "base", "count"]
+)
+def test_complete_pr_file_list(fixture, monkeypatch, case):
+    run, pr, _ = fixture
+    pr["base"]["sha"] = "d" * 40
+    pr["changed_files"] = 120
+    files = [dict(filename=f"app/{i}.ts") for i in range(120)]
+    files[-1]["filename"] = ".github/pull_request_template.md"
+    if case == "workflow":
+        files[-1]["filename"] = ".github/workflows/ci.yml"
+    if case == "rename":
+        files[-1]["previous_filename"] = ".github/actions/test/action.yml"
+    if case == "short":
+        files.pop()
+    if case == "repeat":
+        files[-1] = files[0]
+    pages = []
+
+    def api(path):
+        if path == "pulls/9":
+            if pages and case in ("head", "base"):
+                return {**pr, case: dict(sha="e" * 40)}
+            if pages and case == "count":
+                return {**pr, "changed_files": 121}
+            return pr
+        pages.append(path)
+        return files[:100] if len(pages) == 1 else files[100:]
+
+    monkeypatch.setattr(c, "api", api)
+    assert c.safe_files(run) == (case == "clean")
+    assert pages == [f"pulls/9/files?per_page=100&page={n}" for n in (1, 2)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/test.md",
+        ".github/scripts/a.sh",
+        ".github/ISSUE_TEMPLATE/test.py",
+        "scripts/ci_mac.py",
+        "scripts/mini_ios/ci_paths.py",
+        "src/IM/ios/scripts/ci-test.sh",
+    ],
+)
+def test_mini_control_paths_stay_protected(path):
+    assert c.ci_paths.protected(path)

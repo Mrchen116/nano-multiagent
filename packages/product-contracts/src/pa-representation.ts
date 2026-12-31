@@ -4,7 +4,7 @@ import type { PaPrincipal } from './chat.js';
  * Canonical rule title used as an exact cross-reference anchor in policy assets
  * and contract tests.
  */
-export const PA_REPRESENTATION_RULE_NAME = 'Nano PA representation rule' as const;
+export const PA_REPRESENTATION_RULE_NAME = 'Crewden PA representation rule' as const;
 
 /**
  * High-risk action category that still requires direct confirmation from the
