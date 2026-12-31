@@ -118,12 +118,16 @@ export interface NodeConfigurationFile {
   llm: ModelConfiguration;
 }
 
+function configuredOwnerRoot(value: NodeConfigurationFile): string {
+  return value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant');
+}
+
 /** Owns the existing node file; IM stores operations and mirrors its non-secret projection. */
 export class NodeConfiguration {
   /** Called after model metadata is durably committed, before new reads are admitted. */
   onModelsChanged?: (revision: string) => void;
   private readonly policies = new Map<string, AgentConfiguration['approval']>();
-  get ownerRoot() { return this.value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant'); }
+  get ownerRoot() { return configuredOwnerRoot(this.value); }
   private persistence: Promise<unknown> = Promise.resolve();
   private readonly preparedWorkspaces = new Map<string, {path:string; created?:AgentWorkspaceWitness; freshDefault:boolean}>();
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -131,7 +135,12 @@ export class NodeConfiguration {
     this.persistence = task.catch(()=>{});
     return task;
   }
-  private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
+  private constructor(readonly path: string, readonly value: NodeConfigurationFile, private agentBase: string) {}
+  private static async fromValue(path: string, value: NodeConfigurationFile) {
+    // Canonicalize only the trusted root. Document access must still reject links below it.
+    const root = await canonicalPath(configuredOwnerRoot(value));
+    return new NodeConfiguration(path, value, join(root, 'agents'));
+  }
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
     const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;
     if (!value.llm || typeof value.llm !== 'object') {
@@ -141,7 +150,7 @@ export class NodeConfiguration {
       if (!Array.isArray(value.llm.providers)) value.llm.providers = [];
     }
     if (!Array.isArray(value.agents)) value.agents = [];
-    const config=new NodeConfiguration(path,value);
+    const config = await NodeConfiguration.fromValue(path, value);
     const allowedCustom = config.allowedCustomRuntimeIds(value);
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
@@ -268,9 +277,10 @@ export class NodeConfiguration {
   persistNodeSettings(next: NodeConfigurationFile): Promise<void> {
     return this.serialize(async () => {
       this.validateNodeSettings(next);
-      const preview = new NodeConfiguration(this.path, next);
+      const preview = await NodeConfiguration.fromValue(this.path, next);
       for (const agent of next.agents) preview.runtime(agent);
       await this.writeFile(next);
+      this.agentBase = preview.agentBase;
       Object.assign(this.value, next);
     });
   }
@@ -281,7 +291,7 @@ export class NodeConfiguration {
   }
   /** Resolve the dedicated Agent Home within this connection. */
   agentHome(agentId: string): string {
-    return resolve(this.ownerRoot, 'agents', agentId);
+    return resolve(this.agentBase, agentId);
   }
   /** Resolve the Agent-private skills root (`<nodeDataRoot>/agents/<agentId>/skills`). */
   agentSkillsDir(agentId: string): string {
