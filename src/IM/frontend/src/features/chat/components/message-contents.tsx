@@ -6,6 +6,7 @@ import { extractMessageReferences, splitFoldedMessageContent } from "../message-
 import { useCallback, useMemo, useState } from "react";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { useTranslation } from "../../../i18n";
+import { OperationCard } from "./pa-operation-card";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
@@ -311,6 +312,8 @@ export function MessageContents({message, approval, participants, bodyRef, onCop
           onResolved={() => {/* WS event will update the message status */}}
         />
       ))}
+    {isAgent && message.pa_operation && <OperationCard key={message.pa_operation.operation_ref}
+      message={message} operation={message.pa_operation} readOnly={Boolean(readOnly || isGroup || message.thread_root_message_id)} />}
     {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
       <EventSourceProposalCard
         key={proposal.proposal_id}

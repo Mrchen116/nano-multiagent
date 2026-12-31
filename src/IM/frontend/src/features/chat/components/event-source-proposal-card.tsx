@@ -1,3 +1,4 @@
+import { ProposalCard } from "./proposal-card";
 import { useQuery } from "@tanstack/react-query";
 import { useCredentialProtection } from "../../node-secrets";
 import { useState } from "react";
@@ -119,19 +120,26 @@ export function EventSourceProposalCard({
   };
 
   return (
-    <div
-      data-testid={`event-source-proposal-card-${effective.proposal_id}`}
-      className="mt-2.5 max-w-[480px] rounded-2xl border border-[var(--im-border)] bg-white p-4 shadow-xs"
+    <ProposalCard
+      testId={`event-source-proposal-card-${effective.proposal_id}`}
+      title={`${actionTitle}：${effective.display_name}`}
+      badge={badge}
+      impact={t("agents.eventSources.proposal.securityBoundary")}
+      error={error}
+      busy={busy}
+      disabled={readOnly}
+      actions={effective.status === "pending" ? [
+        { id: "confirm", label: confirmLabel, destructive: effective.action === "delete",
+          testId: `proposal-confirm-${effective.proposal_id}`, run: handleConfirm },
+        { id: "cancel", secondary: true, label: t("agents.eventSources.proposal.cancel"),
+          testId: `proposal-cancel-${effective.proposal_id}`, run: handleCancel },
+      ] : []}
+      footer={effective.status === "confirmed" && (
+        <Link to={settingsLink} className="mt-3 block text-[12px] font-medium text-[var(--im-action)] hover:underline">
+          {t("agents.eventSources.proposal.viewInSettings")}
+        </Link>
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[14px] font-semibold text-slate-900">
-          {actionTitle}：{effective.display_name}
-        </div>
-        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}>
-          {badge.text}
-        </span>
-      </div>
-
       <dl className="mt-3 mb-0 space-y-1.5 text-[12px]">
         {effective.summary_items.map(item => (
           <div key={`${item.label}-${item.value}`} className="flex gap-2">
@@ -147,61 +155,14 @@ export function EventSourceProposalCard({
         ))}
       </dl>
 
-      <p
-        data-testid="proposal-security-boundary"
-        className="mt-3 mb-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600"
-      >
-        {t("agents.eventSources.proposal.securityBoundary")}
-      </p>
-
       {gmail && protection === "legacy" ? <p className="mt-2 text-xs text-slate-600">
         {t("app.legacyNodeConnection")}
       </p> : null}
-
-      {error ? (
-        <p role="alert" className="mt-2.5 mb-0 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700">
-          {error}
-        </p>
-      ) : null}
 
       {oauthNotice ? (
         <p role="status" className="mt-2.5 mb-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
           {oauthNotice}
         </p>
-      ) : null}
-
-      {effective.status === "pending" ? (
-        <div className="mt-3.5 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={readOnly || busy !== null}
-            data-testid={`proposal-confirm-${effective.proposal_id}`}
-            onClick={() => void handleConfirm()}
-            className={`rounded-lg px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95 disabled:opacity-50 ${
-              effective.action === "delete" ? "bg-rose-600" : "bg-[var(--im-action)]"
-            }`}
-          >
-            {busy === "confirm" ? t("agents.eventSources.proposal.processing") : confirmLabel}
-          </button>
-          <button
-            type="button"
-            disabled={readOnly || busy !== null}
-            data-testid={`proposal-cancel-${effective.proposal_id}`}
-            onClick={() => void handleCancel()}
-            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {busy === "cancel" ? t("agents.eventSources.proposal.cancelling") : t("agents.eventSources.proposal.cancel")}
-          </button>
-        </div>
-      ) : effective.status === "confirmed" ? (
-        <div className="mt-3">
-          <Link
-            to={settingsLink}
-            className="text-[12px] font-medium text-[var(--im-action)] hover:underline"
-          >
-            {t("agents.eventSources.proposal.viewInSettings")}
-          </Link>
-        </div>
       ) : null}
 
       {tokenReveal ? (
@@ -212,6 +173,6 @@ export function EventSourceProposalCard({
           onClose={() => setTokenReveal(null)}
         />
       ) : null}
-    </div>
+    </ProposalCard>
   );
 }

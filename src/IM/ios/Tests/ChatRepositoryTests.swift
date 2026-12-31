@@ -278,6 +278,35 @@ final class ChatRepositoryTests: XCTestCase {
         XCTAssertEqual(revoked, ["a"])
     }
 
+    func testPAOperationSurvivesRestartAndRejectsOlderHistory() async throws {
+        let (repo, context) = try await openConversation("a")
+        var card: [String: Any] = [
+            "operation_ref": "team", "action": "team.assemble", "revision": 1, "status": "pending",
+            "actions": ["confirm", "cancel"], "title": "组建团队", "summary": "设计师小雨",
+            "details": [["label": "职责", "value": "出图"]], "impact": "小雨可读写 /Projects/design",
+            "expires_at": "2099-01-01T00:00:00Z"
+        ]
+        let old = item(try message(2, extra: ["pa_operation": card, "sender_type": "agent"]))
+        _ = try await repo.applyPage("a", items: [old], write: context)
+        card["revision"] = 2
+        card["status"] = "cancelled"
+        card["actions"] = [String]()
+        let data: [String: Any] = ["conversation_id": "a", "message_id": "m2", "pa_operation": card]
+        let event = try JSONDecoder().decode(UserEvent.self, from: JSONSerialization.data(withJSONObject: [
+            "op": "event", "event_id": 20, "event_type": "pa.operation.updated", "data": data
+        ]))
+        _ = try await repo.applyEvent(event, write: context)
+        _ = try await repo.applyPage("a", items: [old], write: context)
+        let reopened = try open()
+        let messages = try await reopened.timeline("a").items
+        let current = try XCTUnwrap(messages.first?.message)
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any]
+        let stored = try XCTUnwrap(encoded?["pa_operation"] as? [String: Any])
+        XCTAssertEqual(stored["revision"] as? Int, 2)
+        XCTAssertEqual(stored["status"] as? String, "cancelled")
+        XCTAssertEqual(stored["actions"] as? [String], [])
+    }
+
     func testDiscardDeletesMessageAndBoundaryAndBlocksOlderPageAfterReopen() async throws {
         let (repo, context) = try await openConversation("a")
         let boundary = TimelineItem(type: "boundary", boundaryID: "b2", conversation_id: "a",

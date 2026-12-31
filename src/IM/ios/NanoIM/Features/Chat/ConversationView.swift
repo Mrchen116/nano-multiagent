@@ -965,6 +965,15 @@ struct ConversationView: View {
         }
     }
 
+    private func canDecideOperation(_ message: ChatMessage) -> Bool {
+        guard message.pa_operation != nil, message.conversation_id == conversationID,
+              message.thread_root_message_id == nil, history == nil, let conversation,
+              conversation.type == "direct", conversation.is_observer != true, conversation.is_member != false,
+              let peer = conversation.peerAgent, peer.id == message.sender.id,
+              peer.role == "personal", peer.is_deleted != true else { return false }
+        return conversation.participants.contains { $0.type == "user" && $0.id == store.user.id }
+    }
+
     private func timelineRow(_ message: ChatMessage, showTimestamp: Bool) -> some View {
         VStack(spacing: 12) {
             if showTimestamp, let date = nanoDate(message.created_at) {
@@ -1001,6 +1010,7 @@ struct ConversationView: View {
                 contextMenuActions: { AnyView(messageActions(message)) },
                 composerEditing: composerEditing,
                 onCardFocus: { composerEditing = false },
+                operationChat: canDecideOperation(message) ? openChat : nil,
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
             if !message.isSystemMessage, let thread = message.thread {

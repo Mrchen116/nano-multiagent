@@ -1,3 +1,4 @@
+import { OperationOwner } from "./components/pa-operation-card";
 import { LanEntry } from "../../desktop/desktop-lan";
 import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { useDesktopHistoryPage } from "./desktop-history-view";
@@ -581,6 +582,15 @@ export function ChatWorkspacePage() {
         const pendingEmpty = historyStatus ?? offlineMissing;
         if (displayConversation) {
           return (
+          <OperationOwner.Provider value={isPersonalConversation && personalBinding && isOnlineAuth && !isOffline
+            && activeConversation?.type === "direct" && !activeConversation.is_observer && activeConversation.can_write !== false
+            && !hasContextWindow ? {
+              agentId: personalBinding.agent_id,
+              conversationId: personalBinding.conversation_id,
+              updated: (message_id, pa_operation) => dispatch({ type: "event", event: {
+                type: "pa.operation.updated", conversation_id: personalBinding.conversation_id, message_id, pa_operation,
+              } }),
+            } : null}>
           <MessagePane
             key={`messages:${displayConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
@@ -749,6 +759,7 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
+          </OperationOwner.Provider>
           );
         }
         if (conversationId) {

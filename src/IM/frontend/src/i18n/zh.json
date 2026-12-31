@@ -2995,6 +2995,30 @@
     "title": "节点"
   },
   "pa": {
+    "operation": {
+      "members": "查看群成员",
+      "memberError": "暂时无法获取群成员。",
+      "pending": "待你确认",
+      "running": "正在办理",
+      "completed": "已完成",
+      "needs_owner": "需要你处理",
+      "unknown": "等待核实",
+      "stopped": "已停止后续步骤",
+      "cancelled": "已取消",
+      "expired": "已过期",
+      "stale": "需要重新确认",
+      "failed": "办理失败",
+      "confirm": "确认{{title}}",
+      "stop": "到此为止",
+      "resume": "核实后继续",
+      "open": "打开群聊",
+      "roles": "查看配置和完整职责",
+      "details": "查看详情",
+      "expiry": "有效期至 {{time}}",
+      "refresh": "刷新状态",
+      "unavailable": "无法获取最新状态，请刷新后再决定。",
+      "unconfirmed": "尚未收到决定回执，请核对最新状态。"
+    },
     "firstChatTitle": "从一件小事开始",
     "firstChatHint": "选一个例子，改成你的想法。点击只填入输入框，不会发送。",
     "examples": {
