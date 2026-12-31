@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-1251
+> 对齐: feat-1252
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -569,6 +569,10 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 - THEN 在需要时显示一次性登录指引与取消/重试动作；成功后才允许验证模型，不复制 CLI refresh token 制造另一刷新所有者。
 
 ### Requirement: 模型服务修改经验证后持久生效
+
+#### Scenario: 受保护的模型发现与修改
+- **WHEN** 节点在密封路径接受新密钥
+- **THEN** 仅对所选目标使用解封的凭据，发现操作不改配置，确认与取消不重复提交密钥。旧配置可继续使用，同源留空复用和不同来源不得带出原密钥的约束保持。
 
 #### Scenario: 同名上游模型分属不同服务
 - **WHEN** 用户给不同服务配置相同上游模型 ID

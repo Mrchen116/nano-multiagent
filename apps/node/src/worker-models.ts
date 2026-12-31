@@ -1,5 +1,6 @@
 /** Zero-token local CLI model probing, disk cache persistence, and catalog projection. */
 
+import { rejectSecretEcho } from './node-secrets.js';
 import { type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -632,6 +633,25 @@ function probeClaudeModels(
 const AUTH_ERROR_RE =
   /\b(auth(?:entication|orization)?\s*(?:required|failed|expired)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|please\s+log\s*in|invalid\s+api\s*key|missing\s+api\s*key|401)\b/i;
 
+// A redacted identifier would point at another model. Reject the whole probe before any write.
+function safeAcpSelection(
+  result: Pick<AcpModelProbeOutcome, 'models' | 'default_model' | 'available_modes' | 'default_mode'>,
+  secrets: string[],
+): boolean {
+  try {
+    rejectSecretEcho([result.models, result.default_model, result.available_modes?.map(mode => mode.id), result.default_mode], secrets);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeAcpProbe(result: AcpModelProbeOutcome, secrets: string[]): AcpModelProbeOutcome {
+  return safeAcpSelection(result, secrets) ? result : {
+    outcome: 'handshake_failed', models: [], default_model: null, detail: 'ACP 返回的模型或模式无效',
+  };
+}
+
 function scrubProbeText(raw: string, secretValues?: readonly string[]): string {
   // Collapsing whitespace first changes private paths and defeats exact redaction.
   let text = raw;
@@ -1178,6 +1198,7 @@ export function buildWorkerRuntimeCatalog(
     const cached = cache.runtimes[runtime];
     const cacheValid = Boolean(
       cached &&
+      safeAcpSelection(cached, Object.values(launch?.env ?? stored.env ?? {})) &&
       (!fingerprint || !cached.config_fingerprint || cached.config_fingerprint === fingerprint) &&
       (!probe?.resolved_path || !cached.resolved_path || cached.resolved_path === probe.resolved_path),
     );
@@ -1712,7 +1733,7 @@ export class WorkerModelCatalogManager {
           const secretValues = Object.values(launch.env);
           // Spawn failures and stderr can name just the selected PATH entry.
           if (privatePath !== undefined) secretValues.push(executable, ...privatePath.split(delimiter));
-          const outcome = probeCustomFn
+          const response = probeCustomFn
             ? await probeCustomFn(launch, executable, mergedEnv, acpTimeoutMs).catch(
                 (error): AcpModelProbeOutcome => ({
                   outcome: 'handshake_failed',
@@ -1735,6 +1756,7 @@ export class WorkerModelCatalogManager {
               );
           if (this.deps.signal?.aborted) return;
           if (!(await isCurrentConfig())) return;
+          const outcome = safeAcpProbe(response, secretValues);
           const cleanedModes = outcome.available_modes ? cleanModeOptions(outcome.available_modes, secretValues) : [];
           this.cache.runtimes[runtime] = {
             resolved_path: probe.resolved_path,
@@ -1799,6 +1821,7 @@ export class WorkerModelCatalogManager {
       // Fence custom ACP observations by launch config fingerprint so late handshakes from a
       // superseded configuration can never stamp the new config ready or overwrite its models.
       if (!observedFingerprint || observedFingerprint !== currentFingerprint) return false;
+      if (!safeAcpSelection({models: cleaned, default_model: defaultModel}, Object.values(matched.env))) return false;
       configFingerprint = currentFingerprint;
     }
     const preserveModes = Boolean(
@@ -1902,6 +1925,7 @@ export class WorkerModelCatalogManager {
       if (executable) secretValues.push(executable);
       secretValues.push(...privatePath.split(delimiter));
     }
+    if (!safeAcpSelection(probe, secretValues)) throw new Error('Invalid ACP model selection');
     const cleanedModes = cleanModeOptions(probe.available_modes ?? [], secretValues);
     const scrubbedDetail = probe.detail ? scrubProbeText(probe.detail, secretValues) : undefined;
     const resolvedPath =
@@ -2052,7 +2076,7 @@ export async function probeAcpWorkerDraft(options: {
     ...(normalized.mode ? { mode: normalized.mode } : {}),
     env: mergedWorkerEnv,
   };
-  const outcome = options.probeCustomAcp
+  const response = options.probeCustomAcp
     ? await options.probeCustomAcp(ephemeralLaunch, executable, mergedEnv, timeoutMs).catch(
         (error): AcpModelProbeOutcome => ({
           outcome: 'handshake_failed',
@@ -2073,6 +2097,7 @@ export async function probeAcpWorkerDraft(options: {
           detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
         }),
       );
+  const outcome = safeAcpProbe(response, secretValues);
   const available = outcome.outcome === 'ready' || outcome.outcome === 'no_models';
   const defaultDetail =
     outcome.outcome === 'ready'

@@ -564,3 +564,22 @@ it('relays only model reference fields and refreshes the owner mirror after an a
   expect(result.body).not.toContain('changed_agents');
   expect(db.prepare("SELECT default_model,display_name,profile_version FROM agent_profiles WHERE agent_id='a'").get()).toEqual({default_model:'new',display_name:'Agent',profile_version:4});
 });
+
+it('keeps mixed clients working, then fences plaintext writes without blocking ordinary status', async () => {
+  const {app,headers,owner} = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('mine',?,'Laptop','online')").run(owner);
+  const rpc=vi.spyOn(app.im.gateway,'request').mockResolvedValue({revision:'r',models:[]});
+  const post=(payload:object,suffix='')=>app.inject({method:'POST',headers,url:'/im/v1/nodes/mine/setup'+suffix,payload});
+  const plain={action:'discover',protocol:'openai-responses',base_url:'https://fixture.invalid',api_key:'fixture-key'};
+  try {
+    vi.stubEnv('IM_NODE_SECRET_POLICY','compatible');
+    expect((await post(plain)).statusCode).toBe(200);
+    expect((await app.inject({method:'GET',headers,url:'/im/v1/auth/config'})).json().node_secret_policy).toBe('compatible');
+    vi.stubEnv('IM_NODE_SECRET_POLICY','sealed-only');
+    rpc.mockClear();
+    expect((await post(plain)).statusCode).toBe(409);
+    expect((await post({input:plain,submission:{}},'/sealed')).statusCode).toBe(422);
+    expect(rpc).not.toHaveBeenCalled();
+    expect((await post({action:'status'})).statusCode).toBe(200);
+  } finally {vi.unstubAllEnvs();}
+});

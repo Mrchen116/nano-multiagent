@@ -46,6 +46,11 @@ interface InboundOptions {
 }
 
 const NODE_CONTROL_COMMANDS = new Set<string>([
+  'node.secret.challenge',
+  'node.setup.sealed',
+  'node.browser.sealed',
+  'node.acp_workers.probe.sealed',
+  'node.acp_workers.upsert.sealed',
   'node.setup.request',
   'node.models.catalog',
   'node.workers.refresh',

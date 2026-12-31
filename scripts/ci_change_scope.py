@@ -177,7 +177,12 @@ FRONTEND_SHARED_BACKEND_PREFIXES = (
     *FRONTEND_CORE_SHARED_PREFIXES,
     "src/IM/frontend/src/features/settings/",
 )
-FRONTEND_SHARED_BACKEND_FILES = FRONTEND_CORE_SHARED_FILES
+FRONTEND_SHARED_BACKEND_FILES = FRONTEND_CORE_SHARED_FILES | {
+    # The IM settings and control HTTP tests execute the Web credential clients.
+    "src/IM/frontend/src/features/node-secrets.ts",
+    "src/IM/frontend/src/features/chat/credential-handoff-crypto.ts",
+    "src/IM/frontend/src/random-uuid.ts",
+}
 
 FRONTEND_DESKTOP_PREFIXES = (
     *FRONTEND_CORE_SHARED_PREFIXES,

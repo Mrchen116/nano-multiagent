@@ -1,3 +1,5 @@
+import { channelSecretAad, wechatSetupAad } from '@nano/product-contracts/node-rpc';
+import type { ChannelKey } from '../channel-credentials.js';
 import { randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
@@ -12,6 +14,13 @@ import {
 export type WeChatSetupRequest = NodeParams<'node.wechat.setup.request'>;
 export type WeChatSetupReply = NodeReply<'node.wechat.setup.request'>;
 
+type SealedRequest = NodeParams<'node.wechat.setup.sealed.request'>;
+type SealedReply = NodeReply<'node.wechat.setup.sealed.request'>;
+interface SealedSession {
+  channelId:string;
+  revision:number;
+  usedPins:Set<string>;
+}
 export interface ExistingWeChatCredentials {
   bot_token: string;
   bot_id: string;
@@ -22,6 +31,7 @@ export interface ExistingWeChatCredentials {
 
 interface ActiveLoginSession {
   setupId: string;
+  sealed?: SealedSession;
   agentId: string;
   editingChannelId?: string;
   qrcode: string;
@@ -76,6 +86,48 @@ export class WeChatLoginCoordinator {
     return false;
   }
 
+  /** Return only encrypted QR information or an envelope bound to the actual confirmed WeChat identity. */
+  async handleSealed(input: SealedRequest, key: ChannelKey): Promise<SealedReply> {
+    const invalid = {state:'failed',error_code:'wechat_setup_invalid'} as const;
+    if (input.key_id !== key.registration.credential_key_id) return invalid;
+    let result: WeChatSetupReply;
+    if (input.action === 'start') {
+      if (input.editing_channel_id && input.editing_channel_id !== input.channel_id) return invalid;
+      result = await this.startSession(input.agent_id,input.editing_channel_id,{
+        channelId:input.channel_id, revision:input.credential_revision, usedPins:new Set(),
+      });
+    } else {
+      const active = this.sessions.get(input.setup_id);
+      if (!active?.sealed || active.agentId !== input.agent_id || active.sealed.channelId !== input.channel_id ||
+          active.sealed.revision !== input.credential_revision || active.abort.signal.aborted) return invalid;
+      if (input.action === 'verify_code') {
+        if (active.state !== 'need_verify_code' || Date.now() >= active.expiresAtMs ||
+            active.sealed.usedPins.has(input.envelope.ciphertext)) return invalid;
+        const values = key.openSecret('wechat',input.envelope,wechatSetupAad(input,input.setup_id));
+        if (!values.code || !/^\d{1,12}$/.test(values.code) || Object.keys(values).length !== 1) return invalid;
+        active.sealed.usedPins.add(input.envelope.ciphertext);
+        result = await this.advance({...input,code:values.code},true);
+      } else {
+        result = await this.advance(input,true);
+      }
+    }
+    const {state,setup_id,expires_at,error_code,binding,qr_svg,message} = result;
+    const safe: SealedReply = {state,setup_id,expires_at,error_code};
+    if (!setup_id) return safe;
+    if (state === 'confirmed' && binding) {
+      const {bot_token,...config} = binding;
+      if (Object.values(config).some(value => value.includes(bot_token))) return invalid;
+      const aad = channelSecretAad(input.owner_id,{...input,credential_key_id:input.key_id,provider:'wechat',config});
+      safe.binding = {...config,envelope:key.sealSecret('channel',{bot_token},aad)};
+    } else if ((state === 'failed' || state === 'expired') && message) {
+      safe.reply = key.sealSecret('wechat.reply',{message},wechatSetupAad(input,setup_id),input.reply_public_key);
+    } else if ((qr_svg || message) && !['expired','failed','cancelled'].includes(state)) {
+      safe.reply = key.sealSecret('wechat.reply',{...(qr_svg && {qr_svg}),...(message && {message})},
+        wechatSetupAad(input,setup_id),input.reply_public_key);
+    }
+    return safe;
+  }
+
   /** Handles `node.wechat.setup.request` commands (`start`, `status`, `verify_code`, `cancel`).
    *
    * Args:
@@ -87,6 +139,10 @@ export class WeChatLoginCoordinator {
     if (input.action === 'start') {
       return this.startSession(input.agent_id, input.editing_channel_id);
     }
+    return this.advance(input,false);
+  }
+
+  private async advance(input:Exclude<WeChatSetupRequest,{action:'start'}>,sealed:boolean): Promise<WeChatSetupReply> {
     const existing = this.sessions.get(input.setup_id);
     if (
       existing
@@ -97,7 +153,7 @@ export class WeChatLoginCoordinator {
       this.evictSession(existing);
     }
     const session = this.sessions.get(input.setup_id);
-    if (!session || session.agentId !== input.agent_id) {
+    if (!session || !!session.sealed !== sealed || session.agentId !== input.agent_id) {
       return {
         setup_id: input.setup_id,
         state: 'failed',
@@ -152,7 +208,7 @@ export class WeChatLoginCoordinator {
     this.activeByAgent.clear();
   }
 
-  private async startSession(agentId: string, editingChannelId?: string): Promise<WeChatSetupReply> {
+  private async startSession(agentId: string, editingChannelId?: string, sealed?: SealedSession): Promise<WeChatSetupReply> {
     const previousId = this.activeByAgent.get(agentId);
     if (previousId) {
       const prev = this.sessions.get(previousId);
@@ -175,6 +231,7 @@ export class WeChatLoginCoordinator {
     const setupId = randomUUID();
     const session: ActiveLoginSession = {
       setupId,
+      sealed,
       agentId,
       editingChannelId,
       qrcode: qr.qrcode,

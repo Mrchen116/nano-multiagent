@@ -176,6 +176,7 @@ export const authConfigResponse = z.object({
   public_application_enabled: z.boolean(),
   admission_mode: authAdmissionModes.optional(),
   open_join_capacity_reached: z.boolean().optional(),
+  node_secret_policy: z.enum(['compatible','sealed-only']).optional(),
   desktop_oauth_supported: z.boolean().optional(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;

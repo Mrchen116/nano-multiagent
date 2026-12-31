@@ -136,8 +136,8 @@ actor IMClient {
     func get<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty, timeout: TimeInterval? = nil) async throws -> T {
         try await decode(path, query: query, timeout: timeout)
     }
-    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval? = nil) async throws -> T {
-        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests, timeout: timeout)
+    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval? = nil, credential: NodeCredentialRoute? = nil) async throws -> T {
+        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests, timeout: timeout, credential: credential)
     }
     func delete<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty, timeout: TimeInterval? = nil) async throws -> T {
         try await decode(path, method: "DELETE", query: query, timeout: timeout)
@@ -150,10 +150,10 @@ actor IMClient {
     }
     private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
                                          query: IMQuery = .empty, idempotencyKey: String? = nil,
-                                         requests: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil) async throws -> T {
+                                         requests: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil, credential: NodeCredentialRoute? = nil) async throws -> T {
         let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
         let (data, response) = try await session.request(path: path, method: method, body: body, query: query.items,
-                                                  idempotencyKey: idempotencyKey, operations: projections, timeout: timeout)
+                                                  idempotencyKey: idempotencyKey, operations: projections, timeout: timeout, credential: credential)
         try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }

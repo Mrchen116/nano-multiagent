@@ -1,3 +1,7 @@
+import { channelSecretAad } from '@nano/product-contracts/node-rpc';
+import { secretEnvelopeSchema, type SecretEnvelope } from '@nano/product-contracts/node-secrets';
+import { sealSecret } from '@nano/product-contracts/node-secret-crypto';
+import { requireLegacySecrets, supportsSealedSecrets } from './node-secrets.js';
 import { gatewayChannelManifest, type GatewayChannelManifest } from '@nano/product-contracts/im-chat-http';
 import { channelHttp, wechatInput } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -69,6 +73,9 @@ export function sealChannelSecret(publicKey: string, secret: Row, aad: Row): Row
     nonce: nonce.toString("base64"),
     ciphertext: ciphertext.toString("base64"),
   };
+}
+function isCandidateId(id:string) {
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 }
 function channelError(code: string, status = 422, current?: Row): never {
   fail(status, { code, ...(current ? { current } : {}) });
@@ -213,6 +220,7 @@ function view(r: Row): Row {
     enabled: !!r.enabled,
     config: JSON.parse(r.config_json),
     secret_configured: !!r.credential_envelope_json,
+    credential_revision: r.credential_revision,
     channel_revision: r.channel_revision,
     sync_state: sync,
     apply_error: error,
@@ -224,7 +232,36 @@ function view(r: Row): Row {
 const storedChannelManifest = gatewayChannelManifest.omit({request_id: true});
 
 export class ChannelService {
-  constructor(private db: DatabaseSync) {}
+  constructor(private db: DatabaseSync, private ctx?: ImContext) {}
+  private dualReader(node:string) {
+    return !!this.ctx && supportsSealedSecrets(this.ctx,node);
+  }
+  private envelope(owner:string,node:string,agent:string,key:Row,id:string,provider:string,config:Row,revision:number,
+    secret:Record<string,string> | undefined, sealed?:Row) {
+    const aad = {owner_id:owner,node_id:node,agent_id:agent,channel_id:id,provider,credential_revision:revision};
+    if (sealed) {
+      if (!this.dualReader(node) || sealed.key_id !== key.key_id || sealed.credential_revision !== revision ||
+          sealed.channel_id !== id || !secretEnvelopeSchema.safeParse(sealed.envelope).success)
+        channelError('channel_revision_conflict',409);
+      return sealed.envelope;
+    }
+    requireLegacySecrets();
+    if (!secret) channelError('channel_credentials_required');
+    return this.dualReader(node) ? sealSecret(key.public_key,'channel',secret,
+      channelSecretAad(owner,{...aad,config,credential_key_id:key.key_id})) : sealChannelSecret(key.public_key,secret,aad);
+  }
+  private repeated(owner:string,agent:string,node:string,id:string,provider:string,c:Row,enabled:boolean,credentials:Row) {
+    const r = one(this.db,`${joined} WHERE ac.channel_id=?`,id);
+    if (!r) {
+      if (one(this.db,'SELECT 1 FROM agent_channel_removals WHERE channel_id=?',id)) channelError('channel_revision_conflict',409);
+      return;
+    }
+    if (r.owner_id !== owner || r.agent_id !== agent || r.node_id !== node || r.provider !== provider ||
+        r.config_json !== sortedJsonUtf8(c) || !!r.enabled !== enabled ||
+        r.credential_revision !== credentials.credential_revision || r.credential_key_id !== credentials.key_id ||
+        r.credential_envelope_json !== sortedJsonUtf8(credentials.envelope)) channelError('channel_revision_conflict',409);
+    return {resource:view(r),manifest:this.manifest(node)!};
+  }
   private agent(owner: string, agent: string) {
     const p = one(
       this.db,
@@ -338,19 +375,12 @@ export class ChannelService {
     agent: string,
     node: string,
     key: Row,
-    channel: { provider: string; enabled: boolean; config: Row; secret: Row },
+    channel: { provider: string; enabled: boolean; config: Row; secret?: Record<string,string>; sealed?: Row },
   ) {
     const { provider, enabled, config: validatedConfig, secret } = channel;
-    const id = `ch_${randomUUID().replaceAll("-", "")}`,
+    const id = channel.sealed?.channel_id ?? `ch_${randomUUID().replaceAll("-", "")}`,
       stamp = now();
-    const envelope = sealChannelSecret(key.public_key, secret, {
-      owner_id: owner,
-      node_id: node,
-      agent_id: agent,
-      channel_id: id,
-      provider,
-      credential_revision: 1,
-    });
+    const envelope = this.envelope(owner,node,agent,key,id,provider,validatedConfig,1,secret,channel.sealed);
     this.db
       .prepare(
         "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'{}',?,?,1,1,?,?)",
@@ -371,14 +401,20 @@ export class ChannelService {
       );
     return this.changedChannel(owner, agent, node, id);
   }
-  create(owner: string, agent: string, input: Row) {
+  create(owner: string, agent: string, input: Row, sealed = false) {
     return transaction(this.db, () => {
       if (input?.provider === "wechat")
         channelError("channel_interactive_setup_required", 422);
       const node = this.agent(owner, agent),
         key = this.key(owner, node),
         c = config(input.provider, input.config);
-      if (
+      if (sealed) {
+        if (!channelHttp.sealedCreate.bodySchema.safeParse(input).success || !isCandidateId(input.credentials.channel_id))
+          channelError('channel_config_invalid');
+        const identical = this.repeated(owner,agent,node,input.credentials.channel_id,input.provider,c,input.enabled!==false,input.credentials);
+        if (identical) return identical;
+      } else if (
+        !channelHttp.create.bodySchema.strict().safeParse(input).success ||
         input.credentials?.mode !== "replace" ||
         typeof input.credentials.app_secret !== "string" ||
         !input.credentials.app_secret.trim()
@@ -408,13 +444,17 @@ export class ChannelService {
         provider: input.provider,
         enabled: input.enabled !== false,
         config: c,
-        secret: { app_secret: input.credentials.app_secret },
+        ...(sealed ? {sealed:input.credentials} : {secret:{app_secret:input.credentials.app_secret}}),
       });
     });
   }
-  update(owner: string, agent: string, id: string, input: Row) {
+  update(owner: string, agent: string, id: string, input: Row, sealed = false) {
     return transaction(this.db, () => {
       const r = this.row(owner, agent, id);
+      if (sealed && (!channelHttp.sealedEdit.bodySchema.safeParse(input).success || r.provider!=='feishu' || id!==input.credentials.channel_id))
+        channelError('channel_config_invalid');
+      if (sealed && r.channel_revision === input.channel_revision+1)
+        return this.repeated(owner,agent,r.node_id,id,r.provider,config(r.provider,input.config),input.enabled,input.credentials)!;
       if (r.channel_revision !== input.channel_revision)
         channelError("channel_revision_conflict", 409, view(r));
       const c = config(r.provider, input.config),
@@ -423,35 +463,21 @@ export class ChannelService {
         mode = input.credentials?.mode;
       if (r.provider === "wechat" && (mode !== "keep" || changed))
         channelError("channel_interactive_setup_required", 422);
-      if (!["keep", "replace"].includes(mode) || (changed && mode !== "replace"))
+      if (!sealed && (!channelHttp.edit.bodySchema.strict().safeParse(input).success || (changed && mode !== "replace")))
         channelError("channel_credentials_required");
       if (typeof input.enabled !== "boolean") channelError("channel_config_invalid");
       let envelope = r.credential_envelope_json,
         keyId = r.credential_key_id,
         credentialRevision = r.credential_revision;
-      if (mode === "replace") {
-        if (
-          typeof input.credentials.app_secret !== "string" ||
-          !input.credentials.app_secret.trim()
-        )
+      if (sealed || mode === "replace") {
+        if (!sealed && (typeof input.credentials.app_secret !== "string" || !input.credentials.app_secret.trim()))
           channelError("channel_credentials_required");
         const k = this.key(owner, r.node_id);
+        if (!this.dualReader(r.node_id) && JSON.parse(envelope).version===2) channelError('channel_upgrade_required',409);
         credentialRevision++;
         keyId = k.key_id;
-        envelope = sortedJsonUtf8(
-          sealChannelSecret(
-            k.public_key,
-            { app_secret: input.credentials.app_secret },
-            {
-              owner_id: owner,
-              node_id: r.node_id,
-              agent_id: agent,
-              channel_id: id,
-              provider: r.provider,
-              credential_revision: credentialRevision,
-            },
-          ),
-        );
+        envelope = sortedJsonUtf8(this.envelope(owner,r.node_id,agent,k,id,r.provider,c,credentialRevision,
+          sealed ? undefined : {app_secret:input.credentials.app_secret},sealed ? input.credentials : undefined));
       }
       this.db
         .prepare(
@@ -559,9 +585,11 @@ export class ChannelService {
       if (!owner) channelError("channel_not_found", 404);
       const k = this.key(owner, node),
         h = one(this.db, "SELECT * FROM channel_manifest_heads WHERE node_id=?", node);
-      if (h?.initialized_at)
+      if (h?.initialized_at || h?.manifest_revision>0)
         return { state: "already_initialized", manifest: this.manifest(node)! };
-      this.db.prepare("DELETE FROM agent_channels WHERE owner_id=? AND node_id=?").run(owner, node);
+      if (!h || h.owner_id !== owner || one(this.db,'SELECT 1 FROM agent_channels WHERE node_id=?',node) ||
+          one(this.db,'SELECT 1 FROM agent_channel_removals WHERE node_id=?',node)) channelError('channel_bootstrap_invalid',409);
+      const dualReader = this.dualReader(node);
       const seen = new Set();
       for (const r of items) {
         if (
@@ -571,7 +599,8 @@ export class ChannelService {
           !["feishu", "wechat"].includes(r.provider) ||
           r.credential_key_id !== k.key_id ||
           !r.credential_envelope ||
-          !Object.keys(r.credential_envelope).length ||
+          (dualReader ? !secretEnvelopeSchema.safeParse(r.credential_envelope).success : r.credential_envelope.version !== 1) ||
+          (dualReader && (r.credential_revision !== 1 || r.node_id !== node)) ||
           seen.has(`${r.agent_id}:${r.provider}`)
         )
           channelError("channel_bootstrap_invalid");
@@ -810,9 +839,10 @@ export class ChannelService {
   completeWeChatSetup(
     owner: string,
     agent: string,
-    binding: { bot_token: string; bot_id: string; owner_user_id: string; base_url: string },
+    binding: { bot_token?: string; bot_id: string; owner_user_id: string; base_url: string; envelope?:SecretEnvelope },
     editingChannelId?: string,
     expectedRevision?: number,
+    candidate?: Row,
   ) {
     return transaction(this.db, () => {
       const node = this.preflightWeChatSetup(owner, agent, editingChannelId, expectedRevision);
@@ -822,24 +852,20 @@ export class ChannelService {
         owner_user_id: binding.owner_user_id,
         base_url: binding.base_url,
       });
+      const sealed = candidate ? {...candidate,envelope:binding.envelope} : undefined;
+      const secret = binding.bot_token ? {bot_token:binding.bot_token} : undefined;
+      if (!editingChannelId && sealed) {
+        const existing = this.repeated(owner,agent,node,candidate!.channel_id,'wechat',c,true,sealed);
+        if (existing) return existing;
+      }
       if (editingChannelId) {
         const serializedConfig = sortedJsonUtf8(c);
         const nextFp = fingerprint("wechat", c);
         const r = this.row(owner, agent, editingChannelId);
         const identityChanged = serializedConfig !== r.config_json;
         const nextCredRev = r.credential_revision + 1;
-        const envelope = sealChannelSecret(
-          k.public_key,
-          { bot_token: binding.bot_token },
-          {
-            owner_id: owner,
-            node_id: r.node_id,
-            agent_id: agent,
-            channel_id: editingChannelId,
-            provider: "wechat",
-            credential_revision: nextCredRev,
-          },
-        );
+        if (!this.dualReader(node) && JSON.parse(r.credential_envelope_json).version === 2) channelError('channel_upgrade_required',409);
+        const envelope = this.envelope(owner,node,agent,k,editingChannelId,'wechat',c,nextCredRev,secret,sealed);
         this.db
           .prepare(
             "UPDATE agent_channels SET enabled=1,config_json=?,provider_identity_fingerprint=?,provider_identity_revision=?,provider_runtime_json='{}',credential_envelope_json=?,credential_key_id=?,credential_revision=?,channel_revision=?,updated_at=? WHERE channel_id=?",
@@ -861,13 +887,13 @@ export class ChannelService {
         provider: "wechat",
         enabled: true,
         config: c,
-        secret: { bot_token: binding.bot_token },
+        secret, sealed,
       });
     });
   }
 }
 export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
-  const service = new ChannelService(ctx.db),
+  const service = new ChannelService(ctx.db, ctx),
     push = (manifest: Omit<GatewayChannelManifest, 'request_id'>) =>
       ctx.gateway.send(manifest.node_id, {
         type: "channel.reconcile",
@@ -884,6 +910,17 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   app.route({...jsonRouteOptions(channelHttp.list), handler: async (req) =>
     service.list((await ctx.identity.authenticateRequest(req)).owner_id, params(req).agent_id)});
+  app.route({...jsonRouteOptions(channelHttp.sealedCreate), handler: async (req, reply) => {
+    const result = service.create(writable(req),params(req).agent_id,body(req),true);
+    push(result.manifest);
+    return reply.code(201).send(result.resource);
+  }});
+  app.route({...jsonRouteOptions(channelHttp.sealedEdit), handler: async (req) => {
+    const p = params(req);
+    const result = service.update(writable(req),p.agent_id,p.channel_id,body(req),true);
+    push(result.manifest);
+    return result.resource;
+  }});
   app.route({...jsonRouteOptions(channelHttp.create), handler: async (req, reply) => {
     const result = service.create(
       writable(req),
@@ -946,16 +983,91 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!push(r.manifest)) channelError("channel_node_offline", 409);
     return r.resource;
   }});
-  const wechatSetups = new Map<
-    string,
-    { owner: string; agentId: string; editingChannelId?: string; channelRevision?: number; committed?: Row }
-  >();
+  type Setup = {
+    owner: string; agentId: string; editingChannelId?: string; channelRevision?: number; committed?: Row;
+    candidate?: { channel_id:string; credential_revision:number; key_id:string; node_id:string };
+  };
+  const wechatSetups = new Map<string,Setup>();
+  function track(id:string, setup:Setup) {
+    wechatSetups.set(id,setup);
+    // Bound QR lifetime plus automatic renewals. The node remains authoritative for expiry.
+    setTimeout(() => { if (wechatSetups.get(id) === setup) wechatSetups.delete(id); }, 21*60_000).unref();
+  }
+  app.route({...jsonRouteOptions(channelHttp.pendingWechat),handler:async (req,reply) => {
+    const owner = writable(req), agentId = params(req).agent_id;
+    reply.header('Cache-Control','no-store');
+    for (const [setup_id,setup] of wechatSetups) {
+      if (setup.owner !== owner || setup.agentId !== agentId || !setup.candidate || setup.committed) continue;
+      const {channel_id,credential_revision} = setup.candidate;
+      return {setup_id,channel_id,credential_revision,editing_channel_id:setup.editingChannelId,channel_revision:setup.channelRevision};
+    }
+    return null;
+  }});
+  app.route({...jsonRouteOptions(channelHttp.sealedWechat),handler:async (req) => {
+    const owner = writable(req), agentId = params(req).agent_id;
+    const parsed = channelHttp.sealedWechat.bodySchema.safeParse(body(req));
+    if (!parsed.success) channelError('channel_config_invalid');
+    const input = parsed.data;
+    const profile = one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND owner_id=?',agentId,owner)!;
+    const node = profile.node_id;
+    if (!supportsSealedSecrets(ctx,node)) channelError('channel_upgrade_required',409);
+    const key = one(ctx.db,'SELECT key_id FROM node_credential_keys WHERE node_id=? AND owner_id=?',node,owner);
+    if (key?.key_id !== input.key_id) channelError('channel_credential_key_unavailable',409);
+    let setup: Setup;
+    if (input.action === 'start') {
+      const {editing_channel_id:editingChannelId,channel_revision:channelRevision,channel_id,credential_revision,key_id} = input;
+      service.preflightWeChatSetup(owner,agentId,editingChannelId,channelRevision);
+      const existing = editingChannelId && service.list(owner,agentId).find(item => item.channel_id === editingChannelId);
+      if (editingChannelId ? !existing || channel_id !== editingChannelId || channelRevision !== existing.channel_revision ||
+          credential_revision !== existing.credential_revision + 1 :
+          !isCandidateId(channel_id) || credential_revision !== 1 || channelRevision !== undefined)
+        channelError('channel_revision_conflict',409);
+      setup = {owner,agentId,editingChannelId,channelRevision,candidate:{channel_id,credential_revision,key_id,node_id:node}};
+    } else {
+      const tracked = wechatSetups.get(input.setup_id), c = tracked?.candidate;
+      if (!tracked || tracked.owner !== owner || tracked.agentId !== agentId || !c || c.channel_id !== input.channel_id ||
+          c.credential_revision !== input.credential_revision || c.key_id !== input.key_id || c.node_id !== node)
+        channelError('channel_setup_expired',409);
+      if (tracked.committed) return {state:'confirmed',setup_id:input.setup_id,channel:tracked.committed};
+      setup = tracked;
+    }
+    const rpc = {...input,owner_id:owner,node_id:node,agent_id:agentId};
+    const result = await ctx.gateway.request(node,'node.wechat.setup.sealed.request',rpc);
+    const {setup_id,state,binding} = result;
+    if (!setup_id || (input.action !== 'start' && setup_id !== input.setup_id)) channelError('channel_setup_expired',409);
+    if (input.action === 'start') {
+      for (const [id,prior] of wechatSetups)
+        if (prior.owner === owner && prior.agentId === agentId && !prior.committed) wechatSetups.delete(id);
+      track(setup_id,setup);
+    } else if (wechatSetups.get(setup_id) !== setup) channelError('channel_setup_expired',409);
+    if (setup.committed) return {state:'confirmed',setup_id,channel:setup.committed};
+    if (input.action === 'cancel' || ['cancelled','failed','expired'].includes(state)) {
+      wechatSetups.delete(setup_id);
+      return {state:input.action === 'cancel' ? 'cancelled' : state,setup_id,error_code:result.error_code,
+        ...(input.action !== 'cancel' && result.reply ? {reply:result.reply} : {})};
+    }
+    if (state === 'confirmed') {
+      if (!binding || writable(req)!==owner) channelError('channel_setup_expired',409);
+      const committed = service.completeWeChatSetup(owner,agentId,binding,setup.editingChannelId,setup.channelRevision,setup.candidate);
+      setup.committed = committed.resource;
+      push(committed.manifest);
+      return {state,setup_id,channel:setup.committed};
+    }
+    return {state,setup_id,reply:result.reply,error_code:result.error_code,expires_at:result.expires_at};
+  }});
+  // Keep relay metadata and the provider binding out of the legacy HTTP response.
+  function publicWeChatSetup(reply: import('@nano/product-contracts/node-rpc').NodeOutput<'node.wechat.setup.request'>) {
+    const {setup_id,state,qr_svg,expires_at,error_code,message} = reply;
+    return {setup_id,state,qr_svg,expires_at,error_code,message};
+  }
   app.route({...jsonRouteOptions(channelHttp.wechat), handler: async (req) => {
     const owner = writable(req),
       agentId = params(req).agent_id,
       b = body(req) ?? {},
       action = b.action;
-    if (!["start", "status", "verify_code", "cancel"].includes(action))
+    requireLegacySecrets();
+    if (!wechatInput.options.some(option => option.strict().safeParse(b).success) || b.key_id !== undefined ||
+        !["start", "status", "verify_code", "cancel"].includes(action))
       channelError("channel_config_invalid");
     const editingChannelId =
       typeof b.editing_channel_id === "string" && b.editing_channel_id.trim()
@@ -976,16 +1088,15 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
         ...(editingChannelId ? { editing_channel_id: editingChannelId } : {}),
       });
       if (reply.setup_id) {
-        wechatSetups.set(reply.setup_id, { owner, agentId, editingChannelId, channelRevision });
+        track(reply.setup_id, { owner, agentId, editingChannelId, channelRevision });
       }
       if (reply.state === "confirmed" && reply.binding) {
         const committed = service.completeWeChatSetup(owner, agentId, reply.binding, editingChannelId, channelRevision);
         push(committed.manifest);
-        if (reply.setup_id) wechatSetups.set(reply.setup_id, { owner, agentId, committed: committed.resource });
+        if (reply.setup_id) track(reply.setup_id, { owner, agentId, committed: committed.resource });
         return { setup_id: reply.setup_id, state: "confirmed", channel: committed.resource };
       }
-      const { binding: _neverEcho, ...safe } = reply;
-      return safe;
+      return publicWeChatSetup(reply);
     }
 
     const setupId = typeof b.setup_id === "string" && b.setup_id.trim() ? b.setup_id.trim() : "";
@@ -993,6 +1104,7 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     const tracked = wechatSetups.get(setupId);
     if (tracked && (tracked.owner !== owner || tracked.agentId !== agentId))
       channelError("channel_not_found", 404);
+    if (tracked?.candidate) channelError('channel_upgrade_required',409);
     if (tracked?.committed && (action === "status" || action === "verify_code")) {
       return { setup_id: setupId, state: "confirmed", channel: tracked.committed };
     }
@@ -1018,10 +1130,9 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       const effectiveRev = channelRevision ?? tracked?.channelRevision;
       const committed = service.completeWeChatSetup(owner, agentId, reply.binding, effectiveEditId, effectiveRev);
       push(committed.manifest);
-      wechatSetups.set(setupId, { owner, agentId, committed: committed.resource });
+      track(setupId, { owner, agentId, committed: committed.resource });
       return { setup_id: setupId, state: "confirmed", channel: committed.resource };
     }
-    const { binding: _neverEcho, ...safe } = reply;
-    return safe;
+    return publicWeChatSetup(reply);
   }});
 }

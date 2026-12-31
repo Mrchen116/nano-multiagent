@@ -84,6 +84,7 @@ export function createChannelHost(options: ChannelOptions) {
     retired: (id) => !!deletionLedger.read(id),
     onError: reportError,
     remove: (agentId, provider) => external.remove(agentId, provider),
+    onRevoke: (): Promise<void> => wechatLogin.stop(),
     purgeChannel: async ({ channelId, provider }) => {
       if (provider === 'wechat') await purgeWeChatChannelState(wechatStateRoot, channelId);
     },

@@ -8,10 +8,11 @@ import {
   type DesktopNetworkProxySnapshot,
 } from '../../../desktop/desktop-api';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as nodeSecrets from '../../node-secrets';
 import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
@@ -53,6 +54,25 @@ beforeEach(() => {
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
   vi.mocked(setupNode).mockResolvedValue(snapshot);
 });
+it.each(['unknown', 'sealed', 'legacy'] as const)('keeps key help visible and only warns for legacy connections (%s)', async mode => {
+  const protection = vi.spyOn(nodeSecrets, 'useCredentialProtection').mockReturnValue(mode);
+  const hint = 'This connection uses an older version. End-to-end encryption will turn on automatically after the upgrade.';
+  try {
+    mount();
+    await userEvent.click(await screen.findByText('Sign in with ChatGPT subscription'));
+    expect(Boolean(screen.queryByText(hint))).toBe(mode === 'legacy');
+    await userEvent.click(screen.getByRole('button', {name: 'Edit Team service'}));
+    const help = screen.getByText(/leave blank to keep it/i);
+    expect(help).toBeVisible();
+    expect(help.textContent?.includes(hint)).toBe(mode === 'legacy');
+    expect(screen.queryByText(/team service can read|checking/i)).toBeNull();
+    if (mode !== 'legacy') expect(screen.queryByText(/encrypt/i)).toBeNull();
+  } finally {
+    cleanup();
+    protection.mockRestore();
+  }
+});
+
 it('shows the configured model count and keeps full IDs available on demand', async () => {
   vi.mocked(setupNode).mockResolvedValue({ ...snapshot, services: [{ ...service, models: [
     ...service.models, { name: 'custom-team/route:second', id: 'route:second' },
@@ -683,7 +703,7 @@ it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, an
     const router = createMemoryRouter([{ path: '/onboarding', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/onboarding'] });
     render(withDataRouter(cache, router));
 
-    expect(await screen.findByText('仅保存在当前节点；免密服务可留空。')).toBeInTheDocument();
+    expect(await screen.findByText(/免密服务可留空。/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '验证并继续' }));
 
     const alert = await screen.findByRole('alert');

@@ -1,3 +1,4 @@
+import {channelSecretAad} from '@nano/product-contracts/node-rpc';
 import { renameWithRetry } from './platform-io.js';
 import { identityRequests } from '@nano/product-contracts/im-identity-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
@@ -132,6 +133,7 @@ export async function bindDevice(
     operation = await startNewOperation();
   }
   let credential = {
+    channel_v2: true as const,
     operation_id: operation.operation_id,
     operation_token: operation.operation_token,
   };
@@ -145,6 +147,7 @@ export async function bindDevice(
       await rm(path, { force: true });
       operation = await startNewOperation();
       credential = {
+        channel_v2: true,
         operation_id: operation.operation_id,
         operation_token: operation.operation_token,
       };
@@ -236,15 +239,15 @@ export async function bindDevice(
         provider: row.provider,
         credential_revision: row.credential_revision,
       };
-      const secret = key.open(
-        JSON.parse(String(row.credential_envelope_json)),
-        aad,
-      );
-      envelopes[row.channel_id] = key.seal(secret, {
-        ...aad,
-        owner_id: state.target_owner,
-        credential_revision: row.credential_revision + 1,
-      });
+      const envelope: CredentialEnvelope = JSON.parse(row.credential_envelope_json);
+      const next = {...aad, owner_id:state.target_owner, credential_revision:row.credential_revision+1};
+      if (envelope.version === 2) {
+        const target = {config:JSON.parse(row.config_json),credential_key_id:key.registration.credential_key_id};
+        const secret = key.openSecret('channel', envelope, channelSecretAad(row.owner_id,{...aad,...target}));
+        envelopes[row.channel_id] = key.sealSecret('channel',secret,channelSecretAad(next.owner_id,{...next,...target}));
+      } else {
+        envelopes[row.channel_id] = key.seal(key.open(envelope,aad),next);
+      }
     }
     const proof = createHmac(
       "sha256",

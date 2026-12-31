@@ -275,6 +275,26 @@ fn resolve_and_read_static_or_spa_blocking(
                     }
                 }
                 let candidate = bundle.ui_frontend.join(&rel);
+                // During activation an already-open document may still request an old lazy chunk.
+                // Only serve immutable assets from this origin's retained, ready rollback bundle.
+                if can_fast_hit && !candidate.is_file()
+                    && cache_control_for_frontend_asset(&rel_key, false) == CACHE_CONTROL_IMMUTABLE_ASSET
+                {
+                    let ui = crate::updater::read_ui_active_file(&state.paths);
+                    if let Some(previous) = ui.previous_ui.get(storage_key) {
+                        let root = Path::new(&previous.version_root);
+                        if crate::local_node::verify_ready_ui_version_root(root) {
+                            if let Ok(bytes) = std::fs::read(root.join("ui/frontend").join(&rel)) {
+                                return StaticOrSpaOutcome::StaticAsset {
+                                    bytes: Bytes::from(bytes),
+                                    mime: mime_for_path(&rel),
+                                    is_artifact_sandbox: false,
+                                    cache_control: CACHE_CONTROL_IMMUTABLE_ASSET,
+                                };
+                            }
+                        }
+                    }
+                }
                 if candidate.is_file() {
                     let bytes = if can_fast_hit {
                         read_and_cache_static_file(state, &bundle_key, "frontend", &rel_key, &candidate)

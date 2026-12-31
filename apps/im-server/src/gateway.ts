@@ -52,6 +52,7 @@ export type Connection = {
   token: string;
   connectedAt?: number;
   lastSeen: number;
+  nodeSecrets?: boolean;
   managedWindows?: boolean;
   agent_lifecycle_v1?: boolean;
   agent_deletion_v1?: boolean;

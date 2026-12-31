@@ -8,11 +8,17 @@ import { join } from 'node:path';
 import type { Connection } from '../../../../../apps/im-server/src/gateway.js';
 import type { ImContext } from '../../../../../apps/im-server/src/context.js';
 import { registerActiveUser } from '../../../../../apps/im-server/tests/helpers/team-fixture.js';
+import { ChannelKey } from '../../../../../packages/channels/src/channel-credentials.js';
+import { secretAad } from '../../../../../packages/product-contracts/src/node-secrets.js';
 import { createServer } from '../../../../../apps/im-server/src/server.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'nano-ios-im-contract-'));
 type ImServer = Awaited<ReturnType<typeof createServer>>;
 const journey = process.argv.includes('NanoIMJourney');
+const credentialJourney = journey && process.argv.some(arg => arg.endsWith('/testNodeCredentialDiscoveryAndRecovery'));
+const credentialActions: string[] = [];
+const modelMarker = 'synthetic1252';
+let plaintextRequests = 0;
 const consent: boolean[][] = [];
 const saves: number[] = [];
 const creations: unknown[] = [];
@@ -29,6 +35,7 @@ function observe(message: unknown) {
   if (journey) {
     // Reject the first save before the handler writes anything. Retry goes through real IM.
     fastify.addHook('preHandler', async (request, reply) => {
+      if (credentialJourney && JSON.stringify(request.body)?.includes(modelMarker)) plaintextRequests++;
       if (request.method === 'POST' && request.url === '/im/v1/nodes/journey/agents') {
         const {agent_id, main_runtime, signature_mode, execution_mode} = request.body as Record<string, unknown>;
         creations.push({agent_id, main_runtime, signature_mode, execution_mode});
@@ -89,7 +96,7 @@ try {
   }
   app = await opening;
   const { identity, db, messaging } = app.getDecorator<ImContext>('im');
-  const admin = await identity.setupInitialAdmin({username: 'ios-contract-admin', password: 'isolated-contract-password', displayName: 'Contract Admin', teamName: 'iOS Contract Crew'});
+  const admin = await identity.setupInitialAdmin({username: 'ios-contract-admin', password: 'isolated-contract-password', displayName: 'Contract Admin', teamName: 'iOS Contract Crew', locale: credentialJourney ? 'en' : undefined});
   // A team-visible assistant must not make its owner's internal group public.
   const now = new Date().toISOString();
   db.prepare(`INSERT INTO agent_profiles(agent_id,owner_id,display_name,collaboration_scope,created_at,updated_at)
@@ -104,11 +111,42 @@ try {
       VALUES('journey',?,'Journey Mac','online',?,0,'2.7.2')`).run(owner, now);
     db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('journey',?,1)").run(owner);
     const { gateway } = app.im;
+    const key = credentialJourney ? await ChannelKey.load(join(directory, 'synthetic-key.pem')) : undefined;
+    if (key) {
+      const {credential_key_id, credential_algorithm, credential_public_key} = key.registration;
+      db.prepare("INSERT INTO node_credential_keys VALUES(?,?,?,?,?,datetime('now'))")
+        .run('journey',owner,credential_key_id,credential_algorithm,credential_public_key);
+    }
     gateway.nodes.set('journey', {
-      node_id: 'journey', owner_id: owner, node_epoch: 1, get lastSeen() { return Date.now(); },
+      node_id: 'journey', owner_id: owner, nodeSecrets: credentialJourney, node_epoch: 1, get lastSeen() { return Date.now(); },
       socket: {readyState: 1, send() {}, close() {}},
     } as Connection);
     Object.assign(gateway, {request: async (_node: string, method: string, args: Record<string, any>) => {
+      if (key && method === 'node.secret.challenge') return {connection_id: 'fixture', challenge: crypto.randomUUID()};
+      if (key && (method === 'node.setup.request' || method === 'node.setup.sealed')) {
+        const status = {revision: 'r1', services: [{provider: 'demo', display_name: 'Demo', source: 'custom',
+          protocol: 'openai-responses', base_url: 'https://example.test/v1', credential_stored: true, models: [{id: 'local-model'}]}]};
+        if (method === 'node.setup.request') {
+          if (args.action === 'confirm_save') {
+            credentialActions.push('confirm_save');
+            return {...status,revision:'r2',operation:{id:args.operation_id,state:'succeeded'}};
+          }
+          assert.equal(args.action,'status');
+          return status;
+        }
+        const {input,submission} = args;
+        const aad = secretAad('model', {mode:'sealed', node_id:'journey', owner_id:owner, node_epoch:1,
+          key_id:key.registration.credential_key_id, public_key:key.registration.credential_public_key,
+          connection_id:'fixture',challenge:submission.challenge}, submission.operation_id,input);
+        assert.ok(key.openSecret('model',submission.envelope,aad).api_key === modelMarker);
+        credentialActions.push(input.action);
+        if (input.action === 'discover') return {...status,discovered_models:[{id:'local-model'}]};
+        assert.equal(input.action, 'verify_save');
+        const operation = credentialActions.length === 2
+          ? {id:input.operation_id,state:'failed',error:{code:'auth_failed',message:'Authentication failed'}}
+          : {id:input.operation_id,state:'testing',phase:'verified'};
+        return {...status,operation};
+      }
       if (method === 'node.capabilities.resolve' || method === 'agent.capabilities.resolve') return {capabilities: {
         models: [], tools: [], skills: [],
         // This computer exposes no task tools, so creation must not enable their dependents.
@@ -139,6 +177,7 @@ try {
   const runner = spawn('xcodebuild', process.argv.slice(2), {
     stdio: 'inherit',
     env: { ...process.env, TEST_RUNNER_NANO_IOS_CONTRACT_ORIGIN: origin, TEST_RUNNER_NANO_IM_BASE_URL: origin,
+      ...(credentialJourney && {TEST_RUNNER_NANO_UI_CREDENTIAL_JOURNEY: '1'}),
       ...(person && {TEST_RUNNER_NANO_UI_ORIGIN: origin, TEST_RUNNER_NANO_UI_PERSON_ID: person.user.id,
         TEST_RUNNER_NANO_UI_USERNAME: admin.user.username, TEST_RUNNER_NANO_UI_PASSWORD: 'isolated-contract-password'}) },
   });
@@ -152,7 +191,11 @@ try {
     process.off('SIGTERM', cancel);
     process.off('SIGINT', cancel);
   }
-  if (journey) {
+  if (credentialJourney) {
+    assert.equal(plaintextRequests,0);
+    assert.deepEqual(credentialActions,['discover','verify_save','verify_save','confirm_save']);
+    console.log('Native discovery, verification failure, explicit retry and confirmation passed. IM marker hits: 0.');
+  } else if (journey) {
     assert.ok(searched, 'Missing directory query');
     assert.deepEqual(verifications, [['verify', 'codex']]);
     assert.deepEqual(creations, [{agent_id: 'atlas', main_runtime: 'codex', signature_mode: 'auto', execution_mode: 'native'}]);

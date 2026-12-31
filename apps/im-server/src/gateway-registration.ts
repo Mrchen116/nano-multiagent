@@ -1,3 +1,4 @@
+import {nodeSecretPolicy} from './node-secrets.js';
 import { SignatureJobs } from './agent-signatures.js';
 import { captureContactChanges } from './contact-changes.js';
 import { captureDynamicGroupTitles } from './conversation-name.js';
@@ -231,6 +232,12 @@ export class NodeRegistration {
   register(c: Connection, input: Row): Row {
     const db = this.ctx.db;
     const p = this.validate(c, input);
+    c.nodeSecrets = p.capabilities?.node_secret_v1 === true;
+    if (c.nodeSecrets && !p.credential_public_key) fail(403,'device_key_not_enrolled');
+    if (!c.nodeSecrets && (
+      one(db,"SELECT 1 FROM agent_channels WHERE node_id=? AND owner_id=? AND json_extract(credential_envelope_json,'$.version')=2 LIMIT 1",c.node_id,c.owner_id) ||
+      one(db,"SELECT 1 FROM agent_event_sources WHERE node_id=? AND owner_id=? AND json_extract(secret_envelope_json,'$.version')=2 LIMIT 1",c.node_id,c.owner_id)
+    )) fail(409,'credential_upgrade_required');
     const old = this.gateway.nodes.get(c.node_id);
     if (old && old.socket !== c.socket) old.socket.close(1008, 'connection replaced');
     c.managedWindows =
@@ -251,6 +258,7 @@ export class NodeRegistration {
     this.publishNodeStatus(c, 'online', { last_heartbeat_at: now(), last_error: null });
     return {
       message_type: 'node.register',
+      ...(c.nodeSecrets ? {node_secret_policy:nodeSecretPolicy()} : {}),
       relay_request_ids: 1,
       work_sync_http: 1,
       work_edge_relay: 1,

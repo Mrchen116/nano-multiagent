@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification
 
-> 对齐: feat-1207
+> 对齐: feat-1252
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -12,6 +12,11 @@ Crewden Desktop 独立桌面客户端（macOS Apple Silicon 与 Windows 10/11 x6
 ### Requirement: Desktop 客户端支持零命令行首次接入与已有后台节点平滑接管
 
 IM 与产品桌面发行包 SHALL 提供支持 macOS 15.0 及以上的 Apple Silicon（`arm64`）与 Windows 10/11 `x64` 的独立桌面客户端（Crewden Desktop）。用户在未预装 Node.js、npm、pnpm 或 WSL 的电脑上打开客户端即可连接指定 IM 服务、在应用内完成本机绑定并准备受管运行环境，或平滑接管本机已安装的后台节点。
+
+#### Scenario: 本机桥接与团队模型服务分开处理
+- **WHEN** Desktop 在多个团队间切换并提交凭据
+- **THEN** 每个团队独立执行[节点凭据保护](agents-nodes.md#scenario-局域网团队分批升级节点凭据保护)。本机代理和直接管理仍在本机完成，团队请求不以 WebView 的回环地址判断远端是否可信。
+- **AND** 切换桌面界面版本期间，当前资源优先。切换前已打开的页面缺少延迟加载的带哈希资源时，允许从同团队保留的上一份就绪包读取，不回读旧入口页面。
 
 #### Scenario: 下载正式 Mac 客户端
 - **WHEN** 用户从下载页或电脑安装引导选择 Mac 桌面客户端

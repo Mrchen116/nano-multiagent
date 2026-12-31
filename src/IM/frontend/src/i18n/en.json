@@ -1,5 +1,6 @@
 {
   "app": {
+    "legacyNodeConnection": "This connection uses an older version. End-to-end encryption will turn on automatically after the upgrade.",
     "routeError": {
       "title": "Something went wrong",
       "descriptionReloadOnly": "This page could not be displayed. Reload the page to try again.",
@@ -695,7 +696,7 @@
         "token": "Token: {{preview}}",
         "rejected": "Rejected {{count}} invalid requests",
         "cwd": "Working dir: {{cwd}}",
-        "secretConfigured": "Encrypted environment secrets configured",
+        "secretConfigured": "Environment secrets configured",
         "lastActivity": "Last activity: {{time}}"
       },
       "actions": {
@@ -755,7 +756,7 @@
         "secretModeLabel": "Environment secrets",
         "secretKeep": "Keep existing secrets",
         "secretReplace": "Replace or clear secrets",
-        "secretLabel": "Environment secrets (optional, KEY=VALUE per line, sealed end-to-end for your node)",
+        "secretLabel": "Environment secrets (optional, KEY=VALUE per line)",
         "defaultGmailName": "Personal Gmail",
         "defaultWebhookName": "Shortcuts Webhook",
         "defaultPluginName": "Local custom listener",

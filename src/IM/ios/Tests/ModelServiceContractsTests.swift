@@ -84,6 +84,17 @@ struct ModelServiceContractsTests {
         #expect(!external)
     }
 
+    @Test func malformedCapabilitiesDoNotSubmitNewKey() async throws {
+        let origin = URL(string: "https://\(UUID().uuidString).example.test")!
+        let transport = ModelServiceTestTransport(responses: [try snapshotData(revision: "r1")], authConfig: "{}")
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let client = IMClient(baseURL: origin, session: session)
+        let input = ModelServiceSetupInput(action: .discover, protocolName: "openai-responses", base_url: "https://example.test/v1", api_key: "marker")
+        await #expect(throws: (any Error).self) { try await client.modelServices(nodeID: "node", input: input) }
+        #expect(await transport.paths.isEmpty)
+    }
+
     @Test func editingSnapshotPreservesModelMetadataAndOmitsBlankStoredKey() throws {
         let status = try snapshot(revision: "original")
         var draft = ModelServiceDraft(service: try #require(status.services.first), revision: status.revision)
@@ -550,7 +561,9 @@ private actor ModelServiceTestTransport: HTTPTransport {
     private var operationID: String?
     let status: Int
     let delayNanoseconds: UInt64
-    init(responses: [Data], status: Int = 200, delayNanoseconds: UInt64 = 0) {
+    let authConfig: String
+    init(responses: [Data], status: Int = 200, delayNanoseconds: UInt64 = 0, authConfig: String = #"{"registration_mode":"invite","email_enabled":false,"email_verification_required":false,"password_reset_mode":"admin","oauth_providers":[],"team_name":"Crewden","public_application_enabled":false}"#) {
+        self.authConfig = authConfig
         self.responses = responses
         self.status = status
         self.delayNanoseconds = delayNanoseconds
@@ -559,6 +572,8 @@ private actor ModelServiceTestTransport: HTTPTransport {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
             data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
+        } else if request.url?.path == "/im/v1/auth/config" {
+            data = Data(authConfig.utf8)
         } else {
             if delayNanoseconds > 0 {
                 try await Task.sleep(nanoseconds: delayNanoseconds)

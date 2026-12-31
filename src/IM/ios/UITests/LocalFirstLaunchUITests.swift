@@ -43,6 +43,45 @@ final class LocalFirstLaunchUITests: XCTestCase {
         }
     }
 
+    func testNodeCredentialDiscoveryAndRecovery() throws {
+        guard ProcessInfo.processInfo.environment["NANO_UI_CREDENTIAL_JOURNEY"] == "1" else {
+            throw XCTSkip("Requires the isolated synthetic credential fixture")
+        }
+        try signInForPreferences()
+        defer { app.terminate() }
+        let me = app.tabBars.buttons["Me"]
+        waitForLoginTab(me)
+        me.tap()
+        // The system can present the keychain prompt after the login tab first becomes hittable.
+        waitForLoginTab(app.buttons["Settings"])
+        func tap(_ element: XCUIElement, _ label: String) {
+            ready(element, label)
+            element.tap()
+        }
+        tap(app.buttons["Settings"], "settings")
+        tap(app.buttons["Model services"], "model services")
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Journey Mac'")).firstMatch, "computer")
+        tap(app.buttons["Edit service"], "edit")
+        let warning = app.staticTexts["node-credential-warning"]
+        XCTAssertFalse(warning.exists)
+        capture("model-key-field")
+        let field = app.secureTextFields.firstMatch
+        enter("synthetic1252", in: field, stage: "replacement")
+        field.typeText("\n")
+        let discover = app.buttons["Fetch available models"]
+        XCTAssertTrue(discover.waitForExistence(timeout: 8))
+        discover.tap()
+        tap(app.buttons["Update list"], "choose")
+        XCTAssertFalse(warning.exists)
+        let save = app.navigationBars.buttons["Save changes"].firstMatch
+        tap(save, "verify")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Authentication failed'")).firstMatch.waitForExistence(timeout: 10))
+        capture("verification-failure")
+        tap(save, "retry")
+        XCTAssertTrue(app.buttons["Edit service"].waitForExistence(timeout: 12))
+        capture("saved-model")
+    }
+
     func testUsageConsentIsOptInAndCanBeRevoked() throws {
         try signInForPreferences()
         defer { app.terminate() }

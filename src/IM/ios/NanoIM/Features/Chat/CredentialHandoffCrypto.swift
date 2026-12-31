@@ -29,10 +29,11 @@ enum CredentialHandoffCrypto {
 
     /// Seal credential field values to the target node's raw 32-byte X25519 public key.
     /// Optional `ephemeralPrivateKey`, `salt`, and `nonce` are provided strictly for deterministic cross-language tests.
-    static func seal(
+    static func seal<AAD: Encodable>(
         nodePublicKeyBase64: String,
         values: [String: String],
-        aad: CredentialHandoffAad,
+        aad: AAD,
+        purpose: NodeCredentialPurpose? = nil,
         ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey? = nil,
         salt: Data? = nil,
         nonce: Data? = nil
@@ -53,7 +54,7 @@ enum CredentialHandoffCrypto {
         let symmetricKey = shared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: saltData,
-            sharedInfo: hkdfInfo,
+            sharedInfo: purpose.map { Data("crewden/node-secret/v1/\($0.rawValue)".utf8) } ?? hkdfInfo,
             outputByteCount: 32
         )
         let aadData = try canonicalJSON(aad)
@@ -66,7 +67,7 @@ enum CredentialHandoffCrypto {
         combined.append(sealed.tag)
 
         return CredentialHandoffEnvelope(
-            version: 1,
+            version: purpose == nil ? 1 : 2,
             algorithm: algorithm,
             ephemeral_public_key: ephPrivate.publicKey.rawRepresentation.base64EncodedString(),
             salt: saltData.base64EncodedString(),

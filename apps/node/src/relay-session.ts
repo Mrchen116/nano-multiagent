@@ -115,6 +115,7 @@ export function createRelaySession(options: SessionOptions) {
           ),
           ...channelKey.registration,
           capabilities: {
+            node_secret_v1: true,
             channel_bootstrap: true,
             model_setup: true,
             agent_lifecycle_v1: true,
@@ -154,6 +155,7 @@ export function createRelaySession(options: SessionOptions) {
       }
       const registration = relay.registration;
       if (!registration) return;
+      channelKey.secretPolicy = nodeRegistrationAck.received.parse(registration).node_secret_policy;
       const generation = ++registrationGeneration;
       const warmPartitions = [...runtime.partitions.values()]
         .filter((partition) => partition.runtime.available)

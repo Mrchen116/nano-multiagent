@@ -29,6 +29,8 @@ function pairingNode(nodeId: string, name: string) {
 
 describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout, and chat deep-link", () => {
   const originalFetch = globalThis.fetch;
+  const legacyConfig = () => Response.json({registration_mode:"open",email_enabled:false,
+    email_verification_required:false,password_reset_mode:"admin",oauth_providers:[],team_name:"Team",public_application_enabled:true});
 
   beforeEach(() => {
     setLanguage("zh");
@@ -64,6 +66,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) return legacyConfig();
       if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return Response.json([
           pairingNode("mac-studio", "Mac-Studio"),
@@ -122,6 +125,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) return legacyConfig();
       if (url.endsWith("/im/v1/nodes/node-1/browser")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         if (body.action === "pair") paired = true;
@@ -189,6 +193,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
   it("lands on the computer list without guessing when multiple online computers exist on /settings/nodes?pair_browser=1", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) return legacyConfig();
       if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return Response.json([
           pairingNode("mac-1", "Mac-1"),
@@ -217,6 +222,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
     const remote = vi.fn();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) return legacyConfig();
       if (url.startsWith("/desktop/v1/local-node/inspect")) return (await inspect).clone();
       if (url.split("?")[0].endsWith("/im/v1/nodes")) return Response.json(targets);
       if (url.endsWith("/browser")) remote();
@@ -261,6 +267,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
       selected_profile:"Default", extension_installed:true, profiles:[{profile:"Default",extension_installed:true}]};
     let attempts = 0;
     globalThis.fetch = vi.fn(async (_input, init) => {
+      if (String(_input).endsWith("/im/v1/auth/config")) return legacyConfig();
       if (JSON.parse(String(init?.body ?? "{}")).action === "pair") {
         if (++attempts === 1) return Response.json({code:"invalid_browser_token",message:"draft-secret"}, {status:422});
         return Response.json({browser:{...browser,state:"paired",paired_profile:"Default"}});

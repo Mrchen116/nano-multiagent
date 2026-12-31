@@ -6,7 +6,8 @@ import type { SourceFinding } from './source.js';
 
 const wechat = 'packages/channels/src/wechat/';
 const gmailDriver = 'packages/personal-assistant/src/gmail-event-source.ts';
-const gmailCallback = 'apps/im-server/src/event-sources.ts';
+const gmailCallback = 'apps/im-server/src/gmail-authorization.ts';
+const gmailNode = 'apps/node/src/gmail-authorization.ts';
 const resource = 'apps/im-server/src/open-intelligent-resources/';
 const web = 'packages/dsh-integration/src/web.ts';
 const feishu = 'packages/channels/src/feishu.ts';
@@ -31,6 +32,7 @@ const contracts: Record<string, string[]> = {
     'GET /users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date',
   ],
   [gmailCallback]: ['fetch POST tokenUrl','fetch GET {}/users/me/profile'],
+  [gmailNode]: ['fetch POST tokenEndpoint','fetch GET {}/users/me/profile'],
   'apps/im-server/src/audio-transcriptions.ts': ['fetch POST https://api.openai.com/v1/audio/transcriptions'],
   'apps/im-server/src/mailer.ts': ['fetch POST https://api.resend.com/emails'],
   'apps/im-server/src/oauth.ts': ['fetch GET https://api.github.com/user', 'fetch GET https://api.github.com/user/emails'],

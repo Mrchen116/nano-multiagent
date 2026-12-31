@@ -1,3 +1,4 @@
+import {nodeSecretPolicy} from './node-secrets.js';
 import { broadcastContactDirectoryChange, captureContactChanges } from './contact-changes.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
@@ -221,6 +222,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     const admission = identity.publicAdmissionState();
     return {
       ...base,
+      node_secret_policy: nodeSecretPolicy(),
       registration_mode: (team.public_application_enabled ? 'open' : 'invite') as 'open' | 'invite',
       team_name: team.name,
       team_welcome_note: team.welcome_note,
@@ -1291,17 +1293,17 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
           token = string(payload, "operation_token", 0, 128);
         if (action === "prove")
           return identity.deviceProve(id, token, string(payload, "challenge", 0, 128));
-        if (action === "prepare") return identity.devicePrepare(id, token);
-        if (action === "recover") return identity.deviceRecover(id, token);
+        if (action === "prepare") return identity.devicePrepare(id, token, payload.channel_v2 === true);
+        if (action === "recover") return identity.deviceRecover(id, token, payload.channel_v2 === true);
         if (action === "cancel") return identity.deviceCancel(id, token);
         const envelopes = payload.envelopes ?? {};
         if (typeof envelopes !== "object" || Array.isArray(envelopes))
           throw new IdentityError(422, "envelopes must be an object");
         const result =
           action === "commit"
-            ? identity.deviceCommit(id, token, string(payload, "proof", 0, 128), envelopes)
-            : identity.deviceRecoverDevice(id, token);
-        await ctx.gateway.revokeNode(identity.deviceRecover(id, token).node_id);
+            ? identity.deviceCommit(id, token, string(payload, "proof", 0, 128), envelopes, payload.channel_v2 === true)
+            : identity.deviceRecoverDevice(id, token, payload.channel_v2 === true);
+        await ctx.gateway.revokeNode(identity.deviceRecover(id, token, payload.channel_v2 === true).node_id);
         return result;
       },
     });

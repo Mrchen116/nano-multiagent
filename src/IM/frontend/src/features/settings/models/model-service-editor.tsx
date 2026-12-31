@@ -367,10 +367,10 @@ export function ModelDiscoveryModal({
 
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
-  draft, catalog, disabled, onChange, text, firstRun = false,
+  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint,
   onDiscover, discovering = false, discoverError, proxyAction, validationAttempt = 0,
 }: {
-  draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
+  legacyHint: string | null; draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
   onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
   validationAttempt?: number;
@@ -630,9 +630,8 @@ export function ModelServiceEditor({
       <small>
         {draft.credential_stored
           ? text('已保存 · 留空保留，输入新密钥则替换。', 'Key saved · leave blank to keep it, or enter a replacement.')
-          : firstRun
-            ? text('仅保存在当前节点；免密服务可留空。', 'Stored on this node only · leave blank for keyless services.')
-            : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
+          : text('免密服务可留空。','Leave blank for keyless services.')}
+        {legacyHint && <> {legacyHint}</>}
       </small>
     </div>
     {!firstRun && !custom && (
@@ -731,7 +730,6 @@ export function ModelServiceEditor({
       <div className="model-editor-section">
         <div className="model-editor-section-head">
           <h3>{text('连接与凭据', 'Connection & credentials')}</h3>
-          <p>{text('凭据仅加密保存在所选节点本地，不会上传到中心服务器。', 'Credentials stay encrypted on the selected node and are never uploaded to the central server.')}</p>
         </div>
         {connectionFields}
       </div>

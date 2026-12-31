@@ -249,9 +249,10 @@ export function OnboardingPage() {
     setCliProxy({nodeId: node.node_id, phase:'checking'});
     checkCli(node.node_id);
   }, [cliProxy, node?.node_id, node?.status, setup.isSuccess, setup.data?.error, setup.dataUpdatedAt, checkCli]);
+  const pendingEnv = useRef<CustomAcpWorkerUpsertInput['env_updates']>(undefined);
   const saveAcpWorker = useMutation({
     mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
-      upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
+      upsertNodeAcpWorker(currentNodeId!, runtimeId, payload.env_updates ? { ...payload, env_updates: pendingEnv.current } : payload),
     onSuccess: async (result, { runtimeId }) => {
       setCliFailure(null);
       setAcpModalError(null);
@@ -1071,6 +1072,7 @@ export function OnboardingPage() {
     </main>}
     {currentNodeId && (
       <CustomAcpWorkerModal
+        nodeId={currentNodeId}
         open={acpModalOpen}
         editingItem={editingAcp}
         existingIds={customAcpRuntimes.map(item => item.runtime)}
@@ -1085,8 +1087,16 @@ export function OnboardingPage() {
         }}
         onProbe={async (payload, signal) => (await probeNodeAcpWorker(currentNodeId, payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          const res = await saveAcpWorker.mutateAsync({ runtimeId, payload });
-          return res.catalog_item;
+          pendingEnv.current = payload.env_updates;
+          try {
+            const redacted = payload.env_updates
+              ? { ...payload, env_updates: payload.env_updates.map(({ key }) => ({ key, value: null })) }
+              : payload;
+            const res = await saveAcpWorker.mutateAsync({ runtimeId, payload: redacted });
+            return res.catalog_item;
+          } finally {
+            pendingEnv.current = undefined;
+          }
         }}
       />
     )}

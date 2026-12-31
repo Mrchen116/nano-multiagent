@@ -1,3 +1,4 @@
+import {fail} from './context.js';
 import { controlHttp } from '@nano/product-contracts/im-control-http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { body, type ImContext } from './context.js';
@@ -23,6 +24,28 @@ export function registerNodeRuntimeControlRoutes(
       const u = await user(req);
       const nodeId = controlRouteId(req, 'node_id');
       return updateNodeRuntimeSettings(ctx, u.owner_id, nodeId, body(req));
+    },
+  });
+  app.route({
+    ...jsonRouteOptions(controlHttp.sealedProbeAcpWorker),
+    handler: async (req,reply) => {
+      reply.header('Cache-Control','private, no-store');
+      const u=await user(req);
+      const parsed=controlHttp.sealedProbeAcpWorker.bodySchema.safeParse(body(req));
+      if (!parsed.success) fail(422,'Invalid encrypted probe request');
+      return probeNodeAcpWorker(ctx,u.owner_id,controlRouteId(req,'node_id'),parsed.data.input,parsed.data);
+    },
+  });
+  app.route({
+    ...jsonRouteOptions(controlHttp.sealedUpsertAcpWorker),
+    handler: async (req,reply) => {
+      reply.header('Cache-Control','private, no-store');
+      const u=await user(req);
+      const id=controlRouteId(req,'runtime_id');
+      const parsed=controlHttp.sealedUpsertAcpWorker.bodySchema.safeParse(body(req));
+      if (!parsed.success || parsed.data.input.runtime_id!==id) fail(422,'Invalid encrypted worker request');
+      const {runtime_id,...input}=parsed.data.input;
+      return upsertNodeAcpWorker(ctx,u.owner_id,controlRouteId(req,'node_id'),runtime_id,input,parsed.data);
     },
   });
   app.route({
