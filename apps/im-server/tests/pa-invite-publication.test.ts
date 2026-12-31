@@ -98,6 +98,10 @@ it.each(['allow','deny'])('after the owner click independently reviews the same 
  const proposal_ref=original.proposal_ref;
  const pending=await f.service.handle(f.principal,'pa.operation',{...f.args,action:'request',operation:'message.send',
    args:{proposal_ref},source_message_id:source.id,request_key:'card-first'});
+ const card=new PaOperations(f.service).view(f.owner,pending.operation_ref);
+ expect(JSON.stringify(card)).not.toContain('{{crewden_invite}}');
+ expect(card.details.find(d=>d.label==='内容')?.value).toContain('领取团队邀请（受保护链接）');
+ expect(card.summary).toContain('代你发送');
  const refs={proposal_ref,decision_ref:pending.operation_ref};
  const prepare=()=>f.service.handle(f.principal,'pa.action.prepare',{...f.args,...refs});
  await expect(prepare()).rejects.toBeDefined();

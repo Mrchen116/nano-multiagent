@@ -10,14 +10,17 @@ export function planPublication(pa:PersonalAgents,b:Row,args:Row,source:string):
   if(!['prepared','allowed'].includes(op.state)||payload.owner_card_source!==source)fail(403,'reviewed_proposal_required');
   pa.actions.validate(b,op);
   const audience=recipient.members.map((m:Row)=>[m.display_name??m.name,m.user_id].filter(Boolean).join(' '));
-  return {title:'确认发送',summary:recipient.name,impact:'发送后对方可能保留或转发内容。',confirm_label:'确认发送',
+  const identity=payload.representation==='owner'?'代你发送':'个人助手发送';
+  const preview=payload.invite?payload.content.replace('{{crewden_invite}}','领取团队邀请（受保护链接）'):payload.content;
+  return {title:'确认发送',summary:identity+' · '+recipient.name,
+    impact:payload.invite?'收件人可以领取团队邀请。'+payload.invite.summary:'发送后对方可能保留或转发内容。',confirm_label:'确认发送',
     details:[
       {label:'发送身份',value:payload.representation==='owner'?'代你发送':'个人助手'},
       {label:'收件位置',value:[recipient.channel,recipient.name,op.conversation_id,payload.in_thread_of,payload.transport?.destination.source_id].filter(Boolean).join(' · ')},
       {label:'可见成员',value:audience.join('、')+(recipient.additional_readers?'（另有其他可读成员）':'')},
-      {label:'内容',value:payload.content},
+      {label:'内容',value:preview},
       ...payload.attachment_snapshots.map((a:Row)=>({label:'附件',value:a.file_name+' · '+a.byte_size+' B · '+a.sha256})),
-      ...(payload.invite?[{label:'团队邀请',value:payload.invite.id+' · '+payload.invite.summary}]:[]),
+      ...(payload.invite?[{label:'团队邀请',value:payload.invite.id}]:[]),
     ],requiresConfirmation:true,snapshot:{proposal:op.operation_id,digest:op.payload_digest,verdict:op.verdict_ref,audience:op.audience_json},
   };
 }
