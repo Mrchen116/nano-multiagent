@@ -530,3 +530,13 @@ it('preserves Feishu inline data:image/ text-image order on platform while stagi
     store.close();
   }
 });
+
+it('retains the approval and multi-agent operation timeout through the external channel adapter',async()=>{
+  const store=new NodeStore(':memory:','owner');
+  const request=vi.fn(async()=>({type:'pa.operation.result',payload:{ok:true,result:{}}}));
+  const channels=createExternalChannels(':memory:',{nodeId:'n',store,relay:{ready:true,request},im:async()=>({})});
+  try{
+    await channels.request('pa.operation',{agent_id:'a',action:'request'},{timeoutMs:90000});
+    expect(request).toHaveBeenCalledWith('pa.operation',expect.objectContaining({agent_id:'a'}),{timeoutMs:90000});
+  }finally{await channels.stop();store.close();}
+});

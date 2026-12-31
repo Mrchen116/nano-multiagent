@@ -98,7 +98,7 @@ interface Options {
   collaborationScope?(agentId: string): 'team' | 'project' | 'owner_only' | undefined;
   ownerOnly?(agentId: string): boolean;
   attention?(input: RelayInput): boolean;
-  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> };
   im(path: string, options?: RequestInit): Promise<unknown>;
   receive(input: RelayInput): Promise<void>;
   permission(payload: Record<string, unknown>): Promise<void>;
@@ -138,8 +138,10 @@ export class ExternalChannels {
       ...options,
       relay: {
         get ready() { return relay.ready; },
-        request: (type, payload) =>
-          relay.request(type, type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload)),
+        request: (type, payload, requestOptions) => {
+          const admitted = type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload);
+          return requestOptions ? relay.request(type, admitted, requestOptions) : relay.request(type, admitted);
+        },
       },
       im: (path, request) => {
         const identity = options.store.lifecycle.current();
@@ -778,8 +780,8 @@ export class ExternalChannels {
     return task;
   }
 
-  async request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
-    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload);
+  async request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
+    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload, options);
     const output = this.state.output(String(payload.message_id));
     const agentId = output
       ? this.state.chat(output.chatId)!.agentId
@@ -788,12 +790,12 @@ export class ExternalChannels {
         : typeof payload.from_session_id === 'string'
           ? payload.from_session_id.split('|')[0]
           : this.options.store.lifecycle.current()?.agentId;
-    if (!agentId) return this.requestAdmitted(type, payload);
+    if (!agentId) return this.requestAdmitted(type, payload, options);
     const revision = output?.lifecycle_revision ?? (typeof payload.lifecycle_revision === 'number' ? payload.lifecycle_revision : undefined);
-    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload)));
+    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload), options));
   }
 
-  private async requestAdmitted(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
+  private async requestAdmitted(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
     if (type === 'node.delivery_receipt' && typeof payload.external_source_message_id === 'string') {
       const status = String(payload.delivery_status);
       const source = typeof payload.agent_id === 'string' ? this.state.inboundByMirror(payload.external_source_message_id, payload.agent_id) : undefined;
@@ -974,7 +976,9 @@ export class ExternalChannels {
       }
       return this.options.relay.request(type, { ...publication });
     }
-    if (type !== 'node.streaming_delta') return this.options.relay.request(type, payload);
+    if (type !== 'node.streaming_delta') return options
+      ? this.options.relay.request(type, payload, options)
+      : this.options.relay.request(type, payload);
     const stream = decodeChatStream(payload);
     if (stream.kind === 'run_terminal_reconcile' || stream.kind === 'worker_permission_request') return this.forwardStream(stream);
     if (stream.kind === 'turn_start') {

@@ -1391,3 +1391,6 @@ CREATE TABLE IF NOT EXISTS pa_reconnect_attempts (
  node_id TEXT NOT NULL, verification_code TEXT NOT NULL, created_at TEXT NOT NULL,
  PRIMARY KEY(binding_id,agent_id)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS pa_interrupt_by_source ON pa_delegated_operations(binding_id,source_id)
+  WHERE operation='work.interrupt_turn';

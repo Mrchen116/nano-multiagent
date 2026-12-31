@@ -1,3 +1,4 @@
+import {PaOperations} from './pa-operations.js';
 import { assertThreadQuote, threadRootOrFail } from './threads.js';
 import type { ChatMessage } from '@nano/product-contracts';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
@@ -599,6 +600,11 @@ export class PersonalActions {
     if(args.transport && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
       return this.prepare(principal,args,[]);
     }
+    if(args.task?.action==='delete'){
+      const destination=this.resolveTaskDestination(b,args.task);
+      if(this.pa.pureOwnerPrivateDestination(b,destination))
+        return this.deleteProposal(b,args.task,args.request_key,args.lifecycle_revision);
+    }
     const pureCommitted=await this.preparePureOwnerPrivate(b,args);
     if(pureCommitted)return pureCommitted;
     let interactiveSource = String(args.interactive?.source ?? '');
@@ -638,6 +644,13 @@ export class PersonalActions {
     this.db.prepare('UPDATE pa_operations SET verdict_json=?,verdict_ref=?,state=? WHERE operation_id=?').run(JSON.stringify(args.verdict),ref,state,op.operation_id);
     return {verdict_ref:ref,state};
   }
+  private async deleteProposal(b:Row,task:Row,key:string,revision:unknown,proposal_ref?:string){
+    const {graph_id,node_id,base_revision}=task.arguments;
+    const op=await new PaOperations(this.pa).handle(b,{action:'request',operation:'task.delete',
+      source_message_id:task.source_message_id,request_key:'delete:'+key,lifecycle_revision:revision,
+      args:{graph_id,node_id,base_revision,...(proposal_ref?{proposal_ref}:{})}});
+    return {state:'pending_approval' as const,operation_ref:op.operation_ref,status:op.status};
+  }
   /** Verify native schedule evidence before entering the reviewed write transaction. */
   async commitChecked(principal:Row,args:Row) {
     try {
@@ -646,6 +659,7 @@ export class PersonalActions {
     this.validate(b,initial);
     if(initial.state!=='allowed'||!initial.verdict_ref||initial.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
     const original=JSON.parse(initial.payload_json).task;
+    if(original?.action==='delete')return await this.deleteProposal(b,original,initial.request_key,args.lifecycle_revision,args.proposal_ref);
     const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)}):[];
     return this.commit(principal,args,waits);
     } catch(error) {
@@ -653,7 +667,7 @@ export class PersonalActions {
       throw error;
     }
   }
-  commit(principal:Row,args:Row,waits:{node_id:string;wait:Row}[] = []) {
+  commit(principal:Row,args:Row,waits:{node_id:string;wait:Row}[] = [],approval?:{id:string;byAgent:boolean}) {
     const b=this.pa.authority(principal,args), initial=this.operation(b,args.proposal_ref);
     requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
     if(initial.state==='confirmed')return {state:'confirmed',message_id:initial.message_id,result:initial.result_json?JSON.parse(initial.result_json):undefined,conversation_id:initial.conversation_id};
@@ -668,7 +682,8 @@ export class PersonalActions {
       const payload=JSON.parse(op.payload_json);
       if(payload.task) {
         const task=payload.task;
-        const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,task.action,task.arguments,notices,waits);
+        if(task.action==='delete'&&!approval)fail(403,'owner_card_required');
+        const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision,approvedDeletion:approval?.id},b.owner_user_id,task.action,task.arguments,notices,waits,approval?.byAgent===false);
         this.db.prepare("UPDATE pa_operations SET state='confirmed',result_json=?,verdict_ref=NULL WHERE operation_id=?").run(JSON.stringify(result),op.operation_id);
         return {state:'confirmed',conversation_id:op.conversation_id,result};
       }

@@ -56,6 +56,7 @@ const createStatus=z.discriminatedUnion('status',[
   z.object({status:z.literal('rejected'),request_key:id,error:z.object({code:text,message:text})}),
   z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text.optional()})}),
 ]);
+const awaitingDecision=z.object({state:z.literal('pending_approval'),operation_ref:id,status:text});
 const paResults = {
   'pa.operation':record,
   'pa.state':personalHttp.state.response,
@@ -70,9 +71,9 @@ const paResults = {
     sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer,owner_recently_active:flag.optional()}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
-  'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
+  'pa.action.prepare':z.union([awaitingDecision,z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
   'pa.action.review-result':z.object({state:z.enum(['confirmed','allowed','deny','needs_owner','unavailable']),verdict_ref:text.nullable()}),
-  'pa.action.commit':z.union([confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
+  'pa.action.commit':z.union([awaitingDecision,confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
     z.object({state:z.literal('not_sent'),changed_reason:text,proposal_ref:id})]),
   'pa.action.complete':z.object({state:z.enum(['confirmed','unknown','not_sent']),provider_message_id:text.nullable()}),
   'pa.incident.report':z.object({id,binding_id:id,actor_id:id,conversation_id:id,source_message_id:id,category:text,reason:text,status:text}),

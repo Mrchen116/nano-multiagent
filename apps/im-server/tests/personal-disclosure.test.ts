@@ -1,3 +1,4 @@
+import {PaOperations} from '../src/pa-operations.js';
 import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import { expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
@@ -235,8 +236,18 @@ it('keeps native private tasks unreviewed and executes whole shared create, appl
  const updated=commit('apply',{graph_id:created.result.graph_id,base_revision:1,request_key:'shared-apply',change_note:'Agreed plan',operations:[{op:'update_task',node_id:'n1',patch:{title:'Full task editing works',description:'Expanded plan'}}]},'shared-apply');
  expect(updated.result.revision).toBe(2);
  expect(JSON.parse((db.prepare('SELECT document_json FROM task_graphs WHERE graph_id=?').get(created.result.graph_id) as any).document_json).nodes[0].title).toBe('Full task editing works');
- const deleted=commit('delete',{graph_id:created.result.graph_id,node_id:'n1',base_revision:2,request_key:'shared-delete'},'shared-delete');
- expect(deleted.state).toBe('confirmed');expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeUndefined();
+ const deletion={graph_id:created.result.graph_id,node_id:'n1',base_revision:2,request_key:'shared-delete'};
+ expect(()=>commit('delete',deletion,'unapproved')).toThrow('owner_card_required');
+ db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const source=ctx.messaging.insertMessage('chat','u1','user','Delete the shared task and its children.');
+ const proposal=service.actions.prepare(principal,{...args,request_key:'shared-delete',task:{action:'delete',arguments:deletion,source_message_id:source.id}});
+ const review=service.actions.review(principal,{...args,proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict:{decision:'allow'}});
+ const pending=await service.actions.commitChecked(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:review.verdict_ref});
+ expect(pending.state).toBe('pending_approval');
+ expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeTruthy();
+ const deleted=await new PaOperations(service).decide(ctx.identity.user('u1')!,pending.operation_ref,{revision:1,decision:'confirm'});
+ expect(deleted.status).toBe('completed');
+ expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeUndefined();
 });
 
 it('persists one direct relay to the recipient Agent after reviewing the entire interactive publication',()=>{

@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {paWorkFilter,paWorkInterrupt,turnInterruption} from '@nano/product-contracts';
 import {all,fail,now,one,transaction,type ImContext,type Row} from './context.js';
 import {lifecycle} from './agent-lifecycle.js';
-import {workProfile} from './work.js';
+import {workProfile,stopAgentWork} from './work.js';
 import type {User} from './identity.js';
 import type {OperationPlan} from './pa-operations.js';
 
@@ -13,15 +13,8 @@ const labels={interrupted:'已中断',ended:'已结束',stale:'目标已变化',
 type Status=keyof typeof labels;
 type Outcome=Target & {status:Status};
 
-function selectedTurn(ctx:ImContext,owner:User,target:Target,allowed:Allowed) {
-  const {agent_id,session_id,turn_id}=target;
-  const profile=workProfile(ctx,owner,agent_id,true);
+function checkTurnSources(ctx:ImContext,session_id:string,turn_id:string,turn:Row,allowed:Allowed){
   const {db}=ctx;
-  const row=one(db,`SELECT s.node_id,t.payload,s.payload session FROM agent_work_sessions s
-    JOIN agent_work_turns t USING(session_id) WHERE s.root_agent_id=? AND s.scope='global_main'
-      AND t.session_id=? AND t.turn_id=?`,agent_id,session_id,turn_id);
-  if (!row) fail(404,'work_turn_not_found');
-  const turn=JSON.parse(row.payload), session=JSON.parse(row.session);
   const sources=new Set<string>();
   for (const ref of [...(turn.source_refs??[]),turn.trigger?.source]) {
     const id=ref?.conversation_id??ref?.conversationId;
@@ -31,6 +24,18 @@ function selectedTurn(ctx:ImContext,owner:User,target:Target,allowed:Allowed) {
     JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`,session_id,turn_id)) sources.add(conversation_id);
   if ([...sources].some(id=>!allowed(id))) fail(404,'source_not_accessible');
 
+}
+
+function selectedTurn(ctx:ImContext,owner:User,target:Target,allowed:Allowed) {
+  const {agent_id,session_id,turn_id}=target;
+  const profile=workProfile(ctx,owner,agent_id,true);
+  const {db}=ctx;
+  const row=one(db,`SELECT s.node_id,t.payload,s.payload session FROM agent_work_sessions s
+    JOIN agent_work_turns t USING(session_id) WHERE s.root_agent_id=? AND s.scope='global_main'
+      AND t.session_id=? AND t.turn_id=?`,agent_id,session_id,turn_id);
+  if (!row) fail(404,'work_turn_not_found');
+  const turn=JSON.parse(row.payload), session=JSON.parse(row.session);
+  checkTurnSources(ctx,session_id,turn_id,turn,allowed);
   const state=lifecycle(db,agent_id);
   const connection=ctx.gateway.nodes.get(profile.node_id);
   const latest=one(db,'SELECT turn_id FROM agent_work_turns WHERE session_id=? ORDER BY seq DESC LIMIT 1',session_id);
@@ -161,4 +166,44 @@ export function planWorkOperation(ctx:ImContext,owner:User,operation:string,args
       }
       return result(outcomes);
     }};
+}
+
+/** Read Work metadata and visible outputs, excluding internal prompts and model reasoning. */
+export function queryWorkHistory(ctx:ImContext,owner:User,args:Row,allowed:Allowed) {
+  const {agent_id,session_id,turn_id,before}=args;
+  if(typeof agent_id!=='string'||(session_id!=null&&typeof session_id!=='string')||
+    (turn_id!=null&&(!session_id||typeof turn_id!=='string'))||(before!=null&&!Number.isSafeInteger(before))||
+    Object.keys(args).some(k=>!['agent_id','session_id','turn_id','before'].includes(k)))fail(422,'invalid_history_request');
+  workProfile(ctx,owner,agent_id,false);
+  const page=all(ctx.db,`SELECT t.rowid cursor,t.session_id,t.turn_id,t.payload,s.scope
+    FROM agent_work_turns t JOIN agent_work_sessions s USING(session_id)
+    WHERE s.root_agent_id=? AND (? IS NULL OR s.session_id=?) AND (? IS NULL OR t.turn_id=?) AND t.rowid<?
+    ORDER BY t.rowid DESC LIMIT 21`,agent_id,session_id??null,session_id??null,turn_id??null,turn_id??null,before??Number.MAX_SAFE_INTEGER);
+  const turns=page.slice(0,20).flatMap(row=>{
+    const turn=JSON.parse(row.payload);
+    try{checkTurnSources(ctx,row.session_id,row.turn_id,turn,allowed);}
+    catch(error){if((error as {statusCode:number}).statusCode===404)return []; throw error;}
+    const items=turn_id?all(ctx.db,`SELECT kind,payload,item_id FROM agent_work_items WHERE session_id=? AND turn_id=? ORDER BY seq LIMIT 100`,
+      row.session_id,row.turn_id).flatMap<Row>(item=>{
+        const p=JSON.parse(item.payload);
+        if(item.kind==='tool')return [{kind:item.kind,item_id:item.item_id,name:p.name,status:p.status}];
+        if(item.kind==='message'&&p.role==='assistant'&&p.text)return [{kind:item.kind,item_id:item.item_id,text:p.text}];
+        return [];
+      }):undefined;
+    return [{session_id:row.session_id,turn_id:row.turn_id,scope:row.scope,status:turn.status,started_at:turn.started_at,ended_at:turn.ended_at,items}];
+  });
+  return {turns,next_before:page.length>20?page[19]!.cursor:null};
+}
+
+/** Stop with the existing cross-chat pause semantics only after an explicit card decision. */
+export function planWorkStop(ctx:ImContext,owner:User,args:Row,allowed:Allowed,id:string):OperationPlan{
+  if(typeof args.agent_id!=='string'||Object.keys(args).length!==1)fail(422,'agent_id_required');
+  const profile=workProfile(ctx,owner,args.agent_id,true);
+  const current=ctx.gateway.work.stopTarget(profile.agent_id);
+  if(!current)fail(409,'no_current_main_turn');
+  const target=selectedTurn(ctx,owner,{agent_id:profile.agent_id,session_id:current.session_id,turn_id:current.turn_id},allowed);
+  return {title:'停止工作并跨群暂缓任务',summary:target.display_name,requiresConfirmation:true,
+    impact:'将停止当前执行，同时暂缓该助手在其他可写聊天中负责的进行中和等待中任务。已经执行的操作无法撤回。',
+    details:[{label:'目标轮次',value:current.turn_id}],confirm_label:'停止并暂缓',snapshot:{target,current},
+    executeAsync:async check=>stopAgentWork(ctx,check(),profile.agent_id,id,current)};
 }

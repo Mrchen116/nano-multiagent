@@ -84,7 +84,7 @@ export class PersonalAgentCreation {
       const node=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,node,binding.owner_id);
       const parsedConfiguration=parseConfigurationInput(args.configuration,true);
-      if(parsedConfiguration.confirm_existing_workspace&&!this.approvedDirectory)fail(409,'owner_card_required');
+      if(parsedConfiguration.confirm_existing_workspace&&!this.approvedDirectory)fail(409,{code:'owner_card_required',message:'Use crewden request agent.create with display_name, initial_role and workspace_root for owner approval.'});
       const configuration=isSoloPersonalOnly(ctx)
         ? {...parsedConfiguration,collaboration_scope:'owner_only' as const}
         : parsedConfiguration;

@@ -8,7 +8,7 @@ import type {User} from './identity.js';
 export const teamGuide='Create or reuse owned assistants and open a private group as the owner. {title,agents:[{display_name,initial_role?,workspace_root?} or {agent_id}],pinned?:boolean,node_id?:string}. Prefer a new default folder. The PA stays outside.';
 
 /** Freeze real node defaults, and keep the original slot keys on recovery. */
-export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:string,source:string,progress:Row):Promise<OperationPlan>{
+export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:string,source:string,progress:Row,single=false):Promise<OperationPlan>{
   const parsed=teamAssembly.safeParse(args);
   if(!parsed.success)fail(422,'invalid_team_plan');
   const {agents,title,pinned,node_id=b.node_id}=parsed.data;
@@ -36,13 +36,14 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
     status:!s.config?'已选定':progress.agents?.[i]?'已创建':progress.waiting===i?'待核实':'未创建'}));
   const details=slots.flatMap(s=>s.config?[{label:s.name,value:[node?.alias||node?.node_name||node_id,s.config.main_runtime,
     s.config.default_model,s.config.reasoning_effort,s.config.workspace_root||'新建默认目录',s.config.initial_role,'私有'].filter(Boolean).join(' · ')}]:[]);
-  return {title:'组建'+title,summary:'建立私密群「'+title+'」'+(pinned?'并为你置顶。':'。'),details,impact,
-    requiresConfirmation:directories.length>0,steps:steps(),confirm_label:'确认创建并建群',snapshot:{node_id,slots,title,pinned},
+  return {title:single?'创建助手':'组建'+title,summary:single?title:'建立私密群「'+title+'」'+(pinned?'并为你置顶。':'。'),details,impact,
+    requiresConfirmation:directories.length>0,steps:steps(),confirm_label:single?'确认创建助手':'确认创建并建群',snapshot:{node_id,slots,title,pinned},
     executeAsync:async check=>{
       const save=()=>pa.db.prepare("UPDATE pa_delegated_operations SET progress_json=? WHERE id=? AND status='running'").run(JSON.stringify(progress),id);
       const guard=()=>{check();if(creates)requirePaTool(pa,b,'agent_creation');};
       const creator=new PersonalAgentCreation(pa,guard,true);
       progress.agents??={};
+      if(single&&!slots[0]?.config)fail(422,'new_agent_required');
       for(const [i,slot] of slots.entries()){
         guard();
         if(!slot.config||progress.agents[i])continue;
@@ -54,6 +55,7 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
           return {status:'unknown',steps:steps(),impact:slot.name+'的创建结果待核实，后续步骤尚未执行。'};
         }
         progress.agents[i]=outcome.agent.agent_id;
+        if(single)progress.urls=outcome.urls;
         delete progress.waiting;save();
       }
       guard();
@@ -62,6 +64,7 @@ export async function planTeam(pa:PersonalAgents,b:Row,owner:User,args:Row,id:st
         if(!a||(slot.existing&&slot.existing.profile_version!==a.profile_version)||
           (slot.config&&a.collaboration_scope!=='owner_only'))fail(409,'team_member_changed');
       }
+      if(single)return {agent_id:slots[0]!.agent_id,urls:progress.urls,steps:steps(),impact:'助手已创建，只有你和你名下的助手可以联系。'};
       if(!progress.conversation_id){
         const chat=pa.ctx.messaging.createConversation(owner,{title,type:'group',visibility:'private',
           participants:slots.map(slot=>({type:'agent',id:slot.agent_id}))});

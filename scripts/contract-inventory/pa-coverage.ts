@@ -139,6 +139,9 @@ export const paCoverage:Scope[] = [
     rationale:"桌面登录、配对及切换身份"},
   {domain:'desktop', operations:'bootstrap internalStatus internalReload internalDeepLink internalAttention internalShutdown context usageEvent readHistorySocket readHistoryState readHistoryRead readHistoryWrite attention dismissPendingServer seedRetry soloRetry lanNotice lanAcknowledge imageViewerOpen imageViewerState imageViewerInvalidate trajectorySocket workSocket sidebarBootstrap sidebarEventsPrepare sidebarEventsSocket sidebarBrowserSnapshot sidebarBrowserSnapshotBytes sidebarTerminalSocket sidebarTerminalStatus authRefresh imWebSocketProxy imHttpProxy staticFallback', permission:'I',
     rationale:"启动、进程控制、回调、个人阅读事实投影和原生显示或传输；不让模型持有代理、终端或套接字"},
+  {domain:'identity',operations:'protectedInvites',permission:'A',rationale:'管理员只能查询不含凭证的邀请元数据。'},
+  {domain:'identity',operations:'claimProtectedInvite',permission:'H',rationale:'仅发起人可领取本人邀请。'},
+  {domain:'identity',operations:'revokeProtectedInvite',permission:'D',rationale:'管理员明确撤销指定邀请。'},
   {domain:'personal',operations:'operation',permission:'A',rationale:'仅本人和有效主 PA 按绑定读取代办结果。'},
   {domain:'personal',operations:'decideOperation',permission:'H',rationale:'审批必须由主人亲自决定。'},
 ];

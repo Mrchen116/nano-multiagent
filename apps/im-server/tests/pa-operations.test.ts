@@ -83,3 +83,18 @@ it('cancels a plan before creating anything',async()=>{
  const card=await f.ops.decide(f.owner,r.operation_ref,{revision:1,decision:'cancel'});
  expect(card.status).toBe('cancelled');expect(f.creations.size).toBe(0);
 });
+
+import {TaskGraphService} from '../src/task-graphs.js';
+it('binds deletion of a private task to an actual owner decision, including direct command fallback',async()=>{
+ const f=setup(); const service=new TaskGraphService(f.db,f.ctx.messaging);
+ f.ctx.gateway.tasks=service;
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const root=service.execute({kind:'user',id:'u1'},'create',{conversation_id:'chat',title:'remove',mode:'dag',request_key:'t'});
+ const args={graph_id:root.graph_id,base_revision:1,request_key:'d'};
+ const resp=await f.service.handle(f.principal,'pa.action.prepare',{...f.args,request_key:'private-d',
+  task:{action:'delete',arguments:args,source_message_id:f.pin.source_message_id}});
+ expect(resp.state).toBe('pending_approval');
+ expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(root.graph_id)).toBeTruthy();
+ await new PaOperations(f.service).decide(f.ctx.identity.user('u1')!,resp.operation_ref,{revision:1,decision:'confirm'});
+ expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(root.graph_id)).toBeUndefined();
+});

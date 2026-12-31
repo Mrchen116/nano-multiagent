@@ -46,6 +46,8 @@ export function withdrawsTask(previous: Obj, candidate: Obj): boolean {
       && candidate.tool_allowlist !== undefined && !candidate.tool_allowlist.includes('task_graph');
 }
 export interface TaskGraphActor {
+  /** Internal only. Never decoded from the command body. */
+  approvedDeletion?: string;
   kind: "user" | "agent";
   id: string;
   node_id?: string;
@@ -900,13 +902,19 @@ export class TaskGraphService {
    *   args: Entire frozen native argument object.
    *   notices: Durable notices published after the caller's transaction commits.
    */
-  executeDelegated(actor:TaskGraphActor,ownerUserId:string,action:string,args:Obj,notices:ChatMessage[],waits:CheckedWait[]=[]):Obj {
+  executeDelegated(actor:TaskGraphActor,ownerUserId:string,action:string,args:Obj,notices:ChatMessage[],waits:CheckedWait[]=[],asOwner=false):Obj {
     const binding=this.row("SELECT b.* FROM personal_agent_bindings b JOIN node_binding_state n ON n.node_id=b.node_id WHERE b.agent_id=? AND b.node_id=? AND b.owner_user_id=? AND b.status='active' AND n.node_epoch=b.node_epoch AND n.owner_id=b.owner_id",actor.id,actor.node_id??null,ownerUserId);
     if(!binding||actor.kind!=='agent'||!['create','apply','delete'].includes(action))forbidden();
     this.validateCommand(action,args);
     const conversation=action==='create'?args.conversation_id:this.row('SELECT conversation_id FROM task_graphs WHERE graph_id=?',args.graph_id)?.conversation_id;
     const agentUser=this.row("SELECT id FROM users WHERE username=?",`agent:${actor.id}`)?.id;
     const accessUser=conversationAccess(this.db,conversation,ownerUserId)?.can_write?ownerUserId:agentUser;
+    if(asOwner){
+      if(action!=='delete'||!actor.approvedDeletion||!this.row(
+        "SELECT 1 FROM pa_delegated_operations WHERE id=? AND binding_id=? AND operation='task.delete' AND status='running' AND source_id=?",
+        actor.approvedDeletion,binding.binding_id,actor.source_message_id??null))forbidden();
+      return this.executeTransaction({kind:'user',id:ownerUserId,source_message_id:actor.source_message_id},action,args,true,notices,undefined,undefined,waits);
+    }
     return this.executeTransaction(actor,action,args,true,notices,ownerUserId,accessUser,waits);
   }
   private executeTransaction(
@@ -1073,6 +1081,9 @@ export class TaskGraphService {
           { current_revision: doc.revision },
         );
       if (action === "delete") {
+        if(actorIsPersonalAgent && (!actor.approvedDeletion || !this.row(
+          "SELECT 1 FROM pa_delegated_operations d JOIN personal_agent_bindings b USING(binding_id) WHERE d.id=? AND b.agent_id=? AND d.operation='task.delete' AND d.status='running' AND d.source_id=? AND json_extract(d.args_json,'$.graph_id')=?",
+          actor.approvedDeletion,actor.id,actor.source_message_id??null,args.graph_id)))forbidden();
         const id = args.node_id ?? doc.root_node_id,
           node = graphNode(doc, id);
         if (!node) fail("invalid_arguments", "node_id is not in this graph");

@@ -1,0 +1,61 @@
+import {conversationAccess} from './conversation-access.js';
+import {fail,one,type Row} from './context.js';
+import {lifecycle} from './agent-lifecycle.js';
+import type {PersonalAgents} from './personal-agent.js';
+import type {User} from './identity.js';
+import {type OperationPlan,requirePaTool} from './pa-operations.js';
+
+/** Task deletion is permanent. Approval covers descendants, not just the root title. */
+export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,source:string,id:string):OperationPlan {
+  requirePaTool(pa,b,'task_graph');
+  const {graph_id,node_id,base_revision,proposal_ref}=args;
+  if(typeof graph_id!=='string'||!Number.isInteger(base_revision)||
+    (node_id!==undefined&&typeof node_id!=='string')||
+    Object.keys(args).some(k=>!['graph_id','node_id','base_revision','proposal_ref'].includes(k)))fail(422,'invalid_task_deletion');
+  const graph=one(pa.db,'SELECT conversation_id,document_json,revision FROM task_graphs WHERE graph_id=?',graph_id);
+  if(!graph||!pa.sourceAllowed(b,graph.conversation_id,'write'))fail(403,'task_not_available');
+  if(graph.revision!==base_revision)fail(409,'task_revision_changed');
+  const cid=graph.conversation_id;
+  const doc=JSON.parse(graph.document_json);
+  const nodes:Row[]=doc.nodes;
+  const root=nodes.find(n=>n.id===(node_id??doc.root_node_id));
+  if(!root)fail(404,'task_not_found');
+  const byAgent=root.created_by?.type==='agent'&&root.created_by.id===b.agent_id;
+  if(!byAgent&&!(root.created_by?.type==='user'&&root.created_by.id===owner.id)&&!owner.is_company_admin)fail(403,'task_deletion_forbidden');
+  if(!conversationAccess(pa.db,cid,owner.id)?.can_write)fail(403,'task_deletion_forbidden');
+  const affected=new Set([root.id]);
+  for(let previous=-1;previous!==affected.size;){
+    previous=affected.size;
+    for(const n of nodes)if(affected.has(n.container_id))affected.add(n.id);
+  }
+  const removed=nodes.filter(n=>affected.has(n.id));
+  const edges=doc.dependencies.filter((d:Row)=>affected.has(d.from)||affected.has(d.to));
+  const reviewed=proposal_ref?pa.actions.operation(b,proposal_ref):undefined;
+  if(!reviewed&&!pa.pureOwnerPrivateDestination(b,cid))fail(403,'shared_task_review_required');
+  if(reviewed){
+    pa.actions.validate(b,reviewed);
+    const task=JSON.parse(reviewed.payload_json).task;
+    if(reviewed.state!=='allowed'||!reviewed.verdict_ref||task?.action!=='delete'||task.source_message_id!==source||
+       task.arguments.graph_id!==graph_id||task.arguments.node_id!==node_id||task.arguments.base_revision!==base_revision)
+      fail(403,'task_review_mismatch');
+  }
+  return {
+    title:'永久删除任务',summary:root.title,impact:'将永久删除 '+removed.length+' 项任务、关联活动和 '+edges.length+' 条依赖。此操作无法撤销。',
+    confirm_label:'永久删除',requiresConfirmation:true,
+    details:[{label:'所属会话',value:one(pa.db,'SELECT title FROM conversations WHERE id=?',cid)?.title||cid},
+      ...removed.map(n=>({label:String(n.title),value:n.assignee?String(n.assignee.id):'未分派'}))],
+    snapshot:{cid,byAgent,removed,edges,revision:graph.revision,review:reviewed?.payload_digest},
+    execute:()=>{
+      requirePaTool(pa,b,'task_graph');
+      const rev=lifecycle(pa.db,b.agent_id).revision;
+      if(reviewed){
+        const r=pa.actions.commit(b,{agent_id:b.agent_id,proposal_ref,verdict_ref:reviewed.verdict_ref,lifecycle_revision:rev},[],{id,byAgent});
+        if(r.state!=='confirmed')fail(409,'review_no_longer_valid');
+        return r.result;
+      }
+      const actor=byAgent?{kind:'agent' as const,id:b.agent_id,node_id:b.node_id,lifecycle_revision:rev,source_message_id:source,approvedDeletion:id}
+        :{kind:'user' as const,id:owner.id,source_message_id:source};
+      return pa.ctx.gateway.tasks.execute(actor,'delete',{graph_id,node_id:root.id,base_revision,request_key:'pa-delete:'+id});
+    },
+  };
+}

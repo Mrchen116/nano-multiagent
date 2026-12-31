@@ -106,3 +106,12 @@ it('rejects a concurrent split under another key and keeps both groups unchanged
   expect((await request('replay',targets)).status).toBe('completed');
   expect(call).toHaveBeenCalledTimes(2);
 });
+
+it('shows the owned Work history through the same source boundary without exposing raw prompts',async()=>{
+  const f=setup();
+  const query=()=>f.service.handle(f.principal,'pa.operation',{...f.args,action:'query',operation:'work.history',args:{agent_id:'dev'}});
+  expect(await query()).toMatchObject({turns:[{session_id:'sdev',turn_id:'1'}]});
+  f.db.prepare("UPDATE agent_work_turns SET payload=json_set(payload,'$.source_refs',json('[{\"conversation_id\":\"peer\"}]')) WHERE session_id='sdev'").run();
+  f.db.prepare("UPDATE pa_policies SET excluded_json='[\"peer\"]'").run();
+  expect(await query()).toMatchObject({turns:[]});
+});

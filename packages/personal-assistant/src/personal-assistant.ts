@@ -570,8 +570,10 @@ export class PersonalAssistant {
   /** Private tasks continue through the ordinary command; shared writes review the complete command. */
   async task(config:AgentConfiguration,call:ProductCall,task:Data):Promise<unknown> {
     const proposal=await this.request(config,'pa.action.prepare',{request_key:call.operationId,task});
+    if(proposal.state==='pending_approval')return {ok:true,result:proposal};
     if(proposal.owner_private === true) return undefined;
     const result=await this.executeReviewed(config,{},call.sessionId,proposal,call.callId);
+    if(result.state==='pending_approval')return {ok:true,result};
     return result.state==='confirmed'?{ok:true,result:result.result}:{ok:false,error:result};
   }
 
