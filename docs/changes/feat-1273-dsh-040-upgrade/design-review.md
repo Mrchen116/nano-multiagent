@@ -361,3 +361,33 @@
 ### Author Resolutions
 
 - R4-C1 / R3-C6 accepted。§4 明确状态查询仅消费已有候选或生成目录。刷新限制在显式操作和已活跃分区，保留已配 DeepSeek 的纯 CLI 节点零调用回归，换钥和移除不得沿用旧代次。
+
+## Round 5
+
+### Metadata
+
+- **Reviewer**: Codex `/root/design_second`，独立复审，与 Round 3、4 同一 reviewer
+- **Target**: `spec/feat-1273-dsh-040-upgrade@336d5bd1386aaeefe4e02260f68a45aff9393de9` 的 `design.md` §4 与 R4-C1 / R3-C6 Author Resolutions
+- **review_mode**: `closure`
+- **mode_reason**: 对照 `00b48f653..336d5bd13`，设计只修改第 149 行，限定目录刷新时机与状态查询的读取来源。需求、接口、部署和验收范围未变。
+- **started_at**: `2027-01-01T02:17:36+09:00`
+- **completed_at**: `2027-01-01T02:17:55+09:00`
+- **duration**: `19s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL / 0 WARNING`
+
+### Coverage 与历史问题闭环
+
+- **R4-C1 — accepted，closed**。对照 `docs/specs/gateway/service-lifecycle.md:502–504` 和 `apps/node/src/runtime-partitions.ts:287–297,530–538`，修订后 status 仅读当前配置对应的脱敏候选快照或生成目录，即使已保存官方服务也不向休眠分区发起或等待 RPC。与 `apps/node/src/model-setup.ts:180–201` 的冷查询路径相容，并保留 `apps/node/tests/model-setup-cold-status.test.ts:34–40,160–165` 中已配 DeepSeek 时立即返回及零 RPC 的断言。
+- **R3-C6 — accepted，closed**。修订将实时读取限定在显式验证、提交或已活跃分区刷新，换钥与删除使旧候选失效，拒绝迟到的上代结果。对照 `apps/node/src/model-setup.ts:494–537`，可在已认证的提交路径更新候选，保留原有确认与回退边界。仍须按 §4 在隔离环境保留官方 origin，验证新型号能进入重开的编辑器且不会自动改写已选模型。
+- **保留范围**。`retained_from: Round 4`。其余设计及部署提示词未变化。此次通过仅针对设计，运行证据按 M1 / M2 安排验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
