@@ -146,7 +146,7 @@ flowchart LR
 
 - 生成器由 integration 承担 DSH 接入。用隔离的无密钥环境，通过公开目录 `ctx.llm.listConfigurableProviders()`、`discoverModels` 和已注册模型的 `resolveModelInfo` 读取实际可用模型、上限、模态和默认推理。必要的目录路由只在生成进程注册。DeepSeek 静态条目取公开 `resolveAdapterOptions({}).models`，无须调用私有模块。生成 `packages/product-contracts/src/builtin-model-catalog.ts` 并在测试中全量深比对，移除旧 Codex 手补模型。不得由 Node、contracts 或根脚本直接 import DSH。
 - API Key 候选要求支持此表单。排除重复 deepseek、无单 Key 认证的服务、强依赖区域/租户/额外地址的网关与需要专用登录的 GitHub Copilot。保留同时支持 Key 与 OAuth 的 OpenAI、Anthropic 等。openai-codex 仅走原设备授权入口。由锁文件固定实际 pi-ai 版本，独立正例守护核心入口，零 API 节点只读生成结果，不拉起 DSH。
-- 运行时复用生成目录；已配置官方服务的状态查询通过 `model.setup.catalog` 合并当前 `ctx.llm` 上报的官方模型与能力。认证、换钥、移除后下一次状态查询必须反映当前视图，不永久缓存鉴权前结果；只合并可选目录，不自动选中或重写已保存模型。根据 DSH 认证状态和失败信号使用其内置/上次成功列表或生成目录。保留官方 origin，用隔离测试进程的 HTTP 拦截返回一个生成目录没有的新型号，经真实 DSH 列表和模型解析、保存后重开编辑器验证新增模型、失败恢复、撤去凭据以及贯穿 Node/IM 的返回。
+- 运行时复用生成目录；只在用户显式验证、提交或已有活跃分区刷新时通过 `model.setup.catalog` 取得当前认证的官方候选与能力。状态查询只读当前配置代次已取得的脱敏候选快照或生成目录，即使已保存 API 也不得唤醒或等候休眠分区。活跃分区可利用 DSH 列表更新通知刷新。换钥或移除时失效，旧异步结果不得污染新代次。保留 `model-setup-cold-status.test.ts` 的已配 DeepSeek、纯 CLI、零 RPC 断言。认证、换钥、移除后下一次状态查询必须反映当前视图，不永久缓存鉴权前结果；只合并可选目录，不自动选中或重写已保存模型。根据 DSH 认证状态和失败信号使用其内置/上次成功列表或生成目录。保留官方 origin，用隔离测试进程的 HTTP 拦截返回一个生成目录没有的新型号，经真实 DSH 列表和模型解析、保存后重开编辑器验证新增模型、失败恢复、撤去凭据以及贯穿 Node/IM 的返回。
 
 ### 5. 统一默认推理档位单一事实源（带 `provider` 语境），全链路透传并在 Web / Desktop / iOS 模型服务页只读展示
 

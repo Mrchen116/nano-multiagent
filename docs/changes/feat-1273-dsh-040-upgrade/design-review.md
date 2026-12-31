@@ -309,3 +309,55 @@
 | R3-C8 | accepted | 编组 2/3 与 Runbook 增补隔离真实模型任务和实际交付载体，保留 HTTP 字段对照和原始产物。 |
 | R3-W1 | accepted | 录屏调整至用户缓存，仓内只记录脱敏结论与定位。 |
 | R3-R1 | accepted | 部署提示说明分批更新时版本不一致的边界。 |
+
+## Round 4
+
+### Metadata
+
+- **Reviewer**: Codex `/root/design_second`，独立复审，与 Round 3 同一 reviewer
+- **Target**: `spec/feat-1273-dsh-040-upgrade@00b48f6536d7256288d1c8ee112cf2e932279e19` 的 `spec.md`、`deferred-opportunities.md`、`design.md`、`deployment-prompt.md` 及 M1 / M2，相对 `09d576db` 复核
+- **review_mode**: `full`
+- **mode_reason**: 复用上一轮同版本 npm 发行物与基线代码证据。因修订收缩了共享配置和凭据接口、调整了运行时目录获取及认证规则、新增一次性部署路径，重新核对架构、产品约束、契约和两阶段验收的连贯性。
+- **started_at**: `2027-01-01T02:15:22+09:00`
+- **completed_at**: `2027-01-01T02:17:06+09:00`
+- **duration**: `1m44s`
+
+### Verdict
+
+**Issues Found** — `1 CRITICAL / 0 WARNING`
+
+### Coverage 与证据
+
+- **范围和职责**。与 Round 3 比对，同一 `aa4b06ae9` 实现基线，Q1–Q4、候选清单、M1 → M2 顺序未变。M1 包含外部兼容包、内核公开 API、Node 版本、轨迹握手与交付验证，M2 接续模型服务、历史兼容和客户端。沿用上一轮工具、会话、PTC、React iframe 和 JSONL 的包级证据。新设计由 Node 判断是否官方，integration 负责 DSH 设置和文件凭据，投影给客户端的服务标识与目录来源分离，避免客户端重复解析地址。
+- **接口与现状**。对照 `runtime-control-rpc.ts:49–54,254–268`、`runtime-hosts.ts:317–318,388,535`、`runtime-partitions.ts:261–270,530–560`、`model-setup.ts` 两侧和 IM 白名单。现有 providers 保留路由元数据，records 可承载受管凭据，支持事务恢复所需的最少字段，取消通用 refs 扩面可行。对用户可见条款检查了 `gateway/agent-capabilities` 与 `im/agents-nodes`、`im/ios-client` 的原场景，授权后更新候选、保留已选模型和手工覆盖能够同时成立。
+- **专项与验收**。按前端体验、Agent Context 和产品旅程设计模式检查旧代理编辑、官方固定地址、默认档位、真实模型和实际产物。沿用模型行与现有折叠区无需独立原型，录制 Web 设置到对话及轨迹的连续旅程合理。新 Runbook 和一次性提示词已明确受控请求、真实模型、打包验证与有限生产核验的不同用途。本轮只检查验证安排，未提前认定模型、发行包、CI 或生产通过。
+
+### 历史问题闭环
+
+| 原问题 | Author Resolution | 本轮证据 | 状态 |
+|---|---|---|---|
+| R3-C1 | accepted | §3 限定官方端点、旧 profile 来源与文件密钥，旧代理保留原协议，搜索不得取代理凭据。覆盖换钥、删除、缺失状态、普通与独立 PA、Solo→Team 和失败恢复。与 `web.ts:263–277`、`model-service-editor.tsx:632–657` 的旧行为对照可执行。 | closed |
+| R3-C2、R1-W2 | accepted | §5 明确原 Pro 的 `off/high/max` 自动探测组合按新版目录更新。显式选择、fixed 与自定义映射保留，冷启动、热缓存和四档请求一起回归，覆盖 `apps/node/src/model-setup.ts:404–419` 写入的旧值。 | closed |
+| R3-C3、R1-C2 | accepted | 二审补充范围与 §3 覆盖 `history.ts:149–165,253–273`、`index.ts:646–656` 和 `model-policy.ts:102–109,146` 的冻结、分支及 sticky 恢复，限定已确认旧官方来源，不改原事件。 | closed |
+| R3-C4 | accepted | §4 改以单 Key 能力筛选并列 OpenAI、Anthropic 正例，符合上轮双认证发行物证据，保留设备授权与旧服务编辑。 | closed |
+| R3-C5 | accepted | M1 替换已移除的 `recordKeyFor`。§3–4 改用公开 `credentialKey`、`resolveAdapterOptions({}).models` 和已注册模型解析，生成器的 DSH 消费收在 integration 内。 | closed |
+| R3-C6 | accepted | §4 与 Runbook 已将官方 origin、增量候选、保存后重开编辑器及换钥失效串起。已保存官方服务但无活跃 DSH 的状态查询仍会唤醒分区，见 R4-C1。 | still-open |
+| R3-C7、R3-R1 | accepted | `deployment-prompt.md:3–10` 链接真实 Node 升级步骤，明确外置运行时版本、跳过判据、校验、空闲切换顺序、恢复与中断续行，区分 Desktop、容器和 CI。旧历史及混合版本提示均安排在隔离环境，生产不试聊。 | closed |
+| R3-C8 | accepted | 审查编组 2/3 与 Runbook 指向 daily 测试订阅、工具后续轮、fork 和最终动作，另验同版本桌面包和容器，符合 `docs/development/worktree-runtime.md:71–97` 及上一轮实际打包 workflow。 | closed |
+| R3-W1 | accepted | 录屏调整为仓外用户缓存，仓内记录版本与观察，符合 `journey-recording.md:118–122`。 | closed |
+
+### Issues
+
+#### R4-C1 [CRITICAL] 已配置 DeepSeek 的外部 CLI 节点会因打开模型设置唤醒 DSH
+
+- **位置**。`design.md:149,284`。§4 只为零 API 节点保留静态目录，要求已配置官方服务的状态查询经 `model.setup.catalog`，同时声明服务生命周期契约不变。
+- **证据与后果**。`docs/specs/gateway/service-lifecycle.md:502–504` 的休眠条件是没有活跃 DSH 主 Agent。仅使用外部 CLI 的节点也能保存模型 API。`apps/node/src/runtime-partitions.ts:287–297,530–538` 在这种情况下允许 ordinary 休眠，但收到该目录 RPC 时会调用 `startPartition`。`apps/node/tests/model-setup-cold-status.test.ts:34–40,133–165` 已以保存内置 DeepSeek 的节点验证冷 status 立即返回且 DSH 零调用。按修订文本实施会在单纯浏览时启动执行进程并等待其就绪。
+- **最小修订**。只有已活跃分区可读取实时目录。显式测试或保存时取得本次认证的候选，冷查询直接读当前配置对应的安全快照或生成目录。换钥、移除时失效，不以状态查询唤醒或等待休眠中的 DSH。保留上述测试，另以已活跃分区验到新增型号。其余已关闭问题无需重审。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+- R4-C1 / R3-C6 accepted。§4 明确状态查询仅消费已有候选或生成目录。刷新限制在显式操作和已活跃分区，保留已配 DeepSeek 的纯 CLI 节点零调用回归，换钥和移除不得沿用旧代次。
