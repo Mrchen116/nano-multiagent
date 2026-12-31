@@ -434,6 +434,17 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     }
     await this.setFeatures(next.agentId, next.features ?? {});
   }
+  /** Keep all live scopes and preset aliases on the same route without remounting tools. */
+  updateModelRoute(next:AgentConfiguration) {
+    for (const config of this.allConfigurations()) {
+      if (config.agentId !== next.agentId || config.modelRouteFrozen) continue;
+      Object.assign(config,{
+        revision:next.revision,provider:next.provider,model:next.model,reasoningEffort:next.reasoningEffort,
+        modelFallbacks:next.modelFallbacks,workerPolicy:next.workerPolicy,
+      });
+      if (config.approval) config.approval.reviewer = next.approval?.reviewer;
+    }
+  }
   /** Hot-update node-enabled worker runtimes across all cached and live Agent scopes without restarting sessions. */
   async updateNodeWorkerRuntimes(workerRuntimes: readonly WorkerRuntime[]): Promise<void> {
     const nextList = [...workerRuntimes];

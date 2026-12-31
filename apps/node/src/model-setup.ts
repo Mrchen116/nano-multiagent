@@ -1,3 +1,5 @@
+import {registeredDshModelDescriptors} from './worker-models.js';
+import {modelUsage, type ModelRoute} from './model-references.js';
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
@@ -22,6 +24,7 @@ import {
 } from './model-types.js';
 
 interface Runtime {
+  holdModelRoutes?(operationId:string):Promise<() => Promise<void>>;
   request(method: string, params: unknown): Promise<unknown>;
   onNotification(listener: NotificationListener): () => void;
 }
@@ -32,12 +35,12 @@ interface PublicError {
   failed_model?: string;
   dependencies?: { agent_id: string; display_name: string }[];
 }
-interface Operation { id: string; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
+interface Operation { id: string; changed_agents?:string[]; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
 interface CatalogEntry { provider: string; display_name?: string; models: { id: string; name?: string; contextWindow?: number; maxTokens?: number; inputModalities?: string[]; reasoning?: ModelDefinition['reasoning'] }[] }
 export interface DiscoveredModel { id: string; name?: string; context_window?: number; max_tokens?: number; input?: ('text' | 'image')[] }
 export type SetupRequest = NodeParams<'node.setup.request'>;
 interface Credential { record?: { kind: string; key?: string } | null; preserve?: boolean }
-interface Rollback extends Credential { provider: string; providers: Record<string, unknown> }
+interface Rollback extends Credential { routes?:ModelRoute[]; provider: string; providers: Record<string, unknown> }
 
 const SUPPORTED_PROTOCOLS = new Set<ModelProtocol>([
   'openai-completions',
@@ -120,7 +123,7 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
   const existing = new Map(previous.models.map(model => [model.id ?? model.name, model]));
   return provider.models.filter(model => {
     const old = existing.get(model.id ?? model.name);
-    return !old || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
+    return !old || old.name !== model.name || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
       || !isDeepStrictEqual(old.input, model.input)
       || !isDeepStrictEqual(projectReasoningEfforts(old), projectReasoningEfforts(model));
   });
@@ -232,7 +235,9 @@ export class ModelSetup {
       ).catch(() => undefined);
     }
     const llm = this.configuration.value.llm;
+    const usage = modelUsage(this.configuration);
     return {
+      usage_revision: usage.revision,
       revision: this.configuration.modelRevision,
       services: llm.providers.map(provider => ({
         provider: provider.name,
@@ -246,6 +251,7 @@ export class ModelSetup {
           const projectedEfforts = !provider.native ? projectReasoningEfforts(model) : undefined;
           return {
             ...model,
+            usage: usage.usages.get(model.name) ?? [],
             id: model.id ?? model.name,
             ...(projectedEfforts ? { reasoning_efforts: projectedEfforts } : {}),
           };
@@ -334,6 +340,8 @@ export class ModelSetup {
       if ((source === 'custom' || input.protocol) && !SUPPORTED_PROTOCOLS.has(input.protocol as ModelProtocol)) invalid('Choose an API protocol');
       const effectiveProtocol = input.protocol as ModelProtocol | undefined;
       if (!input.models?.length) invalid('Add at least one model');
+      const reserved = new Set(current.providers.flatMap(p => p.models.map(m => m.name)));
+      const claimed = new Set<string>();
       const ids = new Set<string>();
       const models: ModelDefinition[] = input.models!.map(model => {
         const id = model.id?.trim();
@@ -341,10 +349,16 @@ export class ModelSetup {
         ids.add(id);
         for (const count of [model.context_window, model.max_tokens]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
         if (model.input && (!model.input.length || model.input.some(value => !['text', 'image'].includes(value)))) invalid('Choose text or image model input');
-        const old = previous?.models.find(item => (item.id ?? item.name) === id);
+        const old = previous?.models.find(item => model.original_name !== undefined
+          ? item.name === model.original_name : (item.id ?? item.name) === id);
+        if (model.original_name !== undefined && (!old || !input.usage_revision)) invalid('Check this model against the current service.');
+        if (old && claimed.has(old.name)) invalid('The same model cannot be edited twice.');
+        const preferred = name + '/' + id;
+        const identity = old?.name ?? (reserved.has(preferred) ? name + '/' + randomUUID() : preferred);
+        claimed.add(identity);
         const nextModel: ModelDefinition = {
           ...old,
-          name: old?.name ?? `${name}/${id}`,
+          name: identity,
           id,
           display_name: model.display_name?.trim() || undefined,
           context_window: model.context_window,
@@ -381,7 +395,8 @@ export class ModelSetup {
     if (input.action !== 'remove') providers.splice(previous ? current.providers.indexOf(previous) : providers.length, 0, provider);
     const names = new Set(providers.flatMap(item => item.models.map(model => model.name)));
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
-    this.configuration.assertModelUpdate(next, input.revision!);
+    if (names.size !== providers.flatMap(item => item.models).length) invalid('Model names must be unique.');
+    this.configuration.assertModelUpdate(next, input.revision!,input);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.operation = operation;
     this.activeAction = input.action;
@@ -441,6 +456,8 @@ export class ModelSetup {
     }
   }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
+    let release: (() => Promise<void>) | undefined;
+    let changedAgents: string[] = [];
     let loginTested = false;
     let tested: string[] = [];
     const efforts = (models: ModelDefinition[]) => Object.fromEntries(models.flatMap(model => {
@@ -502,13 +519,23 @@ export class ModelSetup {
           }
           if (input.action === 'verify_save' && tested.length) await this.awaitConfirmation(operation,signal);
         }
+        // The verifier already compares effective credentials, connection and model capabilities.
+        // Appending an independent model must not reserve unrelated running sessions.
+        const retained = new Set(provider.models.map(m=>m.name));
+        const touchesExisting = !saving || previous?.models.some(m=>!retained.has(m.name) || tested.includes(m.name));
         signal.throwIfAborted();
         await this.configuration.persistModels(next, input.revision, {
-          apply: async () => {
+          apply: async (routes, prior) => {
             signal.throwIfAborted();
             this.committing = true;
+            if (touchesExisting || routes.length) release = await this.runtime.holdModelRoutes?.(operation.id);
             this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
             await this.requestRuntime('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
+            if (touchesExisting || routes.length) {
+              this.rollback.routes = prior;
+              await this.requestRuntime('model.setup.routes',{routes,registeredDshModels:registeredDshModelDescriptors({...this.configuration.value,llm:next})});
+              changedAgents = routes.filter((route,i)=>route.revision !== prior[i]!.revision).map(route=>route.agentId);
+            }
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -519,7 +546,7 @@ export class ModelSetup {
               });
             }
           },
-        });
+        }, input);
         this.rollback = undefined;
       }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
@@ -528,16 +555,18 @@ export class ModelSetup {
         this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
           models:tested};
       }
-      this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
+      this.operation = { id: operation.id, state: 'succeeded', ...(changedAgents.length && {changed_agents:changedAgents}), ...(operation.unverified && {unverified:true}) };
     } catch (error) {
       if (loginTested) await this.runtime.request('model.setup.finish', { commit: false }).catch(() => {});
       this.operation = signal.aborted ? { id: operation.id, state: 'cancelled' } : { id: operation.id, state: 'failed', error: publicError(error), message: publicError(error).message };
-    } finally { delete input.api_key; }
+    } finally { delete input.api_key; await release?.(); }
   }
   /** Restore an interrupted live apply before restarted Agent sessions may resume. */
   async recover(): Promise<void> {
     if (!this.rollback) return;
-    await this.runtime.request('model.setup.restore', this.rollback);
+    const {routes,...snapshot} = this.rollback;
+    await this.runtime.request('model.setup.restore', snapshot);
+    if (routes) await this.runtime.request('model.setup.routes',{routes,registeredDshModels:registeredDshModelDescriptors(this.configuration.value)});
     this.rollback = undefined;
     this.restored?.();
     this.restored = undefined;

@@ -646,3 +646,13 @@ button.model-combobox-option.is-taken { opacity: 0.52; cursor: not-allowed; }
 .model-proxy-dialog .model-checkbox { font-size: 13px; accent-color: var(--im-action); }
 .model-proxy-dialog .model-fields label:last-child { margin-bottom: 0; }
 .model-proxy-dialog input:disabled { background: var(--im-surface-2); color: var(--im-text-muted); }
+
+.model-impact { display: grid; gap: 12px; padding: 14px; background: var(--im-tint-surface); color: var(--im-text); font-size: 13px; border-radius: 12px; min-width: 0; }
+.model-impact-item { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
+.model-impact-item details { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.model-usage summary { cursor: pointer; font-size: 13px; }
+.model-inventory .model-usage summary { color: var(--im-action); }
+.model-usage div { font-size: 13px; margin: 5px 0 0 14px; color: var(--im-text-muted); }
+.model-impact-item label { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+.model-impact-item label span { white-space: nowrap; }
+.model-impact-item select { color: var(--im-text); background: var(--im-surface); border: 1px solid var(--im-border); border-radius: 8px; padding: 8px; min-width: 0; max-width: min(280px, 54vw); }

@@ -895,3 +895,73 @@ it('distinguishes online node status timeout from offline node and allows retryi
   await userEvent.click(screen.getByRole('button', { name: 'Retry loading status' }));
   expect(await screen.findByRole('heading', { name: 'Team service' })).toBeInTheDocument();
 });
+
+const sharedSnapshot = {
+  ...snapshot, usage_revision:'u1', services:[{...service,models:[{...service.models[0]!,usage:[
+    {agent_id:'a',display_name:'My assistant',role:'main'},
+    {agent_id:'a',display_name:'My assistant',role:'worker_allowed'},
+    {agent_id:'',display_name:'',role:'system:approval'},
+  ]}]}],
+};
+it('shows a deduplicated impact before updating an in-use ID and retains the draft on failure',async()=>{
+  vi.mocked(setupNode).mockResolvedValue(sharedSnapshot);
+  mount();
+  await userEvent.click(await screen.findByRole('button',{name:'Edit Team service'}));
+  fireEvent.change(screen.getByLabelText('Model ID'),{target:{value:'next'}});
+  const preview = screen.getByText('shared → next').closest('summary')!;
+  expect(preview).toHaveTextContent('1 assistant');
+  await userEvent.click(preview);
+  expect(screen.getByText('My assistant · Primary')).toBeVisible();
+  expect(screen.getByText('Safety review')).toBeVisible();
+  vi.mocked(setupNode).mockResolvedValue({...sharedSnapshot,error:{code:'access_denied',message:'denied',http_status:403}});
+  await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+  expect(await screen.findByText(/HTTP 403/)).toBeVisible();
+  expect(screen.getByLabelText('Model ID')).toHaveValue('next');
+  expect(setupNode).toHaveBeenCalledWith('computer',expect.objectContaining({
+    action:'verify_save',usage_revision:'u1',models:[expect.objectContaining({id:'next',original_name:'custom-team/shared'})],
+  }));
+  await userEvent.click(screen.getByRole('button',{name:'Keep original and add a copy'}));
+  expect(screen.queryByText('shared → next')).not.toBeInTheDocument();
+  verifyThenSave(sharedSnapshot,'r2');
+  await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+  await screen.findByText(/Model service saved/);
+  const saved = vi.mocked(setupNode).mock.calls.slice().reverse().find(([,body])=>body.action==='verify_save')![1];
+  expect(saved.models).toMatchObject([{id:'shared',original_name:'custom-team/shared'},{id:'next'}]);
+  expect(saved.models?.[1]).not.toHaveProperty('original_name');
+});
+it('requires a separate retained target for each occupied model before removing a service',async()=>{
+  const current = sharedSnapshot.services[0]!.models[0]!;
+  const before = {...snapshot,usage_revision:'u2',services:[
+    {...service,models:[current,{...current,id:'second',name:'two'}]},
+    {...service,provider:'other',display_name:'Other',models:[{id:'shared',name:'replacement'}]},
+  ]};
+  vi.mocked(setupNode).mockResolvedValue(before);
+  mount();
+  await userEvent.click(await screen.findByRole('button',{name:'Remove Team service'}));
+  const submit=screen.getByRole('button',{name:'Confirm removal'});
+  await userEvent.selectOptions(screen.getByLabelText('Replace shared'),'replacement');
+  expect(submit).toBeDisabled();
+  await userEvent.selectOptions(screen.getByLabelText('Replace second'),'replacement');
+  expect(submit).toBeEnabled();
+  await userEvent.click(submit);
+  await waitFor(()=>expect(setupNode).toHaveBeenCalledWith('computer',expect.objectContaining({
+    action:'remove',usage_revision:'u2',replacements:[{from:'custom-team/shared',to:'replacement'},{from:'two',to:'replacement'}],
+  })));
+});
+
+it('lists current usage and previews connection or capability changes without flagging label edits',async()=>{
+  vi.mocked(setupNode).mockResolvedValue(sharedSnapshot);
+  mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  await userEvent.click(screen.getByText('1 assistant'));
+  expect(screen.getByText('My assistant · Allowed in background')).toBeVisible();
+  await userEvent.click(screen.getByRole('button',{name:'Edit Team service'}));
+  fireEvent.change(screen.getByLabelText('Service name'),{target:{value:'New label'}});
+  expect(screen.queryByText('Changes on save')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('API Key'),{target:{value:'changed'}});
+  expect(screen.getByText('shared → Update connection')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('API Key'),{target:{value:''}});
+  await userEvent.click(screen.getByText('Model capabilities'));
+  fireEvent.change(screen.getByLabelText('Context window'),{target:{value:'32000'}});
+  expect(screen.getByText('shared → Update capabilities')).toBeVisible();
+});

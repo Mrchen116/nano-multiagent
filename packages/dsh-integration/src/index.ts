@@ -469,6 +469,7 @@ export default class NanoRuntime {
         return await (deletion ? deletion.admit(owner, () => action(value)) : action(value));
       } finally { this.admissions--; }
     }, {...options, beforeInput: () => {
+      if (update.modelEdit && (method.startsWith('model.setup.') || method === 'runtime.workers.catalog.updated')) return;
       if (update.held && method !== 'approval.answer') throw new RpcError(-32003, 'Runtime is held for update');
     }});
     const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) }, providers => webHandle.refresh?.(providers));
@@ -1324,6 +1325,30 @@ export default class NanoRuntime {
       const {agentId,changes,operationId}=value as {agentId:string;operationId?:string;changes:Parameters<ChatScope['restrict']>[1]};
       return this.chatScope.restrict(agentId,changes).then(result=>{if(operationId)this.chatScope.release(agentId,operationId);return result;});
     });
+    const registerRevision = async (next:AgentConfiguration,previous?:AgentConfiguration) => {
+      const id = `nano:${next.agentId}:${next.revision}`;
+      if (!this.configurations.has(id)) {
+        this.configurations.set(id, previous ?? next);
+        this.unregisterPresets.set(next.agentId, [...(this.unregisterPresets.get(next.agentId) ?? []), await ctx.agentPresets.register({ id, plugins: [{ id: 'nano-agent-config', name: '@nano/dsh-integration/agent-config', config: { agentId: next.agentId } }] })]);
+      }
+    };
+    handle('model.setup.routes', async value => {
+      const {routes,registeredDshModels} = value as ControlInput<'model.setup.routes'>;
+      const scopes = await configuration, policy = await models;
+      for (const {reviewer,...route} of routes) {
+        const previous = [...this.configurations.values()].find(config => config.agentId === route.agentId);
+        if (!previous) throw new RpcError(-32602,'Unknown model route owner');
+        const next = {...previous,...route,reasoningEffort:route.reasoningEffort,approval:previous.approval && {...previous.approval,reviewer}};
+        const info = await ctx.llm.resolveModelInfo(next.provider,next.model);
+        if (next.reasoningEffort && !info.reasoning?.efforts.some(e=>e.id === next.reasoningEffort))
+          throw new RpcError(-32602,'Unsupported model reasoning effort');
+        await policy.changed(next);
+        scopes.updateModelRoute(next);
+        await registerRevision(next,previous);
+      }
+      workers.setRegisteredDshModels(registeredDshModels);
+      return {};
+    });
     handle('configuration.apply', async value => {
       const {operationId = `runtime:${(value as AgentConfiguration).revision}`, fingerprint = (value as AgentConfiguration).revision, ...next} = value as AgentConfiguration & {operationId?: string; fingerprint?: string};
       if (!this.capabilities.matches(next.agentId, operationId, fingerprint, next)) {
@@ -1388,11 +1413,7 @@ export default class NanoRuntime {
         await (await models).changed(next);
         await (await configuration).setConfiguration(next);
       }
-      const id = `nano:${next.agentId}:${next.revision}`;
-      if (!this.configurations.has(id)) {
-        this.configurations.set(id, previous ?? next);
-        this.unregisterPresets.set(next.agentId, [...(this.unregisterPresets.get(next.agentId) ?? []), await ctx.agentPresets.register({ id, plugins: [{ id: 'nano-agent-config', name: '@nano/dsh-integration/agent-config', config: { agentId: next.agentId } }] })]);
-      }
+      await registerRevision(next,previous);
       await this.configureSchedules(next);
       this.peer.notify('heartbeat.subscription', { agentId: next.agentId, enabled: next.features?.heartbeat === true });
       if (!metadataOnly) this.tasks.changed(next.agentId);

@@ -105,7 +105,7 @@ export class ModelPolicy extends Service {
     let selection = saved ?? { revision: config.revision, chain: chain(config) };
     selection.chain ??= chain(config);
     delete selection.selected;
-    if (selection.revision !== config.revision) selection = await this.revised(selection, config);
+    if (selection.revision !== config.revision || selection.chain !== chain(config)) selection = await this.revised(selection, config);
     this.selections.set(agent.id, selection);
     await this.fallback.attach(agent, config);
     this.syncAgentRoute(agent);

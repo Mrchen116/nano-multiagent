@@ -125,10 +125,11 @@ const reasoningEffortLevel = z.enum(['off','minimal','low','medium','high','xhig
 const reasoningEfforts = z.partialRecord(reasoningEffortLevel, z.union([z.string().min(1), z.null()]));
 const discoveredModel = z.object({id,name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional()});
-const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
+const model = z.object({id:id,original_name:id.optional(),display_name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional(),
   reasoning_efforts:z.union([reasoningEfforts, z.null()]).optional()});
-const setupFields = z.object({operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
+const modelUsage = z.object({agent_id:text,display_name:text,role:id});
+const setupFields = z.object({usage_revision:id.optional(),replacements:z.array(z.object({from:id,to:id})).optional(),operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
   provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
   base_url:text.optional(),model:text.optional(),api_key:text.optional(),models:z.array(model).optional()});
 const setupInput = z.discriminatedUnion('action',[
@@ -140,16 +141,16 @@ const setupInput = z.discriminatedUnion('action',[
   setupFields.extend({action:z.literal('login'),revision:text,provider:text,model:text}),
   setupFields.extend({action:z.literal('discover'),protocol:modelProtocol,base_url:id}),
 ]);
-const setup = z.object({revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
+const setup = z.object({usage_revision:id.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
-    protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),models:z.array(model.extend({name:text.optional()}))})).optional(),
+    protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),models:z.array(model.omit({original_name:true}).extend({name:text.optional(),usage:z.array(modelUsage).optional()}))})).optional(),
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   guardrail:guardrailStatusSchema.nullish(),
-  operation:z.object({id:text,phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
+  operation:z.object({id:text,changed_agents:strings.optional(),phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
 const browserStatus = z.object({

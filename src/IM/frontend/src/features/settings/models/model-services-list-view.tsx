@@ -1,3 +1,4 @@
+import { ModelUsage } from './model-impact';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -10,6 +11,7 @@ import { humanizeModelLabel, serviceMonogram } from './humanize-model-label';
 import { formatCatalogProviderName } from './model-service-editor';
 
 export interface ConnectedModelServicesListProps {
+  embedded?:boolean;
   node: OnboardingNode;
   data: SetupStatus | undefined;
   catalog: SetupStatus['catalog'];
@@ -30,6 +32,7 @@ export interface ConnectedModelServicesListProps {
 
 /** Render the connected model services list, guardrail summary banner, and dual-purpose empty state. */
 export function ConnectedModelServicesList({
+  embedded,
   node,
   data,
   catalog,
@@ -61,12 +64,12 @@ export function ConnectedModelServicesList({
                   </strong>
                 </span>
               </span>
-              <Link
+              {!embedded && <Link
                 to={`/settings/nodes?node=${encodeURIComponent(node.node_id)}`}
                 data-testid="models-guardrail-node-link"
               >
                 {text('去节点详情调整 →', 'Adjust in Node settings →')}
-              </Link>
+              </Link>}
             </>
           ) : (
             <span>{text('在「助手设置」里选择该节点上已配置的模型。', 'Choose a model configured on this node in assistant settings.')}</span>
@@ -200,6 +203,7 @@ export function ConnectedModelServicesList({
                             <strong>{model.display_name}</strong>
                           )}
                           <code>{model.id}</code>
+                          {model.usage && model.usage.length > 0 && <ModelUsage usage={model.usage} text={text} />}
                           {isGuardrailModel && (
                             <span
                               className="pa-guardrail-pill enabled"

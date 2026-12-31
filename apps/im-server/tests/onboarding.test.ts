@@ -540,3 +540,27 @@ it('transiently bridges Web Daily Chrome pairing only to owned nodes with Cache-
     detail: { code: 'browser_extension_missing', message: 'Install Playwright Extension first' },
   });
 });
+
+it('relays only model reference fields and refreshes the owner mirror after an asynchronous replacement',async()=>{
+  const {app,headers,owner} = await fixture(false);
+  const db = app.im.db;
+  db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',1,'')").run(owner);
+  db.prepare("INSERT INTO agent_profiles(agent_id,node_id,owner_id,display_name,default_model,profile_version,created_at,updated_at) VALUES('a','mine',?,'Agent','old',3,'','')").run(owner);
+  const rpc = vi.spyOn(app.im.gateway,'request');
+  const usage={agent_id:'a',display_name:'Agent',role:'main'};
+  rpc.mockResolvedValueOnce({revision:'r1',usage_revision:'u1',services:[{provider:'p',models:[{id:'wire',name:'old',usage:[{...usage,secret:'omit'}]}]}]});
+  const setup = (payload:Record<string,unknown>)=>app.inject({method:'POST',url:'/im/v1/nodes/mine/setup',headers,payload});
+  const response = await setup({action:'save',provider:'p',revision:'r1',usage_revision:'u1',models:[{id:'wire',original_name:'old'}],replacements:[{from:'x',to:'old',secret:'omit'}]});
+  expect(response.statusCode).toBe(200);
+  expect(response.body).not.toContain('omit');
+  expect(response.json()).toMatchObject({usage_revision:'u1',services:[{models:[{usage:[usage]}]}]});
+  expect(rpc.mock.calls[0]![2]).toMatchObject({usage_revision:'u1',models:[{original_name:'old'}],replacements:[{from:'x',to:'old'}]});
+  expect(JSON.stringify(rpc.mock.calls[0])).not.toContain('omit');
+  const receipt={revision:'r2',operation:{id:'op',state:'succeeded' as const,changed_agents:['a']}};
+  rpc.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error('offline'));
+  expect((await setup({action:'status'})).json()).toMatchObject({mirror_pending:true,operation:{state:'succeeded'}});
+  rpc.mockResolvedValueOnce(receipt).mockResolvedValueOnce({agent_id:'a',agent:{agent_id:'a',default_model:'new',display_name:'wrong'}});
+  const result=await setup({action:'status'});
+  expect(result.body).not.toContain('changed_agents');
+  expect(db.prepare("SELECT default_model,display_name,profile_version FROM agent_profiles WHERE agent_id='a'").get()).toEqual({default_model:'new',display_name:'Agent',profile_version:4});
+});

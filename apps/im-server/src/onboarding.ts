@@ -1,3 +1,6 @@
+import {configurationOperations} from './configuration-assembly.js';
+import {activeConfigOperation,readAgentProfile} from './configuration-records.js';
+import {convergeAgentProfileFromNode} from './control.js';
 import { usageNodeMeta } from './usage-facts.js';
 import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -29,6 +32,7 @@ function setupStatus(value: Row) {
     ...(Array.isArray(item.dependencies) ? { dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name'])) } : {}),
   });
   return {
+    ...fields(value,['usage_revision']),
     revision: value.revision ?? '', ...(value.catalog_error ? { catalog_error: value.catalog_error } : {}),
     services: (value.services ?? []).map((p: Row) => ({
       ...fields(p, ['provider', 'protocol', 'base_url']), display_name: p.display_name ?? p.provider,
@@ -37,6 +41,7 @@ function setupStatus(value: Row) {
         const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
         return {
           ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...(Array.isArray(m.usage) ? {usage:m.usage.map((usage:Row)=>fields(usage,['agent_id','display_name','role']))} : {}),
           ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
         };
       }),
@@ -55,6 +60,8 @@ function setupStatus(value: Row) {
 /** Bridge first-run setup to the currently owned node over its existing connection. */
 export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, releaseDirectory: string, iosDownloadUrl?: string) {
   const catalogs = catalogReads(ctx);
+  const ops = configurationOperations(ctx);
+  const mirrored = new Map<string,string>();
   const usageSetups = new Map<string,{owner:string;generation:string;kind:'api'|'subscription'}>();
   app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: async req => {
     const user = ctx.identity.authenticateRequest(req);
@@ -77,15 +84,20 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     owned();
     const input = body(req);
     if (!['status', 'save', 'verify_save', 'confirm_save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
-    const payload = fields(input, ['action', 'operation_id', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
+    const payload = fields(input, ['action', 'operation_id', 'revision', 'usage_revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
+    if (input.replacements !== undefined) {
+      if (!Array.isArray(input.replacements) || input.replacements.some((item:Row)=>!item || typeof item.from !== 'string' || typeof item.to !== 'string'))
+        fail(422,'Invalid model replacements');
+      payload.replacements = input.replacements.map((item:Row)=>fields(item,['from','to']));
+    }
     if (input.allow_unverified === true) payload.allow_unverified = true;
     if (['verify_save','confirm_save'].includes(input.action) && !payload.operation_id) fail(422,'missing operation id');
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.some((m: unknown) => !m || typeof m !== 'object' || Array.isArray(m))) fail(422, 'models must be an array');
       payload.models = input.models.map((model: Row) => {
-        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'input', 'reasoning_efforts']);
-        if (typeof item.id !== 'string' || (item.display_name !== undefined && typeof item.display_name !== 'string')) fail(422, 'model IDs and names must be text');
+        const item = fields(model, ['id', 'original_name', 'display_name', 'context_window', 'max_tokens', 'input', 'reasoning_efforts']);
+        if (typeof item.id !== 'string' || (item.original_name !== undefined && typeof item.original_name !== 'string') || (item.display_name !== undefined && typeof item.display_name !== 'string')) fail(422, 'model IDs and names must be text');
         for (const key of ['context_window', 'max_tokens']) if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
         if (item.input !== undefined && (!Array.isArray(item.input) || item.input.some((value: unknown) => !['text', 'image'].includes(String(value))))) fail(422, 'invalid model input');
         if (item.reasoning_efforts !== undefined && item.reasoning_efforts !== null) {
@@ -140,6 +152,23 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     }
     owned();
     if (result.error_code) fail(503, 'Computer setup is unavailable. Reconnect your computer and retry.');
+    // Model edits finish asynchronously. Reconcile on the first observation of this receipt,
+    // using the same per-Agent queue and version checks as live settings reads.
+    if (operation?.state === 'succeeded' && operation.changed_agents?.length && mirrored.get(nodeId) !== result.revision) {
+      const results = await Promise.allSettled(operation.changed_agents.map(id=>ops.serialized(id,async ()=>{
+        const profile = readAgentProfile(ctx.db,id,user.owner_id);
+        if (!profile || profile.node_id !== nodeId || activeConfigOperation(ctx.db,id,user.owner_id)) return false;
+        const live = await ctx.gateway.request(nodeId,'agent.config.get',{agent_id:id});
+        owned();
+        if (ctx.gateway.nodes.get(nodeId) !== connection || live.agent?.agent_id !== id) return false;
+        const {default_model,model_fallbacks,worker_policy} = live.agent;
+        convergeAgentProfileFromNode(ctx.db,profile,{default_model,model_fallbacks,worker_policy});
+        return true;
+      })));
+      owned();
+      if (results.some(r=>r.status === 'rejected' || !r.value)) return {...setupStatus(result),mirror_pending:true};
+      mirrored.set(nodeId,result.revision!);
+    }
     return setupStatus(result);
   } });
   // Transiently bridge Daily Chrome pairing to the owned online node; never persist or log the extension token.

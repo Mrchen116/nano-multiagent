@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {modelRoute, projectModelEdit, type ModelEdit, type ModelRoute} from './model-references.js';
 import { renameWithRetry } from './platform-io.js';
 import { sameCanonicalPath } from '@nano/cli-runtime';
 import {definitionsForRole, normalizeLegacyScheduleTools, validateCapabilities} from '@nano/product-contracts/capabilities';
@@ -337,7 +339,7 @@ export class NodeConfiguration {
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'root_only' as const }] : []),
     ];
   }
-  runtime(agent: LocalAgent | CanonicalAgentConfiguration): AgentConfiguration {
+  runtime(agent: LocalAgent | CanonicalAgentConfiguration, llm = this.value.llm): AgentConfiguration {
     const canonical = canonicalAgentConfiguration(agent);
     const mainRuntime: MainAgentRuntime = canonical.main_runtime ?? 'dsh';
     const workspace = agent.workspace_root!;
@@ -390,8 +392,8 @@ export class NodeConfiguration {
       };
     }
 
-    const model = agent.default_model || this.value.llm.default_model;
-    const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
+    const model = agent.default_model || llm.default_model;
+    const provider = llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
     const effort = agent.reasoning_effort || defaultReasoning(selected);
@@ -406,10 +408,10 @@ export class NodeConfiguration {
     }
     const approval = this.inheritedApproval(workspace);
     if (canonical.approval_mode !== null) approval.rules = canonical.approval_mode;
-    if (this.value.llm.tool_approval_model) {
-      const reviewer = this.value.llm.providers.find(provider => provider.models.some(model => model.name === this.value.llm.tool_approval_model));
-      if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${this.value.llm.tool_approval_model}`);
-      approval.reviewer = { provider: reviewer.name, model: reviewer.models.find(model => model.name === this.value.llm.tool_approval_model)!.id ?? this.value.llm.tool_approval_model };
+    if (llm.tool_approval_model) {
+      const reviewer = llm.providers.find(provider => provider.models.some(model => model.name === llm.tool_approval_model));
+      if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${llm.tool_approval_model}`);
+      approval.reviewer = { provider: reviewer.name, model: reviewer.models.find(model => model.name === llm.tool_approval_model)!.id ?? llm.tool_approval_model };
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
@@ -419,7 +421,7 @@ export class NodeConfiguration {
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
       ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
       modelFallbacks: (canonical.model_fallbacks ?? []).map(model => {
-        const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
+        const provider = llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
         if (!provider) throw new Error(`No configured provider for fallback ${model}`);
         const selected = provider.models.find(candidate => candidate.name === model)!;
         const effort = defaultReasoning(selected);
@@ -768,56 +770,38 @@ export class NodeConfiguration {
     const { tool_approval_model: _ignored, ...rest } = this.value.llm;
     return createHash('sha256').update(JSON.stringify(rest)).digest('hex');
   }
-  /** Reject removals still referenced by saved Agent or approval configuration. */
-  assertModelUpdate(llm: ModelConfiguration, revision: string): void {
+  /** Project against the same authority for the initial preview check and the queued commit. */
+  assertModelUpdate(llm: ModelConfiguration, revision: string, edit:ModelEdit = {}) {
     if (revision !== this.modelRevision) throw new ModelSetupError('conflict', 'Model services changed in another page. Review the latest configuration before saving.');
-    const names = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
-    const dependencies = this.value.agents.filter(agent => {
-      const current = this.current(agent.agent_id)!;
-      const dshPolicy = current.execution_mode === 'native' ? undefined : current.worker_policy?.runtime_models?.dsh;
-      const dshPolicyModels = [
-        ...(dshPolicy?.default_model ? [dshPolicy.default_model] : []),
-        ...(dshPolicy?.allowed_models ?? []),
-      ];
-      if ((current.main_runtime ?? 'dsh') !== 'dsh') {
-        return dshPolicyModels.some(name => !names.has(name));
-      }
-      return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
-    }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
-    if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
-    if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) {
-      throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');
-    }
+    return projectModelEdit(this,llm,edit);
   }
-  /** Commit a verified model edit in the same queue as Agent writes.
-   *
-   * Args:
-   *   llm: Candidate nonsecret configuration.
-   *   revision: Version at which the user's draft was opened.
-   *   effect: Runtime apply/rollback owned by ModelSetup, after the final reference check.
-   */
-  persistModels(llm: ModelConfiguration, revision = this.modelRevision, effect?: {apply(): Promise<void>; rollback(): Promise<void>}): Promise<void> {
+  /** Commit verified services and their references together in the Agent write queue. */
+  persistModels(llm: ModelConfiguration, revision = this.modelRevision, effect?: {
+    apply(routes:ModelRoute[], previous:ModelRoute[]): Promise<void>;
+    rollback(): Promise<void>;
+  }, edit:ModelEdit = {}): Promise<void> {
     const task = this.persistence.then(async () => {
-      this.assertModelUpdate(llm, revision);
-      // Preserve authoritative tool_approval_model from the serialized queue when still registered;
-      // clear it automatically when removing the very last LLM API on the computer.
-      const nextRevision = randomUUID();
-      const next: ModelConfiguration = { ...llm, revision: nextRevision };
-      const nextModelNames = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
-      if (this.value.llm.tool_approval_model && nextModelNames.has(this.value.llm.tool_approval_model)) {
-        next.tool_approval_model = this.value.llm.tool_approval_model;
-      } else {
-        delete next.tool_approval_model;
+      const candidate = this.assertModelUpdate(llm,revision,edit);
+      candidate.llm.revision = randomUUID();
+      const routes:ModelRoute[] = [], previous:ModelRoute[] = [];
+      for (const [index,agent] of candidate.agents.entries()) {
+        if (agent.main_runtime && agent.main_runtime !== 'dsh') continue;
+        const before = modelRoute(this.runtime(this.value.agents[index]!));
+        const after = modelRoute(this.runtime(agent,candidate.llm));
+        if (!isDeepStrictEqual(before,after)) {
+          previous.push(before);
+          routes.push(after);
+        }
       }
       try {
-        await effect?.apply();
-        await this.writeFile({ ...this.value, llm: next });
-        this.value.llm = next;
-        this.onModelsChanged?.(nextRevision);
+        await effect?.apply(routes,previous);
+        await this.writeFile({ ...this.value, ...candidate });
       } catch (error) {
         await effect?.rollback();
         throw error;
       }
+      Object.assign(this.value,candidate);
+      this.onModelsChanged?.(candidate.llm.revision);
     });
     this.persistence = task.catch(() => {});
     return task;

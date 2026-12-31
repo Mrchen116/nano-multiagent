@@ -21,6 +21,20 @@ export function formatSetupError(error: SetupError | null | undefined, text: Tex
 
 function localizeInvalidSetupMessage(message: string, text: Text): string {
   switch (message) {
+    case 'The new model does not support a saved reasoning effort. Choose a compatible model.':
+      return text('新模型不支持已选的推理等级。请换一个兼容的模型。', message);
+    case 'The new model has lower input or token limits. Choose a compatible model.':
+      return text('新模型的输入能力、上下文窗口或输出上限低于原模型。请换一个兼容的模型。', message);
+    case 'Primary and fallback models must be different.':
+      return text('主模型和备用模型不能重复，请重新选择。', message);
+    case 'The worker default must be in its allowed models.':
+      return text('后台默认模型必须在允许范围内，请重新选择。', message);
+    case 'Each removed model must have one distinct, retained target.':
+      return text('请为移除的每个在用模型选择一个保留项。', message);
+    case 'Check this model against the current service.':
+    case 'The same model cannot be edited twice.':
+    case 'Model names must be unique.':
+      return text('模型已变更或重复，请核对当前服务的模型列表。', message);
     case 'Enter a valid API base URL':
       return text('请输入有效的 API 地址。', message);
     case 'Use an HTTP or HTTPS base URL without embedded credentials':
@@ -147,6 +161,7 @@ function setupErrorMessage(error: SetupError, text: Text): string {
     case 'in_use':
       return text('此模型仍被助手或安全审核模型使用，请先更换对应模型，再移除。', error.message);
     case 'busy':
+      if (error.message.startsWith('An assistant is working')) return text('助手正在工作或更新配置，请在空闲后重试。',error.message);
       return text('该节点正在处理另一项模型修改，请等待完成。', error.message);
     case 'conflict':
       return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);

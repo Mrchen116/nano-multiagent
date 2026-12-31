@@ -601,3 +601,116 @@ it('does not call model.setup.cancel on runtime when cancelling custom API probe
   });
   expect(discoverRes.error?.code).toBe('verifier_unavailable');
 }));
+
+it('keeps an in-use identity across an upstream rename and stages the actual next route', async () => fixture(async f => {
+  await f.save(); await f.done();
+  const {name:provider,models:[old]} = f.config.value.llm.providers[0]!;
+  f.config.value.agents.push({agent_id:'a', title:'Helper', workspace_root:f.home, skills_selection_mode:'explicit_denylist'});
+  const status = await f.setup.handle({action:'status'});
+  const edit = {provider,api_key:'',usage_revision:status.usage_revision,models:[{id:'renamed', original_name:old!.name}]};
+  expect((await f.save(edit)).error).toBeUndefined();
+  await f.done();
+  expect(status.services[0]!.models[0]!.usage.map(u => u.role)).toEqual(expect.arrayContaining(['inherited','system:default','system:auto_approval']));
+  expect(f.probe.mock.calls.at(-1)?.[0].models).toEqual(['renamed']);
+  expect(f.config.value.llm.default_model).toBe(old!.name);
+  expect(f.config.value.agents[0]!.default_model).toBeUndefined();
+  expect(f.runtime.request.mock.calls.findLast(([m]) => m === 'model.setup.routes')?.[1].routes).toMatchObject([{agentId:'a', model:'renamed'}]);
+  const refreshed = await f.setup.handle({action:'status'});
+  expect((await f.save({...edit,usage_revision:refreshed.usage_revision,models:[{id:'x',original_name:'forged'}]})).error?.code).toBe('invalid');
+  expect((await f.save({...edit,usage_revision:refreshed.usage_revision,models:[...edit.models,{id:'x',original_name:old!.name}]})).error?.code).toBe('invalid');
+}));
+
+it('replaces active model references atomically, preserving inheritance and rejecting a stale usage snapshot', async () => fixture(async f => {
+  await f.save({models:[{id:'one'},{id:'two'},{id:'other'}]}); await f.done();
+  const {name:provider, models} = f.config.value.llm.providers[0]!;
+  const from=models[0]!.name, to=models[1]!.name;
+  f.config.value.llm.tool_approval_model = from;
+  const common = {workspace_root:f.home, skills_selection_mode:'explicit_denylist',work_mode:'global' as const};
+  const worker_policy = {default_runtime:'dsh' as const,allowed_runtimes:['dsh' as const],runtime_models:{dsh:{default_model:from,allowed_models:[from]}}};
+  f.config.value.agents.push({...common,agent_id:'a',worker_policy,model_fallbacks:[models[2]!.name]},
+    {...common,agent_id:'b',default_model:from,execution_mode:'native',worker_policy});
+  const status=await f.setup.handle({action:'status'});
+  const edit = {provider,api_key:'',usage_revision:status.usage_revision,models:[{id:'two'},{id:'other'}], replacements:[{from,to}]};
+  expect((await f.save({...edit,replacements:[{from,to:models[2]!.name}]})).error?.code).toBe('invalid');
+  f.config.value.agents[0]!.default_model=from;
+  expect((await f.save(edit)).error?.code).toBe('conflict');
+  delete f.config.value.agents[0]!.default_model;
+  vi.spyOn(f.config as any,'writeFile').mockRejectedValueOnce(new Error('disk failed'));
+  expect((await f.save(edit)).error).toBeUndefined(); await f.done('failed');
+  expect(f.config.value.llm.default_model).toBe(from);
+  expect(f.runtime.request.mock.calls.findLast(([m])=>m==='model.setup.routes')?.[1].routes[0].model).toBe('one');
+  await f.save(edit); await f.done();
+  const saved = (await NodeConfiguration.read(f.path)).value;
+  expect(saved.llm).toMatchObject({default_model:to,tool_approval_model:to});
+  expect(saved.agents[0]!.default_model).toBeUndefined();
+  expect(saved.agents[0]!.worker_policy?.runtime_models?.dsh).toEqual({default_model:to,allowed_models:[to]});
+  expect(saved.agents[1]!.default_model).toBe(to);
+  expect(saved.agents[1]!.worker_policy).toEqual(worker_policy);
+}));
+
+it('rechecks usage after verification and before staging, even when the model revision is unchanged',async()=>fixture(async f=>{
+  await f.save(); await f.done();
+  const before=await f.setup.handle({action:'status'});
+  const provider=before.services[0]!;
+  const operation_id='pending-rename';
+  await f.save({action:'verify_save',operation_id,provider:provider.provider,api_key:'',usage_revision:before.usage_revision,
+    models:[{id:'next',original_name:provider.models[0]!.name}]});
+  await expect.poll(async()=>(await f.setup.handle({action:'status'})).operation?.phase).toBe('verified');
+  f.config.value.agents.push({agent_id:'new-owner',workspace_root:f.home,skills_selection_mode:'explicit_denylist'});
+  f.runtime.request.mockClear();
+  await f.setup.handle({action:'confirm_save',operation_id});
+  await f.done('failed');
+  expect((await f.setup.handle({action:'status'})).operation?.error?.code).toBe('conflict');
+  expect(f.runtime.request.mock.calls.some(([m])=>m==='model.setup.stage')).toBe(false);
+  expect(f.config.modelRevision).toBe(before.revision);
+}));
+
+it('rejects a foreign row identity and incompatible or incomplete replacements before moving to another service',async()=>fixture(async f=>{
+  await f.save({models:[{id:'shared-model',input:['text','image'],context_window:8192},{id:'backup'}]});await f.done();
+  await f.save({models:[{id:'shared-model',input:['text'],context_window:2048},{id:'compatible',input:['text','image'],context_window:8192},{id:'other'}]});await f.done();
+  const [source,target]=f.config.value.llm.providers;
+  const from=source!.models[0]!.name, backup=source!.models[1]!.name;
+  f.config.value.agents.push({agent_id:'a',default_model:from,model_fallbacks:[backup],workspace_root:f.home,skills_selection_mode:'explicit_denylist'});
+  const {revision,usage_revision}=await f.setup.handle({action:'status'});
+  const remove={action:'remove' as const,revision,usage_revision,provider:source!.name};
+  const to=target!.models[1]!.name;
+  const replacements=[{from,to},{from:backup,to:target!.models[2]!.name}];
+  expect((await f.save({...remove,action:'save',models:[{id:'renamed',original_name:to}]})).error?.code).toBe('invalid');
+  expect((await f.setup.handle({...remove,replacements:[{from,to}]})).error?.code).toBe('in_use');
+  expect((await f.setup.handle({...remove,replacements:[...replacements,{from,to}]})).error?.code).toBe('invalid');
+  expect((await f.setup.handle({...remove,replacements:[{from,to:target!.models[0]!.name},replacements[1]!]})).error?.code).toBe('invalid');
+  expect(f.config.modelRevision).toBe(revision);
+  const original=f.runtime.request.getMockImplementation()!;
+  let fail = true;
+  f.runtime.request.mockImplementation(async(method,value)=>{
+    if (method==='model.setup.routes' && fail) {fail=false;throw new Error('partition could not apply');}
+    return original(method,value);
+  });
+  await f.setup.handle({...remove,replacements}); await f.done('failed');
+  expect(f.config.modelRevision).toBe(revision);
+  expect(f.config.value.agents[0]?.default_model).toBe(from);
+  expect(f.runtime.request.mock.calls.findLast(([m])=>m==='model.setup.routes')?.[1].routes[0]).toMatchObject({
+    provider:source!.name,model:'shared-model',modelFallbacks:[{model:'backup'}],
+  });
+  await f.setup.handle({...remove,replacements}); await f.done();
+  expect(f.config.value.agents[0]).toMatchObject({default_model:to,model_fallbacks:[target!.models[2]!.name]});
+  expect((await f.setup.handle({action:'status'})).operation?.changed_agents).toEqual(['a']);
+}));
+
+it('does not block labels, reordering or unrelated additions on an active assistant',async()=>fixture(async f=>{
+  const existing = [{id:'a'},{id:'b'}];
+  await f.save({models:existing}); await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+  f.config.value.agents.push({agent_id:'a',workspace_root:f.home,skills_selection_mode:'explicit_denylist'});
+  const hold = vi.fn(async () => {throw new ModelSetupError('busy','An assistant is working or being updated. Try again when it is idle.');});
+  Object.assign(f.runtime,{holdModelRoutes:hold});
+  const edit={provider:provider.name,api_key:'',models:[{id:'b',display_name:'Label'},{id:'a'}]};
+  await f.save(edit); await f.done();
+  await f.save({...edit,models:[...edit.models,{id:'extra'}]}); await f.done();
+  expect(hold).not.toHaveBeenCalled();
+  const current = f.config.modelRevision;
+  await f.save({...edit,models:[...edit.models,{id:'extra'}],base_url:'http://localhost:1234/other'});await f.done('failed');
+  expect((await f.setup.handle({action:'status'})).operation?.error?.code).toBe('busy');
+  expect(f.config.modelRevision).toBe(current);
+  expect(hold).toHaveBeenCalledOnce();
+}));
