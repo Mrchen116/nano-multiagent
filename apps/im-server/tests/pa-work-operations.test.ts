@@ -115,3 +115,16 @@ it('shows the owned Work history through the same source boundary without exposi
   f.db.prepare("UPDATE pa_policies SET excluded_json='[\"peer\"]'").run();
   expect(await query()).toMatchObject({turns:[]});
 });
+
+it('does not grant access to another private source merely through ownership of a working agent',async()=>{
+  const f=setup();
+  f.db.prepare("UPDATE agent_work_turns SET payload=json_set(payload,'$.source_refs',json(?)) WHERE session_id='sdev'")
+    .run(JSON.stringify([{conversation_id:'peer'}]));
+  f.db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='u1'").run();
+  const request=(operation:string,args:object)=>f.service.handle(f.principal,'pa.operation',{...f.args,action:'query',operation,args});
+  expect(await request('work.history',{agent_id:'dev'})).toMatchObject({turns:[]});
+  expect(await request('work.active_turns',{agent_id:'dev'})).toMatchObject({targets:[]});
+  const user=f.ctx.messaging.insertMessage('chat','u1','user','Stop Dev',[],'denied','completed');
+  await expect(f.service.handle(f.principal,'pa.operation',{...f.args,action:'request',operation:'work.interrupt_turn',
+    request_key:'stop',source_message_id:user.id,args:{targets:[f.targets[1]]}})).rejects.toBeDefined();
+});

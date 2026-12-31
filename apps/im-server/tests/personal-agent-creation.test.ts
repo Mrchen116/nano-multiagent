@@ -231,3 +231,15 @@ it('keeps the owner’s direct chat hidden when the PA checks or replays a finis
   await f.call({action:'status',request_key:f.create.request_key});
   expect(count()).toEqual(total);
 });
+
+it('does not submit the agent again when a status read finds no accepted operation on the node',async()=>{
+  const f=setup();
+  f.pending(true);
+  expect((await f.call(f.create)).status).toBe('pending');
+  const send=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>method==='agent.config.operation.status'
+    ?{status:'pending',operation_id:args.operation_id}:send(node,method,args);
+  expect((await f.call({action:'status',request_key:f.create.request_key})).status).toBe('pending');
+  expect(f.intents).toHaveLength(1);
+  expect(f.db.prepare("SELECT 1 FROM agent_profiles WHERE agent_id='english-coach'").get()).toBeUndefined();
+});

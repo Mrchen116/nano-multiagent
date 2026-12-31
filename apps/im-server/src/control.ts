@@ -808,6 +808,15 @@ export class ConfigOperations {
   private async confirm(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<AgentProfileView> {
     return this.commit(op, await this.resolve(op, initial));
   }
+  /** A status lookup may reconcile an accepted result, but must never submit an intent. */
+  async creationReceipt(agent:string,owner:string,id:string){
+    const op=activeConfigOperation(this.dependencies.db,agent,owner);
+    if(!op||op.operation_id!==id||op.operation_kind!=='create')return null;
+    this.authorize(owner,op.node_id,agent);
+    const receipt=await requestConfiguration(this.dependencies.request,op.node_id,'agent.config.operation.status',{operation_id:id});
+    if(!receipt||receipt.status==='pending')return null;
+    return this.confirm(op,receipt);
+  }
   async recover(agent: string, owner: string, initial?: ConfigurationResult | null) {
     const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;

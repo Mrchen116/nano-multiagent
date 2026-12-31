@@ -6,6 +6,7 @@ import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {createAgent, requireCreationMode, nodeMainRuntime, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
+import {configurationOperations} from './configuration-assembly.js';
 import {profileResponse} from './control.js';
 import {readAgentProfile,readConfigOperation} from './configuration-records.js';
 import {requireSettingsNodeOnline} from './agent-settings.js';
@@ -112,10 +113,10 @@ export class PersonalAgentCreation {
       // a hidden direct is an explicit owner action, never a status side effect.
       const profile=operation?.status==='committed'?readAgentProfile(ctx.db,saved.agent_id,binding.owner_id):undefined;
       if(operation?.status==='committed'&&(!profile||profile.node_id!==saved.node_id))fail(409,'created_agent_unavailable');
-      const agent=profile
-        ? profileResponse(profile)
-        : await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,
-            args.action==='create'?this.admitCreate:undefined);
+      const ops=configurationOperations(ctx);
+      const agent=profile?profileResponse(profile):args.action==='status'
+        ?await ops.serialized(saved.agent_id,()=>ops.creationReceipt(saved.agent_id,binding.owner_id,saved.operation_id))
+        :await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,this.admitCreate);
       if(!agent)return {status:'pending',request_key:args.request_key};
       const owner=ctx.identity.user(binding.owner_user_id)!;
       const direct=ctx.messaging.prepareCreateConversation(owner,

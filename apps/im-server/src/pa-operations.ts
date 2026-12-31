@@ -169,8 +169,8 @@ export class PaOperations {
         this.actor(b,input.lifecycle_revision);
         return result;
       }
-      if(operation==='work.history')return queryWorkHistory(this.ctx,owner,args,allowed);
-      if(operation==='work.active_turns')return queryWorkTurns(this.ctx,owner,args,allowed);
+      if(operation==='work.history')return queryWorkHistory(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid));
+      if(operation==='work.active_turns')return queryWorkTurns(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid));
       if(!chatQueries.includes(operation))fail(422,'unknown_query');
       return queryChatOperation(this.ctx,owner,operation,args,allowed);
     }
@@ -270,9 +270,9 @@ export class PaOperations {
       if(r&&['deleted','failed'].includes(r.state))return projection(this.update(row,{status:r.state==='deleted'?'completed':'failed',
         impact:r.state==='deleted'?'助手已删除。':'删除失败，请核实进度。'}, {...result,state:r.state,status:r.state}));
     }
-    if(row.operation==='work.interrupt_turn')planWorkOperation(this.ctx,owner,row.operation,JSON.parse(row.args_json),allowed,row.id);
+    if(row.operation==='work.interrupt_turn')planWorkOperation(this.ctx,owner,row.operation,JSON.parse(row.args_json),cid=>this.pa.sourceAllowed(b,cid),row.id);
     if(row.operation==='work.interrupt_turn'&&row.status==='unknown'){
-      const checked=await queryWorkInterrupt(this.ctx,owner,row.id,allowed);
+      const checked=await queryWorkInterrupt(this.ctx,owner,row.id,cid=>this.pa.sourceAllowed(b,cid));
       this.actor(b,row.lifecycle_revision);
       if(checked.status!=='unknown')return projection(this.update(row,{status:checked.status==='interrupted'?'completed':'failed',
         summary:checked.summary,impact:checked.impact??checked.summary},checked));
@@ -293,8 +293,8 @@ export class PaOperations {
       return planConnectionOperation(this.pa,b,owner,operation,args,source,id);
     if(Object.hasOwn(adminOperationGuide,operation)&&!adminQueries.includes(operation))return planAdminOperation(this.ctx,owner,operation,args);
     if(Object.hasOwn(agentOperationGuide,operation)&&operation!=='pa.profile')return planAgentOperation(this.pa,b,owner,operation,args,source);
-    if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid),id);
-    if(operation==='work.stop')return planWorkStop(this.ctx,owner,args,cid=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(cid),id);
+    if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>this.pa.sourceAllowed(b,cid),id);
+    if(operation==='work.stop')return planWorkStop(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='task.delete')return planTaskDeletion(this.pa,b,owner,args,source,id);
     if(operation==='agent.create'){
       const {node_id,...agent}=args;
