@@ -47,13 +47,18 @@
 
 - **复用 `dsh-base@0.4.0-rc.2` 内置的 `llm-deepseek` + `deepseek-auth`**：上游已完整实现 Anthropic Messages 协议、官方 `/models` 动态目录缓存（`createModelListingCache`）、`off/low/high/max` 四档推理及默认 `high` 强度、`systemPromptUpdate: 'in-history'` 与 `toolUpdate: 'addition-only'` 缓存优化，直接通过 `ctx.llm` / `ctx.credentials` 公开接口接入，不自建 DeepSeek 协议适配器。
 - **复用 DSH 的公开服务商目录和模型解析结果**：上游已修正无显式档位时 `defaultEffort: 'off'` 与真实发包对齐，并在可配置服务商列表提供 `nativeAuth: { env, oauth }` 与 `baseURLEnv` 供过滤坏入口，直接复用。
-- **复用 `packages/dsh-trajectory-viewer` 的独立 iframe 隔离架构**：轨迹查看器自带独立打包的 React 与静态模块表，React 19 升级天然收敛在 `@nano/trajectory-ui` 与 `@nano/dsh-trajectory-viewer` 内部，不影响 `src/IM/frontend` 的 React 18。
+- **复用 `packages/dsh-trajectory-viewer` 的独立 iframe 隔离架构**：轨迹查看器自带独立打包的 React 与静态模块表，React 19 升级天然收敛在 `@nano/trajectory-ui` 与 `@nano/dsh-trajectory-viewer` 内部，不影响 `src/IM/frontend` 的 React 19.2.4。
 - **复用 `packages/dsh-integration/src/model-setup.ts` 的 `NativeModelSetup` 事务模型与 `model-probe-runtime.ts` 一次性验证器**：扩展其同时编排 `llm-pi-ai` 与 `llm-deepseek`（含回滚、快照同步与推理探测），不另起第二套模型设置 RPC。
 - **复用 `packages/product-contracts/src/node-rpc.ts:276` 既有的 `reasoning` 判别联合 Schema**：将其复用至 `node.setup` 输出与 `apps/im-server/src/onboarding.ts` 透传，避免重复造模型推理类型。
 
 ### 相关历史
 
 - `feat-787-dsh-022-upgrade`（`docs/changes/archive/feat-787-dsh-022-upgrade/`）：上次 DSH 升级至 `0.2.2-rc.5` 的完整蓝图，确立了轨迹 UI fork 补丁重基线、`ALTERNATE_CLI_PACKAGES` 同步、`dsh-agent-context` 同步升级与全链路验证基线。本次沿用其升级纪律，并补齐其遗留的 `llm-deepseek` 过滤缺口与静态目录防漂移缺口。
+
+## 实施时核实的公开接口
+
+- M1 冻结安装预检还确认 request-error 已改为 request-finish，只有 error 分支参与原重试/压缩/审核。工具声明用 ToolStep 与真实步骤同源。MCP 每个隔离凭据作用域通过公开 McpClientHost 探测、挂载和读状态。轨迹历史按原游标调用 events。保留既有安全和重试测试。
+- 主 Web 实际锁定 React 19.2.4，轨迹 iframe 独立固定 19.3.1。主前端依赖保持原样。
 
 ## 二审补充范围
 
@@ -175,7 +180,7 @@ flowchart LR
 | `ctx.tools.resolve()` 移除 | `packages/dsh-integration/src/{prompt-assembly.ts,computer/host.ts}`、`tests/personal-security.test.ts`、`dsh-agent-context` | `prompt-assembly.ts` 直接调用 `ctx.systemPrompt.assemble({ ...assembleContextFor(agent, signal), modelSelection })`；`computer/host.ts` 调用 `root.ctx.tools.execute({ agent: root, signal: boundSignal, calls: [...] })`（不传 `toolSet`）。 |
 | `ctx.tools.schemas()` 迁至 `ctx.tools.getAll()` | 9 个生产文件共 19 处调用：`packages/dsh-integration/src/{agent-config.ts,capabilities.ts,evaluation/control.ts,index.ts,knowledge/dreaming-agent.ts,local-workers/manager.ts,mcp/dynamic-mcp.ts,policy/codex.ts,workspace-tools.ts}` + 3 个测试文件 | 全部迁移至 `ctx.tools.getAll(scope)`；在仅需纯 schema 字段处（如 `policy/codex.ts:176` 发给审核员的 `action.schema`）显式投影 `{ name, description, parameters }`，不泄漏可执行函数引用。 |
 | `ctx.agents.create()` 拒绝 `seed` / `isSeeded` | `packages/dsh-integration/src/{owned-sessions.ts,policy/review-session.ts}` | 改为先通过 `ctx.sessionData.create(sessionId, meta, { seed, inheritedEventCount })`（或 `buildForkCreation`）构造可写 `SessionData`，再调用 `ctx.agents.createFromData(data, { agentOptions, setup })`。 |
-| `dsh-workflow` 整包停止发布 | `workflow/{engine,state,catalog,tool}.ts` | npm 固定版本返回 404。保留仓内现有 `NanoWorkflowEngine`，直接注册为公开 Cordis Service，运行记录、结果和请求只定义产品已有字段，维持既有通知和日志。脚本仍由 DSH PTC 执行，子执行仍用原生 subagent；不复制上游引擎、不混装旧 DSH。以既有 Workflow 套件和真实活动/恢复路径核对。 |
+| `dsh-workflow` 整包停止发布 | `workflow/{engine,state,catalog,tool}.ts` | npm 固定版本返回 404。保留仓内现有 `NanoWorkflowEngine`，直接注册为公开 Cordis Service，运行记录、结果和请求只定义产品已有字段，维持既有通知和日志。上游同时移除子执行 outputSchema。仅显式传 schema 的 Workflow 子执行在创建作用域挂载 structured_output，调用公开 JSON Schema 校验和 concludeTurn，按已成功的调用交付，缺失或无效不能回落为未校验文本。脚本仍由 DSH PTC 执行，子执行仍用原生 subagent；不复制上游引擎、不混装旧 DSH。以既有 Workflow 套件和真实活动/恢复路径核对。 |
 | `ptc-runtime` 移除 `executionMode: per-call`（仅 `scoped-repl`） | `packages/dsh-integration/{cordis.patch.yml,src/workflow/guest.ts,src/workflow/engine.ts}` | 删除 `executionMode: per-call`；`workflowProgram(script, args)` 将 `${script}` 包裹在 `await (async () => {\n${script}\n})();` 中作为末尾表达式求值，100% 保持存量含顶层 `return` 的 Workflow 脚本与测试语义；`engine.ts` 继续省略 `stateOwner` 保持每次运行隔离上下文。 |
 | `dsh-session` / `dsh-session-store` 拆分 | `packages/dsh-integration/{package.json,src/evaluation/{halo-runtime,history,dolphinbench-runtime}.ts}`、`evals/` | 新增 `@deepseek-ai/dsh-session-store@0.4.0-rc.2` 与 `@deepseek-ai/dsh-session-data@0.4.0-rc.2` 依赖；评估宿主中 `Session` 等运行时值改从 `@deepseek-ai/dsh-session-store` 导入，同步核查 `evals/{global_agent_redteam/redteam-stub-plugin.mjs,pa_owner_boundary/worker-stub-plugin.mjs}` 与 `tsc -p evals/tsconfig.json`。 |
 | `MessageSourceMap` 迁至 `@deepseek-ai/dsh-llm/types` | `packages/dsh-integration/src/{input-source,model-fallback,index,workflow/tool,knowledge/document-memory}.ts` 及测试、`dsh-agent-context` | 全部 `declare module '@deepseek-ai/dsh-llm'` 中的 `MessageSourceMap` 扩展迁移至 `declare module '@deepseek-ai/dsh-llm/types'`。 |
@@ -185,10 +190,10 @@ flowchart LR
 
 ### 7. 轨迹查看器（`@nano/trajectory-ui` + `@nano/dsh-trajectory-viewer`）隔离升级至 React 19 与 `0.4.0-rc.2`
 
-**将 `@nano/trajectory-ui` 与 `@nano/dsh-trajectory-viewer` 的 DSH 依赖升级至 `0.4.0-rc.2`，React 升级至 `19.3.x`（严格隔离在轨迹查看器包与独立 iframe 内，不牵连 `src/IM/frontend` React 18），按 `0.4.0-rc.2` 重基线 6 个 unified diff 补丁并同步 `upstream.json`、`TRAJECTORY_VERSION`、`build.mjs` 与 `boot.jsx`。**
+**将 `@nano/trajectory-ui` 与 `@nano/dsh-trajectory-viewer` 的 DSH 依赖升级至 `0.4.0-rc.2`，React 升级至 `19.3.x`（严格隔离在轨迹查看器包与独立 iframe 内，不牵连 `src/IM/frontend` React 19.2.4），按 `0.4.0-rc.2` 重基线 6 个 unified diff 补丁并同步 `upstream.json`、`TRAJECTORY_VERSION`、`build.mjs` 与 `boot.jsx`。**
 
 - **理由**：DSH `0.4.0-rc.2` 全部 `@deepseek-ai/dsh-client-ui-*` 包已升级至 React 19，而 `packages/dsh-trajectory-viewer` 在沙箱 iframe 内自带完整 `staticModules`，React 19 升级零外溢至主前端。
-- **拒绝备选**：不顺带将 `src/IM/frontend` 升级至 React 19。
+- **拒绝备选**：不顺带升级 `src/IM/frontend`。
 
 ## 接口与数据流
 
