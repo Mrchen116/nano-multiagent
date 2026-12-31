@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { lifecycle } from './agent-lifecycle.js';
 import { activeTaskCount } from './task-graphs.js';
 import { previewAgentDeletion, submitAgentDeletion } from './agent-deletion.js';
@@ -36,7 +35,7 @@ export async function queryPaProfile(pa: PersonalAgents, b: Row): Promise<Row> {
 
 /** Freeze the scope at proposal and recheck it before dispatch to the normal management queue. */
 export async function planAgentOperation(
-  pa: PersonalAgents, b: Row, owner: User, operation: string, args: Row, source: string,
+  pa: PersonalAgents, b: Row, owner: User, operation: string, args: Row, source: string, request_id: string,
 ): Promise<OperationPlan> {
   const self = operation.startsWith('pa.');
   const id = self ? b.agent_id : args.agent_id;
@@ -83,7 +82,6 @@ export async function planAgentOperation(
       title: '永久删除助手', summary: '删除' + target, details, snapshot, requiresConfirmation: true, confirm_label: '确认永久删除',
       impact: '将停止助手并永久清除其配置、职责、记忆与执行记录，无法撤销。只想暂停时可改为停用。',
       executeAsync: async currentOwner => {
-        const request_id = randomUUID();
         const { view } = await submitAgentDeletion(pa.ctx, () => {
           const user = check(currentOwner);
           if (JSON.stringify(work()) !== JSON.stringify(snapshot.active)) fail(409, 'agent_work_changed');

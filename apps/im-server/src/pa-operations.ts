@@ -65,6 +65,9 @@ export class PaOperations {
       }
       this.update(row,{status:'unknown',actions:[],impact:'服务中断，结果待核实。'});
     }
+    // A node can finish after submission but before IM published the terminal card.
+    for(const row of all(this.db,"SELECT args_json FROM pa_delegated_operations WHERE operation='agent.delete' AND status='unknown'"))
+      this.pa.settleAgentDeletion(JSON.parse(row.args_json).agent_id);
   }
 
   private actor(b:Row,revision:unknown):User {
@@ -296,11 +299,6 @@ export class PaOperations {
       if(!this.pa.sourceAllowed(b,cid))fail(403,'source_excluded');
     }
     if(row.operation.startsWith('agent.')&&row.operation!=='agent.create')requirePaTool(this.pa,b,'agent_management');
-    if(row.operation==='agent.delete'&&row.status==='unknown'&&result){
-      const r=one(this.db,'SELECT state FROM agent_deletions WHERE request_id=? AND agent_id=? AND owner_id=?',result.request_id,result.agent_id,b.owner_id);
-      if(r&&['deleted','failed'].includes(r.state))return projection(this.update(row,{status:r.state==='deleted'?'completed':'failed',
-        impact:r.state==='deleted'?'助手已删除。':'删除失败，请核实进度。'}, {...result,state:r.state,status:r.state}));
-    }
     if(row.operation==='work.interrupt_turn')planWorkOperation(this.ctx,owner,row.operation,JSON.parse(row.args_json),cid=>this.pa.sourceAllowed(b,cid),row.id);
     if(row.operation==='work.interrupt_turn'&&row.status==='unknown'){
       const checked=await queryWorkInterrupt(this.ctx,owner,row.id,cid=>this.pa.sourceAllowed(b,cid));
@@ -327,7 +325,7 @@ export class PaOperations {
     if(Object.hasOwn(connectionOperationGuide,operation)&&!connectionQueries.includes(operation))
       return planConnectionOperation(this.pa,b,owner,operation,args,source,id);
     if(Object.hasOwn(adminOperationGuide,operation)&&!adminQueries.includes(operation))return planAdminOperation(this.ctx,owner,operation,args);
-    if(Object.hasOwn(agentOperationGuide,operation)&&operation!=='pa.profile')return planAgentOperation(this.pa,b,owner,operation,args,source);
+    if(Object.hasOwn(agentOperationGuide,operation)&&operation!=='pa.profile')return planAgentOperation(this.pa,b,owner,operation,args,source,id);
     if(operation==='work.interrupt_turn')return planWorkOperation(this.ctx,owner,operation,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='work.stop')return planWorkStop(this.ctx,owner,args,cid=>this.pa.sourceAllowed(b,cid),id);
     if(operation==='task.delete')return planTaskDeletion(this.pa,b,owner,args,source,id,previous as Row|undefined);
@@ -396,9 +394,11 @@ export class PaOperations {
       }
       const result=plan.executeAsync?await plan.executeAsync(check):plan.execute!();
       const pending=result.status==='pending'||result.status==='unknown';
-      return this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
+      const saved=this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
         ...(result.conversation_id?{result_conversation_id:result.conversation_id}:{}),
         ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
+      if(row.operation==='agent.delete'&&pending)this.pa.settleAgentDeletion(result.agent_id);
+      return row.operation==='agent.delete'?this.record(b,row.id):saved;
     }catch(err){
       if(this.record(b,row.id).revision!==row.revision)throw err;
       if(row.operation==='chat.create_group'&&JSON.parse(this.record(b,row.id).progress_json).conversation_id){

@@ -157,6 +157,21 @@ export class PersonalAgents {
   private readonly guardCache = new Map<string, GuardCacheEntry>();
   constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
   get db() { return this.ctx.db; }
+
+  /** Publish the terminal outcome on the original card even when the PA turn has ended. */
+  settleAgentDeletion(agentId:string) {
+    const row=one(this.db,`SELECT p.*,d.state AS deletion_state FROM agent_deletions d
+      JOIN pa_delegated_operations p ON p.id=d.request_id
+      JOIN personal_agent_bindings b ON b.binding_id=p.binding_id AND b.owner_id=d.owner_id
+      WHERE d.agent_id=? AND d.state IN ('deleted','failed') AND p.operation='agent.delete'
+        AND p.status='unknown' AND json_extract(p.args_json,'$.agent_id')=d.agent_id`,agentId);
+    if(!row)return;
+    const state=row.deletion_state;
+    return new PaOperations(this).update(row,{
+      status:state==='deleted'?'completed':'failed',actions:[],
+      impact:state==='deleted'?(JSON.parse(row.args_json).delete_workspace?'助手及专属工作目录已删除。':'助手已删除，已保留工作目录。'):'删除失败，请核实进度。',
+    },{agent_id:agentId,request_id:row.id,state,status:state});
+  }
   binding(owner: string) {
     return one(this.db, `SELECT b.*, COALESCE(s.collaboration_scope, 'team') AS collaboration_scope
       FROM personal_agent_bindings b

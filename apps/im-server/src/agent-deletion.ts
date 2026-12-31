@@ -109,6 +109,7 @@ export function failStoppingDeletion(ctx: ImContext, agentId: string, revision: 
       .run(detail.slice(0, 500), op.operation_id);
     return lifecycles.restoreAfterPrePurgeDeletionFailureInTransaction(agentId, Number(op.auto_stopped) === 1);
   });
+  ctx.personal?.settleAgentDeletion(agentId);
   if (restored) {
     lifecycles.deliver(restored);
     lifecycles.publish(restored);
@@ -361,6 +362,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
       }
     })();
   }
+  if (input.state !== 'deleting') ctx.personal?.settleAgentDeletion(operation.agent_id);
   if (input.state === 'deleted') ctx.usageFacts?.snapshot(operation.agent_id);
   for (const frame of frames) {
     ctx.messaging.publishCommitted(frame);

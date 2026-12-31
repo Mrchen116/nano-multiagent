@@ -328,3 +328,33 @@ it('reports an interrupted creation that never entered the creation service with
  expect(result).toMatchObject({status:'failed',result:{reason:'not_started'}});
  expect(f.creations.size).toBe(0);
 });
+it.each([['deleted',false],['failed',false],['deleted',true]] as const)(
+ 'settles a pending owner deletion on node report %s without another turn (restart=%s)',async (state,restart)=>{
+ const f=creation();
+ const id=(await f.call(f.request)).result.agent_id;
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+ Object.assign(f.ctx.gateway,{trajectory:{closeAgent() {}},tasks:{freezeAgent() {}}});
+ Object.assign(f.ctx.gateway.nodes.get('n')!,{agent_deletion_v1:true,agent_lifecycle_v1:true});
+ const input={...f.pin,operation:'agent.delete',request_key:'remove',args:{agent_id:id}};
+ const op=await f.call(input);
+ const card=()=>f.ops.view(f.owner,op.operation_ref);
+ expect(card().status).toBe('pending');
+ expect(f.db.prepare('SELECT * FROM agent_deletions WHERE agent_id=?').get(id)).toBeUndefined();
+ await f.ops.decide(f.owner,op.operation_ref,{decision:'confirm',revision:op.revision});
+ const saved=f.db.prepare("SELECT * FROM agent_deletions WHERE agent_id=?").get(id)!;
+ expect(card().status).toBe('unknown');
+ if(restart)f.ctx.personal=undefined;
+ reportAgentDeletion(f.ctx,saved,{state});
+ if(restart){
+   f.ctx.personal=f.service;
+   expect(card().status).toBe('unknown');
+   f.ops.recoverInterrupted();
+ }
+ if(state==='deleted')expect(card().impact).toContain('已保留工作目录');
+ const status=state==='deleted'?'completed':'failed';
+ expect(card()).toMatchObject({status,actions:[]});
+ const revision=card().revision;
+ reportAgentDeletion(f.ctx,f.db.prepare('SELECT * FROM agent_deletions WHERE agent_id=?').get(id)!,{state});
+ expect(card().revision).toBe(revision);
+ expect(await f.call({action:'status',operation_ref:op.operation_ref})).toMatchObject({status,result:{state,agent_id:id}});
+});
