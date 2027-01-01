@@ -1,8 +1,10 @@
 # feat-1270 让主人通过 PA 办理 Crewden 操作 — 技术方案
 
-> 按首文档 bd90ab137 的用户修正更新。原方案基线 origin/develop@db08dd311，实施集成基线 aa4b06ae9。
+> 按首文档的原子操作和客户端例外修正更新。原方案基线 origin/develop@db08dd311，实施集成基线 aa4b06ae9。
 
 ## Changelog
+
+- 修订 12。按 S13a 将纯客户端本地操作列为 H，保留现有受管桌面接手。集成基线更新为 2d16a620c。
 
 - 修订 10。主 PA 自行安排原子业务操作。撤销组队专用流程与整组审批，按需核实每项回执。原型与 M1 验收同步调整。
 
@@ -337,18 +339,18 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 | service | I | 健康检查、传输、安装与静态分发 | `health` `healthz` `gateway` `script` `archiveRedirect` `downloads` `artifact` `media` `mediaAsset` `unix` `windows` `macDesktop` `windowsDesktop` `headlessLinuxX64` `headlessLinuxArm64` `headlessDarwinArm64` `headlessDarwinX64` `candidate` |
 | resources | A 复 | 对话中检索资料、图片与路线，保留原访问限制 | `wiki` `images` `street` |
 | workSync | I | 工作记录同步 | `cursor` `append` `uploadPart` |
-| desktop | A/D/C/H 新 | 已选本机偏好查询 A，修改偏好、检查和取消更新 D，安装、中断和网络信任变化 C，系统安装器与认证 H | `displayUpdatePrefs` `networkProxy` `updateNetworkProxy` `updater` `updaterCheck` `updaterPreferences` `updaterApply` `updaterCancel` `updaterOpenInstaller` `updaterDismiss` `sidebarUpdatePrefs` |
+| desktop | H | 界面、侧栏、客户端代理及应用自身更新仅作用于本机，由本人使用客户端入口 | `displayUpdatePrefs` `networkProxy` `updateNetworkProxy` `updater` `updaterCheck` `updaterPreferences` `updaterApply` `updaterCancel` `updaterOpenInstaller` `updaterDismiss` `sidebarUpdatePrefs` |
 | desktop | A/H 新 | 查看当前采集状态 A，决定由本人作出 | `usagePreference` `setUsagePreference` |
 | desktop | A/D/C/H 新 | 查看本地节点与引擎 A，刷新与配置复用节点操作；密钥、设备归属变化、实机权限 H | `localInspect` `localProbeWorkers` `localRefreshWorkers` `localProbeAcpWorker` `localUpsertAcpWorker` `localDeleteAcpWorker` `localBrowser` `localConnect` `localLifecycle` `localConfig` |
 | desktop | A/D/C/H 新 | 本机普通状态 A，重试连接 D；跨团队选择源和目标、指定本机目录、配对或开启托管要本人在场。确认后按本机资产执行导入、克隆、网络调整或导出，秘密与迁移包留在本机 | `workspaces` `manageWorkspaces` `switchServer` `lanStatus` `lanRetry` `lanVerify` `lanCommit` `soloNetwork` `updateSoloNetwork` `soloDockerExport` `localSoloAssets` `localImportSoloModels` `localCloneSoloAgent` |
-| desktop | A/D/C/H 复 | 允许访问的文件或进度 A，取消下载 D；选择本机文件、保存位置、打开系统应用、终端或浏览器实时会话需本人客户端；清除本机私人记录先确认 | `attachmentSave` `attachmentStatus` `attachmentPreview` `attachmentCancel` `attachmentAction` `workspaceOpen` `workspacePickDirectory` `workspaceFileMeta` `workspaceFileRead` `workspaceHtmlPreview` `trajectoryPrepare` `workPrepare` `openDesktopPermissions` `openExternal` `openMail` `soloDockerExportReveal` `sidebarBrowserOpen` `sidebarBrowserAction` `sidebarBrowserDownloadAction` `sidebarRecentDelete` `sidebarConversationClose` `sidebarTerminalCreate` `sidebarTerminalClose` |
+| desktop | H | 客户端文件选择、下载管理、预览窗口、最近记录、系统应用、浏览器和终端的本机操作留给本人。获准的消息附件、工作记录与工作区产物另按 media、work 和 trajectory 判定 | `attachmentSave` `attachmentStatus` `attachmentPreview` `attachmentCancel` `attachmentAction` `workspaceOpen` `workspacePickDirectory` `workspaceFileMeta` `workspaceFileRead` `workspaceHtmlPreview` `trajectoryPrepare` `workPrepare` `openDesktopPermissions` `openExternal` `openMail` `soloDockerExportReveal` `sidebarBrowserOpen` `sidebarBrowserAction` `sidebarBrowserDownloadAction` `sidebarRecentDelete` `sidebarConversationClose` `sidebarTerminalCreate` `sidebarTerminalClose` |
 | desktop | H | 桌面登录、配对及切换身份 | `authOAuthStart` `authOAuthLink` `authOAuthCancel` `authLogin` `authRegister` `authSetup` `authPairRedeem` `authOAuthExchange` `authLogout` |
 | desktop | I | 启动、进程控制、回调、个人阅读事实投影和原生显示或传输；不让模型持有代理、终端或套接字 | `bootstrap` `internalStatus` `internalReload` `internalDeepLink` `internalAttention` `internalShutdown` `context` `usageEvent` `readHistorySocket` `readHistoryState` `readHistoryRead` `readHistoryWrite` `attention` `dismissPendingServer` `seedRetry` `soloRetry` `lanNotice` `lanAcknowledge` `imageViewerOpen` `imageViewerState` `imageViewerInvalidate` `trajectorySocket` `workSocket` `sidebarBootstrap` `sidebarEventsPrepare` `sidebarEventsSocket` `sidebarBrowserSnapshot` `sidebarBrowserSnapshotBytes` `sidebarTerminalSocket` `sidebarTerminalStatus` `authRefresh` `imWebSocketProxy` `imHttpProxy` `staticFallback` |
 
 **清单如何变成检查。** 将业务动作和公开参数归属放在 product-contracts 的各领域声明里，登记到现有 im-operation-domains 和 desktopHttp 对照检查。动作条目包含稳定 ID、真人入口、可执行者、目标范围、输入与结果、A/D/C 及升档条件、敏感只读例外理由、回报义务、实际卡片入口、关联工具/本人接手方式、例外理由、测试定位。只把当前可见的执行子集投给模型。I 类仅保留归属与理由，避免为协议维护重复定义。
 
 - M1 将全部基线名称和一对多映射纳入 `scripts/contract-inventory`。每个里程碑均以提交时最新操作集重算。通过现有路由与客户端发现检查器找新增/删除/改名和失联引用。对共享入口（如 updateConversation 的 title、visibility、is_pinned、is_muted）登记独立业务动作和允许字段，字段或枚举变化触发重审，禁止默认归为内部请求。旧缺口只在本单实施分支注明所属里程碑，最终不得遗留。
-- 桌面 localAdminCommands、desktopBridgeRequests、nodeAdminBridgeRequests 与 desktopUpstreamHttp 沿用已有传输归属检查，逐个关联顶层操作；仅本地管理或仅在设备内的能力独立登记。可恢复职责改写与恢复、受托暂停监听、工作流启动、暂停、恢复、保存及命令、新增 work.interrupt_turn（单目标及批量）、定时增改、消息快捷操作和客户端本地设置按用户目标补项。通过已登记动作及 UI 入口差异检查与人工审查兜住不新增 HTTP 的变化，不宣称能从源码机械推断意图。
+- 桌面 localAdminCommands、desktopBridgeRequests、nodeAdminBridgeRequests 与 desktopUpstreamHttp 沿用已有传输归属检查，逐个关联顶层操作；仅本地管理或仅在设备内的能力独立登记。可恢复职责改写与恢复、受托暂停监听、工作流启动、暂停、恢复、保存及命令、新增 work.interrupt_turn（单目标及批量）、定时增改、消息快捷操作和纯客户端本地设置按 H 登记例外。通过已登记动作及 UI 入口差异检查与人工审查兜住不新增 HTTP 的变化，不宣称能从源码机械推断意图。
 - `pnpm inventory:contracts` 拒绝漏项、失效映射、缺例外理由、缺领域实现/两主引擎暴露差异、缺验证定位；新增负向夹具证明能拦截。现有五端检查保留，在开发流程加入每项变更的 PA 结论。CI 使用现有 inventory 作业加上述检查与相应选路，不跳过已有套件。人工审核分类、实际操作和真实模型行为，不以目录存在代替成功。
 - 每个可委托业务动作在 review.md 关联同种初态的真人操作、PA 操作、预期差异及结果证据。对比资源所有者、成员、可见性、通知、权限拒绝及终态，允许自动生成 ID、时间、真实代办者不同；每个 H 验证仅本人能走最后一步和后续效果，I 项验证没有误暴露。按领域自测补受控异常，多端真人旅程按下方安排。只保留定位和结论，不能用登记率代替验收。
 
@@ -450,7 +452,7 @@ v5 在三个宽度走查直接办理、单项授权、停用、失联、建群�
    - M1/M2 用已完成、处理中、已隐藏和已删除私聊的记录做创建回查，对照历史库、重启、原键重放及后台查询，检查聊天行数、隐藏标志、未读与发布事件不变。M2 同一原话要求中断两个助手，确认首调为完整集合、卡前及取消零中断，单轮 D 正例、拆分换键、批准前换轮、首个执行后第二个换轮、断线和部分成功逐项核实。不得暂停跨群任务。
    - M2 跑 S9c 的可恢复改写、恢复上一版、版本冲突、丢回执、不可恢复覆盖及清空审批。M3 验证同范围重连、重新授权、单源暂停、夹带修改被拒、节点离线和原有事件源提案。三类动作分别检查绑定、作用对象、任务或监听实际状态与回执。
    - M3 跑 S11a–c、P4。主人分别为普通成员、管理员、所有者，对照未授权、临时失权和另一名管理员并发处理。逐项核对上表，包含 7 天与更长、缺限次、撤销、耗尽及外发，核查模型与日志不含邀请或重置凭证。对照中心服与 Solo 加入限制、混合补丁、统计未启用、成员同名与停用保护。用隔离账号的实际登录、节点连接和助手状态验停用后果。用两名有效管理员、新旧 Web 与 iOS 验证本人专属邀请。发起人可取，另一人列表和撤销响应无凭证、直接猜 ID 和经其 PA 外发均被拒，旧端无该行，手工邀请仍可复制，重建 PA 不解除保护。对管理员客户端收到新申请的场景核实本单没有新增 PA 唤醒。
-5. 最终候选执行 S12–S14。Web 发起，iPhone 同账号拍板并回到 Web/桌面看终态，其他人只看到他们有权看见的结果。验窄屏、长名、中英、超时、缓存重连、旧版本。跑 `pnpm inventory:contracts`、`pnpm check:client-contracts`、受影响构建、边界测试、文档和五端检查，记录失败分母。保留所有审查需用的现场至结束，再 down、回收独占实例和临时凭据。
+5. 最终候选执行 S12–S14。S13a 对照桌面专属路由与可发现动作，确认纯本地项留在客户端、不产生代办或发卡，保留节点升级、群偏好和受管桌面原路径。Web 发起，iPhone 同账号拍板并回到 Web/桌面看终态，其他人只看到他们有权看见的结果。验窄屏、长名、中英、超时、缓存重连、旧版本。跑 `pnpm inventory:contracts`、`pnpm check:client-contracts`、受影响构建、边界测试、文档和五端检查，记录失败分母。保留所有审查需用的现场至结束，再 down、回收独占实例和临时凭据。
 
 ## Milestones
 
