@@ -622,10 +622,13 @@ export class ModelSetup {
         this.rollback = undefined;
       }
       // A cancelled or rolled-back draft must never publish its key's private model list.
-      if (verifiedModels || resetCatalog) {
-        this.deepSeekCatalog = verifiedModels ? { revision: this.configuration.modelRevision, models: verifiedModels } : undefined;
-      } else if (this.deepSeekCatalog && this.deepSeekCatalog.revision === input.revision) {
+      if (!resetCatalog && this.deepSeekCatalog && this.deepSeekCatalog.revision === input.revision) {
+        // A same-key verifier may only have the bundled fallback. Keep the
+        // ordinary runtime's last successful listing, even when it was empty.
         this.deepSeekCatalog.revision = this.configuration.modelRevision;
+        this.deepSeekCatalog.models ??= verifiedModels;
+      } else {
+        this.deepSeekCatalog = verifiedModels ? { revision: this.configuration.modelRevision, models: verifiedModels } : undefined;
       }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});

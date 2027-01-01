@@ -887,3 +887,18 @@ it('tracks native listing notifications, retaining the newest snapshot on out-of
   await f.setup.refreshCatalog().catch(()=>{});
   expect(await ids()).toEqual([pro,'new-listing']);
 }));
+
+it('keeps the active authenticated directory when a same-key verifier sees only bundled models', async () => fixture(async f => {
+  const options = {source: official, base_url: undefined, protocol: undefined, models: [{id: pro}]};
+  await f.save(options);
+  await f.done();
+  const active = [{id:pro},{id:flash},{id:'visible-to-current-key'}];
+  f.runtime.request.mockResolvedValueOnce([{provider:official,models:active}]);
+  await f.setup.refreshCatalog();
+  f.probe.mockResolvedValueOnce({deepseek_models:[{id:pro},{id:flash}]} as any);
+  await f.save({...options, provider:official, api_key:'', models:[{id:pro},{id:flash}]});
+  await f.done();
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  const status = await f.setup.handle({action:'status'});
+  expect(status.catalog.find(c=>c.provider===official)?.models.map(m=>m.id)).toEqual(active.map(m=>m.id));
+}));
