@@ -188,7 +188,18 @@ export class PaOperations {
         this.actor(b,input.lifecycle_revision);
         return result;
       }
-      if(accountQueries.includes(operation))return queryAccountOperation(this.ctx,owner,operation,args,allowed);
+      if(accountQueries.includes(operation)){
+        const current=queryAccountOperation(this.ctx,owner,operation,args,allowed);
+        if(operation==='message.retry_status' && current.status!=='unknown'){
+          // Keep the original card in sync only with the specific attempt just verified.
+          const retry=one(this.db,`SELECT * FROM pa_delegated_operations
+            WHERE binding_id=? AND operation='message.retry' AND status='unknown'
+              AND json_extract(args_json,'$.conversation_id')=? AND json_extract(args_json,'$.notice_message_id')=?
+              AND json_extract(result_json,'$.retry_count')=?`,b.binding_id,args.conversation_id,args.notice_message_id,current.retry_count);
+          if(retry)this.update(retry,{status:current.status,impact:current.impact},current);
+        }
+        return current;
+      }
       if(connectionQueries.includes(operation)){
         const result=await queryConnectionOperation(this.pa,b,owner,operation,args);
         this.actor(b,input.lifecycle_revision);

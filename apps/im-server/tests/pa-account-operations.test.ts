@@ -119,6 +119,7 @@ it('only requeues a confirmed failure once, reports pending and reads the actual
   expect(await f.read('message.retry_status',args)).toMatchObject({status:'unknown',retry_count:1});
   db.prepare("UPDATE messages SET system_notice_json=json_set(system_notice_json,'$.retry_state','recovered') WHERE id=?").run(notice.id);
   expect(await f.read('message.retry_status',args)).toMatchObject({status:'completed'});
+  expect(f.ops.view(f.owner,pending.operation_ref).status).toBe('completed');
   const receipt=await f.service.handle(f.principal,'pa.operation',{...f.args,action:'status',operation_ref:pending.operation_ref});
   expect(receipt.status).toBe('completed');
   expect(f.ops.view(f.owner,pending.operation_ref)).toMatchObject({status:'completed',actions:[]});
