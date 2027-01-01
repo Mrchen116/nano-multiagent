@@ -464,3 +464,31 @@
 ### Recommendations
 
 无新增建议。
+
+## Round 8
+
+### Metadata
+
+- Reviewer 为 Codex `/root/feedback_design`，独立接手。目标为 `d310670c1..44e100b9b3304e93a57630a12d21cb431e431647` 的 `design.md:14–22` 和 `deployment-prompt.md:8`，开发基线 `2d16a620c`。
+- `review_mode: delta`，`mode_reason: M2 官方模型设置、来源与刷新及上线恢复边界变化`。核对旧版写入方、当前组装入口与两版依赖。其余 `retained_from: Round 7`，M1、Workflow 和轨迹路径未变。
+- `started_at: 2027-01-01T18:44:24+09:00`，`completed_at: 2027-01-01T18:47:25+09:00`，`duration: 181s`。
+
+### Verdict
+
+**Approved** — `0 CRITICAL / 0 WARNING`
+
+### Coverage 与历史问题闭环
+
+- **F1**。对照旧版编辑页留存画面 `legacy/edit.png`、Web `compact-model-row.tsx` 与 iOS `ModelServiceModels.swift:410–423`，原先会提交三个可编辑字段。新方案按服务来源显示目录值，原上下文和模态保留并提示差异，原 `max_tokens` 继续限制对话，代理仍可编辑。复用 `model-policy.ts:128–136,151–158` 既有请求处理，按实际主、子或备用路由取较小预算，能在 `dsh-llm-deepseek/src/serialize.ts:154` 生效。摘要另有 `dsh-compaction-basic/src/summarizer.ts:196–231` 预算。应分别观察实际 Messages 请求和压缩，不从验证探针推断。
+- **F2**。`2d16a620c` 的 `apps/node/src/model-setup.ts:404–419` 将探测值写入 `reasoning`。核对旧 pi-ai 1.6.0 的 `deepseek.json`、DSH 0.2.2-rc.5 的 `models.ts:60–67` 和 `adapter.ts:221–234`，旧 Pro 三档、Flash 四档可无默认值。限于旧服务、官方地址且无显式默认的历史形状合理。同形手写值确有歧义，保留显式默认和映射可消歧。新服务不落探测值，热应用与重读可共用 `providers.ts` 的解析，验证须覆盖显式 low 和无覆盖的两款模型。
+- **F3、R4-C1 / R3-C6**。原处置 accepted，本轮维持 closed。0.4.0-rc.2 的 `dsh-llm-deepseek/src/host.ts:34` 发出提供商更新，`listing-cache.ts` 已按凭据分组和刷新。integration 可用 `model-setup.ts:307–317` 既有公开接口重读。节点仅采纳普通分区已提交代次的有序结果，状态读不走 `runtime-partitions.ts:530–545` 的唤醒路径。目录 A → B、挂起无关读取、换钥迟到与回滚均有可判别的验证边界。
+- **F4 与验收**。`node-rpc.ts:130–138,162–165`、`onboarding.ts:28–59` 允许缺省，Web 和原生摘要可区分未知与固定。沿用现有展开区，无新交互需原型。Gateway 与 IM、iOS 的契约落点和原三组审查覆盖请求、浏览器录屏、窄屏及原生模拟器。部署提示第 4 步将新写入或无法排除写入纳入禁止覆盖分支，保留当前凭据、数据与兼容读取路径。失败恢复只在隔离副本验证，生产只读。本轮仅作设计判断，未运行服务或调用模型。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R8-R1**。界面可写“原生输出上限”。`dsh-llm/src/types.ts:467–468` 中的 `defaultMaxTokens` 是适配器的默认请求上限，`listed-catalog.ts:69` 已合并路由限制，不能据此推断供应商的绝对上限。
+- **R8-R2**。目录验证可从首次保存或换钥后直接开始，期间不先发聊天。探测器有独立进程，普通分区首次读目录才会启用自身后台刷新，单看探测器快照无法证明通知链已工作。
