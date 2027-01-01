@@ -182,7 +182,9 @@ export class NativeModelSetup {
       } finally { probes.delete(operationId); }
     });
     ctx.on('llm/models-updated', provider => {
-      if (provider === officialDeepSeek && this.providers[provider] && !this.transaction) this.catalogChanged();
+      // Only invalidate here. Node waits for commit or rollback before it
+      // reads, so a concurrent login cannot swallow the sole change event.
+      if (provider === officialDeepSeek && this.providers[provider]) this.catalogChanged();
     });
     peer.handle('model.setup.catalog', value => this.catalog((value as {provider?: string}).provider));
     peer.handle('model.setup.discover', value => this.discoverEndpoint(value as DiscoverInput));
@@ -197,6 +199,7 @@ export class NativeModelSetup {
       if (!snapshot.preserve) await this.writeCredential(snapshot.provider, snapshot);
       await this.apply(snapshot.providers);
       this.transaction = undefined;
+      if (snapshot.provider === officialDeepSeek && this.providers[officialDeepSeek]) this.catalogChanged();
       return {};
     });
     peer.handle('model.setup.stage', value => this.stage(value as Candidate));
@@ -316,7 +319,9 @@ export class NativeModelSetup {
 
   private async deepSeekModels(): Promise<readonly BuiltinModelCatalogModel[]> {
     const models = await this.ctx.llm.listModels(officialDeepSeek);
-    if (!models.length) return bundledDeepSeek.models;
+    // An authenticated empty listing can mean that every model requires
+    // a newer client. DSH owns the fallback for an unavailable listing.
+    if (!models.length && !await this.ctx.credentials.resolve(deepSeekRef)) return bundledDeepSeek.models;
     return Promise.all(models.map(async model => {
       const info = await this.ctx.llm.resolveModelInfo(officialDeepSeek, model.id);
       return {id: model.id, name: model.name, contextWindow: info.context?.contextWindow, maxTokens: info.defaultMaxTokens,

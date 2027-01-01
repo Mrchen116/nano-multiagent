@@ -294,7 +294,7 @@ it('follows the committed DeepSeek listing before the first chat without waking 
     }
     const data = [id, listing].map(model => ({
       id: model, context_window: 65536, max_output_tokens: 8192,
-      client_requirements:{'deepseek-harness':{min_version:'0.3.0'}}, api_capabilities:{anthropic_messages:{}},
+      client_requirements:{'deepseek-harness':{min_version:listing === 'future' ? '99.0.0' : '0.3.0'}}, api_capabilities:{anthropic_messages:{}},
     }));
     res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({data}));
   });
@@ -332,6 +332,8 @@ it('follows the committed DeepSeek listing before the first chat without waking 
     await expect.poll(ids, {timeout:5000}).toEqual([id, listing]);
     const view = await setup.handle({action:'status'});
     expect(view.services[0]?.models).toMatchObject([{id,context_window:65536,max_tokens:8192}]);
+    listing = 'future';
+    await expect.poll(ids, {timeout:5000}).toEqual([]);
     expect(config.value.llm.providers[0]?.models.map(model=>model.id)).toEqual([id]);
   } finally {
     await setup?.stop();

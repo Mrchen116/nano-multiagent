@@ -531,6 +531,8 @@ export class RuntimePartitions {
     if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {
       const ordinary = this.partitions.get('ordinary')!;
+      // A queued catalog notification can outlive its ordinary partition.
+      if (method === 'model.setup.catalog' && value.provider === 'deepseek-official' && ordinary.state === 'dormant') return [];
       // Cancelling when ordinary is dormant or unavailable is a no-op; never wake a dormant DSH just to cancel.
       if ((method === 'model.setup.cancel' || method === 'model.setup.cancelVerify') && (ordinary.state === 'dormant' || !ordinary.runtime.available)) {
         return {};

@@ -746,7 +746,7 @@ export function ModelServiceEditor({
             </h3>
             <p className="model-hint">
               {draft.models.length > 1
-                ? text('展开模型可调整名称和上下文窗口，查看模型能力。', 'Expand a model to edit its name and context window or view its capabilities.')
+                ? text('展开模型可修改显示名称、查看模型能力。', 'Expand a model to edit its display name or view its capabilities.')
                 : text('填写服务提供的模型 ID；显示名称只影响界面展示。', 'Use the upstream model ID. Display names only change its UI label.')}
             </p>
           </div>

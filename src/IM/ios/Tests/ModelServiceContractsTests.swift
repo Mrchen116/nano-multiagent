@@ -10,7 +10,8 @@ struct ModelServiceContractsTests {
           "context_window":1048576,"max_tokens":512,"input":["text"],"legacy_capabilities":true,
           "reasoning":{"kind":"selectable","default":"high","levels":["off","low","high","max"]}}]}],
           "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[
-            {"id":"auto","reasoning":{"kind":"fixed"}},{"id":"legacy"}]}]}
+            {"id":"auto","reasoning":{"kind":"fixed"}},{"id":"legacy"},
+            {"id":"v4-pro","reasoning":{"kind":"selectable","default":"low","levels":["low","high"]}}]}]}
         """#
         let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
         let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
@@ -39,7 +40,11 @@ struct ModelServiceContractsTests {
         AppLocaleOverride.$current.withValue("en") {
             #expect(catalog.models[1].draft.reasoningSummary == "Reasoning · Level information unavailable")
         }
+        draft.models[0] = catalog.models[2].draft
+        #expect(draft.models[0].reasoning?.default == "low")
+        #expect(draft.reasoningModel(for: draft.models[0]).reasoning?.default == "high")
         draft.models[0].editID("auto", catalog: catalog)
+        #expect(draft.reasoningModel(for: draft.models[0]).reasoning?.kind == "fixed")
         #expect(draft.models[0].reasoning?.kind == "fixed")
         draft.models[0].editID("manual", catalog: catalog)
         #expect(draft.models[0].reasoning == nil)

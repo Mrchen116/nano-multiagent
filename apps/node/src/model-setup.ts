@@ -152,8 +152,7 @@ export class ModelSetup {
   private activeAction?: SetupRequest['action'];
   private pending?: Promise<void>;
   private abort?: AbortController;
-  private catalogRead = 0;
-  private deepSeekCatalog?: { revision: string; models: CatalogEntry['models'] };
+  private deepSeekCatalog?: { revision: string; models?: CatalogEntry['models'] };
   private rollback?: Rollback;
   private committing = false;
   private restored?: () => void;
@@ -206,13 +205,13 @@ export class ModelSetup {
   /** Refresh authenticated choices from an already running partition, without delaying status reads. */
   async refreshCatalog(): Promise<void> {
     if (!this.configuration.value.llm.providers.some(p => effectiveDshProvider(p) === DEEPSEEK_OFFICIAL)) return;
-    const revision = this.configuration.modelRevision;
-    const read = ++this.catalogRead;
+    // A newer read or a changed credential replaces this snapshot. An
+    // unrelated edit can carry the same outstanding read across revisions.
+    const snapshot = { revision: this.configuration.modelRevision, models: this.currentDeepSeekModels() };
+    this.deepSeekCatalog = snapshot;
     const catalog = await this.runtime.request('model.setup.catalog', {provider: DEEPSEEK_OFFICIAL}) as CatalogEntry[];
     const models = catalog.find(entry => entry.provider === DEEPSEEK_OFFICIAL)?.models;
-    if (models?.length && read === this.catalogRead && this.configuration.modelRevision === revision) {
-      this.deepSeekCatalog = { revision, models };
-    }
+    if (models) snapshot.models = models;
   }
 
   private currentDeepSeekModels() {
@@ -532,7 +531,8 @@ export class ModelSetup {
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     let tested: string[] = [];
-    let deepSeekModels = this.currentDeepSeekModels();
+    let verifiedModels: CatalogEntry['models'] | undefined;
+    let resetCatalog = false;
     const efforts = (models: ModelDefinition[]) => Object.fromEntries(models.flatMap(model => {
       const effort = defaultReasoning(model, provider);
       return effort ? [[model.id ?? model.name, effort === 'none' ? 'off' : effort]] : [];
@@ -566,7 +566,7 @@ export class ModelSetup {
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         // Editing labels or models must not overwrite a distinct pre-upgrade record with the file ref.
         const writeKey = saving && (route !== DEEPSEEK_OFFICIAL || !credential.record || input.api_key?.trim());
-        if (route === DEEPSEEK_OFFICIAL && (!saving || realKey !== previousKey)) deepSeekModels = undefined;
+        resetCatalog = route === DEEPSEEK_OFFICIAL && (!saving || realKey !== previousKey);
         if (saving) {
           if (route === DEEPSEEK_OFFICIAL && !previous && !key) invalid('Enter a DeepSeek API key');
           if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
@@ -590,8 +590,8 @@ export class ModelSetup {
               operation.error = publicError(error);
             });
             tested = targets.map(model => model.name);
-            if (route === DEEPSEEK_OFFICIAL && probeResult?.deepseek_models?.length) {
-              deepSeekModels = rejectSecretEcho(probeResult.deepseek_models, [key]);
+            if (route === DEEPSEEK_OFFICIAL && probeResult?.deepseek_models) {
+              verifiedModels = rejectSecretEcho(probeResult.deepseek_models, [key]);
             }
             if (probeResult?.resolved_models) {
               this.applyResolvedNativeReasoning({ ...provider, models: targets }, probeResult.resolved_models);
@@ -604,6 +604,8 @@ export class ModelSetup {
           apply: async () => {
             signal.throwIfAborted();
             this.committing = true;
+            // Detach reads which could see a staged key, including on rollback.
+            if (resetCatalog && this.deepSeekCatalog) this.deepSeekCatalog = { ...this.deepSeekCatalog };
             this.rollback = { provider: route, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
             await this.requestRuntime('model.setup.stage', { id: operation.id, provider: route, providers: profiles, ...(writeKey && key ? { api_key: key } : {}) });
           },
@@ -620,7 +622,11 @@ export class ModelSetup {
         this.rollback = undefined;
       }
       // A cancelled or rolled-back draft must never publish its key's private model list.
-      this.deepSeekCatalog = deepSeekModels ? { revision: this.configuration.modelRevision, models: deepSeekModels } : undefined;
+      if (verifiedModels || resetCatalog) {
+        this.deepSeekCatalog = verifiedModels ? { revision: this.configuration.modelRevision, models: verifiedModels } : undefined;
+      } else if (this.deepSeekCatalog && this.deepSeekCatalog.revision === input.revision) {
+        this.deepSeekCatalog.revision = this.configuration.modelRevision;
+      }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});
       if (!operation.unverified && (input.action === 'verify_save' || input.action === 'login')) {

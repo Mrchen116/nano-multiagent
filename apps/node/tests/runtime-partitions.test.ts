@@ -407,7 +407,8 @@ it('reclaims ordinary via suspend() so it can wake cleanly for initialRole and R
   expect(terminated).toBe(false);
   expect(runtime.isDormant('ordinary')).toBe(true);
 
-  // Cancel RPCs on dormant ordinary must short-circuit without waking it.
+  // A queued refresh and cancellations must not wake a reclaimed partition.
+  expect(await runtime.request('model.setup.catalog', {provider:'deepseek-official'})).toEqual([]);
   expect(await runtime.request('model.setup.cancel', {})).toEqual({});
   expect(await runtime.request('model.setup.cancelVerify', { operationId: 'op-1' })).toEqual({});
   expect(starts).toBe(1);

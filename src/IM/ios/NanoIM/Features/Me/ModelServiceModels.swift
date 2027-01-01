@@ -339,6 +339,12 @@ struct ModelServiceDraft: Equatable {
         models = [catalog.models.first?.draft ?? ModelServiceModel(id: "", input: ["text"])]
     }
 
+    /// Re-selecting an ID changes the draft, but preserves the node's explicit reasoning policy.
+    func reasoningModel(for model: ModelServiceModel) -> ModelServiceModel {
+        let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return savedModels.first { $0.id == id && $0.reasoning != nil } ?? model
+    }
+
     var allowsURLOverride: Bool { source != "custom" && source != "deepseek-official" }
 
     var hasAnthropicTrailingV1: Bool {

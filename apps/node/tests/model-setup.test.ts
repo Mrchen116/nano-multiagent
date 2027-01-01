@@ -829,15 +829,20 @@ it.each([pro, 'newly-listed'])('preserves native reasoning without a manual over
   expect(stage[official]).toEqual({models:[{id}]});
 }));
 
-it('renames other services without a catalog RPC while a DeepSeek refresh is outstanding', async () => fixture(async f => {
+it.each(['before', 'after'])('retains a DeepSeek refresh completed %s another service commits without blocking it', async when => fixture(async f => {
   f.config.value.llm = {default_model:'old-openai',providers:[
     {name:'openai',native:true,models:[{name:'old-openai',id:'test'}]},
     {name:official,native:true,models:[{name:'ds',id:pro}]},
   ]};
   const blocked = Promise.withResolvers<unknown>();
+  const atCommit = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   const request = f.runtime.request.getMockImplementation()!;
-  f.runtime.request.mockImplementation(async (method, params) =>
-    method === 'model.setup.catalog' ? blocked.promise : request(method,params));
+  f.runtime.request.mockImplementation(async (method, params) => {
+    if (method === 'model.setup.catalog') return blocked.promise;
+    if (method === 'model.setup.stage') { atCommit.resolve(); await release.promise; }
+    return request(method, params);
+  });
   const refresh = f.setup.refreshCatalog();
   const pending = f.save({source:'openai',provider:'openai',base_url:undefined,protocol:undefined,api_key:'',
     models:[{id:'test',display_name:'renamed'}]});
@@ -845,8 +850,16 @@ it('renames other services without a catalog RPC while a DeepSeek refresh is out
     expect(f.runtime.request.mock.calls.filter(([method])=>method==='model.setup.catalog'))
       .toEqual([['model.setup.catalog',{provider:official}]]);
     await pending;
+    await atCommit.promise;
+    const complete = () => blocked.resolve([{provider:official,models:[{id:'current-listing'}]}]);
+    if (when === 'before') { complete(); await refresh; }
+    release.resolve();
     await f.done();
+    if (when === 'after') { complete(); await refresh; }
+    const status = await f.setup.handle({action:'status'});
+    expect(status.catalog.find(c=>c.provider===official)?.models.map(m=>m.id)).toEqual(['current-listing']);
   } finally {
+    release.resolve();
     blocked.resolve([]);
     await Promise.all([pending, refresh]);
   }

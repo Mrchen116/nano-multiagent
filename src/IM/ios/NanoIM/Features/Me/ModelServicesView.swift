@@ -836,8 +836,9 @@ private struct ModelServiceEditorFields: View {
                             }
                         } else if !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Divider()
-                            Text(model.reasoningSummary).fixedSize(horizontal: false, vertical: true)
-                            if model.reasoning?.kind == "selectable" {
+                            let effective = draft.reasoningModel(for: model)
+                            Text(effective.reasoningSummary).fixedSize(horizontal: false, vertical: true)
+                            if effective.reasoning?.kind == "selectable" {
                                 Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
