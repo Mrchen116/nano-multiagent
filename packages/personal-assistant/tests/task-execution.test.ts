@@ -188,7 +188,7 @@ it('cancelActiveWork scopes its fence by workOperationId, preserves fence until 
   } finally {store.close();}
 });
 
-it('claims exactly one owner turn across lost acknowledgements without recovering a broad stop', async () => {
+it.each(['disconnected','pending'])('claims exactly one owner turn on %s without recovering a broad stop', async (uncertain) => {
   const store=new NodeStore(':memory:','owner');
   store.bind({agentId:'a',sessionId:'s',ownerId:'owner',conversationId:'global:a',cwd:'/tmp',revision:'1'});
   const req={agent_id:'a',owner_id:'owner',session_id:'s',turn_id:'1',node_epoch:3,operation_id:'one',lifecycle_revision:1,check_only:false};
@@ -199,7 +199,10 @@ it('claims exactly one owner turn across lost acknowledgements without recoverin
     runtime:{onNotification:()=>()=>{},request:async(method:string,args:Record<string,unknown>)=>{
       calls.push(method);
       expect(args).toMatchObject({agentId:'a',sessionId:'s',turnId:'1',ownerId:'owner',nodeEpoch:3,lifecycle_revision:1});
-      if(args.operationId==='one') throw new Error('disconnected');
+      if(args.operationId==='one'){
+        if(uncertain==='disconnected') throw new Error('disconnected');
+        return {status:'pending'};
+      }
       return {status:'interrupted'};
     }},
     relay:{request:async(method:string)=>{throw Error(method);}},
@@ -213,8 +216,10 @@ it('claims exactly one owner turn across lost acknowledgements without recoverin
     expect(await service.interruptTurn({...req,check_only:true})).toEqual({status:'pending'});
     expect(calls).toEqual([]);
     expect(await service.interruptTurn(req)).toEqual({status:'pending'});
+    expect(store.command('interrupt-turn:result:one')).toBeUndefined();
     service=new TaskExecution(options);
     await service.recoverStops();
+    expect(await service.interruptTurn({...req,check_only:true})).toEqual({status:'pending'});
     expect(await service.interruptTurn(req)).toEqual({status:'pending'});
     expect(store.recoveryStopped('s')).toBe(false);
     expect(await service.interruptTurn({...req,operation_id:'two'})).toEqual({status:'interrupted'});

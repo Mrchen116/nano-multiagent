@@ -40,6 +40,14 @@ interface Options {
 
 const MAX_REVIEW_BATCH = 20;
 
+function uncertainOperation(error: unknown, args: Data) {
+  if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
+  return {
+    status: 'unknown', operation_ref: args.operation_ref, request_key: args.request_key,
+    message: 'Check status by operation_ref or the original source_message_id and request_key. Do not repeat the operation.',
+  };
+}
+
 /** Check whether an Agent runs on an external CLI main runtime (`codex` / `claude` / `antigravity` / `acp:*`). */
 export function isExternalCliMainRuntime(config: Pick<AgentConfiguration, 'mainRuntime'>): boolean {
   return Boolean(config.mainRuntime && config.mainRuntime !== 'dsh');
@@ -499,11 +507,7 @@ export class PersonalAssistant {
       }
       return await this.submitOperation(config,call,args,signal);
     } catch (error) {
-      if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
-      return {
-        status: 'unknown', operation_ref: args.operation_ref, request_key: args.request_key,
-        message: 'Check status by operation_ref or the original source_message_id and request_key. Do not repeat the operation.',
-      };
+      return uncertainOperation(error, args);
     }
   }
 
@@ -535,7 +539,8 @@ export class PersonalAssistant {
       while((result.status==='pending'||result.status==='running')&&this.now()<deadline){
         await wait(delay,undefined,{signal});
         delay=Math.min(delay*2,5000);
-        result=await this.request(config,'pa.operation',{action:'status',operation_ref,lifecycle_revision});
+        result=await this.request(config,'pa.operation',{action:'status',operation_ref,lifecycle_revision})
+          .catch(error=>uncertainOperation(error,{...args,operation_ref}));
         signal?.throwIfAborted();
       }
     }

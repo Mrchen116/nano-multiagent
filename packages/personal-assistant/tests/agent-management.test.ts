@@ -293,7 +293,10 @@ it('round-trips nested chat, member, thread and operation references within the 
       result: {
         conversation_id: 'conversation-long-1000',
         root_id: 'msg-long-1000', fork_message_id: 'msg-fork-long-1000', in_thread_of: 'msg-thread-long-1000',
-        channel_id: 'channel-long-1000', source_id: 'source-long-1000',
+        channel_id: 'channel-long-1000', source_id: 'source-long-1000', created_source_id: 'source-long-1000',
+        targets: [{session_id:'session-long-1000', turn_id:'1', agent_id:'writer'}],
+        device_id: 'device-long-1000',
+        invites: [{id:'invite-long-1000', created_by:'user-long-1000', code:'KEEP-CODE'}],
         operation_id: 'upgrade-long-1000', proposal_id: 'proposal-long-1000',
         participants: [{ type: 'user', id: 'user-long-1000' }, { type: 'agent', id: 'writer' }],
       },
@@ -307,6 +310,11 @@ it('round-trips nested chat, member, thread and operation references within the 
     expect(refs.arguments('pa','crewden',{...page,args:{assignee_type:'agent',assignee_id:'writer'}}).args)
       .toMatchObject({assignee_id:'writer'});
     expect(projected.operation_ref.length).toBeLessThanOrEqual(8);
+    expect(projected.result.created_source_id).toBe(projected.result.source_id);
+    expect(projected.result.invites[0]).toMatchObject({created_by:projected.result.participants[0].id, code:'KEEP-CODE'});
+    const invite_id = projected.result.invites[0].id;
+    expect(refs.arguments('pa','crewden',{args:{invite_id}}).args).toEqual({invite_id:'invite-long-1000'});
+    expect(() => refs.arguments('pa','crewden',{args:{device_id:invite_id}})).toThrow('scope');
     expect(JSON.stringify(projected)).not.toContain('long-1000');
     expect(refs.arguments('pa', 'crewden', { action: 'status', operation_ref: projected.operation_ref }))
       .toEqual({ action: 'status', operation_ref: result.operation_ref });

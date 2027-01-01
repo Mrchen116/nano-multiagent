@@ -283,16 +283,23 @@ export class ToolReferences {
     if (Array.isArray(value)) return value.map(item => this.crewdenReferences(agent, item, project, key));
     if (value && typeof value === 'object') {
       const row = value as ObjectValue;
+      const invite = key === 'invites' || key === 'invite';
       return Object.fromEntries(Object.entries(row).map(([name, item]) => {
         let field = name;
         if (key === 'next_cursors') field = 'cursor';
         else if (name === 'id' && key === 'conversation') field = 'conversation_id';
-        else if ((name === 'id' && row.type === 'user') || (name === 'assignee_id' && row.assignee_type === 'user')) field = 'user_id';
+        else if (name === 'created_source_id') field = 'source_id';
+        else if (invite && name === 'id') field = 'invite_id';
+        else if (invite && name === 'created_by') field = 'user_id';
+        else if (name === 'id' && (row.type === 'user' || (!row.type && (key === 'members' || row.id === row.user_id)))) field = 'user_id';
+        else if (name === 'actor_id' && key === 'resume_request') field = 'user_id';
+        else if (name === 'assignee_id' && row.assignee_type === 'user') field = 'user_id';
         return [name, this.crewdenReferences(agent, item, project, field)];
       }));
     }
     if (typeof value !== 'string') return value;
     switch (key) {
+      case 'session_id': case 'device_id': case 'invite_id': case 'owner_id':
       case 'channel_id': case 'source_id': case 'proposal_id': case 'operation_id':
         if (project) return value.length > MAX_AGENT_ID_LENGTH ? this.reference(agent, 'crewden:' + key, value, 'k_') : value;
         return value.startsWith('k_') ? this.resolve(agent, 'crewden:' + key, value) : value;
@@ -301,10 +308,12 @@ export class ToolReferences {
         return value.startsWith('o_') ? this.resolve(agent, 'crewden', value) : value;
       case 'conversation_id': case 'result_conversation_id':
         return project ? this.conversationRef(agent, value) : this.resolveTarget(agent, value);
+      case 'asked_user_id': case 'proposed_for_user_id': case 'authorized_by':
       case 'user_id': case 'owner_user_id': case 'removed_user_id': case 'creator_id': case 'participant_ids':
         return project ? this.userRef(agent, value) : this.resolveUserId(agent, value);
       case 'cursor': case 'next_cursor':
         return project ? this.reference(agent, 'cursor:crewden', value, 'p_') : this.resolve(agent, 'cursor:crewden', value);
+      case 'notice_message_id': case 'root_message_id': case 'thread_root_id':
       case 'message_id': case 'source_message_id': case 'root_id': case 'fork_message_id': case 'in_thread_of': case 'source_message_ids':
         return project ? this.messageRef(agent, value) : this.resolveMessageId(agent, value);
       default: return value;

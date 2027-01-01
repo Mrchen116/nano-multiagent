@@ -173,7 +173,8 @@ export class TaskExecution {
         sessionId:session_id,agentId:agent_id,turnId:turn_id,ownerId:owner_id,nodeEpoch:node_epoch,
         operationId:operation_id,lifecycle_revision,
       }));
-      store.saveCommand(receipt,JSON.stringify(result));
+      // A pending outcome keeps the one-shot claim but is not a terminal receipt.
+      if (result.status!=='pending') store.saveCommand(receipt,JSON.stringify(result));
       return result;
     } catch (error) {
       if (error instanceof Error && /unsupported|method not found/i.test(error.message)) {

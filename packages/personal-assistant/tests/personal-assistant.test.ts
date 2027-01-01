@@ -497,3 +497,19 @@ it('cancels the active wait without acting on the card or publishing a new owner
  await expect(f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args},controller.signal)).rejects.toMatchObject({name:'AbortError'});
  expect(calls).toBe(1);
 });
+
+it('retains the accepted operation reference when a decision poll loses its reply', async () => {
+ const f=fixture(), requests:Record<string,unknown>[]=[];
+ try {
+   f.relay.request=async(type,payload)=>{
+     requests.push(payload);
+     if(payload.action==='status')throw new RelayDeliveryError('Lost poll reply','unknown');
+     return {type,payload:{ok:true,result:{operation_ref:'accepted-operation',status:'pending'}}};
+   };
+   const args={action:'request',operation:'chat.add_participants',source_message_id:'owner',request_key:'stable',wait_for_decision:true};
+   expect(await f.pa.operate(f.config,f.binding,{...f.call,method:'crewden',args}))
+     .toMatchObject({status:'unknown',operation_ref:'accepted-operation',request_key:'stable'});
+   expect(requests.map(r=>r.action)).toEqual(['request','status']);
+   expect(requests[1]).toMatchObject({operation_ref:'accepted-operation'});
+ } finally { f.store.close(); f.inbox.close(); }
+});
