@@ -125,7 +125,7 @@ export class PaOperations {
       const operations:Record<string,string>={...(this.ctx.soloMode&&owner.is_solo_owner?soloGuide:{}),...settingGuide,
         'account.usage_consent':'Read current statistics consent and availability. Only the user can change it.',...accountOperationGuide,
         'pa.incidents':'List visible security incidents and their status. No arguments. Decisions require the owner.',
-        'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List your computers, optional node_id.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
+        'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List the owner’s registered nodes and connection status, optional node_id. Client preferences, app updates and local downloads stay on the client. Never use node.update for a desktop app update.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
         'work.stop':'Explicit broad stop: agent_id. Also pauses tasks in other chats. Never use for a single-turn interruption.',
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',

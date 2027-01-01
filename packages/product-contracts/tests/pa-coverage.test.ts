@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest';
-import {paCoverageErrors} from '../../../scripts/contract-inventory/pa-coverage.js';
+import {paCoverage,paCoverageErrors} from '../../../scripts/contract-inventory/pa-coverage.js';
 
 it('detects new, removed, repeated and unexplained operations',()=>{
  const entry={domain:'chat',operations:'post',permission:'D',rationale:'Requested publication'};
@@ -29,4 +29,15 @@ it('exposes the same atomic operations on both engine catalogs and IM',()=>{
  const actions=crewdenTool.inputSchema.properties.action.enum;
  expect(actions).toEqual(crewdenInput.shape.action.options);
  expect(actions).not.toContain('resume');
+});
+
+it('keeps local UI preferences, the app updater and downloads on the client, without excluding shared operations',()=>{
+ const permissions=new Map(paCoverage.flatMap(s=>s.operations.split(' ').map(name=>[s.domain+'.'+name,s.permission] as const)));
+ for(const name of ['displayUpdatePrefs','sidebarUpdatePrefs','updaterCheck','updaterApply','updaterCancel',
+   'updateNetworkProxy','attachmentCancel','sidebarRecentDelete','sidebarBrowserDownloadAction']){
+   expect(permissions.get('desktop.'+name),name).toBe('H');
+ }
+ for(const key of ['chat.updateConversation','nodeUpdate.begin','media.uploadFile','desktop.localCloneSoloAgent','control.configure']){
+   expect(permissions.get(key),key).toMatch(/[DC]/);
+ }
 });
