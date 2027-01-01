@@ -282,3 +282,62 @@ describe("native Anthropic adapter", () => {
     }
   }, 20_000);
 });
+
+it('follows the committed DeepSeek listing before the first chat without waking DSH on status reads', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-provider-updates-'));
+  const provider = 'deepseek-official', id = 'deepseek-flash';
+  let listing = 'first-listing';
+  const server = createServer((req, res) => {
+    if (req.url !== '/models' || req.headers['x-api-key'] !== 'test-listing-key') {
+      res.writeHead(403).end();
+      return;
+    }
+    const data = [id, listing].map(model => ({
+      id: model, context_window: 65536, max_output_tokens: 8192,
+      client_requirements:{'deepseek-harness':{min_version:'0.3.0'}}, api_capabilities:{anthropic_messages:{}},
+    }));
+    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({data}));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  let client: RuntimeClient | undefined;
+  let setup: ModelSetup | undefined;
+  try {
+    const file = join(home, 'config.yaml');
+    await writeFile(file, JSON.stringify({node:{node_id:'n',user_id:'u',workspace_base:home},
+      im_service:{url:'https://im.example',token:'fixture'},agents:[],llm:{default_model:'',providers:[]}}));
+    const config = await NodeConfiguration.read(file);
+    // Preserve the official origin, since a custom deployment does not follow /models.
+    const preload = join(home, 'local-only.cjs');
+    const url = 'http://127.0.0.1:' + (server.address() as {port:number}).port;
+    await writeFile(preload, `
+      const send = globalThis.fetch;
+      globalThis.fetch = (input,init) => {
+        const origin = new URL(input?.url ?? input);
+        if (origin.origin !== 'https://api.deepseek.com' || origin.pathname !== '/models') throw new Error('Unexpected URL');
+        const target = '${url}/models';
+        return send(input?.url ? new Request(target,input) : target,init);
+      };
+    `);
+    await prepareProfile(home, [{id:'llm-deepseek',config:{modelsMaxAgeMs:200}}]);
+    client = new RuntimeClient({home,cwd:home,env:{NODE_OPTIONS:'--require='+JSON.stringify(preload),
+      DEEPSEEK_BASE_URL:'https://api.deepseek.com',DEEPSEEK_API_KEY:''}});
+    await client.rpc.request('initialize', {protocol:1,agents:[],bindings:[],providers:{}});
+    setup = new ModelSetup(config, client.rpc, async () => ({deepseek_models:[{id}]}));
+    const ids = async () => (await setup!.handle({action:'status'})).catalog.find(p=>p.provider===provider)!.models.map(m=>m.id);
+    await setup.handle({action:'save', revision:config.modelRevision, source:provider,
+      display_name:'DeepSeek', api_key:'test-listing-key', models:[{id}]});
+    await expect.poll(async ()=>(await setup!.handle({action:'status'})).operation?.state).toBe('succeeded');
+    await expect.poll(ids, {timeout:5000}).toEqual([id, 'first-listing']);
+    listing = 'new-listing';
+    await expect.poll(ids, {timeout:5000}).toEqual([id, listing]);
+    const view = await setup.handle({action:'status'});
+    expect(view.services[0]?.models).toMatchObject([{id,context_window:65536,max_tokens:8192}]);
+    expect(config.value.llm.providers[0]?.models.map(model=>model.id)).toEqual([id]);
+  } finally {
+    await setup?.stop();
+    await client?.shutdown();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(home,{recursive:true,force:true});
+  }
+}, 30_000);

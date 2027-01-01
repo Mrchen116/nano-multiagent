@@ -379,6 +379,8 @@ export class RuntimePartitions {
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
     this.listen(partition, (...notice) => {
       const [method, value] = notice;
+      // Only the active ordinary runtime owns the node's authenticated service catalog.
+      if (method === 'model.setup.catalogChanged' && (partition.key !== 'ordinary' || partition.state === 'dormant')) return;
       try {
         if(!this.validateOrigin(partition, value, true)) return;
         const data = object(value);

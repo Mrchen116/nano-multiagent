@@ -161,6 +161,39 @@ it('shows read-only reasoning on a legacy official service without sending it ba
   expect(screen.getByRole('button', { name: 'Built-in provider' })).toBeDisabled();
 });
 
+it('shows native capabilities and a retained reply limit without submitting read-only fields', async () => {
+  const facts = {...deepSeekCatalog.models[0]!,contextWindow:1048576,maxTokens:256000,inputModalities:['text' as const]};
+  const model = {...oldDeepSeek.models[0]!,context_window:1048576,max_tokens:512,input:['text' as const],legacy_capabilities:true};
+  const saved = {...snapshot,services:[{...oldDeepSeek,models:[model]}],catalog:[{...deepSeekCatalog,models:[facts]}]};
+  verifyThenSave(saved,'r2');
+  mount();
+  expect(await screen.findByText(/inactive for some models/)).toBeVisible();
+  await userEvent.click(await screen.findByRole('button',{name:'Edit Direct'}));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByRole('checkbox',{name:'Supports image input'})).toBeNull();
+  expect(screen.getByText('1,048,576')).toBeVisible();
+  expect(screen.getByText('256,000')).toBeVisible();
+  expect(screen.getByText('512')).toBeVisible();
+  expect(screen.getByText('Text only')).toBeVisible();
+  expect(screen.getByText(/previous context or input settings/i)).toBeVisible();
+  await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+  await screen.findByText(/Model service saved/);
+  expect(vi.mocked(setupNode).mock.calls.find(([,input]) => input.action==='verify_save')![1].models).toEqual([{id:'v4-pro'}]);
+});
+
+it('does not infer unsupported reasoning when an old node omits the field', async () => {
+  const legacy={...oldDeepSeek,source:'deepseek',models:[{id:'deepseek-chat'}]};
+  vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[legacy]}); mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button',{name:'Edit Direct'}));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText(/No adjustable levels/)).toBeNull();
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  expect(screen.getByRole('spinbutton',{name:'Maximum output tokens'})).toBeEnabled();
+});
+
 it('keeps the old DeepSeek proxy editable and separates its models from the official catalog', async () => {
   const proxy = { ...oldDeepSeek, source: 'deepseek', display_name: 'Proxy', base_url: 'https://proxy.example/v1', models: [{ id: 'v4-pro' }] };
   vi.mocked(setupNode).mockResolvedValue({ ...snapshot, services: [proxy], catalog: [deepSeekCatalog] });
@@ -179,7 +212,8 @@ it('keeps the old DeepSeek proxy editable and separates its models from the offi
   await userEvent.type(screen.getByLabelText('Model ID'), 'auto');
   expect(screen.getByText(/Fixed \(managed by the model\)/)).toBeVisible();
   await userEvent.type(screen.getByLabelText('Model ID'), '-manual');
-  expect(screen.getByText(/No adjustable levels/)).toBeVisible();
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  expect(screen.queryByText(/No adjustable levels/)).toBeNull();
   expect(screen.queryByText(/\/effort/)).toBeNull();
 });
 

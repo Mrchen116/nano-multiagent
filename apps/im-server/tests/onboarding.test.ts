@@ -222,7 +222,7 @@ it('projects public reasoning from services and catalog without accepting it as 
   app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);
   const reasoning = { kind: 'selectable' as const, levels: ['off', 'low', 'high', 'max'], default: 'high' };
   const models = [
-    { id: 'pro', reasoning: { ...reasoning, api_key: 'never-return' } },
+    { id: 'pro', legacy_capabilities:true, reasoning: { ...reasoning, api_key: 'never-return' } },
     { id: 'auto', reasoning: { kind: 'fixed' as const, credential: 'never-return' } },
     { id: 'legacy' },
   ];
@@ -232,10 +232,11 @@ it('projects public reasoning from services and catalog without accepting it as 
     catalog: [{ provider: 'deepseek-official', models }],
   });
   const response = await app.inject({ method: 'POST', url: '/im/v1/nodes/mine/setup', headers,
-    payload: { action: 'save', revision: 'r1', models: [{ id: 'pro', reasoning }] } });
+    payload: { action: 'save', revision: 'r1', models: [{ id: 'pro', legacy_capabilities:true, reasoning }] } });
   expect(response.statusCode).toBe(200);
   const expected = [{ id: 'pro', reasoning }, { id: 'auto', reasoning: { kind: 'fixed' } }, { id: 'legacy' }];
   expect(response.json().services[0]).toMatchObject({ provider: 'deepseek', source: 'deepseek-official', models: expected });
+  expect(response.json().services[0].models[0].legacy_capabilities).toBe(true);
   expect(response.json().catalog[0].models).toEqual(expected);
   expect(response.body).not.toContain('never-return');
   expect(rpc.mock.calls[0]?.[2]).toEqual({ action: 'save', revision: 'r1', models: [{ id: 'pro' }] });

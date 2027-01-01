@@ -11,6 +11,7 @@ export interface BuiltinModelCatalogModel {
 export interface BuiltinModelCatalogEntry {
   readonly provider: string;
   readonly display_name: string;
+  readonly unlistedReasoning?: BuiltinModelCatalogModel['reasoning'];
   readonly models: readonly BuiltinModelCatalogModel[];
 }
 
@@ -841,6 +842,15 @@ export const BUILTIN_MODEL_CATALOG: readonly BuiltinModelCatalogEntry[] = [
   {
     "provider": "deepseek-official",
     "display_name": "DeepSeek",
+    "unlistedReasoning": {
+      "default": "high",
+      "levels": [
+        "off",
+        "low",
+        "high",
+        "max"
+      ]
+    },
     "models": [
       {
         "id": "deepseek-flash",

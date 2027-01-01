@@ -87,6 +87,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var max_tokens: Int?
     var input: [String]?
     private(set) var reasoning: AgentModelOption.Reasoning?
+    private(set) var legacy_capabilities: Bool?
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
@@ -94,8 +95,8 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var reasoningSummary: String {
         let label = L("推理强度", "Reasoning") + " · "
         if reasoning?.kind == "fixed" { return label + L("固定（由模型自动控制）", "Fixed (managed by the model)") }
-        guard let reasoning, reasoning.kind == "selectable", let levels = reasoning.levels else {
-            return label + L("不支持可调档位", "No adjustable levels")
+        guard let reasoning, reasoning.kind == "selectable", let levels = reasoning.levels, !levels.isEmpty else {
+            return label + L("暂未获取档位信息", "Level information unavailable")
         }
         return label + levels.map { level in
             reasoningLevelLabel(level) + (level == reasoning.default ? L("（默认）", " (default)") : "")
@@ -118,7 +119,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts }
+    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts, legacy_capabilities }
 
     init(
         id: String,
@@ -150,6 +151,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         max_tokens = try c.decodeIfPresent(Int.self, forKey: .max_tokens)
         input = try c.decodeIfPresent([String].self, forKey: .input)
         reasoning = try c.decodeIfPresent(AgentModelOption.Reasoning.self, forKey: .reasoning)
+        legacy_capabilities = try c.decodeIfPresent(Bool.self, forKey: .legacy_capabilities)
         reasoning_efforts = try c.decodeIfPresent(ReasoningEffortsWire.self, forKey: .reasoning_efforts)
         reasoningRows = Self.rows(from: reasoning_efforts)
     }
@@ -319,6 +321,7 @@ struct ModelServiceDraft: Equatable {
     var api_key = ""
     var credential_stored = false
     var models = [ModelServiceModel(id: "", input: ["text"])]
+    private(set) var savedModels: [ModelServiceModel] = []
 
     init(revision: String) { self.revision = revision }
 
@@ -327,6 +330,7 @@ struct ModelServiceDraft: Equatable {
         display_name = service.display_name; protocolName = service.protocolName
         base_url = service.base_url ?? ""; credential_stored = service.credential_stored
         models = service.models
+        savedModels = service.models
     }
 
     init(catalog: ModelServiceCatalog, revision: String) {
@@ -416,6 +420,9 @@ struct ModelServiceDraft: Equatable {
                 value.id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
                 value.display_name = model.display_name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.display_name?.isEmpty == true { value.display_name = nil }
+                if source == "deepseek-official" {
+                    return ModelServiceModel(id: value.id, display_name: value.display_name)
+                }
                 value.reasoning_efforts = model.serializedReasoningEfforts(custom: isCustom)
                 return value
             }, api_key: trimmedKey.isEmpty ? nil : trimmedKey)

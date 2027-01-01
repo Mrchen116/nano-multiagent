@@ -19,6 +19,29 @@ function formatContextBadge(tokens?: number): string | null {
   return String(tokens);
 }
 
+function OfficialCapabilities({ native, saved, text }: {
+  native?: CatalogProvider['models'][number]; saved?: ServiceModel; text: Text;
+}) {
+  const unknown = text('暂未获取', 'Unavailable');
+  const limit = saved?.max_tokens;
+  return <>
+    <dl className="model-native-facts">
+      <dt>{text('上下文窗口', 'Context window')}</dt><dd>{native?.contextWindow?.toLocaleString() ?? unknown}</dd>
+      <dt>{text('原生输出上限', 'Native output limit')}</dt><dd>{native?.maxTokens?.toLocaleString() ?? unknown}</dd>
+      {limit && (!native?.maxTokens || limit < native.maxTokens) && <>
+        <dt>{text('已设回复上限', 'Saved reply limit')}</dt><dd>{limit.toLocaleString()}</dd>
+      </>}
+      <dt>{text('输入类型', 'Input')}</dt>
+      <dd>{!native?.inputModalities?.length ? unknown : native.inputModalities.includes('image')
+        ? text('文本和图片', 'Text and images') : text('仅文本', 'Text only')}</dd>
+    </dl>
+    {saved?.legacy_capabilities && <p className="model-hint">{text(
+      '官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。',
+      'Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them.',
+    )}</p>}
+  </>;
+}
+
 function ModelCapabilitiesDisclosure({
   summary,
   open,
@@ -65,7 +88,8 @@ export function CompactModelRow({
   disabled,
   prefix,
   provider,
-  reasoning,
+  official,
+  saved,
   takenModelIds = [],
   offeredLevels,
   idError = null,
@@ -93,7 +117,8 @@ export function CompactModelRow({
   disabled: boolean;
   prefix: string;
   provider?: CatalogProvider;
-  reasoning?: ServiceModel['reasoning'];
+  official: boolean;
+  saved?: ServiceModel;
   takenModelIds?: readonly string[];
   offeredLevels: readonly ReasoningEffortLevel[];
   idError?: string | null;
@@ -115,8 +140,10 @@ export function CompactModelRow({
     (trimmedDisplay ? humanizeModelLabel(trimmedDisplay) : humanizeModelLabel(trimmedId)) ||
     text('新模型', 'New model');
   const showSecondaryId = Boolean(trimmedId && primaryTitle !== trimmedId);
-  const hasImage = model.input?.includes('image') ?? false;
-  const contextTag = formatContextBadge(model.context_window);
+  const native = provider?.models.find(item => item.id === trimmedId);
+  const reasoning = saved?.reasoning ?? native?.reasoning;
+  const hasImage = (official ? native?.inputModalities : model.input)?.includes('image') ?? false;
+  const contextTag = formatContextBadge(official ? native?.contextWindow : model.context_window);
   const effectiveCapOpen = capOpen || Boolean(reasoningErr);
 
   return (
@@ -264,51 +291,55 @@ export function CompactModelRow({
             open={effectiveCapOpen}
             onToggle={onToggleCap}
           >
-            <div className="model-grid">
-              <label>
-                {text('上下文窗口', 'Context window')}
+            {official ? (
+              <OfficialCapabilities native={native} saved={saved} text={text} />
+            ) : <>
+              <div className="model-grid">
+                <label>
+                  {text('上下文窗口', 'Context window')}
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={model.context_window ?? ''}
+                    onChange={(e) =>
+                      onChangeModel({
+                        context_window: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    placeholder={text('使用默认值', 'Use default')}
+                  />
+                </label>
+                <label>
+                  {text('最大输出 token', 'Maximum output tokens')}
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={model.max_tokens ?? ''}
+                    onChange={(e) =>
+                      onChangeModel({
+                        max_tokens: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    placeholder={text('使用默认值', 'Use default')}
+                  />
+                </label>
+              </div>
+              <label className="model-checkbox">
                 <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={model.context_window ?? ''}
-                  onChange={(e) =>
-                    onChangeModel({
-                      context_window: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  placeholder={text('使用默认值', 'Use default')}
+                  type="checkbox"
+                  checked={hasImage}
+                  onChange={(e) => {
+                    const nextInput: ServiceModel['input'] = e.target.checked
+                      ? ['text', 'image']
+                      : ['text'];
+                    onChangeModel({ input: nextInput });
+                  }}
                 />
+                {text('支持图片输入', 'Supports image input')}
               </label>
-              <label>
-                {text('最大输出 token', 'Maximum output tokens')}
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={model.max_tokens ?? ''}
-                  onChange={(e) =>
-                    onChangeModel({
-                      max_tokens: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  placeholder={text('使用默认值', 'Use default')}
-                />
-              </label>
-            </div>
-            <label className="model-checkbox">
-              <input
-                type="checkbox"
-                checked={hasImage}
-                onChange={(e) => {
-                  const nextInput: ServiceModel['input'] = e.target.checked
-                    ? ['text', 'image']
-                    : ['text'];
-                  onChangeModel({ input: nextInput });
-                }}
-              />
-              {text('支持图片输入', 'Supports image input')}
-            </label>
+            </>}
             {!custom && trimmedId && (
               <div className="model-reasoning">
                 <ModelReasoningSummary reasoning={reasoning} text={text} />

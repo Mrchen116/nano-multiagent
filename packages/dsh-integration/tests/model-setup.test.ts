@@ -129,6 +129,7 @@ it('chooses only device-code OAuth, exposes notices and cancels without installi
   let selected: string | undefined;
   const ctx = {
     effect: () => {},
+    on: (event: string) => { expect(event).toBe('llm/models-updated'); },
     settings: { mutate: async (_ns: string, ops: unknown) => { maps.push(ops); } },
     llm: { discoverModels: async () => [{ id: 'catalog-model' }] },
     authorization: { begin: async (request: AuthorizationRequest) => {

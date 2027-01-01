@@ -44,8 +44,15 @@ export async function builtinCatalog() {
       const options = resolveAdapterOptions({});
       const adapter = new DeepSeekAdapter({options: () => options});
       const provider = 'deepseek-official';
-      catalog.push({provider, display_name: 'DeepSeek', models: await Promise.all(options.models.map(async model =>
-        modelEntry(model, await adapter.resolveModel(provider, model.id))))});
+      // Dynamic listings can include models absent from the package. Ask the
+      // adapter for its route default without adding a synthetic candidate.
+      const unlisted = await adapter.resolveModel(provider, 'unlisted-catalog-probe');
+      catalog.push({
+        provider, display_name: 'DeepSeek',
+        unlistedReasoning: modelEntry(unlisted, unlisted).reasoning,
+        models: await Promise.all(options.models.map(async model =>
+          modelEntry(model, await adapter.resolveModel(provider, model.id)))),
+      });
       return catalog.sort((a,b) => a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0);
     } finally { await routes.dispose(); }
   } finally { await llm.dispose(); }

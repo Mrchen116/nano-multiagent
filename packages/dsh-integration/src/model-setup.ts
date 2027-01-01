@@ -181,7 +181,10 @@ export class NativeModelSetup {
         return {code:signal.aborted ? 'verification_timeout' : classifyModelError(error,{model,operation:'test'}).diagnostic_code};
       } finally { probes.delete(operationId); }
     });
-    peer.handle('model.setup.catalog', () => this.catalog());
+    ctx.on('llm/models-updated', provider => {
+      if (provider === officialDeepSeek && this.providers[provider] && !this.transaction) this.catalogChanged();
+    });
+    peer.handle('model.setup.catalog', value => this.catalog((value as {provider?: string}).provider));
     peer.handle('model.setup.discover', value => this.discoverEndpoint(value as DiscoverInput));
     peer.handle('model.setup.snapshot', () => this.snapshot());
     peer.handle('model.setup.sync', value => this.sync(value as Awaited<ReturnType<NativeModelSetup['snapshot']>>));
@@ -210,6 +213,13 @@ export class NativeModelSetup {
   /** Return only user-declared restrictions. An empty map means fixed reasoning. */
   effortMap(provider: string, model: string) {
     return provider === officialDeepSeek ? this.providers[provider]?.effortOverrides?.[model] : undefined;
+  }
+
+  /** Read a retained conversation budget without replacing the native provider's model directory. */
+  replyLimit(provider: string, model: string): number | undefined {
+    return provider === officialDeepSeek
+      ? this.providers[provider]?.models?.find(entry => entry.id === model)?.maxTokens
+      : undefined;
   }
 
   /** Convert product choices at the DSH boundary, keeping saved references and commands unchanged. */
@@ -349,10 +359,15 @@ export class NativeModelSetup {
       clearTimeout(timer);
     }
   }
-  private async catalog() {
-    if (!this.providers[officialDeepSeek]) return BUILTIN_MODEL_CATALOG;
+  private catalogChanged() {
+    this.peer.notify('model.setup.catalogChanged', {provider: officialDeepSeek});
+  }
+
+  private async catalog(provider?: string) {
+    const catalog = provider ? BUILTIN_MODEL_CATALOG.filter(entry => entry.provider === provider) : BUILTIN_MODEL_CATALOG;
+    if ((provider && provider !== officialDeepSeek) || !this.providers[officialDeepSeek]) return catalog;
     const models = await this.deepSeekModels();
-    return BUILTIN_MODEL_CATALOG.map(item => item.provider === officialDeepSeek ? {...item, models} : item);
+    return catalog.map(item => item.provider === officialDeepSeek ? {...item, models} : item);
   }
 
   private async stage(candidate: Candidate) {
@@ -473,5 +488,9 @@ export class NativeModelSetup {
         await this.apply(transaction.previous);
       }
     } finally { this.transaction = undefined; }
+    // Verification used a separate, disposable runtime. Start following the
+    // committed credential in the ordinary runtime before the first chat.
+    if (transaction.candidate.provider === officialDeepSeek && this.providers[officialDeepSeek] &&
+        (transaction.keyWritten || !transaction.previous[officialDeepSeek])) this.catalogChanged();
   }
 }

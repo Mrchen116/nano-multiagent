@@ -336,6 +336,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: resolvedDisplayName, protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
       models: draft.models.map(({ row_key: _rowKey, reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
+        if (draft.source === 'deepseek-official') {
+          return {id: m.id.trim(), display_name: m.display_name?.trim() || undefined};
+        }
         const serializedReasoning = serializeReasoningEfforts(draft.models[idx]!, custom);
         return {
           ...m,

@@ -51,7 +51,7 @@ it('continues an old official chat and its saved fork, and restores or removes i
   `);
   const provider = 'deepseek-official', model = 'deepseek-v4-pro', sessionId = 'old-chat';
   const models = [{id:model}];
-  const profiles = {[provider]:{legacyDeepSeek:true,models}};
+  const profiles = {[provider]:{legacyDeepSeek:true,models:[{id:model,maxTokens:512}]}};
   const binding = {agentId:'a',revision:'1',ownerId:'owner',cwd:home,sessionId};
   let client: RuntimeClient | undefined;
   const start = async (name: string, providers: Record<string,unknown>) => {
@@ -86,10 +86,11 @@ it('continues an old official chat and its saved fork, and restores or removes i
     expect(await credential()).toEqual({record:key,legacyRecord:key});
     await submit(sessionId,'AFTER_UPGRADE');
     expect(JSON.stringify(wire[0]?.body.messages)).toContain('EARLIER_ANSWER');
-    expect(wire[0]).toMatchObject({key:'legacy-only',body:{thinking:{type:'enabled'},output_config:{effort:'high'}}});
+    expect(wire[0]).toMatchObject({key:'legacy-only',body:{max_tokens:512,thinking:{type:'enabled'},output_config:{effort:'high'}}});
     const fork = await rpc.request('session.fork',{sessionId,messageId,operationId:'branch-old-turn'}) as {sessionId:string};
     await submit(fork.sessionId,'FORK_OF_OLD');
     expect(wire.at(-1)?.key).toBe('legacy-only');
+    expect(wire.at(-1)?.body.max_tokens).toBe(512);
     for (const effort of ['low','off','max','high']) {
       expect(await rpc.request('session.command',{sessionId,id:effort,action:'effort',argument:effort})).toMatchObject({success:true});
       await submit(sessionId,'USE_'+effort);
@@ -117,6 +118,7 @@ it('continues an old official chat and its saved fork, and restores or removes i
     await submit(sessionId,'CONTINUE_FIXED');
     expect(JSON.stringify(wire.at(-1)?.body.messages)).toContain('CONTINUE_FIXED');
     expect(wire.at(-1)?.body.output_config?.effort).toBe('high');
+    expect(wire.at(-1)?.body.max_tokens).toBe(512);
     expect(await rpc.request('session.command',{sessionId,id:'still-fixed',action:'effort',argument:'low'})).toMatchObject({success:false});
     await rpc.request('model.setup.stage',{id:'rotate',provider,providers:profiles,api_key:'new-key'});
     expect(await credential()).toMatchObject({record:{key:'new-key'},legacyRecord:{key:'new-key'}});

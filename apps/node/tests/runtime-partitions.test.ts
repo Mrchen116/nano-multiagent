@@ -39,6 +39,17 @@ function fixture(cold = false, busy = false){
   const runtime=new RuntimePartitions({agents,configurationBusy:()=>busy,bindings:()=>bindings,create:partition=>{const host=new Host();host.available=!cold;hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
   return {runtime,hosts,errors,ordinary:hosts.get('ordinary')!,pa:hosts.get('personal:pa:1')!};
 }
+it('accepts model catalog refresh hints only from the active ordinary partition', () => {
+  const {runtime, ordinary, pa} = fixture();
+  const received: string[] = [];
+  runtime.onNotification(method => received.push(method));
+  const hint = {provider:'deepseek-official'};
+  pa.emit('model.setup.catalogChanged',hint);
+  expect(received).toEqual([]);
+  ordinary.emit('model.setup.catalogChanged',hint);
+  expect(received).toEqual(['model.setup.catalogChanged']);
+});
+
 it('keeps sessions, child callbacks and configuration in their trusted host',async()=>{
   const {runtime,ordinary,pa,errors}=fixture();const received:unknown[]=[];
   runtime.onNotification((_method,value)=>received.push(value));

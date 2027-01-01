@@ -19,7 +19,7 @@ export function allocateModelRowKey(): string {
   return `mrow-${nextModelRowKeySeq}`;
 }
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning'> {
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning' | 'legacy_capabilities'> {
   /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
   row_key?: string;
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
@@ -32,7 +32,7 @@ export interface ServiceDraft {
   revision: string; provider?: string; source: string; display_name: string; protocol?: ModelProtocol;
   base_url: string; api_key: string; credential_stored: boolean; models: EditableServiceModel[];
   /** Keep the saved capability tied to the model ID and out of editable request fields. */
-  savedReasoning?: ReadonlyMap<string, ServiceModel['reasoning']>;
+  savedModels?: ReadonlyMap<string, ServiceModel>;
 }
 
 export function protocolBaseUrlPlaceholder(protocol?: ModelProtocol): string {
@@ -127,8 +127,8 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   return {
     revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
-    savedReasoning: new Map(service.models.map(model => [model.id, model.reasoning])),
-    models: service.models.map(({ name: _name, reasoning: _reasoning, ...model }) => ({
+    savedModels: new Map(service.models.map(model => [model.id, model])),
+    models: service.models.map(({ name: _name, reasoning: _reasoning, legacy_capabilities: _legacy, ...model }) => ({
       ...model,
       row_key: allocateModelRowKey(),
       reasoning_rows: rowsFromMap(model.reasoning_efforts),
@@ -703,7 +703,8 @@ export function ModelServiceEditor({
         disabled={disabled}
         prefix={prefix}
         provider={provider}
-        reasoning={draft.savedReasoning?.get(trimmedId) ?? provider?.models.find(item => item.id === trimmedId)?.reasoning}
+        official={draft.source === 'deepseek-official'}
+        saved={draft.savedModels?.get(trimmedId)}
         takenModelIds={takenModelIds}
         offeredLevels={offeredLevels}
         idError={idError}

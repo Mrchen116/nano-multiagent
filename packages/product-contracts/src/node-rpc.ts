@@ -159,7 +159,7 @@ function sealedInput<I extends z.ZodType>(input:I) {return z.object({input,submi
 const setup = z.object({protected_login:z.boolean().optional(),reply_envelope:secretEnvelopeSchema.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
     protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),
-    models:z.array(model.extend({name:text.optional(),reasoning:readonlyModelReasoning.optional()}))})).optional(),
+    models:z.array(model.extend({name:text.optional(),reasoning:readonlyModelReasoning.optional(),legacy_capabilities:z.boolean().optional()}))})).optional(),
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional(),reasoning:readonlyModelReasoning.optional()}))})).optional(),

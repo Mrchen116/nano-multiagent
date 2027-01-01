@@ -7,6 +7,7 @@ struct ModelServiceContractsTests {
         let raw = #"""
         {"revision":"r1","services":[{"provider":"deepseek","source":"deepseek-official","display_name":"Direct",
           "native":true,"credential_stored":true,"models":[{"id":"v4-pro",
+          "context_window":1048576,"max_tokens":512,"input":["text"],"legacy_capabilities":true,
           "reasoning":{"kind":"selectable","default":"high","levels":["off","low","high","max"]}}]}],
           "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[
             {"id":"auto","reasoning":{"kind":"fixed"}},{"id":"legacy"}]}]}
@@ -27,9 +28,17 @@ struct ModelServiceContractsTests {
         }
         let body = try JSONEncoder().encode(draft.payload)
         #expect(!String(decoding: body, as: UTF8.self).contains("reasoning"))
+        #expect(draft.models[0].legacy_capabilities == true)
+        #expect(draft.payload.models?.first?.context_window == nil)
+        #expect(draft.payload.models?.first?.max_tokens == nil)
+        #expect(draft.payload.models?.first?.input == nil)
+        #expect(!String(decoding: body, as: UTF8.self).contains("legacy_capabilities"))
         let catalog = status.catalog[0]
         #expect(catalog.models[0].draft.reasoning?.kind == "fixed")
         #expect(catalog.models[1].draft.reasoning == nil)
+        AppLocaleOverride.$current.withValue("en") {
+            #expect(catalog.models[1].draft.reasoningSummary == "Reasoning · Level information unavailable")
+        }
         draft.models[0].editID("auto", catalog: catalog)
         #expect(draft.models[0].reasoning?.kind == "fixed")
         draft.models[0].editID("manual", catalog: catalog)
@@ -41,6 +50,9 @@ struct ModelServiceContractsTests {
         state.open(try #require(state.status?.services.first))
         #expect(state.draft?.allowsURLOverride == true)
         #expect(state.draft?.payload.base_url == "https://proxy.example/v1")
+        #expect(state.draft?.payload.models?.first?.max_tokens == 512)
+        #expect(state.draft?.payload.models?.first?.context_window == 1048576)
+        #expect(state.draft?.payload.models?.first?.input == ["text"])
     }
 
     @Test func malformedCapabilitiesDoNotSubmitNewKey() async throws {

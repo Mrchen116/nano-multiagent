@@ -36,9 +36,10 @@ export function effectiveDshProvider(provider: ModelProvider): string {
     ? DEEPSEEK_OFFICIAL : provider.name;
 }
 
-/** Identify historical auto-detected values stored in the same field as hand-written overrides. */
-export function isLegacyDeepSeekProbe(model: Model, route: string | undefined): boolean {
-  if (route !== DEEPSEEK_OFFICIAL || typeof model.reasoning !== "object") return false;
+/** Recognize only the undifferentiated, default-less records written by the old pi-ai probe. */
+export function isLegacyDeepSeekProbe(model: Model, provider?: ModelProvider): boolean {
+  if (provider?.name !== "deepseek" || effectiveDshProvider(provider) !== DEEPSEEK_OFFICIAL ||
+      typeof model.reasoning !== "object" || model.reasoning.default !== undefined || model.reasoning_efforts) return false;
   const id = model.id ?? model.name;
   const levels = model.reasoning.levels?.join(",");
   return (id === "deepseek-v4-pro" && levels === "off,high,max") ||
@@ -107,14 +108,14 @@ export function resolveModelReasoning(
     return { kind: "fixed" };
   }
   const route = provider?.native ? effectiveDshProvider(provider) : undefined;
-  const declared = typeof model.reasoning === "object" && !isLegacyDeepSeekProbe(model, route)
+  const declared = typeof model.reasoning === "object" && !isLegacyDeepSeekProbe(model, provider)
     ? model.reasoning : undefined;
   if (!declared?.levels?.length && model.extra_request_body?.thinking) {
     return { kind: "selectable", default: "high", levels: ["high"] };
   }
-  const fallback = runtimeFallback ?? (route && route !== "deepseek"
-    ? BUILTIN_MODEL_CATALOG.find(entry => entry.provider === route)?.models.find(entry => entry.id === (model.id ?? model.name))?.reasoning
-    : undefined);
+  const entry = route && route !== "deepseek" ? BUILTIN_MODEL_CATALOG.find(item => item.provider === route) : undefined;
+  const listed = entry?.models.find(item => item.id === (model.id ?? model.name));
+  const fallback = runtimeFallback ?? (listed ? listed.reasoning : entry?.unlistedReasoning);
   const levels = declared?.levels?.length ? declared.levels : fallback?.levels;
   if (!levels?.length) return undefined;
   return { kind: "selectable", default: pickDefaultLevel(levels, declared?.default, fallback?.default), levels: [...levels] };
@@ -207,7 +208,7 @@ export function providerProfiles(config: NodeConfigurationFile["llm"]) {
       for (const model of provider.models) {
         const id = model.id ?? model.name;
         const manual = model.reasoning_efforts || model.extra_request_body?.thinking ||
-          (model.reasoning && !isLegacyDeepSeekProbe(model, route));
+          (model.reasoning && !isLegacyDeepSeekProbe(model, provider));
         if (!manual) continue;
         const resolved = resolveModelReasoning(model, provider);
         if (!resolved) continue;
@@ -219,7 +220,10 @@ export function providerProfiles(config: NodeConfigurationFile["llm"]) {
         }));
       }
       providers[route] = {
-        models: provider.models.map(model => ({ id: model.id ?? model.name })),
+        models: provider.models.map(model => ({
+          id: model.id ?? model.name,
+          ...(model.max_tokens && { maxTokens: model.max_tokens }),
+        })),
         ...(Object.keys(effortOverrides).length && {effortOverrides}),
         ...(provider.name === "deepseek" && { legacyDeepSeek: true }),
       };

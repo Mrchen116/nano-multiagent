@@ -294,7 +294,13 @@ struct ModelServicesView: View {
                                 }
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
-                                if service.native, model.reasoning != nil {
+                                if model.legacy_capabilities == true {
+                                    Text(L("旧上下文或输入设置已停用。编辑服务可查看当前能力。",
+                                           "Previous context or input settings are inactive. Edit this service to see current capabilities."))
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if service.native {
                                     Text(model.reasoningSummary)
                                         .font(.caption).foregroundStyle(NanoTheme.muted)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -522,6 +528,28 @@ struct ModelServicesView: View {
     }
 }
 
+private struct OfficialModelCapabilities: View {
+    let native: ModelServiceCatalog.Model?
+    let saved: ModelServiceModel?
+
+    var body: some View {
+        let unknown = L("暂未获取", "Unavailable")
+        LabeledContent(L("上下文窗口", "Context window"), value: native?.contextWindow?.formatted() ?? unknown)
+        LabeledContent(L("原生输出上限", "Native output limit"), value: native?.maxTokens?.formatted() ?? unknown)
+        if let limit = saved?.max_tokens, limit < (native?.maxTokens ?? Int.max) {
+            LabeledContent(L("已设回复上限", "Saved reply limit"), value: limit.formatted())
+        }
+        let input = native?.inputModalities
+        LabeledContent(L("输入类型", "Input"), value: input?.isEmpty != false ? unknown :
+            (input?.contains("image") == true ? L("文本和图片", "Text and images") : L("仅文本", "Text only")))
+        if saved?.legacy_capabilities == true {
+            Text(L("官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。",
+                   "Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them."))
+                .font(.caption).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ModelServiceEditorFields: View {
     let client: IMClient
     let nodeID: String
@@ -665,44 +693,52 @@ private struct ModelServiceEditorFields: View {
                 CrewdenDivider()
                 DisclosureGroup(L("模型能力", "Model capabilities")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("上下文窗口", "Context window")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(
-                                L("留空使用默认值", "Blank for default"),
-                                text: Binding(
-                                    get: { model.context_window.map(String.init) ?? "" },
-                                    set: { next in
-                                        let digits = next.filter(\.isNumber)
-                                        model.context_window = digits.isEmpty ? nil : Int(digits)
-                                    }
-                                )
+                        if draft.source == "deepseek-official" {
+                            let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                            OfficialModelCapabilities(
+                                native: provider?.models.first { $0.id == id },
+                                saved: draft.savedModels.first { $0.id == id }
                             )
-                                .keyboardType(.numberPad)
-                                .font(.subheadline)
-                                .padding(.horizontal, 11).padding(.vertical, 8)
-                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("最大输出 token", "Maximum output tokens")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(
-                                L("留空使用默认值", "Blank for default"),
-                                text: Binding(
-                                    get: { model.max_tokens.map(String.init) ?? "" },
-                                    set: { next in
-                                        let digits = next.filter(\.isNumber)
-                                        model.max_tokens = digits.isEmpty ? nil : Int(digits)
-                                    }
+                        } else {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("上下文窗口", "Context window")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                TextField(
+                                    L("留空使用默认值", "Blank for default"),
+                                    text: Binding(
+                                        get: { model.context_window.map(String.init) ?? "" },
+                                        set: { next in
+                                            let digits = next.filter(\.isNumber)
+                                            model.context_window = digits.isEmpty ? nil : Int(digits)
+                                        }
+                                    )
                                 )
-                            )
-                                .keyboardType(.numberPad)
-                                .font(.subheadline)
-                                .padding(.horizontal, 11).padding(.vertical, 8)
-                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                                    .keyboardType(.numberPad)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 11).padding(.vertical, 8)
+                                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("最大输出 token", "Maximum output tokens")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                TextField(
+                                    L("留空使用默认值", "Blank for default"),
+                                    text: Binding(
+                                        get: { model.max_tokens.map(String.init) ?? "" },
+                                        set: { next in
+                                            let digits = next.filter(\.isNumber)
+                                            model.max_tokens = digits.isEmpty ? nil : Int(digits)
+                                        }
+                                    )
+                                )
+                                    .keyboardType(.numberPad)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 11).padding(.vertical, 8)
+                                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                            }
+                            Toggle(L("支持图片输入", "Supports image input"), isOn: Binding(get: { model.input?.contains("image") == true }, set: { model.input = $0 ? ["text", "image"] : ["text"] }))
+                                .tint(NanoTheme.toggleOn)
                         }
-                        Toggle(L("支持图片输入", "Supports image input"), isOn: Binding(get: { model.input?.contains("image") == true }, set: { model.input = $0 ? ["text", "image"] : ["text"] }))
-                            .tint(NanoTheme.toggleOn)
                         if isCustom {
                             Divider()
                             Toggle(L("推理等级", "Reasoning levels"), isOn: Binding(

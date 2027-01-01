@@ -158,6 +158,12 @@ export function ConnectedModelServicesList({
                   </button>
                 </div>
                 <div className="model-inventory">
+                  {service.models.some(model => model.legacy_capabilities) && (
+                    <p className="model-hint">{text(
+                      '部分模型的旧上下文或输入设置已停用。编辑服务可查看当前能力。',
+                      'Previous context or input settings are inactive for some models. Edit this service to see current capabilities.',
+                    )}</p>
+                  )}
                   <div className="model-inventory-bar">
                     {!invOpen && (
                       <div className="model-preview-chips" data-testid="model-service-preview-chips">
@@ -200,7 +206,7 @@ export function ConnectedModelServicesList({
                             <strong>{model.display_name}</strong>
                           )}
                           <code>{model.id}</code>
-                          {service.native && model.reasoning && (
+                          {service.native && (
                             <ModelReasoningSummary reasoning={model.reasoning} text={text} />
                           )}
                           {isGuardrailModel && (

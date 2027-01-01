@@ -125,9 +125,17 @@ export class ModelPolicy extends Service {
       const assembly = await next();
       return { ...assembly, variables: { ...assembly.variables, provider: route.provider, model: route.model } };
     }, { prepend: true });
-    agent.ctx.on('agent/request', async (_payload, next) => {
+    agent.ctx.on('agent/request', async ({signal}, next) => {
       const route = this.route(agent);
       const request = await next();
+      const limit = this.options.setup().replyLimit(request.provider, request.model);
+      if (limit !== undefined) {
+        // Bound the actual route, including a sticky fallback or child. The
+        // adapter owns the context window and may have lowered its output cap.
+        const info = await this.host.llm.resolveModelInfo(request.provider, request.model, signal);
+        return {...request, maxTokens: Math.min(limit, info.defaultMaxTokens ?? limit,
+          request.maxTokens ?? limit, route.maxTokens ?? limit)};
+      }
       if (agent.session.header.origin === 'subagent' && request.maxTokens !== undefined) return request;
       if (route.maxTokens === undefined) {
         const { maxTokens: _removed, ...rest } = request;

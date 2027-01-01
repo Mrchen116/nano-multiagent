@@ -257,7 +257,7 @@ export const modelControl = {
   'model.probe.ready':rpc(none,none),
   'model.setup.verify':rpc(input({...operation,...modelRoute.shape,deadlineAt:z.number()}),z.object({code:id.optional()})),
   'model.setup.cancelVerify':rpc(input(operation),none),
-  'model.setup.catalog':rpc(none,z.array(z.object({provider:id,display_name:text,models:z.array(catalogModel)}))),
+  'model.setup.catalog':rpc(input({provider:id.optional()}),z.array(z.object({provider:id,display_name:text,models:z.array(catalogModel)}))),
   'model.setup.discover':rpc(input({base_url:id,protocol:modelProtocol,api_key:text.optional()}),z.object({models:z.array(discoveredModel)})),
   'model.setup.snapshot':rpc(none,providerSnapshot),
   'model.setup.sync':rpc(providerSnapshot,none),

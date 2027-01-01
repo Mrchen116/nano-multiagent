@@ -46,6 +46,7 @@ function setupStatus(value: Row) {
         const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
         return {
           ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...(m.legacy_capabilities === true ? {legacy_capabilities: true} : {}),
           ...reasoning(m),
           ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
         };
