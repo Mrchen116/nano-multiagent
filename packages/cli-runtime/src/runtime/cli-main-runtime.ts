@@ -3168,6 +3168,8 @@ export class CliMainRuntime {
     const slot = this.sessions.get(String(params.sessionId));
     if (!slot) return { stopped: true, wasRunning: false };
     const wasRunning = slot.state === 'running';
+    if (params.expectedTurnId!==undefined && (!wasRunning || !slot.activeTurn || slot.interrupting ||
+        params.expectedTurnId!==String(slot.activeTurnNumber))) return {stopped:true,wasRunning:false};
     this.ledgerFor(slot.agentId).withdrawQueuedInbox(slot.sessionId);
     slot.queuedInputs.length = 0;
     if (wasRunning) await this.interruptMain(slot);

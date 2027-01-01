@@ -1956,7 +1956,16 @@ export default class NanoRuntime {
         return {ok:true};
       },
       'session.cancel': async value => {
-        const { sessionId,stoppedAt,settleTaskContext } = value;
+        const { sessionId,stoppedAt,settleTaskContext,expectedTurnId } = value;
+        if (expectedTurnId!==undefined) {
+          const current=ctx.agents.get(SessionId(sessionId));
+          const native=progress.snapshot(sessionId)?.native_turn;
+          if (current?.status!=='running' || native===undefined || !updateServices ||
+              String(updateServices.models.fallback.workModel(sessionId,native)?.turn ?? native)!==expectedTurnId)
+            return {stopped:true,wasRunning:false};
+          // Issue the bound cancellation before any asynchronous cleanup can admit a successor.
+          current.cancel({kind:'user'},{keepInbox:true});
+        }
         this.interruptedWork.stop(sessionId,stoppedAt);
         await workers.stopRoot(sessionId, { keepThreadDelegated: true });
         this.tasks.interrupt(sessionId,stoppedAt);
@@ -1964,8 +1973,8 @@ export default class NanoRuntime {
         (await models).cancelCommands(sessionId);
         (await models).fallback.interrupt(agent);
         const workflowCount = await (await workflow).stopSession(sessionId);
-        const wasRunning = agent.status === 'running' || workflowCount > 0;
-        agent.cancel({ kind: 'user' }, { keepInbox: true });
+        const wasRunning = expectedTurnId!==undefined || agent.status === 'running' || workflowCount > 0;
+        if (expectedTurnId===undefined) agent.cancel({ kind: 'user' }, { keepInbox: true });
         await agent.whenIdle();
         await this.flush(agent);
         if (settleTaskContext) await taskContext.reconcile(agent);

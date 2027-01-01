@@ -8,7 +8,7 @@ import {planTaskDeletion} from './pa-task-deletion.js';
 import {adminOperationGuide,adminQueries,queryAdminOperation,planAdminOperation} from './pa-admin-operations.js';
 import {requireCompanyAdmin} from './identity.js';
 import {agentOperationGuide,planAgentOperation,queryPaProfile} from './pa-agent-operations.js';
-import {planWorkStop,queryWorkHistory,planWorkOperation,queryWorkTurns,queryWorkInterrupt} from './pa-work-operations.js';
+import {planWorkStop,queryWorkStop,queryWorkHistory,planWorkOperation,queryWorkTurns,queryWorkInterrupt} from './pa-work-operations.js';
 import {randomUUID} from 'node:crypto';
 import {chatOperationGuide,chatQueries,paOperationCard,type PaOperationCard} from '@nano/product-contracts/im-personal-http';
 import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
@@ -303,6 +303,11 @@ export class PaOperations {
     if(row.operation.startsWith('agent.')&&row.operation!=='agent.create')requirePaTool(this.pa,b,'agent_management');
     if(['pa.update','agent.update'].includes(row.operation)&&row.status==='unknown')
       return projection(this.pa.settleAgentConfiguration(row.id)??row);
+    if(row.operation==='work.stop'&&row.status==='unknown'){
+      const checked=await queryWorkStop(this.ctx,owner,row.id,cid=>this.pa.sourceAllowed(b,cid));
+      this.actor(b,row.lifecycle_revision);
+      if(checked&&checked.status!=='unknown')return projection(this.update(row,{status:checked.status,impact:checked.impact},checked));
+    }
     if(row.operation==='work.interrupt_turn')planWorkOperation(this.ctx,owner,row.operation,JSON.parse(row.args_json),cid=>this.pa.sourceAllowed(b,cid),row.id);
     if(row.operation==='work.interrupt_turn'&&row.status==='unknown'){
       const checked=await queryWorkInterrupt(this.ctx,owner,row.id,cid=>this.pa.sourceAllowed(b,cid));

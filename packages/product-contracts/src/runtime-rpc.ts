@@ -93,7 +93,7 @@ const methods = {
     operationId:id}).extend({lifecycle_revision:z.int().positive()}),turnInterruption),
   'session.cancelRetry': rpc(input({...session, ...agent, operationId:id, target:workStopTarget, stoppedAt:id}), z.object({claimed:bool})),
   'session.settleRetryStop': rpc(input({...session, operationId:id}), ok),
-  'session.cancel': rpc(input({...session, stoppedAt: text.optional(), settleTaskContext: bool.optional()}), z.object({stopped: z.literal(true), wasRunning: bool})),
+  'session.cancel': rpc(input({...session, expectedTurnId: id.optional(), stoppedAt: text.optional(), settleTaskContext: bool.optional()}), z.object({stopped: z.literal(true), wasRunning: bool})),
   'session.command': rpc(input({...session, id, action: z.enum(['compact','effort','config','workflows']), argument: text.optional()}), z.object({text, success: bool.optional()})),
   'session.observe': rpc(input({...session, afterSeq: cursor.optional()}), z.object({
     status: z.enum(['idle','running']), events: z.array(runtimeEvent), durable: z.literal(true), throughSeq: cursor,

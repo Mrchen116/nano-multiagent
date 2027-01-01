@@ -128,6 +128,7 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
       expect(await client!.rpc.request('session.interruptTurn',{...target,turnId:String(live+1)})).toEqual({status:'stale'});
       await client!.rpc.request('session.submit',{sessionId:'root',inputId:'queued-next',mode:'followup',
         content:[{type:'text',text:'Keep this queued message'}],source:{kind:'system',channel:'inbox',actorId:'a',messageId:'queued-next'}});
+      expect(await client!.rpc.request('session.cancel',{sessionId:'root',expectedTurnId:String(live+1)})).toEqual({stopped:true,wasRunning:false});
       expect(await client!.rpc.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
       await expect.poll(() => requests.length).toBe(7);
       expect(JSON.stringify(requests[6]!.body.messages)).toContain('Keep this queued message');

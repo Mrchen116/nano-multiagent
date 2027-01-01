@@ -227,8 +227,8 @@ export class TaskExecution {
       await runtime.request('task.execution.block',{sessionId,blocked:true,workOperationId:operationId});
       let cancelled:{wasRunning:boolean};
       try {
-        // session.cancel interrupts the bound main session's active turn; turn_id scopes operation_id idempotency.
-        cancelled=await runtime.request('session.cancel',{sessionId,stoppedAt});
+        cancelled=await runtime.request('session.cancel',{sessionId,stoppedAt,
+          ...(target.turn_id?{expectedTurnId:target.turn_id}:{})});
       } catch(error) {
         await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId}).catch(()=>{});
         throw error;

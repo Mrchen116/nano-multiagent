@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {paWorkFilter,paWorkInterrupt,turnInterruption} from '@nano/product-contracts';
 import {all,fail,now,one,transaction,type ImContext,type Row} from './context.js';
 import {lifecycle} from './agent-lifecycle.js';
-import {workProfile,stopAgentWork} from './work.js';
+import {workProfile,stopAgentWork,cancelAgentWork} from './work.js';
 import type {User} from './identity.js';
 import type {OperationPlan} from './pa-operations.js';
 
@@ -201,15 +201,38 @@ export function queryWorkHistory(ctx:ImContext,owner:User,args:Row,allowed:Allow
   return {turns,next_before:page.length>20?page[19]!.cursor:null};
 }
 
+async function stop(ctx:ImContext,owner:User,id:string,target:Target,retry?:NonNullable<ReturnType<ImContext['gateway']['work']['stopTarget']>>) {
+  const reply=retry?await stopAgentWork(ctx,owner,target.agent_id,id,retry)
+    :await cancelAgentWork(ctx,owner,target.agent_id,id,target.session_id,target.turn_id);
+  if(reply.status==='pending')return {status:'unknown' as const,impact:'停止结果待核实。'};
+  if(reply.status!=='stopped')return {status:'stale' as const,impact:'原轮次已结束或发生变化，未暂缓任务。'};
+  const paused='paused' in reply?reply.paused:undefined;
+  return {status:'completed' as const,paused,impact:paused===undefined?'工作已停止。':`工作已停止，已暂缓 ${paused} 项任务。`};
+}
+
+/** Only reconcile an existing stop claim. Never choose the currently running replacement. */
+export async function queryWorkStop(ctx:ImContext,owner:User,id:string,allowed:Allowed) {
+  const row=one(ctx.db,'SELECT * FROM agent_work_stops WHERE operation_id=? AND actor_user_id=? AND owner_id=?',id,owner.id,owner.owner_id);
+  if(!row)return;
+  const saved=JSON.parse(row.target_json);
+  const target={agent_id:row.agent_id,session_id:saved.session_id,turn_id:saved.turn_id};
+  selectedTurn(ctx,owner,target,allowed);
+  return stop(ctx,owner,id,target,saved.kind==='active_turn'?undefined:saved);
+}
+
 /** Stop with the existing cross-chat pause semantics only after an explicit card decision. */
 export function planWorkStop(ctx:ImContext,owner:User,args:Row,allowed:Allowed,id:string):OperationPlan{
   if(typeof args.agent_id!=='string'||Object.keys(args).length!==1)fail(422,'agent_id_required');
-  const profile=workProfile(ctx,owner,args.agent_id,true);
-  const current=ctx.gateway.work.stopTarget(profile.agent_id);
-  if(!current)fail(409,'no_current_main_turn');
-  const target=selectedTurn(ctx,owner,{agent_id:profile.agent_id,session_id:current.session_id,turn_id:current.turn_id},allowed);
+  const {agent_id}=workProfile(ctx,owner,args.agent_id,true);
+  const retry=ctx.gateway.work.stopTarget(agent_id);
+  const turns=retry?[retry]:queryWorkTurns(ctx,owner,{agent_id},allowed).targets;
+  if(turns.length!==1)fail(409,'no_current_main_turn');
+  const {session_id,turn_id}=turns[0];
+  const target=selectedTurn(ctx,owner,{agent_id,session_id,turn_id},allowed);
+  if(!retry&&target.status!=='active')fail(409,'no_current_main_turn');
   return {title:'停止工作并跨群暂缓任务',summary:target.display_name,requiresConfirmation:true,
     impact:'将停止当前执行，同时暂缓该助手在其他可写聊天中负责的进行中和等待中任务。已经执行的操作无法撤回。',
-    details:[{label:'目标轮次',value:current.turn_id}],confirm_label:'停止并暂缓',snapshot:{target,current},
-    executeAsync:async check=>stopAgentWork(ctx,check(),profile.agent_id,id,current)};
+    details:[{label:'目标轮次',value:`${target.work_title} · 第 ${turn_id} 轮 · ${session_id}`}],
+    confirm_label:'停止并暂缓',snapshot:{target,retry:retry??null},
+    executeAsync:async check=>stop(ctx,check(),id,target,retry)};
 }

@@ -708,6 +708,7 @@ it('interrupts only the matched main turn and retains an already queued Inbox pr
   expect(await f.rt.request('session.interruptTurn',{...target,turnId:'2'})).toEqual({status:'stale'});
   expect(f.wire().some(m=>m.method==='session/cancel')).toBe(false);
   await f.submit('next');
+  expect(await f.rt.request('session.cancel',{sessionId:'s',expectedTurnId:'99'})).toEqual({stopped:true,wasRunning:false});
   f.mode('ok');
   expect(await f.rt.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
   await f.rt.drainAgent('a');
