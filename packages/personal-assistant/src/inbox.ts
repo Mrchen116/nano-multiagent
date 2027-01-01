@@ -1388,7 +1388,7 @@ export class InboxStore {
     // Keep delivery acknowledgements per fragment. Only a complete, contiguous owner
     // message on this live page can count as one participant instruction.
     const messages = [];
-    const coverage:Fragment[]=selected.slice();
+    const coverage:Fragment[]=selected.map(({seq,part})=>({seq,part}));
     for (let i=0;i<fragments.length;i++) {
       const firstPart=fragments[i]!;
       if (personal && first?.metadata.personal_delivery==='participant' && 'sender' in firstPart && firstPart.sender.is_owner &&
