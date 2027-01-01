@@ -29,7 +29,7 @@
 
 ## 范围与版本
 
-代码和运行时审查 A 已 **Approved**。旅程审查 B 对整单为 **Blocked (Inconclusive)**。已完成的具体业务路径和缺少的真实验收分开记录。本单保持 active，尚未归并长期契约或提交合入请求。
+代码和运行时审查 A 已 **Approved**。旅程审查 B 对整单为 **Blocked (Inconclusive)**。已完成的具体业务路径和缺少的真实验收分开记录。本单保持 active，尚未归并长期契约。草稿见 [PR #1075](https://github.com/Mrchen116/nano-multiagent/pull/1075)。
 
 - 受审版本依次为 03aeb843f、99992ee0c、c15e0f749，后续增量为 ecb7d748d、9a81a4bc2、原生契约投影 2cc70faf7、8c3cff434、b06b8780c 和 888c1b2a9。后续单项操作方案经 Round 11 独审通过。原始开发基线 deb057dda，集成基线 aa4b06ae9。开发分支为 `unit/feat-1270-pa-operation-parity`。
 - 1269 上游增量是直属 Worker 观察。8b0fe015e 集成时合并了 CLI 工具、DSH 运行入口和上下文。既有直属 Worker 汇报、结算、迟到证据、双引擎权限和本单主轮次中断使用同一组合树回归。Worker 进展不授予代办权限。
@@ -118,4 +118,28 @@
 - Windows WebView2 上尚未实测两个领取入口的系统复制及失败反馈。iPhone 17 模拟器上已验证大字号成员页的真实复制。跨版本缓存恢复、大字号覆盖全部确认卡、指定收件人在 iOS 的领取路径仍未完整观察。英文系统下仍能看到服务端中文文案。
 - 受控故障已核凭据过期、换身份和同账号新连接判定。真实第三方凭据失效后重新授权、同账号再连接需相应的隔离外部账号和本人操作。
 - 真实结果对照还不覆盖全部业务动作。受管节点实际切换前取消等没有完整的真人与 PA 同初态实测。两个入口都调用相同业务操作，取消请求与终态有受控对照。
-- 保持 active。独审通过前不将本单合并进长期契约、归档或提交 PR。
+- 保持 active。独审通过前不将本单合并进长期契约、归档或标为待合入。
+
+## PR #1075 提前审阅
+
+维护者在获知产品验收缺口后要求提交 PR，故提前开草稿供审阅。保留 active 状态与原验收结论，仍需完成验收后才能归档。以下 retained 指原有入口和测试继续适用。Web 四个文件复跑 93 项通过，iOS 各行复核了既有用例和入口，本次没有重跑这些 iOS 套件。
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | PA 在邀请卡上补充账号和人数，通讯录仍按原目录权限搜索、打开个人页和撤回失权资料。复核了移动搜索、同事助手和失权关闭用例。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 原生通讯录的搜索和选人路径未改变。testTeamSearchCreationAndPreferences 仍从 People 搜索并按人员标识打开目标。 |
+| creation/iOS | retained | src/IM/ios/Tests/AssistantCreationRecoveryTests.swift | PA 逐位提交创建，原生手动创建的草稿、执行模式默认值和待处理操作恢复规则不变。testNewAssistantDefaultsToNativeAndResumeDefersToPendingOperation 覆盖上述选择。 |
+| usage/Web | retained | src/IM/frontend/src/features/usage/usage.test.tsx | 代查只读当前同意状态和有权查看的扩展汇总。采集开关仍由本人操作，原用例检查明确同意、撤回及保存失败。 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 新增的对话办理与审批沿用原配置更新规则。编辑页仍按草稿变动显示保存操作，并在版本冲突时保留修改。 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | 原生配置仍通过原有变更字段保存。configPatchPreservesEmptyDenylistSelectionsAndModelOrder 覆盖显式空选择和模型顺序，冲突用例覆盖未改字段保留。 |
+| account/Web | retained | src/IM/frontend/src/features/settings/account/account-page.test.tsx | 受托更新本人资料与原账号表单共用账号规则，页面仍负责昵称校验、签名清空、保存和放弃编辑。 |
+| account/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 变更的是聊天内代办确认和邀请领取。本人资料仍使用原生偏好页，testTeamSearchCreationAndPreferences 覆盖签名填写和保存。 |
+
+## 桌面原生验收记录
+
+桌面操作范围：剪贴板
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 剪贴板 | macOS WKWebView | 缺口 | 4deddf555 | 发起人在成员页领取，指定收件人在邀请页领取 | 独立进程核对两次复制内容一致，模拟复制接口不可用均提示失败且未写入 | 前期独立 WKWebView 记录见 M3-access/progress.md。后续 6740ed5ce 调整了聊天卡和文案，未用最终打包客户端复测系统拒绝。 |
+| 剪贴板 | Windows WebView2 | 缺口 | — | — | — | 没有可用的 Windows 交互会话，两个入口的复制、拒绝与失败反馈均未实测。 |
