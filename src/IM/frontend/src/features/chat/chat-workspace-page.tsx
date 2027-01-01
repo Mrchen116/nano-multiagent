@@ -21,7 +21,7 @@ import { DesktopSidebarHostPanel } from "./artifacts/desktop-sidebar-host-panel"
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { AvatarIdentities, contactPresenceStatus } from "./components/avatar";
-import { avatarDotForStatus, isAgentUnavailableForHandling, resolveContactStatus } from "./agent-presence";
+import { avatarDotForStatus, isAgentUnavailableForHandling, resolveContactStatus, resolvePersonalAgentStatus } from "./agent-presence";
 import {
   getMessageDetail,
   joinConversation,
@@ -502,18 +502,7 @@ export function ChatWorkspacePage() {
           personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
             {personalAgent.data !== undefined && (() => {
-              const paContact = personalBinding?.agent_id
-                ? publicAgents.find(a => a.agent_id === personalBinding.agent_id)
-                : undefined;
-              const paDisplayStatus = personalBinding?.agent_id
-                ? (paContact
-                  ? resolveContactStatus(paContact, {
-                      runtime_unavailable: paContact.runtime_unavailable || personalBinding.status === "unavailable",
-                    })
-                  : personalBinding.status === "unavailable"
-                    ? "offline"
-                    : null)
-                : null;
+              const paDisplayStatus = resolvePersonalAgentStatus(personalBinding, publicAgents);
               return <PersonalAgentEntry
                 name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
                 status={paDisplayStatus ? avatarDotForStatus(paDisplayStatus) : null}
