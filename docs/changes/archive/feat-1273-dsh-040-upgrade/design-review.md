@@ -492,3 +492,35 @@
 
 - **R8-R1**。界面可写“原生输出上限”。`dsh-llm/src/types.ts:467–468` 中的 `defaultMaxTokens` 是适配器的默认请求上限，`listed-catalog.ts:69` 已合并路由限制，不能据此推断供应商的绝对上限。
 - **R8-R2**。目录验证可从首次保存或换钥后直接开始，期间不先发聊天。探测器有独立进程，普通分区首次读目录才会启用自身后台刷新，单看探测器快照无法证明通知链已工作。
+
+## Round 9
+
+### Metadata
+
+- Reviewer 为 Codex `/root/r9design`，独立接手。目标 `05736070b..86137d0ae` 的 `design.md:14–26`。
+- `review_mode: delta`，`mode_reason: 升级后的目录与临时推理档位恢复、Dreaming 映射和官方回复预算的跨端编辑`。扩查相关运行时、IM、客户端与通知契约。其余 `retained_from: Round 8`，原里程碑、内核边界和部署恢复条件未改变。
+- `started_at: 2027-01-01T21:57:02+09:00`，`completed_at: 2027-01-01T21:59:42+09:00`，`duration: 160s`。
+
+### Verdict
+
+**Approved — 0 CRITICAL / 0 WARNING**。仅为设计判断。
+
+### Coverage 与历史问题闭环
+
+- **P1-R4-01、F1、F4**。旧版 `model-setup.ts:404–419` 自动写入无来源的 `reasoning`。核对两版对照脚本、`changes.json` 的 52 条差异和 `gemini-base.log`，确认旧请求实发 MINIMAL，同 revision 恢复后被 0.4.0 拒绝。`providers.ts:40–47,110–121,209–220`、`worker-models.ts:1040–1052`、`solo-bridge.ts:343–426` 印证旧值能遮蔽当前档位，并被带入新身份。按原服务识别历史形状、自动观察与手动限制分存、默认值不收窄范围可消除上述问题。固定适配器 `model-info.ts:7–39,83–101` 只声明四档或关闭，F4 假设的新增 `medium` 暂无证据，修正范围限定在实际多余的覆盖。
+- **P1 恢复和通知**。`model-policy.ts:105–122,159–179,194–208` 已持有会话选择和真实路由。`model-fallback.ts:338–363`、`single-thread.ts:1095–1119`、`global-agent.ts:2672` 已提供逻辑回合及幂等通知出口。沿用此链路可保留仍合法的临时选择，失效时一次告知用户，不注入提示。`gateway/agent-capabilities.md:275–278` 对 Agent 持久非法设置仍要求明确拒绝，设计 L319 保留此约束。
+- **F3**。`knowledge/dreaming.ts:1110` 和 `dreaming-agent.ts:179` 实际使用自身配置、8192 预算，`index.ts:640–643` 会跳过 Nano preset 路径。复用 `model-setup.ts:229–233` 的 `nativeEffort` 映射符合职责，也避免继承父会话临时或备用选择。
+- **P2-R4-02、F2**。`model-setup.ts:122–145,294–310,424–433` 把原生值与储存值混为一项，已认证空目录时仍补目录值，且阻止编辑。`official.png`、`mobile.png` 显示同一区域有 256000 和已设 512，无编辑入口。设计将 `reply_limit` 的缺省、null 与正整数分开，保留旧客户端回显和 `configuration.ts:773` 版本保护。`onboarding.ts:28–59,95–131` 的白名单及密封入口、Web 与 iOS 组装均已列入范围。复用现有数字行与恢复入口无需新原型。`model-policy.ts:128–145` 可复用实际请求预算处理。
+- **验收与部署**。L26、305–313 的真实手册问答、旧新目录同址续聊、受控出站、隔离 IM/Node 编辑录屏和 iOS 编解码验证适合此次增量。`deployment-prompt.md:3–10` 保留不覆盖新版写入和生产只读约束。R8 无待关闭阻断项，R8-R1、R8-R2 保留原建议。
+
+### Recommendations
+
+- **R9-R1**。按设计 L16、22、107 同时验证旧消息分支。真实旧样本中 `nano_history` 的 `record.config.reasoningEffort` 也为 `minimal`。`history.ts:149,165,183,272` 会将其带入分支配置。只清原会话 `selection.effort` 可能漏掉这一入口。保留历史原件，验证分支出站、通知和再次冷启。
+- **R9-R2**。现有 `switched` 文案固定指主模型不可用。建议在原逻辑回合中独立携带调整原因与结果，核对 `runtime-rpc-work.ts:32–37`、`model-fallback.ts:256–259` 投影与 `single-thread.ts:918` 重放筛选。沿用稳定回合标识去重。
+- **R9-R3**。旧 Web `model-service-editor.tsx:180–189` 和 iOS `ModelServiceModels.swift:229` 会预填窗口、输出和模态，历史识别应允许这些无关字段存在。iOS 测试直接核对 JSON 缺省、显式 `null`、整数三种编码，避免 `encodeIfPresent` 吞掉清除动作。
+
+### Author Resolutions
+
+- R9-R1 accepted。原树已实测同一旧消息建分支后首轮出现相同失败，纳入修复与验证。
+- R9-R2 accepted。沿用已有消息回放和 Work 投影，区分档位变化和服务故障。
+- R9-R3 accepted。迁移按来源和推理相关声明识别，客户端分别验证三种写入意图。
