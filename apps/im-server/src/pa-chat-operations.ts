@@ -231,7 +231,7 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
     return remote('准备技能提炼草稿',memberLabel(execution),
       '读取以上聊天并生成'+(input.target_scope==='global'?'全局':'助手专用')+'技能提炼提示。创建私聊，不自动发送。',async check=>{
         const {conversation,prompt} = await submit(check);
-        return {...chatResult(conversation),prompt};
+        return {...chatResult(conversation),prompt,impact:'草稿已生成，尚未发送。可复制以下内容到目标私聊。\n\n'+prompt};
       });
   }
   if (!('conversation_id' in input)) fail(400,'unknown_chat_operation');

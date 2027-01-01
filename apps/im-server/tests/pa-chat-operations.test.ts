@@ -170,6 +170,7 @@ describe('PA owner chat operations', () => {
     expect(count()).toBe(before);
     const result = await prepared.executeAsync!(()=>owner);
     expect(result).toMatchObject({prompt:'draft'});
+    expect(result.impact).toContain('draft');
     const read = () => assertChatReceiptAccess(ctx,owner,'chat.distill',
       {sources:[{conversation_id,source_agent_id:'design'}],execution_agent_id:'design',target_scope:'agent'},result,id=>!excluded.has(id));
     expect(read).not.toThrow();
