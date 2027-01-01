@@ -25,7 +25,7 @@ function inputTarget(input: RelayInput): string {
   return joinThreadTarget(input.conversation_id, root);
 }
 
-interface Fragment { seq: number; part: number }
+interface Fragment { seq: number; part: number; joined?: true }
 interface Snapshot { agent: string; target: string; fragments: Fragment[] }
 export const MAX_INBOX_READ_ENTRIES = 20;
 export const MAX_INBOX_READ_CHARS = 8_000;
@@ -249,14 +249,16 @@ export class InboxStore {
         const fragments=original.filter(fragment=>keep.has(fragment.seq));
         if(fragments.length===original.length)continue;
         const body=JSON.parse(page.body) as {messages:{content:{content_type?:string}[]}[];next_cursor?:string};
+        // Reads keep all delivery fragments. Scope edits address one projected message at a time.
+        const messageSources=original.filter(fragment=>!fragment.joined);
         let imageIndex=0;
         const retainImageIndices:number[]=[];
         for(const [index,message] of body.messages.entries())for(const part of message.content) {
           if(!isRasterImageMime(part.content_type))continue;
-          if(keep.has(original[index]!.seq))retainImageIndices.push(imageIndex);
+          if(keep.has(messageSources[index]!.seq))retainImageIndices.push(imageIndex);
           imageIndex++;
         }
-        const visible=fragments.length?{...body,messages:body.messages.filter((_,index)=>keep.has(original[index]!.seq))}:{messages:[]};
+        const visible=fragments.length?{...body,messages:body.messages.filter((_,index)=>keep.has(messageSources[index]!.seq))}:{messages:[]};
         const text=JSON.stringify(visible);
         save('tool:'+page.call_id,{sessionId:page.session_id,toolCallId:page.call_id,...(fragments.length?{content:[{type:'text',text}]}:{}),
           ...(retainImageIndices.length?{retainImageIndices}:{})},fragments);
@@ -1386,6 +1388,7 @@ export class InboxStore {
     // Keep delivery acknowledgements per fragment. Only a complete, contiguous owner
     // message on this live page can count as one participant instruction.
     const messages = [];
+    const coverage:Fragment[]=selected.slice();
     for (let i=0;i<fragments.length;i++) {
       const firstPart=fragments[i]!;
       if (personal && first?.metadata.personal_delivery==='participant' && 'sender' in firstPart && firstPart.sender.is_owner &&
@@ -1395,6 +1398,7 @@ export class InboxStore {
         if (group.every((f,index)=>f.seq===group[0]!.seq && f.part===index)) {
           const {partial,part,parts,...whole}=firstPart;
           messages.push({...whole,content:fragments.slice(i,i+count).flatMap(m=>m.content??[])});
+          for(let part=1;part<count;part++)coverage[i+part]={...group[part]!,joined:true};
           i+=count-1;
           continue;
         }
@@ -1440,9 +1444,9 @@ export class InboxStore {
       writeTransaction(this.db,()=>{
         this.db.prepare('DELETE FROM read_content WHERE session_id=? AND call_id=?').run(session,call);
         this.db.prepare('UPDATE reads SET fragments=?,body=?,digest=? WHERE session_id=? AND call_id=?')
-          .run(JSON.stringify(selected),text,hash(text),session,call);
+          .run(JSON.stringify(coverage),text,hash(text),session,call);
       });
-    } else this.db.prepare('INSERT INTO reads VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(selected), text, hash(text));
+    } else this.db.prepare('INSERT INTO reads VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(coverage), text, hash(text));
     return body;
   }
   private actorRisk(input: RelayInput): Record<string, unknown> {

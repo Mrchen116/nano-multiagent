@@ -765,3 +765,28 @@ it('presents a complete owner caption and its images together, keeping split pag
     }finally{store.close();}
   }
 });
+
+it.each(['peer','owner'])('removes exactly the %s text and image after a joined PA page loses access',revoked=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const ids=['owner','peer'];
+    for(const id of ids){
+      const item=personalInput(id,'participant');
+      item.message.attachments.push({url:'/img/'+id,content_type:'image/png'});
+      store.acceptRelay(item,true);
+    }
+    const page=store.read('alice','s','read',{target:'owner-chat'});
+    const images=ids.map(data=>({type:'image',data}));
+    store.prepareRead('s','read',[{type:'text',text:JSON.stringify(page)},...images]);
+    const edits=store.restrict('alice',item=>item.message.id!==revoked,true,undefined,JSON.stringify);
+    const edit=edits.find(e=>e.toolCallId==='read')!;
+    const index=revoked==='peer'?0:1;
+    expect(edit.retainImageIndices).toEqual([index]);
+    const visible=JSON.parse(edit.content![0].text!);
+    expect([...new Set(visible.messages.map((m:any)=>m.id))]).toEqual([ids[index]]);
+    store.confirmRestricted('alice',edits);
+    expect(store.commitRead('s','read',[...edit.content!,images[1-index]!],false)).toBe(false);
+    expect(store.commitRead('s','read',[...edit.content!,images[index]!],false)).toBe(true);
+    expect(store.imageReferences('s','read')).toEqual(['/img/'+ids[index]]);
+  }finally{store.close();}
+});
