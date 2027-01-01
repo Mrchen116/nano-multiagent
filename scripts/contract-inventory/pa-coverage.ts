@@ -104,7 +104,7 @@ export const paCoverage:Scope[] = [
   {domain:'events', operations:'list recent', permission:'A', test:'pa-connection-operations event-sources',
     rationale:"列事件源、看最近事件及故障，隐去凭据，按源读取"},
   {domain:'events', operations:'createSealed updateSealed oauthStartSealed confirmSealed create update remove rotate retry oauthStart confirm cancel', permission:'D/C/H', test:'pa-connection-operations',
-    rationale:"仅暂停已有监听 D。新增、启用、改规则、删除、轮换、重试用现有提案和确认或补齐提案；授权、令牌领取和取消决定由本人在原窗口完成"},
+    rationale:"仅暂停已有监听 D。新增、启用、改规则、删除和重试沿用提案或确认。OAuth 授权、令牌轮换及领取只引导本人进入原设置 H，取消决定由本人完成"},
   {domain:'events', operations:'webhook callback', permission:'I', test:'event-delivery',
     rationale:"外部事件推送与授权回调"},
   {domain:'channels', operations:'list pendingWechat', permission:'A', test:'pa-connection-operations event-sources',

@@ -273,7 +273,14 @@ export class PaOperations {
   }
 
   private connectionReceipt(owner:User,b:Row,row:Row,result:Row) {
-    const current=readConnectionReceipt(this.pa,b,owner,row,result);
+    let current:Row;
+    try {
+      current=readConnectionReceipt(this.pa,b,owner,row,result);
+    } catch(error) {
+      const code=(error as {statusCode?:number}).statusCode;
+      if(row.status!=='needs_owner'||(code!==403&&code!==404))throw error;
+      return this.update(row,{status:'stale',summary:'',details:[],impact:'原目标已不可用，接续已结束。'},{status:'stale'});
+    }
     const status=current.status==='pending'?'unknown':current.status;
     return status===row.status && current.impact===result.impact ? row
       : this.update(row,{status,impact:current.impact},current);

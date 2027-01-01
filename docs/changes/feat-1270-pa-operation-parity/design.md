@@ -270,7 +270,7 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 
 - 接入新渠道、渠道重新授权、Gmail 登录和 webhook 轮换仅提供设置入口。原卡直接显示需要本人处理和目标，保留取消和 30 分钟有效期，不再要求先确认一次。取消只结束接续，不撤销主人在设置中已做的事。打开设置不代表成功，核实原对象的真实状态后更新原卡。实际启停、移除和扩权仍按原审批规则。
 
-- M3 可直接重连同一助手、原账号、原收发范围的已有渠道。复核渠道 ID、配置版本及实际登录状态，不自动改绑、扩大范围或发测试消息。若须新扫码或授权走 H，实际换目标、接入或移除走 C。
+- M3 可直接重连同一助手、原账号、原收发范围的已有渠道。复核渠道 ID、配置版本及实际登录状态，不自动改绑、扩大范围或发测试消息。若须新扫码或授权走 H，实际换目标、扩大收发范围或移除走 C。
 - 本人明确要求暂停本人名下单个事件源，主 PA 用受托动作 `events.pause`，只接受目标引用和版本。沿用绑定、原始主人请求、来源、事件源能力开关、所有权和当前状态校验，调用 [既有停用逻辑](../../../apps/im-server/src/event-source-proposals.ts#L480) 的领域操作，仅写 `enabled=false`，没有任意补丁、删除、启用或改脚本参数。说明停用期间可能漏收事件，区分已提交和节点已停。外部事件不可自行停用。原 `propose_event_source` 及其他 Agent 的提案流程不变，主 PA 对该明确暂停意图优先走直办。新增、重新启用、脚本和规则变更等仍需本人审批，禁止用暂停再改写绕过。
 - 复用 PersonalNodeManagement、node-updates、channels、event-source-proposals、credential-requests、node-secrets 的版本与密文入口。先准备非密配置，说明影响、实际节点和后续验证。用户扫码、密钥、OAuth、确认特定脚本内容仍走原入口。重试绑定原资源和版本，重连后查询对应渠道或事件源的真实状态。生成链接、已排队和已登录三者分开。不要把代办接入扩大为主动向外发测试消息。
 - 查电脑统一走 `node_management` 的 `list`，按显示名、连接和可用助手识别目标，具体电脑详情按需 `get`。桌面委托的说明指向该清单，复用原 `node_id`，不再单独维护桌面状态查询。本机托管团队所有者的主 PA 可通过 `solo.hosting` 读取和设置页相同的长期邀请码与链接，无分享地址时不拼链接。设备配对码仍由主人处理。
@@ -326,10 +326,10 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 | nodeUpdate | C 新 | 更新或取消，说明电脑、影响与不可取消阶段 | `begin` `cancel` |
 | nodeUpdate | I | 节点发布进度 | `report` |
 | events | A 复 | 列事件源、看最近事件及故障，隐去凭据，按源读取 | `list` `recent` |
-| events | D/C/H 复 | 仅暂停已有监听 D。新增、启用、改规则、删除、轮换、重试用现有提案和确认或补齐提案；授权、令牌领取和取消决定由本人在原窗口完成 | `createSealed` `updateSealed` `oauthStartSealed` `confirmSealed` `create` `update` `remove` `rotate` `retry` `oauthStart` `confirm` `cancel` |
+| events | D/C/H 复 | 仅暂停已有监听 D。新增、启用、改规则、删除和重试沿用提案或确认。OAuth 授权、令牌轮换及领取只引导本人进入原设置 H，取消决定由本人完成 | `createSealed` `updateSealed` `oauthStartSealed` `confirmSealed` `create` `update` `remove` `rotate` `retry` `oauthStart` `confirm` `cancel` |
 | events | I | 外部事件推送与授权回调 | `webhook` `callback` |
 | channels | A 新 | 查询本人助手的渠道状态和微信配对进度，禁止返回二维码凭据 | `list` `pendingWechat` |
-| channels | D/C/H 新 | 原账号同范围重连 D。接入、修改、删除及重试移除，切换收发范围 C，扫码和受保护字段 H | `create` `edit` `remove` `reconnect` `retryRemoval` `sealedCreate` `sealedEdit` `sealedWechat` `wechat` |
+| channels | D/C/H 新 | 原账号同范围重连 D。修改、删除及重试移除、切换收发范围 C。接入和重新授权引导本人进入设置 H | `create` `edit` `remove` `reconnect` `retryRemoval` `sealedCreate` `sealedEdit` `sealedWechat` `wechat` |
 | onboarding | C/H 新 | 已安装后的接入预检、模型和浏览器配置，非密设置 C；受保护输入、首次接入和安装在本人端 | `onboarding` `setup` `browser` `sealedSetup` `sealedBrowser` `install` |
 | onboarding | I | 交接加密材料 | `credentialTarget` |
 | identity | A 新 | 团队名称与准入、成员和完整邀请、个人公开资料、本人设备、托管状态，隐藏登录令牌 | `teamSettings` `members` `invites` `me` `soloDevices` `soloTeamHosting` |

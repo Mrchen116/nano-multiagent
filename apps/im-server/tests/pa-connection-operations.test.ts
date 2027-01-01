@@ -296,3 +296,15 @@ it.each(['cancel','expire'])('provides only a time-limited settings handoff for 
   expect(f.db.prepare('SELECT 1 FROM agent_channels').get()).toBeUndefined();
   expect(f.sent).toEqual([]);
 });
+
+it('retires an owner handoff when the selected assistant disappears before settings open',async()=>{
+  const f=setup(),ops=new PaOperations(f.service),user=f.ctx.identity.user('u1')!;
+  f.db.exec("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('helper','o1','n','Helper','global',datetime('now'),datetime('now'))");
+  const card=await f.request('channels.connect',{agent_id:'helper',provider:'wechat'});
+  f.db.exec("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='helper'");
+  const stale=ops.view(user,card.operation_ref);
+  expect(stale).toMatchObject({status:'stale',actions:[],expires_at:null,details:[]});
+  expect(stale.settings_url).toBeUndefined();
+  expect((await f.status(card.operation_ref)).status).toBe('stale');
+  expect(f.sent).toEqual([]);
+});
