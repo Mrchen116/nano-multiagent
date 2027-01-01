@@ -64,6 +64,7 @@ describe('external main instructions', () => {
     expect(enabled.prompt).toContain('independently check other owned Agents');
     expect(enabled.prompt).toContain('crewden describe');
     expect(enabled.prompt).toContain('Client-only settings');
+    expect(enabled.prompt).toContain('current continuation message');
   });
 
   it('does not teach independent experts to impersonate, delegate or run unavailable maintenance', async () => {
