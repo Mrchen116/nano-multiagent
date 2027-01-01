@@ -146,3 +146,23 @@ it('distinguishes a suspended membership from an unconfirmed live disconnection'
   expect(card.impact).toContain('已停用');
   expect(card.actions).toEqual([]);
 });
+
+import {Usage} from '../src/usage.js';
+
+it.each([false,true])('matches the current administrator statistics view with receiving enabled=%s',async enabled=>{
+  const f=fixture();
+  const usage=f.ctx.usage=new Usage(enabled?{acceptToken:'test-only'}:{},':memory:');
+  try{
+    if(enabled)await expect.poll(async()=> (await usage.preference('o1',true)).summary_available).toBe(true);
+    const consent=await f.query('account.usage_consent');
+    expect(consent).toMatchObject({enabled:false,available:false,summary_available:enabled});
+    const result=await f.query('team.usage',{days:90,platform:'ios'});
+    if(enabled){
+      const actual=await usage.summary(90,{platform:'ios'},true);
+      expect(result).toEqual({available:true,summary:{...actual,generated_at:expect.any(String)}});
+    }else expect(result).toEqual({available:false});
+    f.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
+    await expect(f.query('team.usage')).rejects.toMatchObject({statusCode:403});
+    expect((await usage.preference('o1',true)).enabled).toBe(false);
+  }finally{await usage.close();}
+});

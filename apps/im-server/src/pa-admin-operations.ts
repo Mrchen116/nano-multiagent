@@ -58,7 +58,7 @@ export async function queryAdminOperation(ctx: ImContext, owner: User, operation
     if (![30,90].includes(args.days ?? 30) || ['channel','platform','version'].some(k => args[k] !== undefined && typeof args[k] !== 'string')) fail(422,'invalid_usage_query');
     const usage = ctx.usage;
     if (!usage || !(await usage.preference(actor.owner_id,{extended:true,teamOwner:false})).summary_available) return {available:false};
-    const summary = await usage.summary(args.days ?? 30, {channel:args.channel,platform:args.platform,version:args.version},false);
+    const summary = await usage.summary(args.days ?? 30, {channel:args.channel,platform:args.platform,version:args.version},true);
     admin(ctx,owner);
     return {available:true,summary};
   }

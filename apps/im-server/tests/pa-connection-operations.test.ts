@@ -246,3 +246,24 @@ it('binds a plugin approval to the displayed version and prevents a PA from exte
  expect((await f.approve(planned)).status).toBe('stale');
  expect(writes).toBe(0);
 });
+
+it('waits for owner renewal and a new connected report on the original channel identity',async()=>{
+  const f=setup(),service=new ChannelService(f.db,f.ctx);
+  f.db.prepare(`INSERT INTO agent_channels VALUES('chan','o1','a','n','wechat',1,?,'same',1,'{}',?,'k',1,3,datetime('now'),datetime('now'))`)
+    .run(JSON.stringify({bot_id:'wx-1234',owner_user_id:'wx-private-owner',base_url:'https://localhost'}),'{"private":"sensitive"}');
+  const report=(rev:number)=>service.recordStatus({node_id:'n',channel_id:'chan',channel_revision:rev,
+    runtime_incarnation:'bound-'+rev,instance_started:true,status_sequence:1,
+    connection_state:rev===3?'failed':'connected',status_code:rev===3?'wechat_token_revoked':'connected'});
+  report(3);
+  const card=await f.request('channels.authorize',{agent_id:'a',channel_id:'chan',expected_revision:3});
+  expect(card.status).toBe('pending');
+  expect((await f.approve(card)).status).toBe('needs_owner');
+  expect((await f.status(card.operation_ref)).status).toBe('needs_owner');
+  f.db.exec('UPDATE agent_channels SET credential_revision=2,channel_revision=4');
+  expect((await f.status(card.operation_ref)).status).toBe('needs_owner');
+  report(4);
+  const receipt=await f.status(card.operation_ref);
+  expect(receipt.status).toBe('completed');
+  expect(JSON.stringify([card,receipt])).not.toMatch(/sensitive|wx-private-owner/);
+  expect(f.sent).toEqual([]);
+});
