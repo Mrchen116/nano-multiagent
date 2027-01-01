@@ -1,7 +1,3 @@
-import { useState } from "react";
-import { copyText } from "../../clipboard";
-import { claimPublishedInvite } from "./auth-api";
-import { RequireAuth } from "./require-auth";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { DesktopServerBar, DesktopSoloSwitchFooterLink } from "../../desktop/desktop-server-bar";
 import { useTranslation } from "../../i18n";
@@ -16,8 +12,6 @@ export function JoinPage() {
   const [params] = useSearchParams();
   const { config, error, retry } = useAuthConfig(true, true);
   if (config?.setup_required) return <Navigate to="/setup" replace />;
-  const publication = params.get("invitation_ref");
-  if (publication) return <RequireAuth><PublishedInvitation key={publication} reference={publication} /></RequireAuth>;
   const invalid = params.get("reason") === "invalid";
   const open = config?.public_application_enabled === true;
   if (config && open && !invalid) {
@@ -72,25 +66,4 @@ export function JoinPage() {
       )}
     </AuthPageFrame>
   );
-}
-
-function PublishedInvitation({ reference }: { reference: string }) {
-  const { t } = useTranslation();
-  const [state, setState] = useState<"ready" | "busy" | "copied" | "error">("ready");
-  async function copy() {
-    setState("busy");
-    try {
-      const { invite_url } = await claimPublishedInvite(reference);
-      setState(await copyText(invite_url) ? "copied" : "error");
-    } catch {
-      setState("error");
-    }
-  }
-  return <AuthPageFrame title={t("teamJoin.claimTitle")} subtitle={t("teamJoin.claimHint")}
-    footer={<Link to="/chat" className="im-auth-link">{t("common.back")}</Link>}>
-    {state === "error" && <AuthAlert>{t("teamJoin.claimError")}</AuthAlert>}
-    <button className="im-auth-submit" type="button" onClick={() => void copy()} disabled={state === "busy" || state === "copied"}>
-      {t(state === "copied" ? "auth.common.copied" : state === "busy" ? "common.loading" : "teamJoin.claim")}
-    </button>
-  </AuthPageFrame>;
 }

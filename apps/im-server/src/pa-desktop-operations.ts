@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {desktopActions,desktopProofInput,desktopSelection,personalHttp,type DesktopReceipt} from '@nano/product-contracts/im-personal-http';
-import {all,fail,one,params,type ImContext,type Row} from './context.js';
+import {fail,one,params,type ImContext,type Row} from './context.js';
 import {bearer,type User} from './identity.js';
 import {jsonRouteOptions} from './json-response.js';
 import {PaOperations,type OperationPlan} from './pa-operations.js';
@@ -19,7 +19,7 @@ const titles:Record<Action,string>={
   'desktop.retry_lan':'重试局域网连接',
 };
 export const desktopOperationGuide:Record<string,string>=Object.fromEntries(desktopActions.map(action=>[
-  action,titles[action]+'。可选 node_id，默认当前 PA 电脑。在该电脑上的 Crewden 桌面端由主人选择并确认。勿传地址、目录或凭据。',
+  action,titles[action]+'。默认当前 PA 电脑。选其他电脑时用 node_management 的 list 查 node_id。在该电脑上的 Crewden 桌面端由主人选择并确认。勿传地址、目录或凭据。',
 ]));
 
 function checkTarget(ctx:ImContext,owner:User,operation:Action,nodeId:string) {
@@ -30,16 +30,6 @@ function checkTarget(ctx:ImContext,owner:User,operation:Action,nodeId:string) {
     WHERE n.node_id=? AND n.owner_id=? AND n.revoked_at IS NULL`,nodeId,owner.owner_id);
   if (!node) fail(404,'desktop_node_not_found');
   return node;
-}
-
-/** List only the owner's current computer names and connection states. */
-export function queryDesktopStatus(ctx:ImContext,owner:User,args:Row):Row {
-  const selection=desktopSelection.safeParse(args);
-  if (!selection.success) fail(422,'invalid_desktop_selection');
-  const id=selection.data.node_id??null;
-  const nodes=all(ctx.db,`SELECT node_id,coalesce(nullif(alias,''),node_name) name FROM nodes
-    WHERE owner_id=? AND revoked_at IS NULL AND (? IS NULL OR node_id=?)`,owner.owner_id,id,id);
-  return {nodes:nodes.map(n=>({...n,online:ctx.gateway.isOnline(n.node_id)}))};
 }
 
 /** Bind an owner-only handoff to a named computer. Asset choices stay in the local dialog. */

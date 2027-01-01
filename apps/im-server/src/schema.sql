@@ -1380,11 +1380,6 @@ CREATE TABLE IF NOT EXISTS pa_delegated_operations (
  UNIQUE(binding_id, request_key), UNIQUE(binding_id,source_id,operation,args_json)
 );
 
-CREATE TABLE IF NOT EXISTS pa_protected_invites (
- invite_id TEXT PRIMARY KEY REFERENCES auth_invite_codes(id) ON DELETE CASCADE,
- owner_user_id TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS pa_reconnect_attempts (
  binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
  agent_id TEXT NOT NULL, source_id TEXT NOT NULL, profile_version INTEGER NOT NULL,

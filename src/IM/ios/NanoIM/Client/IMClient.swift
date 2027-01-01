@@ -240,25 +240,6 @@ actor IMClient {
         return try await send("/im/v1/company/members/\(encodedID)/password-reset-link", body: SettingsActionBody())
     }
 
-    func protectedInvites() async throws -> [IMProtectedInvite] {
-        let reply: IMProtectedInviteList = try await get("/im/v1/company/protected-invites")
-        return reply.invites
-    }
-
-    func claimPublishedInvite(ref: String) async throws -> String {
-        let reply: IMProtectedInviteClaim = try await send("/im/v1/team/invite-publications/\(ref.pathComponent)/claim", body: SettingsActionBody())
-        return reply.invite_url
-    }
-
-    func claimProtectedInvite(id: String) async throws -> String {
-        let reply: IMProtectedInviteClaim = try await send("/im/v1/company/protected-invites/\(id.pathComponent)/claim", body: SettingsActionBody())
-        return reply.invite_url
-    }
-
-    func revokeProtectedInvite(id: String) async throws -> IMProtectedInvite {
-        try await send("/im/v1/company/protected-invites/\(id.pathComponent)/revoke", body: SettingsActionBody())
-    }
-
     func companyInvites() async throws -> [IMInviteCodeItem] {
         let reply: IMInviteListReply = try await get("/im/v1/company/invites")
         return reply.invites

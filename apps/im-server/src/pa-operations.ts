@@ -3,7 +3,7 @@ import {soloGuide,planSolo,querySolo} from './pa-solo-operations.js';
 import {settingGuide,settingQueries,querySetting,planSetting} from './pa-settings-operations.js';
 import {planPublication} from './pa-publication.js';
 import {accountOperationGuide,accountQueries,queryAccountOperation,planAccountOperation} from './pa-account-operations.js';
-import {desktopOperationGuide,queryDesktopStatus,planDesktopOperation} from './pa-desktop-operations.js';
+import {desktopOperationGuide,planDesktopOperation} from './pa-desktop-operations.js';
 import {connectionQueries,connectionOperationGuide,planConnectionOperation,queryConnectionOperation,readConnectionReceipt} from './pa-connection-operations.js';
 import {planTaskDeletion} from './pa-task-deletion.js';
 import {adminOperationGuide,adminQueries,queryAdminOperation,planAdminOperation} from './pa-admin-operations.js';
@@ -138,24 +138,24 @@ export class PaOperations {
       const operations:Record<string,string>={...(this.ctx.soloMode&&owner.is_solo_owner?soloGuide:{}),...settingGuide,
         'account.usage_consent':'Read current statistics consent and availability. Only the user can change it.',...accountOperationGuide,
         'pa.incidents':'List visible security incidents and their status. No arguments. Decisions require the owner.',
-        'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List the owner’s registered nodes and connection status, optional node_id. Client preferences, app updates and local downloads stay on the client. Never use node.update for a desktop app update.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
+        'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
         'work.stop':'Explicit broad stop. First query work.active_turns and pass exactly {agent_id,session_id,turn_id} from the selected turn. Never substitute a replacement. Also pauses tasks in other chats. Never use for a single-turn interruption.',
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',
         'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause tasks. Report only verified outcomes. This receipt cannot tell whether a worker or queued input exists or what happened to it.'};
       const tools=JSON.parse(one(this.db,'SELECT tool_allowlist_json FROM agent_profiles WHERE agent_id=?',b.agent_id)!.tool_allowlist_json);
       // Both send identities are fixed Global PA tools. The original disclosure path checks scope.
-      operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';
+      operations['message.send']='For a consequential commitment or new disclosure to others. Pass {conversation_id,text,as_owner?,attachments?,in_thread_of?}. Use a known chat. Requires review and an owner card.';
       if(!owner.is_company_admin)delete operations['account.update_policies'];
       if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.')||key.startsWith('solo.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
       if(tools.includes('task_graph'))Object.assign(operations,taskQueries);
-      if(tools.includes('task_graph'))operations['task.delete']='For private or shared tasks use this operation with graph_id, optional node_id, base_revision. The owner can delegate deletion of their own task in a writable chat even if the PA did not create it. Owner card and shared disclosure review are automatic.';
+      if(tools.includes('task_graph'))operations['task.delete']='Use task_graph for your own private tasks. For shared tasks or deletion on behalf of the owner use this operation with graph_id, optional node_id, base_revision. The owner can delegate deletion of their own task in a writable chat even if the PA did not create it. Owner card and shared disclosure review are automatic.';
       if(tools.includes('agent_creation')){
         operations['agent.create']=createAgentGuide;
       }
       if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
-      return {operations:operation?{[operation]:operations[operation]}:operations,queries:[...Object.keys(taskQueries),'account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
+      return {operations:operation?{[operation]:operations[operation]}:operations,queries:[...Object.keys(taskQueries),'account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
     }
     if(input.action==='query'){
       if(Object.hasOwn(taskQueries,operation)){
@@ -186,10 +186,6 @@ export class PaOperations {
         return result;
       }
       if(accountQueries.includes(operation))return queryAccountOperation(this.ctx,owner,operation,args,allowed);
-      if(operation==='desktop.status'){
-        requirePaTool(this.pa,b,'node_management');
-        return queryDesktopStatus(this.ctx,owner,args);
-      }
       if(connectionQueries.includes(operation)){
         const result=await queryConnectionOperation(this.pa,b,owner,operation,args);
         this.actor(b,input.lifecycle_revision);
@@ -420,13 +416,17 @@ export class PaOperations {
         this.pa.wake(b);
         return row;
       }
-      const result=plan.executeAsync?await plan.executeAsync(check):plan.execute!();
-      const pending=result.status==='pending'||result.status==='unknown';
-      const saved=this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
-        ...(result.conversation_id&&!['chat.delete','chat.leave'].includes(row.operation)?{result_conversation_id:result.conversation_id}:{}),
-        ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
-      if(row.operation==='agent.delete'&&pending)this.pa.settleAgentDeletion(result.agent_id);
-      return row.operation==='agent.delete'?this.record(b,row.id):saved;
+      const finish=(result:Row)=>{
+        const pending=result.status==='pending'||result.status==='unknown';
+        const saved=this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
+          ...(result.conversation_id&&!['chat.delete','chat.leave'].includes(row.operation)?{result_conversation_id:result.conversation_id}:{}),
+          ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
+        if(row.operation==='agent.delete'&&pending)this.pa.settleAgentDeletion(result.agent_id);
+        return row.operation==='agent.delete'?this.record(b,row.id):saved;
+      };
+      // Do not leave an active invite without a receipt if saving the reply fails.
+      if(row.operation==='team.invite')return transaction(this.db,()=>finish(plan.execute!()));
+      return finish(plan.executeAsync?await plan.executeAsync(check):plan.execute!());
     }catch(err){
       if(this.record(b,row.id).revision!==row.revision)throw err;
       const detail=(err as {detail?:Row})?.detail;

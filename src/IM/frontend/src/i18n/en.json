@@ -4147,10 +4147,6 @@
     "saved": "Saved"
   },
   "teamJoin": {
-    "claimTitle": "Claim team invitation",
-    "claimHint": "Only the original recipient can claim this invitation. Anyone with the copied link can join without approval.",
-    "claimError": "Check your account, invitation status and clipboard permissions.",
-    "claim": "Claim and copy",
     "loadingTitle": "Checking how to join",
     "loadingHint": "Loading this crew’s joining options.",
     "invitedTitle": "Join {{name}}",

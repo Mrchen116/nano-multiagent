@@ -4121,10 +4121,6 @@
     "saved": "已保存"
   },
   "teamJoin": {
-    "claimTitle": "领取团队邀请",
-    "claimHint": "只有原收件人可以领取。持有复制链接的人可以免审批加入团队。",
-    "claimError": "请检查当前账号、邀请是否有效及剪贴板权限。",
-    "claim": "领取并复制",
     "loadingTitle": "正在确认加入方式",
     "loadingHint": "请稍候，正在读取团队信息。",
     "invitedTitle": "加入 {{name}}",

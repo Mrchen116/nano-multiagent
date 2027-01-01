@@ -6,7 +6,6 @@
  */
 
 export type InAppImRouteKind =
-  | "invitation"
   | "chat_list"
   | "chat_conversation"
   | "tasks_list"
@@ -223,8 +222,6 @@ function matchMainAppPath(
 
   if (parts.length === 1) {
     switch (parts[0]) {
-      case "join":
-        return searchParams.get("invitation_ref") ? {kind:"invitation"} : null;
       case "chat":
         return { kind: "chat_list" };
       case "tasks":
@@ -455,8 +452,6 @@ export function formatFriendlyInAppLink(
   t: (key: string, params?: Record<string, string>) => string,
 ): FriendlyInAppLinkPresentation {
   switch (route.kind) {
-    case "invitation":
-      return {label:t("teamJoin.claimTitle"), icon:"users", isEntityName:false};
     case "chat_list":
       return { label: t("chat.inAppLinks.chatList"), icon: "message-square", isEntityName: false };
     case "chat_conversation": {

@@ -239,7 +239,6 @@ extension IMHTTPRoute {
         .init("/im/v1/auth/solo-access-policy", ["PUT": .json]),
         .init("/im/v1/auth/solo-bootstrap", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .json]),
-        .init("/im/v1/company/protected-invites", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/company/join", ["POST": .json]),
         .init("/im/v1/company/members", ["GET": .none, "HEAD": .none]),
@@ -294,9 +293,6 @@ extension IMHTTPRoute {
         .init("/im/v1/personal-agent/incidents/:id", ["POST": .json]),
         .init("/im/v1/auth/oauth/:provider/callback", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/oauth/:provider/start", ["GET": .none, "HEAD": .none]),
-        .init("/im/v1/team/invite-publications/:proposal_ref/claim", ["POST": .json]),
-        .init("/im/v1/company/protected-invites/:invite_id/claim", ["POST": .json]),
-        .init("/im/v1/company/protected-invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
@@ -628,10 +624,6 @@ extension IMNativeOperation {
     static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
     static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
     static let identityCreateMemberResetLink = Self("identity.createMemberResetLink", "POST", "/im/v1/company/members/:user_id/password-reset-link")
-    static let identityClaimPublishedInvite = Self("identity.claimPublishedInvite", "POST", "/im/v1/team/invite-publications/:proposal_ref/claim")
-    static let identityProtectedInvites = Self("identity.protectedInvites", "GET", "/im/v1/company/protected-invites")
-    static let identityClaimProtectedInvite = Self("identity.claimProtectedInvite", "POST", "/im/v1/company/protected-invites/:invite_id/claim")
-    static let identityRevokeProtectedInvite = Self("identity.revokeProtectedInvite", "POST", "/im/v1/company/protected-invites/:invite_id/revoke")
     static let identityInvites = Self("identity.invites", "GET", "/im/v1/company/invites")
     static let identityCreateInvite = Self("identity.createInvite", "POST", "/im/v1/company/invites")
     static let identityRevokeInvite = Self("identity.revokeInvite", "POST", "/im/v1/company/invites/:invite_id/revoke")

@@ -169,12 +169,15 @@ it('checks the operation-specific PA, task and query results against the registe
     expect(await task('activity',{conversation_id:room.body.id})).toMatchObject({items:expect.any(Array)});
     const update=await task('apply',{graph_id:graph.graph_id,base_revision:graph.revision,request_key:'update',change_note:'Rename the test task',operations:[{op:'update_task',node_id:graph.root_node_id,patch:{title:'Edited task'}}]});
     expect(update.changed_ids).toContain(graph.root_node_id);
-    const deletion={graph_id:graph.graph_id,base_revision:update.revision,request_key:'delete'};
+    expect(await task('delete',{graph_id:graph.graph_id,base_revision:update.revision,request_key:'delete'})).toMatchObject({deleted:true});
+    const human=await center.http('POST','/im/v1/task-graphs',{title:'Owner task',mode:'dag',conversation_id:room.body.id,request_key:'human-task'},center.tokens.alice);
+    expect(human.status).toBe(200);
+    const deletion={graph_id:human.body.graph_id,base_revision:human.body.revision,request_key:'delete-human'};
     expect((await relay.request('task_graph.command',{...args,action:'delete',args:deletion})).payload.ok).toBe(false);
-    const source=await center.http('POST','/im/v1/conversations/'+room.body.id+'/messages',{sender_user_id:'alice',content:'Delete Edited task.'},center.tokens.alice);
+    const source=await center.http('POST','/im/v1/conversations/'+room.body.id+'/messages',{sender_user_id:'alice',content:'Delete Owner task.'},center.tokens.alice);
     const deleteCard=await call('pa.action.prepare',{request_key:'wire-delete',task:{action:'delete',arguments:deletion,source_message_id:source.body.id}});
     expect(deleteCard.state).toBe('pending_approval');
-    expect(await task('get',{graph_id:graph.graph_id,view:'all'})).toMatchObject({revision:update.revision});
+    expect(await task('get',{graph_id:human.body.graph_id,view:'all'})).toMatchObject({revision:human.body.revision});
     const approval=await center.http('POST','/im/v1/pa/operations/'+deleteCard.operation_ref+'/decision',{decision:'confirm',revision:1},center.tokens.alice);
     expect(approval.body).toMatchObject({status:'completed'});
     const deleted=await call('pa.operation',{action:'status',operation_ref:deleteCard.operation_ref});

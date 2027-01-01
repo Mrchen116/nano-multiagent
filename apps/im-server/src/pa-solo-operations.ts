@@ -6,7 +6,7 @@ import type {OperationPlan} from './pa-operations.js';
 export const soloGuide={
   'solo.devices':'List paired devices and client sessions. Use the exact device_id, distinguish by type, name and last access. No arguments.',
   'solo.revoke_device':'Revoke one paired device by device_id, after approval. Never revoke the main host.',
-  'solo.hosting':'Check whether Solo team hosting and invitation are active. No arguments. No credentials returned.',
+  'solo.hosting':'Read the owner’s Solo team invitation (invite_code, invite_url). No arguments. If the URL is absent, do not invent one. Never use a device pairing code.',
   'solo.update_hosting':'Set invite_enabled (boolean) or rotate_invite (true) on the existing host. Owner approval required. Never distribute an invite automatically.',
 };
 
@@ -33,7 +33,7 @@ const ref=(id:string)=>id.startsWith('client:')?'client:'+digest(id):id;
 
 export function querySolo(ctx:ImContext,owner:User,op:string,args:Row){
   if(Object.keys(args).length)fail(422,'unexpected_arguments');
-  if(op==='solo.hosting')return hosting(ctx,owner);
+  if(op==='solo.hosting')return ctx.identity.getSoloTeamHosting(owner);
   const devices=ctx.identity.listSoloDevices(owner);
   return {items:devices.items.map(d=>({...d,device_id:ref(d.device_id)}))};
 }
@@ -63,7 +63,6 @@ export function planSolo(ctx:ImContext,owner:User,op:string,args:Row):OperationP
     summary:ctx.identity.teamSettings().name,requiresConfirmation:true,
     impact:enable?'持有邀请的人可加入本机团队。邀请长期有效、不限次数。更换后原邀请失效。':'原邀请将失效，已经加入的人不会被移除。',
     details:[],snapshot:before,execute:()=>{
-      updateHosting(ctx,owner,args);
-      return {...hosting(ctx,owner),impact:'邀请设置已更新。可在本机团队设置中核对。'};
+      return {...updateHosting(ctx,owner,args),impact:'邀请设置已更新。可在本机团队设置中核对。'};
     }};
 }

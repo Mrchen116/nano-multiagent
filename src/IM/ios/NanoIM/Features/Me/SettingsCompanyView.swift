@@ -7,8 +7,6 @@ struct SettingsCompanyView: View {
     let onAccountUpdated: @MainActor () -> Void
     @State private var members: [SettingsMember] = []
     @State private var invites: [IMInviteCodeItem] = []
-    @State private var protectedInvites: [IMProtectedInvite] = []
-    @State private var protectedRevokeTarget: IMProtectedInvite?
     @State private var cursor: String?
     @State private var loaded = false
     @State private var loading = false
@@ -54,7 +52,6 @@ struct SettingsCompanyView: View {
                     }
                 }
                 inviteSection
-                if !protectedInvites.isEmpty { protectedSection }
 
                 Text(L("批准后成员可使用团队功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants team access. Suspension immediately revokes the member’s clients and devices while retaining history and settings."))
                     .font(.caption)
@@ -156,14 +153,6 @@ struct SettingsCompanyView: View {
             Button(L("取消", "Cancel"), role: .cancel) { suspendTarget = nil }
         } message: { target in
             Text(L("停用 \(target.name) 将撤销其登录与 \(target.node_count) 台设备、\(target.agent_count) 个 Agent 的接入。历史和配置会保留；设备不会关机或转交他人。", "Suspending \(target.name) revokes account access and access for \(target.node_count) devices and \(target.agent_count) agents. History and settings are retained. Devices are not shut down or transferred."))
-        }
-        .confirmationDialog(L("撤销这份邀请？", "Revoke this invite?"), isPresented: Binding(
-            get: { protectedRevokeTarget != nil }, set: { if !$0 { protectedRevokeTarget = nil } }
-        ), titleVisibility: .visible, presenting: protectedRevokeTarget) { invite in
-            Button(L("撤销", "Revoke"), role: .destructive) { Task { await handleProtected(invite, claim: false) } }
-            Button(L("取消", "Cancel"), role: .cancel) {}
-        } message: { invite in
-            Text(invite.note.isEmpty ? formatInviteExpiry(invite.created_at) : invite.note)
         }
         .confirmationDialog(L("撤销此注册邀请码？", "Revoke this invite code?"), isPresented: Binding(get: { revokeTarget != nil }, set: { if !$0 { revokeTarget = nil } }), titleVisibility: .visible, presenting: revokeTarget) { invite in
             Button(L("确认撤销", "Confirm revoke"), role: .destructive) {
@@ -294,9 +283,6 @@ struct SettingsCompanyView: View {
         defer { invitesLoading = false }
         do {
             invites = try await client.companyInvites()
-            protectedInvites = try await client.protectedInvites()
-        } catch let error as APIError where error.status == 404 {
-            protectedInvites = []
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
 
@@ -323,52 +309,6 @@ struct SettingsCompanyView: View {
             resetLinkCopied = false
             generatedReset = (member, reply)
         } catch is CancellationError {} catch { self.error = settingsError(error) }
-    }
-
-    private var protectedSection: some View {
-        CrewdenSection(L("个人助手创建的邀请", "Invitations created by personal assistants")) {
-            Text(L("只有发起人能领取链接，团队管理员均可撤销。", "Only the requester can copy a link. Any team administrator can revoke it."))
-                .font(.caption).foregroundStyle(NanoTheme.muted).padding(12)
-            ForEach(protectedInvites) { invite in
-                CrewdenDivider()
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(invite.note.isEmpty ? formatInviteExpiry(invite.created_at) : invite.note).font(.subheadline.weight(.semibold))
-                    let usage = "\(invite.use_count) / " + (invite.max_uses.map(String.init) ?? "∞")
-                    let expiry = invite.expires_at.map { L("到期 ", "Expires ") + formatInviteExpiry($0) } ?? L("长期有效", "Never expires")
-                    Text(inviteStatusLabel(invite.status) + " · " + usage + " · " + expiry)
-                        .font(.caption).foregroundStyle(NanoTheme.muted)
-                    if invite.status == "active" {
-                        if invite.can_claim {
-                            Button(L("领取并复制", "Claim and copy")) { Task { await handleProtected(invite, claim: true) } }
-                                .buttonStyle(.crewdenPrimaryFull)
-                        }
-                        Button(L("撤销", "Revoke")) { protectedRevokeTarget = invite }
-                            .buttonStyle(.crewdenDestructiveFull)
-                    }
-                }.padding(12).disabled(changing)
-            }
-        }
-    }
-
-    @MainActor private func handleProtected(_ invite: IMProtectedInvite, claim: Bool) async {
-        guard user.canManageTeam, !changing else { return }
-        changing = true; error = nil; feedback = nil
-        defer { changing = false }
-        do {
-            if claim {
-                let link = try await client.claimProtectedInvite(id: invite.id)
-                try Task.checkCancellation()
-                UIPasteboard.general.string = link
-                feedback = L("已复制邀请链接。", "Invite link copied.")
-            } else {
-                let updated = try await client.revokeProtectedInvite(id: invite.id)
-                if let index = protectedInvites.firstIndex(where: { $0.id == updated.id }) { protectedInvites[index] = updated }
-                feedback = L("邀请已撤销。", "Invitation revoked.")
-            }
-        } catch is CancellationError {} catch {
-            self.error = settingsError(error)
-            await loadInvites()
-        }
     }
 
     private var activeInvites: [IMInviteCodeItem] {

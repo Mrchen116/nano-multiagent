@@ -7,7 +7,7 @@ import type { InviteCodeItem } from "@nano/product-contracts/im-identity-http";
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { copyText } from "../../../clipboard";
-import { claimProtectedInvite, createInvite, listInvites, listProtectedInvites, revokeInvite, revokeProtectedInvite } from "../../auth/auth-api";
+import { createInvite, listInvites, revokeInvite } from "../../auth/auth-api";
 import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "../../auth/use-auth-config";
 
 function isLoopbackInviteUrl(rawUrl: string): boolean {
@@ -47,7 +47,7 @@ function formatExpiryMeta(expiresAt: string | null, zh: boolean): string {
   return zh ? `${Math.max(1, hours)} 小时内有效` : `Expires in ${Math.max(1, hours)}h`;
 }
 
-function formatUsageMeta(item: Pick<InviteCodeItem,"max_uses"|"use_count">, zh: boolean): string {
+function formatUsageMeta(item: InviteCodeItem, zh: boolean): string {
   if (item.max_uses != null) {
     return zh
       ? `已加入 ${item.use_count}/${item.max_uses} 人`
@@ -85,34 +85,6 @@ export function CompanyInvitesCard() {
     queryFn: listInvites,
     retry: false,
   });
-
-  const protectedQuery = useQuery({
-    queryKey: ["company", "protected-invites"],
-    queryFn: listProtectedInvites,
-    retry: false,
-  });
-
-  // Only metadata belongs in the query cache. Keep a claimed link local to this explicit gesture.
-  const [protectedBusy, setProtectedBusy] = useState(false);
-  async function handleProtected(id: string, action: "claim" | "revoke") {
-    setProtectedBusy(true);
-    setError(null);
-    try {
-      if (action === "claim") {
-        const { invite_url } = await claimProtectedInvite(id);
-        if (!await copyInviteText(id, invite_url, true)) {
-          setError(text("未能复制，请检查剪贴板权限或网络设置。", "Check clipboard permissions or network settings and try again."));
-        }
-      } else {
-        await revokeProtectedInvite(id);
-      }
-    } catch {
-      setError(text("邀请状态或权限已改变，请核对最新列表。", "Check the latest invitation status and your access."));
-    } finally {
-      await protectedQuery.refetch();
-      setProtectedBusy(false);
-    }
-  }
 
   function markCopied(key: string) {
     setCopiedKey(key);
@@ -469,34 +441,6 @@ export function CompanyInvitesCard() {
             </div>
           </div>
         </form>
-      )}
-
-      {!!protectedQuery.data?.invites.length && (
-        <section className="company-invite-extra-list">
-          <h3 className="px-6 pt-4 text-[14px] font-semibold">{text("个人助手创建的邀请", "Invitations created by personal assistants")}</h3>
-          <p className="px-6 pt-1 text-[12px] text-im-text-muted">{text("只有发起人能领取链接，团队管理员均可撤销。", "Only the requester can copy a link. Any team administrator can revoke it.")}</p>
-          {protectedQuery.data.invites.map(item =>
-            <div key={item.id} className="company-invite-extra-row flex-wrap">
-              <div className="min-w-0 [overflow-wrap:anywhere]">
-                <strong>{item.note || new Date(item.created_at).toLocaleString(zh ? "zh" : "en")}</strong>
-                <div className="text-[12px] text-im-text-muted">
-                  {item.status === "revoked" ? text("已撤销", "Revoked")
-                    : item.status === "exhausted" ? text("已用完", "Exhausted")
-                      : item.status === "expired" ? text("已到期", "Expired") : text("可用", "Active")}
-                  {" · "}{formatUsageMeta(item, zh)}{" · "}
-                  {item.expires_at ? text("到期 ", "Expires ") + new Date(item.expires_at).toLocaleString(zh ? "zh" : "en") : text("长期有效", "Never expires")}
-                </div>
-              </div>
-              {item.status === "active" && <div className="flex flex-wrap items-center gap-2">
-                {item.can_claim && <button type="button" className="company-action" disabled={protectedBusy}
-                  onClick={() => void handleProtected(item.id, "claim")}>
-                  {copiedKey === item.id ? t("auth.common.copied") : text("领取并复制", "Claim and copy")}
-                </button>}
-                <button type="button" disabled={protectedBusy} className="company-action company-action--suspend"
-                  onClick={() => void handleProtected(item.id, "revoke")}>{text("撤销", "Revoke")}</button>
-              </div>}
-            </div>)}
-        </section>
       )}
 
       {extraActiveInvites.length > 0 && (

@@ -22,14 +22,14 @@ function fixture() {
   return {...f,ask,query,confirm,owner,operations};
 }
 
-it('queries only visible administration metadata and rechecks the owner’s current role',async()=>{
+it('queries the administrator’s full invite list and rechecks the owner’s current role',async()=>{
   const f=fixture();
   const {ctx}=f;
   const invite=ctx.identity.createInvite('u1',{},ctx.publicUrl);
   expect(await f.query('team.overview')).toMatchObject({active_member_count:2});
   expect(await f.query('team.storage')).toHaveProperty('service.limit_bytes');
   expect(await f.query('team.usage')).toEqual({available:false});
-  expect(JSON.stringify(await f.query('team.invites'))).not.toContain(invite.code);
+  expect(await f.query('team.invites')).toMatchObject({invites:[invite]});
   expect(await f.query('team.members',{status:'active'})).toMatchObject({members:[{username:'alice'},{username:'bob'}]});
   f.db.prepare("UPDATE users SET is_company_admin=0 WHERE id='u1'").run();
   await expect(f.query('team.members')).rejects.toBeDefined();
@@ -55,34 +55,56 @@ it('applies only requested fields and freezes an entire mixed change until owner
   await expect(f.ask('team.settings',{name:'Mixed',secret:'no'})).rejects.toBeDefined();
 });
 
-it('requires a duration and max uses, and protects the original invitation independently of the PA',async()=>{
+it('returns the same code and URL as member settings, including on recovery, and uses normal revocation',async()=>{
   const f=fixture();
-  const {identity}=f.ctx;
+  const {identity,publicUrl}=f.ctx;
+  const args={expires_in_hours:168,max_uses:2,note:'QA'};
+  const short=await f.ask('team.invite',args);
+  const replay=await f.ask('team.invite',args);
+  const [invite]=identity.listInvites(publicUrl);
+  expect(invite?.code).toBeTruthy();
+  expect(new URL(invite!.invite_url).searchParams.get('invite')).toBe(invite!.code);
+  expect(short).toMatchObject({status:'completed',result:{invite}});
+  expect(replay).toEqual(short);
+  expect((await f.query('team.invites')).invites).toEqual([invite]);
+  for (const [patch,status] of [['use_count=2','exhausted'],['use_count=0,expires_at=1','expired']]) {
+    identity.run('UPDATE auth_invite_codes SET '+patch+' WHERE id=?',invite!.id);
+    expect(await f.query('team.invites',{status})).toMatchObject({invites:[{id:invite!.id,status}]});
+  }
+  identity.run('UPDATE auth_invite_codes SET expires_at=NULL WHERE id=?',invite!.id);
+  expect((await f.ask('team.revoke_invite',{invite_id:invite!.id})).status).toBe('completed');
+  expect(identity.listInvites(publicUrl)).toMatchObject([{id:invite!.id,status:'revoked'}]);
+});
+
+it('rolls back the invitation if its success receipt cannot be saved',async()=>{
+  const f=fixture();
+  f.db.exec(`CREATE TRIGGER reject_receipt BEFORE UPDATE OF status ON pa_delegated_operations
+    WHEN new.status='completed' BEGIN SELECT raise(ABORT,'receipt_write_failed'); END;`);
+  await expect(f.ask('team.invite',{expires_in_hours:24,max_uses:1})).rejects.toThrow('receipt_write_failed');
+  expect(f.ctx.identity.listInvites(f.ctx.publicUrl)).toHaveLength(0);
+});
+
+it('requires a decision for extended, permanent or unlimited invitations and rechecks access',async()=>{
+  const f=fixture();
+  const {identity,publicUrl}=f.ctx;
   await expect(f.ask('team.invite',{expires_in_hours:2})).rejects.toBeDefined();
-  for (const args of [{expires_in_hours:169,max_uses:1},{expires_in_hours:1,max_uses:null}]) {
-    expect((await f.ask('team.invite',args)).status).toBe('pending');
+  for (const args of [{expires_in_hours:169,max_uses:1},{expires_in_hours:1,max_uses:null},{expires_in_hours:null,max_uses:5}]) {
+    const action=await f.ask('team.invite',args);
+    expect(action.status).toBe('pending');
+    const count=identity.listInvites(publicUrl).length;
+    const before=new Set(identity.listInvites(publicUrl).map(i=>i.id));
+    const done=await f.confirm(action.operation_ref);
+    expect(identity.listInvites(publicUrl)).toHaveLength(count+1);
+    const invite=identity.listInvites(publicUrl).find(i=>!before.has(i.id))!;
+    expect(done.impact).toContain(invite.code);
+    expect(done.impact).toContain(invite.invite_url);
   }
-  expect(identity.protectedInvites('u1')).toHaveLength(0);
-  const short=await f.ask('team.invite',{expires_in_hours:168,max_uses:2,note:'QA'});
-  expect(short.status).toBe('completed');
-  const [created]=identity.protectedInvites('u1');
-  const code=identity.get("SELECT code FROM auth_invite_codes WHERE id=?",created!.id)!.code;
-  expect(JSON.stringify(short)).not.toContain(code);
-  expect(JSON.stringify(await f.query('team.invites'))).not.toContain(code);
-  expect(identity.listInvites(f.ctx.publicUrl)).toHaveLength(0);
-  expect(identity.claimProtectedInvite('u1',created!.id,f.ctx.publicUrl).invite_url).toContain(code);
-  expect(()=>identity.claimProtectedInvite('u2',created!.id,f.ctx.publicUrl)).toThrow();
-  for (const patch of ['use_count=2','use_count=0,expires_at=1']) {
-    identity.run('UPDATE auth_invite_codes SET '+patch+' WHERE id=?',created!.id);
-    expect(()=>identity.claimProtectedInvite('u1',created!.id,f.ctx.publicUrl)).toThrow();
-  }
-  identity.run("UPDATE auth_invite_codes SET expires_at=NULL WHERE id=?",created!.id);
-  const revoke=await f.ask('team.revoke_invite',{invite_id:created!.id});
-  expect(revoke.status).toBe('completed');
-  expect(JSON.stringify(revoke)).not.toContain(code);
-  identity.run("DELETE FROM pa_policies WHERE binding_id='binding'");
-  identity.run("DELETE FROM personal_agent_bindings WHERE binding_id='binding'");
-  expect(identity.listInvites(f.ctx.publicUrl)).toHaveLength(0);
+  const privateRequest=await f.ask('team.invite',{expires_in_hours:null,max_uses:2,show_in_chat:false});
+  const receipt=await f.confirm(privateRequest.operation_ref);
+  expect(receipt.status).toBe('completed');
+  expect(receipt.impact).not.toContain('invite=');
+  f.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
+  await expect(f.query('team.invites')).rejects.toBeDefined();
 });
 
 it('shows actual suspension consequences and revokes access once after approval', async()=>{
@@ -199,7 +221,7 @@ it('retires an invitation when the owner loses admin rights and never revives th
   expect(card).toMatchObject({status:'stale',actions:[],details:[],impact:expect.stringContaining('管理员权限')});
   f.db.exec("UPDATE users SET is_company_admin=1 WHERE id='u1'");
   await expect(f.confirm(operation_ref)).rejects.toMatchObject({statusCode:409});
-  expect(f.db.prepare('SELECT count(*) n FROM pa_protected_invites').get()).toEqual({n:0});
+  expect(f.db.prepare('SELECT count(*) n FROM auth_invite_codes').get()).toEqual({n:0});
 });
 
 it('retires the same pending admin card when the first request after demotion is PA cancellation',async()=>{

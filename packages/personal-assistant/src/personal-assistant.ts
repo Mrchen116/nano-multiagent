@@ -482,7 +482,7 @@ export class PersonalAssistant {
         const body=args.args as Data;
         if(!args.request_key||!args.source_message_id||typeof body?.conversation_id!=='string'||typeof body.text!=='string'||
            (body.as_owner!==undefined&&typeof body.as_owner!=='boolean')||
-           Object.keys(body).some(k=>!['conversation_id','text','as_owner','attachments','in_thread_of','invite_id'].includes(k)))
+           Object.keys(body).some(k=>!['conversation_id','text','as_owner','attachments','in_thread_of'].includes(k)))
           throw new Error('Provide a single concrete message with its original instruction and stable key');
         const target=this.options.store.canonicalConversation(config.agentId,body.conversation_id.replace(/^conversation:/,''));
         const destination=this.options.deliveryHost?.approvalDestination?.(config.agentId,target);
@@ -491,7 +491,7 @@ export class PersonalAssistant {
         const proposal=await this.request(config,'pa.action.prepare',{
           conversation_id,transport:destination?.transport,request_key:args.request_key,owner_card_source:args.source_message_id,
           representation:body.as_owner?'owner':'self',content:body.text,in_thread_of:body.in_thread_of,
-          attachments:body.attachments,invite_id:body.invite_id,lifecycle_revision:call.lifecycle_revision,
+          attachments:body.attachments,lifecycle_revision:call.lifecycle_revision,
         });
         if(proposal.state==='pending_approval')return {status:proposal.status,operation_ref:proposal.operation_ref};
         if(!proposal.proposal_ref||proposal.state!=='prepared')throw new Error('No fresh delivery proposal. Check the original request status.');

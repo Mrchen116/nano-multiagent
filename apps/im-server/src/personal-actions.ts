@@ -1,4 +1,4 @@
-import {freezeInvite,renderInvite} from './pa-invite-publication.js';
+import {taskRemovalScope} from './task-removal.js';
 import {publicationResult,requirePublicationDecision} from './pa-publication.js';
 import {PaOperations} from './pa-operations.js';
 import { assertThreadQuote, threadRootOrFail } from './threads.js';
@@ -254,7 +254,6 @@ export class PersonalActions {
     requireLifecycle(this.db,b.agent_id,evidence.lifecycle_revision);
     const frozen=JSON.parse(op.payload_json);
     this.destination(b,op.conversation_id,frozen);
-    if(frozen.invite)renderInvite(this.pa,b,frozen.invite,frozen.content,!!frozen.transport,op.operation_id);
     const profile=one(this.db,'SELECT profile_version FROM agent_profiles WHERE agent_id=?',b.agent_id);
     if(profile?.profile_version!==evidence.agent_profile_version)fail(409,'capability_policy_changed');
     const checkedAttachments=this.attachments(b,op.conversation_id,frozen.attachments,frozen.content+(frozen.interactive?.source??''),frozen.attachment_snapshots);
@@ -403,11 +402,6 @@ export class PersonalActions {
     }
     if (args.incident_ref && (interactive || args.attachments?.length || args.task || taskCards?.length)) fail(403, 'invalid_security_notice');
     const attachments = this.attachments(b, destination, args.attachments ?? [], args.content + (interactive?.source ?? ''), images, options);
-    const invite=args.invite_id?freezeInvite(this.pa,b,args.invite_id):undefined;
-    if(invite){
-      if(!args.owner_card_source||/https?:\/\/|\{\{crewden_invite\}\}/i.test(args.content))fail(422,'invitation_reference_required');
-      renderInvite(this.pa,b,invite,args.content+'\n{{crewden_invite}}',!!args.transport,'preview');
-    }
     const securityNotice = args.incident_ref ? this.securityNotice(b, args.incident_ref, destination, args.content) : undefined;
     const previous = one(this.db, 'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?', b.binding_id, args.request_key);
     const oldPayload = previous ? JSON.parse(previous.payload_json) : undefined;
@@ -434,8 +428,7 @@ export class PersonalActions {
       ...(replyTo ? {reply_to: replyTo} : {}),
       ...(args.owner_card_source?{owner_card_source:args.owner_card_source}:{}),
       representation: args.representation ?? 'self',
-      content: invite?args.content+'\n{{crewden_invite}}':args.content,
-      ...(invite?{invite}:{}),
+      content: args.content,
       attachments: attachments.items,
       attachment_snapshots: attachments.snapshots,
       ...(taskCards?.length ? {task_cards: taskCards, task_card_summaries: summaries} : {}),
@@ -630,10 +623,13 @@ export class PersonalActions {
     }
     if(args.task?.action==='delete'){
       const destination=this.resolveTaskDestination(b,args.task);
-      if(this.pa.pureOwnerPrivateDestination(b,destination))
-        return this.deleteProposal(b,args.task,args.request_key,args.lifecycle_revision);
+      if(this.pa.pureOwnerPrivateDestination(b,destination)){
+        const {graph_id,node_id}=args.task.arguments;
+        const graph=one(this.db,'SELECT document_json FROM task_graphs WHERE graph_id=?',graph_id)!;
+        if(!taskRemovalScope(JSON.parse(graph.document_json),node_id,b.agent_id).own)
+          return this.deleteProposal(b,args.task,args.request_key,args.lifecycle_revision);
+      }
     }
-    if(args.invite_id&&!args.owner_card_source)fail(403,'owner_card_required');
     if(args.owner_card_source){
       this.pa.ownerMessage(b,args.owner_card_source);
       if(args.task||args.incident_ref||args.interactive||args.task_cards||args.reply_to_message_id||this.pa.pureOwnerPrivateDestination(b,args.conversation_id))fail(422,'unsupported_publication');
@@ -739,11 +735,6 @@ export class PersonalActions {
       if(op.state!=='allowed'||!op.verdict_ref||op.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
       const payload=JSON.parse(op.payload_json);
       if(payload.owner_card_source)requirePublicationDecision(this.pa,b,op,args.decision_ref);
-      if(payload.invite){
-        const rendered=renderInvite(this.pa,b,payload.invite,payload.content,!!payload.transport,op.operation_id);
-        if(payload.transport)payload.delivery_content=rendered;
-        else payload.content=rendered;
-      }
       if(payload.task) {
         const task=payload.task;
         if(task.action==='delete'&&!approval)fail(403,'owner_card_required');

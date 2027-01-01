@@ -10,11 +10,11 @@ export const adminQueries: readonly string[] = ['team.overview', 'team.members',
 export const adminOperationGuide: Record<string,string> = {
   'team.overview': '查询团队名称、欢迎简介、实际准入方式、人数和上限。无需参数。',
   'team.members': '查询成员、申请、角色、设备和助手数量。可传 status (active/pending/rejected/suspended)、cursor。重置登录链接由管理员本人在团队成员页领取。',
-  'team.invites': '查询邀请备注、期限和次数，不返回邀请码。可传 status (active/expired/exhausted/revoked)、cursor。',
+  'team.invites': '查询与成员页相同的邀请码、完整链接、备注、期限和次数。可传 status (active/expired/exhausted/revoked)、cursor。',
   'team.storage': '查询团队与成员存储容量及是否已满。无需参数。',
   'team.usage': '查可用的汇总统计，可传 days (30/90)、channel、platform、version。不可代替用户同意采集。',
   'team.settings': '仅传要修改的 name、welcome_note、public_application_enabled、open_join_enabled 或 open_join_max_members (可空)。扩大准入范围需本人确认。',
-  'team.invite': '仅交发起管理员本人领取。必传 expires_in_hours 和 max_uses (整数，明确长期或不限次数时对应项传 null)，可选 note。超过 7 天、长期、不限次数须确认。缺条件先问，不得代填或传目标收件人。',
+  'team.invite': '创建后默认在主人私聊直接给出邀请码、原始完整链接、期限和次数，遵循主人另有的交付要求。不要自动发给别人。必传 expires_in_hours 和 max_uses (整数，明确长期或不限次数时对应项传 null)，可选 note。主人明确要求不要在聊天展示时传 show_in_chat=false。超过 7 天、长期、不限次数须确认。缺条件先问，不得代填或传目标收件人。',
   'team.revoke_invite': '撤销指定邀请，传 invite_id。不会移除已加入者。',
   'team.approve': '通过单个申请，传 user_id，须本人点卡。',
   'team.reject': '拒绝单个申请，传 user_id，须本人点卡。',
@@ -33,11 +33,6 @@ function fields(args:Row, keys:string[]) {
   if (Object.keys(args).some(key => !keys.includes(key))) fail(422, 'invalid_arguments');
 }
 
-function inviteList(ctx:ImContext, actor:User) {
-  const ordinary = ctx.identity.listInvites('').map(({code, invite_url, ...metadata}) => ({...metadata, protected:false}));
-  return [...ordinary, ...ctx.identity.protectedInvites(actor.id).map(item => ({...item, protected:true}))];
-}
-
 /** Read only the administrator projections available to the requesting human. */
 export async function queryAdminOperation(ctx: ImContext, owner: User, operation: string, args: Row): Promise<Row> {
   const actor = admin(ctx, owner);
@@ -49,7 +44,7 @@ export async function queryAdminOperation(ctx: ImContext, owner: User, operation
   }
   if (operation === 'team.invites') {
     fields(args,['cursor','status']);
-    const rows = inviteList(ctx,actor).filter(item => (!args.status || item.status === args.status) && item.id > (args.cursor ?? ''))
+    const rows = ctx.identity.listInvites(teamOrigin(ctx)).filter(item => (!args.status || item.status === args.status) && item.id > (args.cursor ?? ''))
       .sort((a,b) => a.id < b.id ? -1 : 1);
     return {invites:rows.slice(0,50),next_cursor:rows.length > 50 ? rows[49]!.id : null};
   }
@@ -103,20 +98,27 @@ function settingsPlan(ctx:ImContext, actor:User, args:Row): OperationPlan {
 }
 
 function invitePlan(ctx:ImContext, actor:User, args:Row): OperationPlan {
-  const parsed=identityHttp.createInvite.body.strict().safeParse(args);
+  const {show_in_chat=true,...input}=args;
+  if(typeof show_in_chat!=='boolean')fail(422,'invalid_invite_delivery');
+  const parsed=identityHttp.createInvite.body.strict().safeParse(input);
   if (!parsed.success || parsed.data.expires_in_hours===undefined || parsed.data.max_uses===undefined) fail(422,'invite_duration_and_limit_required');
   const {expires_in_hours:hours,max_uses:uses,note}=parsed.data;
   const origin=teamOrigin(ctx);
   if (!origin || (ctx.soloMode && ['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname))) fail(409,'invite_share_origin_required');
   const name=ctx.identity.teamSettings().name;
   const summary=[name, note, hours===null?'长期有效':`${hours} 小时内有效`,uses===null?'不限次数':`限 ${uses} 次`].filter(Boolean).join(' · ');
-  return {title:'生成团队邀请',summary,impact:`持有邀请的人可跳过审批加入团队。仅你可在团队成员页领取链接，地址为 ${origin}。`,
-    details:[],confirm_label:'确认生成邀请',requiresConfirmation:hours===null || hours>168 || uses===null,
-    snapshot:{name,origin,input:parsed.data,role:ctx.identity.teamRole(actor)}, execute:()=>{
+  const requiresConfirmation=hours===null || hours>168 || uses===null;
+  return {title:'生成团队邀请',summary,impact:`持有邀请的人可跳过审批加入团队。团队管理员也可在成员页查看，地址为 ${origin}。`,
+    details:[],confirm_label:'确认生成邀请',requiresConfirmation,
+    snapshot:{name,origin,show_in_chat,input:parsed.data,role:ctx.identity.teamRole(actor)}, execute:()=>{
       admin(ctx,actor);
       if (teamOrigin(ctx)!==origin) fail(409,'invite_origin_changed');
-      const invite=ctx.identity.createProtectedInvite(actor.id,{note,maxUses:uses,expiresInHours:hours},origin);
-      return {invite,summary,impact:'已生成。请在团队成员页的「个人助手创建的邀请」中领取并复制。'};
+      const invite=ctx.identity.createInvite(actor.id,{note,maxUses:uses,expiresInHours:hours},origin);
+      // The original PA turn has ended when the owner confirms. Complete that same card.
+      const impact=requiresConfirmation && show_in_chat
+        ? `邀请码 ${invite.code} · 邀请链接 ${invite.invite_url}`
+        : '邀请已生成，团队成员管理页也可查看、复制和撤销。';
+      return {invite,summary,impact};
     }};
 }
 
@@ -128,13 +130,12 @@ export function planAdminOperation(ctx:ImContext, owner:User, operation:string, 
   if (operation==='team.invite') return invitePlan(ctx,actor,args);
   if (operation==='team.revoke_invite') {
     fields(args,['invite_id']);
-    const invite=inviteList(ctx,actor).find(item=>item.id===args.invite_id);
+    const invite=ctx.identity.listInvites(teamOrigin(ctx)).find(item=>item.id===args.invite_id);
     if (!invite) fail(404,'invite_not_found');
     return {title:'撤销团队邀请', summary:invite.note, impact:'已加入成员不受影响。', details:[], requiresConfirmation:false, snapshot:invite,
       execute:()=>{
         admin(ctx,actor);
-        if(invite.protected) identity.revokeProtectedInvite(actor.id,invite.id);
-        else identity.revokeInvite(invite.id,'');
+        identity.revokeInvite(invite.id,teamOrigin(ctx));
         return {invite_id:invite.id,status:'revoked',impact:'邀请已撤销，已加入的成员不受影响。'};
       }};
   }

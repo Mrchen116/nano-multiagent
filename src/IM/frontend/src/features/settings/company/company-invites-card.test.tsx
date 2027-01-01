@@ -39,36 +39,6 @@ describe("CompanyInvitesCard frictionless 1-click invite UX", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps delegated invitations out of default copy and only claims one on owner action", async () => {
-    const user = userEvent.setup();
-    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const url = "https://example.test/register?invite=sample";
-    const protectedPath = "/im/v1/company/protected-invites";
-    const invite = { id: "private", note: "Design", status: "active", can_claim: true, created_by: "u-admin",
-      max_uses: 2, use_count: 1, expires_at: null, revoked_at: null, created_at: "2026-12-01T00:00:00Z" };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const path = String(input);
-      if (path.endsWith(protectedPath)) return jsonRes(200, { invites: [
-        invite, { ...invite, id: "other", note: "Other", can_claim: false, created_by: "someone" },
-      ] });
-      if (path.endsWith(protectedPath + "/private/claim")) return jsonRes(200, {invite_url: url});
-      if (path.endsWith("/im/v1/company/invites")) return jsonRes(200, {invites: []});
-      return jsonRes(404, {});
-    });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}><MemoryRouter><CompanyInvitesCard /></MemoryRouter></QueryClientProvider>);
-    expect(await screen.findByText("Design")).toBeVisible();
-    expect(screen.getByText("Other")).toBeVisible();
-    expect(screen.getByTestId("company-invite-quick-create")).toBeVisible();
-    expect(copy).not.toHaveBeenCalled();
-    const buttons = screen.getAllByRole("button", {name: /领取并复制|Claim and copy/i});
-    expect(buttons).toHaveLength(1);
-    await user.click(buttons[0]!);
-    await waitFor(() => expect(copy).toHaveBeenCalledWith(url));
-    expect(document.body.textContent).not.toContain(url);
-    expect(JSON.stringify(client.getQueriesData({queryKey: ["company"]}))).not.toContain(url);
-  });
-
   it("generates an unlimited invite link and copies it in 1 click without showing any input form, and supports optional preset limits", async () => {
     const user = userEvent.setup();
     clipboardSpy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);

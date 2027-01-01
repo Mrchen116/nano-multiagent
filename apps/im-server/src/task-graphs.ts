@@ -1,3 +1,4 @@
+import {taskRemovalScope} from './task-removal.js';
 import { isOwnerInternalConversation } from './collaboration.js';
 import {query} from './context.js';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
@@ -1081,21 +1082,21 @@ export class TaskGraphService {
           { current_revision: doc.revision },
         );
       if (action === "delete") {
-        if(actorIsPersonalAgent && (!actor.approvedDeletion || !this.row(
-          "SELECT 1 FROM pa_delegated_operations d JOIN personal_agent_bindings b USING(binding_id) WHERE d.id=? AND b.agent_id=? AND d.operation='task.delete' AND d.status='running' AND d.source_id=? AND json_extract(d.args_json,'$.graph_id')=?",
-          actor.approvedDeletion,actor.id,actor.source_message_id??null,args.graph_id)))forbidden();
         const id = args.node_id ?? doc.root_node_id,
           node = graphNode(doc, id);
         if (!node) fail("invalid_arguments", "node_id is not in this graph");
         if (!this.canDelete(node, identity, user)) forbidden();
         doc = structuredClone(doc);
         doc.next_node_number ??= nextNodeNumber(doc.nodes);
-        const removed = new Set([id]);
-        let size;
-        do {
-          size = removed.size;
-          for (const n of doc.nodes) if (removed.has(n.container_id)) removed.add(n.id);
-        } while (removed.size !== size);
+        const {ids:removed,own}=taskRemovalScope(doc,id,actor.id);
+        if(actorIsPersonalAgent && !actor.approvedDeletion){
+          const pa=this.messaging.ctx.personal;
+          const binding=this.row("SELECT * FROM personal_agent_bindings WHERE agent_id=? AND status='active'",actor.id);
+          if(!own || !binding || !pa?.pureOwnerPrivateDestination(binding,doc.conversation_id) ||
+              !pa.sourceAllowed(binding,doc.conversation_id,'write'))forbidden();
+        }else if(actorIsPersonalAgent && !this.row(
+          "SELECT 1 FROM pa_delegated_operations d JOIN personal_agent_bindings b USING(binding_id) WHERE d.id=? AND b.agent_id=? AND d.operation='task.delete' AND d.status='running' AND d.source_id=? AND json_extract(d.args_json,'$.graph_id')=?",
+          actor.approvedDeletion,actor.id,actor.source_message_id??null,args.graph_id))forbidden();
         doc.nodes = doc.nodes.filter((n: Obj) => !removed.has(n.id));
         doc.dependencies = doc.dependencies.filter(
           (e: Obj) => !removed.has(e.from) && !removed.has(e.to),

@@ -1,5 +1,4 @@
 import {revokeDevice,updateHosting} from './pa-solo-operations.js';
-import { claimPublishedInvite } from "./pa-invite-publication.js";
 import { teamOrigin, publishApplications, listTeamMembers, changeMember, updateTeam } from "./team-administration.js";
 import {nodeSecretPolicy} from './node-secrets.js';
 import { broadcastContactDirectoryChange, captureContactChanges } from './contact-changes.js';
@@ -1119,33 +1118,6 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const actor = admin(request), { user_id, action } = params(request);
       return identityHttp.changeMember.response.parse(await changeMember(ctx, actor.id, user_id, action));
     },
-  });
-
-  app.route({
-    ...identityHttp.claimPublishedInvite.route,
-    handler: (request, reply) => {
-      reply.header("Cache-Control", "private, no-store");
-      return identityHttp.claimPublishedInvite.response.parse(
-        claimPublishedInvite(ctx, identity.authenticateRequest(request), params(request).proposal_ref));
-    },
-  });
-
-  app.route({
-    ...identityHttp.protectedInvites.route,
-    handler: request => identityHttp.protectedInvites.response.parse({invites: identity.protectedInvites(admin(request).id)}),
-  });
-  app.route({
-    ...identityHttp.claimProtectedInvite.route,
-    handler: (request, reply) => {
-      reply.header("Cache-Control", "private, no-store");
-      return identityHttp.claimProtectedInvite.response.parse(
-        identity.claimProtectedInvite(admin(request).id, params(request).invite_id, effectivePublicOrigin()));
-    },
-  });
-  app.route({
-    ...identityHttp.revokeProtectedInvite.route,
-    handler: request => identityHttp.revokeProtectedInvite.response.parse(
-      identity.revokeProtectedInvite(admin(request).id, params(request).invite_id)),
   });
 
   app.route({

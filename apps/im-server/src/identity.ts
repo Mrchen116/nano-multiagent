@@ -7,7 +7,6 @@ import {
   type AuthUser,
   type CreateSoloPairingInput,
   type InviteCodeItem,
-  type ProtectedInvite,
   type OAuthClient,
   type OAuthProviderName,
   type PairRedeemInput,
@@ -1956,61 +1955,9 @@ export class Identity {
       status,
     };
   }
-  private inviteMetadata(row: Row, actorId: string): ProtectedInvite {
-    const {code, invite_url, ...metadata} = this.formatInviteRow(row, "");
-    return {...metadata, can_claim: metadata.status === "active" && row.created_by === actorId && row.owner_user_id === actorId};
-  }
-
-  /** Metadata for PA-created invitations never includes a redeemable credential. */
-  protectedInvites(actorId: string): ProtectedInvite[] {
-    return this.all(`SELECT i.*, p.owner_user_id FROM auth_invite_codes i JOIN pa_protected_invites p
-      ON p.invite_id=i.id ORDER BY i.created_at DESC, i.id DESC`).map(row => this.inviteMetadata(row, actorId));
-  }
-
-  private protectedInviteRow(id: string) {
-    const row = this.get(`SELECT i.*, p.owner_user_id FROM auth_invite_codes i JOIN pa_protected_invites p
-      ON p.invite_id=i.id WHERE i.id=?`, id);
-    if (!row) throw new IdentityError(404, "protected invite not found");
-    return row;
-  }
-
-  /** Mark the invitation as private in the same transaction that creates the code. */
-  createProtectedInvite(actorId: string, input: Parameters<Identity["createInvite"]>[1], publicUrl: string) {
-    return this.transaction(() => {
-      const created = this.createInvite(actorId, input, publicUrl);
-      this.run("INSERT INTO pa_protected_invites(invite_id,owner_user_id) VALUES (?,?)", created.id, actorId);
-      return this.inviteMetadata(this.protectedInviteRow(created.id), actorId);
-    });
-  }
-
-  /** Resolve a live invitation after the caller verifies the intended delivery recipient. */
-  usableInvite(id: string, publicUrl: string) {
-    const row = this.get("SELECT * FROM auth_invite_codes WHERE id=?", id);
-    if (!row) throw new IdentityError(404, "invite not found");
-    const invite = this.formatInviteRow(row, publicUrl);
-    if (invite.status !== "active") throw new IdentityError(409, "invitation no longer active");
-    return invite;
-  }
-
-  /** Only the original, still-active administrator can receive a live link. */
-  claimProtectedInvite(actorId: string, id: string, publicUrl: string) {
-    requireCompanyAdmin(this.user(actorId) ?? {});
-    const row = this.protectedInviteRow(id);
-    if (row.created_by !== actorId || row.owner_user_id !== actorId) throw new IdentityError(403, "invite owner required");
-    return {invite_url: this.usableInvite(id, publicUrl).invite_url};
-  }
-
-  /** All current administrators can revoke, without receiving any credential. */
-  revokeProtectedInvite(actorId: string, id: string): ProtectedInvite {
-    requireCompanyAdmin(this.user(actorId) ?? {});
-    this.protectedInviteRow(id);
-    this.run("UPDATE auth_invite_codes SET revoked_at=? WHERE id=? AND revoked_at IS NULL", now(), id);
-    return this.inviteMetadata(this.protectedInviteRow(id), actorId);
-  }
-
-  /** Legacy clients expect full credentials. Exclude all protected invitations here and on revoke. */
+  /** List all registration invite codes newest first. */
   listInvites(publicUrl: string): InviteCodeItem[] {
-    return this.all("SELECT * FROM auth_invite_codes WHERE NOT EXISTS (SELECT 1 FROM pa_protected_invites WHERE invite_id=auth_invite_codes.id) ORDER BY created_at DESC, id DESC").map(row =>
+    return this.all("SELECT * FROM auth_invite_codes ORDER BY created_at DESC, id DESC").map(row =>
       this.formatInviteRow(row, publicUrl),
     );
   }
@@ -2040,7 +1987,7 @@ export class Identity {
   }
   /** Revoke a registration invite code immediately. */
   revokeInvite(inviteId: string, publicUrl: string): InviteCodeItem {
-    const existing = this.get("SELECT * FROM auth_invite_codes WHERE id=? AND NOT EXISTS (SELECT 1 FROM pa_protected_invites WHERE invite_id=auth_invite_codes.id)", inviteId);
+    const existing = this.get("SELECT * FROM auth_invite_codes WHERE id=?", inviteId);
     if (!existing) throw new IdentityError(404, "invite code not found");
     if (existing.revoked_at == null) {
       this.run("UPDATE auth_invite_codes SET revoked_at=? WHERE id=?", now(), inviteId);
@@ -2949,7 +2896,7 @@ export class Identity {
     const activeInvite =
       inviteEnabled && hosting?.active_invite_id
         ? this.get(
-            "SELECT * FROM auth_invite_codes WHERE id=? AND NOT EXISTS (SELECT 1 FROM pa_protected_invites WHERE invite_id=auth_invite_codes.id) AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+            "SELECT * FROM auth_invite_codes WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
             hosting.active_invite_id,
             current,
           )
@@ -3005,7 +2952,7 @@ export class Identity {
         const existingInvite =
           hosting?.active_invite_id
             ? this.get(
-                "SELECT * FROM auth_invite_codes WHERE id=? AND NOT EXISTS (SELECT 1 FROM pa_protected_invites WHERE invite_id=auth_invite_codes.id) AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+                "SELECT * FROM auth_invite_codes WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
                 hosting.active_invite_id,
                 current,
               )

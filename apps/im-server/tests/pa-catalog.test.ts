@@ -46,7 +46,6 @@ it('routes every advertised query and request to its registered domain',async()=
    [vi.spyOn(connection,'queryConnectionOperation'),'channels.list events.list events.proposal_status events.recent node.update_status'],
    [vi.spyOn(creation,'planAgentCreation'),'agent.create'],
    [vi.spyOn(desktop,'planDesktopOperation'),'desktop.clone_agent desktop.disable_lan desktop.disable_tailscale desktop.enable_lan desktop.enable_tailscale desktop.export desktop.import_models desktop.manage_workspaces desktop.retry_lan'],
-   [vi.spyOn(desktop,'queryDesktopStatus'),'desktop.status'],
    [vi.spyOn(publication,'planPublication'),'message.send'],
    [vi.spyOn(setting,'planSetting'),'agent.plugin agent.remove_schedule'],
    [vi.spyOn(setting,'querySetting'),'agent.capability_usage agent.heartbeat agent.plugins agent.schedules agent.skill_usage'],

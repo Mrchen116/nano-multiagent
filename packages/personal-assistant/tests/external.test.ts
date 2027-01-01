@@ -541,7 +541,7 @@ it('retains the approval and multi-agent operation timeout through the external 
   }finally{await channels.stop();store.close();}
 });
 
-it('resumes the original provider destination once and never mirrors the redeemed invitation',async()=>{
+it('resumes the original provider destination once with the exact approved text',async()=>{
   const store=new NodeStore(':memory:','owner'),received:RelayInput[]=[],sent:string[]=[],mirrored:unknown[]=[];
   const external=createExternalChannels(':memory:',{nodeId:'node',store,
     relay:{ready:true,async request(type,payload){mirrored.push(payload);return {type,payload:{ok:true}};}},
@@ -553,15 +553,15 @@ it('resumes the original provider destination once and never mirrors the redeeme
     await external.receive('a',input);
     await external.recover();
     const {transport}=external.approvalDestination('a','shadow')!;
-    const approved={transport,content:'Hello {{crewden_invite}}',delivery_content:'Hello https://example.org/register?invite=ABCD-2345',attachment_snapshots:[]};
+    const approved={transport,content:'Hello https://example.org/register?invite=ABCD-2345',attachment_snapshots:[]};
     await expect(external.resumeApproved('a','shadow','old',1,{...approved,transport:{...transport,destination:{...transport.destination,chat_id:'changed'}}})).rejects.toThrow();
     expect(sent).toHaveLength(0);
     expect(await external.resumeApproved('a','shadow','op',1,approved)).toEqual('receipt');
     await expect(external.resumeApproved('a','shadow','op',1,approved)).rejects.toThrow();
-    expect(sent).toEqual([approved.delivery_content]);
+    expect(sent).toEqual([approved.content]);
     await external.receive('a',{...input,messageId:'echo',parts:[{type:'text',text:sent[0]+'&team=demo，收到 ABCD-2345'}]});
     await external.recover();
-    expect(JSON.stringify([received,mirrored])).not.toContain('ABCD-2345');
-    expect(JSON.stringify(received)).toContain('[团队邀请]，收到 [团队邀请]');
+    expect(JSON.stringify(mirrored)).toContain(approved.content);
+    expect(JSON.stringify(received)).toContain(approved.content);
   }finally{await external.stop();store.close();}
 });

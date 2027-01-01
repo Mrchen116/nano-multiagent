@@ -129,6 +129,35 @@ it('cancels a plan before creating anything',async()=>{
 });
 
 import {TaskGraphService} from '../src/task-graphs.js';
+it.each(['task_graph','crewden','mixed'])('keeps private PA work direct and protects other creators in %s',async mode=>{
+ const f=setup();
+ const service=f.ctx.gateway.tasks=new TaskGraphService(f.db,f.ctx.messaging);
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const agent={kind:'agent' as const,id:'a',node_id:'n'};
+ const root=service.execute(agent,'create',{conversation_id:'chat',title:'PA draft',mode:'dag',request_key:'create'});
+ const graph_id=root.graph_id;
+ if(mode==='mixed')service.execute({kind:'user',id:'u1'},'apply',{graph_id,base_revision:1,request_key:'child',
+   change_note:'Owner follow-up',operations:[{op:'add_task',container_id:'n1',client_ref:'c',title:'Owner task'}]});
+ const args={graph_id,base_revision:mode==='mixed'?2:1};
+ if(mode==='crewden'){
+   expect(await f.call({...f.pin,operation:'task.delete',args})).toMatchObject({status:'completed'});
+ }else{
+   const command={...args,request_key:'delete'};
+   const resp=await f.service.handle(f.principal,'pa.action.prepare',{...f.args,request_key:'private-d',
+     task:{action:'delete',arguments:command,source_message_id:f.pin.source_message_id}});
+   if(mode==='mixed'){
+     expect(resp.state).toBe('pending_approval');
+     expect(()=>service.execute(agent,'delete',command)).toThrow();
+     expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(graph_id)).toBeTruthy();
+     return;
+   }
+   expect(resp.owner_private).toBe(true);
+   service.execute(agent,'delete',command);
+ }
+ expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(graph_id)).toBeUndefined();
+ expect(f.db.prepare('SELECT 1 FROM pa_delegated_operations WHERE message_id IS NOT NULL').get()).toBeUndefined();
+});
+
 it('binds deletion of a private task to an actual owner decision, including direct command fallback',async()=>{
  const f=setup(); const service=new TaskGraphService(f.db,f.ctx.messaging);
  f.ctx.gateway.tasks=service;
@@ -224,8 +253,19 @@ it('shows only safe Solo device and hosting facts, protects the host, and revoke
  const devices=await f.call({action:'query',operation:'solo.devices'});
  expect(devices.items).toMatchObject([{kind:'host_node',revocable:false},{kind:'paired_node',revocable:true}]);
  const hosting=await f.call({action:'query',operation:'solo.hosting'});
- expect(hosting).not.toHaveProperty('invite_code');
- expect(hosting).not.toHaveProperty('invite_url');
+ expect(hosting).toMatchObject({invite_enabled:false,invite_code:null,invite_url:null});
+ const user=f.ctx.identity.user('u1')!;
+ const enabled=f.ctx.identity.updateSoloTeamHosting(user,{invite_enabled:true},'http://127.0.0.1');
+ expect(enabled.invite_code).toBeTruthy();
+ expect(await f.call({action:'query',operation:'solo.hosting'})).toMatchObject({invite_code:enabled.invite_code,invite_url:null});
+ f.db.exec("UPDATE solo_team_hosting SET share_origin='https://team.example.test'");
+ const shared=await f.call({action:'query',operation:'solo.hosting'});
+ expect(shared).toEqual(f.ctx.identity.getSoloTeamHosting(user));
+ expect(shared.invite_url).toContain(enabled.invite_code);
+ expect(()=>f.ctx.identity.getSoloTeamHosting(f.ctx.identity.user('u2')!)).toThrow();
+ const catalog=await f.call({action:'describe'});
+ expect(catalog.operations).not.toHaveProperty('desktop.status');
+ expect(catalog.operations['desktop.enable_lan']).toContain('node_management');
  const revoke=(device_id:string)=>f.call({...f.pin,operation:'solo.revoke_device',args:{device_id}});
  await expect(revoke('node:n')).rejects.toBeDefined();
  const ids:string[]=[];

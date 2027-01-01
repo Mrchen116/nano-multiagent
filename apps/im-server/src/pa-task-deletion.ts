@@ -1,3 +1,4 @@
+import {taskRemovalScope} from './task-removal.js';
 import {conversationAccess} from './conversation-access.js';
 import {fail,one,type Row} from './context.js';
 import {lifecycle} from './agent-lifecycle.js';
@@ -22,16 +23,13 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
   if(!root)fail(404,'task_not_found');
   const byAgent=root.created_by?.type==='agent'&&root.created_by.id===b.agent_id;
   if(!byAgent&&!(root.created_by?.type==='user'&&root.created_by.id===owner.id)&&!owner.is_company_admin)fail(403,'task_deletion_forbidden');
-  if(!conversationAccess(pa.db,cid,owner.id)?.can_write)fail(403,'task_deletion_forbidden');
-  const affected=new Set([root.id]);
-  for(let previous=-1;previous!==affected.size;){
-    previous=affected.size;
-    for(const n of nodes)if(affected.has(n.container_id))affected.add(n.id);
-  }
-  const removed=nodes.filter(n=>affected.has(n.id));
+  const {ids:affected,nodes:removed,own}=taskRemovalScope(doc,root.id,b.agent_id);
+  const privateChat=pa.pureOwnerPrivateDestination(b,cid);
+  const direct=privateChat&&own;
+  if(!direct&&!conversationAccess(pa.db,cid,owner.id)?.can_write)fail(403,'task_deletion_forbidden');
   const edges=doc.dependencies.filter((d:Row)=>affected.has(d.from)||affected.has(d.to));
   let proposal=proposal_ref??previous?.proposal;
-  if(!proposal&&!pa.pureOwnerPrivateDestination(b,cid)){
+  if(!proposal&&!privateChat){
     // Only the PA host can complete the original disclosure review after the owner decision.
     const request_key='task-delete:'+id;
     const task={action:'delete',source_message_id:source,arguments:{graph_id,node_id,base_revision,request_key}};
@@ -49,7 +47,7 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
   }
   return {
     title:'永久删除任务',summary:root.title,impact:'将永久删除 '+removed.length+' 项任务、关联活动和 '+edges.length+' 条依赖。此操作无法撤销。',
-    confirm_label:'永久删除',requiresConfirmation:true,
+    confirm_label:'永久删除',requiresConfirmation:!direct,
     details:[{label:'所属会话',value:one(pa.db,'SELECT title FROM conversations WHERE id=?',cid)?.title||cid},
       ...removed.map(n=>({label:String(n.title),value:n.assignee?String(n.assignee.id):'未分派'}))],
     reviewAfterDecision:reviewed?.state==='prepared',
@@ -62,7 +60,7 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
         if(r.state!=='confirmed')fail(409,'review_no_longer_valid');
         return r.result;
       }
-      const actor=byAgent?{kind:'agent' as const,id:b.agent_id,node_id:b.node_id,lifecycle_revision:rev,source_message_id:source,approvedDeletion:id}
+      const actor=byAgent?{kind:'agent' as const,id:b.agent_id,node_id:b.node_id,lifecycle_revision:rev,source_message_id:source,approvedDeletion:direct?undefined:id}
         :{kind:'user' as const,id:owner.id,source_message_id:source};
       return pa.ctx.gateway.tasks.execute(actor,'delete',{graph_id,node_id:root.id,base_revision,request_key:'pa-delete:'+id});
     },

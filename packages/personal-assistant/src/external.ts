@@ -62,7 +62,6 @@ export interface VerifiedExternalAttachment {
 
 export interface ApprovedPublication {
   content:string;
-  delivery_content?:string;
   transport:{kind:string;destination:{app_id?:string;bot_id?:string;chat_id:string;source_id:string}};
   attachment_snapshots: Array<VerifiedExternalAttachment & {image?:boolean}>;
 }
@@ -312,7 +311,7 @@ export class ExternalChannels {
       ...('chatName' in rawMessage && rawMessage.chatName ? { chatName: rawMessage.chatName } : {}),
       ...('contextOnly' in rawMessage && rawMessage.contextOnly ? { contextOnly: rawMessage.contextOnly } : {}),
       parts: rawMessage.parts.map(part => {
-        if (part.type === 'text') return { type: 'text', text: this.state.redactInvites(part.text) };
+        if (part.type === 'text') return { type: 'text', text: part.text };
         if (part.type === 'image') {
           return { type: 'image', key: part.key, ...('fileName' in part && part.fileName ? { fileName: part.fileName } : {}) };
         }
@@ -1105,8 +1104,6 @@ export class ExternalChannels {
       throw new RelayDeliveryError('External destination changed','not-sent');
     const output=this.state.prepare(chat.id,agentId+'|approved|'+proposal,'explicit',revision);
     if(output.state!=='prepared')throw new RelayDeliveryError('Delivery already claimed','unknown');
-    const code=approved.delivery_content?.match(/[?]invite=([A-Z0-9-]+)/)?.[1];
-    if(code)this.state.rememberInvite(code);
     this.state.frame(output.id,{lifecycle_revision:revision,kind:'turn_start',conversation_id:chat.id,agent_id:agentId,idempotency_key:output.operationId});
     await this.finish(output,{lifecycle_revision:revision,kind:'message_completed',message_id:output.id,final_content:approved.content,delivery_status:'completed'},undefined,undefined,{approved});
     const settled=this.state.output(output.id);
@@ -1364,8 +1361,8 @@ export class ExternalChannels {
         }
       };
       if(options?.approved){
-        const {content,delivery_content,attachment_snapshots}=options.approved;
-        await dispatch(delivery_content??content,undefined,attachment_snapshots.map(s=>({...s,isImage:s.image===true})));
+        const {content,attachment_snapshots}=options.approved;
+        await dispatch(content,undefined,attachment_snapshots.map(s=>({...s,isImage:s.image===true})));
       }else if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
         if (!this.options.personalDelivery) throw new Error('Personal delivery adapter unavailable');
         const deliveryAttachments = rawDeliveryAttachments?.length ? rawDeliveryAttachments : metadata?.attachments;

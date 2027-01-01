@@ -272,9 +272,6 @@ export const inviteCodeItem = z.object({
 });
 export type InviteCodeItem = z.output<typeof inviteCodeItem>;
 
-export const protectedInvite = inviteCodeItem.omit({code:true, invite_url:true}).extend({can_claim:z.boolean()}).strict();
-export type ProtectedInvite = z.output<typeof protectedInvite>;
-
 const createInviteBody = z.object({
   note: textField(0, 128).optional(),
   max_uses: z.number().int().positive().max(10000).nullable().optional(),
@@ -342,10 +339,6 @@ export const identityHttp = {
   members: {route: route('/im/v1/company/members','GET'), query: memberQuery, response: z.object({members:z.array(member),next_cursor:z.string().nullable()})},
   changeMember: {route: route('/im/v1/company/members/:user_id/:action','POST'), params: memberParams, response: identityUser},
   createMemberResetLink: {route: route('/im/v1/company/members/:user_id/password-reset-link','POST'), response: memberResetLinkResponse},
-  claimPublishedInvite: {route: route('/im/v1/team/invite-publications/:proposal_ref/claim','POST'), response:z.strictObject({invite_url:z.string().min(1)})},
-  protectedInvites: {route: route('/im/v1/company/protected-invites','GET'), response:z.object({invites:z.array(protectedInvite)})},
-  claimProtectedInvite: {route: route('/im/v1/company/protected-invites/:invite_id/claim','POST'), response:z.strictObject({invite_url:z.string().min(1)})},
-  revokeProtectedInvite: {route: route('/im/v1/company/protected-invites/:invite_id/revoke','POST'), response:protectedInvite},
   invites: {route: route('/im/v1/company/invites','GET'), response: z.object({invites:z.array(inviteCodeItem)})},
   createInvite: {route: route('/im/v1/company/invites','POST'), body: createInviteBody, response: inviteCodeItem},
   revokeInvite: {route: route('/im/v1/company/invites/:invite_id/revoke','POST'), response: inviteCodeItem},
@@ -504,22 +497,6 @@ export const identityRequests = {
     const op = identityHttp.createMemberResetLink;
     const path = op.route.url.replace(':user_id', encodeURIComponent(userId));
     return request(op.route, op.response, {path, body:{}});
-  },
-  claimPublishedInvite(ref: string) {
-    const op = identityHttp.claimPublishedInvite;
-    return request(op.route, op.response, {path:op.route.url.replace(':proposal_ref',encodeURIComponent(ref)),body:{}});
-  },
-  protectedInvites() {
-    const op = identityHttp.protectedInvites;
-    return request(op.route, op.response);
-  },
-  claimProtectedInvite(id: string) {
-    const op = identityHttp.claimProtectedInvite;
-    return request(op.route, op.response, {path:op.route.url.replace(':invite_id',encodeURIComponent(id)), body:{}});
-  },
-  revokeProtectedInvite(id: string) {
-    const op = identityHttp.revokeProtectedInvite;
-    return request(op.route, op.response, {path:op.route.url.replace(':invite_id',encodeURIComponent(id)), body:{}});
   },
   invites() {
     const op = identityHttp.invites;

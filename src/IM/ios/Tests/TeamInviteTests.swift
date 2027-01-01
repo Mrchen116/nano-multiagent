@@ -4,15 +4,6 @@ import XCTest
 final class TeamInviteTests: XCTestCase {
     private let current = URL(string: "https://current.example.test")!
 
-    func testProtectedInvitesDoNotDecodeAsLegacyClipboardItems() throws {
-        let data = Data(#"{"id":"inv","note":"Design","created_at":"now","status":"active","max_uses":2,"use_count":1,"can_claim":false}"#.utf8)
-        let metadata = try JSONDecoder().decode(IMProtectedInvite.self, from: data)
-        XCTAssertFalse(metadata.can_claim)
-        XCTAssertEqual(metadata.max_uses, 2)
-        XCTAssertThrowsError(try JSONDecoder().decode(IMInviteCodeItem.self, from: data))
-        XCTAssertThrowsError(try JSONDecoder().decode(IMProtectedInviteClaim.self, from: data))
-    }
-
     func testAcceptedLinksProjectOnlyTheDestinationAndInvite() throws {
         let link = try TeamInvite.parse("https://team.example.test:8443/register?invite=AB_cd-123&unrelated=discard", currentOrigin: current)
         XCTAssertEqual(link.origin.absoluteString, "https://team.example.test:8443")
