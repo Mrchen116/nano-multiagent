@@ -35,6 +35,9 @@ describe('PA owner chat operations', () => {
     const invite = () => plan('add_participants',{conversation_id,participants:[bob]});
     const first = invite();
     expect(first.requiresConfirmation).toBe(true);
+    expect(first.summary).toContain('小周（@bob）');
+    expect(first.summary).toContain('1 位');
+    expect(first.details).toContainEqual(expect.objectContaining({label:'申请时成员（1 人）'}));
     expect(JSON.stringify(first.details)).toContain('@bob');
     expect(ctx.messaging.members(conversation_id).map(m=>m.id)).toEqual(['u1']);
     ctx.messaging.insertMessage(conversation_id,'u1','user','private release brief');
@@ -44,6 +47,11 @@ describe('PA owner chat operations', () => {
     expect(second.impact).toContain('历史');
     plan('set_preferences',{conversation_id,pinned:true}).execute();
     second.execute();
+    const more=plan('add_participants',{conversation_id,participants:[bob,{type:'user',id:'u3'}]});
+    expect(more.summary).toContain('1 位');
+    expect(more.summary).toContain('小周（@bob2）');
+    expect(more.summary).not.toContain('小周（@bob）');
+    expect(plan('remove_participant',{conversation_id,participant:bob}).summary).toContain('小周（@bob）');
     expect(ctx.messaging.members(conversation_id).map(m=>m.id)).toEqual([owner.id,'u2']);
     expect(one(db,'SELECT is_pinned FROM conversation_participants WHERE conversation_id=? AND user_id=?',conversation_id,'u1')?.is_pinned).toBe(1);
   });

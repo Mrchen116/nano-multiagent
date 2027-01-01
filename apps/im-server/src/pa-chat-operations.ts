@@ -279,7 +279,7 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
   const previous = history(ctx,id);
   snapshot.history = previous;
   const historyLabel = `${previous.messages.count} 条历史消息、${previous.tasks.length} 项任务`;
-  details.push({label:'当前成员',value:members.map(memberLabel).join('、')},{label:'聊天记录',value:historyLabel});
+  details.push({label:`申请时成员（${members.length} 人）`,value:members.map(memberLabel).join('、')},{label:'聊天记录',value:historyLabel});
   switch (input.action) {
     case 'chat.set_visibility': {
       const publish = input.visibility==='public';
@@ -297,7 +297,9 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
       Object.assign(snapshot,{added,project});
       details.push(...added.map(m=>({label:'邀请',value:memberLabel(m)})));
       const impact = added.length ? '新成员可查看群历史和后续消息。'+project.warning : '所选成员已在群里。';
-      return plan('邀请加入群聊',name,impact,confirm,update(commit));
+      const summary = added.length
+        ? `${name} · 邀请 ${added.length} 位：${added.map(memberLabel).join('、')}` : name;
+      return plan('邀请加入群聊',summary,impact,confirm,update(commit));
     }
     case 'chat.remove_participant':
     case 'chat.leave': {
@@ -309,7 +311,7 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
       details.push({label:'离开群聊',value:memberLabel(member)});
       const impact = (chat.visibility==='public'?'离开后仍可查看公开历史。':'离开后失去群历史访问权。')+
         (members.some(m=>m.collaboration_scope==='project')?'可能同时失去项目助手联系和工作记录访问权。':'');
-      return plan(leave?'退出群聊':'移除群成员',name,impact,true,()=>{
+      return plan(leave?'退出群聊':'移除群成员',leave?name:`${name} · ${memberLabel(member)}`,impact,true,()=>{
         commit();
         return {...ownerResult,removed_user_id:member.id};
       });
