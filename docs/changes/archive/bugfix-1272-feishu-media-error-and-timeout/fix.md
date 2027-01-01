@@ -62,20 +62,26 @@ J 指示：
    - `admitInput` 对 `scope_skipped=true` 统一跳过图片与文件下载；对 `contextOnly=true` 保持文件跳过、保留群历史有效图片下载（保住 `Scenario: 飞书群历史中的纯图片消息可作为后续上下文`）；对 `contextOnly=true` 或实时到达的未 `@Bot` 群背景消息（`isGroup=true && addressed_to_agent===false`）遇到确定性下载错误时记录 `onError` 并静默降级，既不向群聊刷报错，也不吞掉同一条 Post 的文字背景。
    - 直接面向 Bot 的私聊、`@Bot` 或回复 Bot 的入站图片/文件确定性失败（缺 `im:resource`、0 字节、超限）统一走 `reportInboundMediaFailure`，发送可读中文提示、撤回 THINKING 表情、落定 `accepted=1`（不再滞留 `pendingAdmissions` 死循环）。
 3. **补齐飞书 Phase 1 外发上传显式超时与请求中止（`packages/channels/src/feishu.ts`）**：
-   - 通过 `AsyncLocalStorage` + `createTimedFeishuHttpInstance()` 包装 SDK `defaultHttpInstance` 并注入 per-call `timeout` 与 `AbortSignal`，新增 `callUploadResource` 约束 Phase 1 `im.v1.image.create`（内嵌图与显式图，默认 30s / `imageTimeoutMs`）与 `im.v1.file.create`（默认 60s / `fileTimeoutMs`），同时同步给 `downloadResource` 附加中止信号。
+   - 通过 `AsyncLocalStorage` + `createTimedFeishuHttpInstance()` 包装 SDK `defaultHttpInstance` 并仅注入 per-call `AbortSignal`（移除与 `setTimeout` 同毫秒竞态的 Axios `timeout`），由 `callUploadResource` 与 `downloadResource` 单一持有超时定时器，约束 Phase 1 `im.v1.image.create`（内嵌图与显式图，默认 30s / `imageTimeoutMs`）与 `im.v1.file.create`（默认 60s / `fileTimeoutMs`），同时在 `callResource` / `callUploadResource` / `downloadResource` 中识别底层传输超时（`ETIMEDOUT`、`TimeoutError`、含 `timeout` 的 `ECONNABORTED`）统一归类为 `feishu_upload_timeout`（`not-sent`）或下载超时提示，且保持 Phase 2 `this.call(...)` 的 `unknown` 语义不变。
    - Phase 1 上传超时实际中止底层 HTTP 请求，并以 `RelayDeliveryError(..., 'not-sent', 'feishu_upload_timeout')` 确定性失败，确保零 Phase 2 消息发出、清理未镜像占位与暂存字节，不改变 Phase 2 `unknown` 语义。
+4. **加固跳下/静默降级纯媒体镜像与 `metadata.content_parts` 同步裁剪（`packages/personal-assistant/src/external.ts`）**：
+   - `admitInput` 过滤未下载附件后同步裁剪 `row.input.metadata.content_parts`（仅保留 `text` 片段及已落盘 `attachments` 中存在的媒体 URL；无剩余则删除 `content_parts`），避免群背景图文/文件降级后在 `SingleThread` 中产生误导性 `Unsupported image media type` 或 `CurrentInputImageError`。
+   - 当跳过下载（`owner_only` / `contextOnly` 文件）或群背景静默降级后既无正文又无存活附件时，标记 `row.input.metadata.scope_skipped = true`；同时 `mirrorAdmitted` 对非微信纯空附件消息回退为可读占位（`[图片]` / `[文件: <name>]`），确保直连真实 IM `POST /messages` 返回 200（0 HTTP 400、0 `mirror_failed`）、PA `POST /external-incoming` 不落空白气泡且不生成误唤醒 `pa_source_events`；正常下载成功的单图/单文件仍保持 `content=""`，图文 Post 中有效文字仍保持 `scope_skipped=false`。
 
 ## 验证
 
 - **编译、类型检查与生成契约**：全部受影响工作区包（`@nano/product-contracts`、`@nano/channels`、`@nano/personal-assistant`、`@nano/im-server`、`@nano/node` 等）`tsc` 编译通过，`generate-client-contracts.ts --check`、`generate-desktop-http.ts --check`、`docs_check.py`、`change_unit_ids.py check`、`tests/contract/test_runtime_dependency_contract.py`（17/17）均通过。
-- **针对性复现与回归测试（模拟飞书 HTTP + 真实 Fastify IM Server / 真实 `app.im.gateway.handle` / 真实 SQLite 触发器）**：
-  - `vitest run packages/channels/tests/feishu.test.ts packages/channels/tests/feishu-files.test.ts packages/personal-assistant/tests/external-channel-files.test.ts apps/im-server/tests/external-ingress.test.ts`：**4 文件 15/15 通过**，覆盖：
+- **针对性复现与回归测试（模拟飞书 HTTP + 真实 Fastify IM Server / 真实 `app.im.gateway.handle` / 真实 SQLite 触发器 / 真实 `SingleThread` 模型输入）**：
+  - `vitest run packages/channels/tests/feishu.test.ts packages/channels/tests/feishu-files.test.ts packages/personal-assistant/tests/external-channel-files.test.ts apps/im-server/tests/external-ingress.test.ts`：**4 文件 19/19 通过**，覆盖：
     - 飞书入站空图/超限图与文件错误类型对称；
-    - Phase 1 文件/显式图/内嵌图上传超时中止底层请求并返回 `not-sent`（`feishu_upload_timeout`）、零 Phase 2 发送；
+    - Phase 1 文件/显式图/内嵌图上传超时中止底层请求并返回 `not-sent`（`feishu_upload_timeout`）、零 Phase 2 发送；底层先抛 `ECONNABORTED`（timeout）/ `ETIMEDOUT` 时仍稳定分类为 `feishu_upload_timeout` 与下载超时文案，且 Phase 2 `im.v1.message.create` 遇 `ETIMEDOUT` 仍保持 `unknown` 语义；
     - 飞书入站图片缺 `im:resource`/空/超限确定性反馈、撤回 THINKING、`pendingAdmissions=0`、多图半成功 BLOB 清理；
     - `scope_skipped` 零下载、`contextOnly` 群历史正常图保留与异常静默降级、未 `@Bot` 实时群背景图文/文件失败静默降级且保留文字上下文；
-    - 经真实 `checkNodeChatOperation` + `app.im.gateway.handle` + `publishSystemMessage` + SQLite `personal_observation_event` 触发器验证 `pa_owner_dm`、`worker_dm_observed_by_pa`、`pa_team_group_mentioned` 三种拓扑：入站文件/图片确定性失败均产出 `0` 条 `pa_source_events`、`0` 次 PA 唤醒、`0` 报错、`0` 滞留未镜像帧，影子会话准确落盘 `inbound_media_rejected` 系统提示，内部非外部会话调用被 `403` 拒绝，且随后正常入站文件仍正常产出 `1` 条 `pa_source_events`。
-  - 扩大回归：`packages/channels/tests/`、`packages/personal-assistant/tests/`（全量 80 文件，含 `external-channel-files-diagnostics.test.ts`）、`apps/im-server/tests/collaboration-scope.test.ts`、`apps/im-server/tests/personal-agent.test.ts`、`packages/product-contracts/tests/` 全部通过。
+    - **真实 `SingleThread` 模型输入回归**（`external-channel-files.test.ts`）：群背景图文 Post（文字+失败图片）、`contextOnly` 图文（文字+跳过文件）、未 `@Bot` 单独超限文件在后续 `@Bot` 时汇入 `session.submit`，实证有效文字完整保留、零 `Unsupported image media type` / `[Image unavailable:` 占位、零 `CurrentInputImageError`；
+    - 经真实 Fastify IM Server（`POST /messages` + `POST /external-incoming`）+ `checkNodeChatOperation` + `app.im.gateway.handle` + `publishSystemMessage` + SQLite `personal_observation_event` 触发器验证：
+      - `pa_owner_dm`、`worker_dm_observed_by_pa`、`pa_team_group_mentioned` 三种拓扑下直面 Bot 的入站文件/图片确定性失败均产出 `0` 条 `pa_source_events`、`0` 次 PA 唤醒、`0` 报错、`0` 滞留未镜像帧，内部会话 `403` 拒绝，随后正常文件仍唤醒 PA；
+      - `non_pa_real_im` 与 `pa_real_im` 两种拓扑下 `owner_only` 群纯图、`team` 未 `@Bot` 纯图/纯文件、`contextOnly` 纯文件直连真实 IM 均以 `[图片]` / `[文件: <name>]` 镜像成功（`0` HTTP 400、`0` `mirror_failed`、`0` 空白气泡、`0` `pa_source_events`、`0` 群报错），同条图文 Post 有效文字保持 `scope_skipped=false` 并裁剪 `content_parts`，正常纯图仍保持 `content=""`。
+  - 扩大回归：`packages/channels/tests/`（含 `wechat.test.ts`、`wechat-inbound.test.ts`）、`packages/personal-assistant/tests/`（`external.test.ts`、`external-channel-files-diagnostics.test.ts`、`external-media-staging.test.ts`、`single-thread.test.ts`、`global-agent.test.ts`、`personal-assistant.test.ts` 等）、`apps/im-server/tests/collaboration-scope.test.ts`、`apps/im-server/tests/personal-agent.test.ts` 全部通过。
 - **真实飞书平台对照验收状态（明确边界）**：
   - **基准主干 `origin/develop`（`aa4b06ae9`，含 `#1066` `3a270cc34`）已通过真实飞书闭环实测**（专用测试 Bot `测试agent` + 非 default `e2e-feishu-testagent` + 专用 1:1 私聊 `oc_3b9bdbedb101b1b9ccf6353ac68c4777` + 合成无敏感 CSV `quarterly-sales.csv`，40B，SHA-256 `860b41c803ce1aae77e2ad56b5fddfe2f0f2a1f8fc9fc103fee395d18ccab385`）：
     - 真实用户发出文件 `om_x100b7c5c21a640a4b4c1efb1397b1c2` -> `e2e` 经 `download_attachment` 读取并计算后调用 `send_message(local_files)` 发回原生飞书文件消息 `om_x100b7c5c3c62e4a0b1b7056adae0f2e`（`file_key=file_v3_0018u_5069aabd-a09c-4bf9-afa0-2d1cffdf5edg`，`sales-summary-F1066-baseline-aa4b06ae9-efd2067c.csv`）；
