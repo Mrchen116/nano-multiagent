@@ -281,6 +281,7 @@ describe('PA permanent deletion, capability gates, and fresh recreation', () => 
       expect(card.actions).toEqual([]);
       expect(card.expires_at).toBeNull();
       expect(card).not.toHaveProperty('confirm_label');
+      expect(card).not.toHaveProperty('settings_url');
     }
     const events = f.db.prepare(`SELECT payload_json FROM conversation_events
       WHERE json_type(payload_json,'$.pa_operation') IS NOT NULL`).all();

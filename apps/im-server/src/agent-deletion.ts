@@ -197,7 +197,7 @@ const executionEvents = ['tool_call.upserted','tool_call.completed','thinking.se
 function archiveOperationCards(db: DatabaseSync, binding: Row) {
   // The binding cascade erases every executable field. Preserve only the private message view.
   db.prepare(`INSERT INTO pa_operation_history(message_id,owner_user_id,card_json)
-    SELECT op.message_id,?,json_set(json_remove(op.card_json,'$.confirm_label','$.result_conversation_id'),
+    SELECT op.message_id,?,json_set(json_remove(op.card_json,'$.confirm_label','$.result_conversation_id','$.settings_url'),
       '$.actions',json_array(),'$.expires_at',NULL,'$.revision',op.revision+1,
       '$.status',CASE WHEN op.status IN ('pending','needs_owner') THEN 'stale'
         WHEN op.status='running' THEN 'unknown' ELSE op.status END,
