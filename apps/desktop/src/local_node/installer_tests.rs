@@ -45,18 +45,25 @@ fn windows_upgrade_recovers_rolled_back_desktop_only_when_parent_host_already_ex
 
     let dir = tempdir().unwrap();
     let setup = dir.path().join("Fail Setup.cmd");
-    let desktop = dir.path().join("Restored Desktop.cmd");
-    let reopened = dir.path().join("reopened");
-    fs::write(&desktop, "@echo off\r\necho opened>\"%~dp0reopened\"\r\n").unwrap();
+    // Start-Process does not wait for the restored desktop. Each case needs
+    // its own marker so we never delete a file while cmd.exe is writing it.
+    let restored_desktop = |scenario: &str| {
+        let root = dir.path().join(scenario);
+        fs::create_dir(&root).unwrap();
+        let desktop = root.join("Restored Desktop.cmd");
+        fs::write(&desktop, "@echo off\r\necho opened>\"%~dp0reopened\"\r\n").unwrap();
+        (desktop, root.join("reopened"))
+    };
     fs::write(&setup, "@exit /b 4\r\n").unwrap();
 
     // 1. Parent host still alive -> failed setup must NOT launch desktop even when file exists.
+    let (desktop, alive_marker) = restored_desktop("alive");
     let mut alive_helper =
         start_windows_upgrade_with_parent_pid(&setup, &desktop, std::process::id()).unwrap();
     assert_eq!(alive_helper.wait().unwrap().code(), Some(4));
     std::thread::sleep(Duration::from_millis(200));
     assert!(
-        !reopened.is_file(),
+        !alive_marker.is_file(),
         "failed setup must not launch desktop while initiating host is still running"
     );
 
@@ -74,6 +81,7 @@ fn windows_upgrade_recovers_rolled_back_desktop_only_when_parent_host_already_ex
         format!("@taskkill /PID {live_pid} /T /F >nul 2>&1\r\n@exit /b 4\r\n"),
     )
     .unwrap();
+    let (desktop, reopened) = restored_desktop("stopped");
     let mut stopped_helper =
         start_windows_upgrade_with_parent_pid(&stop_and_fail_setup, &desktop, live_pid).unwrap();
     assert_eq!(stopped_helper.wait().unwrap().code(), Some(4));
@@ -89,7 +97,7 @@ fn windows_upgrade_recovers_rolled_back_desktop_only_when_parent_host_already_ex
     );
 
     // 3. Parent host already exited before helper could open its handle (`$parent -eq $null`).
-    fs::remove_file(&reopened).unwrap();
+    let (desktop, reopened) = restored_desktop("exited");
     let mut dead_helper =
         start_windows_upgrade_with_parent_pid(&setup, &desktop, live_pid).unwrap();
     assert_eq!(dead_helper.wait().unwrap().code(), Some(4));
