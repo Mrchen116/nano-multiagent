@@ -282,9 +282,14 @@ export class ToolReferences {
   private crewdenReferences(agent: string, value: unknown, project: boolean, key = ''): unknown {
     if (Array.isArray(value)) return value.map(item => this.crewdenReferences(agent, item, project, key));
     if (value && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value).map(([name, item]) =>
-        [name, this.crewdenReferences(agent, item, project,
-          name === 'id' && (value as ObjectValue).type === 'user' ? 'user_id' : name)]));
+      const row = value as ObjectValue;
+      return Object.fromEntries(Object.entries(row).map(([name, item]) => {
+        let field = name;
+        if (key === 'next_cursors') field = 'cursor';
+        else if (name === 'id' && key === 'conversation') field = 'conversation_id';
+        else if ((name === 'id' && row.type === 'user') || (name === 'assignee_id' && row.assignee_type === 'user')) field = 'user_id';
+        return [name, this.crewdenReferences(agent, item, project, field)];
+      }));
     }
     if (typeof value !== 'string') return value;
     switch (key) {

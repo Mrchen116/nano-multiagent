@@ -299,6 +299,13 @@ it('round-trips nested chat, member, thread and operation references within the 
       },
     };
     const projected = refs.result('pa', 'crewden', result) as typeof result;
+    const focus=refs.result('pa','crewden',{next_cursors:{active:'opaque-page-token',stashed:null}}) as any;
+    expect(focus.next_cursors).toEqual({active:expect.stringMatching(/^p_/),stashed:null});
+    const page={action:'query',operation:'task.focus',args:{scope:'assignee',assignee_type:'user',
+      assignee_id:projected.result.participants[0].id,section:'active',cursor:focus.next_cursors.active}};
+    expect(refs.arguments('pa','crewden',page).args).toMatchObject({assignee_id:'user-long-1000',cursor:'opaque-page-token'});
+    expect(refs.arguments('pa','crewden',{...page,args:{assignee_type:'agent',assignee_id:'writer'}}).args)
+      .toMatchObject({assignee_id:'writer'});
     expect(projected.operation_ref.length).toBeLessThanOrEqual(8);
     expect(JSON.stringify(projected)).not.toContain('long-1000');
     expect(refs.arguments('pa', 'crewden', { action: 'status', operation_ref: projected.operation_ref }))
