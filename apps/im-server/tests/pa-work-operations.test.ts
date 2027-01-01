@@ -133,11 +133,16 @@ it('does not grant access to another private source merely through ownership of 
 it('binds a broad stop to a normal main turn and only checks its receipt on response loss',async()=>{
   const {ctx,service,principal,args,owner,targets,db}=setup();
   const source=ctx.messaging.insertMessage('chat',owner.id,'user','停止工作并暂缓其他群的任务');
-  const request=(agent_id:string)=>service.handle(principal,'pa.operation',{...args,action:'request',
-    operation:'work.stop',source_message_id:source.id,request_key:'stop-'+agent_id,args:{agent_id}});
+  const request=(agent_id:string,turn_id='1')=>service.handle(principal,'pa.operation',{...args,action:'request',
+    operation:'work.stop',source_message_id:source.id,request_key:'stop-'+agent_id,args:{agent_id,session_id:'s'+agent_id,turn_id}});
   const call=vi.spyOn(ctx.gateway,'request').mockRejectedValueOnce(new Error('disconnected')).mockResolvedValue({status:'stopped',paused:2});
   const confirm=(id:string)=>new PaOperations(service).decide(owner,id,{revision:1,decision:'confirm'});
+  await expect(request('dev','old')).rejects.toThrow('work_turn_not_found');
+  db.exec("UPDATE agent_work_turns SET payload=json_set(payload,'$.status','completed') WHERE session_id='sdev'");
+  await expect(request('dev')).rejects.toThrow('work_target_changed');
+  db.exec("UPDATE agent_work_turns SET payload=json_set(payload,'$.status','running') WHERE session_id='sdev'");
   const old=await request('dev');
+  expect(old.summary).toContain('第 1 轮');
   expect(old.status).toBe('pending');
   db.exec("UPDATE agent_work_turns SET payload=json_set(payload,'$.status','completed') WHERE session_id='sdev'");
   expect((await confirm(old.operation_ref)).status).toBe('stale');

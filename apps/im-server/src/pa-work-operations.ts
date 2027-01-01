@@ -1,5 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
-import {paWorkFilter,paWorkInterrupt,turnInterruption} from '@nano/product-contracts';
+import {paWorkTurn,paWorkFilter,paWorkInterrupt,turnInterruption} from '@nano/product-contracts';
 import {all,fail,now,one,transaction,type ImContext,type Row} from './context.js';
 import {lifecycle} from './agent-lifecycle.js';
 import {workProfile,stopAgentWork,cancelAgentWork} from './work.js';
@@ -222,15 +222,14 @@ export async function queryWorkStop(ctx:ImContext,owner:User,id:string,allowed:A
 
 /** Stop with the existing cross-chat pause semantics only after an explicit card decision. */
 export function planWorkStop(ctx:ImContext,owner:User,args:Row,allowed:Allowed,id:string):OperationPlan{
-  if(typeof args.agent_id!=='string'||Object.keys(args).length!==1)fail(422,'agent_id_required');
-  const {agent_id}=workProfile(ctx,owner,args.agent_id,true);
+  const input=paWorkTurn.safeParse(args);
+  if(!input.success)fail(422,'exact_work_turn_required');
+  const {agent_id,session_id,turn_id}=input.data;
+  const target=selectedTurn(ctx,owner,input.data,allowed);
   const retry=ctx.gateway.work.stopTarget(agent_id);
-  const turns=retry?[retry]:queryWorkTurns(ctx,owner,{agent_id},allowed).targets;
-  if(turns.length!==1)fail(409,'no_current_main_turn');
-  const {session_id,turn_id}=turns[0];
-  const target=selectedTurn(ctx,owner,{agent_id,session_id,turn_id},allowed);
-  if(!retry&&target.status!=='active')fail(409,'no_current_main_turn');
-  return {title:'停止工作并跨群暂缓任务',summary:target.display_name,requiresConfirmation:true,
+  if(target.status!=='active'||retry&&(retry.session_id!==session_id||retry.turn_id!==turn_id))
+    fail(409,'work_target_changed');
+  return {title:'停止工作并跨群暂缓任务',summary:`${target.display_name} · 第 ${turn_id} 轮`,requiresConfirmation:true,
     impact:'将停止当前执行，同时暂缓该助手在其他可写聊天中负责的进行中和等待中任务。已经执行的操作无法撤回。',
     details:[{label:'目标轮次',value:`${target.work_title} · 第 ${turn_id} 轮 · ${session_id}`}],
     confirm_label:'停止并暂缓',snapshot:{target,retry:retry??null},

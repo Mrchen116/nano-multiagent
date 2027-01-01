@@ -34,6 +34,9 @@ describe('PA owner chat operations', () => {
     const conversation_id = group();
     const invite = () => plan('add_participants',{conversation_id,participants:[bob]});
     const first = invite();
+    const duplicate = plan('add_participants',{conversation_id,participants:[bob,bob]});
+    expect(duplicate.summary).toBe(first.summary);
+    expect(duplicate.details).toEqual(first.details);
     expect(first.requiresConfirmation).toBe(true);
     expect(first.summary).toContain('小周（@bob）');
     expect(first.summary).toContain('1 位');

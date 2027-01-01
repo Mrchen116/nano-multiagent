@@ -127,7 +127,7 @@ export class PaOperations {
         'pa.incidents':'List visible security incidents and their status. No arguments. Decisions require the owner.',
         'pa.blocks':'Show blocked contacts. No arguments. Only the owner can unblock.',...desktopOperationGuide,'desktop.status':'List the owner’s registered nodes and connection status, optional node_id. Client preferences, app updates and local downloads stay on the client. Never use node.update for a desktop app update.',...connectionOperationGuide,...chatOperationGuide,...agentOperationGuide,...(owner.is_company_admin?adminOperationGuide:{}),
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
-        'work.stop':'Explicit broad stop: agent_id. Also pauses tasks in other chats. Never use for a single-turn interruption.',
+        'work.stop':'Explicit broad stop. First query work.active_turns and pass exactly {agent_id,session_id,turn_id} from the selected turn. Never substitute a replacement. Also pauses tasks in other chats. Never use for a single-turn interruption.',
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',
         'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause other tasks.'};
       const tools=JSON.parse(one(this.db,'SELECT tool_allowlist_json FROM agent_profiles WHERE agent_id=?',b.agent_id)!.tool_allowlist_json);

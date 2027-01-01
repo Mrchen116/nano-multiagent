@@ -288,7 +288,7 @@ export function planChatOperation(ctx:ImContext,owner:User,action:string,args:Re
     }
     case 'chat.add_participants': {
       const requested = input.participants.map(actor=>resolveMember(ctx,actor));
-      const added = requested.filter(m=>!members.some(existing=>existing.id===m.id));
+      const added = [...new Map(requested.map(m=>[m.id,m])).values()].filter(m=>!members.some(existing=>existing.id===m.id));
       const project = projectImpact(ctx,[...members,...added]);
       const newAudience = added.some(m=>m.owner_id!==owner.owner_id || !m.agent_id);
       const privateHistory = chat.visibility==='private' && (previous.messages.count>0 || previous.tasks.length>0);
