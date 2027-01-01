@@ -1,3 +1,5 @@
+import {changeMember} from '../src/team-administration.js';
+import {Usage} from '../src/usage.js';
 import {expect,it,vi} from 'vitest';
 import {PaOperations} from '../src/pa-operations.js';
 import {personalFixture} from './personal-fixture.js';
@@ -147,22 +149,43 @@ it('distinguishes a suspended membership from an unconfirmed live disconnection'
   expect(card.actions).toEqual([]);
 });
 
-import {Usage} from '../src/usage.js';
-
 it.each([false,true])('matches the current administrator statistics view with receiving enabled=%s',async enabled=>{
   const f=fixture();
   const usage=f.ctx.usage=new Usage(enabled?{acceptToken:'test-only'}:{},':memory:');
   try{
-    if(enabled)await expect.poll(async()=> (await usage.preference('o1',true)).summary_available).toBe(true);
+    // The first real administrator query also waits for the statistics worker to finish opening its store.
+    const actual=enabled?await usage.summary(90,{platform:'ios'},true):undefined;
     const consent=await f.query('account.usage_consent');
     expect(consent).toMatchObject({enabled:false,available:false,summary_available:enabled});
     const result=await f.query('team.usage',{days:90,platform:'ios'});
     if(enabled){
-      const actual=await usage.summary(90,{platform:'ios'},true);
       expect(result).toEqual({available:true,summary:{...actual,generated_at:expect.any(String)}});
     }else expect(result).toEqual({available:false});
     f.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
     await expect(f.query('team.usage')).rejects.toMatchObject({statusCode:403});
     expect((await usage.preference('o1',true)).enabled).toBe(false);
   }finally{await usage.close();}
+});
+
+it.each(['approve','reject'])('matches the member page for %s and refuses a decision after losing admin rights',async action=>{
+  const manual=fixture(),delegated=fixture(),revoked=fixture();
+  for(const f of [manual,delegated,revoked]){
+    f.db.exec("UPDATE users SET membership_status='pending',is_company_admin=0 WHERE id='u2'");
+  }
+  const state=(f:ReturnType<typeof fixture>)=>({
+    member:f.ctx.identity.user('u2')?.membership_status,
+    count:f.ctx.identity.pendingRequestCount(),
+  });
+  const pending=state(manual);
+  const ask=(f:ReturnType<typeof fixture>)=>f.ask('team.'+action,{user_id:'u2'});
+  const card=await ask(delegated);
+  expect(state(delegated)).toEqual(pending);
+  await changeMember(manual.ctx,'u1','u2',action);
+  expect((await delegated.confirm(card.operation_ref)).status).toBe('completed');
+  expect(state(delegated)).toEqual(state(manual));
+  expect(state(delegated).count).toBe(0);
+  const previous=await ask(revoked);
+  revoked.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
+  await expect(revoked.confirm(previous.operation_ref)).rejects.toMatchObject({statusCode:403});
+  expect(state(revoked)).toEqual(pending);
 });

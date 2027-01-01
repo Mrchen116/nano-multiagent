@@ -54,6 +54,12 @@
 
 从 [当前包契约](../specs/README.md) 核对行为并按 [Nano 契约约定](../specs/CONTRIBUTING.md) 组织 delta。界面和原型按 [Nano 前端体验与验收](frontend-experience.md) 对齐平台与资源。有一次性部署迁移时按 [Nano 迁移提示词](../changes/README.md#一次性部署提示词) 记录设计。
 
+### 用户操作与主 PA
+
+新增、改变或撤回一项真人操作时，按最终影响说明主 PA 能否代办。可委托时写清可自主使用、须明确交办、须本人逐项确认的条件，复用原业务操作并保留实际执行者。涉及个人凭据、独立裁决或纯客户端本机操作时，说明保留给本人的理由及入口。只改字段、选项、本机桥接或入口可见性也要核对。
+
+更新[操作清单](../../scripts/contract-inventory/pa-coverage.ts)和受影响的产品手册。用同样的身份、权限和初始条件核对真人与 PA 的实际结果，记录有意差异、拒绝和撤权后的表现。运行 `pnpm inventory:contracts` 检查登记、引擎入口、调用分派和测试位置。实际办理结果须另附验证证据。
+
 ### 五端对齐矩阵
 
 所有新建 Full unit 的 `design.md` 必须包含二级标题 `## 五端对齐矩阵`，逐行明确以下 5 个平台的处置方式与验证投影（由 `scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 自动核验）：

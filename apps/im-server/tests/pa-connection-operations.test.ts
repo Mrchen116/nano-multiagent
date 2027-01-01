@@ -107,6 +107,16 @@ it('pins a managed upgrade to the owner-approved release and distinguishes reque
     updates.report(id, {operation_id:op.id,action:'terminal',state:'cancelled',resumed:true});
     expect((await f.status(cancel.operation_ref)).status).toBe('completed');
     expect((await f.status(pending.operation_ref)).status).toBe('failed');
+    const delegated=updates.view(id).operation!;
+    const manual=setup();
+    const human=manual.ctx.updates=new NodeUpdates(manual.ctx,dir);
+    human.register(id,{kind:'managed',version:'1.2.2',source_commit:'c'.repeat(40),sha256:'d'.repeat(64),updater_protocol:1,data_epoch:1});
+    const request=human.begin('n','o1',{request_id:'manual',version:target.version,sha256:target.sha256});
+    expect(request.state).toBe('requested');
+    expect(human.cancel('n','o1',request.id).cancel_requested).toBe(true);
+    human.report(id,{operation_id:request.id,action:'terminal',state:'cancelled',resumed:true});
+    const projection=({id,request_id,updated_at,...business}:typeof delegated)=>business;
+    expect(projection(delegated)).toEqual(projection(human.view(id).operation!));
   } finally { rmSync(dir, { recursive:true, force:true }); }
 });
 
