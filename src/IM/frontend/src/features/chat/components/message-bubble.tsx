@@ -134,10 +134,10 @@ export function MessageReceipt({ receipts: cached, load }: {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Content style={position} tabIndex={0} aria-describedby={undefined}
-          className="fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-[var(--im-border)] bg-[var(--im-surface)] text-left shadow-[var(--im-shadow-strong)]">
+          className="fixed z-50 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-[var(--im-border)] bg-[var(--im-surface)] text-left shadow-[var(--im-shadow-strong)]">
           <Dialog.Title className="sr-only">{t(`chat.messagePane.receipt.${status}`)}</Dialog.Title>
         <AvatarIdentities actors={receipts.flatMap(receipt => receipt.recipient ?? [])}>
-        <span className="grid gap-1 px-3 py-2">
+        <span className="grid grid-cols-1 gap-1 px-3 py-2">
           {receipts.map(receipt => {
             const Mark = receipt.status === "sent" ? Check : CheckCheck;
             const tint = receipt.status === "read"
