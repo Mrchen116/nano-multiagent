@@ -144,6 +144,7 @@ it('exposes static node_management tool and nano-node-management Skill only to r
       .toEqual(['describe', 'query', 'request', 'status', 'cancel']);
     expect(JSON.stringify(requests[0].system)).toContain('independently check other owned Agents');
     expect(JSON.stringify(requests[0].system)).toContain('crewden describe');
+    expect(JSON.stringify(requests[0].system)).toContain('Client-only settings');
     expect(nodeTool.description).toContain('any turn');
     expect(agentTool.description).toContain('any turn');
     for (const channel of channels) {
