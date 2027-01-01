@@ -7,7 +7,7 @@ import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
 import { isAgentDisableRequested } from './agent-status.js';
-import { all, fail, now, transaction } from './context.js';
+import { all, fail, now, one, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
 import { isExternalPeerInboundMessage } from './notification-projector.js';
@@ -287,6 +287,11 @@ export class MessageRecords {
   /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
   senderView<T extends ChatMessage>(message: T, viewerId: string, pageReceipts?: ChatMessage['receipts']): T {
     let next: T = message;
+    // A replacement PA may read the old chat as a source, but cannot inherit its owner's receipts.
+    if (viewerId && message.work_record_deleted) {
+      const archived = one(this.db, 'SELECT card_json FROM pa_operation_history WHERE message_id=? AND owner_user_id=?', message.id, viewerId);
+      if (archived) next = { ...next, pa_operation: JSON.parse(archived.card_json) };
+    }
     if (next.system_notice) {
       const projected = projectFailureNoticeForViewer(this.db, next.system_notice, viewerId);
       if (projected !== next.system_notice) next = { ...next, system_notice: projected };

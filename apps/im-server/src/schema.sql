@@ -1380,6 +1380,13 @@ CREATE TABLE IF NOT EXISTS pa_delegated_operations (
  UNIQUE(binding_id, request_key), UNIQUE(binding_id,source_id,operation,args_json)
 );
 
+-- Only the human owner's history projection survives deletion of a PA binding.
+CREATE TABLE IF NOT EXISTS pa_operation_history (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ card_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pa_reconnect_attempts (
  binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
  agent_id TEXT NOT NULL, source_id TEXT NOT NULL, profile_version INTEGER NOT NULL,

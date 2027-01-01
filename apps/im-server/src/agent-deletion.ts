@@ -194,6 +194,24 @@ export function rejectDeletedExecution(ctx: ImContext, user: Row, agentId: strin
 const executionFields = ['tool_calls','thinking','background_returns','reply_process','token_usage','permission_requests','awaiting_permission_at','elapsed_ms','kernel_message_id'];
 const executionEvents = ['tool_call.upserted','tool_call.completed','thinking.segment','reply_process.upserted','reply_process.updated','background_return.updated','run.heartbeat','permission.request','permission.submitted','permission.resolved'];
 
+function archiveOperationCards(db: DatabaseSync, binding: Row) {
+  // The binding cascade erases every executable field. Preserve only the private message view.
+  db.prepare(`INSERT INTO pa_operation_history(message_id,owner_user_id,card_json)
+    SELECT op.message_id,?,json_set(json_remove(op.card_json,'$.confirm_label','$.result_conversation_id'),
+      '$.actions',json_array(),'$.expires_at',NULL,'$.revision',op.revision+1,
+      '$.status',CASE WHEN op.status IN ('pending','needs_owner') THEN 'stale'
+        WHEN op.status='running' THEN 'unknown' ELSE op.status END,
+      '$.impact',CASE WHEN op.status='running' THEN '原助手已删除，操作结果尚未核实。'
+        ELSE json_extract(op.card_json,'$.impact') END)
+    FROM pa_delegated_operations op JOIN messages m ON m.id=op.message_id
+    WHERE op.binding_id=? AND m.conversation_id=?`)
+    .run(binding.owner_user_id,binding.binding_id,binding.conversation_id);
+  // A reconnect can replay the original completion or decision before the cleanup event.
+  db.prepare(`UPDATE conversation_events AS e SET payload_json=json_set(e.payload_json,'$.pa_operation',json(h.card_json))
+    FROM pa_operation_history h WHERE e.conversation_id=? AND e.message_id=h.message_id
+    AND json_type(e.payload_json,'$.pa_operation') IS NOT NULL`).run(binding.conversation_id);
+}
+
 function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   const db = ctx.db, sender=`agent:${id}`;
   const targetMessages="SELECT m.id FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE u.username=?";
@@ -284,6 +302,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
     db.prepare("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id=? AND state IN ('prepared','allowed')").run(
       personalBinding.binding_id,
     );
+    archiveOperationCards(db, personalBinding);
     db.prepare('DELETE FROM personal_agent_bindings WHERE binding_id=?').run(personalBinding.binding_id);
     db.prepare(
       'DELETE FROM pa_node_residencies WHERE node_id=? AND owner_id=? AND NOT EXISTS (SELECT 1 FROM personal_agent_bindings WHERE node_id=? AND owner_id=?)',
