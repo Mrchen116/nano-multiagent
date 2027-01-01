@@ -39,6 +39,9 @@ it('keeps local UI preferences, the app updater and downloads on the client, wit
    'updateNetworkProxy','attachmentCancel','sidebarRecentDelete','sidebarBrowserDownloadAction']){
    expect(permissions.get('desktop.'+name),name).toBe('H');
  }
+ expect(permissions.get('media.transcribeAudio')).toBe('H');
+ expect(permissions.get('media.capacity')).toBe('A');
+ expect(permissions.get('media.readFile')).toBe('A');
  for(const key of ['chat.updateConversation','nodeUpdate.begin','media.uploadFile','desktop.localCloneSoloAgent','control.configure']){
    expect(permissions.get(key),key).toMatch(/[DC]/);
  }

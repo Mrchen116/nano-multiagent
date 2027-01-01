@@ -294,10 +294,14 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 | chatRelay | A/D 新 | 查询本人未读和话题 A，为本人关注或取消关注、改话题名 | `unreadThreads` `thread` `follow` `updateThreadTitle` |
 | chatRelay | H | 真人工具审批不能由执行者替批 | `permission` |
 | chatRelay | I | 登录会话传输、同步、回执和外部渠道收发承载层 | `wsTicket` `userSocket` `gatewaySocket` `sync` `syncCursor` `receipts` `externalChat` `externalIncoming` `gatewayMessage` `externalTerminal` |
-| media | A/D/C 复 | 获准附件检索、查看 A，上传、转写和转交 D，新增私密披露 C；仅给内容或有权访问的引用 | `capacity` `transcribeAudio` `upload` `uploadImage` `uploadFile` `readImage` `readFile` `htmlPreview` `videoStream` `readAvatar` |
+| media | A 复 | 仅当前团队管理员可查询团队与成员容量 | `capacity` |
+| media | H | 仅本人提交录音用于未发送草稿，不向主 PA 提供麦克风、未发送音频或转写草稿 | `transcribeAudio` |
+| media | D/C 复 | 受托上传或转交已选附件 D，新增私密披露须审批 C | `upload` `uploadImage` `uploadFile` |
+| media | A 复 | 按当前可读范围取获准附件，不发放真人浏览器预览票据 | `readImage` `readFile` `htmlPreview` `videoStream` |
+| media | A 复 | 仅查看有权访问的头像 | `readAvatar` |
 | media | C 新 | 从本人选定附件设置或删除公开头像 | `setAvatar` `deleteAvatar` |
 | media | I | 交付凭证、临时预览或流地址只由授权客户端使用 | `target` `fileReceipt` `imageReceipt` `htmlPreviewUrl` `videoStreamUrl` |
-| tasks | A 复 | 按主人资格读取任务、焦点、活动及执行情况，核对原群访问范围 | `list` `focus` `nodes` `get` `activity` `runtime` |
+| tasks | A 复+新 | 按主人资格读取任务、焦点、活动及执行情况，核对原群访问范围 | `list` `focus` `nodes` `get` `activity` `runtime` |
 | tasks | D/C 复 | 新建、领取、分派、编辑、状态、依赖 D；永久删除含子树、依赖和活动，及新增私密披露 C，范围不清先澄清；创建人和负责人分开 | `create` `apply` `delete` |
 | work | A 新 | 按主人权限与来源逐项过滤进度、会话、轮次与记录，含工作区附件的权限另判 | `view` `activity` `delegation` `focus` `catalog` `session` `turns` `turn` `controls` `items` `item` |
 | work | C 新 | 现有停止含跨会话暂缓，S8 仅中断指定主轮次使用新增动作。广域停止 C，精确单轮 D（新增动作单独登记） | `stop` `cancel` |
@@ -339,7 +343,8 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 | service | I | 健康检查、传输、安装与静态分发 | `health` `healthz` `gateway` `script` `archiveRedirect` `downloads` `artifact` `media` `mediaAsset` `unix` `windows` `macDesktop` `windowsDesktop` `headlessLinuxX64` `headlessLinuxArm64` `headlessDarwinArm64` `headlessDarwinX64` `candidate` |
 | resources | A 复 | 对话中检索资料、图片与路线，保留原访问限制 | `wiki` `images` `street` |
 | workSync | I | 工作记录同步 | `cursor` `append` `uploadPart` |
-| desktop | H | 界面、侧栏、客户端代理及应用自身更新仅作用于本机，由本人使用客户端入口 | `displayUpdatePrefs` `networkProxy` `updateNetworkProxy` `updater` `updaterCheck` `updaterPreferences` `updaterApply` `updaterCancel` `updaterOpenInstaller` `updaterDismiss` `sidebarUpdatePrefs` |
+| desktop | H | 显示、侧栏和应用更新由本人在客户端操作 | `displayUpdatePrefs` `updater` `updaterCheck` `updaterPreferences` `updaterApply` `updaterCancel` `updaterOpenInstaller` `updaterDismiss` `sidebarUpdatePrefs` |
+| desktop | H | 本机代理跨工作区共用，也影响托管节点、模型和外部连接，涉及网络信任与认证信息，由本人在原入口核对和修改 | `networkProxy` `updateNetworkProxy` |
 | desktop | A/H 新 | 查看当前采集状态 A，决定由本人作出 | `usagePreference` `setUsagePreference` |
 | desktop | A/D/C/H 新 | 查看本地节点与引擎 A，刷新与配置复用节点操作；密钥、设备归属变化、实机权限 H | `localInspect` `localProbeWorkers` `localRefreshWorkers` `localProbeAcpWorker` `localUpsertAcpWorker` `localDeleteAcpWorker` `localBrowser` `localConnect` `localLifecycle` `localConfig` |
 | desktop | A/D/C/H 新 | 本机普通状态 A，重试连接 D；跨团队选择源和目标、指定本机目录、配对或开启托管要本人在场。确认后按本机资产执行导入、克隆、网络调整或导出，秘密与迁移包留在本机 | `workspaces` `manageWorkspaces` `switchServer` `lanStatus` `lanRetry` `lanVerify` `lanCommit` `soloNetwork` `updateSoloNetwork` `soloDockerExport` `localSoloAssets` `localImportSoloModels` `localCloneSoloAgent` |

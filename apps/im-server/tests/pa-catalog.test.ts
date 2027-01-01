@@ -104,3 +104,15 @@ it('withdraws old descriptions and rejects direct requests after loss of tool or
  }
  expect(f.db.prepare('SELECT count(*) n FROM pa_delegated_operations').get()).toEqual({n:0});
 });
+
+it('does not turn a client command or a protected draft into a delegated request',async()=>{
+ const f=catalog();
+ const source_message_id=f.ctx.messaging.insertMessage('chat','u1','user','核对本机设置').id;
+ for(const operation of ['desktop.networkProxy','desktop.updateNetworkProxy','desktop.updaterApply','desktop.attachmentCancel',
+   'desktop.displayUpdatePrefs','desktop.sidebarUpdatePrefs','media.transcribeAudio','usage.setConsent','chat.markConversationRead']){
+   await expect(f.call({action:'describe',operation})).rejects.toThrow('unavailable_operation');
+   await expect(f.call({action:'query',operation})).rejects.toThrow('unknown_query');
+   await expect(f.call({action:'request',operation,args:{},source_message_id,request_key:operation})).rejects.toBeDefined();
+ }
+ expect(f.db.prepare('SELECT count(*) n FROM pa_delegated_operations').get()).toEqual({n:0});
+});

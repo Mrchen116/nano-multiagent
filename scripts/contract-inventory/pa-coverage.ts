@@ -9,7 +9,7 @@ interface Scope {
   domain:string;
   operations:string;
   permission:string;
-  // Test module relative to apps/im-server/tests, shared by operations with the same decision.
+  // Test modules relative to apps/im-server/tests, shared by operations with the same decision.
   test:string;
   rationale:string;
 }
@@ -19,7 +19,7 @@ interface Scope {
 export const paCoverage:Scope[] = [
   {domain:'chat', operations:'listPeople getPerson listContacts getContact', permission:'A', test:'pa-chat-operations',
     rationale:"找同事与联系人，读取主人可见资料，重名给候选"},
-  {domain:'chat', operations:'listConversations getConversation searchMessages resolveMessagePreviews messageContext listMessages getMessageDetail listAttachmentAnnotations getConversationCommands', permission:'A', test:'personal-input-context',
+  {domain:'chat', operations:'listConversations getConversation searchMessages resolveMessagePreviews messageContext listMessages getMessageDetail listAttachmentAnnotations getConversationCommands', permission:'A', test:'conversation-search message-previews message-context attachment-annotations-routing personal-input-context',
     rationale:"按获准来源找聊天、上下文、详情和附件批注，命令与预览按同一可见性"},
   {domain:'chat', operations:'createConversation forkConversation createDistillPrompt', permission:'D/C', test:'pa-chat-operations',
     rationale:"以主人建立私聊、分支或内部空历史群；普通组队 D，新增敏感受众、复制敏感内容或目录授权 C"},
@@ -31,7 +31,7 @@ export const paCoverage:Scope[] = [
     rationale:"加自有助手且无新增敏感披露 D，其他拉人、移除、退群、解散 C"},
   {domain:'chat', operations:'markConversationRead reconcileReadHistory', permission:'H', test:'sync-unread-correctness',
     rationale:"本人阅读事实只能由真实阅读产生，代查不改已读"},
-  {domain:'chat', operations:'createMessage lookupMessageAttempt retryProcessing', permission:'A/D/C', test:'pa-invite-publication',
+  {domain:'chat', operations:'createMessage lookupMessageAttempt retryProcessing', permission:'A/D/C', test:'pa-invite-publication pa-account-operations personal-disclosure',
     rationale:"查原回执 A，受托发言 D，新增私密披露、重大承诺 C，保留披露审核；重试处理需定位原消息，可能重复外部效果先确认"},
   {domain:'chat', operations:'readInteractionDraft saveInteractionDraft discardInteractionBackground submitCredentialRequest cancelCredentialRequest', permission:'H', test:'credential-requests-http',
     rationale:"私人未提交的交互草稿、凭据填写和撤销保留本人，PA 可协助说明"},
@@ -41,17 +41,25 @@ export const paCoverage:Scope[] = [
     rationale:"真人工具审批不能由执行者替批"},
   {domain:'chatRelay', operations:'wsTicket userSocket gatewaySocket sync syncCursor receipts externalChat externalIncoming gatewayMessage externalTerminal', permission:'I', test:'sync-unread-correctness',
     rationale:"登录会话传输、同步、回执和外部渠道收发承载层"},
-  {domain:'media', operations:'capacity transcribeAudio upload uploadImage uploadFile readImage readFile htmlPreview videoStream readAvatar', permission:'A/D/C', test:'pa-forwarded-attachments-and-agent-dm-relay',
-    rationale:"获准附件检索、查看 A，上传、转写和转交 D，新增私密披露 C；仅给内容或有权访问的引用"},
+  {domain:'media', operations:'capacity', permission:'A', test:'pa-admin-operations media-quota',
+    rationale:"仅当前团队管理员可查询团队与成员容量"},
+  {domain:'media', operations:'transcribeAudio', permission:'H', test:'audio-transcriptions',
+    rationale:"仅本人提交录音用于未发送草稿，不向主 PA 提供麦克风、未发送音频或转写草稿"},
+  {domain:'media', operations:'upload uploadImage uploadFile', permission:'D/C', test:'media media-upload-limits pa-forwarded-attachments-and-agent-dm-relay',
+    rationale:"受托上传或转交已选附件 D，新增私密披露须审批 C"},
+  {domain:'media', operations:'readImage readFile htmlPreview videoStream', permission:'A', test:'media pa-disclosure-and-unreadable-attachments',
+    rationale:"按当前可读范围取获准附件，不发放真人浏览器预览票据"},
+  {domain:'media', operations:'readAvatar', permission:'A', test:'user-avatar agent-avatar',
+    rationale:"仅查看有权访问的头像"},
   {domain:'media', operations:'setAvatar deleteAvatar', permission:'C', test:'pa-account-operations',
     rationale:"从本人选定附件设置或删除公开头像"},
   {domain:'media', operations:'target fileReceipt imageReceipt htmlPreviewUrl videoStreamUrl', permission:'I', test:'media',
     rationale:"交付凭证、临时预览或流地址只由授权客户端使用"},
-  {domain:'tasks', operations:'list focus nodes get activity runtime', permission:'A', test:'pa-operations',
+  {domain:'tasks', operations:'list focus nodes get activity runtime', permission:'A', test:'pa-task-queries personal-agent',
     rationale:"按主人资格读取任务、焦点、活动及执行情况，核对原群访问范围"},
-  {domain:'tasks', operations:'create apply delete', permission:'D/C', test:'pa-operations',
+  {domain:'tasks', operations:'create apply delete', permission:'D/C', test:'task-collaboration personal-agent pa-operations',
     rationale:"新建、领取、分派、编辑、状态、依赖 D；永久删除含子树、依赖和活动，及新增私密披露 C，范围不清先澄清；创建人和负责人分开"},
-  {domain:'work', operations:'view activity delegation focus catalog session turns turn controls items item', permission:'A', test:'pa-work-operations',
+  {domain:'work', operations:'view activity delegation focus catalog session turns turn controls items item', permission:'A', test:'pa-work-operations work-sync work-progress',
     rationale:"按主人权限与来源逐项过滤进度、会话、轮次与记录，含工作区附件的权限另判"},
   {domain:'work', operations:'stop cancel', permission:'C', test:'pa-work-operations',
     rationale:"现有停止含跨会话暂缓，S8 仅中断指定主轮次使用新增动作。广域停止 C，精确单轮 D（新增动作单独登记）"},
@@ -63,11 +71,11 @@ export const paCoverage:Scope[] = [
     rationale:"查看器静态资源"},
   {domain:'control', operations:'agents nodes config settings nodeApproval nodeCatalog agentCatalog creationNodes', permission:'A', test:'personal-agent-management',
     rationale:"助手与 PA 状态、电脑和引擎配置、诊断与创建选项，脱敏并按归属核实"},
-  {domain:'control', operations:'nodePreview agentPreview role heartbeat cron skillUsage capabilityUsage plugins', permission:'A', test:'pa-connection-operations',
+  {domain:'control', operations:'nodePreview agentPreview role heartbeat cron skillUsage capabilityUsage plugins', permission:'A', test:'pa-connection-operations agent-settings personal-agent-management',
     rationale:"预览、职责、心跳、定时安排、用量和插件详情、节点非密配置。职责复用 get_role"},
-  {domain:'control', operations:'create configure saveRole', permission:'D/C', test:'personal-agent-creation',
+  {domain:'control', operations:'create configure saveRole', permission:'D/C', test:'personal-agent-creation personal-agent-management pa-operations',
     rationale:"普通创建、常规配置及可恢复职责改写 D。扩权、需确认的已有目录、不可恢复的职责覆盖或清空、重大切换或未验证重连 C"},
-  {domain:'control', operations:'verifyRuntime restart refreshWorkers updateRuntimeSettings deleteJob managePlugins', permission:'D/C', test:'personal-node-management',
+  {domain:'control', operations:'verifyRuntime restart refreshWorkers updateRuntimeSettings deleteJob managePlugins', permission:'D/C', test:'personal-node-management pa-connection-operations',
     rationale:"刷新、已明确的后台引擎与审核模型设置 D；删除可重建提醒按原授权，不追加卡。独立试答费用、重启中断及高影响插件变更按原保护及风险 C"},
   {domain:'control', operations:'probeAcpWorker upsertAcpWorker deleteAcpWorker sealedProbeAcpWorker sealedUpsertAcpWorker ensureDesktopControl', permission:'D/H', test:'personal-node-management',
     rationale:"已明确的 ACP 常规增改删 D，保留探活与审核。未点名删除先澄清。受保护字段走本人入口；系统级桌面控制许可本人开启"},
@@ -93,13 +101,13 @@ export const paCoverage:Scope[] = [
     rationale:"更新或取消，说明电脑、影响与不可取消阶段"},
   {domain:'nodeUpdate', operations:'report', permission:'I', test:'node-updates',
     rationale:"节点发布进度"},
-  {domain:'events', operations:'list recent', permission:'A', test:'pa-connection-operations',
+  {domain:'events', operations:'list recent', permission:'A', test:'pa-connection-operations event-sources',
     rationale:"列事件源、看最近事件及故障，隐去凭据，按源读取"},
   {domain:'events', operations:'createSealed updateSealed oauthStartSealed confirmSealed create update remove rotate retry oauthStart confirm cancel', permission:'D/C/H', test:'pa-connection-operations',
     rationale:"仅暂停已有监听 D。新增、启用、改规则、删除、轮换、重试用现有提案和确认或补齐提案；授权、令牌领取和取消决定由本人在原窗口完成"},
   {domain:'events', operations:'webhook callback', permission:'I', test:'event-delivery',
     rationale:"外部事件推送与授权回调"},
-  {domain:'channels', operations:'list pendingWechat', permission:'A', test:'pa-connection-operations',
+  {domain:'channels', operations:'list pendingWechat', permission:'A', test:'pa-connection-operations event-sources',
     rationale:"查询本人助手的渠道状态和微信配对进度，禁止返回二维码凭据"},
   {domain:'channels', operations:'create edit remove reconnect retryRemoval sealedCreate sealedEdit sealedWechat wechat', permission:'D/C/H', test:'pa-connection-operations',
     rationale:"原账号同范围重连 D。接入、修改、删除及重试移除，切换收发范围 C，扫码和受保护字段 H"},
@@ -107,9 +115,9 @@ export const paCoverage:Scope[] = [
     rationale:"已安装后的接入预检、模型和浏览器配置，非密设置 C；受保护输入、首次接入和安装在本人端"},
   {domain:'onboarding', operations:'credentialTarget', permission:'I', test:'onboarding',
     rationale:"交接加密材料"},
-  {domain:'identity', operations:'teamSettings members invites me soloDevices soloTeamHosting', permission:'A', test:'pa-admin-operations',
+  {domain:'identity', operations:'teamSettings members invites me soloDevices soloTeamHosting', permission:'A', test:'pa-admin-operations pa-operations pa-account-operations',
     rationale:"团队名称与准入、成员和邀请状态、个人公开资料、本人设备、托管状态，隐藏令牌"},
-  {domain:'identity', operations:'updateTeamSettings soloAccessPolicy revokeSoloDevice updateSoloTeamHosting changeMember createInvite revokeInvite', permission:'D/C', test:'pa-admin-operations',
+  {domain:'identity', operations:'updateTeamSettings soloAccessPolicy revokeSoloDevice updateSoloTeamHosting changeMember createInvite revokeInvite', permission:'D/C', test:'pa-admin-operations pa-operations team-admission',
     rationale:"团队设置、邀请与成员按管理员表拆分。撤销设备与局域网策略按 C 复核真实角色，宿主操作由指定电脑接手"},
   {domain:'identity', operations:'security createMemberResetLink createSoloPairing pairRedeem redeemInvite register login confirmPasswordReset inspectResetLink confirmResetLink logout changePassword sendBindEmailCode confirmBindEmail startOAuthLink unlinkOAuth sendEmailCode oauthStart', permission:'H', test:'identity-http-contract',
     rationale:"登录、安全验证或加入另一团队需要本人选定信任域，重置链接及配对凭证只给本人；可先说明入口和影响"},
@@ -131,13 +139,15 @@ export const paCoverage:Scope[] = [
     rationale:"对话中检索资料、图片与路线，保留原访问限制"},
   {domain:'workSync', operations:'cursor append uploadPart', permission:'I', test:'work-sync',
     rationale:"工作记录同步"},
-  {domain:'desktop', operations:'displayUpdatePrefs networkProxy updateNetworkProxy updater updaterCheck updaterPreferences updaterApply updaterCancel updaterOpenInstaller updaterDismiss sidebarUpdatePrefs', permission:'H', test:'desktop-local-inventory',
-    rationale:"界面、侧栏、客户端代理及应用自身更新仅作用于本机，由本人使用客户端入口"},
+  {domain:'desktop', operations:'displayUpdatePrefs updater updaterCheck updaterPreferences updaterApply updaterCancel updaterOpenInstaller updaterDismiss sidebarUpdatePrefs', permission:'H', test:'desktop-local-inventory',
+    rationale:"显示、侧栏和应用更新由本人在客户端操作"},
+  {domain:'desktop', operations:'networkProxy updateNetworkProxy', permission:'H', test:'desktop-local-inventory',
+    rationale:"本机代理跨工作区共用，也影响托管节点、模型和外部连接，涉及网络信任与认证信息，由本人在原入口核对和修改"},
   {domain:'desktop', operations:'usagePreference setUsagePreference', permission:'A/H', test:'usage-http',
     rationale:"查看当前采集状态 A，决定由本人作出"},
   {domain:'desktop', operations:'localInspect localProbeWorkers localRefreshWorkers localProbeAcpWorker localUpsertAcpWorker localDeleteAcpWorker localBrowser localConnect localLifecycle localConfig', permission:'A/D/C/H', test:'pa-desktop-operations',
     rationale:"查看本地节点与引擎 A，刷新与配置复用节点操作；密钥、设备归属变化、实机权限 H"},
-  {domain:'desktop', operations:'workspaces manageWorkspaces switchServer lanStatus lanRetry lanVerify lanCommit soloNetwork updateSoloNetwork soloDockerExport localSoloAssets localImportSoloModels localCloneSoloAgent', permission:'A/D/C/H', test:'pa-desktop-operations',
+  {domain:'desktop', operations:'workspaces manageWorkspaces switchServer lanStatus lanRetry lanVerify lanCommit soloNetwork updateSoloNetwork soloDockerExport localSoloAssets localImportSoloModels localCloneSoloAgent', permission:'A/D/C/H', test:'pa-desktop-operations desktop-local-inventory',
     rationale:"本机普通状态 A，重试连接 D；跨团队选择源和目标、指定本机目录、配对或开启托管要本人在场。确认后按本机资产执行导入、克隆、网络调整或导出，秘密与迁移包留在本机"},
   {domain:'desktop', operations:'attachmentSave attachmentStatus attachmentPreview attachmentCancel attachmentAction workspaceOpen workspacePickDirectory workspaceFileMeta workspaceFileRead workspaceHtmlPreview trajectoryPrepare workPrepare openDesktopPermissions openExternal openMail soloDockerExportReveal sidebarBrowserOpen sidebarBrowserAction sidebarBrowserDownloadAction sidebarRecentDelete sidebarConversationClose sidebarTerminalCreate sidebarTerminalClose', permission:'H', test:'desktop-downloads',
     rationale:"客户端文件选择、下载管理、预览窗口、最近记录、系统应用、浏览器和终端的本机操作留给本人。获准的消息附件、工作记录与工作区产物另按 media、work 和 trajectory 判定"},
@@ -149,7 +159,7 @@ export const paCoverage:Scope[] = [
   {domain:'identity',operations:'claimProtectedInvite claimPublishedInvite',permission:'H', test:'pa-protected-invites',rationale:'凭本人会话领取，限制发起人或获批准的指定收件人。'},
   {domain:'identity',operations:'revokeProtectedInvite',permission:'D', test:'pa-protected-invites',rationale:'管理员明确撤销指定邀请。'},
   {domain:'personal',operations:'claimDesktopOperation finishDesktopOperation',permission:'H', test:'pa-desktop-operations',rationale:'在指定的已登录桌面设备接手并报告本机结果。'},
-  {domain:'personal',operations:'operation',permission:'A', test:'pa-operations',rationale:'仅本人和有效主 PA 按绑定读取代办结果。'},
+  {domain:'personal',operations:'operation',permission:'A', test:'pa-operations pa-catalog',rationale:'仅本人和有效主 PA 按绑定读取代办结果。'},
   {domain:'personal',operations:'decideOperation',permission:'H', test:'pa-operations',rationale:'审批必须由主人亲自决定。'},
 ];
 
@@ -163,7 +173,8 @@ export function paCoverageErrors(scopes:Scope[]=paCoverage,registry:Record<strin
   const remaining=new Set(Object.entries(registry).flatMap(([domain,group])=>Object.keys(group).map(k=>domain+'.'+k)));
   const issues:string[]=[];
   for(const {domain,operations,permission,rationale,test} of scopes){
-    const verified=test&&existsSync(new URL(`../../apps/im-server/tests/${test}.test.ts`,import.meta.url));
+    const verified=test&&test.split(' ').every(name=>
+      existsSync(new URL(`../../apps/im-server/tests/${name}.test.ts`,import.meta.url)));
     for(const id of operations.split(' ')){
       const key=domain+'.'+id;
       if(!verified)issues.push('missing PA verification '+key);
