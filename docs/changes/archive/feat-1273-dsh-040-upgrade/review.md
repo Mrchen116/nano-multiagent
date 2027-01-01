@@ -4,9 +4,9 @@
 
 - 审查依据为 [需求](spec.md)、[技术方案](design.md)、[独立设计复审](design-review.md) 与 [首次部署提示](deployment-prompt.md)。第一轮方案交付后，用户授权独立二审、优化、实施与验证。设计复审至 Round 7，确认冷读无唤醒、旧连接迁移、原生分支、工作流结构化终态保护和多端范围后进入实施。
 - executed_base: `aa4b06ae9de30132a6d17559fa6e8caea5114223`。首轮归档提审至 `07f01d747`。
-- validated_at: `b18423a44338366c0bb94fee9dca7d95e2a5c26b`。PR #1074 反馈以整合基线 `d310670c1` 复现，经 Round 8 设计复审，实施 `e859dbf61`，增量修复 `ef46ffc6a`、`37b4843df`。该版只重新生成 iOS 运行时校验资源，逐字核实唯一变化为响应可选字段 legacy_capabilities。首轮复评提交 `501ebddf7` 后补充 `b8a40d352` 的 Windows 升级测试隔离。
+- validated_at: `b18423a44338366c0bb94fee9dca7d95e2a5c26b`。PR #1074 反馈以整合基线 `d310670c1` 复现，经 Round 8 设计复审，实施 `e859dbf61`，增量修复 `ef46ffc6a`、`37b4843df`。该版只重新生成 iOS 运行时校验资源，逐字核实唯一变化为响应可选字段 legacy_capabilities。首轮复评提交 `501ebddf7` 后补充 `b8a40d352` 的 Windows 升级测试隔离。`07006f69a` 已通过 Windows 实跑，再以 `44beba3cc` 核对和修正异步测试的观察时点。
 - effective_base: `2d16a620c7abfa790f287943cb28724518efacfb`（`origin/develop`）。同步的 #1073 仅调整聊天回执浮层和对应测试。新旧模型行为、消息回执和轨迹边界的结论均保留。
-- effective_through: `b8a40d3522a250caf168a409fa2001b884768d9b`。之后仅补验收记录。
+- effective_through: `44beba3cc38f61d0b31e7ac09789c93e37cc05cf`。之后仅补验收记录。
 - 本次增量证据、未实测平台和其他建议取舍见[模型服务复评](M2/evidence/review-followup.md)。
 - 首轮验证版本为 `f9ecbcbd09cc1934261e9c676f02f511e8867d06` 首轮整树，`aa0cd6dd8` 为产品旅程复审基线，`1f16edb25` 和 `63208b414` 为模型恢复及工具目录复验，`40afad09e` 为 Work 分页修复，`61df05e32` 为桌面测试与逐字契约核对，`f020a75743df37a83aea20429f3260ce7363dc3c` 为退出清理复验。
 - 整体结论: Approved
@@ -15,6 +15,7 @@
 
 | 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
 |---|---|---|---|
+| 拒绝重采、任务原文恢复、审核模型热更新的异步断言 | `change-code-review`，独立 `feedback_code`，patch | pass | `07006f69a..44beba3cc`。核实审核重采、未启动输入回队及版本生效时点，精确测试真实完成状态。无新增契约变化 |
 | Windows 安装回滚测试与 iOS 校验生成物 | `change-code-review`，独立 `feedback_code`，patch | pass | `37b4843df..b8a40d352`。隔离三套标记，保留断言与原时限。生成物逐字核实，无新增契约变化 |
 | 官方直连迁移、档位、目录事件、取消与回滚、旧客户端 | `change-code-review`，独立 `feedback_code`，patch、closure | pass | `d310670c1..37b4843df`，复核同密钥、并发保存、空候选以及 iOS 重选 |
 | 复评后长期契约与实现 | `change-code-review`，独立 `feedback_code`，corrected-delta | aligned | Gateway 与客户端三份增量条款和实现一致。生成的响应校验另由主 Agent 复验 |
@@ -45,6 +46,7 @@
 | 复评补查 | 无关保存或登录与刷新交叉时丢候选、空候选被回填、重选型号显示默认值有误、临时验证器覆盖同凭据目录 | `ef46ffc6a` 与 `37b4843df`，四个目录场景和一次同密钥场景均先复现失败再通过，Swift 覆盖同 ID 重选 |
 | 复评帮助和契约 | 手册未交代既有上限的入口，iOS 资源与共享可选字段不一致 | 补手册并由真实 PA 重读答复，重新生成原生校验资源并对比应用包内文件 |
 | Windows 升级测试 | 模拟桌面异步写入时，下一场景删除相同标记会遇到共享冲突 | `b8a40d352` 按场景隔离。见 [Windows 证据](M1/evidence/verification.md#pr-复评后的-windows-安装回滚测试) |
+| 异步测试 | 轮询可能跨过中间计数，配置落盘与重试先后顺序不稳定 | `44beba3cc` 改用既有审计及输入终态和可控计时器。见[复现与校对](M1/evidence/verification.md#异步验证取证与修正) |
 
 ## 关键场景保留
 
