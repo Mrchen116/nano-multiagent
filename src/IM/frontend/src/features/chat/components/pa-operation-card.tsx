@@ -85,8 +85,8 @@ export function OperationCard({ message, operation, readOnly }: {
       })) : []}
       footer={showError && live.isError
         ? <button className="im-btn mt-2" type="button" onClick={() => void live.refetch()}>{t("pa.operation.refresh")}</button>
-        : status === "completed" && card.result_conversation_id
-          ? <OperationResult id={card.result_conversation_id} allowed={allowed} />
+        : status === "completed" && card.result_conversation_id && !["chat.leave","chat.delete"].includes(card.action)
+          ? <OperationResult id={card.result_conversation_id} allowed={allowed} action={card.action} />
           : null}>
       {card.summary && <p className="mt-3 mb-0">{card.summary}</p>}
       {allowed && card.action.startsWith("desktop.") && <DesktopOperation card={card}
@@ -110,19 +110,21 @@ export function OperationCard({ message, operation, readOnly }: {
   );
 }
 
-function OperationResult({ id, allowed }: { id: string; allowed: boolean }) {
+function OperationResult({ id, allowed, action }: { id: string; allowed: boolean; action: string }) {
+  const isGroup = ["chat.create_group", "chat.add_participants", "chat.remove_participant",
+    "chat.join_as_owner", "chat.set_visibility"].includes(action);
   const { t } = useTranslation();
   const [show, setShow] = useState(false);
   const group = useQuery({
     queryKey: ["chat", "conversation", id],
     queryFn: ({ signal }) => getConversation(id, signal),
-    enabled: allowed && show,
+    enabled: allowed && isGroup && show,
     retry: false,
   });
   return <div className="mt-3 flex flex-wrap items-center gap-3 text-[var(--im-action)]">
-    <Link className="font-medium hover:underline" to={`/chat/${encodeURIComponent(id)}`}>{t("pa.operation.open")}</Link>
-    {allowed && <button type="button" aria-expanded={show} onClick={() => setShow(!show)}>{t("pa.operation.members")}</button>}
-    {allowed && show && <div role="status" className="basis-full text-slate-700">
+    <Link className="font-medium hover:underline" to={`/chat/${encodeURIComponent(id)}`}>{t(isGroup ? "pa.operation.open" : "pa.operation.openChat")}</Link>
+    {allowed && isGroup && <button type="button" aria-expanded={show} onClick={() => setShow(!show)}>{t("pa.operation.members")}</button>}
+    {allowed && isGroup && show && <div role="status" className="basis-full text-slate-700">
       {group.isError ? t("pa.operation.memberError")
         : group.data?.participants.map(person => person.display_name || person.id).join(" · ") ?? t("common.loading")}
     </div>}

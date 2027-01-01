@@ -3011,6 +3011,7 @@
       "confirm": "确认{{title}}",
       "stop": "到此为止",
       "open": "打开群聊",
+      "openChat": "打开聊天",
       "roles": "查看配置和完整职责",
       "details": "查看详情",
       "expiry": "有效期至 {{time}}",

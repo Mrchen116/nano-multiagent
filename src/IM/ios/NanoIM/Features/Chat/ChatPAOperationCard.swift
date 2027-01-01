@@ -72,7 +72,8 @@ struct ChatPAOperationCard: View {
                     .buttonStyle(decision == .cancel ? .crewdenOutlineFull : .crewdenPrimaryFull)
                     .disabled(busy != nil)
                 }
-                if status == "completed", let target = card.result_conversation_id, let openChat {
+                if status == "completed", card.action != "chat.delete", card.action != "chat.leave",
+                   let target = card.result_conversation_id, let openChat {
                     if let group = chat.inbox.conversations.first(where: { $0.id == target && $0.type == "group" }) {
                         DisclosureGroup(L("查看群成员", "View members")) {
                             ForEach(Array(group.participants.enumerated()), id: \.offset) { _, member in
@@ -80,7 +81,10 @@ struct ChatPAOperationCard: View {
                             }
                         }
                     }
-                    Button(L("打开群聊", "Open group chat")) { openChat(target) }.buttonStyle(.crewdenPrimaryFull)
+                    let isGroup = chat.inbox.conversations.contains(where: { $0.id == target && $0.type == "group" })
+                    Button(isGroup ? L("打开群聊", "Open group chat") : L("打开聊天", "Open chat")) {
+                        openChat(target)
+                    }.buttonStyle(.crewdenPrimaryFull)
                 }
             }
             .font(.footnote)

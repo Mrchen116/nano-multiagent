@@ -94,3 +94,15 @@ it("does not offer to replay an unknown creation",async()=>{
   expect(await screen.findByText(card.impact)).toBeVisible();
   expect(screen.queryByRole("button", {name:/继续|取消|确认创建/})).toBeNull();
 });
+
+it.each(["chat.fork","chat.create_direct","chat.distill"])("opens %s without group-only controls",async action=>{
+  mount({...card,action,status:"completed",actions:[],result_conversation_id:"branch"});
+  expect(await screen.findByText("打开聊天")).toHaveAttribute("href","/chat/branch");
+  expect(screen.queryByText("查看群成员")).toBeNull();
+});
+
+it.each(["chat.delete","chat.leave"])("does not offer obsolete navigation after %s",action=>{
+  mount({...card,action,status:"completed",actions:[],result_conversation_id:"removed"});
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.queryByText("查看群成员")).toBeNull();
+});

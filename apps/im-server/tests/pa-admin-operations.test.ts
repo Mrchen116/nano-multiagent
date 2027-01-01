@@ -189,3 +189,15 @@ it.each(['approve','reject'])('matches the member page for %s and refuses a deci
   await expect(revoked.confirm(previous.operation_ref)).rejects.toMatchObject({statusCode:403});
   expect(state(revoked)).toEqual(pending);
 });
+
+it('retires an invitation when the owner loses admin rights and never revives the old decision',async()=>{
+  const f=fixture();
+  const {operation_ref}=await f.ask('team.invite',{max_uses:1,expires_in_hours:720,note:'Proof'});
+  f.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
+  await expect(f.confirm(operation_ref)).rejects.toMatchObject({statusCode:403});
+  const card=f.operations.view(f.owner,operation_ref);
+  expect(card).toMatchObject({status:'stale',actions:[],details:[],impact:expect.stringContaining('管理员权限')});
+  f.db.exec("UPDATE users SET is_company_admin=1 WHERE id='u1'");
+  await expect(f.confirm(operation_ref)).rejects.toMatchObject({statusCode:409});
+  expect(f.db.prepare('SELECT count(*) n FROM pa_protected_invites').get()).toEqual({n:0});
+});

@@ -92,18 +92,30 @@ export class PaOperations {
     return row;
   }
 
-  fromUser(user:User,id:string){
+  private adminReceipt(row:Row,user:User,viewOnly:boolean) {
+    if(row.operation!=='account.update_policies'&&!Object.hasOwn(adminOperationGuide,row.operation))return row;
+    if(!user.is_company_admin && row.status==='pending'){
+      row=this.update(row,{status:'stale',actions:[],details:[],summary:'团队管理',expires_at:null,
+        impact:'你已失去团队管理员权限，本次未执行。恢复权限后请重新交办。'},{reason:'admin_access_lost'});
+    }
+    // Only the original owner's redacted terminal receipt remains readable after demotion.
+    if(!viewOnly||row.status!=='stale'||!row.result_json||JSON.parse(row.result_json).reason!=='admin_access_lost')
+      requireCompanyAdmin(user);
+    return row;
+  }
+
+  fromUser(user:User,id:string,viewOnly=false){
     const b=this.pa.binding(user.owner_id);
     if(!b||b.owner_user_id!==user.id||user.username.startsWith('agent:'))fail(403,'operation_owner_required');
     const row=this.record(b,id);
     const current=this.actor(b,row.lifecycle_revision);
-    if(row.operation==='account.update_policies'||Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(current);
+
     if(row.operation.startsWith('desktop.'))requirePaTool(this.pa,b,'node_management');
-    return {b,row};
+    return {b,row:this.adminReceipt(row,current,viewOnly)};
   }
 
   view(user:User,id:string):PaOperationCard {
-    return JSON.parse(this.fromUser(user,id).row.card_json);
+    return JSON.parse(this.fromUser(user,id,true).row.card_json);
   }
 
   async decide(user:User,id:string,input:{revision:number;decision:Decision}):Promise<PaOperationCard>{
@@ -260,11 +272,11 @@ export class PaOperations {
   }
 
   private async receipt(owner:User,b:Row,row:Row) {
+    row=this.adminReceipt(row,owner,true);
     if(row.status==='pending'&&this.pa.authorizationGuard(b)!==row.owner_guard)
       return projection(this.update(row,{status:'stale',actions:[],impact:'原委托已变化，请核对最新要求。'}));
     const result=row.result_json?JSON.parse(row.result_json):undefined;
     const allowed=(id:string)=>!this.pa.policy(b.binding_id).excluded_conversation_ids.includes(id);
-    if(row.operation==='account.update_policies'||Object.hasOwn(adminOperationGuide,row.operation))requireCompanyAdmin(owner);
     if(row.operation==='message.retry'||row.operation==='account.set_avatar'){
       const args=JSON.parse(row.args_json);
       if(!this.pa.sourceAllowed(b,args.conversation_id))fail(403,'source_excluded');
@@ -354,7 +366,7 @@ export class PaOperations {
 
   update(row:Row,change:Partial<PaOperationCard>,result?:Row):Row {
     // A stale membership card must not present the former membership as current.
-    if(change.status==='stale'&&['team.approve','team.reject','team.suspend'].includes(row.operation)){
+    if(change.status==='stale'&&result?.reason!=='admin_access_lost'&&['team.approve','team.reject','team.suspend'].includes(row.operation)){
       const {name,member}=JSON.parse(row.snapshot_json);
       change={...change,summary:member.display_name+' · @'+member.username+' · '+name,
         impact:'成员状态或管理条件已变化，本次未执行。请到团队成员页核对最新状态。'};
@@ -411,7 +423,7 @@ export class PaOperations {
       const result=plan.executeAsync?await plan.executeAsync(check):plan.execute!();
       const pending=result.status==='pending'||result.status==='unknown';
       const saved=this.update(row,{status:pending?'unknown':result.status==='stale'?'stale':result.status==='needs_owner'?'needs_owner':result.status==='incomplete'||result.status==='failed'?'failed':'completed',actions:[],
-        ...(result.conversation_id?{result_conversation_id:result.conversation_id}:{}),
+        ...(result.conversation_id&&!['chat.delete','chat.leave'].includes(row.operation)?{result_conversation_id:result.conversation_id}:{}),
         ...(result.summary?{summary:result.summary}:{}),impact:result.impact??(pending?'结果尚待核实。':'已完成。')},result);
       if(row.operation==='agent.delete'&&pending)this.pa.settleAgentDeletion(result.agent_id);
       return row.operation==='agent.delete'?this.record(b,row.id):saved;

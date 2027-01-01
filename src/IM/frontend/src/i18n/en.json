@@ -3035,6 +3035,7 @@
       "confirm": "Confirm {{title}}",
       "stop": "Stop here",
       "open": "Open group chat",
+      "openChat": "Open chat",
       "roles": "View settings and full responsibilities",
       "details": "View details",
       "expiry": "Expires {{time}}",
