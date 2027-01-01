@@ -417,7 +417,7 @@ export function CompactModelRow({
                         ),
                       ];
                       return (
-                        <div className="model-reasoning-row" key={rowIndex}>
+                        <div className="model-reasoning-row" key={row.level}>
                           <ModelSelect
                             ariaLabel={`${text('档位', 'Level')} ${rowIndex + 1}`}
                             value={row.level}

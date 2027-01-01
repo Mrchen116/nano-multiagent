@@ -606,6 +606,28 @@ it('fetches available models via independent read-only discover, filters, preser
   expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
 });
 
+it('removes the first Gemini level without changing the remaining API values', async () => {
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot,
+    services: [{
+      ...service, protocol: 'google-generative-ai',
+      models: [{ name: 'custom-team/shared', id: 'shared',
+        reasoning_efforts: { low: 'low', medium: 'medium', high: 'high' } }],
+    }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  await userEvent.click(screen.getByRole('button', { name: 'Remove level low' }));
+  expect(screen.getByLabelText('medium API value')).toHaveValue('medium');
+  expect(screen.getByLabelText('high API value')).toHaveValue('high');
+  verifyThenSave(snapshot, 'r2');
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const request = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
+  expect(request.models?.[0]?.reasoning_efforts).toEqual({ medium: 'medium', high: 'high' });
+});
+
 it('keeps Model capabilities open while clearing and typing custom reasoning API values, and sends reasoning_efforts: null when toggled off', async () => {
   vi.mocked(setupNode).mockResolvedValue({
     ...snapshot,

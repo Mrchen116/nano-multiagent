@@ -211,6 +211,24 @@ export class ModelPolicy extends Service {
     return { revision: config.revision, chain: chain(config), ...(sticky && {sticky}), ...(effort && {effort}),
       ...(retiredEffort && {retiredEffort}), ...(selection.ultracode && effort === 'xhigh' && {ultracode:true}) };
   }
+  /** Reconcile live sessions after a service commit without opening dormant ones. */
+  async providersChanged(provider: string | undefined,
+    repairBranch: (agent: Agent, config: AgentConfiguration) => Promise<string | undefined>) {
+    for (const [id, config] of this.configs) {
+      const agent = this.host.agents.get(id as Agent['id']);
+      const saved = this.selections.get(id);
+      if (!agent || !saved || saved.selected || (provider && (saved.sticky ?? config).provider !== provider)) continue;
+      const retired = agent.session.header.isSeeded ? await repairBranch(agent, config) : undefined;
+      const next = saved.effort || saved.sticky?.reasoningEffort ? await this.revised(saved, config) : saved;
+      if (retired && !next.effort) next.retiredEffort ??= retired;
+      if (next.retiredEffort) {
+        this.selections.set(id, next);
+        await (await this.state).table('sessions').put(key(id), next);
+      }
+      // A still-valid name can map to a different upstream parameter.
+      this.syncAgentRoute(agent);
+    }
+  }
   /** Keep session model choices when only the configuration revision changes.
    *
    * Args:

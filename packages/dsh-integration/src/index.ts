@@ -475,7 +475,16 @@ export default class NanoRuntime {
     }, {...options, beforeInput: () => {
       if (update.held && method !== 'approval.answer') throw new RpcError(-32003, 'Runtime is held for update');
     }});
-    const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) }, providers => webHandle.refresh?.(providers));
+    const repairBranch = async (agent: Agent, config: AgentConfiguration) => {
+      const desired = this.configurations.get(agent.session.header.agentPreset!);
+      if (!desired) return;
+      const retired = await (await models).restoreBranchEffort(config, desired);
+      if (retired) await history.updateBranchEffort(agent.id, config.reasoningEffort);
+      return retired;
+    };
+    const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) },
+      providers => webHandle.refresh?.(providers),
+      async provider => (await models).providersChanged(provider, repairBranch));
     this.peer.handle('update.prepare', async value => {
       const operationId = (value as { operationId: string }).operationId;
       if (typeof operationId !== 'string' || !operationId) throw new RpcError(-32602, 'Update operation identity is required');
@@ -653,9 +662,7 @@ export default class NanoRuntime {
         if (config.modelFallbacks) config.modelFallbacks = config.modelFallbacks.map(route => restoreModelRoute(route, true));
         if (config.approval?.reviewer) config.approval.reviewer = restoreModelRoute(config.approval.reviewer, true);
       }
-      const modelPolicy = await models;
-      const retiredEffort = await modelPolicy.restoreBranchEffort(config, desired);
-      if (retiredEffort) await history.updateBranchEffort(agent.id, config.reasoningEffort);
+      const retiredEffort = await repairBranch(agent, config);
       config.workerRuntime=desired.workerRuntime;
       config.workerRuntimes=desired.workerRuntimes;
       config.workerPolicy=desired.workerPolicy;
@@ -678,6 +685,7 @@ export default class NanoRuntime {
       if (desired.personal) { config.personal = desired.personal; assertPersonalConfiguration(config); }
       await scopes.attachAgent(agent, config, (await knowledge).isWorkWorker(agent, config));
       await (await approval).attach(agent, config);
+      const modelPolicy = await models;
       await modelPolicy.attach(agent, config, modelSetup.legacyDeepSeek, retiredEffort);
       if (source === 'resume' && agent.session.header.origin === 'subagent') await captureWorkerTurns(agent.session);
       history.attach(agent, config, () => modelPolicy.route(agent));

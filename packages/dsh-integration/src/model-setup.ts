@@ -149,7 +149,8 @@ export class NativeModelSetup {
   get inspectionProviders(): Profiles | undefined {return this.configured ? structuredClone(this.providers) : undefined;}
   private transaction?: Transaction;
   constructor(private readonly ctx: Context, private readonly peer: Pick<RpcPeer, 'handle' | 'notify'>,
-    private readonly onChanged?: (providers: Profiles) => Promise<void> | void) {
+    private readonly onChanged?: (providers: Profiles) => Promise<void> | void,
+    private readonly onCommitted?: (provider?: string) => Promise<void>) {
     const probes = new Map<string,AbortController>();
     peer.handle('model.setup.cancelVerify', value => {
       probes.get((value as {operationId:string}).operationId)?.abort();
@@ -313,7 +314,9 @@ export class NativeModelSetup {
       if (provider === officialDeepSeek || (legacy && provider === 'deepseek')) continue;
       await this.writeCredential(provider, {record:snapshot.records[provider] ?? null});
     }
+    const live = this.configured;
     await this.apply(snapshot.providers);
+    if (live) await this.onCommitted?.();
     return {};
   }
 
@@ -493,6 +496,8 @@ export class NativeModelSetup {
         await this.apply(transaction.previous);
       }
     } finally { this.transaction = undefined; }
+    // Never retire a valid selection for a staged or rolled-back service.
+    if (commit) await this.onCommitted?.(transaction.candidate.provider);
     // Verification used a separate, disposable runtime. Start following the
     // committed credential in the ordinary runtime before the first chat.
     if (transaction.candidate.provider === officialDeepSeek && this.providers[officialDeepSeek] &&

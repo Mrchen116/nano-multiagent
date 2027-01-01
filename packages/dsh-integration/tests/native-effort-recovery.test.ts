@@ -67,10 +67,23 @@ it('repairs a retired session effort and its historical fork once, keeping an al
     await client!.shutdown();
     await start(false,'2');
     await send(sessionId,'new-revision');
+    const reconfigure=async(commit:boolean)=>{
+      const models=[{id:'flash',contextWindow:100000,reasoningEfforts:{medium:'medium',high:'high'}}];
+      await client!.rpc.request('model.setup.stage',{id:'restrict-'+commit,provider:'fixture',providers:{
+        fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9/v1',apiKeyEnv:'TEST_KEY',models},
+      }});
+      await client!.rpc.request('model.setup.finish',{commit});
+    };
+    await reconfigure(false);
+    await send(sessionId,'after-rollback');
+    await reconfigure(true);
+    await send(sessionId,'after-commit');
+    expect((await observe(sessionId)).modelRuns.flatMap(run=>run.effortReset?[run.effortReset]:[]))
+      .toEqual([{from:'minimal',to:'medium'},{from:'low',to:'medium'}]);
     await client!.shutdown();
     await start(false,'2',true);
     expect(await choose('restricted','low')).toMatchObject({success:false,text:expect.stringContaining('当前为 medium')});
     await send(sessionId,'restricted-revision');
-    expect((await readFile(join(home,'requests'),'utf8')).trim().split('\n')).toEqual(['minimal','medium','medium','medium','medium','low','medium']);
+    expect((await readFile(join(home,'requests'),'utf8')).trim().split('\n')).toEqual(['minimal','medium','medium','medium','medium','low','low','medium','medium']);
   } finally {await removeHome(client,'shutdown');}
 },30_000);
