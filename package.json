@@ -8,7 +8,7 @@
     "node": "^24.22.1 || ^26.12.1"
   },
   "scripts": {
-    "inventory:contracts": "tsx scripts/contract-inventory/index.ts",
+    "inventory:contracts": "vitest run --maxWorkers=2 packages/product-contracts/tests/pa-coverage.test.ts apps/im-server/tests/pa-catalog.test.ts packages/cli-runtime/tests/host-gateway-tools.test.ts packages/dsh-integration/tests/personal-security.test.ts 1>&2 && tsx scripts/contract-inventory/index.ts",
     "check:client-contracts": "tsx scripts/generate-client-contracts.ts --check && tsx scripts/generate-desktop-http.ts --check",
     "check:ios-runtime": "tsx scripts/generate-ios-interactive.ts --check && tsc -p src/IM/ios/Runtime/tsconfig.json",
     "build": "pnpm -r --if-present build && node scripts/build-node-release.mjs",
