@@ -120,7 +120,7 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, pickDefaultLevel as pickDefaultReasoningLevel, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
 export { DESKTOP_SHELL_PROTOCOL, headlessUnixPlatforms, isHeadlessUnixPlatform, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,

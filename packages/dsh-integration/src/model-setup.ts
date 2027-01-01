@@ -1,4 +1,4 @@
-import { pickDefaultLevel } from '@nano/product-contracts/configuration';
+import { pickDefaultReasoningLevel } from '@nano/product-contracts';
 import type { ModelRoute } from './model-policy.js';
 import { withStandaloneRetry } from './standalone-model-retry.js';
 import type { Context } from '@deepseek-ai/cordis';
@@ -501,7 +501,7 @@ export class NativeModelSetup {
       if (!current && !choices(previous, route.model)) return;
       const levels = Object.keys(current ?? {});
       if (levels.includes(route.reasoningEffort)) return;
-      if (levels.length) route.reasoningEffort = pickDefaultLevel(levels);
+      if (levels.length) route.reasoningEffort = pickDefaultReasoningLevel(levels);
       else delete route.reasoningEffort;
     });
   }
