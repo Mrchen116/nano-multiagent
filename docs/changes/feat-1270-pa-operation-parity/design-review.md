@@ -411,3 +411,31 @@ R10-C1、R10-C2、R10-W1、R10-W2 的 Author Resolutions 已在 Round 11 核实�
 ### Author Resolutions
 
 - R12-W1 accepted。已在设计「清单如何变成检查」把定时任务、消息操作等业务与纯客户端偏好拆句。仍按 S8 和 S9c 核对受托操作权限。
+
+## Round 13
+
+- reviewer: Codex 独立审查者 `/root/scope12`，沿用 Round 12 上下文
+- target: `71cb28fa467fb8daf5f0ada4104b113604936f02`，对照 `59f09615c`
+- review_mode: closure
+- mode_reason: 除审查记录外，差异仅为设计第 353 行拆句，消除例外登记范围的歧义。
+- retained_from: Round 12。首文档、桌面 delta、业务分级、接口、原型及验收安排均无改动。
+- started_at: 2027-01-01T18:16:13+09:00
+- completed_at: 2027-01-01T18:16:26+09:00
+- duration: 13 s
+- Verdict: **Approved** · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据、历史问题闭环
+
+**R12-W1 · accepted → closed。** 核对 Author Resolution 与[修订后的登记规则](design.md#L353)，职责恢复、暂停监听、工作流、轮次中断、定时和消息操作均按实际业务效果分别归类，纯客户端本地设置另列 H。对照 [S8](spec.md#L188)、[S9c](spec.md#L207) 和 [S13a](spec.md#L247)，精确单轮中断 D、批量中断 C、符合条件的职责改写和单源暂停 D 均保留，桌面偏好例外不再覆盖这些业务。仅复核设计，产品清单同步和真实验收仍属实施任务。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+接受 Round 13 结论。R12-W1 已关闭。其余验收范围按业务对象保留。
