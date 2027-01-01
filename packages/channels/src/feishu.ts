@@ -23,12 +23,26 @@ const FEISHU_PERMISSION_DENIED_CODES = new Set([99991672, 99991679, 230027]);
 
 interface ScopedHttpTimeout {
   signal: AbortSignal;
-  timeoutMs: number;
+}
+
+class FeishuTransportTimeoutError extends Error {
+  constructor(message = 'Feishu transport timed out') {
+    super(message);
+    this.name = 'FeishuTransportTimeoutError';
+  }
+}
+
+function isTransportTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: unknown; name?: unknown; message?: unknown };
+  if (err.code === 'ETIMEDOUT' || err.name === 'TimeoutError') return true;
+  if (err.code === 'ECONNABORTED' && typeof err.message === 'string' && /timeout/i.test(err.message)) return true;
+  return false;
 }
 
 const scopedHttpTimeout = new AsyncLocalStorage<ScopedHttpTimeout>();
 
-/** Wrap the SDK's default HTTP client so media upload/download calls enforce per-call timeout and abort signals. */
+/** Wrap the SDK's default HTTP client so media upload/download calls attach a per-call AbortSignal without racing Axios timeout timers. */
 function createTimedFeishuHttpInstance(): HttpInstance {
   // The SDK installs a response interceptor on `defaultHttpInstance` that unwraps AxiosResponse to `R`.
   const base = defaultHttpInstance as unknown as HttpInstance;
@@ -37,7 +51,6 @@ function createTimedFeishuHttpInstance(): HttpInstance {
     if (!scope) return opts ?? {};
     return {
       ...(opts ?? {}),
-      timeout: scope.timeoutMs,
       signal: scope.signal,
     };
   };
@@ -527,7 +540,7 @@ export class FeishuConnection {
       }, timeoutMs);
       timer.unref?.();
     });
-    const downloadTask = scopedHttpTimeout.run({ signal: controller.signal, timeoutMs }, async () => {
+    const downloadTask = scopedHttpTimeout.run({ signal: controller.signal }, async () => {
       const result = await this.callResource(() =>
         this.client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: key }, params: { type: resourceType } }),
       );
@@ -572,7 +585,7 @@ export class FeishuConnection {
       this.markResourceScopeRecovered();
       return downloaded;
     } catch (error) {
-      if (timedOut || controller.signal.aborted) {
+      if (timedOut || controller.signal.aborted || error instanceof FeishuTransportTimeoutError || isTransportTimeoutError(error)) {
         throw timeoutError();
       }
       throw error;
@@ -601,12 +614,12 @@ export class FeishuConnection {
       }, timeoutMs);
       timer.unref?.();
     });
-    const uploadTask = scopedHttpTimeout.run({ signal: controller.signal, timeoutMs }, () => this.callResource(operation));
+    const uploadTask = scopedHttpTimeout.run({ signal: controller.signal }, () => this.callResource(operation));
     uploadTask.catch(() => {});
     try {
       return await Promise.race([uploadTask, timeoutPromise]);
     } catch (error) {
-      if (timedOut || controller.signal.aborted) {
+      if (timedOut || controller.signal.aborted || error instanceof FeishuTransportTimeoutError || isTransportTimeoutError(error)) {
         throw timeoutError();
       }
       throw error;
@@ -629,8 +642,16 @@ export class FeishuConnection {
       }
       return result;
     } catch (error) {
-      if (error instanceof FeishuPermissionError || error instanceof FeishuFileValidationError || error instanceof RelayDeliveryError) {
+      if (
+        error instanceof FeishuPermissionError
+        || error instanceof FeishuFileValidationError
+        || error instanceof RelayDeliveryError
+        || error instanceof FeishuTransportTimeoutError
+      ) {
         throw error;
+      }
+      if (isTransportTimeoutError(error)) {
+        throw new FeishuTransportTimeoutError();
       }
       const parsed = await extractBoundedFeishuError(error);
       if (parsed && isFeishuResourcePermissionError(parsed.code, parsed.msg)) {

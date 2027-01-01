@@ -16,6 +16,7 @@ import { ExternalChannels } from '../src/external.js';
 import { GlobalAgent } from '../src/global-agent.js';
 import { InboxStore } from '../src/inbox.js';
 import { NodeStore } from '../src/store.js';
+import { createSingleThread } from './agent-test-ports.js';
 
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
@@ -511,10 +512,10 @@ describe('External channel bidirectional files, group local_images, and safety b
       }, 'feishu');
       expect(sentNotices).toHaveLength(noticesBeforeCtxFail);
       expect(loggedErrors.length).toBeGreaterThan(errorsBeforeCtxFail);
-      expect(admitted).toHaveLength(2);
-      expect(admitted[1]!.message.attachments).toHaveLength(0);
+      // Standalone failed image has no surviving text or attachment -> scope_skipped=true (not admitted as empty turn)
+      expect(admitted).toHaveLength(1);
 
-      // 5. Real-time unmentioned team group Post (text + failing image) & unmentioned failing file degrade quietly and preserve text context
+      // 5. Real-time unmentioned team group Post (text + failing image) preserves text with pruned content_parts; standalone failing file becomes scope_skipped
       const noticesBeforeUnmentioned = sentNotices.length;
       const errorsBeforeUnmentioned = loggedErrors.length;
       imageBehavior = 'perm_denied';
@@ -539,13 +540,152 @@ describe('External channel bidirectional files, group local_images, and safety b
         time: '1700000009000',
         parts: [{ type: 'file', key: 'fk_unmentioned', fileName: 'huge.zip' }],
       }, 'feishu');
+      await external.recover('agent-1');
       expect(sentNotices).toHaveLength(noticesBeforeUnmentioned);
       expect(loggedErrors.length).toBeGreaterThanOrEqual(errorsBeforeUnmentioned + 2);
-      expect(admitted).toHaveLength(4);
-      expect(admitted[2]!.message.content).toBe('大家看下今天发布进度');
-      expect(admitted[2]!.message.attachments).toHaveLength(0);
-      expect(admitted[2]!.metadata.scope_skipped).toBe(false);
+      expect(admitted).toHaveLength(2);
+      expect(admitted[1]!.message.content).toBe('大家看下今天发布进度');
+      expect(admitted[1]!.message.attachments).toHaveLength(0);
+      expect(admitted[1]!.metadata.scope_skipped).toBe(false);
+      expect(admitted[1]!.metadata.content_parts).toEqual([{ type: 'text', text: '大家看下今天发布进度' }]);
+      // Mirrored standalone skipped/degraded media carry readable placeholders and scope_skipped=true
+      expect(mirroredBodies.some(b => b.content === '[图片]' && (b.provider_facts as Record<string, unknown>)?.scope_skipped === true)).toBe(true);
+      expect(mirroredBodies.some(b => b.content === '[文件: huge.zip]' && (b.provider_facts as Record<string, unknown>)?.scope_skipped === true)).toBe(true);
     } finally {
+      await external.stop();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes undownloaded media from metadata.content_parts so SingleThread model input preserves valid text without Unsupported image media type', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-feishu-st-parts-'));
+    const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner-1');
+    const submittedInputs: Array<{ inputId?: string; content?: Array<{ type: string; text?: string; url?: string }> }> = [];
+    const singleThreadErrors: unknown[] = [];
+
+    const agentCfg: AgentConfiguration = {
+      agentId: 'st-agent',
+      displayName: 'ST',
+      mode: 'single_thread',
+      collaborationScope: 'team',
+    };
+    const runtime: RuntimePort = {
+      request: async (method, params) => {
+        const args = (params ?? {}) as { inputId?: string; content?: Array<{ type: string; text?: string; url?: string }> };
+        if (method === 'session.submit') submittedInputs.push(args);
+        if (method === 'session.lookup') {
+          return { accepted: submittedInputs.some(item => item.inputId === args.inputId) };
+        }
+        return { events: [], durable: true };
+      },
+      onNotification: () => () => {},
+    };
+    const singleThread = createSingleThread({
+      nodeId: 'node-1',
+      ownerId: 'owner-1',
+      agents: [agentCfg],
+      store,
+      runtime,
+      onError: error => { singleThreadErrors.push(error); },
+    });
+
+    const external = new ExternalChannels(join(dir, 'external.sqlite3'), {
+      nodeId: 'node-1',
+      ownerId: 'owner-1',
+      store,
+      collaborationScope: () => 'team',
+      relay: { ready: false, request: async () => ({ type: 'ack', payload: {} }) },
+      im: async () => ({ id: 'c_unused' }),
+      receive: input => singleThread.receive(input),
+      permission: async () => {},
+      onError: () => {},
+    });
+
+    external.add('st-agent', {
+      config: { appId: 'app_fs', botOpenId: 'ou_bot', ownerOpenId: 'ou_owner' },
+      send: async () => 'om_out',
+      reaction: async () => 'rx',
+      image: async () => { throw new FeishuPermissionError('im:resource', 99991672); },
+      file: async () => { throw new FeishuFileValidationError('too large', 'feishu_file_too_large'); },
+      updateCard: async () => {},
+    }, 'feishu');
+
+    try {
+      // 1. Unmentioned group Post: valid text + failing image -> content_parts pruned to text only
+      await external.receive('st-agent', {
+        messageId: 'om_st_post_fail_img',
+        chatId: 'oc_grp_st',
+        senderId: 'ou_alice',
+        senderName: 'Alice',
+        isGroup: true,
+        mentioned: false,
+        time: '1700000020000',
+        parts: [
+          { type: 'text', text: '大家看下今天发布进度' },
+          { type: 'image', key: 'img_fail_1' },
+        ],
+      }, 'feishu');
+
+      // 2. Historical contextOnly Post: valid text + skipped file -> content_parts pruned to text only
+      await external.receive('st-agent', {
+        messageId: 'om_st_ctx_skip_file',
+        chatId: 'oc_grp_st',
+        senderId: 'ou_bob',
+        senderName: 'Bob',
+        isGroup: true,
+        mentioned: false,
+        contextOnly: true,
+        time: '1700000021000',
+        parts: [
+          { type: 'text', text: '历史附件背景说明' },
+          { type: 'file', key: 'fk_ctx_1', fileName: 'spec.pdf' },
+        ],
+      }, 'feishu');
+
+      // 3. Unmentioned standalone oversized zip -> scope_skipped=true, never enters SingleThread
+      await external.receive('st-agent', {
+        messageId: 'om_st_standalone_zip',
+        chatId: 'oc_grp_st',
+        senderId: 'ou_bob',
+        senderName: 'Bob',
+        isGroup: true,
+        mentioned: false,
+        time: '1700000022000',
+        parts: [{ type: 'file', key: 'fk_huge_st', fileName: 'huge.zip' }],
+      }, 'feishu');
+
+      // 4. Subsequent @Bot mention flushes buffered group messages into SingleThread model input
+      await external.receive('st-agent', {
+        messageId: 'om_st_mention',
+        chatId: 'oc_grp_st',
+        senderId: 'ou_alice',
+        senderName: 'Alice',
+        isGroup: true,
+        mentioned: true,
+        time: '1700000023000',
+        parts: [{ type: 'text', text: '@ST 总结刚才群里的进展' }],
+      }, 'feishu');
+
+      // Wait briefly for SingleThread async drain to submit the flushed group turn
+      for (let i = 0; i < 40 && submittedInputs.length < 1; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+
+      expect(singleThreadErrors).toEqual([]);
+      expect(submittedInputs.length).toBeGreaterThanOrEqual(1);
+      const renderedModelInput = submittedInputs
+        .flatMap(item => item.content ?? [])
+        .map(part => part.text ?? '')
+        .join('\n');
+      expect(renderedModelInput).toContain('大家看下今天发布进度');
+      expect(renderedModelInput).toContain('历史附件背景说明');
+      expect(renderedModelInput).toContain('@ST 总结刚才群里的进展');
+      expect(renderedModelInput).not.toContain('Unsupported image media type');
+      expect(renderedModelInput).not.toContain('[Image unavailable:');
+      expect(renderedModelInput).not.toContain('huge.zip');
+    } finally {
+      await singleThread.stop();
       await external.stop();
       store.close();
       await rm(dir, { recursive: true, force: true });

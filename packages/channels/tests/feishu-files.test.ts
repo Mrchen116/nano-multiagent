@@ -304,4 +304,71 @@ describe('Feishu inbound/outbound file handling and im:resource diagnostics', ()
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('classifies underlying ECONNABORTED/ETIMEDOUT transport timeouts on Phase 1 uploads and downloads without weakening Phase 2 unknown-outcome semantics', async () => {
+    const conn = new FeishuConnection(
+      { appId: 'cli_test', appSecret: 'sec_test', domain: 'http://127.0.0.1:1' },
+      { receive: async () => {}, onError: () => {}, imageTimeoutMs: 5_000, fileTimeoutMs: 5_000 },
+    );
+    const client = (conn as unknown as {
+      client: {
+        im: {
+          v1: {
+            file: { create: () => Promise<unknown> };
+            image: { create: () => Promise<unknown> };
+            messageResource: { get: () => Promise<unknown> };
+            message: { create: () => Promise<unknown> };
+          };
+        };
+      };
+    }).client;
+
+    try {
+      const econnaborted = Object.assign(new Error('timeout of 5000ms exceeded'), { code: 'ECONNABORTED' });
+      const etimedout = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+
+      // 1. Phase 1 file upload transport timeout -> deterministic not-sent feishu_upload_timeout
+      client.im.v1.file.create = async () => { throw econnaborted; };
+      await expect(
+        conn.send('oc_chat_1', '附件', 'op_tr_file', undefined, undefined, [
+          { data: Buffer.from('a,b\n1,2\n'), mediaType: 'text/csv', fileName: 'report.csv' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      // 2. Phase 1 image upload transport timeout -> deterministic not-sent feishu_upload_timeout
+      client.im.v1.image.create = async () => { throw etimedout; };
+      await expect(
+        conn.send('oc_chat_1', '附图', 'op_tr_img', undefined, [
+          { data: Buffer.from([137, 80, 78, 71]), mediaType: 'image/png' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      // 3. Inbound file & image download transport timeouts preserve explicit timeout messages
+      client.im.v1.messageResource.get = async () => { throw econnaborted; };
+      await expect(conn.file('om_1', 'fk_1')).rejects.toThrow(/Feishu file download timed out after 5000ms/);
+      client.im.v1.messageResource.get = async () => { throw etimedout; };
+      await expect(conn.image('om_1', 'img_1')).rejects.toThrow(/Feishu image download timed out after 5000ms/);
+
+      // 4. Phase 2 message.create ETIMEDOUT keeps unknown-outcome semantics (NOT RelayDeliveryError('not-sent'))
+      client.im.v1.file.create = async () => ({ file_key: 'fk_ok' });
+      client.im.v1.message.create = async () => { throw etimedout; };
+      try {
+        await conn.send('oc_chat_1', '正文', 'op_p2_timeout');
+        expect.unreachable('Expected Phase 2 timeout error');
+      } catch (error) {
+        expect(error).not.toBeInstanceOf(RelayDeliveryError);
+        expect(String(error)).toContain('remote outcome may be unknown');
+      }
+    } finally {
+      conn.stop();
+    }
+  });
 });

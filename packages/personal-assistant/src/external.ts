@@ -504,13 +504,17 @@ export class ExternalChannels {
     const backgroundGroupMessage = Boolean(
       contextOnly || (row.message.isGroup && row.input.metadata.addressed_to_agent === false),
     );
+    let skippedOrDegradedMedia = false;
 
     // Persist actual image/file bytes before admitting the input so restart never changes its content.
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
         if (this.state.imageMeta(url, chat.agentId)) continue;
-        if (scopeSkipped) continue;
+        if (scopeSkipped) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
         try {
           const image = await connection.image(row.message.messageId, part.key);
           this.state.saveImage(url, chat.agentId, image.data, image.mediaType, part.fileName, id);
@@ -519,6 +523,7 @@ export class ExternalChannels {
           if (!deterministicMessage) throw error;
           if (backgroundGroupMessage) {
             // Historical or unmentioned group images that fail deterministically degrade quietly without spamming the group or dropping text context.
+            skippedOrDegradedMedia = true;
             this.options.onError(error);
             continue;
           }
@@ -528,7 +533,10 @@ export class ExternalChannels {
       } else if (part.type === 'file') {
         const url = `${id}:${part.key}`;
         if (this.state.imageMeta(url, chat.agentId)) continue;
-        if (scopeSkipped || contextOnly || !connection.file) continue;
+        if (scopeSkipped || contextOnly || !connection.file) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
         try {
           const downloaded = await connection.file(row.message.messageId, part.key);
           let resolvedMime = downloaded.mediaType && downloaded.mediaType !== 'application/octet-stream'
@@ -543,6 +551,7 @@ export class ExternalChannels {
           if (!deterministicMessage) throw error;
           if (backgroundGroupMessage) {
             // Unmentioned group files that fail deterministically degrade quietly without spamming the group.
+            skippedOrDegradedMedia = true;
             this.options.onError(error);
             continue;
           }
@@ -557,8 +566,22 @@ export class ExternalChannels {
       attachment.content_type = meta.mediaType;
       return true;
     });
+    const retainedAttachmentUrls = new Set(row.input.message.attachments.map(attachment => attachment.url));
+    if (Array.isArray(row.input.metadata.content_parts)) {
+      const retainedParts = (row.input.metadata.content_parts as Array<{ type: string; text?: string; url?: string }>)
+        .filter(part => part.type === 'text' || (typeof part.url === 'string' && retainedAttachmentUrls.has(part.url)));
+      if (retainedParts.length) {
+        row.input.metadata.content_parts = retainedParts;
+      } else {
+        delete row.input.metadata.content_parts;
+      }
+    }
     this.options.store.lifecycle.assert(chat.agentId);
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
+    if (skippedOrDegradedMedia && !row.input.message.content.trim() && row.input.message.attachments.length === 0) {
+      // No text or downloadable attachment survived skip/degradation; mirror a readable placeholder without waking PA or feeding an empty turn.
+      row.input.metadata.scope_skipped = true;
+    }
     this.state.updateInput(id, row.message, row.input);
 
     if (this.options.personalAgent?.(chat.agentId)) {
@@ -1651,10 +1674,8 @@ export class ExternalChannels {
     }
     const content = provider === 'wechat'
       ? row.input.message.content
-      : (row.message.parts.length > 1
-        ? row.message.parts
-            .map(part => (part.type === 'text' ? part.text : part.type === 'file' ? `[文件: ${part.fileName}]` : '[图片]'))
-            .join('')
+      : (row.message.parts.length > 1 || (!row.input.message.content.trim() && attachments.length === 0)
+        ? summarizeExternalMediaPlaceholders(row.message.parts)
         : row.input.message.content);
     const route = this.options.personalAgent?.(chat.agentId) ? chatRelayHttp.externalIncoming : chatRelayHttp.gatewayMessage;
     const op = route.request({params:{conversation_id:chat.shadowId!},query:{agent_id:chat.agentId},body:{
@@ -1901,6 +1922,12 @@ function stripLocalPath(att: ChatAttachment & { local_path?: string }): ChatAtta
 
 function stripLocalPaths(attachments: ReadonlyArray<ChatAttachment & { local_path?: string }>): ChatAttachment[] {
   return attachments.map(stripLocalPath);
+}
+
+function summarizeExternalMediaPlaceholders(parts: ExternalStoredMessage['parts']): string {
+  return parts
+    .map(part => (part.type === 'text' ? part.text : part.type === 'file' ? `[文件: ${part.fileName}]` : '[图片]'))
+    .join('');
 }
 
 function formatDeterministicInboundMediaError(error: unknown, kind: 'image' | 'file', fileName?: string): string | undefined {
