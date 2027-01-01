@@ -1,6 +1,6 @@
 # IM - iOS Client Specification
 
-> 对齐: feat-1268
+> 对齐: feat-1270
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -835,3 +835,10 @@ iOS 原生客户端 SHALL 在聊天列表 trailing 左滑、长按菜单与私�
 - **WHEN** 收到 `/hide` 成功或 `conversation.hidden`、终止冷重启 App、重开隐藏会话查看历史/话题/输入草稿并发消息，或随后收到 `conversation.unhidden`
 - **THEN** 移出时立即从内存列表与 SQLite `conversations`/`drafts` 移除（不写入 `revoked_conversations` 墓碑）、清空内存主/话题草稿并在当前停留在会话时退回列表，冷启动不再从离线缓存闪回该会话
 - **AND** 重开已隐藏会话（`is_hidden == true`）时仅存于内存只读态、清理旧撤销墓碑且不写回 SQLite `conversations` 表（详情页隐藏置顶与重复移出入口）；时间线分页、草稿、话题窗口与未读边界写入均遵守外键存在性守卫与内存旁路，不触发外键错误或本地存储降级；可写会话发送新消息或收到 `conversation.unhidden` 后自动刷新并恢复展示
+
+### Requirement: iPhone 可接续主人私聊里的 PA 代办
+
+#### Scenario: 跨端核对和决定
+- **WHEN** 主人在其他设备发起委托，在 iPhone 打开私聊、展开职责或选择确认、取消、核实后继续或停止余项
+- **THEN** 原生卡片清楚展示对象、影响与最新可用决定。其他设备处理后及时失效旧操作；重连或读到历史副本时以有效结果为准。离线、只读或过期副本不产生批准。
+- **AND** 需要密码、扫码或指定电脑的步骤使用受保护的适用入口，保留接续位置。

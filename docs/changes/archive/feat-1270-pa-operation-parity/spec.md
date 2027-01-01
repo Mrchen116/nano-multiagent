@@ -75,10 +75,10 @@
 
 核对产品基线 `origin/develop@db08dd311`。下列事实说明为什么立项，目标行为以本单验收标准为准。
 
-- [产品愿景](../../product/vision.md) 已写明为主人服务、在授权内代表主人推进工作。[架构总纲](../../../SPEC.md) 定义 PA 的执行身份。[代表关系](../../specs/gateway/personal-agent.md#requirement-所有接收-agent-按-pa-所代表用户的权限理解协作请求) 说明其他 Agent 收到 PA 转达时按谁的权限理解。尚缺一条跨产品要求，保证真人能办理的事情默认也有 PA 委托路径。
-- [IM 个人助手契约](../../specs/im/personal-agent.md) 已分别覆盖创建、管理其他独立 Agent 和部分电脑管理。[双主引擎指导](../../specs/gateway/personal-agent.md) 已有局部一致性要求。用户可以通过 PA 创建数字员工，却仍要学习群、成员和聊天偏好的操作入口才能把他们组织起来。
-- [群聊成员规则](../../specs/im/conversations-messages.md) 与[权限矩阵](../../specs/im/auth-tenancy.md) 允许主人在合规群中邀请名下助手。现有 [PA 建群路径](../../../apps/im-server/src/work.ts#L802) 使用 Agent 自身身份，[建群校验](../../../apps/im-server/src/messaging.ts#L694) 拒绝 Agent 添加其他 Agent。隔离对照中，主人可将两名自有数字员工加入新群，PA 能与真人建群，尝试加入一名或两名主人的数字员工均被拒。该实验证明服务端现状，未验证真实模型完成旅程。
-- [用户操作入口](../../../packages/product-contracts/src/im-http-routes.ts) 与 [PA 可调用操作](../../../packages/product-contracts/src/runtime-product-call.ts) 不能按数量换算覆盖率。加入群聊、关注话题时，PA 改变自己的状态也不等于完成了主人的要求。相关的能力发现单只负责让主人知道可以问，不能代替实际办成。
+- [产品愿景](../../../product/vision.md) 已写明为主人服务、在授权内代表主人推进工作。[架构总纲](../../../../SPEC.md) 定义 PA 的执行身份。[代表关系](../../../specs/gateway/personal-agent.md#requirement-所有接收-agent-按-pa-所代表用户的权限理解协作请求) 说明其他 Agent 收到 PA 转达时按谁的权限理解。尚缺一条跨产品要求，保证真人能办理的事情默认也有 PA 委托路径。
+- [IM 个人助手契约](../../../specs/im/personal-agent.md) 已分别覆盖创建、管理其他独立 Agent 和部分电脑管理。[双主引擎指导](../../../specs/gateway/personal-agent.md) 已有局部一致性要求。用户可以通过 PA 创建数字员工，却仍要学习群、成员和聊天偏好的操作入口才能把他们组织起来。
+- [群聊成员规则](../../../specs/im/conversations-messages.md) 与[权限矩阵](../../../specs/im/auth-tenancy.md) 允许主人在合规群中邀请名下助手。现有 [PA 建群路径](../../../../apps/im-server/src/work.ts#L802) 使用 Agent 自身身份，[建群校验](../../../../apps/im-server/src/messaging.ts#L694) 拒绝 Agent 添加其他 Agent。隔离对照中，主人可将两名自有数字员工加入新群，PA 能与真人建群，尝试加入一名或两名主人的数字员工均被拒。该实验证明服务端现状，未验证真实模型完成旅程。
+- [用户操作入口](../../../../packages/product-contracts/src/im-http-routes.ts) 与 [PA 可调用操作](../../../../packages/product-contracts/src/runtime-product-call.ts) 不能按数量换算覆盖率。加入群聊、关注话题时，PA 改变自己的状态也不等于完成了主人的要求。相关的能力发现单只负责让主人知道可以问，不能代替实际办成。
 
 ## 产品原则（作者归纳）
 

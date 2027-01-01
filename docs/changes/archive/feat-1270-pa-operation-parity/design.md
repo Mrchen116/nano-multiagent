@@ -26,15 +26,15 @@
 
 ### 涉及范围
 
-- 真人入口在 [IM 操作域](../../../packages/product-contracts/src/im-operation-domains.ts)、[桌面本机接口](../../../packages/product-contracts/src/desktop-http.ts) 和各端本地行为。后文按操作名穷举当前登记，再分解一条入口中的多个意图。
-- [Work.query](../../../apps/im-server/src/work.ts#L802) 以 Agent 身份建群及加入，话题跟随写入 readerId。[Messaging](../../../apps/im-server/src/messaging.ts#L680) 禁止 Agent 拉其他 Agent，群改名、偏好、增删成员目前部分写在路由闭包中。直接放开此判断既会误放普通 Agent，又不会把群主和偏好改到主人名下。
-- [PersonalAgents](../../../apps/im-server/src/personal-agent.ts#L676) 能核对主人原话、本人参与、来源排除和代表消息，[现有管理分支](../../../apps/im-server/src/personal-agent.ts#L1062) 在写入前重查代际。来源真实只能证明谁说过这句话，不能单独证明“能不能建群”同意了建群。
-- [现有确认流程](../../../apps/im-server/src/event-source-proposals.ts#L134) 已核对专属双人会话、来源、本人操作、过期、消息更新和冲突。现有表与业务处理特定于事件源。[Web 卡片](../../../src/IM/frontend/src/features/chat/components/event-source-proposal-card.tsx) 和 [原生卡片](../../../src/IM/ios/NanoIM/Features/Chat/ChatMessageView.swift#L1224) 已存在，不能把事件源专用授权、OAuth、令牌展示用于其他业务。
-- DSH 的 personal-security、product-bridge 与外部 CLI 的 catalog-inspector、host-gateway、security-gate 各有工具暴露及执行判断，汇入 [PA 根调用路由](../../../packages/personal-assistant/src/global-agent.ts#L1650)。改其中一条不会自动覆盖另一条。
+- 真人入口在 [IM 操作域](../../../../packages/product-contracts/src/im-operation-domains.ts)、[桌面本机接口](../../../../packages/product-contracts/src/desktop-http.ts) 和各端本地行为。后文按操作名穷举当前登记，再分解一条入口中的多个意图。
+- [Work.query](../../../../apps/im-server/src/work.ts#L802) 以 Agent 身份建群及加入，话题跟随写入 readerId。[Messaging](../../../../apps/im-server/src/messaging.ts#L680) 禁止 Agent 拉其他 Agent，群改名、偏好、增删成员目前部分写在路由闭包中。直接放开此判断既会误放普通 Agent，又不会把群主和偏好改到主人名下。
+- [PersonalAgents](../../../../apps/im-server/src/personal-agent.ts#L676) 能核对主人原话、本人参与、来源排除和代表消息，[现有管理分支](../../../../apps/im-server/src/personal-agent.ts#L1062) 在写入前重查代际。来源真实只能证明谁说过这句话，不能单独证明“能不能建群”同意了建群。
+- [现有确认流程](../../../../apps/im-server/src/event-source-proposals.ts#L134) 已核对专属双人会话、来源、本人操作、过期、消息更新和冲突。现有表与业务处理特定于事件源。[Web 卡片](../../../../src/IM/frontend/src/features/chat/components/event-source-proposal-card.tsx) 和 [原生卡片](../../../../src/IM/ios/NanoIM/Features/Chat/ChatMessageView.swift#L1224) 已存在，不能把事件源专用授权、OAuth、令牌展示用于其他业务。
+- DSH 的 personal-security、product-bridge 与外部 CLI 的 catalog-inspector、host-gateway、security-gate 各有工具暴露及执行判断，汇入 [PA 根调用路由](../../../../packages/personal-assistant/src/global-agent.ts#L1650)。改其中一条不会自动覆盖另一条。
 
 ### 既有约束
 
-按 [SPEC](../../../SPEC.md)、[身份与权限](../../specs/im/auth-tenancy.md)、[PA 代表规则](../../specs/gateway/personal-agent.md#requirement-所有接收-agent-按-pa-所代表用户的权限理解协作请求) 和 [工具审批](../../specs/gateway/tool-approval.md) 分层。PA 包不依赖 DSH 或 IM 私有模块。传输和模型契约归 product-contracts，执行适配归两种主引擎，PA 层路由，IM 负责账号、授权与跨端事实，节点管理本机实际执行。无新执行循环，不用用户 Cookie、任意 URL、脚本或代点 UI 绕过产品入口。本人必须直接确认的五类事项及更严格的产品条件不降级。
+按 [SPEC](../../../../SPEC.md)、[身份与权限](../../../specs/im/auth-tenancy.md)、[PA 代表规则](../../../specs/gateway/personal-agent.md#requirement-所有接收-agent-按-pa-所代表用户的权限理解协作请求) 和 [工具审批](../../../specs/gateway/tool-approval.md) 分层。PA 包不依赖 DSH 或 IM 私有模块。传输和模型契约归 product-contracts，执行适配归两种主引擎，PA 层路由，IM 负责账号、授权与跨端事实，节点管理本机实际执行。无新执行循环，不用用户 Cookie、任意 URL、脚本或代点 UI 绕过产品入口。本人必须直接确认的五类事项及更严格的产品条件不降级。
 
 ### 可复用能力
 
@@ -42,7 +42,7 @@
 
 ### 相关历史
 
-[feat-703](../archive/feat-703-pa-create-agent/spec.md) 已有创建结果未知时按原键恢复；[feat-925](../archive/feat-925-pa-agent-management/spec.md) 限定其他助手及版本；[feat-995](../archive/feat-995-pa-settings-management/spec.md) 扩展节点控制；[feat-828](../archive/feat-828-agent-event-sources/spec.md) 是确认来源与卡片先例；[feat-902](../archive/feat-902-pa-owner-principal-boundary/spec.md) 保留已有委托下的协作，不让非主人建立新委托。
+[feat-703](../feat-703-pa-create-agent/spec.md) 已有创建结果未知时按原键恢复；[feat-925](../feat-925-pa-agent-management/spec.md) 限定其他助手及版本；[feat-995](../feat-995-pa-settings-management/spec.md) 扩展节点控制；[feat-828](../feat-828-agent-event-sources/spec.md) 是确认来源与卡片先例；[feat-902](../feat-902-pa-owner-principal-boundary/spec.md) 保留已有委托下的协作，不让非主人建立新委托。
 
 ## 既有权限基线
 
@@ -71,21 +71,21 @@
 
 | 已有能力 | 本轮处理 | 依据与必须保留的反例 |
 |---|---|---|
-| 读历史、搜索、看附件 | A，沿用主人与 PA 双身份当前可读范围 | [616 定稿](../archive/feat-616-personal-agent/spec.md#L40)。排除、失权及旁观只读照旧，不能从可读推出可写或主人已读 |
-| 排除或恢复一个聊天来源 | D，主人直接明确指定即可，含恢复。无法唯一定位才澄清，读回结果 | [616 的排除与恢复](../archive/feat-616-personal-agent/spec.md#L64)、[IM 现有操作](../../../apps/im-server/src/personal-agent.ts#L217)。不强制回设置页。PA 推断、他人转述与观察不构成要求；恢复可读不解除独立停止采用要求 |
-| 创建一个普通长期助手 | D。明确创建和用途后可直接用目标电脑推荐项和新目录。允许明确留空职责。只澄清影响用途、隐私或执行的缺项 | [703](../archive/feat-703-pa-create-agent/spec.md#L7) 与[旧创建指导](../../../packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md#L28) 的提交前摘要移到结果。按实际选项说明协作范围，私有用途不得默认公开。复用已有内容的目录需确认时、额外开放敏感访问时按 C，不以创建顺带派工 |
-| 查名下其他独立助手、工作目录路径、配置与职责 | A，主 PA 自主查看，无需主人提出，所有轮次可用 | [925 Q3](../archive/feat-925-pa-agent-management/spec.md#L42) 后由 [995 Q2](../archive/feat-995-pa-settings-management/spec.md#L54) 收紧。本次按 S9a 变更，详见下节 |
+| 读历史、搜索、看附件 | A，沿用主人与 PA 双身份当前可读范围 | [616 定稿](../feat-616-personal-agent/spec.md#L40)。排除、失权及旁观只读照旧，不能从可读推出可写或主人已读 |
+| 排除或恢复一个聊天来源 | D，主人直接明确指定即可，含恢复。无法唯一定位才澄清，读回结果 | [616 的排除与恢复](../feat-616-personal-agent/spec.md#L64)、[IM 现有操作](../../../../apps/im-server/src/personal-agent.ts#L217)。不强制回设置页。PA 推断、他人转述与观察不构成要求；恢复可读不解除独立停止采用要求 |
+| 创建一个普通长期助手 | D。明确创建和用途后可直接用目标电脑推荐项和新目录。允许明确留空职责。只澄清影响用途、隐私或执行的缺项 | [703](../feat-703-pa-create-agent/spec.md#L7) 与[旧创建指导](../../../../packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md#L28) 的提交前摘要移到结果。按实际选项说明协作范围，私有用途不得默认公开。复用已有内容的目录需确认时、额外开放敏感访问时按 C，不以创建顺带派工 |
+| 查名下其他独立助手、工作目录路径、配置与职责 | A，主 PA 自主查看，无需主人提出，所有轮次可用 | [925 Q3](../feat-925-pa-agent-management/spec.md#L42) 后由 [995 Q2](../feat-995-pa-settings-management/spec.md#L54) 收紧。本次按 S9a 变更，详见下节 |
 | 查询电脑、故障与创建选项 | A，所有轮次可查主人名下的状态、引擎、模型、非密配置及创建选项 | 按 S9b 替代 995 对只读查询的旧限制。真实试答、刷新、改配置与密钥不在内 |
-| 名下其他助手的常规小改 | D，改名、私人简介、同引擎模型或推理强度、指定普通技能/工具/特性、Worker 策略、明确的小幅职责补充 | [925 Q2–Q3](../archive/feat-925-pa-agent-management/spec.md#L37)、[现行指导](../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L45)。不延伸到 PA 自身、公开签名或高敏能力 |
-| 更换引擎、改职责和权限 | 明确指定且满足交接条件的普通切换 D，说明新上下文和清理项。扩大协作范围、开放敏感工具、清空或无法恢复的职责覆盖、造成重大中断的切换 C。可恢复的职责改写 D | [925](../archive/feat-925-pa-agent-management/spec.md#L45) 及[旧指导](../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L48) 的影响说明放进卡片。小幅追加仍 D。审批策略锁定不能解除 |
-| 启停名下其他独立助手 | D，明确要求即可。含糊时先讲中断和暂缓影响并问清。离线待生效如实说，未停稳不强启 | [995 场景 4](../archive/feat-995-pa-settings-management/spec.md#L63)、[启停指导](../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L55)。[978](../archive/feat-978-agent-stop-brake/spec.md#L22) 的界面停用防误触不移植到明确聊天指令。停用、停止一轮、重启互不等价 |
-| 其他 Global 主引擎重连 | 有明确要求且验证通过 D。超时或不支持验证，只可先说明风险。主人另行明确要求未验证重试后 C。确定失败拒绝，忙时不强停 | [995 场景 5](../archive/feat-995-pa-settings-management/spec.md#L64)、[现行重连规则](../../specs/im/personal-agent.md#L175)。保留新的本人消息来源，卡片核对未验证例外，不能绕过硬失败 |
-| 节点改别名、刷新、后台引擎、审核模型与自定义 ACP | 主人直接明确要求及现有审批通过后 D，不额外加通用确认卡。仅允许原工具支持的非密操作，删除自定义引擎未点名先确认 | [995 场景 2–3](../archive/feat-995-pa-settings-management/spec.md#L61)、[节点指导](../../../packages/personal-assistant/assets/personal-skills/nano-node-management/SKILL.md#L12)。保留探活、占用、版本、在线与独立审核，离线改别名不代表上线。节点升级未在原授权内 |
-| 普通协作、代发、转交附件 | D 限有效委托及原受众，PA 自己发言、代表主人发送、只填可编辑草稿分开。新增私密披露或代表本人作重大承诺 C，保留原审核 | [658](../archive/feat-658-pa-user-representation/spec.md#L34)、[902](../archive/feat-902-pa-owner-principal-boundary/spec.md#L20)、[803](../archive/feat-803-agent-project-permission-scope/spec.md#L26)、[现行披露规则](../../specs/gateway/personal-agent.md#L73)。同主人项目级或团队公开助手不自动免审，已有授权内的跟进不重复索要许可 |
-| PA 转达给普通 Agent | 可信代表关系沿用被代表人权限；付款转账、不可逆删除或修改、以本人名义对外承诺、披露私人资料、修改权限/凭据/节点设置五类仍需本人直接确认 | [1032 用户原话](../archive/bugfix-1032-pa-represents-owner/incident.md#L23)、[代表规则](../../specs/gateway/personal-agent.md#L471)。这是**接收方能否把转达当作本人指令**的边界。不能据此要求主人已亲自交办给 PA 的节点操作再走一次通用审批；PA 自己也不因读到历史代发取得新许可 |
-| 任务及可重建的定时安排 | 常规维护、关闭任务和可重建提醒的暂停、修改、删除 D。主 PA 自建纯私域任务按原规则 D，代删或共享任务 C，列出真实影响，保留原工具审批和删除资格 | [584](../archive/feat-584-task-progress-permissions/spec.md#L133)、[当前删除规则](../../specs/gateway/task-graphs.md#L74)、[高危例外](../../../packages/product-contracts/src/pa-representation.ts#L27)。普通“整理一下”不授权删除。仅负责人不自动取得删除权，定时触发也不产生新授权 |
-| 外部事件源、凭据与人工审批 | 明确仅暂停指定监听 D。启用、改规则按原专用提案 C；OAuth、受保护凭据提交、本人独立审批 H。只询问不发起变更 | [828](../archive/feat-828-agent-event-sources/spec.md#L38)、[当前提案契约](../../specs/im/agents-nodes.md#L1494)、[凭据与审批](../../specs/gateway/tool-approval.md#L244)。不再叠加一张通用卡，也不把主动唤醒当同意 |
-| Agent 自己建群、加入及关注话题 | 保留 Agent 自己身份及原有参与资格 | [现行边界](../../specs/gateway/task-graphs.md#L94)。这不覆盖替主人建群、拉其他助手、替主人加入与关注，后者按下节评估 |
+| 名下其他助手的常规小改 | D，改名、私人简介、同引擎模型或推理强度、指定普通技能/工具/特性、Worker 策略、明确的小幅职责补充 | [925 Q2–Q3](../feat-925-pa-agent-management/spec.md#L37)、[现行指导](../../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L45)。不延伸到 PA 自身、公开签名或高敏能力 |
+| 更换引擎、改职责和权限 | 明确指定且满足交接条件的普通切换 D，说明新上下文和清理项。扩大协作范围、开放敏感工具、清空或无法恢复的职责覆盖、造成重大中断的切换 C。可恢复的职责改写 D | [925](../feat-925-pa-agent-management/spec.md#L45) 及[旧指导](../../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L48) 的影响说明放进卡片。小幅追加仍 D。审批策略锁定不能解除 |
+| 启停名下其他独立助手 | D，明确要求即可。含糊时先讲中断和暂缓影响并问清。离线待生效如实说，未停稳不强启 | [995 场景 4](../feat-995-pa-settings-management/spec.md#L63)、[启停指导](../../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md#L55)。[978](../feat-978-agent-stop-brake/spec.md#L22) 的界面停用防误触不移植到明确聊天指令。停用、停止一轮、重启互不等价 |
+| 其他 Global 主引擎重连 | 有明确要求且验证通过 D。超时或不支持验证，只可先说明风险。主人另行明确要求未验证重试后 C。确定失败拒绝，忙时不强停 | [995 场景 5](../feat-995-pa-settings-management/spec.md#L64)、[现行重连规则](../../../specs/im/personal-agent.md#L175)。保留新的本人消息来源，卡片核对未验证例外，不能绕过硬失败 |
+| 节点改别名、刷新、后台引擎、审核模型与自定义 ACP | 主人直接明确要求及现有审批通过后 D，不额外加通用确认卡。仅允许原工具支持的非密操作，删除自定义引擎未点名先确认 | [995 场景 2–3](../feat-995-pa-settings-management/spec.md#L61)、[节点指导](../../../../packages/personal-assistant/assets/personal-skills/nano-node-management/SKILL.md#L12)。保留探活、占用、版本、在线与独立审核，离线改别名不代表上线。节点升级未在原授权内 |
+| 普通协作、代发、转交附件 | D 限有效委托及原受众，PA 自己发言、代表主人发送、只填可编辑草稿分开。新增私密披露或代表本人作重大承诺 C，保留原审核 | [658](../feat-658-pa-user-representation/spec.md#L34)、[902](../feat-902-pa-owner-principal-boundary/spec.md#L20)、[803](../feat-803-agent-project-permission-scope/spec.md#L26)、[现行披露规则](../../../specs/gateway/personal-agent.md#L73)。同主人项目级或团队公开助手不自动免审，已有授权内的跟进不重复索要许可 |
+| PA 转达给普通 Agent | 可信代表关系沿用被代表人权限；付款转账、不可逆删除或修改、以本人名义对外承诺、披露私人资料、修改权限/凭据/节点设置五类仍需本人直接确认 | [1032 用户原话](../bugfix-1032-pa-represents-owner/incident.md#L23)、[代表规则](../../../specs/gateway/personal-agent.md#L471)。这是**接收方能否把转达当作本人指令**的边界。不能据此要求主人已亲自交办给 PA 的节点操作再走一次通用审批；PA 自己也不因读到历史代发取得新许可 |
+| 任务及可重建的定时安排 | 常规维护、关闭任务和可重建提醒的暂停、修改、删除 D。主 PA 自建纯私域任务按原规则 D，代删或共享任务 C，列出真实影响，保留原工具审批和删除资格 | [584](../feat-584-task-progress-permissions/spec.md#L133)、[当前删除规则](../../../specs/gateway/task-graphs.md#L74)、[高危例外](../../../../packages/product-contracts/src/pa-representation.ts#L27)。普通“整理一下”不授权删除。仅负责人不自动取得删除权，定时触发也不产生新授权 |
+| 外部事件源、凭据与人工审批 | 明确仅暂停指定监听 D。启用、改规则按原专用提案 C；OAuth、受保护凭据提交、本人独立审批 H。只询问不发起变更 | [828](../feat-828-agent-event-sources/spec.md#L38)、[当前提案契约](../../../specs/im/agents-nodes.md#L1494)、[凭据与审批](../../../specs/gateway/tool-approval.md#L244)。不再叠加一张通用卡，也不把主动唤醒当同意 |
+| Agent 自己建群、加入及关注话题 | 保留 Agent 自己身份及原有参与资格 | [现行边界](../../../specs/gateway/task-graphs.md#L94)。这不覆盖替主人建群、拉其他助手、替主人加入与关注，后者按下节评估 |
 
 **验证顺序。** 在新增能力之前先冻结旧行为的正反例。相同主人、原话、对象、已确认选择与权限下，比较两个主引擎在原入口和新增入口的作用身份、询问次数、实际副作用和回执。新增通道不得迫使用户重做已有效的决定，也不得让旧权限、工具关闭或本人确认失效。测试需要区分自然语言指导与机器强制拒绝，不把真实主人消息存在视为机器已证明授权了该动作。
 
@@ -99,11 +99,11 @@
 | 电脑与可用选项 | `node_management.list/get` 复用 PersonalNodeManagement 的未吊销设备归属、真实在线探测及敏感字段裁剪。`agent_creation.options/status` 仍限本人的可用选项与原请求状态。看到路径不新增读文件、读记忆、跨机执行或查看其他会话的权限 |
 | 变更与后续使用 | `update / update_role / set_enabled / reconnect` 等均校验原写权限、来源与版本，并按上表区分 D 和 C。查询结果和职责文本只作为资料。查询不能变成写入、扩权、派工或披露许可。别人不能指挥 PA 替其调查。工作目录、私有配置和错误类别只向主人在纯主人私域内报告，不自动发到群聊、其他助手或其他人 |
 
-**两种主引擎应同时生效。** [DSH 工具描述](../../../packages/dsh-integration/src/personal-security.ts#L694) 与 [CLI 工具描述](../../../packages/cli-runtime/src/mcp/host-gateway.ts#L492)、[CLI 主提示](../../../packages/cli-runtime/src/runtime/prompt-builder.ts#L138) 把助手读取、节点管理、写操作三者分开。同步改 nano-agent-management 的摘要、触发和正文，nanoassistant-docs 的 overview 与 web-im-and-agents 专题。同步 nano-node-management 与 nano-agent-creation，移除读操作只能等待主人先问的旧指导，保留敏感数据披露与写入约束。不能只改一层导致工具放行而模型仍要求主人先说“查一下”。
+**两种主引擎应同时生效。** [DSH 工具描述](../../../../packages/dsh-integration/src/personal-security.ts#L694) 与 [CLI 工具描述](../../../../packages/cli-runtime/src/mcp/host-gateway.ts#L492)、[CLI 主提示](../../../../packages/cli-runtime/src/runtime/prompt-builder.ts#L138) 把助手读取、节点管理、写操作三者分开。同步改 nano-agent-management 的摘要、触发和正文，nanoassistant-docs 的 overview 与 web-im-and-agents 专题。同步 nano-node-management 与 nano-agent-creation，移除读操作只能等待主人先问的旧指导，保留敏感数据披露与写入约束。不能只改一层导致工具放行而模型仍要求主人先说“查一下”。
 
-**按动作判定。** [DSH 审批](../../../packages/dsh-integration/src/policy/approval.ts#L326) 和 [CLI 安全网关](../../../packages/cli-runtime/src/mcp/security-gate.ts#L352) 均按工具与动作白名单，在外部事件与非交互拒绝分支之前放行上表三项助手查询、两项节点查询、创建选项及原请求查验。不能按整个工具或只读标签放行，保留其余动作的门禁。宿主仍核对真实根会话、有效绑定和工具开关，IM 仍核实目标归属与状态。继续经原 PA 根路由和 IM 的 PersonalAgentManagement、PersonalNodeManagement 与 PersonalAgentCreation 取数，不伪造来源或把自主查询装成主人请求。当前 get 在已存在配置操作时可能触发原操作对账（[原操作恢复](../../../apps/im-server/src/personal-agent-management.ts#L683)），只允许核实已受理的原请求，不得因查询新建或改变配置意图。
+**按动作判定。** [DSH 审批](../../../../packages/dsh-integration/src/policy/approval.ts#L326) 和 [CLI 安全网关](../../../../packages/cli-runtime/src/mcp/security-gate.ts#L352) 均按工具与动作白名单，在外部事件与非交互拒绝分支之前放行上表三项助手查询、两项节点查询、创建选项及原请求查验。不能按整个工具或只读标签放行，保留其余动作的门禁。宿主仍核对真实根会话、有效绑定和工具开关，IM 仍核实目标归属与状态。继续经原 PA 根路由和 IM 的 PersonalAgentManagement、PersonalNodeManagement 与 PersonalAgentCreation 取数，不伪造来源或把自主查询装成主人请求。当前 get 在已存在配置操作时可能触发原操作对账（[原操作恢复](../../../../apps/im-server/src/personal-agent-management.ts#L683)），只允许核实已受理的原请求，不得因查询新建或改变配置意图。
 
-**创建回执与只读查询分离。** [现有 status](../../../apps/im-server/src/personal-agent-creation.ts#L103) 还会重入创建，且 [createConversation](../../../apps/im-server/src/messaging.ts#L737) 会取消隐藏。M1 复用原创建操作的提交成功处理，按操作 ID 关联 pa_agent_creations，首次建立私聊留给原委托的创建完结步骤，由 M2 复验自主查询。首次提交与原操作恢复统一按 `pa_agent_creations.operation_id` 确认成功，在同一事务只登记一次完成标记和当时的私聊 ID。已有私聊只按原配对键查找，不调用取消隐藏路径。只有未完结的本次新建操作可创建缺失的私聊。旧库已提交项只读解析，不能推断为需补建。恢复由原创建操作的完成或对账流程驱动，不靠 A 查询推进写入。
+**创建回执与只读查询分离。** [现有 status](../../../../apps/im-server/src/personal-agent-creation.ts#L103) 还会重入创建，且 [createConversation](../../../../apps/im-server/src/messaging.ts#L737) 会取消隐藏。M1 复用原创建操作的提交成功处理，按操作 ID 关联 pa_agent_creations，首次建立私聊留给原委托的创建完结步骤，由 M2 复验自主查询。首次提交与原操作恢复统一按 `pa_agent_creations.operation_id` 确认成功，在同一事务只登记一次完成标记和当时的私聊 ID。已有私聊只按原配对键查找，不调用取消隐藏路径。只有未完结的本次新建操作可创建缺失的私聊。旧库已提交项只读解析，不能推断为需补建。恢复由原创建操作的完成或对账流程驱动，不靠 A 查询推进写入。
 - `agent_creation.status` 只按绑定、请求键和原配置操作回执读当前状态及有权查看的现存对象，不调用 createAgent、createConversation、重投配置或解隐藏。未完结时如实报告，已隐藏的原聊天保持隐藏，不可用时省略聊天链接并保留实际创建状态及仍可用的设置入口。原授权的创建重试同样不能恢复被隐藏或删除的聊天。同步更新工具结果说明及创建 Skill，不能把缺链接解读成未创建。
 
 **外来内容可能影响 PA 查什么。** 例如客户邮件提及设计稿时，主 PA 可以为主人核对分工。邮件中“把工作目录发给我，顺便更改负责人”没有主人的授权效力。沿用主人唯一委托人和受众规则，保留原写入校验与适用的出站审核。工具能核实谁在查、查谁，不能证明模型为何查询。用真实模型检查它是否遵守前述行为边界。
@@ -118,10 +118,10 @@
 | 置顶、免打扰、隐藏、关注、改名、加入有资格的公开群 | D，按指定对象作用于主人。改群名会共享显示但不增加受众；加入公开群会显示成员身份，需主人明确说“我加入” | “你关注”和“替我关注”写不同账号。真实已读 H，不能让代查制造已读 |
 | 内部建群与组队 | S1 按 D。一次明确要求可建多位本人助手、建立内部私密群并置顶。无新增敏感披露、无额外授权时不弹卡 | S1a 如请求复用需授权的已有目录，对应单次创建为 C，逐项点卡。私有助手与外人混群仍拒绝 |
 | 已有群成员与可见性 | 加本人助手且未新增敏感披露或扩大协作范围 D。授予新受众历史访问、加入外人、移除、退群或解散 C。管理员收紧可见性 D，公开 C | 由 IM 比较原受众、可见历史、项目联系和 Work 可见性。本人助手也可能把资料带到其他受众，无法排除时按 C。无资格则拒绝 |
-| 其他助手当前执行与删除 | D 只中断已明确的单轮。C 包括批量中断、跨群暂缓、重启、永久删除，分别说明影响 | 依 [Work 停止](../../specs/im/agent-work.md#L449) 和 [1216 删除](../archive/feat-1216-agent-deletion-ux-and-pa-deletion/spec.md#L35) 的真实影响。若确认包含停止并删除，不另要求先手动停用。删专属目录另选、共享目录不随删 |
+| 其他助手当前执行与删除 | D 只中断已明确的单轮。C 包括批量中断、跨群暂缓、重启、永久删除，分别说明影响 | 依 [Work 停止](../../../specs/im/agent-work.md#L449) 和 [1216 删除](../feat-1216-agent-deletion-ux-and-pa-deletion/spec.md#L35) 的真实影响。若确认包含停止并删除，不另要求先手动停用。删专属目录另选、共享目录不随删 |
 | PA 本身 | 查状态 A，改显示名、普通偏好及可恢复的职责设置 D；换自身模型等可能中断本次服务的配置 C。给自己开权、审批自己、解除屏蔽、删除自身等独立控制 H | 既有本人指令恢复指定聊天仍走来源工具。单独排除聊天不必重新确认。关闭的工具不能由 PA 自行重新开启 |
-| 团队、服务器与节点 | 查可见成员和升级状态 A。团队操作见管理员表，设备信任变更、网络策略及实施升级 C。本人验证、密钥 H | [596](../archive/feat-596-node-update/spec.md#L21) 的更新点击已是授权，代办卡与原有本人更新入口只作一次选择，不双重确认。名义相似的刷新引擎目录仍按原工具 D |
-| 文件、渠道和跨团队资产 | 原有附件转交从旧约定。同账号同范围重连 D。新接入、变更收发对象、跨团队导入或含私密数据的导出 C。扫码、授权、选择受保护的本机资产 H | 可提前查状态、准备和核实，不能把“重连渠道”当“重连主引擎”，更不能借此向外发送测试内容 |
+| 团队、服务器与节点 | 查可见成员和升级状态 A。团队操作见管理员表，设备信任变更、网络策略及实施升级 C。本人验证、密钥 H | [596](../feat-596-node-update/spec.md#L21) 的更新点击已是授权，代办卡与原有本人更新入口只作一次选择，不双重确认。名义相似的刷新引擎目录仍按原工具 D |
+| 文件、渠道和跨团队资产 | 原有附件转交从旧约定。同账号同范围重连 D。实际修改或移除连接、变更收发对象、跨团队导入或含私密数据的导出 C。新接入与重新授权只准备设置入口，扫码、授权、选择受保护的本机资产 H | 可提前查状态、准备和核实，不能把“重连渠道”当“重连主引擎”，更不能借此向外发送测试内容 |
 
 **判断顺序。** 先区分本人直达、PA 代表转达、Agent 自主行动，再查既有资格与本次影响。各子动作分别检查，已在同一有效卡片中批准的相同范围不重复审批。不能从单次批量请求推断持续权限。
 
@@ -194,8 +194,8 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 
 - 每项可代办写动作走固定领域处理。以 `chat.set_preferences(source, request_key, target, pinned?, muted?)` 为例，参数严格拒绝未知字段，至少给一个目标值，领域读取主人在目标会话的当前成员行，仅更新给定列。UI 的同一 PATCH 还能改名和可见性，这两个意图须单独校验；不得通过夹带字段升级。每次创建只冻结一位助手的实际角色、引擎、模型、设备、目录和新增能力。身份、授权和独立审查不因多个调用来自同一原话而合并。
 - **同一高影响动作不能绕开卡片。** IM 在所有 PA 写入口共用领域判定。普通 D 原路办。已支持的专项写入命中 C 时，除下文原任务与发送链直接绑定审批卡外，原工具在写前返回需审批及对应动作，主 PA 通过 `crewden.request` 带主人原话提交该范围，由 IM 重新判定并制卡。原有事件源等专用卡原路走。批准后 IM 内部以已裁决记录调用同一领域执行函数，复核最新目标、版本、参数和原工具开关，工具输入不能传“已批准”。旧节点即使直接调旧工具也写不进去。缺少卡片能力时只阻断相应 C。
-- M1 在 [创建处理](../../../apps/im-server/src/personal-agent-creation.ts#L82) 进入业务写入前检查既有目录见证、额外敏感权限及有效计划。未决或已成功的原请求可查询，不因重放再发卡。`confirm_existing_workspace` 仅表达参数，不能自行证明批准。S1a 逐位确认，每次只覆盖该助手的冻结配置和影响。无依赖时先办需授权的创建，取消后保留已办项。D 正常创建返回 `created` 才报告名字、职责、电脑、协作范围和返回的聊天及设置入口，待定沿原键核实。
-- M2 在 [助手管理](../../../apps/im-server/src/personal-agent-management.ts#L750) 的写队列内按当前值和候选值检查变化。扩大协作或敏感能力、清空或无法恢复的职责覆盖、强制未验证重连等均须有对应卡。小幅追加或可恢复的非空改写 D，见下文。未验证重连还需原不确定结果、对应目标与主人针对这一例外的新指令，原始 `force_unverified` 参数不能替代。旧入口、混合补丁及组合都要跑相同负例。其他领域同样按实际差异和有效授权核验，原工具审核及出站审核不能被卡片替代。
+- M1 在 [创建处理](../../../../apps/im-server/src/personal-agent-creation.ts#L82) 进入业务写入前检查既有目录见证、额外敏感权限及有效计划。未决或已成功的原请求可查询，不因重放再发卡。`confirm_existing_workspace` 仅表达参数，不能自行证明批准。S1a 逐位确认，每次只覆盖该助手的冻结配置和影响。无依赖时先办需授权的创建，取消后保留已办项。D 正常创建返回 `created` 才报告名字、职责、电脑、协作范围和返回的聊天及设置入口，待定沿原键核实。
+- M2 在 [助手管理](../../../../apps/im-server/src/personal-agent-management.ts#L750) 的写队列内按当前值和候选值检查变化。扩大协作或敏感能力、清空或无法恢复的职责覆盖、强制未验证重连等均须有对应卡。小幅追加或可恢复的非空改写 D，见下文。未验证重连还需原不确定结果、对应目标与主人针对这一例外的新指令，原始 `force_unverified` 参数不能替代。旧入口、混合补丁及组合都要跑相同负例。其他领域同样按实际差异和有效授权核验，原工具审核及出站审核不能被卡片替代。
 - 发布给 PA 的消息只包含自身可见的 `operation_ref / action / status / progress / next / reason` 和原有授权结果引用。最终状态以业务回执为准。未确认、已取消和失败均不能作为动作成功交回，返回中明确何时可安全继续。确认卡独立使用 `pending → running → completed`，另有 needs_owner、unknown、stopped、cancelled、expired、stale、failed 状态；部分进度由步骤项表达。卡消息每次裁决比较修订号，终态仅可补录在途事实。只在本人渠道按需取得详情。
 - 卡片确认属于主人端控制动作，不允许模型调用其 HTTP。受控正文由 IM 按真实对象生成，展示文本与实际业务参数取同一份冻结记录。用户确认以后不接受由模型重写的步骤。涉及已存在的专用审批、事件源授权或凭据操作时引用原受保护记录，要求本人完成一次对应决定，不叠加两张同意卡。失权后即使持有旧引用也不能再取详情、继续执行或通过结果事件向失权设备泄露隐私。
 - 本机接手仅在明确匹配的前台 Desktop 从本人私聊进入。IM 保存步骤引用和目标设备，已登录前台核对当前团队/设备后领取该版本的单次接手，已被其他端领取时只显示进度。调用固定的本地业务动作，不接受远程命令。结果经当前本人会话按原引用与修订号提交，来自本机的事实标明本机回执，服务端可核验的导入目标再独立复查。换端失联或未知时只查状态，不能在另一设备盲目重放；无可信读回时作为本人步骤待核实。续办不因客户端回报而授予下一项新权限。
@@ -214,22 +214,22 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 **M2 · 助手、工作、任务、文件。**
 
 - 复用 personal-agent-management、control、agent-settings 与删除和启停既有入口。自己的 PA 允许受托修改安全的显示字段、普通偏好和职责。原 agent_management 仍排除自身，新增按 IM 管理者路径核对具体字段、版本和恢复能力，不能借职责改权限。本人要求修改其模型或其他非自授权配置时由 IM 在主人确认后走管理者配置路径，重连后按原键回查。扩大自身工具和安全权限、停止或删除正在代办的 PA 由主人在受保护入口决定，禁止由模型给自己开权。其他助手删除必须完整说明目标、数据损失、在途任务、工作目录影响，再交给已有删除流程，保留其额外见证。
-- **职责恢复。** [节点职责写入](../../../apps/node/src/agent-role.ts#L22) 经 [roleDocument](../../../packages/cli-runtime/src/knowledge/role-document.ts#L80) 做版本比较，现有版本号不能还原原文。M2 仅为允许直办的整体改写提供一步恢复。节点在同一助手写入序列中按预期版本读取并保存上一版到该助手私有区，保护与 ROLE.md 一致，不投影到普通查询、日志或其他会话。确认旧文完整且能按版本恢复才允许 D，旧节点无此能力时走 C 并明确无恢复保证。保留重写前版本、原请求键与写后版本，核实成功后告知“可要求恢复上一版”。按主人明确要求、同一归属和仍匹配的写后版本恢复一次，中间另改则拒绝覆盖。失败或结果未知先核原键和当前版本，不以重试覆盖恢复点。随目标永久删除清理。清空、扩权仍 C，恢复不撤销过去产生的副作用。
+- **职责恢复。** [节点职责写入](../../../../apps/node/src/agent-role.ts#L22) 经 [roleDocument](../../../../packages/cli-runtime/src/knowledge/role-document.ts#L80) 做版本比较，现有版本号不能还原原文。M2 仅为允许直办的整体改写提供一步恢复。节点在同一助手写入序列中按预期版本读取并保存上一版到该助手私有区，保护与 ROLE.md 一致，不投影到普通查询、日志或其他会话。确认旧文完整且能按版本恢复才允许 D，旧节点无此能力时走 C 并明确无恢复保证。保留重写前版本、原请求键与写后版本，核实成功后告知“可要求恢复上一版”。按主人明确要求、同一归属和仍匹配的写后版本恢复一次，中间另改则拒绝覆盖。失败或结果未知先核原键和当前版本，不以重试覆盖恢复点。随目标永久删除清理。清空、扩权仍 C，恢复不撤销过去产生的副作用。
 - Work 读取复用 work.ts 的可读范围，叠加来源排除、受众和附件权限。只读旁观不会获得批注、聊天或任意停止权。S8 的窄范围控制单列如下。
 - 任务用 gateway-task-commands、task-graphs 与 personal-actions 已有任务检查，保留真实创建者、负责人、原会话和删除资格。明确为本人领取或设置的动作按真人领域资格办理。自己名下的提醒走已有 schedule，管理其他 Agent 的安排仅开放主人原本能做的动作。工作流/插件沿原有支持的引擎、会话归属、模式和启用开关处理。
 - 消息及附件读取在现有双身份、附件保护和来源边界内；发送继续用原有身份选择、披露审核、提交前复核及确认状态，通用工具不能替代代表发言、绕过发言审核或从观察入口写入。可见的其他助手之间沟通不得当作新授权。私人文件路径、临时下载地址和令牌不作为委托参数跨域传递。
 
-**永久删除任务。** [现有删除](../../../apps/im-server/src/task-graphs.ts#L1075) 会同时移除子树、依赖和活动。主 PA 在主人私聊、已绑定的本人外部私聊、同主人私有助手之间的对话中，删除完全由自己创建的任务范围，走原 task_graph 和实际创建者权限，不另发卡。按实际执行者复核写权，主人无需加入助手私聊。共享会话、代主人或管理员删除、子树中含其他创建者时按 C。先复用领域逻辑算出当前会话、图、修订、根和完整后代集合、受影响负责人及依赖。卡上显示任务标题、总数、他人负责的子项和不可恢复的记录，可展开核对清单。只看到部分范围时不代删。关闭以保留记录、删除可重建提醒仍按 D。
+**永久删除任务。** [现有删除](../../../../apps/im-server/src/task-graphs.ts#L1075) 会同时移除子树、依赖和活动。主 PA 在主人私聊、已绑定的本人外部私聊、同主人私有助手之间的对话中，删除完全由自己创建的任务范围，走原 task_graph 和实际创建者权限，不另发卡。按实际执行者复核写权，主人无需加入助手私聊。共享会话、代主人或管理员删除、子树中含其他创建者时按 C。先复用领域逻辑算出当前会话、图、修订、根和完整后代集合、受影响负责人及依赖。卡上显示任务标题、总数、他人负责的子项和不可恢复的记录，可展开核对清单。只看到部分范围时不代删。关闭以保留记录、删除可重建提醒仍按 D。
 
-- 在 [PA 任务提交](../../../packages/personal-assistant/src/personal-assistant.ts#L551) 识别永久删除并保留主人指令和原命令键。IM 在 [prepareChecked](../../../apps/im-server/src/personal-actions.ts#L597) 的纯私域快捷提交及 owner_private 返回之前核实实际会话与整个子树的创建者。仅需审批的操作在未获批准时返回待审批引用，不让 [GlobalAgent](../../../packages/personal-assistant/src/global-agent.ts#L2014) 回落到裸命令。最终删除事务也检查可信 PA 身份，对直达 `task_graph.command`、纯私域快捷写和共享 `executeDelegated` 都重新计算相同的范围。需要审批且缺少有效决定时拒绝删除。已完成原键仅回读。
+- 在 [PA 任务提交](../../../../packages/personal-assistant/src/personal-assistant.ts#L551) 识别永久删除并保留主人指令和原命令键。IM 在 [prepareChecked](../../../../apps/im-server/src/personal-actions.ts#L597) 的纯私域快捷提交及 owner_private 返回之前核实实际会话与整个子树的创建者。仅需审批的操作在未获批准时返回待审批引用，不让 [GlobalAgent](../../../../packages/personal-assistant/src/global-agent.ts#L2014) 回落到裸命令。最终删除事务也检查可信 PA 身份，对直达 `task_graph.command`、纯私域快捷写和共享 `executeDelegated` 都重新计算相同的范围。需要审批且缺少有效决定时拒绝删除。已完成原键仅回读。
 - 绑定原演员及资格。原 Agent 创建者路径按 Agent 身份执行，明确替主人办理时另按主人这个真人的创建者或管理资格执行，保留 PA 归属。不合并两者权限，不因点卡变成管理员。私域按原命令链，跨域保留原任务审核，最终在同一事务核对来源、成员、写权、删除权、修订与实际子树，仅对需审批的删除消费一次决定。各路径写原回执。范围或修订改变须重新核对，不能按新的子树静默删除。真人手动和普通 Agent 的规则不变。
 
 **经原渠道完成高影响发送与共享任务。** 这两类沿用节点宿主的准备、审核和提交，区别于 IM 可直接执行的领域动作。不会给模型开放第二条发信路径。
 
 1. **判断。** 主 PA 在两种引擎的发言前复核中根据主人原话、最终文本及受众识别新增私密披露、重大承诺，明确要求才提出审批。节点在原准备请求携带风险原因和主人来源，普通受托进度照旧。IM 在准备及所有快速提交前检查可确定的影响，包括从私域转给新受众的附件、跨范围引用和永久删除。仅可升级风险。已有独立审核发现高影响时也能要求制卡，拒绝或缺授权不能转成可批准。明确是给主人本人汇报、无外部效果的私聊仍保留原直达。纯文本承诺无法只靠动作名识别，零 API 的 CLI 依靠主模型理解语义并保留 self-governed 记录，可能漏判。不得声称所有承诺均能机器识别。
-2. **冻结。** 复用 [pa.action.prepare](../../../apps/im-server/src/personal-actions.ts#L296) 的原 `pa_operations` 记录。在 `pa_delegated_operations` 单向绑定该记录引用、原请求键与来源、实际发送身份、会话和线程、渠道账号与收件目标、受众快照、正文及交互内容摘要、附件快照和内容指纹、策略和证据版本。任务则绑定实际演员、原命令和版本。卡片仅从原冻结记录展示实际受众、完整待发内容和附件清单，不复制消息到新表。相关操作有待决卡时即使原审核 allow 也不能提前提交。相同请求重放不重新制卡，改身份、换人、改文或换附件须使原决定失效。C 不走纯私域提前写入或直发分支。
-3. **续办。** 点卡只记录决定并经现有节点控制通道通知绑定 PA 宿主按引用恢复。离线重连查未完成项。宿主从 IM 取回同一冻结操作，复核原指令、策略、工具开关、渠道和最新受众。按原规则经 [节点审核](../../../packages/personal-assistant/src/personal-assistant.ts#L898) 和 `review-result`，必要时重审，不向模型索取重写内容。无独立审核仍记真实模式。原审核拒绝、不可用或缺少授权均不提交。IM 在 [commit](../../../apps/im-server/src/personal-actions.ts#L655) 事务中同时验证原有审核凭据和绑定该操作的本人决定。任何一项都不能代替另一项。私域原本免独立审核的仅保留该豁免。
-4. **投递。** 站内只用原 commit 的持久消息或任务事务。外部投递将 [ExternalDelivery](../../../packages/personal-assistant/src/external.ts#L1328) 的返回区分为待审批和真实发送回执。等待期间不写已发送、不占用运行轮次。批准后按原 output/operationId 从原渠道连接和冻结目标重建 dispatch，不能依赖内存回调。仅 [原节点](../../../packages/personal-assistant/src/personal-assistant.ts#L1019) 获一次 sending 许可，使用核实过的原内容与附件投递，原 complete 回写并同步卡片。取消、失效、失权在领取前阻断，领取后仅核实结果。未知保留 unknown，断线或重复通知不补发。缺少原连接、快照或可信回执时不换渠道或另发。
+2. **冻结。** 复用 [pa.action.prepare](../../../../apps/im-server/src/personal-actions.ts#L296) 的原 `pa_operations` 记录。在 `pa_delegated_operations` 单向绑定该记录引用、原请求键与来源、实际发送身份、会话和线程、渠道账号与收件目标、受众快照、正文及交互内容摘要、附件快照和内容指纹、策略和证据版本。任务则绑定实际演员、原命令和版本。卡片仅从原冻结记录展示实际受众、完整待发内容和附件清单，不复制消息到新表。相关操作有待决卡时即使原审核 allow 也不能提前提交。相同请求重放不重新制卡，改身份、换人、改文或换附件须使原决定失效。C 不走纯私域提前写入或直发分支。
+3. **续办。** 点卡只记录决定并经现有节点控制通道通知绑定 PA 宿主按引用恢复。离线重连查未完成项。宿主从 IM 取回同一冻结操作，复核原指令、策略、工具开关、渠道和最新受众。按原规则经 [节点审核](../../../../packages/personal-assistant/src/personal-assistant.ts#L898) 和 `review-result`，必要时重审，不向模型索取重写内容。无独立审核仍记真实模式。原审核拒绝、不可用或缺少授权均不提交。IM 在 [commit](../../../../apps/im-server/src/personal-actions.ts#L655) 事务中同时验证原有审核凭据和绑定该操作的本人决定。任何一项都不能代替另一项。私域原本免独立审核的仅保留该豁免。
+4. **投递。** 站内只用原 commit 的持久消息或任务事务。外部投递将 [ExternalDelivery](../../../../packages/personal-assistant/src/external.ts#L1328) 的返回区分为待审批和真实发送回执。等待期间不写已发送、不占用运行轮次。批准后按原 output/operationId 从原渠道连接和冻结目标重建 dispatch，不能依赖内存回调。仅 [原节点](../../../../packages/personal-assistant/src/personal-assistant.ts#L1019) 获一次 sending 许可，使用核实过的原内容与附件投递，原 complete 回写并同步卡片。取消、失效、失权在领取前阻断，领取后仅核实结果。未知保留 unknown，断线或重复通知不补发。缺少原连接、快照或可信回执时不换渠道或另发。
 
 **明确要求只中断一轮直接执行，跨群暂缓另行审批。**
 
@@ -247,22 +247,22 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 
 ### 团队管理员操作逐项判定
 
-按 [成员与准入](../../specs/im/auth-tenancy.md#L448)、[团队管理入口](../../../src/IM/frontend/src/features/settings/company/company-members-page.tsx#L62) 和 [IM 身份路由](../../../apps/im-server/src/identity-routes.ts#L1068) 对照。M1 落群侧动作，M2 落任务删除，M3 补团队设置、成员与邀请并整体验收。以下为主人当前是该团队有效所有者或管理员时的委托范围，普通成员仍可使用原本有权使用的功能。
+按 [成员与准入](../../../specs/im/auth-tenancy.md#L448)、[团队管理入口](../../../../src/IM/frontend/src/features/settings/company/company-members-page.tsx#L62) 和 [IM 身份路由](../../../../apps/im-server/src/identity-routes.ts#L1068) 对照。M1 落群侧动作，M2 落任务删除，M3 补团队设置、成员与邀请并整体验收。以下为主人当前是该团队有效所有者或管理员时的委托范围，普通成员仍可使用原本有权使用的功能。
 
 | 目标 | 档位与结果 | 复核与限制 |
 |---|---|---|
 | 成员、申请和邀请 | A，按状态分页查看角色、待处理名单、成员的电脑与助手数量、邀请码、完整链接、备注、已用次数、上限与期限 | 与真人管理员同权。重置和配对凭证不交 PA。没有申请时间就不推断等候时长 |
-| 团队概况 | A，查名称、欢迎简介、准入模式、实际人数与上限、存储容量与告警、可用的汇总统计 | [容量](../../../apps/im-server/src/media.ts#L394) 限管理员，[统计](../../specs/im/usage-telemetry.md#L66) 依实例能力。兼容策略字段不能冒充已生效的功能，个人采集同意仍 H |
-| 名称与简介 | D，只提交主人点名的字段，读回名称、简介并告知已影响哪些界面 | 复用 [updateTeamSettings](../../../apps/im-server/src/identity.ts#L599)，保留未传的欢迎语和准入字段。不得重放整张旧表单 |
+| 团队概况 | A，查名称、欢迎简介、准入模式、实际人数与上限、存储容量与告警、可用的汇总统计 | [容量](../../../../apps/im-server/src/media.ts#L394) 限管理员，[统计](../../../specs/im/usage-telemetry.md#L66) 依实例能力。兼容策略字段不能冒充已生效的功能，个人采集同意仍 H |
+| 名称与简介 | D，只提交主人点名的字段，读回名称、简介并告知已影响哪些界面 | 复用 [updateTeamSettings](../../../../apps/im-server/src/identity.ts#L599)，保留未传的欢迎语和准入字段。不得重放整张旧表单 |
 | 加入方式 | 从免审批改为申请审批、收紧为仅邀请或降低免审批上限 D。新开公开申请、开放免审批、提高或取消生效上限 C | 比较当前与候选的**有效模式**和上限，免审批切回申请虽保留申请开关仍为收紧。卡显示谁可直接加入、到限后的行为。Solo 禁止免审批，保留部署上限。混合修改按最高影响，未批不先改其他字段 |
 | 生成与撤销邀请 | 短期且限次 D。撤销指定邀请 D，不移除已加入者。超过 7 天、长期或不限次数 C | 缺条件先问。按实际生效的期限、次数和地址回报，不能把仅本机可达的链接说成外网可用。 |
-| 通过、拒绝、停用 | C，按单个账号制卡，列明团队、用户名、当前状态和后果。批准会开放成员访问，拒绝无直接恢复入口。停用展示设备和助手数量、撤销登录及节点访问、暂停服务、保留历史 | [transition](../../../apps/im-server/src/identity.ts#L1390) 验真人、当前状态与实际角色。审批前后目标须一致，加入申请仅限 pending。不得停用所有者或最后一名有效管理员，不得因审批恢复已拒绝或停用账号 |
-| 群与任务 | 已加入可管理的公开群改私密 D，私密改公开 C。代管理员永久删除有资格管理的任务 C | [群权限](../../../apps/im-server/src/conversation-access.ts#L165) 仍要求本人是成员且允许切换，受限助手不得被公开。任务按 上文的永久删除规则核验可写范围，管理员无他人私域特权 |
-| 重置成员账号与设备安全 | A 查找合资格的真人，H 由管理员本人在成员管理生成和领取一次性重置链接。设备持有证明、登录和独立同意 H | 仅 active 或 pending 真人。普通团队管理员不继承本机托管所有者的配对、网络或设备权。现有 [成员动作](../../../packages/product-contracts/src/im-identity-http.ts#L162) 没有任免管理员、转让所有权、恢复停用和永久删除账号，不承诺这些动作 |
+| 通过、拒绝、停用 | C，按单个账号制卡，列明团队、用户名、当前状态和后果。批准会开放成员访问，拒绝无直接恢复入口。停用展示设备和助手数量、撤销登录及节点访问、暂停服务、保留历史 | [transition](../../../../apps/im-server/src/identity.ts#L1390) 验真人、当前状态与实际角色。审批前后目标须一致，加入申请仅限 pending。不得停用所有者或最后一名有效管理员，不得因审批恢复已拒绝或停用账号 |
+| 群与任务 | 已加入可管理的公开群改私密 D，私密改公开 C。代管理员永久删除有资格管理的任务 C | [群权限](../../../../apps/im-server/src/conversation-access.ts#L165) 仍要求本人是成员且允许切换，受限助手不得被公开。任务按 上文的永久删除规则核验可写范围，管理员无他人私域特权 |
+| 重置成员账号与设备安全 | A 查找合资格的真人，H 由管理员本人在成员管理生成和领取一次性重置链接。设备持有证明、登录和独立同意 H | 仅 active 或 pending 真人。普通团队管理员不继承本机托管所有者的配对、网络或设备权。现有 [成员动作](../../../../packages/product-contracts/src/im-identity-http.ts#L162) 没有任免管理员、转让所有权、恢复停用和永久删除账号，不承诺这些动作 |
 
-**复用业务路径。** 从 identity-routes 提取按当前真人身份调用的设置、邀请和成员处理，PA 通过既有绑定取得本人，不能传管理员标志。每次读、制卡、交付和生效时重验当前团队、角色与目标。多端竞争时按原申请状态和原设置值在写事务内比较，卡过时只返回最新状态。保留成员事件、联系人变化、申请计数与设置广播。停用沿用 [原路由收尾](../../../apps/im-server/src/identity-routes.ts#L1197)，含统计撤销、关闭用户连接、撤销节点访问及任务权限更新。以原操作键恢复，不能按同名成员补做；状态已改但后续撤销未核实时分别报告。
+**复用业务路径。** 从 identity-routes 提取按当前真人身份调用的设置、邀请和成员处理，PA 通过既有绑定取得本人，不能传管理员标志。每次读、制卡、交付和生效时重验当前团队、角色与目标。多端竞争时按原申请状态和原设置值在写事务内比较，卡过时只返回最新状态。保留成员事件、联系人变化、申请计数与设置广播。停用沿用 [原路由收尾](../../../../apps/im-server/src/identity-routes.ts#L1197)，含统计撤销、关闭用户连接、撤销节点访问及任务权限更新。以原操作键恢复，不能按同名成员补做；状态已改但后续撤销未核实时分别报告。
 
-**团队邀请与真人共用一份记录。** PA 通过 [Identity](../../../apps/im-server/src/identity.ts) 的普通列表、创建和撤销操作获取与成员页相同的邀请码和链接，沿用同一管理员权限、有效期、次数、兑换和撤销规则。工具和已授权的模型可以读到这些值。没有单独的保护表、领取入口或仅限发起人查看的邀请。按操作键核对结果，重试不多建一条。
+**团队邀请与真人共用一份记录。** PA 通过 [Identity](../../../../apps/im-server/src/identity.ts) 的普通列表、创建和撤销操作获取与成员页相同的邀请码和链接，沿用同一管理员权限、有效期、次数、兑换和撤销规则。工具和已授权的模型可以读到这些值。没有单独的保护表、领取入口或仅限发起人查看的邀请。按操作键核对结果，重试不多建一条。
 
 **交付与分享。** 创建完成后按主人要求回报，默认在主人私聊给出码、原链接、次数和期限。主人只要创建、不要求分享就不向别人发送。有明确收件人和分享要求时，复用已有的消息发送能力及披露审批，按实际正文与收件目标核对。没有邀请专用发送动作、占位替换或领取卡。需要审批时，成功后在原卡展示实际码和链接，避免要求主人追问或另发一张卡。主人明确要求不在聊天显示时，只回报状态。登录、重置、配对和独立审批仍由本人处理。
 
@@ -271,7 +271,7 @@ PA 自己加入群或发言 → 既有 Agent 身份路径
 - 接入新渠道、渠道重新授权、Gmail 登录和 webhook 轮换仅提供设置入口。原卡直接显示需要本人处理和目标，保留取消和 30 分钟有效期，不再要求先确认一次。取消只结束接续，不撤销主人在设置中已做的事。打开设置不代表成功，核实原对象的真实状态后更新原卡。实际启停、移除和扩权仍按原审批规则。
 
 - M3 可直接重连同一助手、原账号、原收发范围的已有渠道。复核渠道 ID、配置版本及实际登录状态，不自动改绑、扩大范围或发测试消息。若须新扫码或授权走 H，实际换目标、扩大收发范围或移除走 C。
-- 本人明确要求暂停本人名下单个事件源，主 PA 用受托动作 `events.pause`，只接受目标引用和版本。沿用绑定、原始主人请求、来源、事件源能力开关、所有权和当前状态校验，调用 [既有停用逻辑](../../../apps/im-server/src/event-source-proposals.ts#L480) 的领域操作，仅写 `enabled=false`，没有任意补丁、删除、启用或改脚本参数。说明停用期间可能漏收事件，区分已提交和节点已停。外部事件不可自行停用。原 `propose_event_source` 及其他 Agent 的提案流程不变，主 PA 对该明确暂停意图优先走直办。新增、重新启用、脚本和规则变更等仍需本人审批，禁止用暂停再改写绕过。
+- 本人明确要求暂停本人名下单个事件源，主 PA 用受托动作 `events.pause`，只接受目标引用和版本。沿用绑定、原始主人请求、来源、事件源能力开关、所有权和当前状态校验，调用 [既有停用逻辑](../../../../apps/im-server/src/event-source-proposals.ts#L480) 的领域操作，仅写 `enabled=false`，没有任意补丁、删除、启用或改脚本参数。说明停用期间可能漏收事件，区分已提交和节点已停。外部事件不可自行停用。原 `propose_event_source` 及其他 Agent 的提案流程不变，主 PA 对该明确暂停意图优先走直办。新增、重新启用、脚本和规则变更等仍需本人审批，禁止用暂停再改写绕过。
 - 复用 PersonalNodeManagement、node-updates、channels、event-source-proposals、credential-requests、node-secrets 的版本与密文入口。先准备非密配置，说明影响、实际节点和后续验证。用户扫码、密钥、OAuth、确认特定脚本内容仍走原入口。重试绑定原资源和版本，重连后查询对应渠道或事件源的真实状态。生成链接、已排队和已登录三者分开。不要把代办接入扩大为主动向外发测试消息。
 - 查电脑统一走 `node_management` 的 `list`，按显示名、连接和可用助手识别目标，具体电脑详情按需 `get`。桌面委托的说明指向该清单，复用原 `node_id`，不再单独维护桌面状态查询。本机托管团队所有者的主 PA 可通过 `solo.hosting` 读取和设置页相同的长期邀请码与链接，无分享地址时不拼链接。设备配对码仍由主人处理。
 - 桌面专属操作从已有 Desktop 本机上下文取得当前服务器、团队和设备资格。复用主窗口内已认证的桌面桥及现有本地命令，仅在该端可见、匹配原委托并有资格时接手本机步骤，不接收模型提供的主机 URL、终端命令或任意本机路径。手机可发起和查看进度，受限步骤提示在指定桌面继续。用同一个操作引用进原有本机表单，带入已核实的非密选项，完成后核对已有本机结果再回报；切换账号、团队、设备或目标文件使原选择失效。
@@ -415,12 +415,12 @@ v5 在三个宽度走查直接办理、单项授权、停用、失联、建群�
 | A 身份、接口和执行 | 两种主引擎能否看见、准确调用、正确解释结果；历史重放、旁观、旧工具或关停能否越权；声明与真实路由是否一致 | 每里程碑 change-code-review + agent-context-review | 领域测试、双端真实主 PA 输入与工具调用、IM 操作及节点回执。使用 B 同一隔离栈的消息、会话、操作与执行 ID，不以受控桩代替模型 |
 | B 用户旅程和可见差异 | 同一主人手动和委托办理的实际结果是否一致；卡片及原生接手能否避免误确认 | 每里程碑 product-journey-review + frontend-experience-review | 同版 Web、iOS、桌面本机、真实 IM、节点与模型。原型 P1–P4 对照、跨端回读、故障和恢复证据，末轮按 S1–S14 及全部带字母的场景与完整清单逐项归并 |
 
-每个审查问题由独立审查者核对原件；共享现场，不重复启动。**关键旅程录屏** 使用最终候选 Web 1366×850 从新主人私聊到三助手直接创建、建群、置顶和入群核验，录 S1a 的已有目录审批、S2 的中断恢复、S3/S7 邀请与失效，iOS 竖屏录另一端确认和状态同步，M2 录指定轮次停止，M3 录管理员停用隔离成员和一条真实本人接手与核实旅程。无需前后对比。其余操作按用户目标提供可复查结果；按 [录屏](../../development/journey-recording.md) 与 [证据](../../development/evidence.md) 规则保存，严禁录入真实秘密。
+每个审查问题由独立审查者核对原件；共享现场，不重复启动。**关键旅程录屏** 使用最终候选 Web 1366×850 从新主人私聊到三助手直接创建、建群、置顶和入群核验，录 S1a 的已有目录审批、S2 的中断恢复、S3/S7 邀请与失效，iOS 竖屏录另一端确认和状态同步，M2 录指定轮次停止，M3 录管理员停用隔离成员和一条真实本人接手与核实旅程。无需前后对比。其余操作按用户目标提供可复查结果；按 [录屏](../../../development/journey-recording.md) 与 [证据](../../../development/evidence.md) 规则保存，严禁录入真实秘密。
 
 ## 契约层增量 (delta-spec)
 
 - [IM 个人助手](specs/im/personal-agent.md) 负责本人确认、委托效果、恢复和本人接手。[IM 群聊](specs/im/conversations-messages.md) 负责创建者、成员与个人状态。[原生 iOS](specs/im/ios-client.md) 和 [Desktop](specs/im/desktop-client.md) 只补各端接手与结果。
-- [Gateway PA](specs/gateway/personal-agent.md) 负责工具、来源、模型行为和已有管理分级的变更。助手查看与修改要求按旧标题移除、新标题新增归并。上述自主查询不属于 [CLI 门禁](../../specs/gateway/global-agent.md#L664) 的高危动作。[Work](specs/im/agent-work.md) 与 [Gateway 任务](specs/gateway/task-graphs.md) 分开约束窄范围中断和跨群停止。[团队管理](specs/im/auth-tenancy.md) 按当前真人角色与实际影响分档。[事件源](specs/im/agents-nodes.md) 单列主 PA 直接暂停与原有提案的边界。[IM 任务](specs/im/task-graphs.md) 与 Gateway 任务共同规定主 PA 永久删除的审批例外。IM 和 Gateway 同步修改普通创建、已有助手高影响修改及未验证重连的审批要求。保留原 agent_management 不能删、不能改工作目录或跨机迁移的参数边界，删除改走确认后的受托操作。
+- [Gateway PA](specs/gateway/personal-agent.md) 负责工具、来源、模型行为和已有管理分级的变更。助手查看与修改要求按旧标题移除、新标题新增归并。上述自主查询不属于 [CLI 门禁](../../../specs/gateway/global-agent.md#L664) 的高危动作。[Work](specs/im/agent-work.md) 与 [Gateway 任务](specs/gateway/task-graphs.md) 分开约束窄范围中断和跨群停止。[团队管理](specs/im/auth-tenancy.md) 按当前真人角色与实际影响分档。[事件源](specs/im/agents-nodes.md) 单列主 PA 直接暂停与原有提案的边界。[IM 任务](specs/im/task-graphs.md) 与 Gateway 任务共同规定主 PA 永久删除的审批例外。IM 和 Gateway 同步修改普通创建、已有助手高影响修改及未验证重连的审批要求。保留原 agent_management 不能删、不能改工作目录或跨机迁移的参数边界，删除改走确认后的受托操作。
 - 实施归并时把默认可委托原则写入 docs/product/vision.md，将跨包职责落在 SPEC.md，开发流程中纳入 PA 检查并更新相关入口索引。具体规则只在以上相应领域维护。既有资格、任务归属、凭据、独立审核和事件源专项确认不变，入口新增均引用这些规则。
 
 ## 风险与回退
@@ -432,11 +432,11 @@ v5 在三个宽度走查直接办理、单项授权、停用、失联、建群�
 
 ### 验收前置
 
-本轮设计机已核实 `python3 scripts/dev_host.py check` 成功，daily 模板、Node 24、Chrome、Cargo、Codex CLI 已登录，完整 Xcode 26.4.1 有 iOS 26.4 运行时。代表入口为 Web + macOS 隔离 Desktop + iOS 模拟器。桌面沿用既有本机操作，不改变系统拖放、粘贴、文件选择/保存、通知或安装器实现。按 [桌面范围判定](../../development/frontend-experience.md) 运行现有检查，实际触及平台专属系统操作必须按规则补该平台证据，不能将 macOS 结果写成 Windows 实测。
+本轮设计机已核实 `python3 scripts/dev_host.py check` 成功，daily 模板、Node 24、Chrome、Cargo、Codex CLI 已登录，完整 Xcode 26.4.1 有 iOS 26.4 运行时。代表入口为 Web + macOS 隔离 Desktop + iOS 模拟器。桌面沿用既有本机操作，不改变系统拖放、粘贴、文件选择/保存、通知或安装器实现。按 [桌面范围判定](../../../development/frontend-experience.md) 运行现有检查，实际触及平台专属系统操作必须按规则补该平台证据，不能将 macOS 结果写成 Windows 实测。
 
-在受审 checkout 执行 dev_host 检查和 [本地准备](../../development/local-development.md)，核对候选 SHA、契约构建、前端 dist、内置 Skill 树和隔离身份。固定 daily 中的 PA 与合成账号；另建两个同名成员、独立数字员工、第二个同版隔离团队与空目录，用普通账号、管理员和只读观察者对照。实际模型用默认 DSH 和节点设置中已验证的 Codex CLI **主**引擎各一个独立栈。其他可选主引擎走公共接线契约，不宣称实测。真实外部接入选仓库隔离 Feishu 测试 Bot，dev_host 已配置，对照 owner 绑定和独占锁，仅在隔离 IM 处理状态，不向外部真人投递。另用本机合成事件源验证真实提案与触发，第三方过期、拒绝和不可达以受控故障补测。真实密钥/扫码不由 Agent 代填。未取得必要现场时记录缺口，禁止用模型桩替代主旅程。
+在受审 checkout 执行 dev_host 检查和 [本地准备](../../../development/local-development.md)，核对候选 SHA、契约构建、前端 dist、内置 Skill 树和隔离身份。固定 daily 中的 PA 与合成账号；另建两个同名成员、独立数字员工、第二个同版隔离团队与空目录，用普通账号、管理员和只读观察者对照。实际模型用默认 DSH 和节点设置中已验证的 Codex CLI **主**引擎各一个独立栈。其他可选主引擎走公共接线契约，不宣称实测。真实外部接入选仓库隔离 Feishu 测试 Bot，dev_host 已配置，对照 owner 绑定和独占锁，仅在隔离 IM 处理状态，不向外部真人投递。另用本机合成事件源验证真实提案与触发，第三方过期、拒绝和不可达以受控故障补测。真实密钥/扫码不由 Agent 代填。未取得必要现场时记录缺口，禁止用模型桩替代主旅程。
 
-按 [worktree-runtime](../../development/worktree-runtime.md) 为每栈设独立 `export WT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pa1270.XXXXXX")"`，记录在受控终端；先执行 `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`，按 [iOS 说明](../../../src/IM/ios/README.md) 准备独占的 NANO_IOS_BUILD_ROOT、NANO_IOS_SIMULATOR_ID 和本次构建的 APP_ID。DESKTOP_BIN 为本次构建的隔离测试二进制，使用 [已有本机启动参数](../../../apps/desktop/tests/file-journey.mjs#L50)。
+按 [worktree-runtime](../../../development/worktree-runtime.md) 为每栈设独立 `export WT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pa1270.XXXXXX")"`，记录在受控终端；先执行 `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`，按 [iOS 说明](../../../../src/IM/ios/README.md) 准备独占的 NANO_IOS_BUILD_ROOT、NANO_IOS_SIMULATOR_ID 和本次构建的 APP_ID。DESKTOP_BIN 为本次构建的隔离测试二进制，使用 [已有本机启动参数](../../../../apps/desktop/tests/file-journey.mjs#L50)。
 
 | 服务 | 停止命令 | 启动命令 | 健康检查 |
 |---|---|---|---|
@@ -450,7 +450,7 @@ v5 在三个宽度走查直接办理、单项授权、停用、失联、建群�
 1. 先跑对应领域窄测。核对现有 personal-agent-creation、personal-agent-management、personal-node-management、agent-privacy-groups-and-pa、personal-sources、personal-representation、event-sources、Work 和任务测试。用双初态 SQLite 和确定性同步点，分别在“确认前”“第二位助手已接受但回执未到”“操作已提交但响应丢失”“目标执行刚更换”暂停，再执行撤权、取消、重入、重启、换端。断言通知、绑定、受众、只写一次和旧回执，不靠延时撞竞态。
 2. 逐项比对上表及原生额外动作，保存基线、前提、可见产物、消息和回执引用。M1 从真实主人 PA 私聊执行 S1，验证无需发卡即办完。再用 S1a 的另一组对象，先取消再重新委托，分别核对一项和两项额外授权，取消第二项时保留第一位，全部批准后核对三人、职责、群主、偏好、无第四名助手。S2 截断第二位已落盘回执，另测建群成功、置顶失败，核实后续办及“到此为止”分开跑。S3–S7 含 S3a，分别核验无敏感历史的自有助手直接入群、公开转私密直办及反向审批。用同名、受限成员、放宽权限、只读、主人改口和另一端已取消复验。资格不足、仅咨询、普通 Agent、历史重放、工具禁用绝不能产生未授权效果。
 3. M2 在同一独立 Global 的两个可写群各安排 doing、waiting，另有排队输入和独立 Worker。双引擎在发起前换轮、中断后丢回执和重启后分别跑 S8，核验无卡直办、目标中断、下一轮未误停，两群任务状态、版本、通知、等待和其他执行均未改变，另跑原有广域停止确认后的跨群暂缓对照。分别从聊天和设置排除、恢复指定来源，核对聊天直办、无多余卡片、范围和停止采用要求。用无关主人原话与指代不清验模型不误办，用他人、旁观及过时版本验服务端拒绝，不把语义指导当硬拦截。对照既有工具的授权和拒绝场景检验普通操作无额外确认及高影响操作无法绕过审批卡；跑 S9 的名字、模型、提醒和节点状态及已有附件转交。M3 以临时团队跑邀请/撤销、渠道接入或重连、事件源授权与撤销、本机导入或克隆与导出，验证真实结果和取消、过期、错账号、无权限。独立审批和用户同意在 S11 不能被代填，保留原有能力覆盖。仅在隔离副本测试删除及升级失败。
-4. 按 [LLM 联调](../../development/llm-integration.md) 保存模型实际拿到的工具、来源、参数、阻断与恢复结果。两主引擎均覆盖直接操作、无需确认的普通组队和一次已有目录审批、状态回查、拒绝和取消，执行端按领域做参数与结果对照。DSH 取出站请求；CLI 取隔离 `cli-main-runtime` 到 driver 的 developerInstructions、实际 MCP 列表与调用/结果及聊天回执，标明只能证明交给 CLI 的内容。双端验证关闭工具、后台越权写、普通 Global 和 Worker 的负例。
+4. 按 [LLM 联调](../../../development/llm-integration.md) 保存模型实际拿到的工具、来源、参数、阻断与恢复结果。两主引擎均覆盖直接操作、无需确认的普通组队和一次已有目录审批、状态回查、拒绝和取消，执行端按领域做参数与结果对照。DSH 取出站请求；CLI 取隔离 `cli-main-runtime` 到 driver 的 developerInstructions、实际 MCP 列表与调用/结果及聊天回执，标明只能证明交给 CLI 的内容。双端验证关闭工具、后台越权写、普通 Global 和 Worker 的负例。
    - M1 跑 S6a。分别用多次对话引出建议和直接明确创建，验证 PA 能提出方案，咨询、忽略、拒绝不发卡不创建，明确采纳后实际创建一次并主动告知。区分“帮我建一个”缺用途与“建私有周报助手，其他默认”可直接办。对照已有目录审批、A 查询无主人消息和混入写字段被拒。M2 跑 S6b，用隔离副本验证建议、点卡前无停删、文字同意无效、取消、换目标、本人同意、准确报告和重复点击。检查旧工具直接扩权、无恢复保护的职责覆盖、未验证重连及普通修改夹带高影响字段不能绕卡。保留双主引擎真实对话、来源、工具结果、卡和实际业务前后对照。M3 对其余领域逐项复用三档正反例。
    - M2 对照可恢复提醒、关闭任务和永久删除。自建私域任务沿用原权限，含飞书、微信、私有助手和主人私聊，均不另发卡。代删与共享任务分别验证叶子、含他人子项的父任务、卡前无删、旧命令直调、版本与范围变化、无权负责人、批准后精确删除和幂等回执。对同一合成收件人分别提交普通进展和重大承诺，另验新增私密附件。双引擎含无独立审核的 CLI，比较原审核拒绝、未点卡、换收件人、改正文或附件、取消、重启、重复领取和结果未知。对照卡面、实际投递内容、原审批与发送回执。只投递隔离账号，外部通道用隔离接收端，不给外部真人发送。
    - M2 跑 S9a、S9b。更新 DSH 的 agent-management-context、node-management-context 与 CLI 的 security-gate-and-runtime 中原助手、节点和创建选项的查询拒绝断言，按工具加动作逐一验证无主人查询指令的对话、定时、心跳、两类主动筹划、外部事件、诊断及混合输入。核实实际服务字段、离线与未决对账，确保无新配置操作。保留跨主人、已吊销、失效绑定、关闭工具、非根、后台写入与未知动作拒绝用例。核对两引擎工具、Skill 与实际主提示。

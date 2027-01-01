@@ -10,6 +10,8 @@ nano-multiagent 面向以 IM 为协作与工作主体的组织级 Agent 平台�
 
 DSH Agent 的能力目录枚举、提示词预览及配置校验在独立的官方 DSH 子进程和临时 home 中执行（`packages/dsh-integration` 负责有界等待、取消和回收）；外部 CLI 主 Agent 与零 LLM API 节点的能力目录、认证就绪探测与预览由 `packages/cli-runtime` 与 `apps/node` 在纯 Node 内零 DSH 进程直接完成。
 
+主 PA 把主人的目标拆成可独立核实的产品动作。模型负责安排步骤和处理异常，客户端与 PA 在 IM 或节点复用相同的业务操作。IM 核实绑定、来源、实际执行者、目标资源和当前权限，涉及本人决定的动作在原私聊逐项确认。节点保留原工具权限和执行回执。断线后按原请求键核实结果，不能因为响应丢失而新建第二份资源。UI 展示同一办理记录，登录、配对和独立审批仍由相应主体完成。详见 [IM 代办约束](docs/specs/im/personal-agent.md)和[节点侧工具与授权](docs/specs/gateway/personal-agent.md)。
+
 ## 部署与请求路径
 
 ```mermaid

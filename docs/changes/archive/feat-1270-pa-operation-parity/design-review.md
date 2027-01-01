@@ -24,9 +24,9 @@
 
 ### Issues
 
-- **R1-C1 · S8 指定轮次停止会连带暂缓其他工作。** [设计第 123、158、297 行](design.md#三个里程碑的业务落点)拟直接复用现有停止链，且将唯一目标的常规停止列为 D。实际 [Work 契约](../../specs/im/agent-work.md#requirement-完整-work-页与侧栏-work-对齐-owner-常规停止能力)要求二次确认。`apps/node/src/node-command-handlers.ts:413–414` 接入的两条路径都在 `packages/personal-assistant/src/task-execution.ts:33–35,128–142,205,250` 对 Global 发起无会话限定的暂停。IM 在 `apps/im-server/src/task-graphs.ts:938–945,1295–1311` 选取该助手各可写聊天下的 doing、waiting 并逐项暂停。冻结 turn 只解决换轮，无法保护同助手另一群的等待任务。须明确“其他工作别动”的执行边界，现有广域停止必须按 C 说明影响并单独取得同意，不能当作精确停止交付。若新增仅中断目标的方式，写清与现有停止的区别、断线恢复和防止误暂停的契约。M2 用同一助手两个会话、另有进行或等待任务验证无关状态和通知不变，保留换轮与回查测试。
+- **R1-C1 · S8 指定轮次停止会连带暂缓其他工作。** [设计第 123、158、297 行](design.md#三个里程碑的业务落点)拟直接复用现有停止链，且将唯一目标的常规停止列为 D。实际 [Work 契约](../../../specs/im/agent-work.md#requirement-完整-work-页与侧栏-work-对齐-owner-常规停止能力)要求二次确认。`apps/node/src/node-command-handlers.ts:413–414` 接入的两条路径都在 `packages/personal-assistant/src/task-execution.ts:33–35,128–142,205,250` 对 Global 发起无会话限定的暂停。IM 在 `apps/im-server/src/task-graphs.ts:938–945,1295–1311` 选取该助手各可写聊天下的 doing、waiting 并逐项暂停。冻结 turn 只解决换轮，无法保护同助手另一群的等待任务。须明确“其他工作别动”的执行边界，现有广域停止必须按 C 说明影响并单独取得同意，不能当作精确停止交付。若新增仅中断目标的方式，写清与现有停止的区别、断线恢复和防止误暂停的契约。M2 用同一助手两个会话、另有进行或等待任务验证无关状态和通知不变，保留换轮与回查测试。
 - **R1-W1 · 恢复来源的本人步骤需要在原工具上落实。** [设计第 35、106、122、169 行](design.md#覆盖清单与持续检查)并列保留 personal_sources 和将恢复观察列为 H。当前两个主引擎均可直接发 include，DSH `policy/approval.ts:317` 快速放行，`apps/im-server/src/personal-agent.ts:217–231,676–686` 凭合法来源及策略版本即可移出排除列表，未要求本人在独立入口作决定。仅限制新 crewden 或 PA 配置页，原路径仍可写。请明确 include 对 H 的处理和统一服务端落点，保留 list/exclude，验证旧工具携真实但无关的本人消息、历史引用或无人轮次均不能恢复观察，本人操作后才按新范围读取。
-- **R1-W2 · 旧节点运维条款仍要求模型将新能力说成不支持。** [Gateway delta](specs/gateway/personal-agent.md)只替换了独立助手管理要求。[current 第 395–408 行](../../specs/gateway/personal-agent.md#requirement-主-pa-通过成体系工具与专属-skill-承接节点日常运维及独立助手启停重连)仍将升级、删除和修改 PA 自身列作首版不支持项，要求工具及 Skill 给设置页链接。与设计第 122、175–176、220 行及 S9、S14 冲突。请同步修改该条款并保留背景轮次、原始来源、私域披露和重连例外等约束，区分专项工具边界、受托新路径和仍需本人操作的部分。
+- **R1-W2 · 旧节点运维条款仍要求模型将新能力说成不支持。** [Gateway delta](specs/gateway/personal-agent.md)只替换了独立助手管理要求。[current 第 395–408 行](../../../specs/gateway/personal-agent.md#requirement-主-pa-通过成体系工具与专属-skill-承接节点日常运维及独立助手启停重连)仍将升级、删除和修改 PA 自身列作首版不支持项，要求工具及 Skill 给设置页链接。与设计第 122、175–176、220 行及 S9、S14 冲突。请同步修改该条款并保留背景轮次、原始来源、私域披露和重连例外等约束，区分专项工具边界、受托新路径和仍需本人操作的部分。
 - **R1-W3 · 原型不足以判断冻结配置及失败后的决定。** [P1 与原型说明](design.md#前端原型)要求能展开核对具体引擎、模型、目录，并能区分未知与失败。实际 [原型第 23–24、46–55 行](prototype.html)展开仅给“本机默认模型”“新的独立工作目录”，无法辨认具体选择或在窄屏核对逐人差异。断线后核实固定成功，没有明确失败及其可做的下一步。请用模拟的确定值与长目录补足 P1，在同一卡片展示可判定的失败及恢复，与未知分开。按原型标准在演示区交代要判断的决定，补变化标注开关，确认切换不丢当前进度、折叠或重置操作。
 
 ### Recommendations
@@ -115,12 +115,12 @@
 
 - [既有权限基线](design.md#既有权限基线)第 47–68 行把有效直接请求、对话确认、专用卡和独立审批分开。[新增建议](design.md#剩余操作的分级建议)第 70–85 行另列作用主体、受众或影响变化的事项。已允许 PA 自己加入群并不授予替主人加入的权限。已有单助手创建与明确启停也不会因为新增组队或精确中断而强制弹卡。
 - 查 703 归档 spec 第 7–20 行、925 第 33–48 行及 995 第 51–65 行，对照随包 `nano-agent-creation/SKILL.md:28–36`、`nano-agent-management/SKILL.md:41–71` 与 `nano-node-management/SKILL.md:34–60`。原选择已明确的创建不二次批准。只读管理查询限主人明确要求或其必要前置，普通小改直办，放宽协作范围或大改职责由专项指导说明并取得对话确认。主引擎切换保留原有明确指令、验证和交接。旧举例中可改的审批模式已被 `apps/im-server/src/control.ts:844–851` 锁定。核对 `personal-agent-management.ts:901–981,1043–1089`、`personal-node-management.ts:230–240,284–299`，明确启停、别名及 ACP 操作与新中断或升级有不同影响。重连不确定时要求新的本人消息，确定失败不能强制跳过。
-- 查 584 归档 spec 第 128–137 行、[当前任务删除规则](../../specs/gateway/task-graphs.md#scenario-删除或自主工作)、1032 incident 第 17–31 行和 `pa-representation.ts:27–74`。范围明确且工具获准仍取决于实际主体的删除资格。接收普通 Agent 判断可信代表关系时保留五类高危例外，可重建提醒不自动落入不可逆删除。核对 658、803、902、828 的原决定，代发与草稿、私有域和项目受众、有效委托跟进、事件源专用提案的差异均保留。596 与 1216 的原交互只作为节点升级和删除的影响依据，并未当成已有 PA 授权。
+- 查 584 归档 spec 第 128–137 行、[当前任务删除规则](../../../specs/gateway/task-graphs.md#scenario-删除或自主工作)、1032 incident 第 17–31 行和 `pa-representation.ts:27–74`。范围明确且工具获准仍取决于实际主体的删除资格。接收普通 Agent 判断可信代表关系时保留五类高危例外，可重建提醒不自动落入不可逆删除。核对 658、803、902、828 的原决定，代发与草稿、私有域和项目受众、有效委托跟进、事件源专用提案的差异均保留。596 与 1216 的原交互只作为节点升级和删除的影响依据，并未当成已有 PA 授权。
 - [Gateway PA](specs/gateway/personal-agent.md)和[IM PA](specs/im/personal-agent.md)均保留原操作的确认方式。第 125–133、154、182、262、356、366–367 行区分机器可核的来源、版本、资格和模型对意图的判断，明确原专项写入口、双主引擎正反例、询问次数和实际结果对照。确认新卡不会成为原操作的统一前置。该结论仅及设计，真实模型与产品验收仍留在实施阶段。
 
 ### 历史问题闭环
 
-- **R1-W1 · closed，原 H 处理由本次授权基线取代。** 当时按设计声明的 H 检查旧工具能否直接写入，R2 的 Author Resolution 据此收回 include。此次依用户新要求追溯 [616 原场景](../archive/feat-616-personal-agent/spec.md#L64)，第 65–68 行明确指定来源的排除和恢复均由主 PA 直接办理，指代不明才澄清。核对 `personal-agent.ts:217–231,595–613,676–686` 与两主引擎 `personal_sources` 定义，现有入口能检查绑定、来源资格和策略版本。新设计按 D 保留此路径，不给模型自主扩权或用其他委托恢复观察的资格，不解除独立停止采用要求。原先 H 与实现不一致的前提已经消除，R2 的设置页独占方案不再适用。
+- **R1-W1 · closed，原 H 处理由本次授权基线取代。** 当时按设计声明的 H 检查旧工具能否直接写入，R2 的 Author Resolution 据此收回 include。此次依用户新要求追溯 [616 原场景](../feat-616-personal-agent/spec.md#L64)，第 65–68 行明确指定来源的排除和恢复均由主 PA 直接办理，指代不明才澄清。核对 `personal-agent.ts:217–231,595–613,676–686` 与两主引擎 `personal_sources` 定义，现有入口能检查绑定、来源资格和策略版本。新设计按 D 保留此路径，不给模型自主扩权或用其他委托恢复观察的资格，不解除独立停止采用要求。原先 H 与实现不一致的前提已经消除，R2 的设置页独占方案不再适用。
 - **R1-C1、R1-W2、R1-W3、R2-W1 · closed。** 授权基线仍区分启停、指定轮次中断与跨群暂缓，后两者分别确认。旧专项范围与新增受托路径的说明保留。原型及独立表处理未改。
 
 ### Issues
@@ -153,7 +153,7 @@
 - [原始澄清与 S9a](spec.md#scenario-s9a-主-pa-随时自主查看名下其他助手)明确允许主 PA 在任何轮次自行查询。第 58–59、73–87、139、238–239 行将 995 的旧条件收窄到单独查询电脑和节点配置。现有助手详情所含运行电脑、工作目录路径、配置和职责仍可查。外部来信可以触发主 PA 为主人判断情况，不能据此替发信人调查、外发或修改。没有引入巡检频率、额外唤醒或目录内容读取权限。
 - **模型与工具。** `packages/dsh-integration/src/personal-security.ts:693–719`、`packages/cli-runtime/src/mcp/host-gateway.ts:491–505` 及 `runtime/prompt-builder.ts:137–139` 均有旧限制。设计同步覆盖这三处、`nano-agent-management` 触发和正文及手册。DSH `policy/approval.ts:326–345`、CLI `mcp/security-gate.ts:352–390` 当前把读与写共同拦在外部事件门禁处，提前按工具名与动作精确分流可放行 list、get、get_role，同时维持节点及助手写入原限制。CLI `host-gateway.ts:727–742,840–851` 仍核验工具可用性和活动轮次，DSH `product-bridge.ts:26` 仍限制根会话。
 - **执行。** `runtime-product-call.ts:70–83` 的来源引用可选。核对 `global-agent.ts:1651,1750`、`personal-assistant.ts:484–502`、`apps/im-server/src/personal-agent.ts:1075–1082` 与 `personal-agent-management.ts:610–760`，可沿用原工具，经绑定、启用、归属与状态校验读取，写动作仍需原始来源。get 在未决操作下可能触发恢复，设计第 85、377 行已把原行为限制在原请求对账并要求验证没有新配置操作。
-- **契约和验收。** [Gateway delta](specs/gateway/personal-agent.md)按移除旧标题和新增要求处理，保留状态、失败类别、主人私域、配置写、角色隔离、审批锁定与工具开关。同步修改节点管理条款，三项已知查询与 [CLI 高危动作门禁](../../specs/gateway/global-agent.md#L664)可以并存。核对 `node-management-context.test.ts:141–144` 与 `security-gate-and-runtime.test.ts:154–167`，原断言把助手查询与节点查询一起拒绝。第 376–378、388–389 行要求改查三动作可用，保留跨主人、禁用、后台越权写与节点查询拒绝。双主引擎用真实来信验证实际查到职责、未请示且无泄露与修改，另验主人明确授权修改。未实际触发查询不能交付为通过。以上仅为设计审查，未运行候选产品或真实模型。
+- **契约和验收。** [Gateway delta](specs/gateway/personal-agent.md)按移除旧标题和新增要求处理，保留状态、失败类别、主人私域、配置写、角色隔离、审批锁定与工具开关。同步修改节点管理条款，三项已知查询与 [CLI 高危动作门禁](../../../specs/gateway/global-agent.md#L664)可以并存。核对 `node-management-context.test.ts:141–144` 与 `security-gate-and-runtime.test.ts:154–167`，原断言把助手查询与节点查询一起拒绝。第 376–378、388–389 行要求改查三动作可用，保留跨主人、禁用、后台越权写与节点查询拒绝。双主引擎用真实来信验证实际查到职责、未请示且无泄露与修改，另验主人明确授权修改。未实际触发查询不能交付为通过。以上仅为设计审查，未运行候选产品或真实模型。
 
 ### 历史问题闭环
 
@@ -169,7 +169,7 @@
 
 ### Author Resolutions
 
-- **R5-R1 · accepted**。M2 按设计第 377 行验证“无新配置操作”时核对原请求的操作 ID、配置指纹与后续记录的关联。复核 [恢复流程](../../../apps/im-server/src/control.ts#L698) 和 [冲突补偿](../../../apps/im-server/src/control.ts#L896)，原请求可能重发或产生关联补偿。须证明没有由查询发起的独立配置意图，不能只对比结果值。此项明确既定验收的取证方法，不变更恢复机制。
+- **R5-R1 · accepted**。M2 按设计第 377 行验证“无新配置操作”时核对原请求的操作 ID、配置指纹与后续记录的关联。复核 [恢复流程](../../../../apps/im-server/src/control.ts#L698) 和 [冲突补偿](../../../../apps/im-server/src/control.ts#L896)，原请求可能重发或产生关联补偿。须证明没有由查询发起的独立配置意图，不能只对比结果值。此项明确既定验收的取证方法，不变更恢复机制。
 - **retained**。复审后按模板将 S9a 摘要从 Changelog 移到设计结论，删除 REMOVED 标题下重复的替代说明，保留旧标题及完整新增要求。两处仅调整文档格式，审查结论与范围保持有效。
 
 ## Round 6
@@ -195,7 +195,7 @@ R1-C1、R1-W1、R1-W2、R1-W3、R2-W1 均维持 closed。R4 的 616 来源恢复
 
 ### Issues
 
-- **R6-C1 · 永久删除整棵任务树仍可被当作普通直办。** 第 82、209、250 行沿用明确范围即可删除，未区分可重建提醒与真正删除共享成果。[IM 任务契约](../../specs/im/task-graphs.md#requirement-删除采用独立权限并包含所选节点整个子树)明确包括其他人创建或负责的子任务。`apps/im-server/src/task-graphs.ts:1086–1120` 会移除后代、依赖和活动，空图直接删表中记录。主人点名父任务也可能影响整个团队。请按 v3 将此类高影响永久删除纳入 C，明确普通维护和可重建提醒仍按原资格办理。补齐 IM/Gateway 任务契约的 PA 例外，真人原入口和普通 Agent 无需连带改变。M2 覆盖 `global-agent.ts:2014–2021` 的私域直达与 `personal-assistant.ts:551–571` 的共享审核两路，核对卡前无删、卡载明实际子树影响、范围变化失效、审批不抬升资格。
+- **R6-C1 · 永久删除整棵任务树仍可被当作普通直办。** 第 82、209、250 行沿用明确范围即可删除，未区分可重建提醒与真正删除共享成果。[IM 任务契约](../../../specs/im/task-graphs.md#requirement-删除采用独立权限并包含所选节点整个子树)明确包括其他人创建或负责的子任务。`apps/im-server/src/task-graphs.ts:1086–1120` 会移除后代、依赖和活动，空图直接删表中记录。主人点名父任务也可能影响整个团队。请按 v3 将此类高影响永久删除纳入 C，明确普通维护和可重建提醒仍按原资格办理。补齐 IM/Gateway 任务契约的 PA 例外，真人原入口和普通 Agent 无需连带改变。M2 覆盖 `global-agent.ts:2014–2021` 的私域直达与 `personal-assistant.ts:551–571` 的共享审核两路，核对卡前无删、卡载明实际子树影响、范围变化失效、审批不抬升资格。
 - **R6-C2 · 私密披露和重大承诺的卡片决定未接到真实发送链。** 第 80、189、210、241、246 行将新披露和承诺定为 C，通用流程写成 IM 判定后凭卡调用领域函数。实际 `packages/personal-assistant/src/personal-assistant.ts:898–935,975–1045` 由节点准备、审查，外部渠道还须节点领取发送权再投递；无独立模型的 CLI 可记录 self-governed allow。IM `personal-actions.ts:631–680` 现有 allow 只证明原审核通过，通用 IM 动作名和目标也无法区分普通进度与同一收件人的重大承诺。请交代语义风险由谁识别、可确定的受众或附件变化如何强制复核，明确识别限度。将 C 决定绑定具体发送身份、受众、冻结正文和附件及原审核操作，保留原审核、取消与未知回执，说明节点如何在点卡后仅续办同一份内容。不能把 allow 当本人许可或让 IM 另发一份。M2 加相同目标普通与高影响发送对照，覆盖未点卡、改内容或受众、原审核拒绝、无独立审核 CLI，不向真实外部用户投递。
 
 ### Recommendations
@@ -262,7 +262,7 @@ R1-C1、R1-W1、R1-W2、R1-W3、R2-W1、R6-C1、R6-C2 维持 closed。R1-C1 原�
 ### Issues
 
 - **R8-C1 · 仅本人领取的邀请仍可从其他管理员入口取到。** S11b、[设计第 246、253 行](design.md#团队管理员操作逐项判定)及 [IM 权限 delta](specs/im/auth-tenancy.md)承诺短期限次且仅本人领取可 D。当前 `identity-routes.ts:1209–1241` 的邀请列表和撤销仅验管理员，`identity.ts:1930–1957,1984–1990` 为所有邀请返回 code 与 invite_url，Web `company-invites-card.tsx:247–283,454–465` 可直接复制。只裁剪 PA 回执或另加领取鉴权不能阻止第二名管理员读取。请明确如何区分本人专属与原普通邀请，限制其他管理员从列表、复制、撤销回包或受托分享拿到前者凭证。保留原管理资格与手动邀请规则，交代 `im-identity-http.ts:260–273,342–344` 及原生必填字段的兼容方式。M3 用两个有效管理员和旧端对照，验证按本人领取、他人只见允许的元数据且不能外发。
-- **R8-W1 · 自主查创建状态会改变主人聊天列表。** 第 95、100、434 行把 `agent_creation.status` 开放为 A。实际 `personal-agent-creation.ts:103–116` 即使已提交成功也调用 createConversation，`messaging.ts:737–746` 会取消现有私聊隐藏并发布变化，缺失时还会新建。主人把已建助手私聊移出列表后，一次后台状态回查即可让它重现，违背 [只读查询保持隐藏](../../specs/im/conversations-messages.md#L1114)。请区分原交办首次完结与后续只读查验，复用链接或回执，不重开、补建或取消隐藏。M2 加已隐藏或已删除私聊回查与事件断言。
+- **R8-W1 · 自主查创建状态会改变主人聊天列表。** 第 95、100、434 行把 `agent_creation.status` 开放为 A。实际 `personal-agent-creation.ts:103–116` 即使已提交成功也调用 createConversation，`messaging.ts:737–746` 会取消现有私聊隐藏并发布变化，缺失时还会新建。主人把已建助手私聊移出列表后，一次后台状态回查即可让它重现，违背 [只读查询保持隐藏](../../../specs/im/conversations-messages.md#L1114)。请区分原交办首次完结与后续只读查验，复用链接或回执，不重开、补建或取消隐藏。M2 加已隐藏或已删除私聊回查与事件断言。
 - **R8-W2 · 批量中断的发卡条件缺实际执行和验证落点。** S8、第 114 行和 IM Work delta 要求批量中断 C，第 137、228、337、430 行只列单轮 D、组队和原跨群暂缓。主人要求同时停两个助手各自的一轮时，逐个走单轮 D 会漏批，沿旧停止又会暂停其他任务。请把已明确的多目标要求绑定到受保护的具体目标集合，说明卡前无中断、点卡后如何逐项按原轮次核验和报告，保留单一业务动作形式即可。补两目标、换轮、取消与误拆为直办的对照，区分自然语言识别和服务端可强制的范围。
 
 ### Recommendations
@@ -304,7 +304,7 @@ R1-C1、R1-W1、R1-W2、R1-W3、R2-W1、R6-C1、R6-C2 维持 closed。R1-C1 原�
 
 ### Author Resolutions
 
-- **R9-R1 · accepted**。核实 [created 解码](../../../packages/product-contracts/src/im-gateway-results.ts#L57) 当前要求 urls.chat。按 M1/M2 的旧节点对照与已删除聊天回查用例，加入新旧生产者、消费者的实际编解码验证。核实助手存在和入口可用性分别表达，旧节点缺能力时明确报告受限，不能伪造链接、补建聊天或据解码失败重建助手。此项补充取证方法，受审首文档、设计、原型和契约保持不变。
+- **R9-R1 · accepted**。核实 [created 解码](../../../../packages/product-contracts/src/im-gateway-results.ts#L57) 当前要求 urls.chat。按 M1/M2 的旧节点对照与已删除聊天回查用例，加入新旧生产者、消费者的实际编解码验证。核实助手存在和入口可用性分别表达，旧节点缺能力时明确报告受限，不能伪造链接、补建聊天或据解码失败重建助手。此项补充取证方法，受审首文档、设计、原型和契约保持不变。
 
 ## Round 10
 
@@ -392,8 +392,8 @@ Round 9 的 R8-C1、R8-W1、R8-W2 已接受并关闭。复核第 104–105、239
 
 ### Coverage 与证据
 
-- **作用对象。** 逐项比对 [S13a](spec.md#L247)、[设计表](design.md#L342) 和 [桌面 delta](specs/im/desktop-client.md#L5)。核对 `src/IM/frontend/src/desktop/desktop-api.ts:261,358,564,662` 与 `apps/desktop/src/generated_desktop_http.rs:13–30,43–46`，下载取消、桌面应用更新、代理及显示均可留在宿主。对照 `src/IM/frontend/src/i18n/index.ts:96–106` 和 `apps/im-server/src/pa-account-operations.ts:19,124`，本机界面语言不影响账号语言的代办资格。按安装作出的统计决定能影响受管 IM，仍由本人决定，见 [使用统计](../../specs/im/usage-telemetry.md#L47)。
-- **业务路径。** `apps/im-server/src/pa-connection-operations.ts:37,92`、`pa-chat-operations.ts:248`、`pa-desktop-operations.ts:11–27` 分别处理节点升级与状态、账号聊天偏好和受管桌面业务。客户端入口可共用，按业务对象保留既有权限和本人接手，无需新增跨端控制通道。桌面 delta 锚定 [desktop-client](../../specs/im/desktop-client.md)，ADDED 保留原导入、克隆及导出场景。直接在聊天说明本机入口或引导查阅帮助均符合约定。
+- **作用对象。** 逐项比对 [S13a](spec.md#L247)、[设计表](design.md#L342) 和 [桌面 delta](specs/im/desktop-client.md#L5)。核对 `src/IM/frontend/src/desktop/desktop-api.ts:261,358,564,662` 与 `apps/desktop/src/generated_desktop_http.rs:13–30,43–46`，下载取消、桌面应用更新、代理及显示均可留在宿主。对照 `src/IM/frontend/src/i18n/index.ts:96–106` 和 `apps/im-server/src/pa-account-operations.ts:19,124`，本机界面语言不影响账号语言的代办资格。按安装作出的统计决定能影响受管 IM，仍由本人决定，见 [使用统计](../../../specs/im/usage-telemetry.md#L47)。
+- **业务路径。** `apps/im-server/src/pa-connection-operations.ts:37,92`、`pa-chat-operations.ts:248`、`pa-desktop-operations.ts:11–27` 分别处理节点升级与状态、账号聊天偏好和受管桌面业务。客户端入口可共用，按业务对象保留既有权限和本人接手，无需新增跨端控制通道。桌面 delta 锚定 [desktop-client](../../../specs/im/desktop-client.md)，ADDED 保留原导入、克隆及导出场景。直接在聊天说明本机入口或引导查阅帮助均符合约定。
 - **专项与验收。** [设计第 405–412、429–431、455、465 行](design.md#本次审查安排) 覆盖 M3 双主引擎真实输入、调用、结果，隔离原生桌面接续及跨端回读。应按 S13a 核对本机请求无代办、无卡、无成功误报，同时核对节点和群操作仍可办。未引入新的界面决定，原有 P1–P4 与录屏计划适用。现有 `scripts/contract-inventory/pa-coverage.ts:131–140` 尚为旧表，实施时须同步。本轮只审设计，未执行产品验收。
 
 ### 历史问题闭环
@@ -446,3 +446,14 @@ R10-C1、R10-C2、R10-W1、R10-W2 的 Author Resolutions 已在 Round 11 核实�
 - 首次邀请增量通过。后续复核发现一项阻断与两项提醒。旧设计仍要求纯私域自建任务全部制卡，单纯禁止外发与明确不在聊天显示混用，验收未覆盖原卡结果与工具发现。
 - 修正 S11b、S11c、任务领域和网关 delta、审批说明、工具指引及针对性验收。完整子树由 PA 创建并在主人私域内时沿用原资格。缺邀请期限和人数先问。无特别交代默认给主人，批准后在原卡显示。桌面操作指向原电脑清单。
 - 闭环复审 **Approved**，0 CRITICAL / 0 WARNING。运行时实测单列于 M2、M3 和 review.md。
+
+## Round 16
+
+- reviewer: Codex 独立审查者 `/root/gate2`
+- target: `6720d74c1..5c2dc721f` 及渠道分级更正
+- review_mode: closure
+- 保留原审批卡和原授权入口。新增接续、失效、历史最小投影的说明。首次复审发现第 124 行仍将“准备设置入口”判作实际授权，已更正。同步核实第 271、332 行与 agents-nodes 增量。
+- 本人已收到的邀请原文仍属于聊天内容，旧操作的 settings_url 不保留。登录、授权和实际轮换均由本人完成。
+
+### Verdict
+Approved，0 CRITICAL / 0 WARNING。设计复审，运行时验证见 [审查记录](review.md)。
