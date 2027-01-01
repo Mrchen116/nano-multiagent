@@ -308,3 +308,10 @@ it('retires an owner handoff when the selected assistant disappears before setti
   expect((await f.status(card.operation_ref)).status).toBe('stale');
   expect(f.sent).toEqual([]);
 });
+
+it('includes the same active task count as the human capability usage view',async()=>{
+  const f=setup();
+  f.db.exec(`UPDATE agent_profiles SET tool_allowlist_json='["crewden","agent_management"]' WHERE agent_id='a'`);
+  f.ctx.gateway.request=async()=>({usage:{checked_at:'now',active_schedules:2,busy:[]}});
+  expect(await f.query('agent.capability_usage',{agent_id:'a'})).toMatchObject({active_tasks:0,active_schedules:2,busy:[]});
+});
