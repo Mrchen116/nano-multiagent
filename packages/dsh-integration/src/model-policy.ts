@@ -212,12 +212,15 @@ export class ModelPolicy extends Service {
       ...(retiredEffort && {retiredEffort}), ...(selection.ultracode && effort === 'xhigh' && {ultracode:true}) };
   }
   /** Reconcile live sessions after a service commit without opening dormant ones. */
-  async providersChanged(provider: string | undefined,
+  async providersChanged(provider: string, refreshDefault: (route: ModelRoute) => void,
     repairBranch: (agent: Agent, config: AgentConfiguration) => Promise<string | undefined>) {
     for (const [id, config] of this.configs) {
       const agent = this.host.agents.get(id as Agent['id']);
       const saved = this.selections.get(id);
-      if (!agent || !saved || saved.selected || (provider && (saved.sticky ?? config).provider !== provider)) continue;
+      if (!agent || !saved) continue;
+      if (!agent.session.header.isSeeded && !config.modelRouteFrozen) refreshDefault(config);
+      config.modelFallbacks?.forEach(refreshDefault);
+      if (saved.selected || (saved.sticky ?? config).provider !== provider) continue;
       const retired = agent.session.header.isSeeded ? await repairBranch(agent, config) : undefined;
       const next = saved.effort || saved.sticky?.reasoningEffort ? await this.revised(saved, config) : saved;
       if (retired && !next.effort) next.retiredEffort ??= retired;

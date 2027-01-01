@@ -1,3 +1,5 @@
+import { pickDefaultLevel } from '@nano/product-contracts/configuration';
+import type { ModelRoute } from './model-policy.js';
 import { withStandaloneRetry } from './standalone-model-retry.js';
 import type { Context } from '@deepseek-ai/cordis';
 import { AuthorizationDeclinedError } from '@deepseek-ai/dsh-authorization';
@@ -150,7 +152,7 @@ export class NativeModelSetup {
   private transaction?: Transaction;
   constructor(private readonly ctx: Context, private readonly peer: Pick<RpcPeer, 'handle' | 'notify'>,
     private readonly onChanged?: (providers: Profiles) => Promise<void> | void,
-    private readonly onCommitted?: (provider?: string) => Promise<void>) {
+    private readonly onCommitted?: (provider: string, refreshDefault: (route: ModelRoute) => void) => Promise<void>) {
     const probes = new Map<string,AbortController>();
     peer.handle('model.setup.cancelVerify', value => {
       probes.get((value as {operationId:string}).operationId)?.abort();
@@ -314,9 +316,9 @@ export class NativeModelSetup {
       if (provider === officialDeepSeek || (legacy && provider === 'deepseek')) continue;
       await this.writeCredential(provider, {record:snapshot.records[provider] ?? null});
     }
-    const live = this.configured;
+    const previous = this.providers;
     await this.apply(snapshot.providers);
-    if (live) await this.onCommitted?.();
+    for (const provider of Object.keys(previous)) await this.committed(provider, previous);
     return {};
   }
 
@@ -486,6 +488,23 @@ export class NativeModelSetup {
       throw new RpcError(-32000, 'Model connection verification failed', diagnostic);
     }
   }
+  private async committed(provider: string, previous: Profiles) {
+    const profile = this.providers[provider];
+    if (!profile || !this.onCommitted) return;
+    // Node blocks edits that invalidate an explicit Agent choice. A removed
+    // service default can therefore be recalculated without editing the Agent.
+    const choices = (source: Profiles, id: string) => source[provider]?.effortOverrides?.[id] ??
+      source[provider]?.models?.find(model => model.id === id)?.reasoningEfforts;
+    await this.onCommitted(provider, route => {
+      if (route.provider !== provider || !route.reasoningEffort) return;
+      const current = choices(this.providers, route.model);
+      if (!current && !choices(previous, route.model)) return;
+      const levels = Object.keys(current ?? {});
+      if (levels.includes(route.reasoningEffort)) return;
+      if (levels.length) route.reasoningEffort = pickDefaultLevel(levels);
+      else delete route.reasoningEffort;
+    });
+  }
   private async finish(commit: boolean): Promise<void> {
     const transaction = this.transaction;
     if (!transaction) return;
@@ -497,7 +516,7 @@ export class NativeModelSetup {
       }
     } finally { this.transaction = undefined; }
     // Never retire a valid selection for a staged or rolled-back service.
-    if (commit) await this.onCommitted?.(transaction.candidate.provider);
+    if (commit) await this.committed(transaction.candidate.provider, transaction.previous);
     // Verification used a separate, disposable runtime. Start following the
     // committed credential in the ordinary runtime before the first chat.
     if (transaction.candidate.provider === officialDeepSeek && this.providers[officialDeepSeek] &&

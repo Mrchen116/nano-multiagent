@@ -484,7 +484,13 @@ export default class NanoRuntime {
     };
     const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) },
       providers => webHandle.refresh?.(providers),
-      async provider => (await models).providersChanged(provider, repairBranch));
+      async (provider, refreshDefault) => {
+        for (const preset of this.configurations.values()) {
+          refreshDefault(preset);
+          preset.modelFallbacks?.forEach(refreshDefault);
+        }
+        await (await models).providersChanged(provider, refreshDefault, repairBranch);
+      });
     this.peer.handle('update.prepare', async value => {
       const operationId = (value as { operationId: string }).operationId;
       if (typeof operationId !== 'string' || !operationId) throw new RpcError(-32602, 'Update operation identity is required');

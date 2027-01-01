@@ -1,3 +1,4 @@
+import { pickDefaultLevel } from '@nano/product-contracts/configuration';
 import { officialDeepSeek as DEEPSEEK_OFFICIAL, isOfficialDeepSeekEndpoint } from "@nano/dsh-integration/client";
 import type { NodeConfigurationFile } from "./configuration.js";
 import { legacyProbeLevels } from "./legacy-probe-levels.js";
@@ -44,20 +45,6 @@ export function isLegacyNativeProbe(model: Model, provider?: ModelProvider): boo
       spec.default !== undefined || model.reasoning_efforts || model.extra_request_body) return false;
   if (provider.name === "deepseek" && effectiveDshProvider(provider) !== DEEPSEEK_OFFICIAL) return false;
   return legacyProbeLevels[provider.name]?.[model.id ?? model.name] === spec.levels.join(",");
-}
-
-function pickDefaultLevel(levels: readonly string[], declared?: string, fallback?: string): string {
-  if (declared) {
-    if (levels.includes(declared)) return declared;
-    if (declared === "none" && levels.includes("off")) return "off";
-    throw new Error(`Unsupported default reasoning effort: ${declared}`);
-  }
-  if (fallback && levels.includes(fallback)) return fallback;
-  if (levels.includes("off")) return "off";
-  if (levels.includes("none")) return "none";
-  if (levels.includes("medium")) return "medium";
-  if (levels.includes("high")) return "high";
-  return levels[0]!;
 }
 
 function orderedLevelsFromEfforts(efforts: ReasoningEffortsMap): ReasoningEffortLevel[] {

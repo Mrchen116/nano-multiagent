@@ -98,3 +98,24 @@ it('keeps deliberate Solo restrictions after an official route rename', () => {
   expect(nextLlm.providers[0]!.models[0]!.reasoning).toEqual(source.models[0]!.reasoning);
   expect(providerProfiles(nextLlm).providers[official]).toMatchObject({effortOverrides:{[pro]:{off:'off',high:'high',max:'max'}}});
 });
+
+it('blocks a service edit that invalidates an explicitly configured Agent effort', async () => {
+  const home = await mkdtemp(join(tmpdir(),'explicit-effort-'));
+  const path = join(home,'config.yaml');
+  const provider = service('fixture',flash);
+  Object.assign(provider, {native:false, protocol:'google-generative-ai', base_url:'http://localhost:4321'});
+  const model = provider.models[0]!;
+  model.reasoning_efforts = {low:'low', medium:'medium', high:'high'};
+  try {
+    await writeFile(path,JSON.stringify({node:{node_id:'n',user_id:'u',workspace_base:home},
+      im_service:{url:'https://im.test',token:'fixture'},llm:{default_model:model.name,providers:[provider]},
+      agents:[{agent_id:'a',workspace_root:home,default_model:model.name,reasoning_effort:'medium',
+        skills:[],skills_selection_mode:'explicit_denylist'}]}));
+    const config=await NodeConfiguration.read(path);
+    const next=structuredClone(config.value.llm);
+    next.providers[0]!.models[0]!.reasoning_efforts={low:'low',high:'high'};
+    expect(()=>config.assertModelUpdate(next,config.modelRevision)).toThrow(/reasoning effort/i);
+    delete config.value.agents[0]!.reasoning_effort;
+    expect(()=>config.assertModelUpdate(next,config.modelRevision)).not.toThrow();
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
