@@ -9,7 +9,7 @@ import { Service, type Context } from '@deepseek-ai/cordis';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { createUserMessage, type ContentBlock, type ToolSchema } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, type ContentBlock, type ReasoningEffortId, type ToolSchema } from '@deepseek-ai/dsh-llm';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import {
   appendDelegatedPolicyOverrides,
@@ -40,6 +40,7 @@ import { policyAsset } from '../policy/rules.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { nanoKnowledge: KnowledgeRuntime } }
 interface Options {
+  nativeEffort(config: AgentConfiguration): ReasoningEffortId | undefined;
   childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined>;
   configOf(agent: Agent): AgentConfiguration | undefined;
   configs: Map<string, AgentConfiguration>;

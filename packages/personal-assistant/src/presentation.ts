@@ -223,3 +223,8 @@ export function modelAt(events: RuntimeEvent[], seq: number): string | undefined
   }
   return undefined;
 }
+
+/** Explain a retired session choice without changing the conversation's model input. */
+export function effortResetText(reset: NonNullable<ModelRunProjection['effortReset']>): string {
+  return `当前模型已不支持原推理强度 ${reset.from}，本会话已改用${reset.to ? ' ' + reset.to : '模型默认值'}。`;
+}

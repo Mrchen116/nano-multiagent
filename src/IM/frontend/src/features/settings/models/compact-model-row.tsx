@@ -19,22 +19,41 @@ function formatContextBadge(tokens?: number): string | null {
   return String(tokens);
 }
 
-function OfficialCapabilities({ native, saved, text }: {
+function OfficialCapabilities({ native, saved, text, editable, inputId, edit, onEdit }: {
   native?: CatalogProvider['models'][number]; saved?: ServiceModel; text: Text;
+  editable: boolean; inputId: string; edit?: number | null; onEdit: (value: number | null | undefined) => void;
 }) {
   const unknown = text('暂未获取', 'Unavailable');
-  const limit = saved?.max_tokens;
+  const limit = edit === undefined ? saved?.reply_limit : edit;
+  const change = (value: number | null) => onEdit(value === (saved?.reply_limit ?? null) ? undefined : value);
+  const olderLimit = !editable && saved?.max_tokens && native?.maxTokens && saved.max_tokens < native.maxTokens
+    ? saved.max_tokens : undefined;
   return <>
     <dl className="model-native-facts">
       <dt>{text('上下文窗口', 'Context window')}</dt><dd>{native?.contextWindow?.toLocaleString() ?? unknown}</dd>
       <dt>{text('原生输出上限', 'Native output limit')}</dt><dd>{native?.maxTokens?.toLocaleString() ?? unknown}</dd>
-      {limit && (!native?.maxTokens || limit < native.maxTokens) && <>
-        <dt>{text('已设回复上限', 'Saved reply limit')}</dt><dd>{limit.toLocaleString()}</dd>
+      {olderLimit && <>
+        <dt>{text('已设回复上限', 'Saved reply limit')}</dt><dd>{olderLimit.toLocaleString()}</dd>
       </>}
       <dt>{text('输入类型', 'Input')}</dt>
       <dd>{!native?.inputModalities?.length ? unknown : native.inputModalities.includes('image')
         ? text('文本和图片', 'Text and images') : text('仅文本', 'Text only')}</dd>
     </dl>
+    {editable && (
+      <div className="model-field">
+        <div className="model-key-row">
+          <label htmlFor={inputId}>{text('回复上限（token）', 'Reply limit (tokens)')}</label>
+          <button className="model-link" type="button" disabled={limit == null} onClick={() => change(null)}>
+            {text('恢复默认', 'Restore default')}
+          </button>
+        </div>
+        <input
+          id={inputId} type="number" inputMode="numeric" min={1} max={Number.MAX_SAFE_INTEGER} step={1}
+          value={limit ?? ''} placeholder={text('留空使用默认值', 'Blank for default')}
+          onChange={event => change(event.target.value ? Number(event.target.value) : null)}
+        />
+      </div>
+    )}
     {saved?.legacy_capabilities && <p className="model-hint">{text(
       '官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。',
       'Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them.',
@@ -89,6 +108,7 @@ export function CompactModelRow({
   prefix,
   provider,
   official,
+  supportsReplyLimit,
   saved,
   takenModelIds = [],
   offeredLevels,
@@ -118,6 +138,7 @@ export function CompactModelRow({
   prefix: string;
   provider?: CatalogProvider;
   official: boolean;
+  supportsReplyLimit: boolean;
   saved?: ServiceModel;
   takenModelIds?: readonly string[];
   offeredLevels: readonly ReasoningEffortLevel[];
@@ -292,7 +313,11 @@ export function CompactModelRow({
             onToggle={onToggleCap}
           >
             {official ? (
-              <OfficialCapabilities native={native} saved={saved} text={text} />
+              <OfficialCapabilities
+                native={native} saved={saved} text={text} editable={supportsReplyLimit}
+                inputId={`${prefix}-reply-limit-${index}`} edit={model.reply_limit}
+                onEdit={reply_limit => onChangeModel({ reply_limit })}
+              />
             ) : <>
               <div className="model-grid">
                 <label>

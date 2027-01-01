@@ -437,6 +437,7 @@ export default class NanoRuntime {
       await workers.nativeTurns(session,turn=>fallback.workModel(session.id,turn));
     };
     const knowledgeFiber = ctx.plugin(KnowledgeRuntime, { configOf: (agent: Agent) => configurationService.forAgent(agent), configs: this.configurations, bindings: this.bindings,
+      nativeEffort: (config: AgentConfiguration) => modelSetup.nativeEffort(config.provider, config.model, config.reasoningEffort),
       childConfiguration: (sessionId: string) => history.childConfiguration(sessionId),
       roleWorkspace: async (agentId: string) => {
         const previewHome = previewRoleHomes.get(agentId);
@@ -652,6 +653,9 @@ export default class NanoRuntime {
         if (config.modelFallbacks) config.modelFallbacks = config.modelFallbacks.map(route => restoreModelRoute(route, true));
         if (config.approval?.reviewer) config.approval.reviewer = restoreModelRoute(config.approval.reviewer, true);
       }
+      const modelPolicy = await models;
+      const retiredEffort = await modelPolicy.restoreBranchEffort(config, desired);
+      if (retiredEffort) await history.updateBranchEffort(agent.id, config.reasoningEffort);
       config.workerRuntime=desired.workerRuntime;
       config.workerRuntimes=desired.workerRuntimes;
       config.workerPolicy=desired.workerPolicy;
@@ -674,7 +678,7 @@ export default class NanoRuntime {
       if (desired.personal) { config.personal = desired.personal; assertPersonalConfiguration(config); }
       await scopes.attachAgent(agent, config, (await knowledge).isWorkWorker(agent, config));
       await (await approval).attach(agent, config);
-      const modelPolicy = await models; await modelPolicy.attach(agent, config, modelSetup.legacyDeepSeek);
+      await modelPolicy.attach(agent, config, modelSetup.legacyDeepSeek, retiredEffort);
       if (source === 'resume' && agent.session.header.origin === 'subagent') await captureWorkerTurns(agent.session);
       history.attach(agent, config, () => modelPolicy.route(agent));
       if (agentId) lifecycle.assertEnabled(agentId);

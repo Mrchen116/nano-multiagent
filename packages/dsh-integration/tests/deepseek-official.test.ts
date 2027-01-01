@@ -91,6 +91,20 @@ it('continues an old official chat and its saved fork, and restores or removes i
     await submit(fork.sessionId,'FORK_OF_OLD');
     expect(wire.at(-1)?.key).toBe('legacy-only');
     expect(wire.at(-1)?.body.max_tokens).toBe(512);
+    const reviseLimit = async (maxTokens?:number) => {
+      await rpc.request('model.setup.stage',{id:'budget-'+maxTokens,provider,
+        providers:{[provider]:{...profiles[provider],models:[{id:model,maxTokens}]}}});
+      await rpc.request('model.setup.finish',{commit:true});
+      for (const target of [sessionId, fork.sessionId]) {
+        const id='REPLY_'+(maxTokens ?? 'DEFAULT')+'_'+target;
+        await submit(target,id);
+        expect(JSON.stringify(wire.at(-1)?.body.messages)).toContain(id);
+        expect(wire.at(-1)?.body.max_tokens).toBe(maxTokens ?? 256000);
+      }
+    };
+    await reviseLimit(1024);
+    await reviseLimit();
+    await reviseLimit(512);
     for (const effort of ['low','off','max','high']) {
       expect(await rpc.request('session.command',{sessionId,id:effort,action:'effort',argument:effort})).toMatchObject({success:true});
       await submit(sessionId,'USE_'+effort);

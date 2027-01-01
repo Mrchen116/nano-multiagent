@@ -123,6 +123,7 @@ export async function makeDreamingWatchdogFixture(
       sourcesPending: async () => {},
     } as never,
     {
+      nativeEffort: () => undefined,
       childConfiguration: async () => undefined,
       configOf: () => configs.get('a'),
       configs,

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { BUILTIN_MODEL_CATALOG_VERSION } from '@nano/product-contracts/builtin-model-catalog';
 import { selectMainRuntime } from '@nano/product-contracts/worker-runtimes';
 import { NodeConfiguration } from '../src/configuration.js';
 import { projectCapabilities } from '../src/capabilities.js';
@@ -100,7 +101,11 @@ it('keeps the reasoning catalog of untested native models', async () => fixture(
   f.probe.mockResolvedValueOnce({resolved_models: [{id: 'next', reasoning}]} as any);
   await f.save({...options, provider: 'openai', api_key: '', models: [...options.models, {id: 'next'}]}); await f.done();
   expect(f.probe.mock.calls[1]?.[0].models).toEqual(['next']);
-  expect(f.config.value.llm.providers[0]?.models.map(m => m.reasoning)).toEqual([reasoning, reasoning]);
+  const saved = f.config.value.llm.providers[0]!.models;
+  expect(saved.map(m => m.reasoning)).toEqual([undefined, undefined]);
+  expect(saved.map(m => m.observed_reasoning)).toEqual([reasoning,reasoning].map(r=>({...r,version:BUILTIN_MODEL_CATALOG_VERSION})));
+  expect(registeredDshModelDescriptors((await NodeConfiguration.read(f.path)).value).map(m=>m.reasoningEfforts))
+    .toEqual([reasoning.levels,reasoning.levels]);
 }));
 
 it('preserves existing routes on failed probes, cancellation, busy operations and stale drafts', async () => fixture(async f => {
@@ -382,7 +387,8 @@ it('gates discover credential reuse to same-origin URLs, persists native resolve
   });
   await f.done();
   const nativeProvider = f.config.value.llm.providers.find(p => p.native)!;
-  expect(nativeProvider.models[0]?.reasoning).toEqual({ default: 'medium', levels: ['low', 'medium', 'high'] });
+  expect(nativeProvider.models[0]?.reasoning).toBeUndefined();
+  expect(nativeProvider.models[0]?.observed_reasoning).toEqual({ version: BUILTIN_MODEL_CATALOG_VERSION, default: 'medium', levels: ['low', 'medium', 'high'] });
   const nativeProfileModel = (providerProfiles({ default_model: '', providers: [nativeProvider] }).providers as Record<string, any>)[nativeProvider.name]?.models?.[0];
   expect(nativeProfileModel).not.toHaveProperty('reasoningEfforts');
   expect(nativeProfileModel).not.toHaveProperty('compat');
@@ -437,7 +443,10 @@ it('registers all ChatGPT subscription models on login with the flagship model f
   expect(chatgptProvider.display_name).toBe('ChatGPT');
   expect(chatgptProvider.models.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-5.6-luna', 'gpt-6.2-astra']);
   expect(f.config.value.llm.default_model).toBe('openai-codex/gpt-6.2-sol');
-  expect(chatgptProvider.models.find(m => m.id === 'gpt-6.2-astra')?.reasoning).toEqual({
+  const astra = chatgptProvider.models.find(m => m.id === 'gpt-6.2-astra')!;
+  expect(astra.reasoning).toBeUndefined();
+  expect(astra.observed_reasoning).toEqual({
+    version: BUILTIN_MODEL_CATALOG_VERSION,
     default: 'medium',
     levels: ['low', 'medium', 'high'],
   });
@@ -801,15 +810,75 @@ it('rejects fictional official capabilities and preserves the legacy reply budge
   const status = await f.setup.handle({action:'status'});
   const facts = status.catalog.find(c => c.provider===official)!.models.find(m=>m.id===pro)!;
   expect(status.services[0]?.models[0]).toMatchObject({
-    input:facts.inputModalities,context_window:facts.contextWindow,max_tokens:512,legacy_capabilities:true,
+    input:facts.inputModalities,context_window:facts.contextWindow,max_tokens:512,reply_limit:512,legacy_capabilities:true,
   });
-  for (const model of [{id:pro}, edited, {id:pro,context_window:facts.contextWindow,max_tokens:512,input:facts.inputModalities}]) {
+  for (const model of [{id:pro}, edited, {id:pro,max_tokens:facts.maxTokens}, {id:pro,context_window:facts.contextWindow,max_tokens:512,input:facts.inputModalities}]) {
     await f.save({...options,provider:'deepseek',api_key:'',models:[model]});
     await f.done();
     const stage = f.runtime.request.mock.calls.findLast(([method])=>method==='model.setup.stage')?.[1];
     expect(stage.providers[official].models).toEqual([{id:pro,maxTokens:512}]);
     expect((await NodeConfiguration.read(f.path)).value.llm.providers[0]?.models[0]).toMatchObject(stored);
   }
+  expect(f.probe).not.toHaveBeenCalled();
+}));
+
+it('edits and clears only the saved official reply limit without testing models or replacing the key', async () => fixture(async f => {
+  const models = [{name:'legacy-pro', id:pro, max_tokens:512}, {name:'legacy-flash', id:flash, max_tokens:300000}];
+  f.config.value.llm = {default_model:'legacy-pro',providers:[{name:'deepseek',native:true,credential_stored:true,models}]};
+  f.runtime.request.mockImplementation(async method => method === 'model.setup.credential'
+    ? {record:{kind:'api-key',key:'existing'}} : {});
+  const initial = await f.setup.handle({action:'status'});
+  expect(initial).toMatchObject({supports_reply_limit:true,services:[{models:[{reply_limit:512},{reply_limit:300000}]}]});
+  for (const reply_limit of [1024, null]) {
+    const change = await f.setup.handle({action:'verify_save',operation_id:'budget',revision:f.config.modelRevision,
+      provider:'deepseek',models:[{id:pro,reply_limit},{id:flash}]});
+    expect(change.error).toBeUndefined();
+    await f.done();
+    const saved = (await NodeConfiguration.read(f.path)).value.llm;
+    expect(saved.default_model).toBe('legacy-pro');
+    expect(saved.providers[0]?.models[0]).toMatchObject({name:'legacy-pro',id:pro});
+    expect(saved.providers[0]?.models[0]?.max_tokens).toBe(reply_limit ?? undefined);
+    expect(saved.providers[0]?.models[1]?.max_tokens).toBe(300000);
+    const current = await f.setup.handle({action:'status'});
+    expect(current.services[0]?.models[0]?.reply_limit ?? null).toBe(reply_limit);
+    const stage = f.runtime.request.mock.calls.findLast(([method]) => method === 'model.setup.stage')?.[1];
+    expect(stage).not.toHaveProperty('api_key');
+    expect(stage.providers[official].models[0]).toEqual(reply_limit ? {id:pro,maxTokens:reply_limit} : {id:pro});
+  }
+  const stale = await f.setup.handle({action:'save',revision:initial.revision,provider:'deepseek',models:[{id:pro,max_tokens:512}]});
+  expect(stale.error?.code).toBe('conflict');
+  expect(f.probe).not.toHaveBeenCalled();
+}));
+
+it('rejects invalid reply limits and keeps the setting exclusive to official DeepSeek', async () => fixture(async f => {
+  for (const reply_limit of [0, -1, 1.5, '123', Number.MAX_SAFE_INTEGER + 1]) {
+    expect((await f.save({source:official,base_url:undefined,protocol:undefined,models:[{id:pro,reply_limit}]})).error?.code).toBe('invalid');
+  }
+  for (const reply_limit of [null, 128]) {
+    expect((await f.save({models:[{id:pro,reply_limit}]})).error?.code).toBe('invalid');
+    expect((await f.save({source:'openai',base_url:undefined,protocol:undefined,models:[{id:'test',reply_limit}]})).error?.code).toBe('invalid');
+  }
+  expect(f.probe).not.toHaveBeenCalled();
+}));
+
+it.each([[], [{id:'new-model'}]].map(models => ({models})))('does not fill missing official facts from the bundle after an authenticated listing $models', async ({models}) => fixture(async f => {
+  const service = {name:official,native:true,models:[{id:pro,name:'pro'},{id:flash,name:'flash',max_tokens:512}]};
+  f.config.value.llm = {default_model:'pro',providers:[service]};
+  f.runtime.request.mockResolvedValueOnce([{provider:official,models}]);
+  await f.setup.refreshCatalog();
+  const status = await f.setup.handle({action:'status'});
+  const [first, second] = status.services[0]!.models;
+  expect(status.catalog.find(entry => entry.provider === official)?.models.map(m => m.id)).toEqual(models.map(m => m.id));
+  expect(first?.max_tokens).toBeUndefined();
+  expect(first?.context_window).toBeUndefined();
+  expect(first?.input).toBeUndefined();
+  expect(first?.reasoning).toBeUndefined();
+  expect(first?.reply_limit ?? null).toBeNull();
+  expect(second?.reply_limit).toBe(512);
+  expect(second?.context_window).toBeUndefined();
+  await f.save({provider:official,base_url:undefined,protocol:undefined,api_key:'',models:[{id:pro},{id:flash,reply_limit:null}]});
+  await f.done();
+  expect((await f.setup.handle({action:'status'})).services[0]?.models[1]?.reply_limit).toBeNull();
   expect(f.probe).not.toHaveBeenCalled();
 }));
 

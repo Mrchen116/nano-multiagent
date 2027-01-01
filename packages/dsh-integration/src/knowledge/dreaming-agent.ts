@@ -5,7 +5,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { finalAssistantOutput, SUBAGENT_DESCRIPTOR_VERSION, type OneShotSubagentDescriptorData } from '@deepseek-ai/dsh-subagent';
-import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { renderPrompt, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
 import ContextRolloverEngine from 'dsh-agent-context';
@@ -97,6 +97,7 @@ function abortReasonMessage(signal: AbortSignal): string {
 
 interface Options {
   parent: Agent; config: AgentConfiguration; signal: AbortSignal; run: DreamingRun; owner: DreamingOwner;
+  reasoningEffort: ReasoningEffortId | undefined;
   library: MemoryDocuments; sources: MemorySources; conversations(): string[]; input: DreamingInput;
   save(): Promise<void>; opened(handle: AgentHandle): void;
   verifyCurrent(): Promise<void>;
@@ -176,7 +177,7 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
   const globalToolNames = new Set(host.tools.getAll().map(tool => tool.name));
   const handle=await host.agents.withInitiator(parent, () => host.agents.create({sessionId,
     meta:{cwd:directory,parentSession:parent.id,origin:'subagent'},signal,
-    agentOptions:{provider:config.provider,model:config.model,...(config.reasoningEffort ? {reasoningEffort:ReasoningEffortId(config.reasoningEffort)} : {}),maxTokens:8192},
+    agentOptions:{provider:config.provider,model:config.model,reasoningEffort:options.reasoningEffort,maxTokens:8192},
     setup:async(ctx,agent)=>{
       agent.session.append('subagent/descriptor',{version:SUBAGENT_DESCRIPTOR_VERSION,mode:'one-shot',provider:'native',label} satisfies OneShotSubagentDescriptorData);
       if(recovery) await ctx.isolate('compaction',Symbol()).plugin(ContextRolloverEngine,{modelSurface:'always'}).await();

@@ -14,6 +14,8 @@ export interface ModelDefinition {
   extra_request_body?: Record<string, unknown>;
   reasoning?: { default?: string; levels?: string[] } | string;
   reasoning_efforts?: ReasoningEffortsMap;
+  /** The verifier's result is valid only with the adapter that produced it. */
+  observed_reasoning?: { version: string; default?: string; levels: string[] };
 }
 export type ModelProtocol = 'openai-completions' | 'anthropic-messages' | 'openai-responses' | 'google-generative-ai';
 export interface ModelProvider {

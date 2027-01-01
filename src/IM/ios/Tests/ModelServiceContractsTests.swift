@@ -3,6 +3,47 @@ import Testing
 @testable import NanoIM
 
 struct ModelServiceContractsTests {
+    @Test func officialReplyLimitEncodesOnlyEditsAndNeverFollowsAnIDChange() throws {
+        let raw = #"""
+        {"revision":"r1","supports_reply_limit":true,"services":[{"provider":"deepseek","source":"deepseek-official",
+         "display_name":"Direct","native":true,"credential_stored":true,"models":[
+           {"id":"v4-pro","max_tokens":512,"reply_limit":512,"legacy_reasoning":true},
+           {"id":"flash","max_tokens":256000,"reply_limit":null}]}],
+         "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[]}]}
+        """#
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        #expect(status.supports_reply_limit == true)
+        var draft = ModelServiceDraft(service: status.services[0], revision: status.revision)
+        let saved = draft.savedModels[0]
+        #expect(saved.legacy_reasoning == true)
+        #expect(saved.reply_limit == 512)
+        #expect(draft.savedModels[1].reply_limit == nil)
+        func encodedModels() throws -> [[String: Any]] {
+            let data = try JSONEncoder().encode(draft.payload)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require(body["models"] as? [[String: Any]])
+        }
+        draft.display_name = "Renamed"
+        let untouched = try encodedModels()
+        #expect(untouched[0].keys.sorted() == ["id"])
+        #expect(untouched[1].keys.sorted() == ["id"])
+        draft.models[0].replyLimitEdit = "1024"
+        let changed = try encodedModels()
+        #expect(changed[0]["reply_limit"] as? Int == 1024)
+        #expect(changed[1]["reply_limit"] == nil)
+        draft.models[0].replyLimitEdit = ""
+        let cleared = try encodedModels()
+        #expect(cleared[0]["reply_limit"] is NSNull)
+        for invalid in ["0", "1.5", "-1", "9007199254740992"] {
+            draft.models[0].replyLimitEdit = invalid
+            #expect(draft.validationError != nil)
+        }
+        draft.models[0].replyLimitEdit = "1024"
+        draft.models[0].editID("manual", catalog: status.catalog[0])
+        let switched = try encodedModels()
+        #expect(switched[0]["reply_limit"] == nil)
+    }
+
     @MainActor @Test func builtInReasoningIsReadOnlyAndOldDeepSeekUsesTheReportedSource() throws {
         let raw = #"""
         {"revision":"r1","services":[{"provider":"deepseek","source":"deepseek-official","display_name":"Direct",
@@ -14,6 +55,7 @@ struct ModelServiceContractsTests {
             {"id":"v4-pro","reasoning":{"kind":"selectable","default":"low","levels":["low","high"]}}]}]}
         """#
         let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        #expect(status.supports_reply_limit == nil)
         let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
         state.status = status
         #expect(state.availableCatalog.isEmpty)

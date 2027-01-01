@@ -45,6 +45,7 @@ export interface ModelRun {
   terminal?: Terminal;
   pending?: { route: ModelRoute; messages: UserMessage[] };
   switched?: string;
+  effortReset?: ModelRunProjection['effortReset'];
   withdrawn?: string[];
 }
 interface RunDomain extends DomainSpec {
@@ -80,6 +81,7 @@ export const modelRunsDomain: RunDomain = defineDomain({
         terminal: terminalSchema.optional(),
         pending: z.object({ route, messages: z.array(z.custom<UserMessage>()) }).optional(),
         switched: z.string().optional(),
+        effortReset: z.object({from: z.string(), to: z.string().optional()}).optional(),
         withdrawn: z.array(z.string()).optional(),
       }),
     ),
@@ -253,9 +255,18 @@ export class ModelFallback {
     return `work:${state?.hashes.size ?? 0}:${state?.digest.toString(16) ?? '0'}`;
   }
 
+  /** Record the notice on the same logical turn used for delivery and replay. */
+  async recordEffortReset(sessionId: string, turn: number, from: string, to?: string) {
+    const run = this.runsBySession.get(sessionId)?.forAttempt(turn);
+    if (!run) return;
+    run.effortReset = { from, ...(to && {to}) };
+    await this.save(run);
+  }
+
   private updateWorkModel(run: ModelRun): void {
     const {id, sessionId, turn, state, attempts, terminal, switched} = run;
     const projection: ModelRunProjection = structuredClone({id, sessionId, turn, state, terminal, switched,
+      ...(run.effortReset && {effortReset: run.effortReset}),
       attempts: attempts.map(({turn, route:{provider, model}, error}) => ({turn, route:{provider, model}, error}))});
     let index = this.workModels.get(sessionId);
     if (!index) {

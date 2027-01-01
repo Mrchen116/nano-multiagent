@@ -88,6 +88,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var input: [String]?
     private(set) var reasoning: AgentModelOption.Reasoning?
     private(set) var legacy_capabilities: Bool?
+    private(set) var legacy_reasoning: Bool?
+    private(set) var reply_limit: Int?
+    // A nil edit preserves the saved limit. An empty edit explicitly clears it.
+    var replyLimitEdit: String?
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
@@ -109,6 +113,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         id = value
         let newID = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard oldID != newID else { return }
+        replyLimitEdit = nil
         reasoning = catalog?.models.first { $0.id == newID }?.reasoning
         guard !editingManualID else { return }
         editingManualID = true
@@ -119,7 +124,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts, legacy_capabilities }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts
+        case legacy_capabilities, legacy_reasoning, reply_limit
+    }
 
     init(
         id: String,
@@ -152,6 +160,8 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         input = try c.decodeIfPresent([String].self, forKey: .input)
         reasoning = try c.decodeIfPresent(AgentModelOption.Reasoning.self, forKey: .reasoning)
         legacy_capabilities = try c.decodeIfPresent(Bool.self, forKey: .legacy_capabilities)
+        legacy_reasoning = try c.decodeIfPresent(Bool.self, forKey: .legacy_reasoning)
+        reply_limit = try c.decodeIfPresent(Int.self, forKey: .reply_limit)
         reasoning_efforts = try c.decodeIfPresent(ReasoningEffortsWire.self, forKey: .reasoning_efforts)
         reasoningRows = Self.rows(from: reasoning_efforts)
     }
@@ -162,6 +172,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         try c.encodeIfPresent(display_name, forKey: .display_name)
         try c.encodeIfPresent(context_window, forKey: .context_window)
         try c.encodeIfPresent(max_tokens, forKey: .max_tokens)
+        if let edit = replyLimitEdit {
+            if edit.isEmpty { try c.encodeNil(forKey: .reply_limit) }
+            else { try c.encodeIfPresent(Int(edit), forKey: .reply_limit) }
+        }
         try c.encodeIfPresent(input, forKey: .input)
         try c.encodeIfPresent(reasoning_efforts, forKey: .reasoning_efforts)
     }
@@ -219,7 +233,8 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.display_name == rhs.display_name && lhs.context_window == rhs.context_window &&
         lhs.max_tokens == rhs.max_tokens && lhs.input == rhs.input && lhs.reasoningRows == rhs.reasoningRows &&
-        lhs.reasoningTouched == rhs.reasoningTouched
+        lhs.reasoningTouched == rhs.reasoningTouched && lhs.reply_limit == rhs.reply_limit &&
+        lhs.replyLimitEdit == rhs.replyLimitEdit
     }
 }
 
@@ -282,6 +297,7 @@ struct ModelServiceOperation: Decodable, Sendable, Equatable {
 
 struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let revision: String
+    var supports_reply_limit: Bool? = nil
     let services: [ModelService]
     let catalog: [ModelServiceCatalog]
     let discovered_models: [DiscoveredModel]?
@@ -404,6 +420,12 @@ struct ModelServiceDraft: Equatable {
         if models.contains(where: { ($0.context_window.map { $0 <= 0 } ?? false) || ($0.max_tokens.map { $0 <= 0 } ?? false) }) {
             return L("上下文窗口和最大输出须为正整数，或留空使用默认值。", "Token limits must be positive integers, or blank for defaults.")
         }
+        for model in models {
+            guard let edit = model.replyLimitEdit, !edit.isEmpty else { continue }
+            guard let limit = Int(edit), limit > 0, limit <= 9_007_199_254_740_991 else {
+                return L("回复上限须为正整数，或留空使用默认值。", "Enter a positive whole number for the reply limit or leave it blank for the default.")
+            }
+        }
         if source == "custom" {
             for (index, model) in models.enumerated() {
                 if let err = model.reasoningValidationError(protocolName: protocolName) {
@@ -427,7 +449,9 @@ struct ModelServiceDraft: Equatable {
                 value.display_name = model.display_name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.display_name?.isEmpty == true { value.display_name = nil }
                 if source == "deepseek-official" {
-                    return ModelServiceModel(id: value.id, display_name: value.display_name)
+                    var request = ModelServiceModel(id: value.id, display_name: value.display_name)
+                    request.replyLimitEdit = model.replyLimitEdit
+                    return request
                 }
                 value.reasoning_efforts = model.serializedReasoningEfforts(custom: isCustom)
                 return value

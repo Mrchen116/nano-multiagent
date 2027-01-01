@@ -2,14 +2,14 @@ import { rejectSecretEcho } from './node-secrets.js';
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
-import { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogEntry as CatalogEntry } from '@nano/product-contracts/builtin-model-catalog';
+import { BUILTIN_MODEL_CATALOG, BUILTIN_MODEL_CATALOG_VERSION, type BuiltinModelCatalogEntry as CatalogEntry } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
 import {
-  DEEPSEEK_OFFICIAL, defaultReasoning, effectiveDshProvider, isLegacyDeepSeekProbe,
+  DEEPSEEK_OFFICIAL, defaultReasoning, effectiveDshProvider, isLegacyNativeProbe,
   isOfficialDeepSeekEndpoint, projectReasoningEfforts, providerProfiles, resolveModelReasoning,
   type RuntimeModelReasoningFallback,
 } from './providers.js';
@@ -124,9 +124,11 @@ function officialCapabilities(model: ModelDefinition, native?: CatalogEntry['mod
     || (model.input !== undefined && !isDeepStrictEqual(model.input, native?.inputModalities));
   return {
     context_window: native?.contextWindow,
+    // Older clients read an effective maximum. New clients edit the saved limit independently.
     max_tokens: model.max_tokens ? Math.min(model.max_tokens, native?.maxTokens ?? model.max_tokens) : native?.maxTokens,
+    reply_limit: model.max_tokens ?? null,
     input: native?.inputModalities ? [...native.inputModalities] : undefined,
-    ...(mismatch && {legacy_capabilities: true}),
+    ...(native && mismatch && {legacy_capabilities: true}),
   };
 }
 
@@ -136,11 +138,12 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
   }
   // Match within this service by upstream ID. Labels, order and removals do not change a model request.
   const existing = new Map(previous.models.map(model => [model.id ?? model.name, model]));
+  const official = effectiveDshProvider(provider) === DEEPSEEK_OFFICIAL;
   return provider.models.filter(model => {
     const old = existing.get(model.id ?? model.name);
-    return !old || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
+    return !old || old.context_window !== model.context_window || (!official && old.max_tokens !== model.max_tokens)
       || !isDeepStrictEqual(old.input, model.input)
-      || !isDeepStrictEqual(isLegacyDeepSeekProbe(old, previous) ? undefined : projectReasoningEfforts(old),
+      || !isDeepStrictEqual(isLegacyNativeProbe(old, previous) ? undefined : projectReasoningEfforts(old),
         projectReasoningEfforts(model));
   });
 }
@@ -278,6 +281,7 @@ export class ModelSetup {
     const deepSeekModels = this.currentDeepSeekModels();
     return {
       revision: this.configuration.modelRevision,
+      supports_reply_limit: true as const,
       services: llm.providers.map(provider => ({
         provider: provider.name,
         display_name: provider.display_name ?? provider.name,
@@ -291,13 +295,14 @@ export class ModelSetup {
           const id = model.id ?? model.name;
           const route = effectiveDshProvider(provider);
           const official = route === DEEPSEEK_OFFICIAL;
-          const facts = official ? deepSeekModels?.find(item => item.id === id) ?? bundledOfficial.models.find(item => item.id === id) : undefined;
+          const facts = official ? (deepSeekModels ?? bundledOfficial.models).find(item => item.id === id) : undefined;
           const fallback = facts?.reasoning ?? cachedReasoning?.[`${route}\u0000${id}`];
           return {
             name: model.name, id, display_name: model.display_name,
             ...(official ? officialCapabilities(model, facts)
               : {context_window: model.context_window, max_tokens: model.max_tokens, input: model.input}),
-            reasoning: resolveModelReasoning(model, provider, fallback),
+            reasoning: official && deepSeekModels && !facts ? undefined : resolveModelReasoning(model, provider, fallback),
+            ...(isLegacyNativeProbe(model, provider) && {legacy_reasoning: true}),
             ...(projectedEfforts ? { reasoning_efforts: projectedEfforts } : {}),
           };
         }),
@@ -412,7 +417,7 @@ export class ModelSetup {
         const id = model.id?.trim();
         if (!id || id.length > 200 || ids.has(id)) invalid('Model IDs must be nonempty and unique within this service');
         ids.add(id);
-        for (const count of [model.context_window, model.max_tokens]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
+        for (const count of [model.context_window, model.max_tokens, model.reply_limit ?? undefined]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
         if (model.input && (!model.input.length || model.input.some(value => !['text', 'image'].includes(value)))) invalid('Choose text or image model input');
         const old = previous?.models.find(item => (item.id ?? item.name) === id);
         const nextModel: ModelDefinition = {
@@ -421,6 +426,7 @@ export class ModelSetup {
           id,
           display_name: model.display_name?.trim() || undefined,
         };
+        if (isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
         if (source === DEEPSEEK_OFFICIAL) {
           const facts = this.currentDeepSeekModels()?.find(item => item.id === id) ?? bundledOfficial.models.find(item => item.id === id);
           // Older forms echo prefilled values. Omission keeps stored limits;
@@ -430,8 +436,10 @@ export class ModelSetup {
               || (model.input !== undefined && !isDeepStrictEqual(model.input, old?.input) && !isDeepStrictEqual(model.input, facts?.inputModalities))) {
             invalid('DeepSeek official model capabilities are read-only. Refresh this service or use a custom API.');
           }
-          if (isLegacyDeepSeekProbe(nextModel, previous)) delete nextModel.reasoning;
+          if (model.reply_limit === null) delete nextModel.max_tokens;
+          else if (model.reply_limit !== undefined) nextModel.max_tokens = model.reply_limit;
         } else {
+          if (model.reply_limit !== undefined) invalid('Reply limits are only supported for official DeepSeek models');
           nextModel.context_window = model.context_window;
           nextModel.max_tokens = model.max_tokens;
           nextModel.input = model.input;
@@ -482,15 +490,17 @@ export class ModelSetup {
     const byId = new Map((resolvedModels ?? []).map(item => [item.id, item.reasoning]));
     for (const model of provider.models) {
       if (model.extra_request_body || model.reasoning_efforts || model.reasoning) continue;
-      const modelId = model.id ?? model.name;
-      const resolved = byId.get(modelId);
-      if (resolved?.levels.length) {
-        model.reasoning = {
-          ...(resolved.default ? { default: resolved.default } : {}),
-          levels: [...resolved.levels],
+      const id = model.id ?? model.name;
+      if (!byId.has(id)) continue;
+      const observed = byId.get(id);
+      if (observed?.levels.length) {
+        model.observed_reasoning = {
+          version: BUILTIN_MODEL_CATALOG_VERSION,
+          ...(observed.default ? {default: observed.default} : {}),
+          levels: [...observed.levels],
         };
       } else {
-        delete model.reasoning;
+        delete model.observed_reasoning;
       }
     }
   }

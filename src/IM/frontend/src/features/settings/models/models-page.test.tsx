@@ -182,6 +182,71 @@ it('shows native capabilities and a retained reply limit without submitting read
   expect(vi.mocked(setupNode).mock.calls.find(([,input]) => input.action==='verify_save')![1].models).toEqual([{id:'v4-pro'}]);
 });
 
+it.each(['rename', 'edit', 'restore'] as const)('submits only the intended official reply limit change (%s)', async mode => {
+  const facts = { ...deepSeekCatalog.models[0]!, maxTokens: 256000, inputModalities: ['text' as const] };
+  const model = { ...oldDeepSeek.models[0]!, max_tokens: 512, reply_limit: 512, legacy_reasoning: true };
+  const saved: SetupStatus = { ...snapshot, supports_reply_limit: true, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [facts] }] };
+  vi.mocked(setupNode).mockImplementation(async (_, input) => input.action === 'verify_save'
+    ? { ...saved, revision: 'r2', operation: { id: input.operation_id, state: 'succeeded' } } : saved);
+  mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  expect(screen.getByText(/Previous reasoning levels now follow the current model catalog/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText('256,000')).toBeVisible();
+  const limit = screen.getByRole('spinbutton', { name: 'Reply limit (tokens)' });
+  expect(limit).toHaveValue(512);
+  expect(screen.queryByText('Saved reply limit')).toBeNull();
+  if (mode === 'rename') await userEvent.type(screen.getByLabelText('Service name'), ' renamed');
+  if (mode === 'edit') {
+    await userEvent.clear(limit);
+    await userEvent.type(limit, '1024');
+  }
+  if (mode === 'restore') {
+    await userEvent.click(screen.getByRole('button', { name: 'Restore default' }));
+    expect(limit).toHaveValue(null);
+  }
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const writes = vi.mocked(setupNode).mock.calls.map(([, input]) => input).filter(input => input.action !== 'status');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.models).toEqual([{ id: 'v4-pro', ...(mode !== 'rename' && { reply_limit: mode === 'edit' ? 1024 : null }) }]);
+});
+
+it('keeps an actual reply limit editable without catalog facts and never moves it to another ID', async () => {
+  const model = { ...oldDeepSeek.models[0]!, reply_limit: 512 };
+  const saved: SetupStatus = { ...snapshot, supports_reply_limit: true, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [] }] };
+  verifyThenSave(saved, 'r2');
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getAllByText('Unavailable')).toHaveLength(3);
+  const limit = screen.getByRole('spinbutton', { name: 'Reply limit (tokens)' });
+  expect(limit).toHaveValue(512);
+  await userEvent.clear(limit);
+  await userEvent.type(limit, '1024');
+  await userEvent.type(screen.getByLabelText('Model ID'), '-other ');
+  expect(limit).toHaveValue(null);
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  expect(vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1].models).toEqual([{ id:'v4-pro-other' }]);
+});
+
+it.each([true, undefined] as const)('never infers a reply limit from a missing catalog entry (support %s)', async supports_reply_limit => {
+  const model = { ...oldDeepSeek.models[0]!, max_tokens: 256000 };
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, supports_reply_limit, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [] }] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name:'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText('Saved reply limit')).toBeNull();
+  expect(screen.queryByText('256,000')).toBeNull();
+  if (supports_reply_limit) expect(screen.getByRole('spinbutton')).toHaveValue(null);
+  else expect(screen.queryByRole('spinbutton')).toBeNull();
+});
+
 it('does not infer unsupported reasoning when an old node omits the field', async () => {
   const legacy={...oldDeepSeek,source:'deepseek',models:[{id:'deepseek-chat'}]};
   vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[legacy]}); mount();

@@ -305,6 +305,12 @@ struct ModelServicesView: View {
                                         .font(.caption).foregroundStyle(NanoTheme.muted)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
+                                if model.legacy_reasoning == true {
+                                    Text(L("旧版推理档位已跟随当前模型目录更新。",
+                                           "Previous reasoning levels now follow the current model catalog."))
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             if service.native, service.models.contains(where: { $0.reasoning?.kind == "selectable" }) {
                                 Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
@@ -342,6 +348,7 @@ struct ModelServicesView: View {
                 client: state.client, nodeID: state.nodeID,
                 draft: Binding(get: { state.draft ?? draft }, set: { state.draft = $0; state.discoverError = nil }),
                 catalog: draft.provider == nil ? state.availableCatalog : state.catalog,
+                supportsReplyLimit: state.status?.supports_reply_limit == true,
                 discovering: state.discovering,
                 discoverError: state.discoverError,
                 onDiscover: { Task { await state.discover() } }
@@ -531,17 +538,39 @@ struct ModelServicesView: View {
 private struct OfficialModelCapabilities: View {
     let native: ModelServiceCatalog.Model?
     let saved: ModelServiceModel?
+    let editable: Bool
+    @Binding var edit: String?
 
     var body: some View {
         let unknown = L("暂未获取", "Unavailable")
         LabeledContent(L("上下文窗口", "Context window"), value: native?.contextWindow?.formatted() ?? unknown)
         LabeledContent(L("原生输出上限", "Native output limit"), value: native?.maxTokens?.formatted() ?? unknown)
-        if let limit = saved?.max_tokens, limit < (native?.maxTokens ?? Int.max) {
+        if !editable, let limit = saved?.max_tokens, let maximum = native?.maxTokens, limit < maximum {
             LabeledContent(L("已设回复上限", "Saved reply limit"), value: limit.formatted())
         }
         let input = native?.inputModalities
         LabeledContent(L("输入类型", "Input"), value: input?.isEmpty != false ? unknown :
             (input?.contains("image") == true ? L("文本和图片", "Text and images") : L("仅文本", "Text only")))
+        if editable {
+            let original = saved?.reply_limit.map(String.init) ?? ""
+            let value = Binding<String>(get: { edit ?? original }, set: { edit = $0 == original ? nil : $0 })
+            let label = L("回复上限（token）", "Reply limit (tokens)")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(label).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                    Spacer()
+                    Button(L("恢复默认", "Restore default")) { value.wrappedValue = "" }
+                        .font(.subheadline).disabled(value.wrappedValue.isEmpty)
+                }
+                TextField(L("留空使用默认值", "Blank for default"), text: value)
+                    .accessibilityLabel(label)
+                    .keyboardType(.numberPad)
+                    .font(.subheadline)
+                    .padding(.horizontal, 11).padding(.vertical, 8)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+            }
+        }
         if saved?.legacy_capabilities == true {
             Text(L("官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。",
                    "Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them."))
@@ -555,6 +584,7 @@ private struct ModelServiceEditorFields: View {
     let nodeID: String
     @Binding var draft: ModelServiceDraft
     let catalog: [ModelServiceCatalog]
+    let supportsReplyLimit: Bool
     let discovering: Bool
     let discoverError: String?
     let onDiscover: () -> Void
@@ -568,6 +598,8 @@ private struct ModelServiceEditorFields: View {
             L("服务连接", "Service connection"),
             footer: draft.provider == nil
                 ? L("先测试连接，验证成功后才保存。", "Connections are tested before saving.")
+                : draft.source == "deepseek-official" && supportsReplyLimit
+                ? L("只改名称或回复上限无需测试。更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Changing only names or reply limits needs no test. Model or connection changes are verified on save and may use a small amount of credit.")
                 : L("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models.")
         ) {
             if draft.provider == nil {
@@ -697,7 +729,9 @@ private struct ModelServiceEditorFields: View {
                             let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
                             OfficialModelCapabilities(
                                 native: provider?.models.first { $0.id == id },
-                                saved: draft.savedModels.first { $0.id == id }
+                                saved: draft.savedModels.first { $0.id == id },
+                                editable: supportsReplyLimit,
+                                edit: $model.replyLimitEdit
                             )
                         } else {
                             VStack(alignment: .leading, spacing: 5) {

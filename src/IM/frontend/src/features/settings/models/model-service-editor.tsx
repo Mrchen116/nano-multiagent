@@ -19,7 +19,7 @@ export function allocateModelRowKey(): string {
   return `mrow-${nextModelRowKeySeq}`;
 }
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning' | 'legacy_capabilities'> {
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning' | 'legacy_capabilities' | 'legacy_reasoning'> {
   /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
   row_key?: string;
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
@@ -128,7 +128,8 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
     revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
     savedModels: new Map(service.models.map(model => [model.id, model])),
-    models: service.models.map(({ name: _name, reasoning: _reasoning, legacy_capabilities: _legacy, ...model }) => ({
+    models: service.models.map(({ name: _name, reasoning: _reasoning, legacy_capabilities: _legacy,
+      legacy_reasoning: _legacyReasoning, reply_limit: _savedLimit, ...model }) => ({
       ...model,
       row_key: allocateModelRowKey(),
       reasoning_rows: rowsFromMap(model.reasoning_efforts),
@@ -368,13 +369,13 @@ export function ModelDiscoveryModal({
 
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
-  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint,
+  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint, supportsReplyLimit = false,
   onDiscover, discovering = false, discoverError, proxyAction, validationAttempt = 0,
 }: {
   legacyHint: string | null; draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
   onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
-  validationAttempt?: number;
+  validationAttempt?: number; supportsReplyLimit?: boolean;
 }) {
   const prefix = useId();
   const custom = draft.source === 'custom';
@@ -463,8 +464,12 @@ export function ModelServiceEditor({
   }, [validationAttempt]);
 
   const replaceModel = (index: number, model: EditableServiceModel) => {
-    const prevKey = resolveRowKey(draft.models[index]!);
-    const stamped = model.row_key ? model : { ...model, row_key: prevKey };
+    const previous = draft.models[index]!;
+    const stamped = model.row_key ? model : { ...model, row_key: resolveRowKey(previous) };
+    // Typing reuses the original catalog fields. Only the current ID owns the pending limit.
+    if (draft.source === 'deepseek-official' && previous.id !== model.id) {
+      stamped.reply_limit = previous.id.trim() === model.id.trim() ? previous.reply_limit : undefined;
+    }
     change({ models: draft.models.map((m, i) => i === index ? stamped : m) });
   };
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
@@ -704,6 +709,7 @@ export function ModelServiceEditor({
         prefix={prefix}
         provider={provider}
         official={draft.source === 'deepseek-official'}
+        supportsReplyLimit={supportsReplyLimit}
         saved={draft.savedModels?.get(trimmedId)}
         takenModelIds={takenModelIds}
         offeredLevels={offeredLevels}

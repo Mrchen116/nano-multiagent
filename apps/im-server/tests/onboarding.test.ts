@@ -242,6 +242,35 @@ it('projects public reasoning from services and catalog without accepting it as 
   expect(rpc.mock.calls[0]?.[2]).toEqual({ action: 'save', revision: 'r1', models: [{ id: 'pro' }] });
 });
 
+it('relays reply limit edits unchanged through both setup paths and keeps legacy reasoning read-only', async () => {
+  const {app, headers, owner} = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('mine',?,'Laptop','online')").run(owner);
+  const url = '/im/v1/nodes/mine/setup';
+  const models = [{id:'one'}, {id:'two',reply_limit:null}, {id:'three',reply_limit:1024}];
+  const input = {action:'verify_save',revision:'r1',operation_id:'test',provider:'deepseek',models};
+  const submission = {key_id:'key',node_epoch:1,connection_id:'node',challenge:'nonce',operation_id:'test',envelope:{
+    version:2, algorithm:'X25519-HKDF-SHA256-AES-256-GCM', ephemeral_public_key:'A'.repeat(44),
+    salt:'A'.repeat(44),nonce:'A'.repeat(16),ciphertext:'A'.repeat(24),
+  }};
+  const saved = [{id:'three',reply_limit:1024,legacy_reasoning:true}];
+  const rpc = vi.spyOn(app.im.gateway,'request').mockResolvedValue({revision:'r2',supports_reply_limit:true,
+    services:[{provider:'deepseek',native:true,source:'deepseek-official',models:saved}]});
+  const post = (payload:object,sealed = false) => app.inject({method:'POST',url:sealed ? url+'/sealed' : url,headers,payload});
+  const response = await post({...input,models:models.map(model => ({...model,legacy_reasoning:true}))});
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({supports_reply_limit:true,services:[{models:saved}]});
+  expect(rpc).toHaveBeenCalledWith('mine','node.setup.request',input);
+  expect((await post({input,submission},true)).statusCode).toBe(200);
+  expect(rpc).toHaveBeenCalledWith('mine','node.setup.sealed',{input,submission});
+  for (const reply_limit of [0,-1,1.5,'100']) {
+    const invalid = {...input,models:[{id:'one',reply_limit}]};
+    expect((await post(invalid)).statusCode).toBe(422);
+    expect((await post({input:invalid,submission},true)).statusCode).toBe(422);
+  }
+  expect((await post({input:{...input,models:saved},submission},true)).statusCode).toBe(422);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it('relays discover, validates and projects reasoning_efforts, discovered_models and redacted error diagnostics without leaking credentials', async () => {
   const { app, headers, owner } = await fixture();
   app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);

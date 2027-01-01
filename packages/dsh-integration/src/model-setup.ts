@@ -215,7 +215,7 @@ export class NativeModelSetup {
 
   /** Return only user-declared restrictions. An empty map means fixed reasoning. */
   effortMap(provider: string, model: string) {
-    return provider === officialDeepSeek ? this.providers[provider]?.effortOverrides?.[model] : undefined;
+    return this.providers[provider]?.effortOverrides?.[model];
   }
 
   /** Read a retained conversation budget without replacing the native provider's model directory. */

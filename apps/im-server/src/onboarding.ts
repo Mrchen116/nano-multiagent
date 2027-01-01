@@ -38,6 +38,7 @@ function setupStatus(value: Row) {
   return {
     ...(value.protected_login ? {protected_login:true} : {}),
     ...(value.reply_envelope ? {reply_envelope:value.reply_envelope} : {}),
+    ...(value.supports_reply_limit === true ? {supports_reply_limit:true} : {}),
     revision: value.revision ?? '', ...(value.catalog_error ? { catalog_error: value.catalog_error } : {}),
     services: (value.services ?? []).map((p: Row) => ({
       ...fields(p, ['provider', 'protocol', 'base_url']), display_name: p.display_name ?? p.provider,
@@ -45,8 +46,9 @@ function setupStatus(value: Row) {
       models: (p.models ?? []).map((m: Row) => {
         const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
         return {
-          ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'reply_limit', 'input']),
           ...(m.legacy_capabilities === true ? {legacy_capabilities: true} : {}),
+          ...(m.legacy_reasoning === true ? {legacy_reasoning: true} : {}),
           ...reasoning(m),
           ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
         };
@@ -113,9 +115,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.some((m: unknown) => !m || typeof m !== 'object' || Array.isArray(m))) fail(422, 'models must be an array');
       payload.models = input.models.map((model: Row) => {
-        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'input', 'reasoning_efforts']);
+        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'reply_limit', 'input', 'reasoning_efforts']);
         if (typeof item.id !== 'string' || (item.display_name !== undefined && typeof item.display_name !== 'string')) fail(422, 'model IDs and names must be text');
-        for (const key of ['context_window', 'max_tokens']) if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
+        for (const key of ['context_window', 'max_tokens', 'reply_limit']) {
+          if (key === 'reply_limit' && item[key] === null) continue;
+          if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
+        }
         if (item.input !== undefined && (!Array.isArray(item.input) || item.input.some((value: unknown) => !['text', 'image'].includes(String(value))))) fail(422, 'invalid model input');
         if (item.reasoning_efforts !== undefined && item.reasoning_efforts !== null) {
           if (typeof item.reasoning_efforts !== 'object' || Array.isArray(item.reasoning_efforts)) fail(422, 'invalid reasoning_efforts');

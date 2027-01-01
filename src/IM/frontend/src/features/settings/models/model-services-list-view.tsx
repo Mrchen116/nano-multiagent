@@ -209,6 +209,12 @@ export function ConnectedModelServicesList({
                           {service.native && (
                             <ModelReasoningSummary reasoning={model.reasoning} text={text} />
                           )}
+                          {model.legacy_reasoning && (
+                            <span className="model-hint">{text(
+                              '旧版推理档位已跟随当前模型目录更新。',
+                              'Previous reasoning levels now follow the current model catalog.',
+                            )}</span>
+                          )}
                           {isGuardrailModel && (
                             <span
                               className="pa-guardrail-pill enabled"

@@ -14,6 +14,12 @@ export function isOfficialDeepSeekEndpoint(base?: string): boolean {
 /** Keep the selected DeepSeek models in Nano while DSH owns its authenticated catalog. */
 export function piAiProfiles<T>(providers: Record<string, T>) {
   const { [officialDeepSeek]: _native, ...piAi } = providers;
+  // The local choice filter must not replace the adapter's native effort mapping.
+  for (const [name, profile] of Object.entries(piAi)) {
+    if (!profile || typeof profile !== 'object' || !('effortOverrides' in profile)) continue;
+    const { effortOverrides: _local, ...native } = profile;
+    piAi[name] = native as T;
+  }
   return piAi;
 }
 

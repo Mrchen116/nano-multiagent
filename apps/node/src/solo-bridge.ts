@@ -47,7 +47,7 @@ import { applyTeamWorkerRuntimesViaBridge } from './local-admin-bridge.js';
 import { connectionConfigPathForOrigin, LocalAdminHttpError } from './local-connection.js';
 import type { ModelConfiguration, ModelDefinition, ModelProtocol, ModelProvider } from './model-types.js';
 import { isPathWithinRoot } from './platform-io.js';
-import { DEEPSEEK_OFFICIAL, effectiveDshProvider, providerProfiles } from './providers.js';
+import { DEEPSEEK_OFFICIAL, effectiveDshProvider, isLegacyNativeProbe, providerProfiles } from './providers.js';
 import type { RuntimePartitions } from './runtime-partitions.js';
 
 export type DshCredentialRecord =
@@ -387,7 +387,10 @@ export function mergeImportedSoloModels(input: {
       importedProviders.push(targetName);
     }
 
-    for (const soloModel of soloProvider.models) {
+    for (const sourceModel of soloProvider.models) {
+      // After a route rename the old probe is indistinguishable from a Team restriction.
+      const soloModel = structuredClone(sourceModel);
+      if (isLegacyNativeProbe(soloModel, soloProvider)) delete soloModel.reasoning;
       const modelId = modelIdForProvider(soloModel, soloProvider.name);
       const desiredModelName =
         targetName === soloProvider.name ? soloModel.name : `${targetName}/${modelId}`;
@@ -419,7 +422,7 @@ export function mergeImportedSoloModels(input: {
         }
       } else {
         targetProvider.models.push({
-          ...structuredClone(soloModel),
+          ...soloModel,
           id: soloModel.id ?? modelId,
           name: desiredModelName,
         });
