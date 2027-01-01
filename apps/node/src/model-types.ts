@@ -39,6 +39,7 @@ export type ModelSetupErrorCode =
   | 'invalid'
   | 'conflict'
   | 'in_use'
+  | 'reasoning_effort_in_use'
   | 'busy'
   | 'verifier_unavailable'
   | 'verifier_prepare_timeout'

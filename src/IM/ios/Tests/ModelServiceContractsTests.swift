@@ -486,6 +486,8 @@ struct ModelServiceContractsTests {
         let actions = await transport.actions
         #expect(actions == ["discover"])
 
+        let inUse = ModelServiceSetupError(code: "reasoning_effort_in_use", message: "raw")
+        #expect(formatModelServiceError(inUse).contains(L("推理强度", "reasoning effort")))
         let v1Err = ModelServiceSetupError(code: "anthropic_base_url_v1", message: "raw", http_status: 401)
         #expect(formatModelServiceError(v1Err).contains("/v1"))
         let timeout = ModelServiceSetupError(code: "verification_timeout", message: "raw", http_status: 408, failed_model: "model-b")

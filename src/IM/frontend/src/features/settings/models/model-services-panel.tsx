@@ -397,7 +397,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       {draft && !authorization && isProxyRecoverableError(error) && proxyAction}
       {error.dependencies?.length ? (
         <>
-          <strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong>
+          <strong>{text('受影响的助手', 'Affected assistants')}</strong>
           <ul>
             {error.dependencies.map(a => (
               <li key={a.agent_id}>

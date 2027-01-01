@@ -835,6 +835,8 @@ private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer:
         return L("模型验证超时\(statusTag)。请确认此节点可以访问模型服务后重试。", "Model verification timed out\(statusTag). Check that the service is reachable from this node and retry.")
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
+    case "reasoning_effort_in_use":
+        return L("此推理强度仍在使用。请先在助手设置中选择其他推理强度，再移除该档位。", "This reasoning effort is still in use. Select another effort in assistant settings before removing this level.")
     case "in_use":
         return L("此服务或模型仍被助手或安全审核模型指定使用，请先更换对应模型。", "This service or model is used by assistants or the safety review model. Switch those models first.")
     case "busy":

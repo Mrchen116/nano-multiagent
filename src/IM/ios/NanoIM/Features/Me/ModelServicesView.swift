@@ -392,7 +392,7 @@ struct ModelServicesView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     CrewdenFeedbackBanner(error: formatModelServiceError(error, computer: state.nodeName))
                     if let dependencies = error.dependencies, !dependencies.isEmpty {
-                        Text(L("请先为以下助手更换模型：", "Choose another model for these assistants first:"))
+                        Text(L("受影响的助手", "Affected assistants"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(NanoTheme.muted)
                         ForEach(dependencies) { dependency in

@@ -785,20 +785,21 @@ export class NodeConfiguration {
       return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
-    for (const agent of this.value.agents) {
-      if (!agent.reasoning_effort || (agent.main_runtime ?? 'dsh') !== 'dsh') continue;
+    const effortUsers = this.value.agents.filter(agent => {
+      if (!agent.reasoning_effort || (agent.main_runtime ?? 'dsh') !== 'dsh') return false;
       const name = agent.default_model || this.value.llm.default_model;
       const provider = llm.providers.find(p => p.models.some(m => m.name === name));
       const model = provider?.models.find(m => m.name === name);
-      if (!model) continue;
       const previous = this.value.llm.providers.flatMap(p => p.models).find(m => m.name === name);
-      if (previous === model) continue;
+      if (!model || previous === model) return false;
       const levels = supportedReasoningLevels(model, provider);
+      if (!levels) return Boolean(previous?.reasoning_efforts);
       const effort = agent.reasoning_effort === 'none' ? 'off' : agent.reasoning_effort;
-      if (levels ? !levels.includes(effort) && !levels.includes(agent.reasoning_effort) : previous?.reasoning_efforts) {
-        throw new ModelSetupError('in_use', 'Change the reasoning effort of these assistants first.',
-          [{agent_id:agent.agent_id, display_name:String(agent.title ?? agent.display_name ?? agent.agent_id)}]);
-      }
+      return !levels.includes(effort) && !levels.includes(agent.reasoning_effort);
+    });
+    if (effortUsers.length) {
+      throw new ModelSetupError('reasoning_effort_in_use', 'Change the reasoning effort of these assistants before removing this level.',
+        effortUsers.map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)})));
     }
     if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) {
       throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');

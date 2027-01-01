@@ -115,6 +115,17 @@ it('blocks a service edit that invalidates an explicitly configured Agent effort
     const next=structuredClone(config.value.llm);
     next.providers[0]!.models[0]!.reasoning_efforts={low:'low',high:'high'};
     expect(()=>config.assertModelUpdate(next,config.modelRevision)).toThrow(/reasoning effort/i);
+    const runtime={onNotification:()=>()=>{},request:vi.fn()};
+    const probe=vi.fn();
+    const setup=new ModelSetup(config,runtime,probe);
+    try {
+      const result=await setup.handle({action:'save',provider:'fixture',revision:config.modelRevision,
+        source:'custom',protocol:'google-generative-ai',base_url:provider.base_url,
+        models:[{id:flash,reasoning_efforts:{low:'low',high:'high'}}]});
+      expect(result.error).toMatchObject({code:'reasoning_effort_in_use',dependencies:[{agent_id:'a'}]});
+      expect(probe).not.toHaveBeenCalled();
+      expect(runtime.request).not.toHaveBeenCalled();
+    } finally {await setup.stop();}
     delete config.value.agents[0]!.reasoning_effort;
     expect(()=>config.assertModelUpdate(next,config.modelRevision)).not.toThrow();
   } finally { await rm(home,{recursive:true,force:true}); }

@@ -374,6 +374,18 @@ it('keeps a replacement ID editable and links to the assistant still using the o
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
 });
 
+it('links to the assistant that needs an effort change without asking to remove its model', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  vi.mocked(setupNode).mockResolvedValue({...snapshot, error: {code: 'reasoning_effort_in_use', message: 'raw',
+    dependencies: [{agent_id: 'research', display_name: 'Research assistant'}]}});
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(/reasoning effort/i);
+  expect(alert).not.toHaveTextContent(/choose another model/i);
+  expect(within(alert).getByRole('link', { name: 'Research assistant' })).toHaveAttribute('href', '/settings/agents/research');
+});
+
 it('shows dependency names without removing a service and waits for confirmation', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', {name: 'Remove Team service'}));
