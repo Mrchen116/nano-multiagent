@@ -175,7 +175,8 @@ it.each([false,true])('matches the current administrator statistics view with re
   const f=fixture();
   const usage=f.ctx.usage=new Usage(enabled?{acceptToken:'test-only'}:{},':memory:');
   try{
-    // The first real administrator query also waits for the statistics worker to finish opening its store.
+    // Start the two real summary queries only after the ingest-only worker opens its store.
+    if(enabled) await expect.poll(()=>usage.preference('o1',true),{timeout:5000}).toMatchObject({summary_available:true});
     const actual=enabled?await usage.summary(90,{platform:'ios'},true):undefined;
     const consent=await f.query('account.usage_consent');
     expect(consent).toMatchObject({enabled:false,available:false,summary_available:enabled});

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { crewdenTool } from '@nano/product-contracts/capabilities';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
 import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from '@nano/product-contracts/task-graphs';
 import type { AgentConfiguration } from '@nano/product-contracts';
@@ -33,7 +34,9 @@ it('rejects host calls after the owning turn has ended', async () => {
 it('dispatches crewden only for an enabled main PA and a current request', async () => {
   const args = { action: 'request', operation: 'chat.set_preferences', source_message_id: 'm1', request_key: 'k1', args: { target: 'c1', pinned: true } };
   const pa = fixture();
-  expect(pa.tools.find(t => t.name === 'crewden')?.description).toContain('describe');
+  const tool = pa.tools.find(t => t.name === 'crewden');
+  expect(tool?.description).toContain('describe');
+  expect(tool?.inputSchema).toEqual(crewdenTool.inputSchema);
   expect((await pa.call('crewden', args)).isError).toBe(true);
   (pa.turn.ownerRequestRefs as Set<string>).add('m1');
   expect((await pa.call('crewden', args)).isError).toBeFalsy();
