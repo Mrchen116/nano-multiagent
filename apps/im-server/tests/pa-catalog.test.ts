@@ -1,3 +1,5 @@
+import {TaskGraphService} from '../src/task-graphs.js';
+import * as taskReads from '../src/pa-task-queries.js';
 import {expect,it,vi} from 'vitest';
 import {createIdentity} from '../src/identity.js';
 import {personalFixture} from './personal-fixture.js';
@@ -17,6 +19,7 @@ import * as publication from '../src/pa-publication.js';
 
 function catalog(solo=false) {
  const f=personalFixture();
+ f.ctx.gateway.tasks=new TaskGraphService(f.db,f.ctx.messaging);
  f.db.exec("UPDATE users SET password_hash='fixture-auth' WHERE id='u1'");
  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'")
    .run('["crewden","agent_creation","agent_management","task_graph","node_management"]');
@@ -33,6 +36,7 @@ function catalog(solo=false) {
 // A generic rejection from another handler is not evidence of dispatch to this domain.
 it('routes every advertised query and request to its registered domain',async()=>{
  const routes=[
+   [vi.spyOn(taskReads,'queryOwnerTask'),'task.focus task.activity task.nodes task.runtime'],
    [vi.spyOn(account,'planAccountOperation'),'account.clear_avatar account.set_avatar account.update account.update_policies message.retry'],
    [vi.spyOn(account,'queryAccountOperation'),'account.policies account.profile message.retry_status'],
    [vi.spyOn(agent,'planAgentOperation'),'agent.delete agent.reconnect agent.restore_role agent.update agent.update_role pa.restore_role pa.update pa.update_role'],
@@ -91,7 +95,7 @@ it('withdraws old descriptions and rejects direct requests after loss of tool or
    UPDATE agent_profiles SET tool_allowlist_json='["crewden"]' WHERE agent_id='a'`);
  const after=await f.call({action:'describe'});
  for(const operation of Object.keys(before.operations)){
-   if(!/^(agent|node|desktop|team)\./.test(operation)&&!['account.update_policies','task.delete'].includes(operation))continue;
+   if(!/^(agent|node|desktop|team|task)\./.test(operation)&&!['account.update_policies','task.delete'].includes(operation))continue;
    expect(after.operations,operation).not.toHaveProperty([operation]);
    expect(after.queries).not.toContain(operation);
    await expect(f.call({action:'describe',operation})).rejects.toThrow('unavailable_operation');

@@ -1,3 +1,4 @@
+import {queryOwnerTask,taskQueries} from './pa-task-queries.js';
 import {soloGuide,planSolo,querySolo} from './pa-solo-operations.js';
 import {settingGuide,settingQueries,querySetting,planSetting} from './pa-settings-operations.js';
 import {planPublication} from './pa-publication.js';
@@ -136,14 +137,20 @@ export class PaOperations {
       if(!owner.is_company_admin)delete operations['account.update_policies'];
       if(!tools.includes('node_management'))for(const key of Object.keys(operations))if(key.startsWith('node.')||key.startsWith('desktop.')||key.startsWith('solo.'))delete operations[key];
       if(!tools.includes('agent_management'))for(const key of Object.keys(operations))if(key.startsWith('agent.'))delete operations[key];
+      if(tools.includes('task_graph'))Object.assign(operations,taskQueries);
       if(tools.includes('task_graph'))operations['task.delete']='For private or shared tasks use this operation with graph_id, optional node_id, base_revision. The owner can delegate deletion of their own task in a writable chat even if the PA did not create it. Owner card and shared disclosure review are automatic.';
       if(tools.includes('agent_creation')){
         operations['agent.create']=createAgentGuide;
       }
       if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
-      return {operations:operation?{[operation]:operations[operation]}:operations,queries:['account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
+      return {operations:operation?{[operation]:operations[operation]}:operations,queries:[...Object.keys(taskQueries),'account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,"desktop.status",...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
     }
     if(input.action==='query'){
+      if(Object.hasOwn(taskQueries,operation)){
+        const result=await queryOwnerTask(this.pa,b,owner,operation,args);
+        this.actor(b,input.lifecycle_revision);
+        return result;
+      }
       if(operation==='solo.devices'||operation==='solo.hosting'){
         requirePaTool(this.pa,b,'node_management');
         return querySolo(this.ctx,owner,operation,args);
