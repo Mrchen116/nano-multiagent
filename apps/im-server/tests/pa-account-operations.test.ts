@@ -52,6 +52,7 @@ it('binds policy changes to a snapshot and current administrator eligibility',as
   const before=await f.read('account.policies');
   const proposal=await f.ask('account.update_policies',{retention_days:45});
   expect(proposal.status).toBe('pending');
+  expect(f.ops.view(f.owner,proposal.operation_ref).details).toEqual([{label:'保留天数',value:`${before.retention_days} → 45`}]);
   expect(await f.read('account.policies')).toEqual(before);
   f.db.prepare('UPDATE settings_policies SET max_turn_per_run=999').run();
   expect((await f.decide(proposal.operation_ref)).status).toBe('stale');

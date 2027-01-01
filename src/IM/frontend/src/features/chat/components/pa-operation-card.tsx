@@ -89,6 +89,8 @@ export function OperationCard({ message, operation, readOnly }: {
           ? <OperationResult id={card.result_conversation_id} allowed={allowed} action={card.action} />
           : null}>
       {card.summary && <p className="mt-3 mb-0">{card.summary}</p>}
+      {canDecide && status === "needs_owner" && card.settings_url && !busy &&
+        <Link className="im-btn mt-3" to={card.settings_url}>{t("pa.operation.settings")}</Link>}
       {allowed && card.action.startsWith("desktop.") && <DesktopOperation card={card}
         ready={canDecide && status === "needs_owner" && !busy}
         updated={receipt => {

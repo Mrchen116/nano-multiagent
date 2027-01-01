@@ -107,7 +107,11 @@ export async function queryWorkInterrupt(ctx:ImContext,owner:User,operationId:st
     if (!row.result_json && (current.status==='unavailable' || current.node_id!==row.node_id || current.lifecycle_revision!==row.lifecycle_revision ||
         ctx.gateway.nodes.get(row.node_id)?.node_epoch!==node_epoch)) {
       targets.push({agent_id:row.agent_id,session_id,turn_id,status:'pending'});
-    } else targets.push(await submit(ctx,owner,row,true));
+    } else {
+      const outcome=await submit(ctx,owner,row,true);
+      // A finished Work turn proves it ended, not that our interruption caused it.
+      targets.push(outcome.status==='pending' && current.status==='ended' ? {...outcome,status:'ended'} : outcome);
+    }
   }
   return result(targets,names);
 }

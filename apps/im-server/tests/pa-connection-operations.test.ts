@@ -151,8 +151,8 @@ it('requires a protected owner login instead of changing the identity or echoing
   const f=setup();
   await expect(f.request('channels.connect',{agent_id:'a',provider:'wechat',bot_token:'forbidden'})).rejects.toBeDefined();
   const card=await f.request('channels.connect',{agent_id:'a',provider:'wechat'});
-  expect(card.status).toBe('pending');
-  expect((await f.approve(card)).status).toBe('needs_owner');
+  expect(card.status).toBe('needs_owner');
+  await expect(f.approve(card)).rejects.toMatchObject({statusCode:409});
   expect((await f.status(card.operation_ref)).result.settings_url).toContain('view=channels');
   f.db.prepare(`INSERT INTO agent_channels VALUES('chan','o1','a','n','wechat',1,?,'fingerprint',1,'{}',?,'k',1,3,datetime('now'),datetime('now'))`)
     .run(JSON.stringify({bot_id:'wx-1234',owner_user_id:'wx-private-owner',base_url:'https://localhost'}), '{"private":"sensitive"}');
@@ -174,8 +174,8 @@ it('keeps Gmail OAuth with the owner and checks the fresh grant and runtime repo
   f.db.prepare("INSERT INTO agent_event_sources(source_id,owner_id,agent_id,node_id,source_type,display_name,enabled,config_json,created_at,updated_at) VALUES('gmail','o1','a','n','gmail','Mail',1,'{}',datetime('now'),datetime('now'))").run();
   const args={agent_id:'a',source_id:'gmail',expected_revision:1};
   const card=await f.request('events.authorize',args);
-  expect(card.status).toBe('pending');
-  expect((await f.approve(card)).status).toBe('needs_owner');
+  expect(card.status).toBe('needs_owner');
+  await expect(f.approve(card)).rejects.toMatchObject({statusCode:409});
   const pending=await f.status(card.operation_ref);
   expect(pending.result.settings_url).toContain('?view=events&source_id=gmail');
   expect(JSON.stringify(pending)).not.toContain('oauth_token');
@@ -207,10 +207,13 @@ it('keeps webhook token rotation in the authenticated settings flow and observes
   const created=f.events.create(profile,{source_type:'webhook',display_name:'Hooks',config:{}});
   const args={agent_id:'a',source_id:created.source.source_id,expected_revision:1};
   const pending=await f.request('events.rotate',args);
-  expect((await f.approve(pending)).status).toBe('needs_owner');
+  expect(pending.status).toBe('needs_owner');
   const before=await f.status(pending.operation_ref);
   expect(before.status).toBe('needs_owner');
   const rotated=f.events.rotateWebhookToken(profile,args.source_id);
+  const updated=new PaOperations(f.service).view(f.ctx.identity.user('u1')!,pending.operation_ref);
+  expect(updated).toMatchObject({status:'completed',actions:[],expires_at:null});
+  expect(updated.settings_url).toBeUndefined();
   const done=await f.status(pending.operation_ref);
   expect(done.status).toBe('completed');
   const visible=JSON.stringify([before,done,await f.query('events.list',{agent_id:'a'})]);
@@ -266,8 +269,8 @@ it('waits for owner renewal and a new connected report on the original channel i
     connection_state:rev===3?'failed':'connected',status_code:rev===3?'wechat_token_revoked':'connected'});
   report(3);
   const card=await f.request('channels.authorize',{agent_id:'a',channel_id:'chan',expected_revision:3});
-  expect(card.status).toBe('pending');
-  expect((await f.approve(card)).status).toBe('needs_owner');
+  expect(card.status).toBe('needs_owner');
+  await expect(f.approve(card)).rejects.toMatchObject({statusCode:409});
   expect((await f.status(card.operation_ref)).status).toBe('needs_owner');
   f.db.exec('UPDATE agent_channels SET credential_revision=2,channel_revision=4');
   expect((await f.status(card.operation_ref)).status).toBe('needs_owner');
@@ -275,5 +278,21 @@ it('waits for owner renewal and a new connected report on the original channel i
   const receipt=await f.status(card.operation_ref);
   expect(receipt.status).toBe('completed');
   expect(JSON.stringify([card,receipt])).not.toMatch(/sensitive|wx-private-owner/);
+  expect(f.sent).toEqual([]);
+});
+
+it.each(['cancel','expire'])('provides only a time-limited settings handoff for a new channel: %s',async end=>{
+  const f=setup(),ops=new PaOperations(f.service),user=f.ctx.identity.user('u1')!;
+  const op=await f.request('channels.connect',{agent_id:'a',provider:'wechat'});
+  const card=ops.view(user,op.operation_ref);
+  expect(card).toMatchObject({status:'needs_owner',actions:['cancel'],settings_url:'/settings/agents/a?view=channels'});
+  expect(Date.parse(card.expires_at!)).toBeGreaterThan(Date.now());
+  if(end==='cancel')await ops.decide(user,op.operation_ref,{revision:card.revision,decision:'cancel'});
+  else f.db.exec('UPDATE pa_delegated_operations SET expires_at=1');
+  const done=ops.view(user,op.operation_ref);
+  expect(done).toMatchObject({status:end==='cancel'?'cancelled':'expired',actions:[]});
+  expect(done.settings_url).toBeUndefined();
+  expect((await f.status(op.operation_ref)).result).toEqual(expect.objectContaining({status:done.status}));
+  expect(f.db.prepare('SELECT 1 FROM agent_channels').get()).toBeUndefined();
   expect(f.sent).toEqual([]);
 });

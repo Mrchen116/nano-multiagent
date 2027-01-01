@@ -64,6 +64,13 @@ struct ChatPAOperationCard: View {
                 } else if failedRevision == card.revision {
                     ErrorNotice(message: L("尚未收到决定回执，请核对最新状态。", "No receipt yet. Check the current status."))
                 }
+                if status == "needs_owner", writable, checked, busy == nil,
+                   let path = card.settings_url, path.hasPrefix("/settings/agents/"),
+                   let url = InAppIMLinkResolver.resolveOpenURL(path, origin: chat.client.baseURL) {
+                    Link(L("前往设置", "Open settings"), destination: url)
+                        .buttonStyle(.crewdenPrimaryFull)
+                        .accessibilityIdentifier("pa.operation.settings")
+                }
                 ForEach(card.decisions(at: timeline.date, writable: writable && checked), id: \.self) { decision in
                     Button(busy == decision ? L("处理中…", "Processing…") : label(decision)) {
                         Task { await submit(decision) }

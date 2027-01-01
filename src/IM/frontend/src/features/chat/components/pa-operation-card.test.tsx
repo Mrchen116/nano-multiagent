@@ -106,3 +106,15 @@ it.each(["chat.delete","chat.leave"])("does not offer obsolete navigation after 
   expect(screen.queryByRole("link")).toBeNull();
   expect(screen.queryByText("查看群成员")).toBeNull();
 });
+
+it("opens the verified settings target without a redundant approval and hides it on read-only copies",async()=>{
+  const handoff:PaOperationCard={...card,status:"needs_owner",action:"channels.connect",title:"接入新渠道",
+    settings_url:"/settings/agents/agent-a?view=channels",actions:["cancel"]};
+  fetcher.mockResolvedValueOnce(Response.json(handoff));
+  const original=mount(handoff);
+  expect(await screen.findByRole("link",{name:"前往设置"})).toHaveAttribute("href",handoff.settings_url);
+  expect(screen.queryByText("确认创建助手")).toBeNull();
+  original.unmount();
+  mount(handoff,{readOnly:true});
+  expect(screen.queryByRole("link",{name:"前往设置"})).toBeNull();
+});

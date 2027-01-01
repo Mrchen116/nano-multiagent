@@ -134,7 +134,7 @@ export function planAccountOperation(ctx:ImContext,owner:User,operation:string,a
     const keys=Object.keys(args) as (keyof typeof current)[];
     const details=keys.map(key=>({label:policyNames[key],value:`${current[key]} → ${parsed.data[key]}`}));
     return {title:'修改团队系统策略',summary:ctx.identity.teamSettings().name+' · '+details.map(d=>d.label+' '+d.value).join('，'),
-      requiresConfirmation:true,confirm_label:'确认保存策略',details:[],snapshot:{current,next:parsed.data,team:ctx.identity.teamSettings().name},
+      requiresConfirmation:true,confirm_label:'确认保存策略',details,snapshot:{current,next:parsed.data,team:ctx.identity.teamSettings().name},
       impact:'将更新全团队的策略存档。实际模型、配额与数据留存仍由各服务的配置决定。',
       executeAsync:async revalidate=>{
         const fresh=revalidate();

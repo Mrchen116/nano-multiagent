@@ -16,6 +16,7 @@ struct ChatPAOperation: Codable, Sendable, IMHTTPReply {
     let actions: [Decision]
     let result_conversation_id: String?
     let confirm_label: String?
+    let settings_url: String?
 
     func newer(_ candidate: ChatPAOperation?) -> ChatPAOperation {
         guard let candidate, candidate.operation_ref == operation_ref, candidate.revision > revision else { return self }

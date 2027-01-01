@@ -29,6 +29,7 @@ export interface OperationPlan {
   confirm_label?:string;
   requiresConfirmation:boolean;
   reviewAfterDecision?:boolean;
+  ownerStep?:{settings_url:string; revision?:number; credential_revision?:number};
   snapshot:unknown;
   execute?:()=>Row;
   executeAsync?:(revalidate:()=>User)=>Promise<Row>;
@@ -111,7 +112,9 @@ export class PaOperations {
     const current=this.actor(b,row.lifecycle_revision);
 
     if(row.operation.startsWith('desktop.'))requirePaTool(this.pa,b,'node_management');
-    return {b,row:this.adminReceipt(row,current,viewOnly)};
+    const live=row.status==='needs_owner' && row.result_json && Object.hasOwn(connectionOperationGuide,row.operation)
+      ?this.connectionReceipt(current,b,row,JSON.parse(row.result_json)):row;
+    return {b,row:this.adminReceipt(live,current,viewOnly)};
   }
 
   view(user:User,id:string):PaOperationCard {
@@ -241,23 +244,25 @@ export class PaOperations {
     this.assertSource(b,input.source_message_id);
     if(guard!==this.pa.authorizationGuard(b))fail(409,'owner_instruction_changed');
     if(lookup())return this.handle(b,input);
-    const handoff=operation.startsWith('desktop.');
+    const step=plan.ownerStep;
+    const handoff=!!step || operation.startsWith('desktop.');
     const pending=plan.requiresConfirmation||handoff;
     const card=paOperationCard.parse({
       operation_ref:id,revision:1,action:operation,title:plan.title,summary:plan.summary,
-      impact:plan.impact,details:plan.details,confirm_label:plan.confirm_label,
+      impact:plan.impact,details:plan.details,confirm_label:plan.confirm_label,settings_url:step?.settings_url,
       status:handoff?'needs_owner':pending?'pending':'running',actions:handoff?['cancel']:pending?['confirm','cancel']:[],
       expires_at:pending?new Date(Date.now()+30*60*1000).toISOString():null,
     });
     const msg=this.ctx.messaging;
     const dispatch=transaction(this.db,()=>{
       const message=pending?msg.records.insert(b.conversation_id,msg.agentUser(b.agent_id).id,'agent',
-        handoff?'电脑操作进度':'操作确认',[],null,'completed',{publish:false}):undefined;
+        step?'需要你处理':handoff?'电脑操作进度':'操作确认',[],null,'completed',{publish:false}):undefined;
       this.db.prepare(`INSERT INTO pa_delegated_operations(id,binding_id,source_id,request_key,operation,
-        owner_guard,lifecycle_revision,node_epoch,args_json,snapshot_json,message_id,status,card_json,expires_at,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,input.source_message_id,input.request_key,operation,
+        owner_guard,lifecycle_revision,node_epoch,args_json,snapshot_json,message_id,status,card_json,expires_at,created_at,result_json)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,input.source_message_id,input.request_key,operation,
         guard,lifecycle(this.db,b.agent_id).revision,b.node_epoch,frozen,sortedJsonUtf8(plan.snapshot),
-        message?.id??null,card.status,JSON.stringify(card),card.expires_at,now());
+        message?.id??null,card.status,JSON.stringify(card),card.expires_at,now(),
+        step?JSON.stringify({...step,status:'needs_owner',impact:plan.impact}):null);
       if(!message)return;
       const hydrated=msg.message(message.id);
       return {hydrated,frame:msg.records.chatEvent(b.conversation_id,message.id,{type:'message.completed',data:hydrated},'completed',false)};
@@ -265,6 +270,13 @@ export class PaOperations {
     if(dispatch){msg.publishMessages([dispatch.hydrated],{deferDelivery:true});msg.publishCommitted(dispatch.frame);}
     const row=this.record(b,id);
     return projection(pending?row:await this.run(b,row,plan));
+  }
+
+  private connectionReceipt(owner:User,b:Row,row:Row,result:Row) {
+    const current=readConnectionReceipt(this.pa,b,owner,row,result);
+    const status=current.status==='pending'?'unknown':current.status;
+    return status===row.status && current.impact===result.impact ? row
+      : this.update(row,{status,impact:current.impact},current);
   }
 
   private async receipt(owner:User,b:Row,row:Row) {
@@ -283,10 +295,7 @@ export class PaOperations {
     }
     if(row.operation.startsWith('node.')||row.operation.startsWith('solo.'))requirePaTool(this.pa,b,'node_management');
     if(Object.hasOwn(connectionOperationGuide,row.operation)&&result&&['unknown','needs_owner'].includes(row.status)){
-      const current=await readConnectionReceipt(this.pa,b,owner,row,result);
-      this.actor(b,row.lifecycle_revision);
-      const status=current.status==='pending'?'unknown':current.status;
-      if(status!==row.status||current.impact!==result.impact)return projection(this.update(row,{status,impact:current.impact},current));
+      return projection(this.connectionReceipt(owner,b,row,result));
     }
     if(row.operation.startsWith('chat.'))assertChatReceiptAccess(this.ctx,owner,row.operation,JSON.parse(row.args_json),result,allowed);
     if(row.operation==='chat.create_group'&&row.status==='unknown'){
@@ -367,6 +376,11 @@ export class PaOperations {
       change={...change,summary:member.display_name+' · @'+member.username+' · '+name,
         impact:'成员状态或管理条件已变化，本次未执行。请到团队成员页核对最新状态。'};
     }
+    if(row.status==='needs_owner' && change.status && change.status!=='needs_owner'){
+      change={...change,actions:[],expires_at:null,settings_url:undefined};
+      if(!result && row.result_json && Object.hasOwn(connectionOperationGuide,row.operation))
+        result={status:change.status,impact:change.impact};
+    }
     const card=paOperationCard.parse({...JSON.parse(row.card_json),...change,revision:row.revision+1});
     const saved=this.db.prepare(`UPDATE pa_delegated_operations SET revision=?,status=?,card_json=?,result_json=COALESCE(?,result_json)
       WHERE id=? AND revision=? RETURNING *`).get(card.revision,card.status,JSON.stringify(card),result?JSON.stringify(result):null,row.id,row.revision);
@@ -381,7 +395,8 @@ export class PaOperations {
   private async advance(b:Row,row:Row,decision:Decision) {
     const card:PaOperationCard=JSON.parse(row.card_json);
     if(!card.actions.includes(decision))fail(409,'operation_decision_unavailable');
-    if(decision==='cancel')return this.update(row,{status:'cancelled',actions:[],impact:'已取消，本次操作未执行。'});
+    if(decision==='cancel')return this.update(row,{status:'cancelled',actions:[],impact:card.settings_url
+      ?'已停止跟进。你在设置中完成的操作不受影响。':'已取消，本次操作未执行。'});
     this.assertSource(b,row.source_id);
     if(row.node_epoch!==b.node_epoch||this.pa.authorizationGuard(b)!==row.owner_guard)
       return this.update(row,{status:'stale',actions:[],impact:'原计划已失效，请重新核对目标与范围。'});

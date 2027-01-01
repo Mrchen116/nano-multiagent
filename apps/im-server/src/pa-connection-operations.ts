@@ -217,10 +217,9 @@ function eventPlan(pa: PersonalAgents,owner: User,operation: string,args: Row): 
     requireSettingsNodeOnline(pa.ctx,profile);
     return {
       title:'轮换推送令牌',summary:profile.display_name + ' · ' + source.display_name,details:[],
-      impact:'旧令牌将失效，推送方需改用新令牌。新令牌仅本人可领取。', requiresConfirmation:true,
+      impact:'请在事件源设置中轮换并领取新令牌。旧令牌会失效，推送方需更新配置。不要把令牌发进聊天。', requiresConfirmation:false,
       snapshot:{ node_id:profile.node_id, revision:source.source_revision, marker:webhookRevision(pa,source.source_id) },
-      execute:()=>({ status:'needs_owner',impact:'请本人在事件源设置中轮换并领取一次性令牌。不要发进聊天。',
-        settings_url:'/settings/agents/'+encodeURIComponent(profile.agent_id)+'?view=events&source_id='+encodeURIComponent(source.source_id) }),
+      ownerStep:{settings_url:'/settings/agents/'+encodeURIComponent(profile.agent_id)+'?view=events&source_id='+encodeURIComponent(source.source_id)},
     };
   }
   const pause = operation === 'events.pause', remove = operation === 'events.remove';
@@ -230,6 +229,11 @@ function eventPlan(pa: PersonalAgents,owner: User,operation: string,args: Row): 
   if (!pause) requireSettingsNodeOnline(pa.ctx,profile);
   const snapshot = { node_id:profile.node_id, source_id:source.source_id, revision:source.source_revision, secret_revision:source.secret_revision };
   const details = [{label:'来源类型',value:String(source.source_type)}];
+  if (authorize) return {
+    title:'授权 Gmail', summary:profile.display_name+' · '+source.display_name, details, snapshot, requiresConfirmation:false,
+    impact:'请在事件源设置中登录 Gmail 并授权。授权后会启用此邮箱的事件接收。',
+    ownerStep:{revision:source.source_revision,settings_url:'/settings/agents/'+encodeURIComponent(profile.agent_id)+'?view=events&source_id='+encodeURIComponent(source.source_id)},
+  };
   if (enable && source.source_type==='local_plugin') {
     details.push({label:'原启动命令',value:String(source.config.command)},
       {label:'原启动参数',value:JSON.stringify(source.config.args ?? [])},
@@ -237,7 +241,6 @@ function eventPlan(pa: PersonalAgents,owner: User,operation: string,args: Row): 
   }
   const [title,impact] = pause ? ['暂停监听','暂停期间可能漏收事件。']
     : enable ? ['恢复监听','按原有设置重新接收事件。']
-    : authorize ? ['授权 Gmail','本人登录后将启用此邮箱的事件接收。']
     : remove ? ['删除监听','删除此来源及其配置，停止接收新事件。']
     : ['重试监听','使用现有配置重试。'];
   return {
@@ -247,8 +250,6 @@ function eventPlan(pa: PersonalAgents,owner: User,operation: string,args: Row): 
       const current = listeners(pa,revalidate(),args.agent_id);
       if (current.profile.node_id !== snapshot.node_id || !current.sources.some(s=>s.source_id===source.source_id && s.source_revision===source.source_revision)) fail(409,'event_source_revision_conflict');
       if (!pause) requireSettingsNodeOnline(pa.ctx,current.profile);
-      if (authorize) return { status:'needs_owner', revision:source.source_revision, impact:'请在事件源设置中登录 Gmail 并授权。',
-        settings_url:'/settings/agents/'+encodeURIComponent(profile.agent_id)+'?view=events&source_id='+encodeURIComponent(source.source_id) };
       if (pause || enable) {
         const {source:updated} = await service.update(current.profile,source.source_id,{enabled:enable,expected_revision:source.source_revision});
         const webhook = source.source_type==='webhook';
@@ -280,8 +281,7 @@ function channelPlan(pa: PersonalAgents,owner: User,operation: string,args: Row)
     return {
       title:'接入新渠道',summary:profile.display_name + ' · ' + (args.provider==='wechat'?'微信':'飞书'),
       impact:'接入后可通过该渠道收发消息。请本人在外部连接中完成登录。', details:[{label:'电脑',value:profile.node_id!}],
-      requiresConfirmation:true,snapshot:{node_id:profile.node_id,provider:args.provider,scope:profile.collaboration_scope},
-      execute:()=>({status:'needs_owner',settings_url,impact:args.provider==='wechat'?'请在外部连接中扫码登录微信。':'请在外部连接中安全填写飞书应用信息。'}),
+      requiresConfirmation:false,ownerStep:{settings_url},snapshot:{node_id:profile.node_id,provider:args.provider,scope:profile.collaboration_scope},
     };
   }
   const retry = operation === 'channels.retry_removal', enable = operation === 'channels.set_enabled';
@@ -298,18 +298,21 @@ function channelPlan(pa: PersonalAgents,owner: User,operation: string,args: Row)
     fingerprint:identity?.provider_identity_fingerprint, identity_revision:identity?.provider_identity_revision,
     previous:reconnect ? identity?.runtime_incarnation : null };
   const label = c.provider==='wechat'?'微信':'飞书';
-  const title = authorize?'重新授权':reconnect?'重连':retry?'重试清理':enable?(args.enabled?'启用':'停用'):'移除';
+  if (authorize) return {
+    title:'重新授权'+label,summary:profile.display_name+' · '+label,details:[{label:'目标',value:c.channel_id}],
+    impact:'请本人在外部连接设置中重新提交凭据或扫码登录。', snapshot, requiresConfirmation:false,
+    ownerStep:{settings_url,revision:c.channel_revision,credential_revision:c.credential_revision},
+  };
+  const title = reconnect?'重连':retry?'重试清理':enable?(args.enabled?'启用':'停用'):'移除';
   return {
     title:title + label,summary:profile.display_name+' · '+label,
     details:[{label:'目标',value:c.channel_id}],
-    impact:authorize?'请本人在设置中重新提交凭据或扫码登录。':reconnect?'只重连原账号，不发送测试消息。':enable && args.enabled?'恢复原渠道收发。':'停止该连接的收发，保留历史聊天。',
+    impact:reconnect?'只重连原账号，不发送测试消息。':enable && args.enabled?'恢复原渠道收发。':'停止该连接的收发，保留历史聊天。',
     snapshot,requiresConfirmation:!reconnect,
     execute:()=>{
       const current = agentProfile(pa,owner,args.agent_id);
       if (current.node_id !== snapshot.node_id || current.collaboration_scope !== snapshot.scope) fail(409,'channel_scope_changed');
       requireSettingsNodeOnline(pa.ctx,current);
-      if (authorize) return { status:'needs_owner',revision:c.channel_revision,credential_revision:c.credential_revision,settings_url,
-        impact:'请本人在外部连接设置中完成授权，随后核实连接结果。' };
       if (reconnect) {
         const target = service.reconnect(owner.owner_id,args.agent_id,c.channel_id);
         if (target.channel_revision !== args.expected_revision || target.node_id !== profile.node_id) fail(409,'channel_revision_conflict');
@@ -344,7 +347,7 @@ export async function planConnectionOperation(pa:PersonalAgents,b:Row,owner:User
 const stale = {status:'stale',impact:'原目标或配置已变更，请重新核实。'};
 
 /** Verify the original target and actual node outcome without resubmitting the command. */
-export async function readConnectionReceipt(pa:PersonalAgents,b:Row,owner:User,row:Row,result:Row):Promise<Row> {
+export function readConnectionReceipt(pa:PersonalAgents,b:Row,owner:User,row:Row,result:Row):Row {
   const args = JSON.parse(row.args_json), snapshot = JSON.parse(row.snapshot_json);
   const operation = row.operation;
   if (operation.startsWith('node.')) {

@@ -3025,6 +3025,7 @@
       "pending": "Awaiting confirmation",
       "running": "In progress",
       "completed": "Completed",
+      "settings": "Open settings",
       "needs_owner": "Action needed",
       "unknown": "Awaiting verification",
       "stopped": "Further steps stopped",

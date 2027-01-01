@@ -44,7 +44,7 @@ export function planSolo(ctx:ImContext,owner:User,op:string,args:Row):OperationP
     const target=ctx.identity.listSoloDevices(owner).items.find(d=>ref(d.device_id)===args.device_id);
     if(!target?.revocable)fail(403,'device_unavailable');
     const session=target.kind==='client_session';
-    const epoch=session?null:one(ctx.db,'SELECT node_epoch FROM node_binding_state WHERE node_id=?',args.device_id.slice(5))?.node_epoch;
+    const epoch=session?null:one(ctx.db,'SELECT node_epoch FROM node_binding_state WHERE node_id=? AND owner_id=?',args.device_id.slice(5),owner.owner_id)?.node_epoch;
     return {title:'撤销配对设备',summary:target.name,requiresConfirmation:true,confirm_label:'确认撤销',
       impact:session?'该设备会被登出，需重新配对才能继续使用。':'将断开这台电脑，依赖它的助手和任务可能中断。重新连接需要再次配对。',
       details:[{label:'设备',value:target.subtitle??target.kind},{label:'设备标识',value:args.device_id},

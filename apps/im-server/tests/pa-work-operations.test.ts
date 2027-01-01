@@ -155,3 +155,19 @@ it('binds a broad stop to a normal main turn and only checks its receipt on resp
   expect(call.mock.calls).toMatchObject([false,true].map(check_only=>['n','agent.work.cancel',
     {...targets[0],check_only,operation_id:operation_ref}]));
 });
+
+it('reports the original turn ended when an interrupt has no final receipt, without claiming it caused the end',async()=>{
+  const {ctx,owner,plan,targets,allowed}=setup();
+  const calls:unknown[]=[];
+  vi.spyOn(ctx.gateway,'request').mockImplementation(async(_node,_method,input)=>{
+    calls.push(input);
+    return {status:'pending'};
+  });
+  expect(await plan([targets[0]!]).executeAsync!(()=>owner)).toMatchObject({status:'unknown'});
+  ctx.gateway.work.append('n',{journal_id:'journal',from_seq:5,events:[
+    {seq:5,type:'turn_end',payload:{status:'completed'},event_id:'b3',root_agent_id:'b',session_id:'sb',turn_id:'1'},
+    {seq:6,type:'turn_start',payload:{origin:'inbox'},event_id:'b4',root_agent_id:'b',session_id:'sb',turn_id:'2'},
+  ]});
+  expect(await queryWorkInterrupt(ctx,owner,'op',allowed)).toMatchObject({targets:[{turn_id:'1',status:'ended'}]});
+  expect(calls).toMatchObject([{turn_id:'1',check_only:false},{turn_id:'1',check_only:true}]);
+});

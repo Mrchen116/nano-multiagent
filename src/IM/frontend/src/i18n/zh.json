@@ -3001,6 +3001,7 @@
       "pending": "待你确认",
       "running": "正在办理",
       "completed": "已完成",
+      "settings": "前往设置",
       "needs_owner": "需要你处理",
       "unknown": "等待核实",
       "stopped": "已停止后续步骤",

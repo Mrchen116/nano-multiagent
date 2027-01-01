@@ -8,6 +8,7 @@ export const paOperationCard = z.strictObject({
   impact:z.string(), details:field.array(),
   status:z.enum(['pending','running','completed','needs_owner','unknown','stopped','cancelled','expired','stale','failed']),
   expires_at:z.string().nullable(), actions:z.enum(['confirm','cancel']).array(),
+  settings_url:z.string().startsWith('/settings/agents/').optional(),
   result_conversation_id:id.nullish(),confirm_label:id.optional(),
 });
 export type PaOperationCard = z.infer<typeof paOperationCard>;
