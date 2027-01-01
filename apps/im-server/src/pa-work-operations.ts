@@ -8,7 +8,7 @@ import type {OperationPlan} from './pa-operations.js';
 
 type Allowed=(id:string)=>boolean;
 type Target={agent_id:string;session_id:string;turn_id:string};
-const effects='仅中断指定的主轮次，不暂停任务，不影响其他会话、排队输入和已派出的独立工作。已经发生的外部操作不会撤回。';
+const effects='仅针对指定主轮次，不暂缓任务，不取消其他会话、排队输入或独立工作。已发生的外部操作不会撤回。回执不能证明其他工作或输入的实际状态。';
 const labels={interrupted:'已中断',ended:'已结束',stale:'目标已变化',unavailable:'当前不可用',pending:'待核实',skipped:'未执行'};
 type Status=keyof typeof labels;
 type Outcome=Target & {status:Status};

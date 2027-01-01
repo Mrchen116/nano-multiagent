@@ -1634,6 +1634,16 @@ export class TaskGraphService {
     }
     return canActorAccess(this.db,user,'company:default') ? ['company:default'] : [];
   }
+  // A wait can point outside the graph's own chat. Return only links this PA can still follow.
+  private visibleWait(wait:Obj|undefined,user:string){
+    if(!this.personalRead||!wait?.source_message_ids?.length)return wait;
+    const {source_message_ids,...other}=wait;
+    const ids=source_message_ids.filter((id:string)=>{
+      const row=this.row('SELECT conversation_id FROM messages WHERE id=?',id);
+      return row&&this.chat(row.conversation_id,user);
+    });
+    return ids.length?{...other,source_message_ids:ids}:other;
+  }
   private projectNodeCard(d: Obj, n: Obj, user: string, actor: Obj, conversation = this.projection(d, user)): Obj {
     const path: Obj[] = [];
     for (let p = graphNode(d, n.container_id); p; p = graphNode(d, p.container_id)) {
@@ -1651,7 +1661,7 @@ export class TaskGraphService {
       description: n.description,
       result: n.result,
       ...(n.proposed_for_user_id ? { proposed_for_user_id: n.proposed_for_user_id } : {}),
-      wait: n.wait,
+      wait: this.visibleWait(n.wait,user),
       ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
       resume_request: n.resume_request,
       blocked_by_dag: Boolean(blockedByDag),
@@ -1822,8 +1832,7 @@ export class TaskGraphService {
         child_count: childCount,
       };
       // Prevent root-level wait/proposed_for_user_id spread from summary(d, n) leaking onto child nodes.
-      if (n.wait) item.wait = n.wait;
-      else delete item.wait;
+      if (!n.wait) delete item.wait;
       byKey.set(key, { item, isActive: ACTIVE_STATUSES.has(n.status) });
     };
 
@@ -2066,6 +2075,7 @@ export class TaskGraphService {
         provenance = n.provenance ?? {};
       const projectedNode = {
         ...n,
+        ...(n.wait?{wait:this.visibleWait(n.wait,user)}:{}),
         ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
         created_by:this.identity(n.created_by),assignee:this.identity(n.assignee),
         updated_by_actor:this.identity(n.updated_by_actor ?? n.created_by),
@@ -2115,7 +2125,7 @@ export class TaskGraphService {
     const breadcrumbs = [];
     for (let n: Obj | undefined = scope; n; n = nodes.get(n.container_id)) breadcrumbs.unshift(n);
     return {
-      ...summary(doc, undefined, liveRoot, ref => this.identity(ref)),
+      ...summary(projected, undefined, liveRoot, ref => this.identity(ref)),
       schema_version: 2,
       conversation: projected.conversation,
       root: nodes.get(doc.root_node_id),

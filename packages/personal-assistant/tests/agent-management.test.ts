@@ -292,7 +292,7 @@ it('round-trips nested chat, member, thread and operation references within the 
       operation_ref: 'operation-long-1000',
       result: {
         conversation_id: 'conversation-long-1000',
-        root_id: 'msg-long-1000',
+        root_id: 'msg-long-1000', fork_message_id: 'msg-fork-long-1000', in_thread_of: 'msg-thread-long-1000',
         channel_id: 'channel-long-1000', source_id: 'source-long-1000',
         operation_id: 'upgrade-long-1000', proposal_id: 'proposal-long-1000',
         participants: [{ type: 'user', id: 'user-long-1000' }, { type: 'agent', id: 'writer' }],

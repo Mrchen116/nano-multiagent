@@ -130,7 +130,7 @@ export class PaOperations {
         'work.history':'Inspect visible Work by agent_id, optional session_id, turn_id and numeric before cursor. Select a turn to see public outputs and tool statuses.',
         'work.stop':'Explicit broad stop. First query work.active_turns and pass exactly {agent_id,session_id,turn_id} from the selected turn. Never substitute a replacement. Also pauses tasks in other chats. Never use for a single-turn interruption.',
         'work.active_turns':'Find running main turns by optional agent_id. Select the current session_id and turn_id.',
-        'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause other tasks.'};
+        'work.interrupt_turn':'Stop precisely the requested main turn(s). Submit all targets in ONE call {targets:[{agent_id,session_id,turn_id}]}. Never split batches. Does not pause tasks. Report only verified outcomes. This receipt cannot tell whether a worker or queued input exists or what happened to it.'};
       const tools=JSON.parse(one(this.db,'SELECT tool_allowlist_json FROM agent_profiles WHERE agent_id=?',b.agent_id)!.tool_allowlist_json);
       // Both send identities are fixed Global PA tools. The original disclosure path checks scope.
       operations['message.send']='For a consequential commitment, new disclosure or forwarding a protected invitation. Pass {conversation_id,text,as_owner?,attachments?,invite_id?,in_thread_of?}. Use a known chat. The system appends the invitation. Requires review and an owner card.';

@@ -300,7 +300,7 @@ export class ToolReferences {
         return project ? this.userRef(agent, value) : this.resolveUserId(agent, value);
       case 'cursor': case 'next_cursor':
         return project ? this.reference(agent, 'cursor:crewden', value, 'p_') : this.resolve(agent, 'cursor:crewden', value);
-      case 'message_id': case 'source_message_id': case 'root_id':
+      case 'message_id': case 'source_message_id': case 'root_id': case 'fork_message_id': case 'in_thread_of': case 'source_message_ids':
         return project ? this.messageRef(agent, value) : this.resolveMessageId(agent, value);
       default: return value;
     }

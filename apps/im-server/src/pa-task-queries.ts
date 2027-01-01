@@ -5,10 +5,10 @@ import {requirePaTool} from './pa-operations.js';
 import {TaskGraphError} from './task-graphs.js';
 
 export const taskQueries={
-  'task.focus':'Read task dashboard sections and counts. Optional conversation_id, scope, section, limit, cursor, query.',
-  'task.activity':'Read recent task activity for conversation_id.',
+  'task.focus':'Read task dashboard sections and counts. Optional conversation_id, query, limit, scope (mine, all, or assignee with assignee_type user/agent and assignee_id). Use section (needs_you, stashed, active, goals, completed) with a cursor.',
+  'task.activity':'Read latest task cards associated with conversation_id, including cross-chat work. For historical changes read messages. updated_at is not a transition timestamp.',
   'task.nodes':'Read named task cards. Pass refs as comma-separated graph_id:node_id pairs.',
-  'task.runtime':'Check actual execution state for one task by graph_id and node_id. Unknown does not mean idle.',
+  'task.runtime':'Read the current assignee’s overall runtime state by graph_id and node_id. Report task status separately. Running may be unrelated work and never proves this task is executing. Unknown does not mean idle.',
 };
 
 /** Read task views with the same source policy as task_graph. Never accept an assignee from the model. */

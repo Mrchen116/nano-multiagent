@@ -51,3 +51,20 @@ it('checks the real task assignee and source again on return from the node',asyn
   service.updatePolicy('o1',{expected_revision:1,excluded_conversation_ids:['peer']});
   await expect(query('task.runtime',{graph_id:excluded.graph_id,node_id:'n1'})).rejects.toBeDefined();
 });
+
+it('filters cross-chat wait references without changing the original task or leaking through another view',async()=>{
+  const {tasks,ctx,user,agent,query,exclude,service,principal,args}=setup();
+  const privateRef=ctx.messaging.insertMessage('peer','u1','user','Private source').id;
+  const visible=ctx.messaging.insertMessage('chat','u1','user','Public source').id;
+  const {graph_id}=tasks.execute(user,'create',{conversation_id:'chat',title:'Waiting',mode:'dag',request_key:'wait',
+    status:'waiting',assignee:{type:'agent',id:'a'},wait:{asked_user_id:'u1',reason:'Feedback',source_message_ids:[privateRef,visible]}});
+  const binding=service.authority(principal,args);
+  exclude();
+  const allowed=(id:string)=>service.sourceAllowed(binding,id);
+  for(const view of [tasks.readPersonal(agent,user.id,'get',{graph_id},allowed),tasks.readPersonal(agent,user.id,'list',{},allowed),
+    await query('task.activity',{conversation_id:'chat'}),await query('task.focus',{scope:'all'}),await query('task.nodes',{refs:graph_id+':n1'})]){
+    expect(JSON.stringify(view)).toContain(visible);
+    expect(JSON.stringify(view)).not.toContain(privateRef);
+  }
+  expect(tasks.execute(user,'get',{graph_id,view:'all'}).nodes[0].wait.source_message_ids).toEqual([privateRef,visible]);
+});
