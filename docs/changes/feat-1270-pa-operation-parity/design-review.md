@@ -377,3 +377,37 @@ Round 9 的 R8-C1、R8-W1、R8-W2 已接受并关闭。复核第 104–105、239
 ### Recommendations
 
 无。
+
+## Round 12
+
+- reviewer: Codex 独立审查者 `/root/scope12`，新会话
+- target: `59f09615c610d34ba3ce9d9997aed86d22f47e0b`，集成基线 `origin/develop@2d16a620c`
+- review_mode: delta
+- mode_reason: 从 Round 11 受审版 `651b79630` 到本版，设计材料仅改动首文档、操作归类与验收、桌面 delta。用户排除纯客户端本地操作，需重查业务分界、模型发现和例外登记，未改原子业务接口、共享回执、原型或里程碑依赖。
+- retained_from: Round 11，保留其对 Round 10 全审及四项闭环的判断。比对两版原型、单项审批和按项恢复条款均未改动。
+- started_at: 2027-01-01T18:14:20+09:00
+- completed_at: 2027-01-01T18:15:44+09:00
+- duration: 84 s
+- Verdict: **Issues Found** · 0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- **作用对象。** 逐项比对 [S13a](spec.md#L247)、[设计表](design.md#L342) 和 [桌面 delta](specs/im/desktop-client.md#L5)。核对 `src/IM/frontend/src/desktop/desktop-api.ts:261,358,564,662` 与 `apps/desktop/src/generated_desktop_http.rs:13–30,43–46`，下载取消、桌面应用更新、代理及显示均可留在宿主。对照 `src/IM/frontend/src/i18n/index.ts:96–106` 和 `apps/im-server/src/pa-account-operations.ts:19,124`，本机界面语言不影响账号语言的代办资格。按安装作出的统计决定能影响受管 IM，仍由本人决定，见 [使用统计](../../specs/im/usage-telemetry.md#L47)。
+- **业务路径。** `apps/im-server/src/pa-connection-operations.ts:37,92`、`pa-chat-operations.ts:248`、`pa-desktop-operations.ts:11–27` 分别处理节点升级与状态、账号聊天偏好和受管桌面业务。客户端入口可共用，按业务对象保留既有权限和本人接手，无需新增跨端控制通道。桌面 delta 锚定 [desktop-client](../../specs/im/desktop-client.md)，ADDED 保留原导入、克隆及导出场景。直接在聊天说明本机入口或引导查阅帮助均符合约定。
+- **专项与验收。** [设计第 405–412、429–431、455、465 行](design.md#本次审查安排) 覆盖 M3 双主引擎真实输入、调用、结果，隔离原生桌面接续及跨端回读。应按 S13a 核对本机请求无代办、无卡、无成功误报，同时核对节点和群操作仍可办。未引入新的界面决定，原有 P1–P4 与录屏计划适用。现有 `scripts/contract-inventory/pa-coverage.ts:131–140` 尚为旧表，实施时须同步。本轮只审设计，未执行产品验收。
+
+### 历史问题闭环
+
+R10-C1、R10-C2、R10-W1、R10-W2 的 Author Resolutions 已在 Round 11 核实关闭。本次差异未涉及其受审条款与原型，保持 closed。Round 11 无遗留项。
+
+### Issues
+
+**R12-W1 · WARNING · [设计第 353 行](design.md#L353)将“按 H 登记例外”用作整列操作的共同谓语。** 按此登记会把可恢复职责改写、暂停单源监听、指定轮次中断及定时增改等一并排除出代办验收，与 S8、S9c 及设计第 86、217、237、241 行的 D/C 分类冲突。清单检查不能代替判断业务意图，见 `scripts/contract-inventory/pa-coverage.ts:159–170`。将这些业务保留按实际效果补项的要求，另起一句限定纯客户端本地设置按 H 登记，避免扩大用户例外。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+- R12-W1 accepted。已在设计「清单如何变成检查」把定时任务、消息操作等业务与纯客户端偏好拆句。仍按 S8 和 S9c 核对受托操作权限。
