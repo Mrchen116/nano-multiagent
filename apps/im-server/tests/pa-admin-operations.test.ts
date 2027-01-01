@@ -201,3 +201,15 @@ it('retires an invitation when the owner loses admin rights and never revives th
   await expect(f.confirm(operation_ref)).rejects.toMatchObject({statusCode:409});
   expect(f.db.prepare('SELECT count(*) n FROM pa_protected_invites').get()).toEqual({n:0});
 });
+
+it('retires the same pending admin card when the first request after demotion is PA cancellation',async()=>{
+  const f=fixture();
+  const {operation_ref}=await f.ask('team.invite',{max_uses:1,expires_in_hours:720,note:'Private draft'});
+  const source=f.ctx.messaging.insertMessage('chat','u1','user','请取消原邀请申请');
+  f.db.exec("UPDATE users SET is_company_admin=0 WHERE id='u1'");
+  await expect(f.service.handle(f.principal,'pa.operation',{...f.args,action:'cancel',
+    operation_ref,source_message_id:source.id})).rejects.toMatchObject({statusCode:403});
+  const card=f.operations.view(f.owner,operation_ref);
+  expect(card).toMatchObject({status:'stale',actions:[],details:[],summary:'团队管理'});
+  expect(JSON.stringify(card)).not.toContain('Private draft');
+});

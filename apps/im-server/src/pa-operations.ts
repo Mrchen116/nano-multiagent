@@ -220,7 +220,7 @@ export class PaOperations {
       if(input.action==='status')return this.receipt(owner,b,row);
       this.assertSource(b,input.source_message_id);
       if(row.source_id===input.source_message_id)fail(403,'new_owner_message_required');
-      return projection(await this.advance(b,row,input.action));
+      return projection(await this.advance(b,this.adminReceipt(row,owner,false),input.action));
     }
     if(input.action!=='request'||!input.request_key||!operation)fail(422,'invalid_operation_request');
     this.assertSource(b,input.source_message_id);
