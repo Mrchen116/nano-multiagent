@@ -2636,6 +2636,8 @@ describe("ChatWorkspacePage — integration", () => {
     const panel = await screen.findByRole("dialog", { name: "Read" });
     expect(panel.closest(".chat-pane-messages")).toBeNull();
     expect(panel).toHaveClass("overflow-y-auto");
+    expect(panel).toHaveClass("overflow-x-hidden");
+    expect(panel.querySelector(".grid-cols-1")).toHaveClass("grid", "grid-cols-1");
     expect(within(panel).getByText("Member 12")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
