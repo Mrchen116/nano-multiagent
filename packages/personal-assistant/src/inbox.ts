@@ -1307,7 +1307,7 @@ export class InboxStore {
       truncated,
       ...(truncated ? { hint: 'Call read_messages with this target for full thread history.' } : {}),
     } : undefined;
-    const messages = selected.map(fragment => {
+    const fragments = selected.map(fragment => {
       const row = this.db.prepare('SELECT * FROM inbox WHERE seq=?').get(fragment.seq) as unknown as Entry;
       const input = JSON.parse(row.payload) as RelayInput;
       const parts = this.parts(input, row.seq);
@@ -1383,6 +1383,24 @@ export class InboxStore {
         ...(inlineEmojis.length ? { emojis: inlineEmojis } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
+    // Keep delivery acknowledgements per fragment. Only a complete, contiguous owner
+    // message on this live page can count as one participant instruction.
+    const messages = [];
+    for (let i=0;i<fragments.length;i++) {
+      const firstPart=fragments[i]!;
+      if (personal && first?.metadata.personal_delivery==='participant' && 'sender' in firstPart && firstPart.sender.is_owner &&
+          firstPart.part===1 && firstPart.parts && i+firstPart.parts<=fragments.length) {
+        const count=firstPart.parts;
+        const group=selected.slice(i,i+count);
+        if (group.every((f,index)=>f.seq===group[0]!.seq && f.part===index)) {
+          const {partial,part,parts,...whole}=firstPart;
+          messages.push({...whole,content:fragments.slice(i,i+count).flatMap(m=>m.content??[])});
+          i+=count-1;
+          continue;
+        }
+      }
+      messages.push(firstPart);
+    }
     let next = selected.length ? offset + pending.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
     if (!tasksAvailable && (selected.length || continuation)) {
       // Branch the frozen cursor: skipped tasks stay ahead of later messages,

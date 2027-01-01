@@ -744,3 +744,24 @@ it('keeps the rest of a saved cut when permission failure hides its whole first 
     expect(store.read('alice','root','rest',{...args,cursor:String(text.next_cursor)}).messages).toMatchObject([{id:'only-task'}]);
   }finally{store.close();}
 });
+
+it('presents a complete owner caption and its images together, keeping split pages partial',()=>{
+  for(const count of [1,5]){
+    const store=new InboxStore(':memory:');
+    try{
+      const item=personalInput('owner','participant');
+      for(let i=0;i<count;i++)item.message.attachments.push({url:'/img/'+i,content_type:'image/png'});
+      store.receive(item,true);
+      const page=store.read('alice','main','read',{target:'owner-chat'}) as any;
+      if(count===1){
+        expect(page.messages).toHaveLength(1);
+        expect(page.messages[0]).toMatchObject({id:'owner',sender:{is_owner:true},
+          content:[{type:'text',text:'owner'},{type:'attachment',url:'/img/0'}]});
+        expect(page.messages[0]).not.toHaveProperty('partial');
+      }else{
+        expect(page.next_cursor).toBeTruthy();
+        expect(page.messages.every((m:any)=>m.partial===true)).toBe(true);
+      }
+    }finally{store.close();}
+  }
+});
