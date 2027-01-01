@@ -43,4 +43,9 @@ Web 和桌面共用设置界面，验证 1440×900、1280×850、390×844、360�
 - `packages/dsh-integration/tests/native-effort-recovery.test.ts` 通过公开配置挂载真实原生运行时，核对出站和终态。用例最初混合五次启动和在线修改，繁忙时达到测试时限。分开冷恢复与在线编辑后，一次查询在回合已接受但还没结束时超时。改为提交前监听该会话的 `turn/end`，再核对输入的完成回执。没有放宽原用例的 30 秒时限。与 Node 恢复测试共 9 项通过。
 - `packages/dsh-integration/tests/deepseek-official.test.ts` 观察原会话与分支的实际请求、密钥及回滚。另有 `dreaming-runtime.test.ts`、`input-reconciliation.test.ts` 的独立维护路由和重复恢复校验。最后的 Node、IM、PA 和随包帮助回归为 10 文件 103 项通过。第一组 DSH 21 文件 101 项通过，热更新增量 6 文件 30 项通过。这些测试集合有重叠。
 - `pnpm build`、`pnpm typecheck`、evals、客户端生成契约、iOS 运行时、公开目录同步、契约盘点及关键 IM 客户端联调通过，54 个实际请求均已挂载。Python 非 E2E 分组 985 和 22 项通过。最后的提示增量重新构建 Node 与 Web，并验明公开错误仍使用既有文本字段。
-- iOS 模拟器执行常规 XCTest 532 项，真机文件保护跳过 1 项，其余通过。Swift Testing 13 组 134 项通过。最后提示文案增量经 Swift 源文件解析和独立提取生产错误格式化方法中英文运行验证。模拟器整套结果对应这次文案调整之前的版本。分平台完整结果以该次提交的 CI 为准。
+- iOS 模拟器执行常规 XCTest 532 项，真机文件保护跳过 1 项，其余通过。Swift Testing 13 组 134 项通过。最后提示文案增量经 Swift 源文件解析和独立提取生产错误格式化方法中英文运行验证。整套结果对应这次文案调整之前的版本，之后在 `65d1d210d` 重新构建 iOS，模拟器的 19 项模型服务测试全部通过。
+
+
+## 远端架构检查
+
+[65d1d210d 的检查记录](https://github.com/Mrchen116/nano-multiagent/actions/runs/53147716964/job/164579846823)中，`test_product_owns_no_runtime_internals` 报出 DSH 接入层直接导入了 `@nano/product-contracts/configuration`。早先本地的 22 项检查发生在提取公共默认档位函数之前。按该提交重放，结果为 1 项失败。修正时只在现有共享包根入口导出同一个函数，接入层改由该入口导入。未改白名单、测试门槛或默认档位规则。核验两种导出严格相等。对修正后的树重建相关两包，重跑完整原失败分组 22 项和直接相关的恢复用例 9 项，均通过。

@@ -3,8 +3,8 @@
 ## 第二次复检
 
 - executed_base 和 effective_base 均为 `2d16a620c7abfa790f287943cb28724518efacfb`。补充设计和 R9 评审基于 `05736070b`，独立评审 `r9design` 通过。
-- validated_at 与 effective_through 为 `a586c5af91520bf61b054dbd6c9487983bb5ca4b`。后续仅归集审查材料。当前裁决为 Approved。复现、处理与平台边界详见[第二次复检与回归](M2/evidence/recheck.md)。下文的早期裁决按当时版本留档。
-- 代码审查 `recheck_code` 用 patch、closure、corrected-delta。首次在 `6b628fa73` 发现服务在线收窄未校验活会话，Changes Requested。`bddee6045` 补验通过回滚、在线删除临时选档和表单行标识，仍发现旧默认值同时失效时后续请求失败，Changes Requested。`54f527b78` 核对隐式默认、明确指定档位的保护及长期契约，Approved、aligned。`a586c5af9` 将模型被占用与档位被占用的提示拆开，独立以四个助手实调两种保存方式，仅列出需要调整的两名助手，未触发试答，Approved、aligned。
+- validated_at 与 effective_through 为 `890630205d713d3cd8c60e8abe010ec40e134321`。后续仅归集审查材料。当前裁决为 Approved。复现、处理与平台边界详见[第二次复检与回归](M2/evidence/recheck.md)。下文的早期裁决按当时版本留档。
+- 代码审查 `recheck_code` 用 patch、closure、corrected-delta。首次在 `6b628fa73` 发现服务在线收窄未校验活会话，Changes Requested。`bddee6045` 补验通过回滚、在线删除临时选档和表单行标识，仍发现旧默认值同时失效时后续请求失败，Changes Requested。`54f527b78` 核对隐式默认、明确指定档位的保护及长期契约，Approved、aligned。`a586c5af9` 将模型被占用与档位被占用的提示拆开，独立以四个助手实调两种保存方式，仅列出需要调整的两名助手，未触发试答，Approved、aligned。远端拦下配置子路径导入，`890630205` 改由既有共享包入口导入。`recheck_code` 复核函数身份相同、白名单未变并独立重跑原失败的架构检查，Approved。详见[检查记录](M2/evidence/recheck.md#远端架构检查)。
 - Context 审查 `recheck_context` 独立核对真实订阅助手输入、手册工具返回、IM 消息送达及旧新请求，Approved。两次增量均检查真实出站与持久化记录。后续请求不含服务探针、命令、通知或伪造用户输入。维护任务的模型参数和预算独立。
 - 产品旅程与前端审查 `recheck_journey` 独立操作桌面共享页面和窄屏、核对预算及历史、在两次增量中实际打开并刷新 IM，检查一次调整通知，Approved。最终在宽窄屏确认占用提示、助手入口、取消重开保留原值及无模型试答，Approved。iOS 限构建和模型服务契约。原轨迹、升级回滚、委派和其他未改场景保留前轮证据。
 
