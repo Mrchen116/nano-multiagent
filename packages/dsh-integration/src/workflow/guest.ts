@@ -1,6 +1,7 @@
 /** Nano guest helpers run inside the public native JavaScript PTC runtime. */
 export function workflowProgram(script: string, args: unknown): string {
-  return `const args = ${JSON.stringify(args ?? null)};
+  return `await (async () => {
+const args = ${JSON.stringify(args ?? null)};
 const phase = title => nanoWorkflow.phase({title});
 const log = text => nanoWorkflow.log({text: String(text)});
 const budget = Object.freeze({spent: () => nanoWorkflow.budget({kind: 'spent'}), remaining: () => nanoWorkflow.budget({kind: 'remaining'})});
@@ -19,5 +20,6 @@ const pipeline = async (items, ...stages) => {
     return value;
   })));
 };
-${script}`;
+${script}
+})()`;
 }

@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ExternalCliMainRuntime } from '@nano/product-contracts';
+import type { WorkerHistoryEntry, WorkerHistoryRecord } from '../worker-inspection.js';
+import { appendHistory, preserveLegacyHistory, readHistory } from './worker-history.js';
 
 /** Single projected work event stored for an external CLI worker child. */
 export interface PersistedCliWorkerEvent {
@@ -27,6 +29,8 @@ export interface PersistedCliWorkerRecord {
   cwd: string;
   requestedModel?: string;
   requestedReasoningEffort?: string;
+  resolvedModel?: string;
+  resolvedReasoningEffort?: string;
   hadThreadOrigin: boolean;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   cliSessionId?: string;
@@ -55,6 +59,8 @@ export interface UpsertCliWorkerInput {
   cwd: string;
   requestedModel?: string;
   requestedReasoningEffort?: string;
+  resolvedModel?: string;
+  resolvedReasoningEffort?: string;
   hadThreadOrigin: boolean;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   cliSessionId?: string;
@@ -66,8 +72,8 @@ export interface UpsertCliWorkerInput {
 }
 
 /**
- * Isolated 4-table SQLite persistence store for external CLI worker metadata,
- * work events, reports, and turn deduplication.
+ * Isolate external CLI worker metadata, work events, reports, turn deduplication
+ * and inspection history in SQLite.
  *
  * Intentionally separated from `sessions` and `events` so worker activity never
  * pollutes Dreaming scans or foreground session queries.
@@ -85,6 +91,9 @@ export class CliWorkerLedgerStore {
         cwd TEXT NOT NULL,
         requested_model TEXT,
         requested_reasoning_effort TEXT,
+        resolved_model TEXT,
+        resolved_reasoning_effort TEXT,
+        history_seq INTEGER,
         had_thread_origin INTEGER NOT NULL DEFAULT 0,
         state TEXT NOT NULL,
         cli_session_id TEXT,
@@ -119,7 +128,22 @@ export class CliWorkerLedgerStore {
         turn_id TEXT NOT NULL,
         PRIMARY KEY (worker_id, turn_id)
       );
+      CREATE TABLE IF NOT EXISTS cli_worker_history (
+        worker_id TEXT NOT NULL REFERENCES cli_workers(worker_id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        entry_json TEXT NOT NULL,
+        PRIMARY KEY (worker_id, seq),
+        UNIQUE (worker_id, dedupe_key)
+      );
     `);
+    const columns = new Set(this.db.prepare('PRAGMA table_info(cli_workers)').all().map(row => row.name));
+    if (!columns.has('resolved_model')) this.db.exec('ALTER TABLE cli_workers ADD COLUMN resolved_model TEXT');
+    if (!columns.has('resolved_reasoning_effort')) {
+      this.db.exec('ALTER TABLE cli_workers ADD COLUMN resolved_reasoning_effort TEXT');
+    }
+    // NULL distinguishes pre-inspection workers from newly created workers with no activity yet.
+    if (!columns.has('history_seq')) this.db.exec('ALTER TABLE cli_workers ADD COLUMN history_seq INTEGER');
   }
 
   /**
@@ -127,6 +151,7 @@ export class CliWorkerLedgerStore {
    * `created_at`, `head_seq`, or `launched_turns_count`.
    */
   upsertWorker(input: UpsertCliWorkerInput): void {
+    preserveLegacyHistory(this.db, input.workerId);
     const now = input.updatedAt ?? Date.now();
     const createdAt = input.createdAt ?? now;
     this.db
@@ -135,8 +160,9 @@ export class CliWorkerLedgerStore {
           worker_id, root_session_id, agent_id, label, runtime, runtime_display_name,
           cwd, requested_model, requested_reasoning_effort, had_thread_origin,
           state, cli_session_id, last_summary, settled_tokens, missing_tokens,
-          launched_turns_count, head_seq, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, -1, ?, ?)
+          launched_turns_count, head_seq, created_at, updated_at,
+          resolved_model, resolved_reasoning_effort, history_seq
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, -1, ?, ?, ?, ?, 0)
         ON CONFLICT(worker_id) DO UPDATE SET
           label = excluded.label,
           runtime = excluded.runtime,
@@ -144,6 +170,8 @@ export class CliWorkerLedgerStore {
           cwd = excluded.cwd,
           requested_model = excluded.requested_model,
           requested_reasoning_effort = excluded.requested_reasoning_effort,
+          resolved_model = COALESCE(excluded.resolved_model, cli_workers.resolved_model),
+          resolved_reasoning_effort = COALESCE(excluded.resolved_reasoning_effort, cli_workers.resolved_reasoning_effort),
           had_thread_origin = excluded.had_thread_origin,
           state = excluded.state,
           cli_session_id = excluded.cli_session_id,
@@ -170,7 +198,19 @@ export class CliWorkerLedgerStore {
         input.missingTokens ? 1 : 0,
         createdAt,
         now,
+        input.resolvedModel ?? null,
+        input.resolvedReasoningEffort ?? null,
       );
+  }
+
+  /** Read ordered, retained inspection entries without acknowledging Work or modifying a legacy ledger. */
+  readHistory(workerId: string): WorkerHistoryRecord | undefined {
+    return readHistory(this.db, workerId);
+  }
+
+  /** Persist a sanitized inspection fact, matching tool updates by their turn-scoped deduplication key. */
+  appendHistory(workerId: string, entry: Omit<WorkerHistoryEntry, 'seq'>): void {
+    appendHistory(this.db, workerId, entry);
   }
 
   /** Read one persisted CLI worker metadata row by `workerId`. */
@@ -400,6 +440,10 @@ function mapWorkerRow(row: Record<string, unknown>): PersistedCliWorkerRecord {
       : {}),
     ...(typeof row.requested_reasoning_effort === 'string' && row.requested_reasoning_effort
       ? { requestedReasoningEffort: row.requested_reasoning_effort }
+      : {}),
+    ...(typeof row.resolved_model === 'string' && row.resolved_model ? { resolvedModel: row.resolved_model } : {}),
+    ...(typeof row.resolved_reasoning_effort === 'string' && row.resolved_reasoning_effort
+      ? { resolvedReasoningEffort: row.resolved_reasoning_effort }
       : {}),
     hadThreadOrigin: Number(row.had_thread_origin ?? 0) === 1,
     state: String(row.state) as PersistedCliWorkerRecord['state'],

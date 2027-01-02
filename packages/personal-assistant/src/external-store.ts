@@ -228,6 +228,17 @@ export class ExternalStore {
     return this.output(output.id)!;
   }
   settle(id: string, state: string, platformId?: string): void { this.db.prepare('UPDATE outputs SET state=?,platform_id=coalesce(?,platform_id) WHERE id=?').run(state, platformId ?? null, id); }
+  /** Discard an unmirrored output placeholder and its frames after a deterministic Phase 1 `not-sent` failure. */
+  discardUnmirroredOutput(id: string): void {
+    writeTransaction(this.db, () => {
+      const row = this.db.prepare('SELECT im_id AS imId, state FROM outputs WHERE id=?').get(id) as
+        | { imId: string | null; state: string }
+        | undefined;
+      if (!row || row.imId || row.state === 'confirmed' || row.state === 'unknown') return;
+      this.db.prepare('DELETE FROM frames WHERE output_id=? AND mirrored=0').run(id);
+      this.db.prepare('DELETE FROM outputs WHERE id=? AND im_id IS NULL').run(id);
+    });
+  }
   mirrorOutput(id: string, imId: string): void { this.db.prepare('UPDATE outputs SET im_id=? WHERE id=?').run(imId, id); }
   frame(outputId: string, body: ExternalFrame): { id: string; mirrored: boolean } {
     const encoded = JSON.stringify(body); const key = createHash('sha256').update(`${outputId}:${encoded}`).digest('hex');
@@ -333,6 +344,10 @@ export class ExternalStore {
       }
     });
     return released;
+  }
+  /** Remove unmirrored inbound staging rows when an inbound message fails deterministically before admission. */
+  deleteInboundStagingImages(inboundId: string): void {
+    this.db.prepare("DELETE FROM images WHERE inbound_id=? AND uploaded IS NULL AND url NOT LIKE 'external:out:%'").run(inboundId);
   }
   /** Sweep pre-existing or newly settled inbound staging BLOBs and settled outbound `external:out:*` rows. */
   sweepSettledImages(): { releasedInbound: number; deletedOutbound: number } {

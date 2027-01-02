@@ -16,6 +16,7 @@ import {
   isDesktopClient,
   isDesktopSoloMode,
 } from "./desktop-context";
+import {desktopDigest, type DesktopSubmit} from "./pa-desktop-handoff";
 import "./desktop.css";
 
 export type SoloBridgeDialogMode = "models" | "agents";
@@ -38,6 +39,7 @@ export interface SoloToTeamBridgeDialogProps {
   mode: SoloBridgeDialogMode;
   onClose: () => void;
   onImported?: () => void;
+  handoff?: {submit: DesktopSubmit; target: string; source?:string};
 }
 
 /** Modal dialog for 1-click importing Solo model services or cloning ordinary digital employees into the active Team node. */
@@ -46,6 +48,7 @@ export function SoloToTeamBridgeDialog({
   mode,
   onClose,
   onImported,
+  handoff,
 }: SoloToTeamBridgeDialogProps) {
   const zh = getCurrentLanguage() === "zh";
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -195,12 +198,15 @@ export function SoloToTeamBridgeDialog({
     setError(null);
     setSuccessBanner(null);
     try {
-      if (needsNodeConnect) {
+      if (needsNodeConnect && !handoff) {
         await connectDesktopLocalNode();
       }
-      const res = await importDesktopSoloModels({
-        providers: selectedProviders,
-      });
+      const run = () => importDesktopSoloModels({providers: selectedProviders});
+      const res = handoff ? await handoff.submit(run, result => {
+        const providers = selectedProviders.map(name => result.provider_name_map[name]);
+        if (providers.some(name => !name)) return {kind:"unconfirmed"};
+        return {kind:"imported",providers:providers.map(desktopDigest)};
+      }) : await run();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["nodes"] }),
         queryClient.invalidateQueries({ queryKey: ["node-setup"] }),
@@ -243,10 +249,10 @@ export function SoloToTeamBridgeDialog({
     setError(null);
     setSuccessBanner(null);
     try {
-      if (needsNodeConnect) {
+      if (needsNodeConnect && !handoff) {
         await connectDesktopLocalNode();
       }
-      const res = await cloneDesktopSoloAgent({
+      const run = () => cloneDesktopSoloAgent({
         source_agent_id: selectedAgent.agent_id,
         display_name: trimmedName,
         collaboration_scope: scope,
@@ -254,6 +260,7 @@ export function SoloToTeamBridgeDialog({
         memory_strategy: memoryStrategy,
         auto_import_required_models: true,
       });
+      const res = handoff ? await handoff.submit(run, result => ({kind:"cloned",agent_id:result.agent_id})) : await run();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["agents"] }),
         queryClient.invalidateQueries({ queryKey: ["public-agents"] }),
@@ -308,14 +315,15 @@ export function SoloToTeamBridgeDialog({
         aria-modal="true"
         aria-labelledby="solo-bridge-dialog-title"
       >
-        <p>{text("来源团队：", "From crew: ")}{sourceTeamName}</p>
+        <p>{text("来源团队：", "From crew: ")}{handoff?.source || sourceTeamName}</p>
+        {handoff && <p>{text("目标团队", "Destination team")} · {handoff.target}</p>}
         <div className="desktop-bridge-header">
           <h2 id="solo-bridge-dialog-title" style={{ margin: 0 }}>
             {activeTab === "models"
               ? text("从其他团队导入模型服务", "Import models from another crew")
               : text("从其他团队导入助手", "Import assistant from another crew")}
           </h2>
-          <div className="desktop-os-segmented" style={{ marginBottom: 0 }}>
+          {!handoff && <div className="desktop-os-segmented" style={{ marginBottom: 0 }}>
             <button
               type="button"
               aria-pressed={activeTab === "models"}
@@ -340,7 +348,7 @@ export function SoloToTeamBridgeDialog({
             >
               {text("助手", "Assistants")}
             </button>
-          </div>
+          </div>}
         </div>
 
         {needsNodeConnect && (

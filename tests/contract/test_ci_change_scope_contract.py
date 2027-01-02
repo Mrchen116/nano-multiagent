@@ -105,6 +105,7 @@ def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
     "path",
     [
         "docs/development/change-workflow.md",
+        "docs/changes/ids/1252.md",
         "AGENTS.md",
         "evals/README.md",
         "evals/RUN_REPORT_TEMPLATE.md",
@@ -448,6 +449,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "shards",
         "tooling",
         "mac26",
+        "mini_candidate",
         "mini_safe",
     }
 
@@ -720,3 +722,30 @@ def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
         "cargo test"
     )
     assert "CREWDEN_NODE_BIN=" in script and "node -p 'process.execPath'" in script
+
+
+def test_change_unit_id_registry_files_do_not_expand_build_scope() -> None:
+    """Registry files and the standalone registry workflow stay tooling-only in ci.yml."""
+    for path in (
+        "docs/changes/ids/1264.md",
+        ".github/workflows/change-unit-id-registry.yml",
+    ):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--event-name",
+                "pull_request",
+                "--changed-files",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout)
+        assert {key: payload[key] for key in ALL_TRUE} == ALL_FALSE
+        assert not payload["package_mac"]
+        assert not payload["package_win"]
+        assert not payload["package_node"]
+        assert not payload["windows_smoke"]

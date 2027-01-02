@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crewden · 代办确认原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fcfbfe;color:#241d31;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif}
+button,select{font-family:inherit}body{font-family:system-ui,sans-serif}button,select{cursor:pointer;font-size:13px;color:#544880;background:white;border:1px solid #ded9eb;border-radius:9px;padding:9px 14px;font-weight:550}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #8a7aca;outline-offset:2px}
+button:hover,select:hover{background:#f4f1fa}button:disabled{opacity:.55;cursor:default}
+.demo{background:#f0edf7;border-bottom:1px solid #ded8eb;display:flex;align-items:center;flex-wrap:wrap;justify-content:center;padding:9px 14px;gap:8px;color:#5d5470;font-size:12px}.demo label{display:flex;gap:7px;align-items:center}.demo button,.demo select{padding:6px 10px}
+main{max-width:730px;margin:0 auto;padding:22px 24px 40px}header{display:flex;align-items:center;gap:10px;border-bottom:1px solid #ebe6f4;padding-bottom:16px}header b{font-size:16px}
+.avatar{display:grid;place-items:center;background:#63568f;width:34px;height:34px;border-radius:12px;color:white;font-weight:650}small{font-size:12px;color:#726886}
+.me{margin:20px 0 18px auto;background:#eeeaf8;width:fit-content;max-width:83%;padding:10px 14px;border-radius:16px 16px 4px 16px}
+.reply{max-width:480px}#shell{overflow-wrap:anywhere;background:white;border:1px solid #e4dfef;border-radius:16px;box-shadow:0 2px 5px #241d3107;margin-top:10px;padding:16px}
+.top,.actions,.result{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.top{justify-content:space-between}h1{font-size:16px;line-height:1.4;margin:0}.pill{font-size:12px;font-weight:600;background:#f1edf9;color:#625694;padding:3px 9px;border-radius:12px}
+.good{background:#e5f6ee;color:#1a7353}.warn{background:#fff3da;color:#855411}.muted{background:#f2f2f5;color:#615976}
+p{margin:0 0 8px}#details{margin-top:12px;font-size:13px}
+.result{padding:9px 0;border-bottom:1px solid #f0edf5;flex-wrap:nowrap;line-height:1.45}
+.result b{font-size:13px}.result span:last-child{margin-left:auto;color:#736887;font-size:12px;white-space:nowrap}
+.num{background:#f3effa;color:#615093;border-radius:8px;font-size:13px;padding:4px 8px}
+.impact{font-size:13px;margin:13px 0 0;background:#f7f6fa;border-radius:9px;padding:10px 12px}.actions:not(:empty){margin-top:15px}.primary{background:#625694;color:#fff;border-color:#625694}.primary:hover{background:#4e4378}
+summary{cursor:pointer;color:#625694;font-weight:540}details{margin:14px 0 4px;font-size:13px}details p{margin-top:8px}#notice{margin-top:10px;font-size:13px;color:#605675}#foot{margin-top:18px;font-size:12px;color:#766c88;border-top:1px solid #ebe6f4;padding:12px 0}
+@media(max-width:540px){main{padding:12px}.me{max-width:92%}#shell{padding:13px}.top{gap:5px}h1{font-size:15px}.actions button{min-height:42px}.demo{justify-content:flex-start}.demo small{width:100%}.result{gap:7px}}
+.demo{background:#292633;color:#fff;border:0;align-items:center;gap:9px;padding:10px 14px}
+.demo small{color:#eeeaf7;font-size:12px}.demo button,.demo select{color:#ffcb8a;background:#37303a;border-color:#b68450}.demo input{accent-color:#ec923c}
+.demo .note{width:100%;text-align:center}.demo small em{font-style:normal;color:#ffca80}
+.show #shell{outline:2px dashed #de8536;outline-offset:3px}
+details code{font-size:12px;color:#61537d;overflow-wrap:anywhere}
+@media(max-width:540px){.demo .note{text-align:left}.demo{gap:6px}.demo label{font-size:12px}}
+</style>
+<div class="demo"><small class="note">现有私聊为背景 · <em>橙色虚线为单次操作的审批卡</em> · 对照直接办理与需要审批的操作</small>
+<label><input type="checkbox" id="marks" checked>标出本次新增</label>
+<label>仅演示<select id="case"><option value="team">内部组队 · 直接办理</option><option value="directory">单项授权 · 使用已有目录</option><option value="admin">管理员 · 停用成员</option><option value="lost">创建时断线</option><option value="failed">建群失败</option><option value="invite">邀请同事</option><option value="changed">确认前成员变化</option><option value="expired">已过期</option></select></label><button id="reset">重置</button></div>
+<main><header><span class="avatar">禾</span><b>小禾</b><small>我的个人助手 · 私聊</small></header>
+<div class="me" id="ask"></div>
+<section class="reply"><p id="lead"></p>
+<div id="shell" aria-live="polite"><div class="top"><h1 id="heading"></h1><span class="pill" id="state"></span></div>
+<div id="details"></div><div class="impact" id="impact"></div><div class="actions" id="buttons"></div></div>
+<p id="notice"></p></section>
+<div id="foot">此处只演示主人私聊中的代办流程。上方切换场景不会操作任何真实账号。</div></main>
+<script>
+document.body.classList.add('show');
+document.getElementById('marks').onchange=event=>document.body.classList.toggle('show',event.target.checked);
+const el=id=>document.getElementById(id), selector=el('case');
+let timer;
+const people=[['产品经理','小满','需求与发布范围'],['设计师','小雨','交互与视觉稿'],['开发','小川','实现与回归验证']];
+function render(phase='ready'){
+ clearTimeout(timer);
+ const mode=selector.value,invite=['invite','changed'].includes(mode),lost=mode==='lost';
+ const admin=mode==='admin',directory=mode==='directory'||mode==='expired';
+ if(phase==='ready'&&!admin&&!invite&&!directory)phase=lost?'partial':mode==='failed'?'failed':'done';
+ if(mode==='expired')phase='expired';
+ const halted=phase==='halted',failed=phase==='failed',retry=phase==='retry';
+ const done=phase==='done', stopped=phase==='stopped', stale=phase==='changed', partial=phase==='partial',checking=phase==='checking', busy=phase==='busy';
+ el('ask').textContent=admin?'请停用团队成员林辰的账号。':invite?'把设计组的周晴加进「秋季展览」。':'帮我建产品经理、设计师和开发三个助手，把我们拉进「春季发布」私密群，给我置顶。'+(directory?'设计师沿用已有的设计稿目录。':'');
+
+ el('shell').hidden=!(admin||invite||directory);
+ if(!admin&&!invite&&!directory){
+  const copy=done?'春季发布已建好并为你置顶。你是群主，群里还有产品经理小满、设计师小雨和开发小川。我没有入群。':halted&&mode==='failed'?'已停止。三位助手已保留，未建群，也没有置顶。':halted?'已停止。小满保留，小雨的结果未核实，我没有继续创建小川或群聊。':failed?'三位助手已创建。建群请求失败，确认没有建群和置顶。回复「继续」可只补建群与置顶。':retry?'我正在核对三位助手和原群。':checking?'正在查小雨原来的创建记录，不会重复创建。':'小满已创建。创建小雨时电脑断线，结果待核实。小川和群聊还没创建。恢复连接后回复「继续」，或者说「到此为止」。';
+  el('lead').textContent=copy;
+  const note=el('notice');note.replaceChildren();
+  if(done)note.textContent='打开「春季发布」 · 查看成员';
+  if(partial||failed){
+   note.textContent='模拟主人回复 ';
+   for(const reply of ['继续','到此为止']){
+    const button=document.createElement('button');button.textContent=reply;
+    button.onclick=()=>{if(reply==='到此为止'){render('halted');return}render(partial?'checking':'retry');timer=setTimeout(()=>render('done'),750)};
+    note.append(button);
+   }
+  }
+  return;
+ }
+ el('lead').textContent=stopped?'已取消，没有改动。':busy?'正在办理。':stale||phase==='expired'?'原审批已失效，没有执行。':admin?(done?'已停用林辰的账号。':'请核对账号和停用影响。'):invite?(done?'周晴已经入群。':'已找到设计组的周晴。请先看一下她加入后能看到的内容。'):done?'已按你的决定创建小雨。':directory?'设计师要使用已有目录，请先核对访问范围。':'我会保留已完成的步骤，以下是目前的进度。';
+ el('heading').textContent=admin?'停用团队成员':invite?'邀请周晴加入秋季展览':'创建助手';
+ el('state').className='pill '+(done?'good':stale||partial||failed?'warn':stopped||halted||phase==='expired'?'muted':'');
+ el('state').textContent=({failed:'建群失败',retry:'正在重新建群',ready:'待你确认',busy:'正在办理',done:'已完成',partial:'等待核实',halted:'已停止后续步骤',checking:'正在核对',changed:'需要重新确认',stopped:'已取消',expired:'已过期'})[phase];
+ const detail=el('details');
+ detail.innerHTML=admin?'<p>林辰 · @linchen · 星河工作室</p><p>团队成员 · '+(done?'已停用':'有效')+' · 2 台电脑 · 3 位助手</p>':invite?'<p>周晴 · 设计组 · @zhouqing</p><p>私密群 · '+(stale?'原计划包含':done?'邀请前有':'现有')+' 4 名成员（你、策展、文案、设计）</p>':
+ '<p>小雨 · 私有助手 · 工作电脑</p><details><summary>查看配置和职责</summary><p>本机推荐配置。负责交互与视觉稿，校对界面细节并整理交付文档。</p></details>';
+
+ el('impact').textContent=stopped||stale||phase==='expired'?'本次未执行。':admin?(done?'已停用。历史和配置保留。':'停用将立即撤销全部登录会话和两台电脑的团队访问，三位助手将暂停服务。历史和配置保留。'):invite?(done?'周晴已加入，群仍为私密。':'周晴将能回看群内历史，并可联系群内三位项目级助手。确认前不会发出邀请。'):done?'已创建私有助手小雨。':'小雨将能读写已有目录 /Projects/spring-release/design-interface-and-visual-assets 内的资料。此次只授权创建小雨。';
+ const buttons=el('buttons');buttons.replaceChildren();
+ const add=(label,action,primary=false)=>{const b=document.createElement('button');b.textContent=label;if(primary)b.className='primary';b.onclick=action;buttons.append(b)};
+ if(phase==='ready'){add(admin?'确认停用':invite?'确认邀请':'确认创建助手',()=>{render('busy');timer=setTimeout(()=>render(mode==='changed'?'changed':'done'),650)},true);add('取消',()=>render('stopped'))}
+
+
+
+ if(done&&invite)add('查看群成员',()=>{el('notice').textContent=invite?'秋季展览 · 私密群  /  你（群主）、策展、文案、设计、周晴':'春季发布 · 私密群  /  你（群主）、小满、小雨、小川'});
+ el('notice').textContent=phase==='expired'||stale?'可在聊天中让小禾重新核对。':done&&directory?'小禾：我已核对小雨的职责，接下来会按原要求创建另两位助手、建群和置顶。':'';
+}
+selector.onchange=()=>render();el('reset').onclick=()=>render();render()
+</script></html>

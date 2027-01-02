@@ -170,6 +170,8 @@ export function apply(ctx) {
 
     // 2. DSH first-level worker: end-to-end ownership + internal helpers/independent review + user checkpoint safeguard + zero request_ref on computer_use
     expect(rootOut.computerProps).not.toContain('request_ref');
+    expect(dshWorkerOut.system).toContain('leave requested files in that workspace');
+    expect(dshWorkerOut.system).toContain('only through provided conversation tools');
     expect(dshWorkerOut.system).toContain('You own the complete delegated matter end-to-end');
     expect(dshWorkerOut.system).toContain('independent reviews or parallel checks');
     expect(dshWorkerOut.system).toContain('pause and ask your parent to confirm with the user rather than assuming or skipping ahead');
@@ -187,6 +189,7 @@ export function apply(ctx) {
     const ongoingSkill = await readFile(join(builtinRoot, 'root', 'nano-ongoing-work', 'SKILL.md'), 'utf8');
     const computerSkill = await readFile(join(builtinRoot, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
     const docsRef = await readFile(join(builtinRoot, 'root', 'nanoassistant-docs', 'references', 'skills-tools-memory.md'), 'utf8');
+    expect(ongoingSkill).not.toMatch(/let the worker post the first reply|worker_id, message|label, message/);
     for (const tool of ['read_handoff', 'external_credential', 'dynamic_mcp', 'mcp__*']) {
       expect(rootOut.system).toContain(tool);
       expect(ongoingSkill).toContain(tool);

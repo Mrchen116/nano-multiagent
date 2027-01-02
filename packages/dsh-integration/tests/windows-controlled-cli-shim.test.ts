@@ -1,3 +1,6 @@
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjections from '@deepseek-ai/dsh-session-projection';
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -149,10 +152,13 @@ describe('prepareControlledCliSpawn Windows .cmd shim unwrapping', () => {
     const domainFacility = new StorageDomain.DomainFacility(ctx, { backend: 'json' });
     ctx.provide('storageDomain');
     ctx.set('storageDomain', domainFacility);
+    const dataFiber = await ctx.plugin(SessionData).await();
+    const projections = await ctx.plugin(SessionProjections).await();
     const promptFiber = ctx.plugin(SystemPrompt);
     await promptFiber.await();
     const toolsFiber = ctx.plugin(ToolsService, {});
     await toolsFiber.await();
+    const native = await ctx.plugin(NativeRegistry).await();
     const mcpFiber = ctx.plugin(DynamicMcpService, {
       redaction: new SecretRedactionRegistry(),
       resolveSlotValues: async () => undefined,
@@ -221,8 +227,11 @@ describe('prepareControlledCliSpawn Windows .cmd shim unwrapping', () => {
       }
     } finally {
       await mcpFiber.dispose().catch(() => {});
+      await native.dispose();
       await toolsFiber.dispose().catch(() => {});
       await promptFiber.dispose().catch(() => {});
+      await projections.dispose();
+      await dataFiber.dispose();
       await domainFacility.closeAll().catch(() => {});
       await backend.close().catch(() => {});
     }

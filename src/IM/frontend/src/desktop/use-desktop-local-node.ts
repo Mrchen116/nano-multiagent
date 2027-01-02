@@ -54,6 +54,7 @@ import {
   supportsDesktopLocalPartialPatch,
 } from "./desktop-local-node-helpers";
 import { useInstantRuntimeController } from "../features/settings/nodes/use-instant-runtime-controller";
+import { useLocalDetailUpgrade, useLocalDetailUpgradeController } from "./use-desktop-local-detail-upgrade";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 
 export {
@@ -89,18 +90,26 @@ export function useDesktopLocalNode(
   const client = useQueryClient();
   const nextFetchModeRef = useRef<"full" | "poll">(scope === "detail" ? "full" : "poll");
   const [logsOpen, setLogsOpen] = useState(false);
+  const detailUpgrade = useLocalDetailUpgradeController();
 
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", userId],
     queryFn: async () => {
       const requestFullDetail = scope === "detail" && nextFetchModeRef.current === "full";
+      const fetchToken = detailUpgrade.beginFetch();
       const next = await inspectDesktopLocalNode(
         requestFullDetail ? DETAIL_LOCAL_INSPECT_OPTIONS : STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
       );
+      const fetchStatus = client.getQueryState(["desktop", "local-node", userId])?.fetchStatus;
+      if (detailUpgrade.isStaleFetch(fetchToken, fetchStatus)) {
+        if (requestFullDetail) detailUpgrade.notifyCancelledDetailFetch();
+        return next;
+      }
       if (requestFullDetail) {
         nextFetchModeRef.current = "poll";
+        detailUpgrade.requestedRef.current = false;
+        return next;
       }
-      if (requestFullDetail) return next;
       const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", userId]);
       return mergeDesktopLocalInspect(prev, next);
     },
@@ -164,6 +173,9 @@ export function useDesktopLocalNode(
     rawInspect && (!rawInspect.inspectionScope || rawInspect.inspectionScope === inspectionScope),
   );
   const inspect = isDesktopClient() && scopeMatches ? rawInspect : undefined;
+  const { refetch: refetchInspect } = inspectQuery;
+  useLocalDetailUpgrade({ scope, data: rawInspect, fetching: inspectQuery.isFetching,
+    controller: detailUpgrade, nextFetchModeRef, refetch: refetchInspect });
   const isManagedLocal = Boolean(
     inspect && (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped"),
   );

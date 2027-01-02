@@ -17,13 +17,26 @@ export const publicMessageParameters = {type:'object' as const,properties:public
 export const screenshotMessageProperties = {
   ...publicMessageProperties,
   local_images: {type:'array' as const, minItems:1, maxItems:5, items:{type:'string' as const},
-    description:'Absolute paths of PNG, JPEG or WebP images (<= 10 MiB each) to attach to this Crewden IM message. Existing attachments come first, followed by local_images, then local_files. Combined limit: five attachments.'},
+    description:'Absolute paths of PNG, JPEG or WebP images (<= 10 MiB each, <= 4096x4096) to attach to this Crewden IM or authorized external channel message (Feishu DM/team group, WeChat owner DM). Existing attachments come first, followed by local_images, then local_files. Combined limit: five attachments.'},
   local_files: {type:'array' as const, minItems:1, maxItems:5, items:{type:'string' as const},
-    description:'Absolute paths of local files (<= 25 MiB each, or <= 10 MiB for images) to upload and attach to this Crewden IM message. Appended after existing attachments and local_images. Combined limit: five attachments.'},
+    description:'Absolute paths of non-empty local files (<= 25 MiB each, or <= 10 MiB for raster images) to upload and attach to this Crewden IM or authorized external channel message (Feishu DM/team group, WeChat owner DM). Appended after existing attachments and local_images. Combined limit: five attachments.'},
   receipt_of: {type:'string' as const, description:'With target and no other fields, check the original operation_id from an unknown local_images or local_files send. This does not send again.'},
 };
 export const screenshotMessageParameters = {
   ...publicMessageParameters, properties:screenshotMessageProperties,
+  anyOf:[...publicMessageParameters.anyOf, {required:['receipt_of']}],
+};
+
+/** PA-scoped message attachment properties reflecting external DM-only and non-owner text/image boundaries. */
+export const personalScreenshotMessageProperties = {
+  ...screenshotMessageProperties,
+  local_images: {type:'array' as const, minItems:1, maxItems:5, items:{type:'string' as const},
+    description:'Absolute paths of PNG, JPEG or WebP images (<= 10 MiB each, <= 4096x4096) to attach to this Crewden IM or authorized external 1:1 DM (Feishu DM, WeChat owner DM; external groups unsupported for PA). Existing attachments come first, followed by local_images, then local_files. Combined limit: five attachments.'},
+  local_files: {type:'array' as const, minItems:1, maxItems:5, items:{type:'string' as const},
+    description:'Absolute paths of non-empty local files (<= 25 MiB each, or <= 10 MiB for raster images) to upload and attach to Crewden IM or owner external DM (Feishu/WeChat). On non-owner Feishu DMs, only reviewable UTF-8 text (<= 256 KiB) and static raster images are permitted (unreadable binaries are blocked); external groups are unsupported for PA. Combined limit: five attachments.'},
+};
+export const personalScreenshotMessageParameters = {
+  ...publicMessageParameters, properties:personalScreenshotMessageProperties,
   anyOf:[...publicMessageParameters.anyOf, {required:['receipt_of']}],
 };
 

@@ -1,3 +1,4 @@
+import {crewdenInput} from './pa-operation.js';
 import {z} from 'zod';
 import {paPrincipal} from './pa-principal.js';
 import {isRasterImageMime} from './chat.js';
@@ -66,6 +67,7 @@ export const productCalls = {
   'schedule.delete':rpc(scheduleDelete,dataObject),
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
+  crewden:rpc(crewdenInput.extend({wait_for_decision:z.boolean().optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
   agent_management:rpc(z.object({
     action:z.enum(['list','get','update','get_role','update_role','set_enabled','reconnect']),

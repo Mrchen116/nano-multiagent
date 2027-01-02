@@ -112,7 +112,7 @@ For email verification, OAuth (Google/GitHub), reverse proxies, and private Desk
 
 ## Build from Source
 
-Prerequisites: **Node.js 24.22.1 LTS** (see `engines.node` in `package.json`) and **pnpm 11.7.0**.
+Prerequisites: **Node.js 24.22.3 LTS** (see `engines.node` in `package.json`) and **pnpm 11.7.0**.
 
 ```bash
 pnpm install --frozen-lockfile

@@ -112,7 +112,7 @@ IM_PUBLIC_URL=http://192.168.1.10:8011 IM_ALLOW_PRIVATE_HTTP=1 docker compose up
 
 ## 从源码构建运行
 
-环境要求：**Node.js 24.22.1 LTS**（见 `package.json` 的 `engines.node`）与 **pnpm 11.7.0**。
+环境要求：**Node.js 24.22.3 LTS**（见 `package.json` 的 `engines.node`）与 **pnpm 11.7.0**。
 
 ```bash
 pnpm install --frozen-lockfile

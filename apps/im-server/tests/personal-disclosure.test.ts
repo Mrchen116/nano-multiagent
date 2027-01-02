@@ -1,3 +1,4 @@
+import {PaOperations} from '../src/pa-operations.js';
 import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import { expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
@@ -235,8 +236,18 @@ it('keeps native private tasks unreviewed and executes whole shared create, appl
  const updated=commit('apply',{graph_id:created.result.graph_id,base_revision:1,request_key:'shared-apply',change_note:'Agreed plan',operations:[{op:'update_task',node_id:'n1',patch:{title:'Full task editing works',description:'Expanded plan'}}]},'shared-apply');
  expect(updated.result.revision).toBe(2);
  expect(JSON.parse((db.prepare('SELECT document_json FROM task_graphs WHERE graph_id=?').get(created.result.graph_id) as any).document_json).nodes[0].title).toBe('Full task editing works');
- const deleted=commit('delete',{graph_id:created.result.graph_id,node_id:'n1',base_revision:2,request_key:'shared-delete'},'shared-delete');
- expect(deleted.state).toBe('confirmed');expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeUndefined();
+ const deletion={graph_id:created.result.graph_id,node_id:'n1',base_revision:2,request_key:'shared-delete'};
+ expect(()=>commit('delete',deletion,'unapproved')).toThrow('owner_card_required');
+ db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const source=ctx.messaging.insertMessage('chat','u1','user','Delete the shared task and its children.');
+ const proposal=service.actions.prepare(principal,{...args,request_key:'shared-delete',task:{action:'delete',arguments:deletion,source_message_id:source.id}});
+ const review=service.actions.review(principal,{...args,proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict:{decision:'allow'}});
+ const pending=await service.actions.commitChecked(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:review.verdict_ref});
+ expect(pending.state).toBe('pending_approval');
+ expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeTruthy();
+ const deleted=await new PaOperations(service).decide(ctx.identity.user('u1')!,pending.operation_ref,{revision:1,decision:'confirm'});
+ expect(deleted.status).toBe('completed');
+ expect(db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(created.result.graph_id)).toBeUndefined();
 });
 
 it('persists one direct relay to the recipient Agent after reviewing the entire interactive publication',()=>{
@@ -497,4 +508,47 @@ it('allows reviewed strict UTF-8 text attachments inline, admits binary/oversize
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+it.each(['allow','deny','changed-before-review','changed-before-commit'])('reviews a writable owner-created shared task only after its card and honors %s',async decision=>{
+ const {ctx,db,service,principal,args}=personalFixture();
+ const gateway=new Gateway(ctx);
+ ctx.gateway.tasks=gateway.tasks;
+ gateway.nodes.set('n',principal as Connection);
+ db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","task_graph"]');
+ const graph=gateway.tasks.execute({kind:'user',id:'u1'},'create',{conversation_id:'peer',title:'Approval sample',mode:'dag',request_key:'owner-created'});
+ const source=ctx.messaging.insertMessage('chat','u1','user','Delete my Approval sample.');
+ const op={...args,action:'request',operation:'task.delete',source_message_id:source.id,request_key:'delete-owned',
+   args:{graph_id:graph.graph_id,base_revision:graph.revision}};
+ const pending=await service.handle(principal,'pa.operation',op);
+ expect(pending.status).toBe('pending');
+ expect((await service.handle(principal,'pa.operation',op)).operation_ref).toBe(pending.operation_ref);
+ const ops=new PaOperations(service);
+ const current=await ops.decide(ctx.identity.user('u1')!,pending.operation_ref,{decision:'confirm',revision:1});
+ expect(current.status).toBe('running');
+ const refs=service.observations(principal,args).approved_deliveries![0]!;
+ const ready=await service.handle(principal,'pa.action.prepare',{...args,...refs});
+ expect(ready.evidence.owner_decision.source_message_id).toBe(source.id);
+ expect(ready.evidence.payload.task.arguments.graph_id).toBe(graph.graph_id);
+ expect(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id)).toBeTruthy();
+ const amend=()=>gateway.tasks.execute({kind:'user',id:'u2'},'apply',{
+   graph_id:graph.graph_id,base_revision:graph.revision,change_note:'Updated shared task',request_key:'peer-update',
+   operations:[{op:'update_task',node_id:'n1',patch:{title:'Updated scope'}}],
+ });
+ const review=()=>service.actions.review(principal,{...args,...refs,payload_digest:ready.payload_digest,
+   evidence_digest:ready.evidence_digest,verdict:{decision:decision==='deny'?'deny':'allow'}});
+ if(decision==='changed-before-review'){
+   amend();
+   expect(review).toThrow('task_revision_changed');
+ }else{
+   const audit=review();
+   if(decision==='changed-before-commit')amend();
+   if(decision!=='deny'){
+     const result=await service.actions.commitChecked(principal,{...args,...refs,verdict_ref:audit.verdict_ref});
+     expect(result.state).toBe(decision==='allow'?'confirmed':'not_sent');
+   }
+ }
+ expect(service.observations(principal,args).approved_deliveries).toBeUndefined();
+ expect(ops.view(ctx.identity.user('u1')!,pending.operation_ref).status).toBe(decision==='allow'?'completed':'failed');
+ expect(Boolean(db.prepare("SELECT 1 FROM task_graphs WHERE graph_id=?").get(graph.graph_id))).toBe(decision!=='allow');
 });

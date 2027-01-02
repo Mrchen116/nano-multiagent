@@ -1,3 +1,4 @@
+import { PaOperations } from '../src/pa-operations.js';
 import { checkGatewayReply } from '@nano/product-contracts/im-chat-http';
 import { expect, it } from 'vitest';
 import { connectFixtureGateway } from './control-fixture.js';
@@ -91,12 +92,12 @@ function setup() {
     if (method === 'node.agent.role.request') {
       if (memoryModeByAgent[args.agent_id] === 'legacy') return { error: 'role_unavailable' };
       const current = roles.get(args.agent_id) ?? { content: '', version: null };
-      if (!args.update) return { role: current };
+      if (!args.update) return { role: current, recoverable: args.recovery?.action === 'check' };
       if (args.update.version !== current.version) return { error: 'role_conflict' };
       if (args.update.content.length > 2000) return { error: 'role_too_long' };
       const next = { content: args.update.content, version: args.update.content ? `v${Date.now()}` : null };
       roles.set(args.agent_id, next);
-      return { role: next };
+      return { role: next, recoverable: args.recovery?.action === 'save' };
     }
     if (method === 'agent.config.apply') {
       appliedIntents.push(args);
@@ -377,11 +378,22 @@ it('supports ROLE.md read/update/clear with length limit, version conflict, offl
     expected_role_version: 'v1', content: 'Stale overwrite',
   })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'role_conflict' } });
 
-  const cleared = await f.call({
+  expect(saved.recoverable).toBe(true);
+  await expect(f.call({
     action: 'update_role', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
     expected_role_version: saved.version, content: '',
+  })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'owner_approval_required' } });
+  expect(f.roles.get('nano-manager')?.content).toBe(saved.content);
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+  const operation = await f.service.handle(f.principal, 'pa.operation', {
+    ...f.args, action: 'request', operation: 'agent.update_role', source_message_id: f.ownerMsg.id, request_key: 'clear-role',
+    args: { agent_id: 'nano-manager', expected_role_version: saved.version, content: '' },
   });
-  expect(cleared).toMatchObject({ status: 'updated', content: '', version: null });
+  expect(operation.status).toBe('pending');
+  expect(f.roles.get('nano-manager')?.content).toBe(saved.content);
+  const cleared = await new PaOperations(f.service).decide(f.ctx.identity.user('u1')!, operation.operation_ref, { revision: operation.revision, decision: 'confirm' });
+  expect(cleared.status).toBe('completed');
+  expect(f.roles.get('nano-manager')).toEqual({ content: '', version: null });
 
   f.ctx.gateway.nodes.delete('node-b');
   await expect(f.call({ action: 'get_role', target_agent_id: 'nano-manager' })).rejects.toMatchObject({
@@ -443,4 +455,140 @@ it('recovers an engine-only switch to DSH after losing its first receipt', async
   await expect(update()).rejects.toMatchObject({statusCode:503});
   available = true;
   await expect(update()).resolves.toMatchObject({status:'updated',agent:{main_runtime:'dsh',profile_version:2}});
+});
+
+it('blocks high-impact changes on the old route and rechecks the original tool before approval', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b', scope: 'owner_only' });
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+  const changes = { collaboration_scope: 'team', display_name: 'Expanded' };
+  const args = { target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id, expected_profile_version: 1 };
+  for (const patch of [changes, { tool_allowlist: ['read', 'bash', 'computer_use'] }, { features: { computer_use: true } }]) {
+    await expect(f.call({ ...args, action: 'update', changes: patch, approved: true }))
+      .rejects.toMatchObject({ statusCode: 409, detail: { code: 'owner_approval_required' } });
+  }
+  expect(f.appliedIntents).toHaveLength(0);
+  const request = { ...f.args, action: 'request', operation: 'agent.update', args: { agent_id: 'nano-manager', expected_profile_version: 1, changes }, source_message_id: f.ownerMsg.id, request_key: 'expand' };
+  const card = await f.service.handle(f.principal, 'pa.operation', request);
+  expect(card.status).toBe('pending');
+  expect(f.appliedIntents).toHaveLength(0);
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden"]');
+  await expect(new PaOperations(f.service).decide(f.ctx.identity.user('u1')!, card.operation_ref, { revision: card.revision, decision: 'confirm' })).resolves.toMatchObject({ status: 'stale' });
+  expect(f.appliedIntents).toHaveLength(0);
+});
+
+it('updates the PA by the owner path only and keeps self-grants outside the card catalog', async () => {
+  const f = setup();
+  f.db.prepare("UPDATE agent_profiles SET work_mode='global',features_json=?,tool_allowlist_json=? WHERE agent_id='a'")
+    .run(JSON.stringify({ task_graph: false, cron_scheduling: false, proactive_planning: false, intelligent_ui: false }), '["crewden"]');
+  const call = (operation: string, args: Record<string, unknown>) => f.service.handle(f.principal, 'pa.operation', {
+    ...f.args, action: operation === 'pa.profile' ? 'query' : 'request', operation, args, request_key: 'self', source_message_id: f.ownerMsg.id,
+  });
+  const profile = await call('pa.profile', {});
+  const params = { expected_profile_version: profile.profile_version };
+  await expect(call('pa.update', { ...params, changes: { tool_allowlist: ['agent_management'] } })).rejects.toMatchObject({ statusCode: 403 });
+  await expect(call('pa.update', { ...params, changes: { features: { computer_use: true } } })).rejects.toMatchObject({ statusCode: 403 });
+  const saved = await call('pa.update', { ...params, changes: { display_name: '小林' } });
+  expect(saved).toMatchObject({ status: 'completed', result: { agent: { display_name: '小林' } } });
+  expect((await call('pa.profile', {})).display_name).toBe('小林');
+  expect(f.db.prepare("SELECT display_name FROM personal_agent_bindings WHERE agent_id='a'").get()).toMatchObject({ display_name: '小林' });
+});
+
+it('waits for a private deletion decision, rejects changed impact, preserves workspace and starts the real stop once', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b' });
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+  Object.assign(f.ctx.gateway.nodes.get('node-b')!, { agent_lifecycle_v1: true, agent_deletion_v1: true });
+  Object.assign(f.ctx.gateway, { tasks: { freezeAgent() {} }, trajectory: { closeAgent() {} } });
+  const request = (key: string, agent_id = 'nano-manager', delete_workspace = false) => {
+    const msg = f.ctx.messaging.insertMessage('chat', 'u1', 'user', 'Delete ' + agent_id, [], key, 'completed');
+    return f.service.handle(f.principal, 'pa.operation', { ...f.args, action: 'request', operation: 'agent.delete',
+      args: { agent_id, delete_workspace }, source_message_id: msg.id, request_key: key });
+  };
+  const decide = (card: Record<string, any>, decision: 'confirm'|'cancel' = 'confirm') =>
+    new PaOperations(f.service).decide(f.ctx.identity.user('u1')!, card.operation_ref, { revision: card.revision, decision });
+  await expect(request('self', 'a')).rejects.toMatchObject({ statusCode: 403 });
+  await expect(request('shared', 'nano-manager', true)).rejects.toMatchObject({ statusCode: 409 });
+  const cancelled = await request('cancel');
+  expect((await decide(cancelled, 'cancel')).status).toBe('cancelled');
+  const stale = await request('stale');
+  f.db.prepare("UPDATE agent_profiles SET profile_version=2 WHERE agent_id='nano-manager'").run();
+  expect((await decide(stale)).status).toBe('stale');
+  const pending = await request('go');
+  expect(pending.status).toBe('pending');
+  expect(f.db.prepare('SELECT * FROM agent_deletions').all()).toHaveLength(0);
+  expect(f.db.prepare("SELECT desired FROM agent_lifecycle WHERE agent_id='nano-manager'").get()).toMatchObject({ desired: 'enabled' });
+  const result = await decide(pending);
+  expect(result.status).toBe('unknown');
+  await expect(decide(pending)).rejects.toMatchObject({ statusCode: 409 });
+  expect(f.db.prepare('SELECT state,workspace_json FROM agent_deletions').all()).toEqual([{ state: 'stopping', workspace_json: null }]);
+  expect(f.db.prepare("SELECT desired FROM agent_lifecycle WHERE agent_id='nano-manager'").get()).toMatchObject({ desired: 'disabled' });
+});
+
+it('requires approval for an irreversible rewrite on older nodes and allows an explicit addition', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b' });
+  const request = f.ctx.gateway.request;
+  f.ctx.gateway.request = async (node, method, args) => {
+    if (method === 'node.agent.role.request' && !args.update) return { role: f.roles.get('nano-manager')! };
+    return request(node, method, args);
+  };
+  const update = (content: string) => f.call({ action: 'update_role', target_agent_id: 'nano-manager',
+    source_message_id: f.ownerMsg.id, expected_role_version: 'v1', content });
+  await expect(update('Entirely different duties')).rejects.toMatchObject({ detail: { code: 'owner_approval_required' } });
+  expect(f.roles.get('nano-manager')?.version).toBe('v1');
+  expect(await update('Own Nano engineering delivery. Include weekly notes.')).toMatchObject({ status: 'updated' });
+});
+
+it('permits explicit collaboration expansion only after approval and prevents replay', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b', scope: 'owner_only' });
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+  const request = { ...f.args, action: 'request', operation: 'agent.update', args: { agent_id: 'nano-manager',
+    expected_profile_version: 1, changes: { collaboration_scope: 'team' } }, source_message_id: f.ownerMsg.id, request_key: 'expand' };
+  const card = await f.service.handle(f.principal, 'pa.operation', request);
+  expect(card.status).toBe('pending');
+  const decide = () => new PaOperations(f.service).decide(f.ctx.identity.user('u1')!, card.operation_ref,
+    { revision: card.revision, decision: 'confirm' });
+  expect((await decide()).status).toBe('completed');
+  await expect(decide()).rejects.toMatchObject({ statusCode: 409 });
+  expect(f.appliedIntents).toHaveLength(1);
+  expect((await f.call({ action: 'get', target_agent_id: 'nano-manager' })).agent.collaboration_scope).toBe('team');
+});
+
+import { configurationOperations } from '../src/configuration-assembly.js';
+
+it.each(['applied','rejected'] as const)('reconciles an accepted PA rename after the active turn yields (%s)', async status => {
+  const f = setup();
+  f.db.prepare("UPDATE agent_profiles SET work_mode='global',features_json=?,tool_allowlist_json=? WHERE agent_id='a'")
+    .run(JSON.stringify({ task_graph: false, cron_scheduling: false, proactive_planning: false, intelligent_ui: false }), '["crewden"]');
+  const gateway = f.ctx.gateway.request;
+  const writes: Record<string,any>[] = [];
+  f.ctx.gateway.request = async (node, method, args) => {
+    if (method === 'agent.config.apply') {
+      writes.push(args);
+      return {status:'pending', operation_id:args.operation_id, reason:'waiting_idle'};
+    }
+    if (method === 'agent.config.operation.status') return {status:'pending',operation_id:args.operation_id,reason:'waiting_idle'};
+    return gateway(node,method,args);
+  };
+  const call = (params: object) => f.service.handle(f.principal, 'pa.operation', {...f.args,...params});
+  const profile = await call({action:'query',operation:'pa.profile'});
+  const input = {action:'request', operation:'pa.update', request_key:'rename', source_message_id:f.ownerMsg.id,
+    args:{expected_profile_version:profile.profile_version,changes:{display_name:'出版助理'}}};
+  const first = await call(input);
+  expect(first).toMatchObject({status:'unknown',result:{reason:'waiting_idle'}});
+  expect(first.impact).toContain('空闲');
+  expect((await call(input)).operation_ref).toBe(first.operation_ref);
+  const receipt = writes[0]!;
+  const reply = {status, operation_id:receipt.operation_id, candidate_fingerprint:receipt.candidate_fingerprint,
+    ...(status==='applied'?{agent:receipt.agent}:{error_code:'agent_busy',message:'busy'})};
+  const recovered = configurationOperations(f.ctx).recover('a','o1',reply);
+  if(status==='applied') await recovered;
+  else await expect(recovered).rejects.toBeDefined();
+  const finalStatus = status==='applied'?'completed':'failed';
+  expect(f.db.prepare('SELECT status FROM pa_delegated_operations WHERE id=?').get(first.operation_ref)).toEqual({status:finalStatus});
+  expect(await call({action:'status',operation_ref:first.operation_ref})).toMatchObject({status:finalStatus});
+  expect((await call(input)).status).toBe(finalStatus);
+  expect(writes).toHaveLength(1);
 });

@@ -109,7 +109,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const statusTimedOut = statusFailed && isTimeoutError(status.error);
   const offline = nodeOffline || statusFailed;
   const catalog = (data?.catalog ?? []).filter(p => p.provider !== 'openai-codex');
-  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider));
+  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider || s.source === p.provider));
   const operation = data?.operation;
   const running = operation?.state === 'testing' || operation?.state === 'waiting';
   const authorization = subscriptionFeedback || operation?.state === 'waiting' || Boolean(operation?.url);
@@ -336,6 +336,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: resolvedDisplayName, protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
       models: draft.models.map(({ row_key: _rowKey, reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
+        if (draft.source === 'deepseek-official') {
+          return {
+            id: m.id.trim(), display_name: m.display_name?.trim() || undefined,
+            ...(data?.supports_reply_limit && m.reply_limit !== undefined && { reply_limit: m.reply_limit }),
+          };
+        }
         const serializedReasoning = serializeReasoningEfforts(draft.models[idx]!, custom);
         return {
           ...m,
@@ -391,7 +397,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       {draft && !authorization && isProxyRecoverableError(error) && proxyAction}
       {error.dependencies?.length ? (
         <>
-          <strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong>
+          <strong>{text('受影响的助手', 'Affected assistants')}</strong>
           <ul>
             {error.dependencies.map(a => (
               <li key={a.agent_id}>
@@ -555,6 +561,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       {!catalog.length && <p className="model-hint">{text('服务商目录暂不可用。可继续使用自定义 API，或重新检查连接。', 'The provider catalog is unavailable. You can use a custom API or check the connection again.')}</p>}
       <ModelServiceEditor
         legacyHint={legacyHint}
+        supportsReplyLimit={data?.supports_reply_limit}
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
         disabled={busy}
@@ -605,7 +612,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         <div className="model-footer-bar">
           {!firstConnection && !busy && (
             <p className="model-footer-note">
-              {draft.provider
+              {draft.provider && draft.source === 'deepseek-official' && data?.supports_reply_limit
+                ? text("只改名称或回复上限无需测试。更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Changing only names or reply limits needs no test. Model or connection changes are verified on save and may use a small amount of credit.")
+                : draft.provider
                 ? text("只改名称无需测试；更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Renaming needs no test; model or connection changes are verified on save and may use a small amount of credit.")
                 : text("保存前会验证所选模型能否回复，可能消耗少量额度。", "Selected models are verified before saving, which may use a small amount of credit.")}
             </p>

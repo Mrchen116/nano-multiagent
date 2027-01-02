@@ -1,3 +1,4 @@
+import {PaOperations} from './pa-operations.js';
 import {observeCredentialTraffic} from "./node-secrets.js";
 import { Usage, registerUsage, type UsageOptions } from './usage.js';
 import { UsageFacts } from './usage-facts.js';
@@ -461,6 +462,7 @@ export async function createServer(options: ServerOptions = {}) {
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
   ctx.personal = new PersonalAgents(ctx);
+  new PaOperations(ctx.personal).recoverInterrupted();
   ctx.threadTitles = new ThreadTitleJobs(ctx);
   app.decorate("im", ctx);
   // Preserve the shutdown reason before the WebSocket plugin closes its clients.
@@ -741,7 +743,7 @@ export async function createServer(options: ServerOptions = {}) {
     fail(400, "unsupported channel message");
   };
   const eventDeliveries = new EventDeliveryLoop(ctx);
-  const eventSources = new EventSourceService(ctx, eventDeliveries);
+  const eventSources = ctx.eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
   const credentialRequests = new CredentialRequestsService(ctx);
   ctx.credentialRequests = credentialRequests;

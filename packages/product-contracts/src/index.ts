@@ -120,7 +120,7 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, pickDefaultLevel as pickDefaultReasoningLevel, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
 export { DESKTOP_SHELL_PROTOCOL, headlessUnixPlatforms, isHeadlessUnixPlatform, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
@@ -135,6 +135,7 @@ export { TRAJECTORY_VERSION, TRAJECTORY_MAX_BYTES, type TrajectoryRun, type Traj
 /** Native attempts grouped into one product reply and its model notices. */
 export interface ModelRunProjection {
   id: string; sessionId: string; turn: number; state: 'running' | 'switching' | 'completed'; terminal?: unknown; switched?: string;
+  effortReset?: { from: string; to?: string };
   attempts: { turn: number; route: { provider: string; model: string }; error?: { message: string; code: string } }[];
 }
 

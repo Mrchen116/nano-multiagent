@@ -22,7 +22,7 @@ PA 不等同于终端 Coding CLI。本手册只覆盖个人助手产品的 IM �
 | 团队与协作范围 | 一个 IM 服务就是一个团队，本机托管、自部署与官方服务遵循同一规则。持有效邀请注册直接入队；开启公开申请时，无邀请注册进入等待页，批准后才能使用团队；非本机中心化服务另可由管理员开启「开放加入（免审批）」并设置有效人数上限，达到上限后新无邀请注册自动转为待审批，邀请码与手动批准仍可放行。独立 Agent 可设为「团队公开」（`team`）、「项目级」（`project`）或「私有」（`owner_only`）；PA 可设为「团队公开」或「私有」，且私人配置与 Work 仅主人可见。 |
 | Node | 用户拥有的一台运行节点，在 IM 中完成绑定并上报在线状态与可用能力目录。 |
 | Gateway | Node 上的常驻个人助手进程。主动连接 IM，托管本机 Agents、调度器、执行运行时与外部渠道。 |
-| Personal Assistant (PA) | 与固定主人绑定的主个人助手，始终运行在 `global` 模式，负责主人长期协助、受控旁观与代表发送（`send_user_message`），并可在主人明确要求时聊天创建（`agent_creation`）、查看/修改/启停/重连名下已有独立 Agent（`agent_management`），以及查看或执行名下电脑/节点的常规管理配置（`node_management`）。 |
+| Personal Assistant (PA) | 与固定主人绑定的主个人助手，始终运行在 `global` 模式，负责主人长期协助、受控旁观与代表发送（`send_user_message`），可随时自主查看名下其他助手、电脑和创建选项，按主人明确要求创建或管理助手、调整电脑配置。通过 `crewden` 查当前可办的组队、群聊等操作。 |
 | Agent（`global` / `single_thread`） | 长期助手主体。`global` 共享一个跨聊天主上下文并通过 Inbox 消费消息。新建助手默认 Native，主 Agent 可使用引擎允许的原生子 Agent。Super 可通过 `delegate_worker` 派发后台执行者。现有 `single_thread` 为每条会话维护独立上下文，当前只可新建全局助手。 |
 | `ROLE.md` | 位于 `<agentHome>/ROLE.md` 的用户确认长期角色约定（最多 2,000 UTF-16 码元），决定主 Agent 长期职责、边界与 Dreaming 整理视角，替代旧版 `custom_prompt`。 |
 | Workspace 与 Agent Home | Workspace 是 Agent 操作的用户代码仓或默认工作台（仅保持标准 `AGENTS.md` 与 `<workspace>/.agents/skills/`，不写入 `.nanoassistant/`）；Agent Home（`<agentHome>/`）保存该 Agent 独占的 `ROLE.md`、`HEARTBEAT.md`、正式文档记忆、私有插件与工作流。多个 Agent 可共用同一 Workspace 而互不干扰。 |

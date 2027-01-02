@@ -61,6 +61,7 @@ const GLOBAL_CLI_HOST_TOOLS = [
 const PERSONAL_ONLY_HOST_TOOLS = [
   'send_user_message',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',

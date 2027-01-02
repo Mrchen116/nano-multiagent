@@ -163,7 +163,10 @@ it.each(['running', 'switching'] as const)('does not settle newer lookup evidenc
   } finally { await product.stop(); store.close(); }
 });
 
-it('delivers a late fallback notice once when the original delivery and receipt are already settled', async () => {
+it.each([
+  { tag: 'switched', notice: { switched: 'backup' }, text: '已改用 backup，因为主模型不可用。' },
+  { tag: 'effort-reset', notice: { effortReset: { from: 'minimal', to: 'medium' } }, text: expect.stringMatching(/minimal.*medium/) },
+])('delivers a late $tag notice once when delivery and receipt are settled', async ({ tag, notice, text }) => {
   const store = new NodeStore(':memory:', 'owner');
   store.bind(binding);
   const id = store.receive('s', input('one'));
@@ -174,13 +177,13 @@ it('delivers a late fallback notice once when the original delivery and receipt 
   const { state, product } = harness(store);
   try {
     const ledger = vi.spyOn(store, 'events');
-    state.runs.push({ id: 'r', sessionId: 's', turn: 1, state: 'completed', switched: 'backup',
+    state.runs.push({ id: 'r', sessionId: 's', turn: 1, state: 'completed', ...notice,
       terminal: { kind: 'completed' }, attempts: [{ turn: 1, route: { provider: 'p', model: 'backup' } }] });
     await product.recover();
     await product.recover();
     expect(state.frames).toMatchObject([
-      { kind: 'turn_start', idempotency_key: 'r:switched' },
-      { kind: 'message_completed', final_content: '已改用 backup，因为主模型不可用。' },
+      { kind: 'turn_start', idempotency_key: `r:${tag}` },
+      { kind: 'message_completed', final_content: text },
     ]);
     expect(store.delivery('s', 1)?.messageId).toBe('already-delivered');
     expect(ledger).not.toHaveBeenCalled();

@@ -133,6 +133,17 @@ export function localNodePollIntervalMs(data: DesktopLocalInspectResponse | unde
   return LOCAL_NODE_IDLE_POLL_MS;
 }
 
+/** True when a detail mount reused a fresh status-only snapshot that still lacks workers/browser. */
+export function shouldUpgradeStatusSnapshotToDetail(
+  data:
+    | { ownership?: string; inspectRequestHasDetail?: boolean; workers?: unknown; browser?: unknown }
+    | undefined,
+): boolean {
+  if (!data || data.inspectRequestHasDetail !== false) return false;
+  if (data.ownership !== "managed_online" && data.ownership !== "managed_stopped") return false;
+  return data.workers === undefined || data.browser === undefined;
+}
+
 /** Check whether draft environment variables differ from the last saved local node snapshot. */
 export function hasDesktopEnvChanged(
   saved: { key: string; value: string }[] | undefined,

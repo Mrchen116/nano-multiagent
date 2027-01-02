@@ -57,6 +57,7 @@ export type Connection = {
   agent_lifecycle_v1?: boolean;
   agent_deletion_v1?: boolean;
   pa_deletion_v1?: boolean;
+  workInterruptTurn?: boolean;
   workEdgeRelay?: boolean;
 };
 export { closeUserStream } from './gateway-user-stream.js';
@@ -454,6 +455,7 @@ export class Gateway {
     const effect =
       type === 'agent.message' ||
       type === 'agent.config.boundary' ||
+      (type === 'pa.operation' && ['request','cancel'].includes(p.action)) ||
       (type === 'pa.agent.creation' && p.action === 'create') ||
       (type === 'pa.agent.management' && ['update', 'update_role', 'set_enabled', 'reconnect'].includes(p.action)) ||
       (type === 'pa.node.management' &&

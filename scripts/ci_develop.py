@@ -164,6 +164,12 @@ def successes(jobs, tested):
                 )
             ):
                 done.add("ios_journey")
+    routed_candidate = any(
+        j["name"].startswith("Mini candidate #") and j["conclusion"] != "skipped"
+        for j in jobs
+    )
+    if routed_candidate and "Mac CI coverage" not in passed:
+        done.discard("mac26")
     # PR-only installers carry platform checks omitted from their native jobs.
     for prefix, keys in [
         ("desktop-candidate / macos-arm64", ["mac26"]),
@@ -171,6 +177,8 @@ def successes(jobs, tested):
         ("desktop-candidate / windows-x64", ["desktop"]),
         ("windows-candidate / build", ["desktop"]),
     ]:
+        if prefix == "desktop-candidate / macos-arm64" and routed_candidate:
+            continue
         if any(j["name"] == prefix and j["conclusion"] != "success" for j in jobs):
             done.difference_update(keys)
     return done

@@ -481,6 +481,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
         return batchText.isEmpty ? nil : batchText
     }
     var permission_requests: [ChatPermission]?
+    var pa_operation: ChatPAOperation?
     var event_source_proposals: [ChatEventSourceProposal]?
     var credential_requests: [ChatCredentialRequest]?
     var token_usage: JSONValue?

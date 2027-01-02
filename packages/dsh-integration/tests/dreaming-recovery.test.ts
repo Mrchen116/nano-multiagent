@@ -1,3 +1,4 @@
+import { detachedSession } from './helpers/detached-session.js';
 import {expect,it,vi} from 'vitest';
 import {execFileSync} from 'node:child_process';
 import {mkdtemp,rm,readFile,writeFile,mkdir} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {Context} from '@deepseek-ai/cordis';
 import {LocalFileSystem} from '@deepseek-ai/dsh-fs-local';
 import {MemoryDocuments} from '../src/knowledge/memory-documents.js';
 import {Dreaming} from '../src/knowledge/dreaming.js';
-import {Session,SessionId} from '@deepseek-ai/dsh-session';
+import {SessionId} from '@deepseek-ai/dsh-session';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {foldSubagentDescriptor} from '@deepseek-ai/dsh-subagent';
 
@@ -20,7 +21,7 @@ async function fixture(){
   const ctx={llm:{resolveModelInfo:async()=>({context:{contextWindow:256000}})},storageDomain:{open:async()=>({table:(name:string)=>{const rows=name==='owners'?owners:name==='runs'?runs:summaries;return {get:(id:string)=>rows.get(id),put:async(id:string,value:any)=>{rows.set(id,structuredClone(value));},entries:()=>rows.entries()};}})},
     on:()=>{},effect:(f:()=>()=>void)=>cleanup.push(f()),nanoTrajectoryRuns:{finishMaintenance:async()=>{}},sessions:{get:()=>undefined},sessionQuery:{}};
   const config={agentId:'a',revision:'1',workspace,provider:'fixture',model:'test'};
-  const make=()=>new Dreaming(ctx as never,{forConfig:async()=>library} as never,{childConfiguration:async()=>undefined,configOf:()=>config,configs:new Map([['a',config]]),bindings:new Map(),notify:()=>{}});
+  const make=()=>new Dreaming(ctx as never,{forConfig:async()=>library} as never,{nativeEffort:()=>undefined,childConfiguration:async()=>undefined,configOf:()=>config,configs:new Map([['a',config]]),bindings:new Map(),notify:()=>{}});
   const directory=join(workspace,'frozen');await mkdir(join(directory,'staging/knowledge'),{recursive:true});
   const lesson='One verified lesson, recorded once.';
   const originalPath='knowledge/old-lesson.md';
@@ -89,7 +90,7 @@ it.each(['staging-only','published-body','committed-before-checkpoint'])('preser
 
 it.each([false,true])('repairs only a recorded legacy Dreaming identity, preserving its original events (wrongParent=%s)',async wrongParent=>{
   const id=SessionId('dreaming-old');
-  const session=Session.create(id,[],{...Session.create(id).header,cwd:'/test',origin:'subagent',parentSession:SessionId(wrongParent?'other':'root')});
+  const session=detachedSession(id,[],{...detachedSession(id).header,cwd:'/test',origin:'subagent',parentSession:SessionId(wrongParent?'other':'root')});
   session.append('user/message',createUserMessage({content:[{type:'text',text:'Original frozen source manifest'}]}),{surfaceOp:'append'});
   const events=[...session.snapshotEvents()];const original=JSON.stringify(events);
   const run:any={id:'old',agentId:'a',rootSessionId:'root',childSessionId:id,mode:'automatic',state:'failed',at:Date.now(),directory:'/unused',generation:0,
@@ -98,7 +99,7 @@ it.each([false,true])('repairs only a recorded legacy Dreaming identity, preserv
   const handle={header:session.header,inheritedEventCount:0,read:async()=>({events}),append:async(batch:any[])=>{events.push(...batch);},flush:async()=>{durable=true;},[Symbol.asyncDispose]:async()=>{}};
   const ctx={llm:{resolveModelInfo:async()=>({context:{contextWindow:256000}})},storageDomain:{open:async()=>({table:()=>({entries:()=>runs.entries(),put:async(id:string,value:any)=>{runs.set(id,structuredClone(value));}})})},
     sessionPersistence:{stat:async()=>({header:session.header}),open:async()=>handle},on:()=>{},effect:(f:()=>()=>void)=>cleanup.push(f())};
-  const dreaming=new Dreaming(ctx as never,{} as never,{childConfiguration:async()=>undefined,configOf:()=>undefined,configs:new Map(),bindings:new Map(),notify:()=>{}});
+  const dreaming=new Dreaming(ctx as never,{} as never,{nativeEffort:()=>undefined,childConfiguration:async()=>undefined,configOf:()=>undefined,configs:new Map(),bindings:new Map(),notify:()=>{}});
   try{
     if(wrongParent){
       await expect(dreaming.recover()).rejects.toThrow('does not match');

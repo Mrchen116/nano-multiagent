@@ -5,6 +5,8 @@ import {inspectionTimeouts} from '@nano/product-contracts';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import { RelayDeliveryError } from './delivery-error.js';
+export { RelayDeliveryError } from './delivery-error.js';
 
 /** Carries the existing IM envelope without translating business payloads. */
 export type ProtocolFrame = ImGatewayFrame;
@@ -58,12 +60,6 @@ export interface WebRelayOptions {
   ackTimeoutMs?: number;
   reconnectInitialMs?: number;
   reconnectMaxMs?: number;
-}
-/** A failed send whose delivery status tells the durable owner whether reconciliation is needed. */
-export class RelayDeliveryError extends Error {
-  constructor(message: string, readonly delivery: 'not-sent' | 'unknown' | 'rejected', readonly code?: string, readonly detail?: unknown) {
-    super(message); this.name = 'RelayDeliveryError';
-  }
 }
 interface Pending {
   frame: ProtocolFrame;
@@ -422,6 +418,25 @@ export class WebRelayConnection {
   }
 }
 
-export { FeishuConnection, parseFeishuMessage, type FeishuConfiguration, type FeishuMessage } from './feishu.js';
+export {
+  FEISHU_FILE_MAX_BYTES,
+  FEISHU_FILE_TIMEOUT_MS,
+  FEISHU_IMAGE_MAX_BYTES,
+  FEISHU_IMAGE_TIMEOUT_MS,
+  FEISHU_RESOURCE_MISSING_CHECK,
+  FeishuConnection,
+  FeishuFileValidationError,
+  FeishuPermissionError,
+  parseFeishuMessage,
+  resolveFeishuFileType,
+  type FeishuConfiguration,
+  type FeishuDiagnosticCheck,
+  type FeishuMediaValidationCode,
+  type FeishuMessage,
+  type FeishuOutboundFile,
+  type FeishuStatusReport,
+  type FeishuUploadFileType,
+} from './feishu.js';
+export { sanitizeExternalFileName } from './file-name.js';
 export { ChannelKey, type ChannelAad, type CredentialEnvelope } from './channel-credentials.js';
 export * from './wechat/index.js';

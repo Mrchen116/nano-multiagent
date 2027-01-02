@@ -29,7 +29,7 @@ it.each([[false,false],[true,false],[false,true],[true,true]])('reads cold histo
     const before = await readFile(join(home, 'created'), 'utf8');
     await start(disabled);
     const prepared = await client!.rpc.request('trajectory.prepare', scope) as any;
-    expect(prepared).toMatchObject({ version: '0.2.2-rc.5', initialCatalog: { result: {ok:true,value:{items:[{sessionId:binding.sessionId}]}} } });
+    expect(prepared).toMatchObject({ version: '0.4.0-rc.2', initialCatalog: { result: {ok:true,value:{items:[{sessionId:binding.sessionId}]}} } });
     expect(prepared.initialCatalog.result).toEqual(await client!.rpc.request('trajectory.call',{observerId:'viewer',method:'session/list',params:{args:{request:{}}}}));
     expect(JSON.stringify(prepared.initialCatalog)).not.toContain(imageData);
     await expect(client!.rpc.request('trajectory.prepare', { ...scope, observerId: 'wrong', rootAgentId: 'other' })).rejects.toThrow(/scope/i);

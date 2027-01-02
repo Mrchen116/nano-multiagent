@@ -5,7 +5,7 @@ import {load,dump} from 'js-yaml';
 import {randomUUID} from 'node:crypto';
 import {NodeConfiguration} from './configuration.js';
 import {providerProfiles} from './providers.js';
-import {prepareProfile,RuntimeClient} from '@nano/dsh-integration/client';
+import {buildProviderPatches,prepareProfile,RuntimeClient} from '@nano/dsh-integration/client';
 
 export interface ArchiveSession {sessionId:string;rootSessionId:string;agentId:string;stage:string;title:string;kind?:string;modelCalls?:number;toolErrors?:number}
 /** Read an evaluation's native DSH records using the same public carrier as Agent Work. */
@@ -52,19 +52,14 @@ export class EvaluationArchive {
       revision:'1',
       cwd:workspaceDst,
     }];
-    await prepareProfile(runtimeDst,[{
-      id:'llm-pi-ai',
-      config:{
-        providers:{
-          archive:{
-            api:'openai-completions',
-            baseURL:'http://127.0.0.1:1/v1',
-            apiKeyEnv:'NANO_ARCHIVE_READONLY_KEY',
-            models:[{id:'archive',contextWindow:128000,maxTokens:1024}],
-          },
-        },
+    await prepareProfile(runtimeDst,buildProviderPatches({
+      archive:{
+        api:'openai-completions',
+        baseURL:'http://127.0.0.1:1/v1',
+        apiKeyEnv:'NANO_ARCHIVE_READONLY_KEY',
+        models:[{id:'archive',contextWindow:128000,maxTokens:1024}],
       },
-    }]);
+    }));
     const client=new RuntimeClient({home:runtimeDst,cwd:scratch,env:{NANO_ARCHIVE_READONLY_KEY:'readonly'}});
     client.rpc.handle('product.call',()=>{throw new Error('Read-only evaluation archive: execution unavailable')});
     try {
@@ -111,7 +106,7 @@ export class EvaluationArchive {
     for(const agent of agents)await mkdir(agent.workspace,{recursive:true});
     const bindings=metadata.map(m=>({sessionId:m.rootSessionId,agentId:m.agentId,ownerId:'evaluation-archive',revision:agents.find(a=>a.agentId===m.agentId)!.revision,cwd:join(scratch,'workspaces',m.agentId)}));
     const provider=providerProfiles(config.value.llm);
-    await prepareProfile(join(scratch,'runtime'),[{id:'llm-pi-ai',config:{providers:provider.providers}}]);
+    await prepareProfile(join(scratch,'runtime'),buildProviderPatches(provider.providers));
     const client=new RuntimeClient({home:join(scratch,'runtime'),cwd:scratch,env:provider.env});
     client.rpc.handle('product.call',()=>{throw new Error('Read-only evaluation archive: execution unavailable')});
     try {await client.rpc.request('initialize',{protocol:1,observationOnly:true,agents,bindings,lifecycle:Object.fromEntries(agents.map(a=>[a.agentId,{revision:1,disabled:true,disabledThroughRevision:1}]))})}

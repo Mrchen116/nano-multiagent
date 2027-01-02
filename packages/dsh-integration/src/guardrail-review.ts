@@ -301,8 +301,10 @@ async function runEphemeralDisclosureTurn(input: {
           { prepend: true },
         );
         scope.on(
-          'agent/request-error',
-          async ({ failure }, next) => {
+          'agent/request-finish',
+          async ({ reason }, next) => {
+            if (reason.kind !== 'error') return next();
+            const { failure } = reason;
             if (failure.code === 'CONTEXT_WINDOW_EXCEEDED') {
               overflowTriggered = true;
               return;

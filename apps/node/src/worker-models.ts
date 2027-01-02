@@ -43,7 +43,7 @@ import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integra
 import { buildServicePath, configuredWorkerPath } from './service-path.js';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
-import { defaultReasoning, supportedReasoningLevels } from './providers.js';
+import { effectiveDshProvider, resolveModelReasoning } from './providers.js';
 
 export const DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS = 8_000;
 // ACP session creation includes cold engine startup, not just a model-list RPC.
@@ -1040,15 +1040,15 @@ export async function probeExternalCliModels(
 export function registeredDshModelDescriptors(node: NodeConfigurationFile): RegisteredDshModelDescriptor[] {
   return node.llm.providers.flatMap(provider =>
     provider.models.map(model => {
-      const effort = defaultReasoning(model);
-      const efforts = supportedReasoningLevels(model);
+      const reasoning = resolveModelReasoning(model, provider);
+      const effort = reasoning?.kind === 'selectable' ? reasoning.default : undefined;
       return {
         name: model.name,
-        provider: provider.name,
+        provider: effectiveDshProvider(provider),
         model: model.id ?? model.name,
         display_name: model.display_name ?? model.id ?? model.name,
         ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
-        ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
+        ...(reasoning?.kind === 'selectable' ? { reasoningEfforts: reasoning.levels } : {}),
       };
     }),
   );
@@ -1084,14 +1084,15 @@ export function buildWorkerRuntimeCatalog(
   );
   const dshModels: WorkerModelOption[] = node.llm.providers.flatMap(provider =>
     provider.models.map(model => {
-      const efforts = supportedReasoningLevels(model);
-      const defaultEffort = defaultReasoning(model);
+      const reasoning = resolveModelReasoning(model, provider);
       return {
         id: model.name,
         display_name: model.display_name ?? model.id ?? model.name,
         ...(model.name === node.llm.default_model ? { is_default: true } : {}),
-        ...(efforts && efforts.length > 0 ? { reasoning_efforts: efforts } : {}),
-        ...(defaultEffort ? { default_reasoning_effort: defaultEffort } : {}),
+        ...(reasoning?.kind === 'selectable' ? {
+          reasoning_efforts: reasoning.levels,
+          default_reasoning_effort: reasoning.default,
+        } : {}),
       };
     }),
   );

@@ -1,6 +1,8 @@
 """Trusted polling side. Install outside all checkouts. Never execute job content."""
 
 import fcntl
+import tempfile
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 if __package__:
     from . import (
         admission,
+        candidate,
         ci_paths,
         failure_logs,
         release,
@@ -28,9 +31,9 @@ if __package__:
 else:
     # launchd uses python -I, so only add the trusted install directory.
     sys.path.insert(0, str(ROOT))
-    import admission, ci_paths, failure_logs, release, release_worker, source_cache
+    import admission, candidate, ci_paths, failure_logs, release, release_worker, source_cache
 
-TASKS = ("ios", "desktop", "archive")
+TASKS = ("candidate", "ios", "desktop", "archive")
 
 
 def task_of(job):
@@ -135,9 +138,9 @@ def matches(run, pr, job, claimed_sha=None):
         and job["name"]
         in [
             f"Mini {task} #{pr['number']} {sha} {flag}"
-            for task in ("iOS", "desktop", "archive")
+            for task in ("iOS", "desktop", "archive", "candidate")
             for flag in ("true", "false")
-            if task != "archive" or flag == "false"
+            if task not in ("archive", "candidate") or flag == "false"
         ]
     )
 
@@ -370,6 +373,7 @@ def execute(run, job, nonce, window, guard, lane=None):
         notify(run, job, "cloud:policy")
         return
     request = root / "request.json"
+    resources = ExitStack()
     try:
 
         def publish(data):
@@ -379,23 +383,42 @@ def execute(run, job, nonce, window, guard, lane=None):
             temp.replace(request)
 
         data = dict(nonce=nonce, sha=sha, journey=flag == "true")
+        if task == "candidate":
+            server = resources.enter_context(candidate.receiver(root))
+
+            def publish_candidate(job):
+                job["candidate"] = candidate.commit(source_cache.CACHE, sha)
+                publish(job)
+
         if (ROOT / "source-cache-enabled").is_file():
             try:
-                source_cache.issue(root, data, publish)
+                source_cache.issue(
+                    root, data, publish_candidate if task == "candidate" else publish
+                )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 print(ticket(run, job), "source", type(exc).__name__, flush=True)
                 if not request.exists():
                     notify(run, job, "cloud:download")
                     return
                 # Once published the worker alone owns the verdict.
+        elif task == "candidate":
+            notify(run, job, "cloud:unavailable")
+            return
         else:
             publish(data)
+        if task == "candidate":
+            tmp = resources.enter_context(
+                tempfile.TemporaryDirectory(dir=source_cache.CACHE)
+            )
+            archive = Path(tmp) / "candidate.tar"
         deadline = time.monotonic() + 1140
         recheck = time.monotonic() + 30
         errors = 0
         heartbeat = time.monotonic() + 90
         while time.monotonic() < deadline:
             time.sleep(10)
+            if task == "candidate":
+                candidate.receive(server, nonce, archive)
             result = read_signal(nonce, root)
             if result == "fail":
                 try:
@@ -455,12 +478,29 @@ def execute(run, job, nonce, window, guard, lane=None):
                     elif task != "ios" or reason == "withdrawn":
                         result = "fail"
                 if (
-                    result.startswith("cloud:")
+                    task != "candidate"
+                    and result.startswith("cloud:")
                     and supports_standby(job)
                     and window == 35
                 ):
                     # A resource stop is eligible for one fresh arbitration.
                     return (run, job)
+                if result == "pass" and task == "candidate":
+                    if not archive.is_file() or not handed_off(
+                        api(f"actions/jobs/{job['id']}")
+                    ):
+                        notify(run, job, "fail")
+                        return
+                    key = "pr-mac/" + str(run["id"]) + "/" + str(run["run_attempt"])
+                    result = candidate.upload(
+                        release.transfer,
+                        archive,
+                        key,
+                        run["head_sha"],
+                        lambda: notify(run, job, "claimed"),
+                    )
+                    if not current(run, job, sha):
+                        return
                 notify(run, job, result)
                 return
         notify(run, job, "fail")
@@ -468,6 +508,7 @@ def execute(run, job, nonce, window, guard, lane=None):
         (root / "draining").touch()
         request.unlink(missing_ok=True)
         guard.end(lane)
+        resources.close()
         (root / "out" / nonce).unlink(missing_ok=True)
         (root / "out" / (nonce + ".reason")).unlink(missing_ok=True)
 
@@ -493,7 +534,7 @@ def candidates(seen, complete):
         finished = set()
         for job in jobs:
             if not job["name"].startswith(
-                ("Mini iOS #", "Mini desktop #", "Mini archive #")
+                ("Mini iOS #", "Mini desktop #", "Mini archive #", "Mini candidate #")
             ):
                 continue
             if ticket(run, job) in seen or job["status"] == "completed":
@@ -739,6 +780,28 @@ class Dispatcher:
 
     def route(self, run, job):
         task = task_of(job)
+        if task == "candidate":
+            if (
+                run["event"] != "pull_request"
+                or not (ROOT / "candidate-enabled").is_file()
+            ):
+                return
+            if not current(run, job) or not 0 <= age(job) < 35:
+                return
+            self.remember(run, job)
+            if not safe_files(run):
+                notify(run, job, "cloud:policy")
+                return
+            # Prefer the warm release-profile cache; both slots still count against the same guard.
+            active = self.running()
+            lane = self.available("desktop2", active) or self.available(
+                "desktop", active
+            )
+            if lane and age(job) < 35:
+                self.start(run, job, 35, lane)
+            else:
+                notify(run, job, "cloud:unavailable")
+            return
         slot = self.slots[task]
         pending = bool(slot.pending) and not supports_standby(job)
         if run["event"] == "push":
@@ -855,7 +918,11 @@ class Dispatcher:
             task = task_of(job)
             if (
                 ticket(run, job) not in self.seen
-                and (supports_standby(job) or not self.slots[task].pending)
+                and (
+                    task == "candidate"
+                    or supports_standby(job)
+                    or not self.slots[task].pending
+                )
                 and (task == "ios" or (ROOT / (task + "-enabled")).is_file())
             ):
                 self.route(run, job)

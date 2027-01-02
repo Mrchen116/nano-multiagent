@@ -454,3 +454,55 @@ export async function downloadAttachment(config: {
     }
   }
 }
+
+/** Fetch an authorized IM attachment's raw bytes over HTTP (`<= 25 MiB`, 60s timeout) for verified external delivery.
+ *
+ * Args:
+ *   config: Authenticated IM base URL, token provider, and LAN authorization callback.
+ *   input: Canonical `/im/v1/conversations/<cid>/(images|attachments)/<rid>` URL and owning Agent ID.
+ * Returns:
+ *   Raw bytes, normalized media type, and optional filename from `Content-Disposition`.
+ */
+export async function fetchAuthorizedAttachmentBytes(
+  config: {
+    baseUrl: string;
+    token: () => string;
+    authorize?: () => Promise<AbortSignal>;
+  },
+  input: { url: string; agentId: string; signal?: AbortSignal },
+): Promise<{ data: Buffer; mediaType: string; fileName?: string }> {
+  if (!NATIVE_ATTACHMENT_URL_RE.test(input.url)) {
+    throw new Error('Attachment URL must be a canonical Crewden IM conversation resource');
+  }
+  const { target, response } = await openAuthorizedMediaResponse(config, input.url, input.agentId, input.signal);
+  if (!response.ok || !response.body) {
+    const error = await response.json().catch(() => undefined) as { detail?: unknown; message?: unknown } | undefined;
+    const detail = error?.detail ?? error?.message;
+    throw new Error(`Attachment fetch failed (${response.status})${typeof detail === 'string' ? `: ${detail}` : ''}`);
+  }
+  const contentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
+  const fileName = filenameFromDisposition(response.headers.get('content-disposition')) ?? basename(target.pathname);
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      totalBytes += buf.byteLength;
+      if (totalBytes > MAX_FILE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Attachment exceeds maximum transferable size (25 MiB)');
+      }
+      chunks.push(buf);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return {
+    data: Buffer.concat(chunks, totalBytes),
+    mediaType: contentType,
+    ...(fileName ? { fileName } : {}),
+  };
+}

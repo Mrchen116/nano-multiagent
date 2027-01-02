@@ -50,7 +50,7 @@ const providers = z.record(id,z.custom<unknown>(v=>dataObject.safeParse(v).succe
 const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.record(text,text)});
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.
 const record = z.looseObject({kind:id});
-const providerSnapshot = z.object({providers,records:z.record(id,record.nullable())});
+const providerSnapshot = z.object({providers,records:z.record(id,record.nullable()),legacyDeepSeekRecord:record.nullable().optional()});
 const setupCandidate = z.object({id,providers,provider:id,model:id.optional(),models:ids.optional(),reasoning_efforts:z.record(id,id).optional(),login:bool.optional(),api_key:text.optional()});
 const changed = z.object({kind:id,name:id});
 const prepareResult = z.object({ready:bool,error_code:text.optional(),message:text.optional(),blocks:z.array(capabilityBlock).optional()});
@@ -249,20 +249,22 @@ export const hostControl = {
 const modelProtocol = z.enum(['openai-completions','anthropic-messages','openai-responses','google-generative-ai']);
 const discoveredModel = z.object({id,name:text.optional(),context_window:count.optional(),max_tokens:count.optional(),
   input:z.array(z.enum(['text','image'])).optional()});
+const catalogModel = z.object({id,name:text.optional(),contextWindow:count.optional(),maxTokens:count.optional(),
+  inputModalities:z.array(z.enum(['text','image'])).optional(),reasoning:resolvedReasoning.optional()});
 const resolvedModel = z.object({id,reasoning:resolvedReasoning.optional()});
 
 export const modelControl = {
   'model.probe.ready':rpc(none,none),
   'model.setup.verify':rpc(input({...operation,...modelRoute.shape,deadlineAt:z.number()}),z.object({code:id.optional()})),
   'model.setup.cancelVerify':rpc(input(operation),none),
-  'model.setup.catalog':rpc(none,z.array(z.object({provider:id,display_name:text,models:z.array(z.object({id,name:text.optional()}))}))),
+  'model.setup.catalog':rpc(input({provider:id.optional()}),z.array(z.object({provider:id,display_name:text,models:z.array(catalogModel)}))),
   'model.setup.discover':rpc(input({base_url:id,protocol:modelProtocol,api_key:text.optional()}),z.object({models:z.array(discoveredModel)})),
   'model.setup.snapshot':rpc(none,providerSnapshot),
   'model.setup.sync':rpc(providerSnapshot,none),
-  'model.setup.credential':rpc(input({provider:id}),z.union([z.object({preserve:z.literal(true)}),z.object({record:record.nullable()})])),
-  'model.setup.restore':rpc(input({provider:id,providers,record:record.nullish(),preserve:bool.optional()}),none),
+  'model.setup.credential':rpc(input({provider:id}),z.union([z.object({preserve:z.literal(true)}),z.object({record:record.nullable(),legacyRecord:record.nullable().optional()})])),
+  'model.setup.restore':rpc(input({provider:id,providers,record:record.nullish(),legacyRecord:record.nullish(),preserve:bool.optional()}),none),
   'model.setup.stage':rpc(setupCandidate,none),
-  'model.setup.test':rpc(setupCandidate,z.object({cancelled:bool.optional(),resolved_models:z.array(resolvedModel).optional()})),
+  'model.setup.test':rpc(setupCandidate,z.object({cancelled:bool.optional(),resolved_models:z.array(resolvedModel).optional(),deepseek_models:z.array(catalogModel).optional()})),
   'model.setup.finish':rpc(input({commit:bool}),z.null()),
   'model.setup.cancel':rpc(none,none),
 };
@@ -274,7 +276,7 @@ export const nodeControl = {
   'session.recovery.mark':rpc(input({...agent,...session}),z.object({marked:z.literal(true)})),
   'model.check':rpc(input({...session,turn:count,turns:z.array(count).optional()}),z.object({published:bool})),
   'knowledge.role.workspace':rpc(input(agent),z.object({workspace:text.nullable()})),
-  'product.handoff.prepare':rpc(input({...agent,...session,inputIds:ids,currentBytes:count,windowTokens:count.optional(),usedTokens:count.optional(),
+  'product.handoff.prepare':rpc(input({...agent,...session,inputIds:ids,currentBytes:count,scopeOnly:bool.optional(),windowTokens:count.optional(),usedTokens:count.optional(),
     images:count.optional(),files:count.optional(),inboxTarget:id.optional(),inboxMessageIds:ids.optional()}),
     z.object({managed:bool,content:text.optional(),token:id.optional(),fromRuntime:id.optional()})),
   'product.handoff.commit':rpc(input({...agent,...session,token:id}),ok),

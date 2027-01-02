@@ -297,6 +297,7 @@ extension IMHTTPRoute {
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events", ["POST": .json]),
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events/:seq/parts/:part", ["PUT": .json]),
         .init("/im/v1/me/oauth/:provider", ["DELETE": .none]),
+        .init("/im/v1/pa/operations/:operation_ref", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/personal-agent/blocked-contacts/:actorId", ["DELETE": .none]),
         .init("/im/v1/personal-agent/incidents/:id", ["POST": .json]),
         .init("/im/v1/auth/oauth/:provider/callback", ["GET": .none, "HEAD": .none]),
@@ -304,7 +305,10 @@ extension IMHTTPRoute {
         .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/decision", ["POST": .json]),
         .init("/im/v1/solo/devices/:device_id/revoke", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/desktop/claim", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/desktop/finish", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
         .init("/im/v1/people/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
@@ -645,6 +649,8 @@ extension IMNativeOperation {
     static let onboardingSealedSetup = Self("onboarding.sealedSetup", "POST", "/im/v1/nodes/:node_id/setup/sealed")
     static let onboardingOnboarding = Self("onboarding.onboarding", "GET", "/im/v1/onboarding")
     static let onboardingSetup = Self("onboarding.setup", "POST", "/im/v1/nodes/:node_id/setup")
+    static let personalOperation = Self("personal.operation", "GET", "/im/v1/pa/operations/:operation_ref")
+    static let personalDecideOperation = Self("personal.decideOperation", "POST", "/im/v1/pa/operations/:operation_ref/decision")
     static let personalState = Self("personal.state", "GET", "/im/v1/personal-agent")
     static let personalCreate = Self("personal.create", "POST", "/im/v1/personal-agent")
     static let personalRename = Self("personal.rename", "PATCH", "/im/v1/personal-agent")

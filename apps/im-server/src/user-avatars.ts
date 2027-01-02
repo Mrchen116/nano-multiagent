@@ -20,9 +20,10 @@ import {
   canReadUserAvatar,
   isReservedRuntimeUsername,
 } from "./human-avatar-projection.js";
-import { formatAccountProfile } from "./identity-routes.js";
+import { formatAccountProfile } from "./account-settings.js";
+import type { User } from "./identity.js";
 
-const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const AVATAR_BODY_LIMIT = 6 * 1024 * 1024;
 const MAX_AVATAR_DIMENSION = 4096;
 const ALLOWED_AVATAR_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -162,112 +163,13 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
 
     uploads.route({ ...jsonRouteOptions(mediaHttp.setAvatar), bodyLimit: AVATAR_BODY_LIMIT, handler: async (req) => {
       const user = ctx.identity.authenticateRequest(req);
-      if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
-      ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
-
-      const rawBytes = await readBoundedPayload(req.body);
-      const declaredMime = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
-      if (!ALLOWED_AVATAR_MIMES.has(declaredMime)) {
-        fail(415, {
-          code: "avatar_image_unsupported",
-          message: "Unsupported avatar media type; upload static PNG, JPEG, or WebP.",
-        });
-      }
-      if (!rawBytes.byteLength) {
-        fail(400, { code: "empty_avatar", message: "Avatar image payload cannot be empty." });
-      }
-      const detectedMime = detectMagicImageMime(rawBytes);
-      if (!detectedMime || detectedMime !== declaredMime || !ALLOWED_AVATAR_MIMES.has(detectedMime)) {
-        fail(415, {
-          code: "avatar_image_unsupported",
-          message: "Image content does not match declared static PNG, JPEG, or WebP type.",
-        });
-      }
-
-      return withUserAvatarLock(user.id, async () => {
-        const normalized = await normalizeUserAvatar(rawBytes, declaredMime);
-        const freshUser = ctx.identity.authenticateRequest(req);
-        if (isReservedRuntimeUsername(freshUser.username)) fail(403, "human account required");
-
-        const storage = randomUUID().replaceAll("-", "");
-        const temporary = join(directory, `.${storage}.tmp`);
-        const destination = join(directory, storage);
-        let committed = false;
-        let previousStorage: string | null = null;
-
-        try {
-          writeFileSync(temporary, normalized, { mode: 0o600 });
-          await renameWithRetry(temporary, destination);
-          ctx.identity.transaction(() => {
-            const existing = one(
-              ctx.db,
-              "SELECT avatar_storage_name, avatar_version FROM users WHERE id=?",
-              freshUser.id,
-            );
-            previousStorage = existing?.avatar_storage_name ?? null;
-            let nextVersion = randomBytes(6).toString("hex");
-            while (nextVersion === existing?.avatar_version) {
-              nextVersion = randomBytes(6).toString("hex");
-            }
-            ctx.db
-              .prepare("UPDATE users SET avatar_storage_name=?, avatar_version=?, avatar_content_type='image/webp' WHERE id=?")
-              .run(storage, nextVersion, freshUser.id);
-          });
-          committed = true;
-          if (previousStorage && previousStorage !== storage && existsSync(join(directory, previousStorage))) {
-            try {
-              unlinkSync(join(directory, previousStorage));
-            } catch {
-              // Best-effort old file removal after DB commit.
-            }
-          }
-          const updated = ctx.identity.user(freshUser.id)!;
-          broadcastUserProfileUpdated(ctx, updated);
-          return formatAccountProfile(updated);
-        } finally {
-          if (!committed) {
-            for (const candidate of [temporary, destination]) {
-              if (existsSync(candidate)) {
-                try {
-                  unlinkSync(candidate);
-                } catch {
-                  // Ignore cleanup error on failed upload.
-                }
-              }
-            }
-          }
-        }
-      });
+      return setUserAvatar(ctx, user, req.body, req.headers["content-type"] ?? "", () => ctx.identity.authenticateRequest(req));
     } });
   });
 
   app.route({ ...jsonRouteOptions(mediaHttp.deleteAvatar), handler: async (req) => {
     const user = ctx.identity.authenticateRequest(req);
-    if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
-    ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
-
-    return withUserAvatarLock(user.id, async () => {
-      const freshUser = ctx.identity.authenticateRequest(req);
-      if (isReservedRuntimeUsername(freshUser.username)) fail(403, "human account required");
-      let previousStorage: string | null = null;
-      ctx.identity.transaction(() => {
-        const existing = one(ctx.db, "SELECT avatar_storage_name FROM users WHERE id=?", freshUser.id);
-        previousStorage = existing?.avatar_storage_name ?? null;
-        ctx.db
-          .prepare("UPDATE users SET avatar_storage_name=NULL, avatar_version=NULL, avatar_content_type=NULL WHERE id=?")
-          .run(freshUser.id);
-      });
-      if (previousStorage && existsSync(join(directory, previousStorage))) {
-        try {
-          unlinkSync(join(directory, previousStorage));
-        } catch {
-          // Best-effort disk removal after commit.
-        }
-      }
-      const updated = ctx.identity.user(freshUser.id)!;
-      broadcastUserProfileUpdated(ctx, updated);
-      return formatAccountProfile(updated);
-    });
+    return clearUserAvatar(ctx, user, () => ctx.identity.authenticateRequest(req));
   } });
 
   app.get(mediaHttp.readAvatar.url, { config: { selfManagedAuth: true } }, (req, reply) => {
@@ -284,5 +186,117 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
       .header("Content-Security-Policy", "default-src 'none'")
       .type(target!.avatar_content_type || "image/webp");
     return reply.send(createReadStream(filePath));
+  });
+}
+
+/** Use the same bounded decoding, credential recheck and serialized replacement for a chosen attachment. */
+export async function setUserAvatar(ctx: ImContext, user: User, body: unknown, contentType: string, revalidate: () => User) {
+  const directory = join(dirname(ctx.dbPath), "user-avatars");
+  if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
+  ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
+
+  const rawBytes = await readBoundedPayload(body);
+  const declaredMime = contentType.split(";")[0]!.trim().toLowerCase();
+  if (!ALLOWED_AVATAR_MIMES.has(declaredMime)) {
+    fail(415, {
+      code: "avatar_image_unsupported",
+      message: "Unsupported avatar media type; upload static PNG, JPEG, or WebP.",
+    });
+  }
+  if (!rawBytes.byteLength) {
+    fail(400, { code: "empty_avatar", message: "Avatar image payload cannot be empty." });
+  }
+  const detectedMime = detectMagicImageMime(rawBytes);
+  if (!detectedMime || detectedMime !== declaredMime || !ALLOWED_AVATAR_MIMES.has(detectedMime)) {
+    fail(415, {
+      code: "avatar_image_unsupported",
+      message: "Image content does not match declared static PNG, JPEG, or WebP type.",
+    });
+  }
+
+  return withUserAvatarLock(user.id, async () => {
+    const normalized = await normalizeUserAvatar(rawBytes, declaredMime);
+    const freshUser = revalidate();
+    if (isReservedRuntimeUsername(freshUser.username)) fail(403, "human account required");
+
+    const storage = randomUUID().replaceAll("-", "");
+    const temporary = join(directory, `.${storage}.tmp`);
+    const destination = join(directory, storage);
+    let committed = false;
+    let previousStorage: string | null = null;
+
+    try {
+      writeFileSync(temporary, normalized, { mode: 0o600 });
+      await renameWithRetry(temporary, destination);
+      revalidate();
+      ctx.identity.transaction(() => {
+        const existing = one(
+          ctx.db,
+          "SELECT avatar_storage_name, avatar_version FROM users WHERE id=?",
+          freshUser.id,
+        );
+        previousStorage = existing?.avatar_storage_name ?? null;
+        let nextVersion = randomBytes(6).toString("hex");
+        while (nextVersion === existing?.avatar_version) {
+          nextVersion = randomBytes(6).toString("hex");
+        }
+        ctx.db
+          .prepare("UPDATE users SET avatar_storage_name=?, avatar_version=?, avatar_content_type='image/webp' WHERE id=?")
+          .run(storage, nextVersion, freshUser.id);
+      });
+      committed = true;
+      if (previousStorage && previousStorage !== storage && existsSync(join(directory, previousStorage))) {
+        try {
+          unlinkSync(join(directory, previousStorage));
+        } catch {
+          // Best-effort old file removal after DB commit.
+        }
+      }
+      const updated = ctx.identity.user(freshUser.id)!;
+      broadcastUserProfileUpdated(ctx, updated);
+      return formatAccountProfile(updated);
+    } finally {
+      if (!committed) {
+        for (const candidate of [temporary, destination]) {
+          if (existsSync(candidate)) {
+            try {
+              unlinkSync(candidate);
+            } catch {
+              // Ignore cleanup error on failed upload.
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+/** Remove the current avatar under the same per-user lock as replacement. */
+export async function clearUserAvatar(ctx: ImContext, user: User, revalidate: () => User) {
+  const directory = join(dirname(ctx.dbPath), "user-avatars");
+  if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
+  ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
+
+  return withUserAvatarLock(user.id, async () => {
+    const freshUser = revalidate();
+    if (isReservedRuntimeUsername(freshUser.username)) fail(403, "human account required");
+    let previousStorage: string | null = null;
+    ctx.identity.transaction(() => {
+      const existing = one(ctx.db, "SELECT avatar_storage_name FROM users WHERE id=?", freshUser.id);
+      previousStorage = existing?.avatar_storage_name ?? null;
+      ctx.db
+        .prepare("UPDATE users SET avatar_storage_name=NULL, avatar_version=NULL, avatar_content_type=NULL WHERE id=?")
+        .run(freshUser.id);
+    });
+    if (previousStorage && existsSync(join(directory, previousStorage))) {
+      try {
+        unlinkSync(join(directory, previousStorage));
+      } catch {
+        // Best-effort disk removal after commit.
+      }
+    }
+    const updated = ctx.identity.user(freshUser.id)!;
+    broadcastUserProfileUpdated(ctx, updated);
+    return formatAccountProfile(updated);
   });
 }

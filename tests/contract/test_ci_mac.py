@@ -182,6 +182,9 @@ def test_coverage_requires_real_execution(mini, route, host, expected):
             k: dict(result="skipped")
             for k in (
                 "mini-results",
+                "candidate-mini",
+                "candidate-host",
+                "fallback-candidate",
                 "fallback-ios",
                 "fallback-desktop",
                 "fallback-archive",

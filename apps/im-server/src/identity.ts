@@ -538,7 +538,7 @@ export class Identity {
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   }
   /** Resolve the effective member count ceiling for automatic no-approval admission. */
-  private effectiveOpenJoinLimit(configured: number | null): number | null {
+  effectiveOpenJoinLimit(configured: number | null): number | null {
     const ceiling = this.openJoinMaxMembersCeiling();
     if (configured !== null && ceiling !== null) return Math.min(configured, ceiling);
     return configured ?? ceiling;
@@ -596,8 +596,8 @@ export class Identity {
     }
     return { admission_mode: 'invite_only', open_join_capacity_reached: false };
   }
-  /** Persist administrator changes to the sole team's name, welcome copy and admission policy. */
-  updateTeamSettings(
+  /** Compute a patch against the actual admission policy before authorizing a change. */
+  previewTeamSettings(
     user: User,
     input: {
       name?: string;
@@ -652,6 +652,12 @@ export class Identity {
         openJoinMaxMembers = input.open_join_max_members;
       }
     }
+    return {name, welcomeNote, publicApplicationEnabled, openJoinEnabled, openJoinMaxMembers};
+  }
+
+  /** Persist only the administrator's requested patch to the current settings. */
+  updateTeamSettings(user: User, input: Parameters<Identity['previewTeamSettings']>[1]) {
+    const {name, welcomeNote, publicApplicationEnabled, openJoinEnabled, openJoinMaxMembers} = this.previewTeamSettings(user, input);
     this.run(
       'UPDATE team_settings SET name=?,welcome_note=?,public_application_enabled=?,open_join_enabled=?,open_join_max_members=?,updated_at=? WHERE singleton=1',
       name,
@@ -1427,7 +1433,7 @@ export class Identity {
           );
           this.run(
             "UPDATE node_binding_state SET node_epoch=node_epoch+1,runtime_token_hash=NULL WHERE owner_id=?",
-            userId,
+            target.owner_id,
           );
         }
         this.run("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", userId);

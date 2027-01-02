@@ -75,6 +75,15 @@ final class ChatTimelineReader {
                                              page: items, older: older, discarded: discarded)
     }
 
+    @discardableResult
+    func updateOperation(in chat: String, messageID: String, operation: ChatPAOperation) -> ChatMessage? {
+        guard let index = timelines[chat]?.firstIndex(where: { $0.message?.id == messageID }),
+              let current = timelines[chat]?[index].message?.pa_operation,
+              current.newer(operation).revision > current.revision else { return nil }
+        timelines[chat]?[index].message?.pa_operation = operation
+        return timelines[chat]?[index].message
+    }
+
     func updateThreadUnread(in chat: String, root readRoot: String, remaining: Int) {
         if var items = timelines[chat] {
             var patched = false

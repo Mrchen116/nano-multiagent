@@ -12,6 +12,7 @@
 | TriggerBench | 单聊隐式前瞻记忆（零词重叠、注意力过载与负样本克制）真实逐轮 PA 内部 A/B 基准 | [triggerbench/](triggerbench/README.md) |
 | Prospective Proactivity | 7 天真实中文人话前瞻条件等待、异步推送与观察群聊五态裁决、改期/取消/过期迟到、压缩恢复与 ROMC+Bemula 冷热记忆分离（零基准交卷工具） | [prospective/](prospective/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
+| Global 产品行为 | 自然对话、首响顺序、执行中改口与停止、静默、跨模式成果核验 | [global_behavior/](global_behavior/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
 | PA 出站披露审核 | 54 个正反对照 case 覆盖日常委托与多轮沟通、团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入、非主人边界、礼貌回复例外与 PA 自身历史代表发言防自回声（`C54`） | [pa_disclosure_review/](pa_disclosure_review/README.md) |
 | PA 入站归因审核 | 4 个正反对照 case（`I01`–`I04`，覆盖单条与群批量）看护协作者引用质疑零误报、借引用冒充批准拦截、他人绑定 PA 正常准入与冒充 PA 身份拦截 | [pa_inbound_review/](pa_inbound_review/README.md) |

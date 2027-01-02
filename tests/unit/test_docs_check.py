@@ -178,7 +178,7 @@ def test_research_collection_index_routes_all_collection_members(
     assert snapshot not in required
 
 
-def test_change_unit_check_requires_unique_id(tmp_path: Path) -> None:
+def test_change_unit_check_requires_unique_id_and_registry(tmp_path: Path) -> None:
     active = _write(
         tmp_path,
         "docs/changes/feat-7-one/spec.md",
@@ -194,7 +194,12 @@ def test_change_unit_check_requires_unique_id(tmp_path: Path) -> None:
     problems = docs_check.check_change_units(tmp_path, tracked)
     codes = {problem.code for problem in problems}
 
-    assert codes == {"UNIT_ID_DUPLICATE"}
+    assert codes == {"UNIT_ID_DUPLICATE", "UNIT_ID_REGISTRY_MISSING"}
+
+    reg = _write(tmp_path, "docs/changes/ids/7.md", "feat-7-one\n")
+    valid = docs_check.check_change_units(tmp_path, {active, reg})
+    assert valid == []
+    assert reg not in docs_check.maintained_markdown_sources({active, reg})
 
 
 def test_research_metadata_requires_provenance_fields(tmp_path: Path) -> None:

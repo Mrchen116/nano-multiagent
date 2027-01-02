@@ -1,3 +1,4 @@
+import type { DesktopSubmit } from "./pa-desktop-handoff";
 import { LanEntry } from "./desktop-lan";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Ellipsis, Laptop, Plus, Trash2, UserPlus, X } from "lucide-react";
@@ -33,6 +34,7 @@ export interface DesktopWorkspaceSwitchDialogProps {
   onClose: () => void;
   /** `"switch"` keeps the workspace list + Solo invite entry visible even without saved remotes. */
   initialMode?: "switch" | "join";
+  submit?: DesktopSubmit;
 }
 
 function selectOfficialOrigin({ currentTarget }: { currentTarget: HTMLInputElement }) {
@@ -44,6 +46,7 @@ export function DesktopWorkspaceSwitchDialog({
   open,
   onClose,
   initialMode = "join",
+  submit,
 }: DesktopWorkspaceSwitchDialogProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -259,13 +262,16 @@ export function DesktopWorkspaceSwitchDialog({
     setError(null);
     setNotice(null);
     try {
-      const next = await manageDesktopWorkspaces({
+      const run = () => manageDesktopWorkspaces({
         action: "update",
         storage_key: item.storage_key,
         keep_alive_in_background: !item.keep_alive_in_background,
       });
+      const next = submit ? await submit(run, () => ({kind:"managed"}),
+        {key:item.storage_key,keep:!item.keep_alive_in_background}) : await run();
       setItems(next.items);
       window.dispatchEvent(new CustomEvent("crewden:workspaces-updated"));
+      if (submit) onClose();
     } catch (err) {
       setError(
         localizeManageError(err, "更新后台在线设置失败", "Could not update background node setting"),
@@ -280,11 +286,12 @@ export function DesktopWorkspaceSwitchDialog({
     setError(null);
     try {
       // Omit `force` on normal removal for backward compatibility with older Desktop shells (`deny_unknown_fields`).
-      const next = await manageDesktopWorkspaces(
+      const run = () => manageDesktopWorkspaces(
         force
           ? { action: "remove", storage_key: storageKey, force: true }
           : { action: "remove", storage_key: storageKey },
       );
+      const next = submit ? await submit(run, () => ({kind:"managed"}), {key:storageKey,keep:null}) : await run();
       setItems(next.items);
       setForceRemoveEligible(false);
       setOptions(null);
@@ -293,6 +300,7 @@ export function DesktopWorkspaceSwitchDialog({
         setShowAddForm(true);
       }
       window.dispatchEvent(new CustomEvent("crewden:workspaces-updated"));
+      if (submit) onClose();
     } catch (err) {
       if (!force && err instanceof DesktopApiError && err.code === "workspace_node_stop_failed") {
         setForceRemoveEligible(true);
@@ -305,12 +313,13 @@ export function DesktopWorkspaceSwitchDialog({
 
   const selected = items.find(item => item.storage_key === options?.key);
   const removing = selected && !selected.is_active && selected.mode === "remote" && options?.confirmRemove;
-  const adding = showAddForm && !selected;
+  const adding = !submit && showAddForm && !selected;
   const canReturnFromAdd = hasSavedRemotes || (initialMode === "switch" && showSoloInviteOption);
   const showBack = selected || (adding && canReturnFromAdd);
   const title = removing
     ? text("从这台电脑移除团队？", "Remove crew from this computer?")
     : selected ? text("团队选项", "Crew options")
+    : submit ? text("管理本机团队列表", "Manage teams on this computer")
     : adding ? text("加入团队", "Join a team") : text("切换团队", "Switch crew");
 
   function nodeLabel(item: DesktopWorkspaceItem) {
@@ -494,7 +503,7 @@ export function DesktopWorkspaceSwitchDialog({
           </p>
         )}
 
-        {!selected && !adding && <LanEntry mode="workspace" onOpen={onClose} />}
+        {!submit && !selected && !adding && <LanEntry mode="workspace" onOpen={onClose} />}
         {!selected && (!adding || !hasSavedRemotes) && items.length > 0 && (
           <div className="desktop-workspace-list" data-testid="desktop-workspace-list">
             {items.map(item => {
@@ -509,7 +518,7 @@ export function DesktopWorkspaceSwitchDialog({
                       <Check size={16} strokeWidth={2.4} aria-hidden="true" />
                       {text("当前团队", "Current crew")}
                     </span>
-                  ) : (
+                  ) : submit ? null : (
                     <button type="button" className="desktop-workspace-switch" disabled={busy}
                       aria-description={name}
                       data-testid={local ? "desktop-confirm-switch-solo" : `desktop-switch-workspace-${item.storage_key}`}
@@ -535,7 +544,7 @@ export function DesktopWorkspaceSwitchDialog({
           </div>
         )}
 
-        {!selected && !adding && showSoloInviteOption && (
+        {!submit && !selected && !adding && showSoloInviteOption && (
           <button
             type="button"
             className="desktop-workspace-add"
@@ -553,7 +562,7 @@ export function DesktopWorkspaceSwitchDialog({
           </button>
         )}
 
-        {!selected && (hasSavedRemotes || (initialMode === "switch" && showSoloInviteOption)) && !adding && (
+        {!submit && !selected && (hasSavedRemotes || (initialMode === "switch" && showSoloInviteOption)) && !adding && (
           <button type="button" className="desktop-workspace-add" data-testid="desktop-toggle-add-team"
             disabled={busy} onClick={() => {
               setError(null);

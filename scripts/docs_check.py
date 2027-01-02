@@ -19,6 +19,21 @@ from urllib.parse import unquote, urlsplit
 import yaml
 from markdown_it import MarkdownIt
 
+try:
+    from scripts.change_unit_ids import (
+        NON_UNIT_TOP_DIRS,
+        UNIT_DIR_RE,
+        collect_unit_directories,
+        validate_unit_id_registry,
+    )
+except ModuleNotFoundError:
+    from change_unit_ids import (
+        NON_UNIT_TOP_DIRS,
+        UNIT_DIR_RE,
+        collect_unit_directories,
+        validate_unit_id_registry,
+    )
+
 # Repository-relative paths are POSIX paths on every platform. ``pathlib.Path``
 # is ``WindowsPath`` on Windows, whose comparisons and hashing ignore case, so
 # a Windows checkout would treat e.g. ``docs/changes/README.md`` and the
@@ -98,9 +113,6 @@ RESEARCH_STATUSES = {
 SPEC_ROOT = RepoPath("docs/specs")
 SPEC_AREA_TABLE_COLUMNS = ("Area", "Covers", "Requirements")
 SPEC_AREA_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)$")
-UNIT_DIR_RE = re.compile(
-    r"^(?P<unit_id>(?:feat|bugfix|refactor|perf|chore)-\d+)(?:-[a-z0-9][a-z0-9-]*)?$"
-)
 E2E_CRITICAL_PATH_CATALOG = RepoPath("docs/development/e2e-critical-paths.md")
 E2E_CRITICAL_PATH_TEST_ROOT = RepoPath("tests/e2e/critical_paths")
 E2E_CATALOG_COLUMNS = ("#", "用户旅程", "守护测试", "归属子系统", "引入 unit")
@@ -180,7 +192,7 @@ def _is_active_unit_file(path: RepoPath) -> bool:
     return (
         len(path.parts) >= 4
         and path.parts[:2] == ("docs", "changes")
-        and path.parts[2] not in {"archive", "retired"}
+        and path.parts[2] not in NON_UNIT_TOP_DIRS
     )
 
 
@@ -445,54 +457,15 @@ def check_reachability(root: Path, tracked: set[RepoPath]) -> list[Problem]:
 
 
 def _unit_directories(tracked: set[RepoPath]) -> list[tuple[str, str]]:
-    units: set[tuple[str, str]] = set()
-    for path in tracked:
-        parts = path.parts
-        if len(parts) < 4 or parts[:2] != ("docs", "changes"):
-            continue
-        if parts[2] in {"archive", "retired"}:
-            if len(parts) >= 5:
-                units.add((parts[2], parts[3]))
-        else:
-            units.add(("active", parts[2]))
-    return sorted(units)
+    return collect_unit_directories(tracked)
 
 
 def check_change_units(root: Path, tracked: set[RepoPath]) -> list[Problem]:
-    """Check logical unit-id uniqueness across lifecycle directories."""
-    problems: list[Problem] = []
-    by_id: dict[str, list[tuple[str, str]]] = {}
-    units = _unit_directories(tracked)
-    for scope, directory in units:
-        match = UNIT_DIR_RE.fullmatch(directory)
-        path = (
-            RepoPath("docs/changes") / directory
-            if scope == "active"
-            else RepoPath("docs/changes") / scope / directory
-        )
-        if match is None:
-            problems.append(
-                Problem(
-                    "UNIT_NAME",
-                    path,
-                    "unit directory must match <type>-<id>[-<short-desc>]",
-                )
-            )
-            continue
-        by_id.setdefault(match.group("unit_id"), []).append((scope, directory))
-
-    for unit_id, locations in sorted(by_id.items()):
-        if len(locations) > 1:
-            detail = ", ".join(f"{scope}:{directory}" for scope, directory in locations)
-            problems.append(
-                Problem(
-                    "UNIT_ID_DUPLICATE",
-                    RepoPath("docs/changes"),
-                    f"{unit_id} resolves to multiple units: {detail}",
-                )
-            )
-
-    return problems
+    """Check logical unit-id uniqueness and 1:1 registry files across lifecycle dirs."""
+    return [
+        Problem(problem.code, problem.path, problem.message)
+        for problem in validate_unit_id_registry(root, tracked_paths=tracked)
+    ]
 
 
 def _research_leaf_markdown(tracked: set[RepoPath]) -> list[RepoPath]:
@@ -1118,7 +1091,7 @@ def _requires_platform_parity_matrix(path: RepoPath, tracked: set[RepoPath]) -> 
     unit_dir = path.parent
     if (unit_dir / "fix.md") in tracked or (unit_dir / "problem.md") in tracked:
         return False
-    if len(path.parts) == 4 and path.parts[2] not in {"archive", "retired"}:
+    if len(path.parts) == 4 and path.parts[2] not in NON_UNIT_TOP_DIRS:
         return path.parts[2] not in LEGACY_ACTIVE_DESIGN_UNITS
     if len(path.parts) == 5 and path.parts[2] == "archive":
         match = UNIT_DIR_RE.fullmatch(path.parts[3])

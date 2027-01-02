@@ -1,3 +1,4 @@
+import { collapsedApprovalAnchor } from "./components/message-scroll-geometry";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDesktopBootContext, getDesktopImOrigin } from "../../desktop/desktop-context";
@@ -323,7 +324,7 @@ export function restoreDesktopReadingAnchor(session: DesktopHistorySession | nul
   const anchors = session && readingAnchors.get(session);
   const saved = anchors?.get(key);
   if (!saved) return false;
-  const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]")).find(el => el.dataset.messageId === saved.id);
+  const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]")).find(el => el.dataset.messageId === saved.id) ?? collapsedApprovalAnchor(viewport, saved.id);
   if (!row) return false;
   viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset;
   if (consume) anchors!.delete(key);

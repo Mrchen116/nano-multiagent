@@ -96,6 +96,69 @@ function makeWorkers(
 }
 
 describe('LocalCliWorkers warm retention, drift rebuild, graceful idle exit, and shared pool cap', () => {
+  it.each([true, false])('orders follow-ups arriving during binding and rechecks ownership (accepted=%s)', async accepted => {
+    const { drivers } = setupMocks();
+    const deliveries: Promise<{ delivered: boolean }>[] = [];
+    const { workers } = makeWorkers({
+      onProductCall: async (method, args) => {
+        if (method !== 'thread_delegation.bind') return { ok: true };
+        // The host can route messages as soon as its transaction commits, before the RPC returns.
+        for (const bindingCreatedAt of [9, 10]) {
+          deliveries.push(workers.deliverThread({
+            workerId: String(args.worker_id), threadTarget: 'canon:c_1:m_1', bindingCreatedAt, text: 'changed',
+          }));
+        }
+        return { ok: accepted, thread_target: args.thread_target, canonical_thread_target: 'canon:c_1:m_1', binding_created_at: 10 };
+      },
+    });
+    const start = workers.delegate(
+      { action: 'start', runtime: 'codex', prompt: 'original', thread_target: 'c_1:m_1' },
+      'call-1', new AbortController().signal,
+    );
+    if (accepted) await start;
+    else await expect(start).rejects.toThrow('refused');
+    expect((await Promise.all(deliveries)).map(d => d.delivered)).toEqual([false, accepted]);
+    expect(drivers.flatMap(driver => driver.sendCalls)).toEqual(accepted ? ['original', 'changed'] : []);
+  });
+
+  it.each(['stop', 'release', 'late driver', 'send failure'])('does not revive a revoked assignment on %s', async scenario => {
+    const { drivers } = setupMocks();
+    const releases = vi.fn();
+    let id = '';
+    let delivery: Promise<{ delivered: boolean }> | undefined;
+    const { workers } = makeWorkers({
+      onProductCall: async (method, args) => {
+        if (method !== 'thread_delegation.bind') {
+          releases();
+          return { ok: true };
+        }
+        id = String(args.worker_id);
+        delivery = workers.deliverThread({ workerId: id, threadTarget: 'canon:c_1:m_1', text: 'changed' });
+        if (scenario === 'stop') await workers.stopThread(id);
+        if (scenario === 'release') await workers.releaseThread(id);
+        return { ok: true, thread_target: args.thread_target, canonical_thread_target: 'canon:c_1:m_1' };
+      },
+    });
+    const open = vi.mocked(driversMod.openCliWorker);
+    const original = open.getMockImplementation()!;
+    open.mockImplementationOnce(async options => {
+      const driver = await original(options);
+      if (scenario === 'late driver') await workers.stopThread(id);
+      if (scenario === 'send failure') driver.send = async () => { throw new Error('not accepted'); };
+      return driver;
+    });
+    const start = workers.delegate(
+      { action: 'start', runtime: 'codex', prompt: 'original', thread_target: 'c_1:m_1' },
+      'call-1', new AbortController().signal,
+    );
+    await expect(start).rejects.toThrow(scenario === 'send failure' ? 'not accepted' : 'cancelled');
+    expect(await delivery).toMatchObject({ delivered: false });
+    expect(drivers.flatMap(driver => driver.sendCalls)).toEqual([]);
+    expect(drivers.every(driver => driver.ended)).toBe(true);
+    expect(workers.hasActiveWorkers()).toBe(false);
+    expect(releases).toHaveBeenCalledTimes(scenario === 'send failure' ? 1 : 0);
+  });
+
   it('pins an inherited allowlisted model and respects live grants independently of the main runtime', async () => {
     const { drivers } = setupMocks();
     const row = { runtime: 'codex' as const, available: true, enabled: true, detail: '', resolved_path: null,
@@ -149,6 +212,9 @@ describe('LocalCliWorkers warm retention, drift rebuild, graceful idle exit, and
       'call-1',
       new AbortController().signal,
     );
+    expect(drivers[0]!.options.instructions).toContain('Before starting or delegating substantial work');
+    expect(drivers[0]!.options.instructions).toContain('check thread_read for prior replies');
+    expect(drivers[0]!.options.instructions).not.toContain('Direct thread delegation');
     const workerId = String(started.worker_id);
     await drivers[0]!.options.onEnd('turn-1', 'completed', 'done 1', 10);
     await Promise.resolve();
@@ -241,6 +307,9 @@ describe('LocalCliWorkers warm retention, drift rebuild, graceful idle exit, and
     );
     const bgId = String(bg.worker_id);
     const firstBgIdx = drivers.length - 1;
+    expect(drivers[firstBgIdx]!.options.instructions).toContain('leave requested files in that workspace');
+    expect(drivers[firstBgIdx]!.options.instructions).toContain('only through provided conversation tools');
+    expect(drivers[firstBgIdx]!.options.instructions).not.toContain('Before starting or delegating substantial work');
     await drivers[firstBgIdx]!.options.onEnd('t-bg-1', 'completed', 'bg done 1', 5);
     await Promise.resolve();
     await Promise.resolve();

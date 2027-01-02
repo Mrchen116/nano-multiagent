@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { CatalogProvider, ServiceModel } from '../../onboarding/onboarding-api';
 import { humanizeModelLabel } from './humanize-model-label';
 import { ModelIdCombobox, ModelSelect } from './model-select';
+import { ModelReasoningHint, ModelReasoningSummary } from './model-reasoning-summary';
 import {
   GEMINI_REASONING_EFFORT_LEVELS,
   type EditableServiceModel,
@@ -16,6 +17,48 @@ function formatContextBadge(tokens?: number): string | null {
   if (!tokens || tokens <= 0) return null;
   if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
   return String(tokens);
+}
+
+function OfficialCapabilities({ native, saved, text, editable, inputId, edit, onEdit }: {
+  native?: CatalogProvider['models'][number]; saved?: ServiceModel; text: Text;
+  editable: boolean; inputId: string; edit?: number | null; onEdit: (value: number | null | undefined) => void;
+}) {
+  const unknown = text('暂未获取', 'Unavailable');
+  const limit = edit === undefined ? saved?.reply_limit : edit;
+  const change = (value: number | null) => onEdit(value === (saved?.reply_limit ?? null) ? undefined : value);
+  const olderLimit = !editable && saved?.max_tokens && native?.maxTokens && saved.max_tokens < native.maxTokens
+    ? saved.max_tokens : undefined;
+  return <>
+    <dl className="model-native-facts">
+      <dt>{text('上下文窗口', 'Context window')}</dt><dd>{native?.contextWindow?.toLocaleString() ?? unknown}</dd>
+      <dt>{text('原生输出上限', 'Native output limit')}</dt><dd>{native?.maxTokens?.toLocaleString() ?? unknown}</dd>
+      {olderLimit && <>
+        <dt>{text('已设回复上限', 'Saved reply limit')}</dt><dd>{olderLimit.toLocaleString()}</dd>
+      </>}
+      <dt>{text('输入类型', 'Input')}</dt>
+      <dd>{!native?.inputModalities?.length ? unknown : native.inputModalities.includes('image')
+        ? text('文本和图片', 'Text and images') : text('仅文本', 'Text only')}</dd>
+    </dl>
+    {editable && (
+      <div className="model-field">
+        <div className="model-key-row">
+          <label htmlFor={inputId}>{text('回复上限（token）', 'Reply limit (tokens)')}</label>
+          <button className="model-link" type="button" disabled={limit == null} onClick={() => change(null)}>
+            {text('恢复默认', 'Restore default')}
+          </button>
+        </div>
+        <input
+          id={inputId} type="number" inputMode="numeric" min={1} max={Number.MAX_SAFE_INTEGER} step={1}
+          value={limit ?? ''} placeholder={text('留空使用默认值', 'Blank for default')}
+          onChange={event => change(event.target.value ? Number(event.target.value) : null)}
+        />
+      </div>
+    )}
+    {saved?.legacy_capabilities && <p className="model-hint">{text(
+      '官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。',
+      'Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them.',
+    )}</p>}
+  </>;
 }
 
 function ModelCapabilitiesDisclosure({
@@ -64,6 +107,9 @@ export function CompactModelRow({
   disabled,
   prefix,
   provider,
+  official,
+  supportsReplyLimit,
+  saved,
   takenModelIds = [],
   offeredLevels,
   idError = null,
@@ -91,6 +137,9 @@ export function CompactModelRow({
   disabled: boolean;
   prefix: string;
   provider?: CatalogProvider;
+  official: boolean;
+  supportsReplyLimit: boolean;
+  saved?: ServiceModel;
   takenModelIds?: readonly string[];
   offeredLevels: readonly ReasoningEffortLevel[];
   idError?: string | null;
@@ -112,8 +161,10 @@ export function CompactModelRow({
     (trimmedDisplay ? humanizeModelLabel(trimmedDisplay) : humanizeModelLabel(trimmedId)) ||
     text('新模型', 'New model');
   const showSecondaryId = Boolean(trimmedId && primaryTitle !== trimmedId);
-  const hasImage = model.input?.includes('image') ?? false;
-  const contextTag = formatContextBadge(model.context_window);
+  const native = provider?.models.find(item => item.id === trimmedId);
+  const reasoning = saved?.reasoning ?? native?.reasoning;
+  const hasImage = (official ? native?.inputModalities : model.input)?.includes('image') ?? false;
+  const contextTag = formatContextBadge(official ? native?.contextWindow : model.context_window);
   const effectiveCapOpen = capOpen || Boolean(reasoningErr);
 
   return (
@@ -261,51 +312,65 @@ export function CompactModelRow({
             open={effectiveCapOpen}
             onToggle={onToggleCap}
           >
-            <div className="model-grid">
-              <label>
-                {text('上下文窗口', 'Context window')}
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={model.context_window ?? ''}
-                  onChange={(e) =>
-                    onChangeModel({
-                      context_window: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  placeholder={text('使用默认值', 'Use default')}
-                />
-              </label>
-              <label>
-                {text('最大输出 token', 'Maximum output tokens')}
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={model.max_tokens ?? ''}
-                  onChange={(e) =>
-                    onChangeModel({
-                      max_tokens: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  placeholder={text('使用默认值', 'Use default')}
-                />
-              </label>
-            </div>
-            <label className="model-checkbox">
-              <input
-                type="checkbox"
-                checked={hasImage}
-                onChange={(e) => {
-                  const nextInput: ServiceModel['input'] = e.target.checked
-                    ? ['text', 'image']
-                    : ['text'];
-                  onChangeModel({ input: nextInput });
-                }}
+            {official ? (
+              <OfficialCapabilities
+                native={native} saved={saved} text={text} editable={supportsReplyLimit}
+                inputId={`${prefix}-reply-limit-${index}`} edit={model.reply_limit}
+                onEdit={reply_limit => onChangeModel({ reply_limit })}
               />
-              {text('支持图片输入', 'Supports image input')}
-            </label>
+            ) : <>
+              <div className="model-grid">
+                <label>
+                  {text('上下文窗口', 'Context window')}
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={model.context_window ?? ''}
+                    onChange={(e) =>
+                      onChangeModel({
+                        context_window: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    placeholder={text('使用默认值', 'Use default')}
+                  />
+                </label>
+                <label>
+                  {text('最大输出 token', 'Maximum output tokens')}
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={model.max_tokens ?? ''}
+                    onChange={(e) =>
+                      onChangeModel({
+                        max_tokens: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    placeholder={text('使用默认值', 'Use default')}
+                  />
+                </label>
+              </div>
+              <label className="model-checkbox">
+                <input
+                  type="checkbox"
+                  checked={hasImage}
+                  onChange={(e) => {
+                    const nextInput: ServiceModel['input'] = e.target.checked
+                      ? ['text', 'image']
+                      : ['text'];
+                    onChangeModel({ input: nextInput });
+                  }}
+                />
+                {text('支持图片输入', 'Supports image input')}
+              </label>
+            </>}
+            {!custom && trimmedId && (
+              <div className="model-reasoning">
+                <ModelReasoningSummary reasoning={reasoning} text={text} />
+                {reasoning?.kind === 'selectable' && <ModelReasoningHint text={text} />}
+              </div>
+            )}
             {custom && (
               <div
                 className="model-reasoning"
@@ -352,7 +417,7 @@ export function CompactModelRow({
                         ),
                       ];
                       return (
-                        <div className="model-reasoning-row" key={rowIndex}>
+                        <div className="model-reasoning-row" key={row.level}>
                           <ModelSelect
                             ariaLabel={`${text('档位', 'Level')} ${rowIndex + 1}`}
                             value={row.level}

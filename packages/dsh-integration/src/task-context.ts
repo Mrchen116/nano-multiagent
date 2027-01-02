@@ -80,7 +80,7 @@ export class TaskContextDriver {
       if (event.type === 'turn/start') this.liveIndependent.set(session,false);
       if (event.type === 'user/message' && independent(event.data)) this.liveIndependent.set(session,true);
     });
-    ctx.on('agent/request-error', (_payload, next) => nonStepHook.run(true, next), {prepend:true});
+    ctx.on('agent/request-finish', ({reason}, next) => reason.kind === 'error' ? nonStepHook.run(true, next) : next(), {prepend:true});
     ctx.on('agent/turn-stopping', ({agent}) => {
       if (options.bindings.has(agent.id)) stoppingSessions.add(agent.id);
     }, {prepend:true});

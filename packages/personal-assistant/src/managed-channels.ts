@@ -7,7 +7,13 @@ import { ChannelKey, type ProtocolFrame } from '@nano/channels';
 export type ManagedChannelProvider = ManagedGatewayChannel['provider'];
 export type ManagedStatusReport =
   | string
-  | { state: string; code?: string; message?: string };
+  | {
+      state: string;
+      code?: string;
+      message?: string;
+      diagnosticsState?: 'ok' | 'limited' | 'unknown';
+      checks?: Record<string, unknown>[];
+    };
 
 export type ManagedChannel=ManagedGatewayChannel;
 export type ChannelManifest=GatewayChannelManifest;
@@ -375,6 +381,10 @@ export class ManagedChannels {
     const code = typeof report === 'string' ? report : (report.code ?? report.state);
     const label = instance.channel.provider === 'wechat' ? 'WeChat' : 'Feishu';
     const message = typeof report === 'string' ? `${label} ${report}` : (report.message ?? `${label} ${rawState}`);
+    const diagnosticsState = typeof report === 'string'
+      ? (rawState === 'ready' ? 'ok' : 'unknown')
+      : (report.diagnosticsState ?? (rawState === 'ready' ? 'ok' : 'unknown'));
+    const checks = typeof report === 'string' ? [] : (report.checks ?? []);
     const sequence = ++instance.sequence;
     this.enqueue('channel.status', {
       ...this.scope(instance.channel),
@@ -382,10 +392,10 @@ export class ManagedChannels {
       status_sequence: sequence,
       instance_started: sequence === 1,
       connection_state: rawState === 'ready' ? 'connected' : rawState,
-      diagnostics_state: rawState === 'ready' ? 'ok' : 'unknown',
+      diagnostics_state: diagnosticsState,
       status_code: code,
       status_message: message,
-      checks: [],
+      checks,
     });
   }
 

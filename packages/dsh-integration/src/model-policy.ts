@@ -1,11 +1,13 @@
+import { restoreModelRoute } from './provider-profiles.js';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
-import { CommandId } from '@deepseek-ai/dsh-commands/brand';
+import { CommandId } from '@deepseek-ai/dsh-commands';
 import { defineDomain, domainTable, type Domain, type DomainSpec, type DomainTableSpec } from '@deepseek-ai/dsh-storage-domain';
 import { z } from 'zod';
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent';
 import type { AgentConfiguration } from './index.js';
 import { ModelFallback } from './model-fallback.js';
+import type { NativeModelSetup } from './model-setup.js';
 import type NanoCompaction from './compaction.js';
 
 export interface ModelRoute { provider: string; model: string; reasoningEffort?: string; maxTokens?: number }
@@ -22,7 +24,7 @@ function sameSelection(left: Readonly<ModelSelection> | undefined, right: Readon
     left.model === right.model &&
     (left.reasoningEffort ?? undefined) === (right.reasoningEffort ?? undefined);
 }
-interface Selection { revision: string; chain?: string; selected?: ModelRoute; effort?: string; ultracode?: boolean; sticky?: ModelRoute }
+interface Selection { revision: string; chain?: string; selected?: ModelRoute; effort?: string; retiredEffort?: string; ultracode?: boolean; sticky?: ModelRoute }
 const commandIdentity = {sessionId: z.string(), action: z.string(), argument: z.string()};
 const commandSchema = z.discriminatedUnion('status', [
   z.object({...commandIdentity, status: z.literal('pending')}),
@@ -33,7 +35,7 @@ type CompletedCommand = Extract<Command, {status: 'completed'}>;
 interface ModelDomain extends DomainSpec { tables: { sessions: DomainTableSpec<string, Selection>; commands: DomainTableSpec<string, Command> } }
 const routeSchema = z.object({ provider: z.string(), model: z.string(), reasoningEffort: z.string().optional(), maxTokens: z.number().optional() });
 export const modelDomain: ModelDomain = defineDomain({ name: 'nano_model', version: 1, layout: 'per-record', tables: {
-  sessions: domainTable(z.object({ revision: z.string(), chain: z.string().optional(), selected: routeSchema.optional(), effort: z.string().optional(), ultracode: z.boolean().optional(), sticky: routeSchema.optional() })),
+  sessions: domainTable(z.object({ revision: z.string(), chain: z.string().optional(), selected: routeSchema.optional(), effort: z.string().optional(), retiredEffort: z.string().optional(), ultracode: z.boolean().optional(), sticky: routeSchema.optional() })),
   commands: domainTable(commandSchema),
 } });
 const chain = (config: AgentConfiguration) => JSON.stringify([config.provider, config.model, config.modelFallbacks ?? []]);
@@ -49,7 +51,7 @@ export class ModelPolicy extends Service {
   private readonly commands = new Map<string, { task: Promise<CompletedCommand>; sessionId: string; abort: AbortController }>();
   private readonly configs = new Map<string, AgentConfiguration>();
   private readonly host: Context;
-  constructor(ctx: Context, options: { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => Promise<{ published: boolean }>; notify: (sessionId: string) => void }) {
+  constructor(ctx: Context, private readonly options: { setup: () => NativeModelSetup; check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => Promise<{ published: boolean }>; notify: (sessionId: string) => void }) {
     super(ctx, 'nanoModels'); this.host = ctx; this.state = ctx.storageDomain.open(modelDomain);
     this.fallback = new ModelFallback(ctx, {
       route: agent => this.route(agent),
@@ -68,7 +70,8 @@ export class ModelPolicy extends Service {
   get busy(): boolean { return this.commands.size > 0 || this.fallback.busy; }
   private syncAgentRoute(agent: Agent): void {
     if (!this.configs.has(agent.id)) return;
-    const desired = toSelection(this.route(agent));
+    const route = this.route(agent);
+    const desired = toSelection({...route, reasoningEffort:this.options.setup().nativeEffort(route.provider,route.model,route.reasoningEffort)});
     if (sameSelection(agent.model.current(), desired)) return;
     try {
       agent.model.select(desired);
@@ -99,13 +102,37 @@ export class ModelPolicy extends Service {
       else void candidate.whenIdle().then(() => { if (this.host.agents.get(candidate.id) === candidate) this.syncAgentRoute(candidate); });
     }
   }
-  async attach(agent: Agent, config: AgentConfiguration) {
+  /** A branch captures the session's temporary choice as its own route default. */
+  async restoreBranchEffort(config: AgentConfiguration, desired: AgentConfiguration): Promise<string | undefined> {
+    if (!config.reasoningEffort || (config.provider === desired.provider && config.model === desired.model &&
+        config.reasoningEffort === desired.reasoningEffort)) return;
+    const info = await this.host.llm.resolveModelInfo(config.provider, config.model);
+    const allowed = this.allowedEfforts(config, info);
+    if (allowed.includes(config.reasoningEffort)) return;
+    const retired = config.reasoningEffort;
+    const preferred = [desired, ...desired.modelFallbacks ?? []].find(route =>
+      route.provider === config.provider && route.model === config.model)?.reasoningEffort;
+    if (preferred && allowed.includes(preferred)) config.reasoningEffort = preferred;
+    else delete config.reasoningEffort;
+    return retired;
+  }
+
+  async attach(agent: Agent, config: AgentConfiguration, legacyDeepSeek = false, retiredEffort?: string) {
     this.configs.set(agent.id, config);
     const saved = (await this.state).table('sessions').get(key(agent.id));
     let selection = saved ?? { revision: config.revision, chain: chain(config) };
-    selection.chain ??= chain(config);
+    // The provider rename changes the serialized chain without an Agent edit.
+    // Rebase its identity before revalidating the effort on the sticky route.
+    if (!selection.chain || (legacyDeepSeek && selection.revision === config.revision)) selection.chain = chain(config);
+    if (selection.sticky) selection.sticky = restoreModelRoute(selection.sticky, legacyDeepSeek);
     delete selection.selected;
-    if (selection.revision !== config.revision) selection = await this.revised(selection, config);
+    // A service edit may narrow the native model's choices without an Agent
+    // revision. Recheck a temporary /effort separately from the saved default.
+    if (selection.revision !== config.revision || selection.effort || selection.sticky?.reasoningEffort) {
+      selection = await this.revised(selection, config);
+    }
+    if (retiredEffort && !selection.effort) selection.retiredEffort ??= retiredEffort;
+    if (selection.retiredEffort) await (await this.state).table('sessions').put(key(agent.id), selection);
     this.selections.set(agent.id, selection);
     await this.fallback.attach(agent, config);
     this.syncAgentRoute(agent);
@@ -114,10 +141,22 @@ export class ModelPolicy extends Service {
       const assembly = await next();
       return { ...assembly, variables: { ...assembly.variables, provider: route.provider, model: route.model } };
     }, { prepend: true });
-    agent.ctx.on('agent/request', async (_payload, next) => {
+    agent.ctx.on('agent/request', async ({signal}, next) => {
       const route = this.route(agent);
       const request = await next();
-      if (agent.session.header.origin === 'subagent' && request.maxTokens !== undefined) return request;
+      // DSH seeds later steps from the previous request header, including our
+      // old cap. Only the caller's own budget may constrain a raised limit.
+      const callerLimit = request.maxTokens === agent.session.requestHeader()?.config.maxTokens
+        ? agent.options.maxTokens : request.maxTokens;
+      const limit = this.options.setup().replyLimit(request.provider, request.model);
+      if (limit !== undefined) {
+        // Bound the actual route, including a sticky fallback or child. The
+        // adapter owns the context window and may have lowered its output cap.
+        const info = await this.host.llm.resolveModelInfo(request.provider, request.model, signal);
+        return {...request, maxTokens: Math.min(limit, info.defaultMaxTokens ?? limit,
+          callerLimit ?? limit, route.maxTokens ?? limit)};
+      }
+      if (agent.session.header.origin === 'subagent' && callerLimit !== undefined) return { ...request, maxTokens: callerLimit };
       if (route.maxTokens === undefined) {
         const { maxTokens: _removed, ...rest } = request;
         return rest;
@@ -126,11 +165,17 @@ export class ModelPolicy extends Service {
     }, { prepend: true });
     // Register withdrawal filtering before installModelSelection so prepend order
     // keeps ModelPolicy inner and rejects withdrawn fallback turns before any switch notice.
-    agent.ctx.on('agent/pre-step', async (_payload, next) => {
+    agent.ctx.on('agent/pre-step', async ({turn}, next) => {
       const decision = await next(); if (decision.kind === 'reject') return decision;
       await this.fallback.checkpoint();
       const messages = this.fallback.allowed(agent, decision.messages).filter(message => message.source.kind !== 'model-selection');
       if (decision.messages.length && !messages.length) return { kind: 'reject' };
+      const current = this.selections.get(agent.id);
+      if (current?.retiredEffort) {
+        await this.fallback.recordEffortReset(agent.id, turn, current.retiredEffort, this.route(agent).reasoningEffort);
+        delete current.retiredEffort;
+        await (await this.state).table('sessions').put(key(agent.id), current);
+      }
       return { ...decision, messages };
     }, { prepend: true });
     installModelSelection(agent.ctx);
@@ -146,12 +191,46 @@ export class ModelPolicy extends Service {
     const route = selection.selected ?? selection.sticky ?? (inherited && this.configs.has(inherited.id) ? this.route(inherited) : config);
     return { provider: route.provider, model: route.model, reasoningEffort: selection.selected ? route.reasoningEffort : selection.effort ?? route.reasoningEffort, maxTokens: route.maxTokens };
   }
+  private allowedEfforts(route: ModelRoute, info: Awaited<ReturnType<Context['llm']['resolveModelInfo']>>) {
+    const supported = info.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
+    const overrides = this.options.setup().effortMap(route.provider, route.model);
+    return overrides ? Object.keys(overrides).filter(level => supported.includes(overrides[level]!)) : supported;
+  }
   private async revised(selection: Selection, config: AgentConfiguration): Promise<Selection> {
-    const sticky = selection.chain === chain(config) ? selection.sticky : undefined;
+    let sticky = selection.chain === chain(config) ? selection.sticky : undefined;
     const route = sticky ?? config;
     const info = await this.host.llm.resolveModelInfo(route.provider, route.model);
-    const effort = info.reasoning?.efforts.some(effort => effort.id === selection.effort) ? selection.effort : undefined;
-    return { revision: config.revision, chain: chain(config), ...(sticky ? { sticky } : {}), ...(effort ? { effort } : {}), ...(selection.ultracode && effort === 'xhigh' ? {ultracode:true} : {}) };
+    const allowed = this.allowedEfforts(route, info);
+    const effort = selection.effort && allowed.includes(selection.effort) ? selection.effort : undefined;
+    let retiredEffort = selection.retiredEffort;
+    if (sticky?.reasoningEffort && !allowed.includes(sticky.reasoningEffort)) {
+      if (!effort) retiredEffort = sticky.reasoningEffort;
+      sticky = {...sticky, reasoningEffort: undefined};
+    }
+    if (selection.effort && !effort) retiredEffort = selection.effort;
+    return { revision: config.revision, chain: chain(config), ...(sticky && {sticky}), ...(effort && {effort}),
+      ...(retiredEffort && {retiredEffort}), ...(selection.ultracode && effort === 'xhigh' && {ultracode:true}) };
+  }
+  /** Reconcile live sessions after a service commit without opening dormant ones. */
+  async providersChanged(provider: string, refreshDefault: (route: ModelRoute) => void,
+    repairBranch: (agent: Agent, config: AgentConfiguration) => Promise<string | undefined>) {
+    for (const [id, config] of this.configs) {
+      const agent = this.host.agents.get(id as Agent['id']);
+      const saved = this.selections.get(id);
+      if (!agent || !saved) continue;
+      if (!agent.session.header.isSeeded && !config.modelRouteFrozen) refreshDefault(config);
+      config.modelFallbacks?.forEach(refreshDefault);
+      if (saved.selected || (saved.sticky ?? config).provider !== provider) continue;
+      const retired = agent.session.header.isSeeded ? await repairBranch(agent, config) : undefined;
+      const next = saved.effort || saved.sticky?.reasoningEffort ? await this.revised(saved, config) : saved;
+      if (retired && !next.effort) next.retiredEffort ??= retired;
+      if (next.retiredEffort) {
+        this.selections.set(id, next);
+        await (await this.state).table('sessions').put(key(id), next);
+      }
+      // A still-valid name can map to a different upstream parameter.
+      this.syncAgentRoute(agent);
+    }
   }
   /** Keep session model choices when only the configuration revision changes.
    *
@@ -209,12 +288,13 @@ export class ModelPolicy extends Service {
         const route = this.route(agent); const selection = this.selections.get(agent.id)!;
         if (request.action === 'effort') {
           const info = await this.host.llm.resolveModelInfo(route.provider, route.model, signal);
-          const efforts = info.reasoning?.efforts.map(effort => effort.id as string) ?? [];
+          const efforts = this.allowedEfforts(route, info);
           const ultracode = argument === 'ultracode' && efforts.includes('xhigh') && !!this.host.tools.get('workflow',agent);
           const effort = ultracode ? 'xhigh' : argument === 'none' ? 'off' : argument;
           if (!efforts.length) return complete('当前模型未提供可调整的推理强度。', false);
           if (!efforts.includes(effort)) return complete(`可用推理强度：${efforts.join(', ')}；当前为 ${route.reasoningEffort ?? info.reasoning?.defaultEffort ?? '默认'}。`, false);
           selection.effort = effort; selection.ultracode = ultracode;
+          delete selection.retiredEffort;
         } else throw new Error('Unknown session command');
         await (await this.state).table('sessions').put(key(agent.id), selection);
         this.syncTree(agent.id);

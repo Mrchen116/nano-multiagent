@@ -1,3 +1,4 @@
+import {verifyDesktopResult} from './desktop-operation.js';
 import { SecretRequests, rejectSecretEcho } from './node-secrets.js';
 import { normalizeCustomAcpWorkerProbe, normalizeCustomAcpWorkerUpsert } from '@nano/product-contracts';
 import {
@@ -357,6 +358,10 @@ export function createNodeCommands(services: CommandServices) {
         return { error_code: 'browser_unavailable', message: 'Browser pairing is unavailable' };
       }
     },
+    'node.desktop.verify': async input => ({
+      verified:input.owner_id===config.node.user_id && input.node_epoch===relay.registration?.node_epoch &&
+        await verifyDesktopResult(input,config.llm.providers.map(p=>p.name)),
+    }),
     'node.desktop_control.ensure': async (input) => {
       const platform =
         process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
@@ -411,6 +416,7 @@ export function createNodeCommands(services: CommandServices) {
       history.distill(input).catch((error) => ({ error_code: 'runtime_unavailable', message: String(error) })),
     'session.fork.request': (input) => history.fork(input),
     'agent.work.stop': (input) => tasks.stopWork(input).catch(() => ({ status: 'pending' as const })),
+    'agent.work.interrupt_turn': (input) => tasks.interruptTurn(input).catch(() => ({status:'pending' as const})),
     'agent.work.cancel': (input) => tasks.cancelActiveWork(input).catch(() => ({ status: 'pending' as const })),
     'node.work.query': async (input) => {
       if (input.owner_id !== config.node.user_id) return { ok: false as const, error: 'unauthorized' as const };

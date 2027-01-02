@@ -90,3 +90,22 @@ describe('handleNodeAgentRoleRequest', () => {
     ).toEqual({ error: 'role_unavailable' });
   });
 });
+
+it('protects one private rollback per Agent, replays a lost receipt and refuses to overwrite newer work', async () => {
+  const home = await makeTempDir();
+  const call = (args = {}) => handleNodeAgentRoleRequest({ agent_id: 'a', ...args }, async () => home);
+  const before = await call({ update: { content: 'First role', version: null } });
+  const rewrite = { update: { content: 'Next role', version: before.role!.version }, recovery: { action: 'save', binding_id: 'pa', request_key: 'm1' } };
+  const saved = await call(rewrite);
+  expect(saved).toMatchObject({ role: { content: 'Next role' }, recoverable: true });
+  expect(await call(rewrite)).toEqual(saved);
+  expect(JSON.stringify(await call())).not.toContain('First role');
+  const restore = { recovery: { action: 'restore', binding_id: 'pa', version: saved.role!.version } };
+  expect(await call({ recovery: { ...restore.recovery, binding_id: 'other' } })).toEqual({ error: 'role_conflict' });
+  expect(await call(restore)).toEqual(before);
+  expect(await call(restore)).toEqual({ error: 'role_conflict' });
+  await call({ ...rewrite, recovery: { ...rewrite.recovery, request_key: 'm2' } });
+  await call({ update: { version: saved.role!.version, content: 'Third role' } });
+  expect(await call(restore)).toEqual({ error: 'role_conflict' });
+  expect(await call()).toMatchObject({ role: { content: 'Third role' } });
+});
