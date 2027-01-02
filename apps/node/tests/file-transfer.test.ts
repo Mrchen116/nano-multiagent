@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { downloadAttachment, fetchAuthorizedImageBase64, uploadAttachment } from '../src/file-transfer.js';
+import { assertSafeLocalMediaPath, downloadAttachment, fetchAuthorizedImageBase64, uploadAttachment } from '../src/file-transfer.js';
 import { ExternalChannels, NodeStore } from '@nano/personal-assistant';
 
 it('uploads generic attachments idempotently and recovers after response and source file loss', async () => {
@@ -112,6 +112,7 @@ it('streams authorized attachments to managed workspace dir, sanitizes traversal
     expect(result.byte_size).toBe(payload.length);
     expect(result.sha256).toBe(createHash('sha256').update(payload).digest('hex'));
     expect(await readFile(result.local_path)).toEqual(payload);
+    await expectPrivateFile(result.local_path);
 
     // Repeat download overwrites idempotently without leaving temp files.
     const repeat = await downloadAttachment(config, {
@@ -404,4 +405,48 @@ it('routes external channel attachments from pre-mirror local staging to unified
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('rejects Windows device, pipe, mailslot, and reserved DOS paths before open() while allowing normal paths', () => {
+  const blocked = [
+    '\\\\.\\pipe\\crewden-test',
+    '//./pipe/crewden-test',
+    '\\/./pipe/crewden-test',
+    '\\\\?\\pipe\\crewden-test',
+    '\\\\?\\GLOBALROOT\\Device\\NamedPipe\\crewden',
+    '\\\\?\\Mailslot\\crewden',
+    '\\\\localhost\\pipe\\crewden',
+    '\\\\localhost\\\\pipe\\crewden',
+    '\\\\127.0.0.1///mailslot/crewden',
+    '\\\\?\\UNC\\localhost\\pipe\\crewden',
+    '\\\\?\\C:\\..\\pipe\\crewden',
+    '\\\\?\\C:\\foo\\..\\..\\pipe\\crewden',
+    '//?/C:/../pipe/crewden',
+    '\\\\?\\C:\\..\\GLOBALROOT\\Device\\NamedPipe\\crewden',
+    '\\\\?\\UNC\\localhost\\share\\..\\pipe\\crewden',
+    '\\\\?\\UNC\\localhost\\.\\pipe\\crewden',
+    '//?/UNC/localhost/share/../pipe/crewden',
+    '\\\\?\\UNC\\127.0.0.1\\share\\..\\pipe\\crewden',
+    '\\\\localhost\\share\\..\\pipe\\crewden',
+    'C:\\temp\\foo\\..\\CON',
+    'C:\\temp\\CON',
+    'C:\\temp\\nul.txt',
+    'C:\\temp\\COM1',
+  ];
+  for (const bad of blocked) {
+    expect(() => assertSafeLocalMediaPath(bad, 'win32'), bad).toThrow(/Windows .* not allowed/);
+  }
+  const allowed = [
+    'C:\\Users\\Alice\\Documents\\报告 2026.pdf',
+    'D:\\OneDrive - Corp\\images\\photo.png',
+    '\\\\fileserver\\share\\attachments\\spec.csv',
+    '\\\\?\\C:\\very\\long\\path\\file.txt',
+    '\\\\?\\UNC\\fileserver\\share\\file.txt',
+  ];
+  for (const good of allowed) {
+    expect(() => assertSafeLocalMediaPath(good, 'win32'), good).not.toThrow();
+  }
+  // Non-Windows platforms rely on O_NONBLOCK and do not reject Windows-like names.
+  expect(() => assertSafeLocalMediaPath('/tmp/CON', 'darwin')).not.toThrow();
+  expect(() => assertSafeLocalMediaPath('/tmp/nul.txt', 'linux')).not.toThrow();
 });

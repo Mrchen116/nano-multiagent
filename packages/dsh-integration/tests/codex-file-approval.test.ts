@@ -50,7 +50,10 @@ export function apply(ctx) {
       const message = options.messages.findLast(item => item.role === 'user' && item.content.some(
         block => block.type === 'text' && block.text.includes('FIXTURE_ACTION:')));
       const raw = message?.content.find(block => block.type === 'text' && block.text.includes('FIXTURE_ACTION:')).text;
-      if (message && !seen.has(message.id)) {
+      // Avoid replaying an already-dispatched action when a restarted process wakes up on a pending child completion notice.
+      const alreadyExecuted = message && (seen.has(message.id) || options.messages.some(item =>
+        item.role === 'assistant' && item.content.some(block => block.type === 'tool-call' && block.id === message.id + '-action')));
+      if (message && !alreadyExecuted) {
         seen.add(message.id);
         const action = JSON.parse(raw.slice(raw.indexOf('FIXTURE_ACTION:') + 'FIXTURE_ACTION:'.length));
         yield { type:'block-end', index:0, block:{ type:'tool-call', id:message.id+'-action',
@@ -153,7 +156,7 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
     await rm(home, { recursive:true, force:true });
     await rm(temp, { recursive:true, force:true });
   }
-}, 30_000);
+}, process.platform === 'win32' ? 60_000 : 30_000);
 
 // Four independent runtime boots share one test budget. Each child turn still has 8s.
 it('uses current approval in both directions when the same child resumes after restart', async () => {

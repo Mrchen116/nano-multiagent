@@ -288,7 +288,7 @@ export function apply(ctx) {
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));
-      throw new Error(`${String(error)}\nobs=${JSON.stringify(summary).slice(0, 4000)}\nlogs=${logs}`, { cause: error });
+      throw new Error(`${String(error)}\nobs=${(JSON.stringify(summary) ?? String(obs)).slice(0, 4000)}\nlogs=${logs}`, { cause: error });
     } finally {
       vi.unstubAllEnvs();
       await client?.shutdown();

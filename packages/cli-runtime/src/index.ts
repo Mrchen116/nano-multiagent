@@ -1,4 +1,5 @@
 export * from './agent-home.js';
+export * from './windows-acl.js';
 export * from './drivers/process-tree.js';
 export * from './drivers/cli-environment.js';
 export * from './drivers/worker-executable.js';

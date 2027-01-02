@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { once } from 'node:events';
-import { basename, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, resolve, win32 } from 'node:path';
+import { protectWindowsPrivateFile } from '@nano/cli-runtime';
 import { isRasterImageMime, nativeAttachmentMimeType, type ChatAttachment } from '@nano/product-contracts';
 import type { ImRequestOptions } from './im-http.js';
 import { renameWithRetry } from './platform-io.js';
@@ -33,6 +34,71 @@ function screenshotMimeType(name: string): string {
 }
 
 const WINDOWS_RESERVED_STEM_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_DEVICE_PREFIX_RE = /^[\\/]{2}\.[\\/]/;
+const WINDOWS_VERBATIM_PREFIX_RE = /^[\\/]{2}\?[\\/]/;
+const WINDOWS_VERBATIM_DRIVE_RE = /^[\\/]{2}\?[\\/][a-zA-Z]:[\\/]/;
+const WINDOWS_VERBATIM_UNC_RE = /^[\\/]{2}\?[\\/]UNC[\\/][^\\/]+[\\/]+([^\\/]+)/i;
+const WINDOWS_UNC_SHARE_RE = /^[\\/]{2}[^\\/.?][^\\/]*[\\/]+([^\\/]+)/;
+
+function checkWindowsCandidatePath(candidate: string): void {
+  if (WINDOWS_DEVICE_PREFIX_RE.test(candidate)) {
+    throw new Error('Windows device or named pipe paths are not allowed for local media');
+  }
+  const segments = candidate.split(/[\\/]+/).filter(Boolean);
+  if (WINDOWS_VERBATIM_PREFIX_RE.test(candidate)) {
+    // Reject dot-segment traversal inside verbatim prefixes (e.g. \\?\C:\..\pipe\x or \\?\UNC\host\share\..\pipe\x)
+    // because Windows Node open() can resolve them into live named pipes or GLOBALROOT devices.
+    if (segments.some(seg => seg === '.' || seg === '..')) {
+      throw new Error('Windows device or named pipe paths are not allowed for local media');
+    }
+    const uncMatch = WINDOWS_VERBATIM_UNC_RE.exec(candidate);
+    if (uncMatch) {
+      const share = uncMatch[1]!.toLowerCase();
+      if (share === 'pipe' || share === 'mailslot') {
+        throw new Error('Windows device or named pipe paths are not allowed for local media');
+      }
+    } else if (!WINDOWS_VERBATIM_DRIVE_RE.test(candidate)) {
+      throw new Error('Windows device or named pipe paths are not allowed for local media');
+    }
+  } else {
+    const uncMatch = WINDOWS_UNC_SHARE_RE.exec(candidate);
+    if (uncMatch) {
+      const share = uncMatch[1]!.toLowerCase();
+      if (share === 'pipe' || share === 'mailslot' || segments.some(seg => seg === '.' || seg === '..')) {
+        throw new Error('Windows device or named pipe paths are not allowed for local media');
+      }
+    }
+  }
+  const leaf = segments.at(-1);
+  if (leaf) {
+    const stem = leaf.split('.')[0]?.replace(/[: ]+$/, '') ?? '';
+    if (WINDOWS_RESERVED_STEM_RE.test(stem)) {
+      throw new Error('Windows reserved device paths are not allowed for local media');
+    }
+  }
+}
+
+/** Reject Windows device, pipe, mailslot, and reserved DOS paths before calling open().
+ *
+ * On Windows Node.js, `O_NONBLOCK` is unavailable so opening a named pipe or reserved device
+ * can block the libuv threadpool indefinitely before `fstat()` runs.
+ *
+ * Args:
+ *   filePath: Candidate local file path.
+ *   platform: Target platform (defaults to `process.platform`).
+ */
+export function assertSafeLocalMediaPath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (platform !== 'win32') return;
+  const trimmed = filePath.trim();
+  checkWindowsCandidatePath(trimmed);
+  const normalized = win32.normalize(trimmed);
+  if (normalized !== trimmed) {
+    checkWindowsCandidatePath(normalized);
+  }
+}
 
 function sanitizeDownloadFilename(rawName: string): string {
   const leaf = basename(rawName.replace(/\\/g, '/').trim())
@@ -93,7 +159,8 @@ export function uploadScreenshot(im: ImRequest, input: UploadInput): Promise<Cha
 }
 
 async function readLocalMedia(path: string, maxBytes: number, kind: 'file' | 'screenshot') {
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  assertSafeLocalMediaPath(path);
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await file.stat();
     if (!stat.isFile() || !stat.size || stat.size > maxBytes) {
@@ -346,10 +413,18 @@ export async function downloadAttachment(config: {
       const sha256 = createHash('sha256').update(resolved.data).digest('hex');
       const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
       const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      let writeHandle: typeof handle | undefined = handle;
       let committed = false;
       try {
-        await handle.writeFile(resolved.data);
-        await handle.close();
+        if (process.platform === 'win32') {
+          await handle.close();
+          writeHandle = undefined;
+          await protectWindowsPrivateFile(temporary);
+          writeHandle = await open(temporary, 'r+');
+        }
+        await writeHandle.writeFile(resolved.data);
+        await writeHandle.close();
+        writeHandle = undefined;
         await renameWithRetry(temporary, destination);
         committed = true;
         return {
@@ -362,7 +437,7 @@ export async function downloadAttachment(config: {
         };
       } finally {
         if (!committed) {
-          await handle.close().catch(() => {});
+          await writeHandle?.close().catch(() => {});
           await rm(temporary, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
         }
       }
@@ -383,7 +458,19 @@ export async function downloadAttachment(config: {
   const rawName = filenameFromDisposition(response.headers.get('content-disposition')) ?? fallbackFileName ?? basename(target.pathname);
   const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
   const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
-  const output = createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
+  if (process.platform === 'win32') {
+    try {
+      const created = await open(temporary, 'wx', 0o600);
+      await created.close();
+      await protectWindowsPrivateFile(temporary);
+    } catch (error) {
+      await rm(temporary, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
+      throw error;
+    }
+  }
+  const output = process.platform === 'win32'
+    ? createWriteStream(temporary, { flags: 'r+' })
+    : createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
   // Attach a persistent error handler immediately so async disk failures never crash Node.
   let writeError: Error | null = null;
   let rejectWrite!: (error: Error) => void;
