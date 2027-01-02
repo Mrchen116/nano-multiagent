@@ -6,10 +6,11 @@ import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { gatewayState, processBirth } from '../src/lifecycle.js';
 import { downloadCommand, releaseCommand, releaseEnvironment, releasePreload } from './release-fixture.js';
 import { installedDesktopUpdate } from './desktop-update-fixture.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 import type { NodeUpdateOperation, ReleaseManifest } from '@nano/product-contracts';
 const exec = promisify(execFile);
 const moduleUrl = (name: string) => JSON.stringify(pathToFileURL(resolve(`apps/node/lib/${name}.js`)).href);
@@ -18,6 +19,7 @@ it.each([false, true])('switches actual detached processes and verifies %s rollb
   const home = await realpath(await mkdtemp(join(tmpdir(), 'nano-process-update-')));
   const oldRoot = join(home, 'releases', 'b'.repeat(64));
   const config = join(home, 'connections/test/config.yaml');
+  const pidsFile = join(home, 'spawned-pids.log');
   let operation: NodeUpdateOperation;
   const phases: string[] = [];
   const server = createServer((req, res) => { let body = ''; req.on('data', b => body += b); req.on('end', () => { void (async () => {
@@ -35,15 +37,30 @@ it.each([false, true])('switches actual detached processes and verifies %s rollb
   const cli = join(oldRoot, 'apps/node/lib/cli.js');
   const environment = {...releaseEnvironment(home), NANO_TEST_AUTOSTART_DIR: join(home, 'autostart')};
   const runCli = (...args: string[]) => exec(process.execPath, [cli, ...args, '--config', config], {env: environment, timeout: 15000});
+  let cleanedUp = false;
+  const cleanup = async () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    server.close();
+    const stateBeforeStop = await gatewayState(config).catch(() => undefined);
+    if (stateBeforeStop) await runCli('stop').catch(() => {});
+    const stateAfterStop = await gatewayState(config).catch(() => undefined);
+    const trackedPids = [stateBeforeStop?.pid, stateAfterStop?.pid].filter((pid): pid is number => typeof pid === 'number');
+    await reapTestProcesses({ markerPaths: [home], pidFiles: [pidsFile], pids: trackedPids });
+    await rm(home, {recursive:true, force:true, maxRetries:5});
+  };
+  onTestFinished(cleanup, 30_000);
   // This fixture uses real OS processes, lifecycle stop, controller lease and detached worker.
   // Runtime/registration readiness is deliberately simulated; full DSH is covered by stack acceptance.
   const program = `
-import {readFile,rm} from 'node:fs/promises'; import {dirname,resolve,join} from 'node:path';
+import {appendFileSync} from 'node:fs'; import {readFile,rm} from 'node:fs/promises'; import {dirname,resolve,join} from 'node:path';
 import {spawn} from 'node:child_process'; import {fileURLToPath} from 'node:url';
 import {NodeConfiguration} from ${moduleUrl('configuration')};
 import {NodeUpdater} from ${moduleUrl('node-updater')};
 import {atomicPrivate,processBirth,manageGateway,gatewayState} from ${moduleUrl('lifecycle')};
 import {loadNodeRelease} from ${moduleUrl('release')};
+const pidsFile=${JSON.stringify(pidsFile)};
+const recordPid=pid=>{if(typeof pid==='number'&&pid>0){try{appendFileSync(pidsFile,String(pid)+'\\n');}catch{}}};
 const entry=fileURLToPath(import.meta.url),root=resolve(dirname(entry),'../../..');
 const config=await NodeConfiguration.read(process.argv[process.argv.indexOf('--config')+1]);
 const release=await loadNodeRelease(root);const action=process.argv[2];
@@ -54,9 +71,11 @@ else if(action==='start'){
  const child=win
    ? spawn(join(dirname(entry),'GatewayHost.exe'),['serve',config.path,'2000'],{detached:true,stdio:'ignore',windowsHide:true})
    : spawn(process.execPath,[entry,'run','--config',config.path],{detached:true,stdio:'ignore'});
+ recordPid(child.pid);
  child.unref();
  const until=Date.now()+5000;let ready=false;while(Date.now()<until){const s=await gatewayState(config.path);if(s?.ready){ready=true;break;}await new Promise(r=>setTimeout(r,50));}if(!ready){child.kill();process.exit(3);}
 }else{
+ recordPid(process.pid);
  const state={pid:process.pid,process_start:await processBirth(process.pid),config_path:config.path,ready:true,connected:true,runtime_pid:process.pid,entry,node_exec:process.execPath,release};
  const updater=new NodeUpdater(config,{prepare:async()=>true,resume:async()=>{}});await updater.start();
  await atomicPrivate(join(dirname(config.path),'.gateway-state.json'),state);
@@ -122,9 +141,9 @@ else if(action==='start'){
       await expect(readFile(join(dirname(config), '.windows-switch.json'))).rejects.toMatchObject({code:'ENOENT'});
     }
     expect(phases).toContain('switching');expect(phases).toContain(fail?'rolling_back':'verifying');
-  } finally { server.close();
-    if (await gatewayState(config)) await runCli('stop');
-    await rm(home, {recursive:true, force:true, maxRetries:5}); }
+  } finally {
+    await cleanup();
+  }
 }, 40000);
 
 it.each([false, true])('updates desktop-darwin-arm64 split archives, reuses cached runtime, updates .desktop-active.json, and rolls back on failure (%s)', async (fail) => {

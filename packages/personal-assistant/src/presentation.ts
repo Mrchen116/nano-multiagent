@@ -15,16 +15,34 @@ export function tokenUsage(events: RuntimeEvent[], turn: number): Record<string,
   const usage = answerUsage.length ? answerUsage : turnEndUsage ? [turnEndUsage] : [];
   const last = usage.at(-1);
   if (!last) return undefined;
-  const prompt = last.inputTokens! + (last.cacheReadTokens ?? 0) + (last.cacheWriteTokens ?? 0);
-  const result: Record<string, number> = { context_used: prompt, output: usage.reduce((sum, item) => sum + item.outputTokens!, 0) };
+  const prompt = (last.inputTokens ?? 0) + (last.cacheReadTokens ?? 0) + (last.cacheWriteTokens ?? 0);
+  // External CLI main runtimes report cumulative multi-step cache_total_input_tokens alongside the
+  // latest single-request context window fill (contextUsed); prefer the explicit fill when present.
+  const explicitContextUsed =
+    typeof last.contextUsed === 'number' && Number.isFinite(last.contextUsed) && last.contextUsed >= 0
+      ? last.contextUsed
+      : typeof last.context_used === 'number' && Number.isFinite(last.context_used) && last.context_used >= 0
+        ? last.context_used
+        : undefined;
+  const result: Record<string, number> = {
+    context_used: explicitContextUsed ?? prompt,
+    output: usage.reduce((sum, item) => sum + (item.outputTokens ?? 0), 0),
+  };
   if (usage.every(item => item.totalTokens !== undefined)) result.total = usage.reduce((sum, item) => sum + item.totalTokens!, 0);
   if (usage.every(item => item.cacheReadTokens !== undefined)) {
     result.cache_read_tokens = usage.reduce((sum, item) => sum + item.cacheReadTokens!, 0);
-    result.cache_total_input_tokens = usage.reduce((sum, item) => sum + item.inputTokens! + item.cacheReadTokens! + (item.cacheWriteTokens ?? 0), 0);
+    result.cache_total_input_tokens = usage.reduce((sum, item) => sum + (item.inputTokens ?? 0) + item.cacheReadTokens! + (item.cacheWriteTokens ?? 0), 0);
   }
   const cutoffSeq = answers.at(-1)?.seq ?? turnEnd?.seq ?? Infinity;
   const context = events.filter(event => event.type === 'request/context' && event.seq <= cutoffSeq).at(-1);
+  const explicitContextWindow =
+    typeof last.contextWindow === 'number' && Number.isFinite(last.contextWindow) && last.contextWindow > 0
+      ? last.contextWindow
+      : typeof last.context_window === 'number' && Number.isFinite(last.context_window) && last.context_window > 0
+        ? last.context_window
+        : undefined;
   if (typeof context?.data.contextWindow === 'number') result.context_window = context.data.contextWindow;
+  else if (explicitContextWindow !== undefined) result.context_window = explicitContextWindow;
   return result;
 }
 

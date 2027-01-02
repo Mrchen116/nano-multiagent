@@ -7,6 +7,7 @@ import type { AgentConfiguration } from '@nano/product-contracts';
 import { CliMainRuntime, LocalCliWorkers, type HostEventLedger } from '../src/index.js';
 import * as driversMod from '../src/drivers/drivers.js';
 import * as reportBridgeMod from '../src/drivers/report-bridge.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const tempDirs: string[] = [];
 
@@ -16,10 +17,14 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  while (tempDirs.length) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  if (dirs.length > 0) {
+    await reapTestProcesses({ markerPaths: dirs });
+  }
+  for (const dir of dirs) {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

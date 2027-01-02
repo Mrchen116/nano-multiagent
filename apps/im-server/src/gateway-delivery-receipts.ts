@@ -2,6 +2,7 @@ import { receiptStatus } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, reconcileMessageDeliveryStatus } from './collaboration.js';
 import {
   desensitizedFailureNoticeContent,
+  isPassiveUnaddressedGroupRelay,
   isRelayAddressedToAgent,
   recordBounceIfAllowed,
   shouldAdvanceCoalescedAnchor,
@@ -459,7 +460,8 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   if (!relay) fail(404, 'relay task not found');
   const input = JSON.parse(relay.payload_json);
   const targetAgent = gateway.requireAgent(c, input.agent_id);
-  if (!one(db, 'SELECT 1 FROM conversations WHERE id=?', relay.conversation_id) || !agentAvailable(db, targetAgent)) {
+  const conversation = one(db, 'SELECT type FROM conversations WHERE id=?', relay.conversation_id);
+  if (!conversation || !agentAvailable(db, targetAgent)) {
     fail(404, 'conversation_id not found');
   }
   if (p.delivery_status === 'skipped') {
@@ -493,8 +495,13 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
       s.event(relay.conversation_id, null, 'message.receipts_changed', {});
   }
   if (p.delivery_status === 'read') return { relay_task_id: p.relay_task_id };
+  const isPassiveObservedFailure =
+    p.delivery_status === 'failed'
+    && relay.status === 'completed'
+    && relay.receipt_status === 'sent'
+    && relay.receipt_detail === 'passive_observed';
   if (
-    relay.status === 'completed' ||
+    (!isPassiveObservedFailure && relay.status === 'completed') ||
     relay.status === 'failed' ||
     relay.receipt_status === p.delivery_status ||
     (relay.receipt_status === 'sent' && p.delivery_status === 'accepted')
@@ -516,23 +523,44 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   const retryNoticeRow = one(db, 'SELECT * FROM agent_failure_notices WHERE active_retry_relay_id=?', p.relay_task_id);
 
   const settlement = { gateway, relay, targetAgent, p, detail, occurredAt };
+  let effectiveStatus = String(p.delivery_status);
   if (retryNoticeRow && (p.delivery_status === 'completed' || p.delivery_status === 'failed')) {
     settleRetry(settlement, retryNoticeRow, isInterruptedReceipt);
   } else if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
     settleGlobalFailure(settlement, input);
   } else {
+    const relayKey = String(relay.idempotency_key ?? '');
+    const eligibleForPassiveSettlement =
+      conversation.type === 'group'
+      && targetAgent.work_mode === 'global'
+      && p.delivery_status === 'sent'
+      && !retryNoticeRow
+      && !relayKey.startsWith('retry:')
+      && !relayKey.startsWith('failure-bounce:');
+    const sourceMsg = eligibleForPassiveSettlement
+      ? one(db, 'SELECT sender_type, thread_root_id, system_notice_json FROM messages WHERE id=?', relay.message_id)
+      : undefined;
+    // Unaddressed passive group messages (attention=0) may legitimately never be opened via
+    // inbox(action="read"); once model notification ('sent') is confirmed and message_receipts
+    // has advanced to stage 1, settle relay_tasks to 'completed' so it never sticks in 'sent'.
+    // A later 'read' receipt still advances message_receipts to stage 2 independently, and a
+    // later 'failed' receipt (if the Agent opened it and crashed) still flows into failure handling.
+    const settlePassiveObserved = Boolean(
+      eligibleForPassiveSettlement && isPassiveUnaddressedGroupRelay(input, sourceMsg),
+    );
+    effectiveStatus = settlePassiveObserved ? 'completed' : String(p.delivery_status);
     db.prepare(
       'UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?',
     ).run(
+      effectiveStatus,
       p.delivery_status,
-      p.delivery_status,
-      isInterruptedReceipt ? String(p.error_code) : (p.detail ?? null),
+      isInterruptedReceipt ? String(p.error_code) : (settlePassiveObserved ? 'passive_observed' : (p.detail ?? null)),
       now(),
       p.relay_task_id,
     );
     reconcileMessageDeliveryStatus(db, relay.message_id);
   }
-  s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, p.delivery_status);
+  s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, effectiveStatus);
   s.delivery.receipt(c.node_id, p.relay_task_id);
   return { relay_task_id: p.relay_task_id };
 }

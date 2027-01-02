@@ -12,6 +12,7 @@ import {
   PROACTIVITY_SIGNALS_REL,
   shouldDeferProactiveNightly,
 } from '../src/index.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -79,8 +80,14 @@ rl.on('line', line => {
   return scriptPath;
 }
 
-afterEach(() => {
-  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  if (dirs.length > 0) {
+    await reapTestProcesses({ markerPaths: dirs });
+  }
+  for (const dir of dirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('External CLI Dreaming schedule, deferral and retry cap (feat-1176)', () => {

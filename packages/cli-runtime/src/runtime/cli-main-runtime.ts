@@ -34,9 +34,10 @@ import {
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
 import { ANTIGRAVITY_MAX_INPUT_BYTES } from '../drivers/acp-driver.js';
 import { acknowledged, type CliProcess } from '../drivers/cli-process.js';
+import { isProcessExited, terminateRuntimeTree } from '../drivers/process-tree.js';
 import { cliOneshotText, cliSignature } from '../drivers/signature.js';
-import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
-import { classifyCliError, isCliSessionLostError } from '../drivers/error-classification.js';
+import { DEFAULT_CODEX_RESUME_RETRY_DELAYS_MS, openCliWorker, type CliEndState } from '../drivers/drivers.js';
+import { classifyCliError, isCliSessionLostError, isCodexActiveWriterError } from '../drivers/error-classification.js';
 import { isNativeSubagentToolName } from '../drivers/auth-probe.js';
 import { SecretRedactionCore } from '../credentials/redaction-core.js';
 import type { HostCredentialVault } from '../credentials/host-credential-vault.js';
@@ -122,6 +123,14 @@ export interface CliMainRuntimeOptions {
   acpWorkers?: readonly ResolvedAcpWorkerLaunchConfig[];
   /** Optional clock provider for deterministic tests. */
   now?: () => number;
+  /** Optional backoff schedule (ms) for Codex `thread/resume` active-writer lock retries. */
+  resumeRetryDelaysMs?: readonly number[];
+  /** Optional process-tree terminator override for deterministic teardown tests. */
+  terminateTree?: (pid: number) => Promise<void>;
+  /** Optional PID liveness probe override for deterministic teardown tests. */
+  isProcessExited?: (pid: number) => boolean;
+  /** Maximum wait (ms) for a reaped tracked PID to exit before failing closed (defaults to 2_000ms). */
+  pidExitWaitMs?: number;
   /** Optional callback when an external CLI main agent hits auth/rate-limit failure or recovers. */
   onHealthSignal?: (event: {
     agentId: string;
@@ -205,6 +214,8 @@ interface LiveSessionSlot {
   rehydrated?: 'reset' | 'lost';
   retryingRehydrate?: boolean;
   skippedHostToolCallIds?: Set<string>;
+  trackedPids: Map<number, CliProcess | undefined>;
+  trackedCliSessionId?: string;
 }
 
 function unsupportedForCliError(feature: string, runtime: string): Error {
@@ -306,6 +317,7 @@ export class CliMainRuntime {
   private readonly agents = new Map<string, AgentConfiguration>();
   private readonly ledgers = new Map<string, HostEventLedger>();
   private readonly sessions = new Map<string, LiveSessionSlot>();
+  private readonly trackedSessionPids = new Map<string, Map<number, CliProcess | undefined>>();
   private readonly memoryDocs = new Map<string, Promise<MemoryDocuments>>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly preparedConfigs = new Map<string, { operationId: string; fingerprint: string; config: AgentConfiguration }>();
@@ -1713,6 +1725,7 @@ export class CliMainRuntime {
         activeTurnNumber: ledger.latestTurn(sessionId),
         activeMediaPaths: new Set(),
         queuedInputs: [],
+        trackedPids: new Map(),
       });
     }
     return { sessionId, revision };
@@ -2284,7 +2297,18 @@ export class CliMainRuntime {
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      await this.handleTurnFailure(slot, turnId, turnInput.turnNumber, slot.interrupting ? 'interrupted' : 'failed', msg);
+      const errorCode =
+        error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : undefined;
+      await this.handleTurnFailure(
+        slot,
+        turnId,
+        turnInput.turnNumber,
+        slot.interrupting ? 'interrupted' : 'failed',
+        msg,
+        errorCode,
+      );
     }
   }
 
@@ -2294,6 +2318,7 @@ export class CliMainRuntime {
     turnNumber: number,
     state: CliEndState,
     rawErrorText: string,
+    rawErrorCode?: string,
   ): Promise<void> {
     const cfg = this.agents.get(slot.agentId)!;
     const ledger = this.ledgerFor(slot.agentId);
@@ -2301,8 +2326,10 @@ export class CliMainRuntime {
     const cleanText = this.redaction.redactText(rawErrorText);
 
     let healthCategory: 'cli_auth_required' | 'cli_rate_limited' | undefined;
+    let diagnosticCode: 'cli_writer_lock' | undefined;
     if (state === 'failed') {
       const classified = classifyCliError(runtime, cleanText);
+      diagnosticCode = classified.diagnosticCode ?? (rawErrorCode === 'cli_writer_lock' ? 'cli_writer_lock' : undefined);
       if (classified.category === 'cli_auth_required') {
         if (classified.confirmAuthWithProbe && this.options.confirmCliAuth) {
           const probe = await acknowledged(this.options.confirmCliAuth(runtime), 'CLI auth confirmation', 3000)
@@ -2336,7 +2363,7 @@ export class CliMainRuntime {
         {
           turn: turnNumber,
           route: { provider: runtime, model: cfg.model || runtime },
-          error: { message: cleanText, code: healthCategory ?? state },
+          error: { message: cleanText, code: healthCategory ?? diagnosticCode ?? state },
         },
       ],
     });
@@ -2451,11 +2478,12 @@ export class CliMainRuntime {
       return;
     }
 
+    const hasLivePid = this.hasLiveTrackedPid(slot);
     const hasActiveRuntime = Boolean(slot.driver || slot.process || slot.gateway || slot.controller);
-    const hasOwnedResources = hasActiveRuntime || Boolean(slot.retiring || slot.closing);
+    const hasOwnedResources = hasActiveRuntime || Boolean(slot.retiring || slot.closing) || hasLivePid;
     slot.state = hasOwnedResources ? 'idle_warm' : 'hibernated';
     this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
-    if (!slot.interrupting && hasActiveRuntime) {
+    if (!slot.interrupting && (hasActiveRuntime || (hasLivePid && !slot.retiring && !slot.closing))) {
       void this.detachDriver(slot).then(
         () => {
           this.markHibernatedIfDetached(slot);
@@ -2508,7 +2536,12 @@ export class CliMainRuntime {
 
   private async ensureLiveDriver(slot: LiveSessionSlot, resumeCliSessionId?: string): Promise<void> {
     if (slot.driver && !slot.driver.ended && !slot.process?.exited && !slot.retiring && !slot.closing) return;
-    if (this.hasOwnedRuntime(slot)) await this.detachDriver(slot);
+    while (this.hasOwnedRuntime(slot)) {
+      await this.detachDriver(slot);
+    }
+    if (slot.interrupting) throw new Error('CLI turn interrupted');
+    // Serialize against any previously spawned OS process still holding a writer lock for this slot/session.
+    await this.reapTrackedPids(slot, resumeCliSessionId);
     if (slot.interrupting) throw new Error('CLI turn interrupted');
     const controller = new AbortController();
     slot.controller = controller;
@@ -2715,10 +2748,20 @@ export class CliMainRuntime {
       ownerId: sessionHeader?.ownerId || cfg.personal?.ownerId || undefined,
     });
 
-    const launchDriver = async (cliSessionId?: string) =>
+    const launchDriver = async (cliSessionId?: string, retryDelaysOverride?: readonly number[]) =>
       openCliWorker({
         signal, onActivity,
+        resumeRetryDelaysMs: retryDelaysOverride ?? this.options.resumeRetryDelaysMs,
+        onBeforeResumeRetry: async () => {
+          await this.reapTrackedPids(slot, cliSessionId, {
+            excludePid: slot.process?.pid,
+            signal,
+          });
+        },
         onSpawn: process => {
+          if (typeof process.pid === 'number') {
+            this.recordTrackedPid(slot, process.pid, cliSessionId, process);
+          }
           if (slot.controller === controller) slot.process = process;
         },
         runtime,
@@ -2897,16 +2940,67 @@ export class CliMainRuntime {
         },
       });
 
+    const launchWithLockRetry = async (cliSessionId?: string): Promise<CliDriver> => {
+      const delays = this.options.resumeRetryDelaysMs ?? DEFAULT_CODEX_RESUME_RETRY_DELAYS_MS;
+      let attempt = 0;
+      for (;;) {
+        try {
+          return await launchDriver(cliSessionId, delays.slice(attempt));
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          const meta = err as {
+            codexActiveWriterRetriesExhausted?: unknown;
+            codexActiveWriterRetriesUsed?: unknown;
+          };
+          const exhausted = Boolean(meta.codexActiveWriterRetriesExhausted);
+          if (
+            signal.aborted
+            || !cliSessionId
+            || exhausted
+            || !isCodexActiveWriterError(err.message)
+          ) {
+            throw err;
+          }
+          const used =
+            typeof meta.codexActiveWriterRetriesUsed === 'number'
+            && Number.isInteger(meta.codexActiveWriterRetriesUsed)
+            && meta.codexActiveWriterRetriesUsed > 0
+              ? meta.codexActiveWriterRetriesUsed
+              : 0;
+          attempt += used;
+          if (attempt >= delays.length) {
+            throw Object.assign(
+              new Error(`Codex thread "${cliSessionId}" writer lock persisted after ${delays.length} retries: ${err.message}`),
+              { code: 'cli_writer_lock', codexActiveWriterRetriesExhausted: true },
+            );
+          }
+          const delayMs = delays[attempt]!;
+          attempt += 1;
+          await this.cleanupFailedLaunchProcess(slot, cliSessionId, signal);
+          await sleepWithSignal(delayMs, signal);
+        }
+      }
+    };
+
     try {
-      slot.driver = await launchDriver(resumeCliSessionId);
+      slot.driver = await launchWithLockRetry(resumeCliSessionId);
+      this.bindTrackedPidsToCliSession(slot, slot.driver.sessionId);
       ledger.updateCliSessionId(slot.sessionId, slot.driver.sessionId);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       // SessionRehydration: if CLI underlying session was lost/corrupted, create a fresh session and record transparent notice.
-      if (!signal.aborted && resumeCliSessionId && isCliSessionLostError(msg) && !slot.retryingRehydrate) {
+      if (
+        !signal.aborted
+        && resumeCliSessionId
+        && !isCodexActiveWriterError(msg)
+        && isCliSessionLostError(msg)
+        && !slot.retryingRehydrate
+      ) {
         slot.retryingRehydrate = true;
         try {
+          await this.cleanupFailedLaunchProcess(slot, resumeCliSessionId, signal);
           slot.driver = await launchDriver(undefined);
+          this.bindTrackedPidsToCliSession(slot, slot.driver.sessionId);
           ledger.updateCliSessionId(slot.sessionId, slot.driver.sessionId);
           slot.rehydrated = 'lost';
         } finally {
@@ -3259,9 +3353,200 @@ export class CliMainRuntime {
     }
   }
 
+  private trackedPidKey(agentId: string, cliSessionId: string): string {
+    return `${agentId}\0${cliSessionId}`;
+  }
+
+  private isTrackedProcessExited(pid: number, proc?: CliProcess): boolean {
+    // Trust the CliProcess handle when it already observed OS exit so a recycled OS PID
+    // belonging to an unrelated process is never probed or signaled.
+    if (proc?.exited) return true;
+    return (this.options.isProcessExited ?? isProcessExited)(pid);
+  }
+
+  private recordTrackedPid(slot: LiveSessionSlot, pid: number, cliSessionId?: string, proc?: CliProcess): void {
+    if (!Number.isInteger(pid) || pid <= 1) return;
+    if (proc?.exited) return;
+    slot.trackedPids.set(pid, proc);
+    const effectiveSessionId = cliSessionId ?? slot.trackedCliSessionId;
+    if (effectiveSessionId) {
+      slot.trackedCliSessionId = effectiveSessionId;
+      const key = this.trackedPidKey(slot.agentId, effectiveSessionId);
+      let map = this.trackedSessionPids.get(key);
+      if (!map) {
+        map = new Map();
+        this.trackedSessionPids.set(key, map);
+      }
+      map.set(pid, proc);
+    }
+  }
+
+  private bindTrackedPidsToCliSession(slot: LiveSessionSlot, cliSessionId?: string): void {
+    if (!cliSessionId) return;
+    slot.trackedCliSessionId = cliSessionId;
+    const key = this.trackedPidKey(slot.agentId, cliSessionId);
+    let map = this.trackedSessionPids.get(key);
+    for (const [pid, proc] of slot.trackedPids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
+        slot.trackedPids.delete(pid);
+        continue;
+      }
+      if (!map) {
+        map = new Map();
+        this.trackedSessionPids.set(key, map);
+      }
+      map.set(pid, proc);
+    }
+  }
+
+  private collectTrackedPids(
+    slot: LiveSessionSlot,
+    cliSessionId?: string,
+    excludePid?: number,
+  ): Map<number, CliProcess | undefined> {
+    const pids = new Map<number, CliProcess | undefined>();
+    const addEntry = (pid: number, proc?: CliProcess) => {
+      if (!Number.isInteger(pid) || pid <= 1) return;
+      if (proc?.exited) {
+        this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+        return;
+      }
+      const existing = pids.get(pid);
+      if (!existing && proc) pids.set(pid, proc);
+      else if (!pids.has(pid)) pids.set(pid, proc);
+    };
+    for (const [pid, proc] of slot.trackedPids) addEntry(pid, proc);
+    for (const candidate of [slot.process, slot.retiring?.process]) {
+      if (!candidate) continue;
+      const candidatePid = candidate.pid;
+      if (typeof candidatePid === 'number' && Number.isInteger(candidatePid) && candidatePid > 1) {
+        if (candidate.exited) {
+          this.pruneExitedTrackedPid(slot, candidatePid, cliSessionId);
+        } else {
+          addEntry(candidatePid, candidate);
+        }
+      }
+    }
+    for (const sid of new Set([cliSessionId, slot.trackedCliSessionId].filter((v): v is string => Boolean(v)))) {
+      const map = this.trackedSessionPids.get(this.trackedPidKey(slot.agentId, sid));
+      if (map) {
+        for (const [pid, proc] of map) addEntry(pid, proc);
+      }
+    }
+    if (excludePid !== undefined) pids.delete(excludePid);
+    return pids;
+  }
+
+  private pruneExitedTrackedPid(slot: LiveSessionSlot, pid: number, cliSessionId?: string): void {
+    slot.trackedPids.delete(pid);
+    for (const sid of new Set([cliSessionId, slot.trackedCliSessionId].filter((v): v is string => Boolean(v)))) {
+      const key = this.trackedPidKey(slot.agentId, sid);
+      const map = this.trackedSessionPids.get(key);
+      if (map) {
+        map.delete(pid);
+        if (map.size === 0) this.trackedSessionPids.delete(key);
+      }
+    }
+  }
+
+  private hasLiveTrackedPid(slot: LiveSessionSlot, cliSessionId?: string): boolean {
+    for (const [pid, proc] of this.collectTrackedPids(slot, cliSessionId)) {
+      if (!this.isTrackedProcessExited(pid, proc)) return true;
+      this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+    }
+    return false;
+  }
+
+  private async waitForPidExit(
+    pid: number,
+    proc: CliProcess | undefined,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (this.isTrackedProcessExited(pid, proc)) return true;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (Date.now() < deadline) {
+      if (signal?.aborted) return this.isTrackedProcessExited(pid, proc);
+      await sleepWithSignal(25, signal).catch(() => {});
+      if (this.isTrackedProcessExited(pid, proc)) return true;
+    }
+    return this.isTrackedProcessExited(pid, proc);
+  }
+
+  private async reapTrackedPids(
+    slot: LiveSessionSlot,
+    cliSessionId?: string,
+    options?: { excludePid?: number; signal?: AbortSignal },
+  ): Promise<void> {
+    const pids = this.collectTrackedPids(slot, cliSessionId, options?.excludePid);
+    const livePids: Array<[number, CliProcess | undefined]> = [];
+    for (const [pid, proc] of pids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
+        this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+      } else {
+        livePids.push([pid, proc]);
+      }
+    }
+    if (livePids.length === 0) return;
+
+    const terminateTree = this.options.terminateTree ?? terminateRuntimeTree;
+    const waitMs = this.options.pidExitWaitMs ?? 2_000;
+    const stillAlive: number[] = [];
+
+    for (const [pid, proc] of livePids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
+        this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+        continue;
+      }
+      try {
+        await terminateTree(pid);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH' && !this.isTrackedProcessExited(pid, proc)) {
+          // Best-effort direct SIGKILL fallback on real POSIX hosts only (never when terminateTree is injected).
+          if (!this.options.terminateTree && process.platform !== 'win32' && pid > 1) {
+            try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
+            try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+          }
+        }
+      }
+      const exited = await this.waitForPidExit(pid, proc, waitMs, options?.signal);
+      if (exited) {
+        this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+      } else {
+        stillAlive.push(pid);
+      }
+    }
+
+    if (stillAlive.length > 0) {
+      throw Object.assign(
+        new Error(`Prior CLI process(es) [${stillAlive.join(', ')}] for session ${slot.sessionId} did not exit after SIGKILL escalation`),
+        { code: 'cli_writer_lock' },
+      );
+    }
+  }
+
+  private async cleanupFailedLaunchProcess(
+    slot: LiveSessionSlot,
+    cliSessionId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const failedProc = slot.process;
+    slot.process = undefined;
+    if (failedProc && !failedProc.exited) {
+      await failedProc.close().catch(() => {});
+    }
+    await this.reapTrackedPids(slot, cliSessionId, { signal });
+  }
+
   private hasOwnedRuntime(slot: LiveSessionSlot): boolean {
     return Boolean(
-      slot.driver || slot.process || slot.gateway || slot.controller || slot.retiring || slot.closing,
+      slot.driver
+      || slot.process
+      || slot.gateway
+      || slot.controller
+      || slot.retiring
+      || slot.closing
+      || this.hasLiveTrackedPid(slot),
     );
   }
 
@@ -3285,7 +3570,9 @@ export class CliMainRuntime {
   private detachDriver(slot: LiveSessionSlot): Promise<void> {
     if (slot.closing) return slot.closing;
     const existing = slot.retiring;
-    const hasActive = Boolean(slot.driver || slot.process || slot.gateway || slot.controller);
+    const hasActive = Boolean(
+      slot.driver || slot.process || slot.gateway || slot.controller || this.hasLiveTrackedPid(slot),
+    );
     if (!hasActive && !existing) {
       slot.acpLaunchSignature = undefined;
       slot.skippedHostToolCallIds?.clear();
@@ -3312,7 +3599,8 @@ export class CliMainRuntime {
     slot.retiring = retiring;
 
     const closing: Promise<void> = (async () => {
-      const errors: unknown[] = [];
+      let runtimeError: unknown;
+      let gatewayError: unknown;
 
       const closeRuntime = retiring.driver
         ? Promise.resolve()
@@ -3323,7 +3611,7 @@ export class CliMainRuntime {
                 retiring.process = undefined;
               },
               error => {
-                errors.push(error);
+                runtimeError = error;
               },
             )
         : retiring.process
@@ -3334,7 +3622,7 @@ export class CliMainRuntime {
                   retiring.process = undefined;
                 },
                 error => {
-                  errors.push(error);
+                  runtimeError = error;
                 },
               )
           : Promise.resolve();
@@ -3347,14 +3635,44 @@ export class CliMainRuntime {
                 retiring.gateway = undefined;
               },
               error => {
-                errors.push(error);
+                gatewayError = error;
               },
             )
         : Promise.resolve();
 
       await Promise.all([closeRuntime, closeGateway]);
 
-      if (!retiring.driver && !retiring.process && !retiring.gateway) {
+      // Escalate tracked OS PIDs via SIGKILL if graceful close timed out or resolved before OS exit.
+      if (this.hasLiveTrackedPid(slot)) {
+        try {
+          await this.reapTrackedPids(slot, slot.trackedCliSessionId);
+        } catch (reapError) {
+          if (runtimeError && reapError instanceof Error && !('cause' in reapError)) {
+            (reapError as Error & { cause?: unknown }).cause = runtimeError;
+          }
+          // Preserve cli_writer_lock from forced-reap failure over an earlier untyped close timeout.
+          runtimeError = reapError;
+        }
+        if (!this.hasLiveTrackedPid(slot)) {
+          try {
+            // Re-run close once after forced kill so CliProcess/driver finishes cleanup cleanly.
+            if (retiring.driver) {
+              await retiring.driver.close();
+              retiring.driver = undefined;
+              retiring.process = undefined;
+              runtimeError = undefined;
+            } else if (retiring.process) {
+              await retiring.process.close();
+              retiring.process = undefined;
+              runtimeError = undefined;
+            }
+          } catch (closeRetryError) {
+            runtimeError ??= closeRetryError;
+          }
+        }
+      }
+
+      if (!retiring.driver && !retiring.process && !retiring.gateway && !this.hasLiveTrackedPid(slot)) {
         retiring.controller = undefined;
         retiring.error = undefined;
         if (slot.retiring === retiring) {
@@ -3363,7 +3681,7 @@ export class CliMainRuntime {
         return;
       }
 
-      const failure = errors[0] ?? new Error('Failed to confirm CLI runtime teardown');
+      const failure = runtimeError ?? gatewayError ?? new Error('Failed to confirm CLI runtime teardown');
       retiring.error = failure;
       throw failure;
     })().finally(() => {
@@ -3608,18 +3926,52 @@ function isHostMcpWrappedTool(toolName: string, rawArgs: unknown): boolean {
   return server === 'nano-host' || server === 'nano-computer';
 }
 
-function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): Record<string, number> | undefined {
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('CLI turn interrupted'));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('CLI turn interrupted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Normalize raw driver turn usage into ledger-persisted token counters while preserving
+ * explicit single-request context window fill (`contextUsed`) and window size (`contextWindow`).
+ *
+ * Args:
+ *   raw: Scalar token total or structured `WorkUsage` reported by a CLI driver.
+ * Returns:
+ *   Normalized usage fields for ledger events, or `undefined` when empty/non-positive.
+ */
+export function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): Record<string, number> | undefined {
   if (raw === null || raw === undefined) return undefined;
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw <= 0) return undefined;
     return { inputTokens: 0, outputTokens: 0, totalTokens: raw };
   }
   const cacheRead = typeof raw.cache_read_tokens === 'number' ? raw.cache_read_tokens : undefined;
+  const contextUsed =
+    typeof raw.context_used === 'number' && Number.isFinite(raw.context_used) && raw.context_used >= 0
+      ? raw.context_used
+      : undefined;
+  const contextWindow =
+    typeof raw.context_window === 'number' && Number.isFinite(raw.context_window) && raw.context_window > 0
+      ? raw.context_window
+      : undefined;
   const totalInput = typeof raw.cache_total_input_tokens === 'number'
     ? raw.cache_total_input_tokens
     : (typeof raw.prompt_tokens === 'number'
         ? raw.prompt_tokens
-        : (typeof raw.context_used === 'number' ? raw.context_used : undefined));
+        : (contextUsed !== undefined ? contextUsed : undefined));
   const inputTokens = totalInput !== undefined
     ? Math.max(0, totalInput - (cacheRead ?? 0))
     : 0;
@@ -3631,11 +3983,19 @@ function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): Record<
     : (typeof raw.total_tokens === 'number'
         ? raw.total_tokens
         : (totalInput !== undefined ? totalInput + outputTokens : outputTokens));
-  if (inputTokens === 0 && outputTokens === 0 && totalTokens === 0 && cacheRead === undefined) return undefined;
+  if (
+    inputTokens === 0
+    && outputTokens === 0
+    && totalTokens === 0
+    && cacheRead === undefined
+    && contextUsed === undefined
+  ) return undefined;
   return {
     inputTokens,
     outputTokens,
     totalTokens,
     ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+    ...(contextUsed !== undefined ? { contextUsed } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }

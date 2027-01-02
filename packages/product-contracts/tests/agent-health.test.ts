@@ -34,6 +34,14 @@ describe('agent-health contracts and failure classification', () => {
     expect(classifyAgentFailure({ message: 'maximum context length exceeded' }).category).toBe('context_overflow');
     expect(classifyAgentFailure({ message: 'fetch failed: ECONNREFUSED 127.0.0.1:4000' }).category).toBe('network_error');
     expect(classifyAgentFailure({ message: 'unexpected tool crash' }).category).toBe('execution_failed');
+
+    const writerLock = classifyAgentFailure({
+      code: 'cli_writer_lock',
+      message: 'Prior CLI process(es) [41001] did not exit after SIGKILL escalation (timed out)',
+      mainRuntime: 'codex',
+    });
+    expect(writerLock.category).toBe('execution_failed');
+    expect(writerLock.detail).toContain('写锁');
   });
 
   it('does not misclassify ordinary numeric IDs or timestamps as HTTP status codes', () => {

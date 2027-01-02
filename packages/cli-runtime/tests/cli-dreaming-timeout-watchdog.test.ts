@@ -19,10 +19,10 @@ import {
 
 const temps = createTempDirTracker();
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  temps.cleanup();
+  await temps.cleanupAsync();
 });
 
 function removeFailedStage(cwd: string) {
@@ -298,6 +298,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
     const root = temps.makeTempDir('nano-delayed-reap-');
     const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-reap', 'root-reap', 'codex');
     const marker = join(root, 'peer.json');
+    temps.trackPidFile(marker);
     const executable = writeCliFixture(join(root, 'peer.cjs.test'), `
       const fs = require('node:fs');
       fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, parent: process.ppid, cwd: process.cwd() }));
@@ -373,7 +374,8 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       for (const id of pids) expect(() => process.kill(id, 0)).toThrow();
     } finally {
       release.resolve();
-      await runtime.shutdown();
+      await runner.whenIdle(cfg.agentId).catch(() => {});
+      await runtime.shutdown().catch(() => {});
     }
   });
 

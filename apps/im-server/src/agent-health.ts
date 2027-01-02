@@ -402,6 +402,51 @@ export function isRelayAddressedToAgent(
     || (hasThreadRoot && systemNoticeKind !== 'task_graph' && systemNoticeKind !== 'agent_processing_failed');
 }
 
+/**
+ * Determine whether a group relay represents an unaddressed passive background message
+ * that can settle to `status='completed'` upon model notification (`'sent'`).
+ *
+ * Excludes explicitly addressed messages, PA `@owner` wakes (`addressed_to_owner`),
+ * `task_context` / real-time `task_graph` notices, and `failure_bounce` relays.
+ *
+ * Args:
+ *   payload: Parsed `relay_tasks.payload_json` object.
+ *   sourceMsg: Optional persisted source row from `messages`.
+ * Returns:
+ *   True when the group relay is safe to settle as `passive_observed` on `'sent'`.
+ */
+export function isPassiveUnaddressedGroupRelay(
+  payload: Record<string, unknown>,
+  sourceMsg?: {
+    sender_type?: unknown;
+    thread_root_id?: unknown;
+    system_notice_json?: unknown;
+    system_notice?: unknown;
+  } | null,
+): boolean {
+  const meta = (payload.metadata && typeof payload.metadata === 'object'
+    ? payload.metadata
+    : {}) as Record<string, unknown>;
+  if (
+    meta.task_context
+    || meta.failure_bounce
+    || meta.addressed_to_agent === true
+    || meta.addressed_to_owner === true
+  ) {
+    return false;
+  }
+  const payloadMessage = (payload.message && typeof payload.message === 'object'
+    ? payload.message
+    : {}) as Record<string, unknown>;
+  const systemNoticeKind =
+    parseNoticeKind(sourceMsg?.system_notice ?? sourceMsg?.system_notice_json)
+    ?? parseNoticeKind(payloadMessage.system_notice);
+  if (systemNoticeKind === 'task_graph') {
+    return false;
+  }
+  return !isRelayAddressedToAgent(payload, sourceMsg);
+}
+
 /** Determine whether an incoming same-turn failure source should replace the current notice anchor.
  *
  * Strictly prefers human (`sender_type === 'user'`) sources over Agent/system sources

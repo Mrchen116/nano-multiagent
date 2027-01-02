@@ -8,19 +8,41 @@ import {
   MemoryDocuments,
   createNodeDocumentFileSystem,
 } from '../src/index.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 export function createTempDirTracker() {
   const tempDirs: string[] = [];
+  const pidFiles: string[] = [];
+  const pids: number[] = [];
   return {
     makeTempDir(prefix: string): string {
       const dir = mkdtempSync(join(tmpdir(), prefix));
       tempDirs.push(dir);
       return dir;
     },
+    trackPidFile(filePath: string): void {
+      pidFiles.push(filePath);
+    },
+    trackPid(pid: number | undefined): void {
+      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) pids.push(pid);
+    },
+    async cleanupAsync(): Promise<void> {
+      const dirs = tempDirs.splice(0, tempDirs.length);
+      const files = pidFiles.splice(0, pidFiles.length);
+      const tracked = pids.splice(0, pids.length);
+      if (dirs.length > 0 || files.length > 0 || tracked.length > 0) {
+        await reapTestProcesses({ markerPaths: dirs, pidFiles: files, pids: tracked });
+      }
+      for (const dir of dirs) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     cleanup(): void {
       while (tempDirs.length) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true });
       }
+      pidFiles.length = 0;
+      pids.length = 0;
     },
   };
 }

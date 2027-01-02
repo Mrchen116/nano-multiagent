@@ -139,15 +139,23 @@ export function classifyAgentFailure(input: {
   const code = typeof input.code === 'string' ? input.code.trim() : '';
   const message = typeof input.message === 'string' ? input.message.trim() : '';
   const combined = `${code} ${message}`.trim();
-  const detail = sanitizeFailureDetail(message || code);
+  const rawDetail = sanitizeFailureDetail(message || code);
   const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : undefined;
   const isExternalCli = typeof input.mainRuntime === 'string' && input.mainRuntime !== '' && input.mainRuntime !== 'dsh';
 
   let category: AgentFailureCategory = 'execution_failed';
+  let detail = rawDetail;
   if (code === 'cli_auth_required') {
     category = 'cli_auth_required';
   } else if (code === 'cli_rate_limited') {
     category = 'cli_rate_limited';
+  } else if (code === 'cli_writer_lock') {
+    category = 'execution_failed';
+    detail = sanitizeFailureDetail(
+      rawDetail && rawDetail !== 'cli_writer_lock'
+        ? `Codex 会话写锁被旧进程占用，请稍后重试（${rawDetail}）`
+        : 'Codex 会话写锁被旧进程占用，请稍后重试',
+    );
   } else if (AUTH_TEXT_RE.test(combined) || AUTH_STATUS_RE.test(combined)) {
     category = isExternalCli ? 'cli_auth_required' : 'auth_failed';
   } else if (RATE_TEXT_RE.test(combined) || RATE_STATUS_RE.test(combined)) {
