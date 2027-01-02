@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
 import { openCliWorker, type CliWorkerOptions } from '../src/drivers/drivers.js';
-import { ACP_SESSION_NEW_TIMEOUT_MS } from '../src/drivers/acp-driver-helpers.js';
+import { CliAckTimeoutError } from '../src/drivers/cli-process.js';
+import {
+  ACP_DREAMING_SESSION_NEW_MAX_RETRIES,
+  ACP_DREAMING_SESSION_NEW_TIMEOUT_MS,
+  ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES,
+  ACP_SESSION_NEW_TIMEOUT_MS,
+} from '../src/drivers/acp-driver-helpers.js';
 
 describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and premature exit-0 diagnostics', () => {
   let cwd: string;
@@ -151,7 +157,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
       { signal: controller.signal },
     );
     await expect
-      .poll(async () => (await readFrames()).some(entry => entry.attempt === 1 && entry.frame.method === 'session/new'))
+      .poll(async () => (await readFrames()).some(entry => entry.attempt === 1 && entry.frame.method === 'session/new'), { timeout: 5_000 })
       .toBe(true);
     await new Promise(resolve => setTimeout(resolve, 40));
     controller.abort(new Error('caller cancelled startup'));
@@ -202,9 +208,31 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
     expect(onEnd.mock.calls[0]?.[2]).toMatch(/exited \(0\): Received signal terminated.*before completing the active turn/i);
   });
 
-  it('uses a 90s default session/new timeout and retries once on a fresh subprocess when session/new times out', async () => {
-    expect(ACP_SESSION_NEW_TIMEOUT_MS).toBe(90_000);
+  it('keeps interactive session/new fail-fast (60s, 0 retries) and allows Dreaming-scoped 90s + 1 retry via CliAckTimeoutError', async () => {
+    expect(ACP_SESSION_NEW_TIMEOUT_MS).toBe(60_000);
+    expect(ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES).toBe(0);
+    expect(ACP_DREAMING_SESSION_NEW_TIMEOUT_MS).toBe(90_000);
+    expect(ACP_DREAMING_SESSION_NEW_MAX_RETRIES).toBe(1);
 
+    // Interactive default does not retry on session/new timeout and throws typed CliAckTimeoutError.
+    let interactiveErr: unknown;
+    try {
+      await spawnFakeAgy(
+        `
+        if (m.method === 'initialize') emit({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        `,
+        { sessionNewTimeoutMs: 80 },
+      );
+    } catch (error) {
+      interactiveErr = error;
+    }
+    expect(interactiveErr).toBeInstanceOf(CliAckTimeoutError);
+    expect((interactiveErr as Error).message).toBe('Timed out waiting for Antigravity session/new');
+    expect(Number(await readFile(join(cwd, 'attempts'), 'utf8'))).toBe(1);
+
+    // Explicit retry opt-in (used by background Dreaming) cleanly restarts once even when redact rewrites the message.
+    await rm(join(cwd, 'attempts'), { force: true });
+    await rm(join(cwd, 'frames'), { force: true });
     const cli = await spawnFakeAgy(
       `
       const answer = (id, result) => emit({ jsonrpc: '2.0', id, result });
@@ -221,7 +249,11 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
       }
       if (m.method === 'session/set_mode') answer(m.id, {});
       `,
-      { sessionNewTimeoutMs: 120 },
+      {
+        sessionNewTimeoutMs: 120,
+        sessionNewMaxRetries: 1,
+        redact: text => text.replaceAll('Antigravity', '[REDACTED]'),
+      },
     );
 
     expect(cli.sessionId).toBe('recovered-after-timeout');
@@ -229,20 +261,25 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
     await cli.close();
     worker = undefined;
 
-    // Exhausting the 1 allowed retry surfaces the original session/new timeout error.
+    // Exhausting the 1 allowed retry surfaces the original CliAckTimeoutError.
     await rm(join(cwd, 'attempts'), { force: true });
     await rm(join(cwd, 'frames'), { force: true });
-    await expect(
-      spawnFakeAgy(
+    let exhaustedErr: unknown;
+    try {
+      await spawnFakeAgy(
         `
         if (m.method === 'initialize') emit({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
         `,
-        { sessionNewTimeoutMs: 80 },
-      ),
-    ).rejects.toThrow('Timed out waiting for Antigravity session/new');
+        { sessionNewTimeoutMs: 80, sessionNewMaxRetries: 1 },
+      );
+    } catch (error) {
+      exhaustedErr = error;
+    }
+    expect(exhaustedErr).toBeInstanceOf(CliAckTimeoutError);
+    expect((exhaustedErr as Error).message).toBe('Timed out waiting for Antigravity session/new');
     expect(Number(await readFile(join(cwd, 'attempts'), 'utf8'))).toBe(2);
 
-    // Caller abort during session/new does not trigger a retry.
+    // Caller abort during session/new does not trigger a retry even when sessionNewMaxRetries=1.
     await rm(join(cwd, 'attempts'), { force: true });
     await rm(join(cwd, 'frames'), { force: true });
     const controller = new AbortController();
@@ -250,7 +287,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
       `
       if (m.method === 'initialize') emit({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
       `,
-      { sessionNewTimeoutMs: 5_000, signal: controller.signal },
+      { sessionNewTimeoutMs: 5_000, sessionNewMaxRetries: 1, signal: controller.signal },
     );
     await expect
       .poll(async () => (await readFrames()).some(entry => entry.frame.method === 'session/new'), { timeout: 5_000 })

@@ -18,9 +18,10 @@
 
 1. **Finding 1（`dreaming.ts` `pruneDreamingDirectories` 未规范化 symlink 路径导致误删近期/活跃目录）**：`closed` — 已新增 `canonicalDirKey()`（`realpath` + Windows 大小写归一）并补充 symlink `config.agentHome` 回归测试。
 2. **Finding 2（`dreaming-agent.ts` 在 `input()` 前置失败时误回滚前次 `partial` 脏编辑）**：`closed` — 已补充 `consolidationTurnStarted` 守卫并在 `dreaming-sleep-and-cleanup.test.ts` 验证。
+3. **PR #1090 v2 复审修复（Blocking-1、Major-1~4、Minor-1~3）**：`closed` — 已拆出 `acp-session-setup.ts` 使 `acp-driver.ts <= 800` 行并通过 `check_source_size.py`；`batchStart()`/`rollbackBatch()` 精确快照并恢复本轮前预存脏文件与删除态；`forceSettle()` 在 `releaseLocks()` 前执行有界回滚；补齐 `CliDreamingRunner.dispose()`、`apps/node` 关停接线、60s watch 睡眠跳变日志与单测；将 ACP `session/new` 90s + 1 次重试收敛到 `CliDreamingRunner` 并以 `CliAckTimeoutError` 替代字符串匹配；补齐 `SleepInhibitor` 代际号与 `pruneDreamingDirectories` 的 `retired`/TOCTOU/`ENOENT` 父目录 `realpath` 保护。
 
 ## 流程收口
 
 - **最终结论**：Approved
 - **开放问题**：无
-- **验证状态**：`pnpm build && pnpm typecheck`、合约测试（17 + 12 passed）、`dsh-integration`（17 文件 99 用例）、`cli-runtime`（9 文件 45 用例）及复审 5 文件 32 用例全部通过
+- **验证状态**：`pnpm build && pnpm typecheck`、`python3 scripts/check_source_size.py`（阻断 0 份）、合约测试（19 passed）、`change_unit_ids.py`、`docs_check.py` 及相关 Vitest 套件全部通过

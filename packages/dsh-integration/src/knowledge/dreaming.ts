@@ -102,6 +102,7 @@ interface Active {
   childRunPublished?: boolean;
   runPublished?: boolean;
   finalized?: boolean;
+  rollbackUncommitted?: () => Promise<void>;
 }
 const key = (id: string) => Buffer.from(id).toString('base64url');
 const summaryKey = (agentId: string, sessionId: string) => key(`${agentId}:${sessionId}`);
@@ -615,8 +616,14 @@ export class Dreaming {
       const timeoutErr = work.timeoutError ?? new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming exceeded ${timeoutMs}ms total timeout`);
       const handle = work.handle;
       const childHandle = work.childWork?.handle;
+      const rollbackUncommitted = work.rollbackUncommitted;
+      work.rollbackUncommitted = undefined;
       work.handle = undefined;
       if (work.childWork) work.childWork.handle = undefined;
+      if (rollbackUncommitted && !work.run?.receipts.some(receipt => receipt.saved)) {
+        // Bound rollback before releasing locks so a timed-out consolidation leaves a clean repo without racing the next run.
+        await awaitBounded(rollbackUncommitted(), abortGraceMs);
+      }
       // Release in-flight locks before bounded persistence so busy/UpdateBarrier/proactive_nightly cannot stay wedged.
       releaseLocks();
       this.ctx.logger?.('nano-dreaming')?.warn?.(
@@ -1140,7 +1147,8 @@ export class Dreaming {
           save:()=>this.saveRun(run),opened:handle=>{work.handle=handle;},
           verifyCurrent:()=>this.verifyCurrent(parent,config,work,run,library),
           abortGraceMs,
-          isFinalized:()=>Boolean(work.finalized)});
+          isFinalized:()=>Boolean(work.finalized),
+          registerRollback:fn=>{work.rollbackUncommitted=fn;}});
       })
       .finally(()=>{
         if(work.finalized||!work.handle){
@@ -1273,30 +1281,67 @@ export class Dreaming {
     return {active:this.active.has(agentId),backlog:{state:pending?'pending':blocked.length?'blocked':'no_eligible_increment',scope:'frozen_sources',
       global:{pending:batch.units.length>0,units:batch.units.length},children,blocked},reviews:(await this.reviews()).filter(run=>run.agentId===agentId).map(({status,summary,at,endedAt})=>({status,summary,at,endedAt}))};
   }
-  /** Canonicalize a path for cross-symlink and Windows case-insensitive set comparisons. */
+  /** Canonicalize a path for cross-symlink and Windows case-insensitive comparisons, even when the leaf is ENOENT. */
   private async canonicalDirKey(path: string): Promise<string> {
-    const resolved = await realpath(path).catch(() => resolve(path));
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const abs = resolve(path);
+    let current = abs;
+    const missingSegments: string[] = [];
+    while (true) {
+      try {
+        const real = await realpath(current);
+        const full = missingSegments.length ? join(real, ...missingSegments.reverse()) : real;
+        return process.platform === 'win32' ? full.toLowerCase() : full;
+      } catch {
+        const parent = dirname(current);
+        if (parent === current) {
+          return process.platform === 'win32' ? abs.toLowerCase() : abs;
+        }
+        missingSegments.push(basename(current));
+        current = parent;
+      }
+    }
   }
-  /** Remove expired (>7d terminal) run directories and orphaned entries under `maintenance/dreaming/`. */
-  private async pruneDreamingDirectories(agentHomes: Iterable<string>): Promise<void> {
-    const domain = await this.domain;
-    const nowMs = this.now();
+  private async collectKeepDreamingDirs(
+    domain: Awaited<Dreaming['domain']>,
+    nowMs: number,
+    retired: (agentId: string) => boolean,
+  ): Promise<Set<string>> {
     const keepDirs = new Set<string>();
     for (const [, run] of domain.table('runs').entries()) {
+      if (!run.directory) continue;
+      const isRetired = retired(run.agentId);
       const expired =
+        !isRetired &&
         run.endedAt !== undefined &&
         nowMs - run.endedAt > DREAMING_RUN_DIR_RETENTION_MS &&
         TERMINAL_DREAMING_STATES.has(run.state);
-      if (expired && run.directory) {
-        await rm(run.directory, { recursive: true, force: true }).catch(() => {});
-      } else if (run.directory) {
+      if (!expired) {
         keepDirs.add(await this.canonicalDirKey(run.directory));
       }
     }
     for (const active of this.active.values()) {
       if (active.run?.directory) keepDirs.add(await this.canonicalDirKey(active.run.directory));
       if (active.childRun?.directory) keepDirs.add(await this.canonicalDirKey(active.childRun.directory));
+      if (active.childWork?.run?.directory) keepDirs.add(await this.canonicalDirKey(active.childWork.run.directory));
+    }
+    return keepDirs;
+  }
+  /** Remove expired (>7d terminal) run directories and orphaned entries under `maintenance/dreaming/`. */
+  private async pruneDreamingDirectories(
+    agentHomes: Iterable<string>,
+    retired: (agentId: string) => boolean = () => false,
+  ): Promise<void> {
+    const domain = await this.domain;
+    const nowMs = this.now();
+    for (const [, run] of domain.table('runs').entries()) {
+      if (retired(run.agentId)) continue;
+      const expired =
+        run.endedAt !== undefined &&
+        nowMs - run.endedAt > DREAMING_RUN_DIR_RETENTION_MS &&
+        TERMINAL_DREAMING_STATES.has(run.state);
+      if (expired && run.directory) {
+        await rm(run.directory, { recursive: true, force: true }).catch(() => {});
+      }
     }
     const visitedRoots = new Set<string>();
     for (const agentHome of agentHomes) {
@@ -1309,10 +1354,13 @@ export class Dreaming {
         if (error.code === 'ENOENT') return [];
         throw error;
       });
+      if (!entries.length) continue;
       for (const entry of entries) {
         const entryPath = join(dreamingRoot, entry.name);
         const entryKey = await this.canonicalDirKey(entryPath);
-        if (!keepDirs.has(entryKey)) {
+        // Re-evaluate live active runs and persisted runs right before removal to avoid TOCTOU races with concurrent prepare().
+        const liveKeepDirs = await this.collectKeepDreamingDirs(domain, this.now(), retired);
+        if (!liveKeepDirs.has(entryKey)) {
           await rm(entryPath, { recursive: true, force: true }).catch(() => {});
         }
       }
@@ -1354,7 +1402,7 @@ export class Dreaming {
         run.summary=this.summary(run);await this.saveRun(run);
       }
     }
-    await this.pruneDreamingDirectories(agentHomes).catch(() => {});
+    await this.pruneDreamingDirectories(agentHomes, retired).catch(() => {});
   }
   /** Backfill pre-descriptor Dreaming logs once, without activating an Agent or rewriting history. */
   private async repairIdentity(run: DreamingRun) {

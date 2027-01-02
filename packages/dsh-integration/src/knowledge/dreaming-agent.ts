@@ -103,6 +103,7 @@ interface Options {
   verifyCurrent(): Promise<void>;
   abortGraceMs?: number;
   isFinalized?: () => boolean;
+  registerRollback?: (rollback: (() => Promise<void>) | undefined) => void;
 }
 
 export function selectDreamingShell(platform: NodeJS.Platform = process.platform) {
@@ -273,6 +274,14 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
     skipFinalIdleWait = true;
     await awaitWhenIdleOrAbort(() => handle.agent.whenIdle(), signal, abortGraceMs);
   };
+  const rollbackUncommittedIfNeeded = async (allowWhenFinalized: boolean) => {
+    if (!consolidationTurnStarted || extraction || !start || commitStarted || rolledBack) return;
+    if (!allowWhenFinalized && options.isFinalized?.()) return;
+    if (run.receipts.some(receipt => receipt.saved)) return;
+    rolledBack = true;
+    options.registerRollback?.(undefined);
+    await library.rollbackBatch(start);
+  };
   try{
     signal.throwIfAborted();
     const content=(text: string)=>inputBlocks(`${navigation()}\n\n${text}`);
@@ -281,7 +290,10 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       return estimateInputTokens(JSON.stringify({system:renderPrompt(assembly),messages:[{role:'user',content:renderContextSnapshot(assembly)},{role:'user',content:content(text)}],tools:assembly.tools}))+512;
     }});
     await options.save();
-    if (!extraction) consolidationTurnStarted = true;
+    if (!extraction) {
+      consolidationTurnStarted = true;
+      options.registerRollback?.(() => rollbackUncommittedIfNeeded(true));
+    }
     handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:content(text)}));
     let feedback=0;
     while(true){
@@ -317,6 +329,7 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       if(!issues.length){
         // Atomically commit validated Markdown edits, then deterministically refresh and commit host-managed _index.md.
         commitStarted = true;
+        options.registerRollback?.(undefined);
         await library.commitPendingChanges({ message: formatHostCommitMessage(run.id, batchAssistantSummary) });
         await library.syncMemoryIndex();
         const {receipts}=await library.observeBatch(manifest.versions,run.id,true);
@@ -335,6 +348,7 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
         const failure=`Dreaming 在 3 次修复反馈后仍有仓库问题：${JSON.stringify(issues)}。`;
         let rollback: string;
         rolledBack = true;
+        options.registerRollback?.(undefined);
         try {
           const removed=await library.rollbackBatch(start!);
           rollback=`已恢复本批起始提交 ${start!.head}，清理本批新增的未跟踪路径：${JSON.stringify(removed)}。`;
@@ -352,11 +366,10 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
     // Roll back uncommitted working-tree edits only after this consolidation turn has started
     // (before host commit), so a pre-followup failure cannot wipe preexisting tracked edits from a prior partial run.
     if (consolidationTurnStarted && !extraction && start && !commitStarted && !rolledBack && !options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
-      rolledBack = true;
       await ensureIdleBeforeTeardown();
       if (!options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
         try {
-          await library.rollbackBatch(start);
+          await rollbackUncommittedIfNeeded(false);
         } catch (rollbackError) {
           const baseMessage = error instanceof Error ? error.message : String(error);
           throw new Error(`${baseMessage}（恢复本批起始提交 ${start.head} 未完成：${String(rollbackError)}。）`);
@@ -365,6 +378,7 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
     }
     throw error;
   } finally {
+    options.registerRollback?.(undefined);
     signal.removeEventListener('abort',cancel);
     // Read the current empty-seeded session once after cancellation can no
     // longer add events. Parent and other maintenance sessions stay untouched.

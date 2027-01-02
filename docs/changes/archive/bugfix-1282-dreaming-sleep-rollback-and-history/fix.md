@@ -63,19 +63,20 @@
 1. **macOS 空闲休眠抑制与时钟跳变检测（`OPT-01` Part 1）**：
    - 新增 `packages/cli-runtime/src/knowledge/sleep-inhibitor.ts` 并从 `@nano/cli-runtime` 导出 `createMacOsSleepInhibitor`、`detectSleepJump`、`SleepInhibitor`：
      - 引用计数管理 `/usr/bin/caffeinate -i -w <pid>`（`stdio: 'ignore'`、`unref()`、绑定 `process.once('exit')` 兜底，最后持有者释放或 `dispose()` 时 `SIGTERM` 退出）；非 macOS、二进制缺失或 spawn 报错时安全降级为无操作；全部依赖可注入单测。
-   - 在 `packages/dsh-integration/src/knowledge/dreaming.ts`（以及 `packages/cli-runtime/src/knowledge/cli-dreaming-runner.ts`）活动期持有 `sleepInhibitor` 并在所有退出路径（正常、失败、取消、超时强收口、`stop()` / `effect` 销毁）释放；在 `Dreaming` 1s 调度 tick 中通过 `detectSleepJump` 记录 >60s 的宿主机休眠跳变日志。
-2. **异常中止回滚未提交工作树（`OPT-01` Part 2）**：
-   - 修改 `packages/dsh-integration/src/knowledge/dreaming-agent.ts`：追踪 `consolidationTurnStarted`（在 `handle.agent.followup(...)` 发起前才置为 `true`）、`commitStarted`、`rolledBack` 与 `ensureIdleBeforeTeardown()`；仅在 consolidation 轮次已启动、非 `extract`、已捕获 `start`、尚未进入 `commitPendingChanges()`、未回滚、未 `finalized` 且无已保存 `receipts` 时，于 `catch` 中先确保子 Agent 停稳再执行 `await library.rollbackBatch(start)`；从而在 `input()`/`save()` 阶段失败时不误删先前 `partial` 轮次保留的已有脏编辑，在宿主提交阶段失败或已有保存回执时亦保留原有 `partial` 语义。
+   - 在 `packages/dsh-integration/src/knowledge/dreaming.ts` 与 `packages/cli-runtime/src/knowledge/cli-dreaming-runner.ts` 活动期持有 `sleepInhibitor` 并在所有退出路径（正常、失败、取消、超时强收口、`stop()` / `dispose()` / `effect` 销毁）释放；`sleep-inhibitor.ts` 为释放回调增加 `generation` 代际保护，避免 `dispose()` 后旧持有者延迟释放误杀新断言；`apps/node/src/main.ts` 关停链路接线调用 `cliDreamingRunner.dispose()`；在 `Dreaming` 1s 调度 tick 与 `apps/node/src/runtime-product-bridge.ts` 60s `startDreamingWatch` 中通过 `detectSleepJump` 记录宿主机休眠跳变日志。
+2. **异常中止与超时回滚未提交工作树（`OPT-01` Part 2）**：
+   - 修改 `packages/cli-runtime/src/knowledge/memory-documents.ts`：`batchStart()`（串行化）对进入本轮前已存在的未提交修改、已删除已跟踪文件与预存未跟踪文件通过 `git hash-object -w --no-filters --stdin` 记录精确字节 `dirtySnapshot`，`rollbackBatch(start)` 回滚时清理本轮新增未跟踪文件、刷回 `start.head` 并精确恢复 `dirtySnapshot`，既保留先前 `partial` 或手动编辑不丢失，也防止 `observeBatch` 误判状态。
+   - 修改 `packages/dsh-integration/src/knowledge/dreaming-agent.ts` 与 `dreaming.ts`：追踪 `consolidationTurnStarted`（在 `handle.agent.followup(...)` 发起前才置为 `true`）、`commitStarted`、`rolledBack` 并向 `Active` 注册幂等回滚回调 `registerRollback`；在正常 `catch` 路径以及 1 小时超时 `forceSettle()`（在 `releaseLocks()` 之前执行有界回滚）均回滚未提交改动，同时在 `followup` 启动前失败、进入 `commitPendingChanges()` 后或已有已保存 `receipts` 时保留原有 `partial` 语义。
 3. **消除 `SessionHandleClosedError` 竞态（`OPT-01` Part 3）**：
    - 修改 `packages/dsh-integration/src/descendants.ts`：在 `confirm()`、`eventPage()`（维护子会话与普通子会话活读及二次冷切）和 `observe()`（前/后 `flush`）捕获 `SessionHandleClosedError`（同时校验 `instanceof`、`name` 与 `on a closed handle` 文案），优雅降级至冷持久化路径（`sessionPersistence` / `sessionQuery`）；真实未 flush（返回 `false`）仍严格抛 `RpcError(-32005)`。
    - 修改 `packages/dsh-integration/src/knowledge/dreaming.ts`：`saveRun(run, notify = true)` 在紧邻 `publish()` 的终态落盘时传入 `notify = false`，并在非超时 `publish()` 中于 `options.notify()` 之前完成 flush、`finishMaintenance` 与 `disposeHandle`。
 4. **Antigravity `session/new` 启动超时韧性（`OPT-01` Part 4）**：
-   - 修改 `packages/cli-runtime/src/drivers/cli-process.ts`、`acp-driver-helpers.ts`、`acp-driver.ts`、`drivers.ts`：为 `CliProcess.request` 增加可选 `timeout` 参数；将 `session/new` 默认超时提升至 `90_000ms`（支持通过 `sessionNewTimeoutMs` 注入覆盖）；在 `session/new` 触发瞬态启动超时且调用方未取消时，先干净关闭当前子进程并允许 1 次全新子进程重试（独立于降级模式重试计数），耗尽后保留原始超时错误。
+   - 修改 `packages/cli-runtime/src/drivers/cli-process.ts`、`acp-driver-helpers.ts`、`acp-driver.ts`、`drivers.ts`，并拆出独立握手模块 `packages/cli-runtime/src/drivers/acp-session-setup.ts`（使 `acp-driver.ts` 保持 <= 800 行）：`acknowledged()` 超时抛出类型化 `CliAckTimeoutError`；交互式会话保持默认 `60_000ms` 超时与 `0` 次重试（避免前台聊天卡死白等）；后台 `CliDreamingRunner` 显式传入 `ACP_DREAMING_SESSION_NEW_TIMEOUT_MS = 90_000` 与 `ACP_DREAMING_SESSION_NEW_MAX_RETRIES = 1`，在 `session/new` 触发瞬态超时且调用方未取消时干净关闭子进程并重试 1 次。
 5. **Dreaming `conversations` 线程目标白名单归一化（`OPT-03` Part 1）**：
    - 在 `packages/dsh-integration/src/knowledge/memory-source-view.ts` 抽出并导出 `normalizeConversationTarget(target)` 供 `sourceConversations` 与 `packages/dsh-integration/src/knowledge/dreaming-history.ts` 共用，允许合法基础会话下的 `:threadId` 目标（如 `c_680dfd:3f80300d`）通过校验并原样透传，继续拒绝未授权基础会话与非法 `external:` 目标。
 6. **停止写无用 `extract` manifest 并清理过期/孤儿运行目录（`OPT-03` Part 2）**：
    - 修改 `packages/dsh-integration/src/knowledge/dreaming.ts`（`prepare()` 在 `stage === 'extract'` 直接返回）与 `dreaming-agent.ts`（`extraction` 时不读取 `manifest.json`）。
-   - 在 `dreaming.ts` 新增 `pruneDreamingDirectories()`（通过 `realpath` 与 Windows 大小写归一化对齐符号链接/盘符路径，避免因 `config.agentHome` 与 `library.agentHome` 词法路径不一致而误删目录）并在 `recover()` 与 consolidate 完成后调用：对 `endedAt > 7d` 的终态运行整目录删除 `run.directory`，并清扫 `maintenance/dreaming/` 下未被活跃运行或 7 天内/非终态记录引用的孤儿历史目录。
+   - 在 `dreaming.ts` 新增 `pruneDreamingDirectories(agentHomes, retired)`（`canonicalDirKey` 在目标路径 `ENOENT` 时递归解析最近存在祖先的 `realpath` 并做 Windows 大小写归一；跳过 `retired` agent 的过期目录；删除每个条目前实时重检 `active` 与 `runs` 消除并发 `prepare()` TOCTOU），并在 `recover(retired)` 与 consolidate 完成后调用。
 7. **Dreaming 提示词 `read`-before-`edit` 强化（`OPT-10`）**：
    - 修改 `packages/cli-runtime/src/knowledge/dreaming-prompts.ts`，在 `Editing discipline & hard-anchor protection` 中明确提醒：修改已有页面前必须在当前会话显式调用 `read` 工具（包括内容已在 prompt 预注入的 `MEMORY.md`、`knowledge/proactivity-signals.md`、`knowledge/proactivity-policy.md` 以及 context rollover 之后），再执行局部 `edit`。
 
@@ -84,11 +85,15 @@
 - **全量构建与类型检查**：
   - `pnpm build` → 全部 9 个工作区包及 Node release 构建通过。
   - `pnpm typecheck` → 全部 9 个工作区包 + `evals` + `scripts/contract-inventory` 通过。
-- **架构红线契约测试**：
-  - `/Users/czj/Repos/nano-multiagent/.venv/bin/python -m pytest tests/contract/test_runtime_dependency_contract.py -q` → **17 passed**。
+- **架构红线与源码/测试门禁检查**：
+  - `python3 scripts/check_source_size.py` → **阻断 0 份**（`acp-driver.ts` 拆出 `acp-session-setup.ts` 后降至 <= 800 行）。
+  - `NANO_TEST_BASE_REF=origin/develop .venv/bin/python -m pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py -q` → **19 passed**。
+  - `python3 scripts/change_unit_ids.py check && python3 scripts/docs_check.py` → 全部通过。
 - **新增与更新的回归测试**：
-  - `packages/cli-runtime/tests/sleep-inhibitor.test.ts`：覆盖 macOS `caffeinate` 引用计数申请/释放/销毁零泄漏、非 macOS / 二进制缺失 / spawn 错误安全降级、休眠跳变检测及三类角色 Dreaming prompt `read`-before-`edit` 提示。
-  - `packages/cli-runtime/tests/acp-driver-startup-and-exit.test.ts`：覆盖 90s 默认 `session/new` 超时常量、1 次子进程清理重连成功、耗尽 1 次重试后返回原超时错误，以及调用方 abort 不重试。
+  - `packages/cli-runtime/tests/sleep-inhibitor.test.ts`：覆盖 macOS `caffeinate` 引用计数申请/释放/销毁零泄漏、`dispose()` 后 `generation` 代际防误杀、非 macOS / 二进制缺失 / spawn 错误安全降级、休眠跳变检测及三类角色 Dreaming prompt `read`-before-`edit` 提示。
+  - `packages/cli-runtime/tests/acp-driver-startup-and-exit.test.ts`：覆盖交互式默认 `60s / 0` 重试与 Dreaming 专用 `90s / 1` 重试常量、类型化 `CliAckTimeoutError` 识别（含 `redact` 改写消息场景）、1 次子进程清理重连成功、耗尽重试抛出原 `CliAckTimeoutError` 以及 caller abort 不重试。
+  - `packages/cli-runtime/tests/cli-dreaming-sleep-and-rollback.test.ts`：覆盖 `MemoryDocuments.rollbackBatch(start)` 保留预存已跟踪修改（含 CRLF）、已删除已跟踪文件与预存未跟踪文件并清理本轮新增未跟踪文件；以及 `CliDreamingRunner` 跨成功、报错、取消、超时与 `dispose()` 的 `SleepInhibitor` 生命周期。
+  - `packages/dsh-integration/tests/dreaming-timeout-rollback-and-prune.test.ts`：覆盖预存 `MEMORY.md` 未提交修改在本轮合并中途失败后的完整保留与 `failed` 状态、1 小时超时 `forceSettle()` 在 `releaseLocks()` 前完成有界回滚，以及 `pruneDreamingDirectories` 的 `retired` 跳过、`ENOENT` 父目录 symlink `realpath` 归一与并发 `active` 目录保护。
   - `packages/dsh-integration/tests/descendants.test.ts`：覆盖 `eventPage()`（维护子会话与普通子会话）及 `catalog()` / `observe()` 在 `SessionHandleClosedError` 下回退冷持久化。
   - `packages/dsh-integration/tests/dreaming-history.test.ts`：覆盖 `allowed:3f80300d` 线程目标放行透传、`foreign:3f80300d` 与 `external:allowed:3f80300d` 拒绝。
   - `packages/dsh-integration/tests/dreaming-sleep-and-cleanup.test.ts`：覆盖 `Dreaming` 跨成功/失败/停止的 sleep inhibitor 生命周期、`dispose` 先于 `notify()` 时序、异常中止回滚多个脏/未跟踪文件、提交阶段失败保留 `partial` 语义、`followup` 启动前失败不误回滚已有脏编辑、`extract` 不写 `manifest.json`、以及 `recover()` 在普通路径与符号链接 `config.agentHome` 场景下保留活跃/非终态/未过期目录并整目录清理 >7d 过期目录与孤儿目录。

@@ -72,12 +72,24 @@ describe('macOS Dreaming sleep inhibitor', () => {
     expect(children[0]!.killSignals).toEqual(['SIGTERM']);
 
     // Subsequent acquire spawns a fresh caffeinate child and dispose() terminates it immediately.
-    inhibitor.acquire();
+    const staleRelease = inhibitor.acquire();
     expect(spawnFn).toHaveBeenCalledTimes(2);
     expect(inhibitor.activeCount).toBe(1);
     inhibitor.dispose();
     expect(inhibitor.activeCount).toBe(0);
     expect(children[1]!.killed).toBe(true);
+
+    // Late release from a pre-dispose holder must not decrement the new generation's refCount or kill its child.
+    const releaseFresh = inhibitor.acquire();
+    expect(spawnFn).toHaveBeenCalledTimes(3);
+    expect(inhibitor.activeCount).toBe(1);
+    expect(children[2]!.killed).toBe(false);
+    staleRelease();
+    expect(inhibitor.activeCount).toBe(1);
+    expect(children[2]!.killed).toBe(false);
+    releaseFresh();
+    expect(inhibitor.activeCount).toBe(0);
+    expect(children[2]!.killed).toBe(true);
   });
 
   it('acts as a safe no-op on non-darwin platforms, missing binary, or spawn errors', () => {

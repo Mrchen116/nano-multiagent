@@ -64,7 +64,13 @@ function collectAstLinks(node: unknown, urls: string[] = []): string[] {
 }
 export type DocumentVersions = Record<string, string>;
 export interface DocumentGitChange { path: string; status: string; supported: boolean }
-export interface DocumentBatchStart { head: string; untracked: string[]; dirty?: string[] }
+export interface DocumentBatchStart {
+  head: string;
+  untracked: string[];
+  dirty?: string[];
+  /** Pre-batch working-tree blob SHAs (or null when deleted) keyed by repo-relative path. */
+  dirtySnapshot?: Record<string, string | null>;
+}
 export interface SourceEligibility { revision: string; allowed: string[]; excluded: string[] }
 export interface DocumentOperation { operationId: string; path: string; beforeHash: string | null; content: string }
 export interface DocumentReceipt {
@@ -103,6 +109,38 @@ async function pinExactLineEndings(root: string, gitDir: string): Promise<void> 
     const next = existing && !existing.endsWith('\n') ? `${existing}\n* -text\n` : `${existing}* -text\n`;
     await writeFile(attributesPath, next, 'utf8');
   }
+}
+
+function commandBuffer(
+  cwd: string,
+  args: string[],
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  return new Promise((accept, reject) => {
+    let resolved: ReturnType<typeof resolvePrivateGitBinary>;
+    try {
+      resolved = resolvePrivateGitBinary();
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const env = buildIsolatedGitEnv({
+      extraEnv,
+      execPathDir: resolved.execPathDir,
+      source: resolved.source,
+    });
+    const fullArgs = [...privateGitConfigArgs(), ...args];
+    const child = spawn(resolved.binary, fullArgs, { cwd, env, stdio: 'pipe', windowsHide: true, signal });
+    const chunks: Buffer[] = [];
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => { chunks.push(chunk); });
+    child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+    child.stdin.on('error', reject);
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? accept(Buffer.concat(chunks)) : reject(new Error(stderr.trim() || `git exited ${code}`)));
+    child.stdin.end();
+  });
 }
 
 function command(cwd: string, args: string[], input?: string | Buffer, extraEnv?: Record<string, string>,
@@ -785,16 +823,44 @@ export class MemoryDocuments {
     // Include ignored paths so newly created scratch files can be cleaned too.
     return splitNul(await command(this.root, ['ls-files', '--others', '-z'], undefined, this.gitEnvironment(), {raw:true}));
   }
-  /** Capture the starting commit and paths already outside that commit. */
-  async batchStart(): Promise<DocumentBatchStart> {
-    const head = await this.gitHead();
-    const staged = splitNul(await command(this.root,
-      ['diff', '--cached', '--name-only', '--diff-filter=A', '--no-renames', '-z', head, '--'],
-      undefined, this.gitEnvironment(), {raw:true}));
-    const dirty = (await this.gitChanges()).map(change => change.path);
-    return {head, untracked:[...await this.untrackedPaths(), ...staged], dirty};
+  /** Capture the starting commit, untracked paths, and exact pre-batch dirty file blobs. */
+  batchStart(): Promise<DocumentBatchStart> {
+    return this.serial(async () => {
+      const env = this.gitEnvironment();
+      const head = await this.gitHead();
+      const staged = splitNul(await command(this.root,
+        ['diff', '--cached', '--name-only', '--diff-filter=A', '--no-renames', '-z', head, '--'],
+        undefined, env, { raw: true }));
+      const changes = await this.gitChanges();
+      const dirty = changes.map(change => change.path);
+      const dirtySnapshot: Record<string, string | null> = {};
+      for (const change of changes) {
+        if (change.path === MEMORY_INDEX_FILENAME || change.path in dirtySnapshot) continue;
+        const abs = join(this.root, change.path);
+        const rel = relative(this.root, abs);
+        if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+        const info = await lstat(abs).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (!info) {
+          if (change.status !== '??') dirtySnapshot[change.path] = null;
+          continue;
+        }
+        if (info.isFile() && sameCanonicalPath(await realpath(abs).catch(() => ''), abs)) {
+          const rawBytes = await readFile(abs);
+          dirtySnapshot[change.path] = await command(this.root, ['hash-object', '-w', '--no-filters', '--stdin'], rawBytes, env);
+        }
+      }
+      return {
+        head,
+        untracked: [...await this.untrackedPaths(), ...staged],
+        dirty,
+        ...(Object.keys(dirtySnapshot).length > 0 ? { dirtySnapshot } : {}),
+      };
+    });
   }
-  /** Restore this batch's starting commit and remove untracked paths created by the batch. */
+  /** Restore this batch's pre-batch state (HEAD + pre-existing dirty edits) and remove batch-created untracked paths. */
   rollbackBatch(start: DocumentBatchStart): Promise<string[]> {
     return this.serial(async () => {
       const env = this.gitEnvironment();
@@ -805,12 +871,43 @@ export class MemoryDocuments {
       const removed = await added();
       if (removed.length) await command(this.root, ['--literal-pathspecs', 'clean', '-ffdx', '--', ...removed], undefined, env);
       await command(this.root, ['checkout-index', '--all', '--force'], undefined, env);
+      const snapshot = start.dirtySnapshot ?? {};
+      for (const [relPath, blob] of Object.entries(snapshot)) {
+        if (!relPath || isAbsolute(relPath) || relPath.split(/[\\/]/).includes('..')) {
+          throw new Error(`Invalid rollback snapshot path: ${relPath}`);
+        }
+        const abs = resolve(this.root, relPath);
+        const rel = relative(this.root, abs);
+        if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+          throw new Error(`Rollback snapshot path escapes memory root: ${relPath}`);
+        }
+        if (blob === null) {
+          await rm(abs, { force: true });
+        } else {
+          const rawBytes = await commandBuffer(this.root, ['cat-file', 'blob', blob], env);
+          await mkdir(dirname(abs), { recursive: true });
+          await writeFile(abs, rawBytes);
+        }
+      }
       await this.refresh();
       const head = await this.gitHead();
-      const tracked = (await this.gitChanges()).filter(change => change.status !== '??');
+      const tracked = (await this.gitChanges()).filter(change => change.status !== '??' && !(change.path in snapshot));
       const remaining = await added();
-      if (head !== start.head || tracked.length || remaining.length) {
-        throw new Error(`HEAD=${head}; tracked changes=${JSON.stringify(tracked)}; new untracked paths=${JSON.stringify(remaining)}`);
+      const snapshotMismatches: string[] = [];
+      for (const [relPath, blob] of Object.entries(snapshot)) {
+        const abs = resolve(this.root, relPath);
+        const info = await lstat(abs).catch(error => ((error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : Promise.reject(error)));
+        if (blob === null) {
+          if (info) snapshotMismatches.push(relPath);
+        } else if (!info || !info.isFile()) {
+          snapshotMismatches.push(relPath);
+        } else {
+          const currentBlob = await command(this.root, ['hash-object', '--no-filters', '--stdin'], await readFile(abs), env);
+          if (currentBlob !== blob) snapshotMismatches.push(relPath);
+        }
+      }
+      if (head !== start.head || tracked.length || remaining.length || snapshotMismatches.length) {
+        throw new Error(`HEAD=${head}; tracked changes=${JSON.stringify(tracked)}; new untracked paths=${JSON.stringify(remaining)}; snapshot mismatches=${JSON.stringify(snapshotMismatches)}`);
       }
       return removed;
     });

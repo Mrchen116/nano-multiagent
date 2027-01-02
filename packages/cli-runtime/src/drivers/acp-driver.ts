@@ -8,16 +8,11 @@ import {
   ACP_PERMISSION_WAIT_MAX_RETRIES,
   ACP_PERMISSION_WAIT_RETRY_DELAYS_MS,
   ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES,
-  ACP_SESSION_NEW_TIMEOUT_MS,
   ANTIGRAVITY_STARTUP_MAX_ATTEMPTS,
   ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS,
   AcpSessionNewTimeoutError,
   AntigravityDegradedStartupError,
-  acpModelChange,
-  assertAcpModeSupported,
-  buildAcpMcpServers,
   buildAcpTurnUsage,
-  extractAcpConfigOptions,
   extractUpdatedAcpModel,
   formatAcpUnexpectedExitError,
   formatAntigravityMissingModeError,
@@ -29,11 +24,11 @@ import {
   normalizeAcpToolName,
   sanitizeAcpToolOutput,
   sleepWithSignal,
-  type AcpSessionSetup,
   type AcpTurnStats,
   type DeferredAcpPrompt,
   type TrackedAcpTool,
 } from './acp-driver-helpers.js';
+import { initializeAcpSession } from './acp-session-setup.js';
 import type { CliEndState, CliWorkerOptions, TurnEvents } from './drivers.js';
 
 export const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
@@ -66,8 +61,10 @@ export interface AcpV1DriverParams {
   actionTarget: (input?: Record<string, unknown>) => Record<string, unknown>;
   /** Optional per-worker secret redactor for custom env values. */
   redact?: (text: string) => string;
-  /** Optional timeout override in milliseconds for `session/new` startup (defaults to 90_000ms). */
+  /** Optional timeout override in milliseconds for `session/new` startup (defaults to 60_000ms). */
   sessionNewTimeoutMs?: number;
+  /** Optional retry count after a `session/new` startup timeout (defaults to 0 for interactive sessions). */
+  sessionNewMaxRetries?: number;
 }
 
 /** Shared ACP v1 stdio JSON-RPC worker runtime used by built-in Antigravity and local custom `acp:<slug>` engines. */
@@ -80,6 +77,11 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     params.options.hostMcp,
   );
   const maxDegradedAttempts = params.isAntigravity && params.mode ? ANTIGRAVITY_STARTUP_MAX_ATTEMPTS : 1;
+  const configuredRetries = params.sessionNewMaxRetries ?? params.options.sessionNewMaxRetries;
+  const maxSessionNewRetries =
+    typeof configuredRetries === 'number' && Number.isInteger(configuredRetries) && configuredRetries >= 0
+      ? configuredRetries
+      : ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES;
   let degradedAttempts = 0;
   let sessionNewTimeouts = 0;
   while (true) {
@@ -88,7 +90,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       return await startAcpV1Attempt(params, hosted);
     } catch (error) {
       if (error instanceof AcpSessionNewTimeoutError) {
-        if (sessionNewTimeouts >= ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES) {
+        if (sessionNewTimeouts >= maxSessionNewRetries) {
           throw error.causeError;
         }
         sessionNewTimeouts++;
@@ -657,96 +659,19 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
   };
 
   try {
-    const initialized = await request<{
-      agentCapabilities?: {
-        loadSession?: boolean;
-        sessionCapabilities?: { resume?: unknown };
-        _meta?: { antigravity?: { systemPrompt?: { append?: boolean } } };
-      };
-    }>('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: 'nano_worker', title: 'Crewden worker', version: '1' },
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
+    const handshake = await initializeAcpSession({
+      options,
+      hosted,
+      displayName,
+      isAntigravity,
+      mode,
+      events,
+      sessionNewTimeoutMs: params.sessionNewTimeoutMs,
+      request,
     });
-    supportsAppend =
-      isAntigravity && initialized?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-    const mcpServers = buildAcpMcpServers(hosted);
-    const meta = supportsAppend
-      ? { _meta: { antigravity: { systemPrompt: { append: options.instructions } } } }
-      : {};
-    let setup: AcpSessionSetup;
-    if (options.sessionId) {
-      const restore = { sessionId: options.sessionId, cwd: options.cwd, mcpServers, ...meta };
-      const capabilities = initialized?.agentCapabilities;
-      const methods = [
-        ...(capabilities?.sessionCapabilities?.resume ? ['session/resume'] : []),
-        ...(capabilities?.loadSession ? ['session/load'] : []),
-      ];
-      let restored: AcpSessionSetup | undefined;
-      for (const method of methods) {
-        try {
-          const loaded = await request<AcpSessionSetup>(method, restore);
-          if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded))
-            throw new Error(`${displayName} returned a malformed ${method} response`);
-          // ACP restore responses omit the ID. Keep any explicit echo for the identity check below.
-          restored = { sessionId: options.sessionId, ...loaded };
-          break;
-        } catch (error) {
-          // Only a missing method permits a second protocol choice. Auth, network and model failures stand.
-          if ((error as { code?: unknown }).code !== -32601) throw error;
-        }
-      }
-      if (!restored) throw new Error(`${displayName} does not support session/resume or session/load`);
-      setup = restored;
-    } else {
-      const configuredTimeout = params.sessionNewTimeoutMs ?? options.sessionNewTimeoutMs;
-      const sessionNewTimeoutMs =
-        typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout) && configuredTimeout > 0
-          ? configuredTimeout
-          : ACP_SESSION_NEW_TIMEOUT_MS;
-      try {
-        setup = await request<AcpSessionSetup>('session/new', {
-          cwd: options.cwd,
-          mcpServers,
-          ...meta,
-        }, sessionNewTimeoutMs);
-      } catch (error) {
-        if (
-          !options.signal?.aborted &&
-          error instanceof Error &&
-          error.message === `Timed out waiting for ${displayName} session/new`
-        ) {
-          throw new AcpSessionNewTimeoutError(error);
-        }
-        throw error;
-      }
-      if (!setup?.sessionId) throw new Error(`${displayName} returned an empty session id`);
-    }
-    if (!setup?.sessionId || (options.sessionId && setup.sessionId !== options.sessionId))
-      throw new Error(`${displayName} returned a different or empty session id`);
-    sessionId = setup.sessionId;
-    if (mode) {
-      assertAcpModeSupported(setup, mode, isAntigravity, displayName);
-      await request('session/set_mode', { sessionId, modeId: mode });
-    }
-    const config = extractAcpConfigOptions(setup);
-    const { effortConfigOption, selectedModel, observedModels } = config;
-    const current = typeof selectedModel === 'string' && selectedModel ? selectedModel : undefined;
-    if (observedModels.length > 0) options.onModelsObserved?.(observedModels, current ?? null);
-    const change = acpModelChange(config, options.model);
-    if (change) await request('session/set_config_option', { sessionId, ...change });
-    model = change?.value ?? current ?? model;
-    if (model) events.details.model = model;
-    if (options.reasoningEffort && (change || options.reasoningEffort !== effortConfigOption?.currentValue)) {
-      const configId =
-        typeof effortConfigOption?.id === 'string' && effortConfigOption.id
-          ? effortConfigOption.id
-          : 'thought_level';
-      await request('session/set_config_option', { sessionId, configId, value: options.reasoningEffort });
-    }
+    sessionId = handshake.sessionId;
+    supportsAppend = handshake.supportsAppend;
+    model = handshake.model ?? model;
   } catch (error) {
     await proc.close();
     throw error;

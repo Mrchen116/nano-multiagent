@@ -62,6 +62,7 @@ export function createMacOsSleepInhibitor(options: MacOsSleepInhibitorOptions = 
   const spawnFn = options.spawnFn ?? spawn;
 
   let refCount = 0;
+  let generation = 0;
   let activeChild: ChildProcess | undefined;
 
   const onProcessExit = () => {
@@ -113,12 +114,13 @@ export function createMacOsSleepInhibitor(options: MacOsSleepInhibitorOptions = 
     },
     acquire(): () => void {
       let released = false;
+      const tokenGeneration = generation;
       refCount++;
       if (refCount === 1) {
         startChild();
       }
       return () => {
-        if (released) return;
+        if (released || tokenGeneration !== generation) return;
         released = true;
         refCount = Math.max(0, refCount - 1);
         if (refCount === 0) {
@@ -127,6 +129,7 @@ export function createMacOsSleepInhibitor(options: MacOsSleepInhibitorOptions = 
       };
     },
     dispose(): void {
+      generation++;
       refCount = 0;
       stopChild();
     },

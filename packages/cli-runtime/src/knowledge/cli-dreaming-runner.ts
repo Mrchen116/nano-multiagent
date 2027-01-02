@@ -21,6 +21,10 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type { CliProcess } from '../drivers/cli-process.js';
+import {
+  ACP_DREAMING_SESSION_NEW_MAX_RETRIES,
+  ACP_DREAMING_SESSION_NEW_TIMEOUT_MS,
+} from '../drivers/acp-driver-helpers.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import type { HostEventLedger, LedgerDreamingStateRecord } from '../ledger/event-ledger.js';
 import type { DreamingReadTaskSignal, DreamingReferences, DreamingRequest, DreamingTaskReadRef } from '../ledger/dreaming-sources.js';
@@ -419,6 +423,8 @@ async function runStatelessCliTurn(options: {
         prohibitNativeSubagents: true,
         disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
         executableOverride: options.executableOverride,
+        sessionNewTimeoutMs: ACP_DREAMING_SESSION_NEW_TIMEOUT_MS,
+        sessionNewMaxRetries: ACP_DREAMING_SESSION_NEW_MAX_RETRIES,
         signal: options.signal,
         onPermission: async () => ({
           allow: false,
@@ -656,12 +662,24 @@ export class CliDreamingRunner {
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly tickInFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly cleanups = new Map<string, Set<Promise<void>>>();
+  private readonly activeControllers = new Set<AbortController>();
   private readonly sleepInhibitor: SleepInhibitor;
   private nowFn: () => number;
 
   constructor(private readonly options: CliDreamingRunnerOptions) {
     this.nowFn = options.now ?? (() => Date.now());
     this.sleepInhibitor = options.sleepInhibitor ?? createMacOsSleepInhibitor();
+  }
+
+  /** Abort in-flight Dreaming runs and immediately release the sleep inhibitor. */
+  dispose(): void {
+    for (const controller of this.activeControllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error('CliDreamingRunner disposed'));
+      }
+    }
+    this.activeControllers.clear();
+    this.sleepInhibitor.dispose();
   }
 
   /** Switch to a monotonic logical clock for isolated E2E runs. */
@@ -974,6 +992,7 @@ export class CliDreamingRunner {
     const abortGraceMs = positiveMs(this.options.abortGraceMs, Math.min(DEFAULT_CLI_DREAMING_ABORT_GRACE_MS, Math.max(50, timeoutMs)));
     const forceDelayMs = abortGraceMs * 3;
     const runController = new AbortController();
+    this.activeControllers.add(runController);
     const runState: {
       timedOut: boolean;
       timeoutError?: Error;
@@ -1021,6 +1040,7 @@ export class CliDreamingRunner {
       if (watchdogTimer !== undefined) { clearTimeout(watchdogTimer); watchdogTimer = undefined; }
       if (forceTimer !== undefined) { clearTimeout(forceTimer); forceTimer = undefined; }
       request?.signal?.removeEventListener('abort', forwardAbort);
+      this.activeControllers.delete(runController);
     };
     const releaseInFlight = () => {
       releaseSleepAssertion();
