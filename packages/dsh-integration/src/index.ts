@@ -2434,6 +2434,7 @@ export default class NanoRuntime {
       const agents = [...this.bindings.keys()].map(id => ctx.agents.get(SessionId(id))).filter((agent): agent is Agent => !!agent);
       for (const agent of agents) agent.cancel(nodeShutdown, { keepInbox: true });
       await Promise.all(agents.map(async agent => { await agent.whenIdle(); await this.flush(agent); }));
+      await workers.dispose();
       await history.stop();
       await this.controller.dispose();
       for (const list of this.unregisterPresets.values()) for (const unregister of list) await unregister();

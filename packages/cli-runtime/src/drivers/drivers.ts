@@ -24,6 +24,7 @@ import {
   type WorkerPermissionHandler,
 } from './worker-permissions.js';
 import { isNativeSubagentToolName } from './auth-probe.js';
+import { protectWindowsPrivateDirectory } from '../windows-acl.js';
 
 export type CliEndState = 'completed' | 'failed' | 'interrupted';
 export interface CliWorkerOptions {
@@ -646,12 +647,16 @@ async function claude(options: CliWorkerOptions, executable: string) {
     sessionId,
   ];
   const args = buildArgs(true);
-  const cleanup = directory ? () => rm(directory, {recursive: true, force: true}) : undefined;
+  const cleanup = directory ? () => rm(directory, {recursive: true, force: true, maxRetries: 4, retryDelay: 25}) : undefined;
   let proc: CliProcess;
   try {
     // Keep MCP credentials out of argv and long/free-form text out of Windows batch command lines.
-    if (directory) await writeFile(config, payload, {mode: 0o600});
-    if (usePromptFile && directory) await writeFile(prompt, options.instructions, {mode: 0o600});
+    // Harden the temp directory ACL on Windows BEFORE creating mcp.json/prompt.txt so secrets never inherit sandbox/temp ACEs.
+    if (directory) {
+      await protectWindowsPrivateDirectory(directory);
+      await writeFile(config, payload, {mode: 0o600});
+      if (usePromptFile) await writeFile(prompt, options.instructions, {mode: 0o600});
+    }
     proc = new CliProcess(executable, args, options.cwd, {
       env: options.runtimeEnv, signal: options.signal, onActivity: options.onActivity, onSpawn: options.onSpawn, onCleanup: cleanup,
     });

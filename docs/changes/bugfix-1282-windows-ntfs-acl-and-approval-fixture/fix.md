@@ -26,8 +26,10 @@
    - 同步核查发现 `packages/cli-runtime/src/credentials/host-credential-vault.ts`（`credentialsDir`、`vault.key`、`<hash>.enc.json`、`grants.sqlite3` 及 `%LOCALAPPDATA%\NanoAssistant\cred-tmp\...` 临时凭据文件）与 `packages/dsh-integration/src/credentials/cli-runner.ts`（临时凭据文件）同样仅依赖 POSIX `mode: 0o600 / 0o700`，在 Windows 上全部暴露给继承的 `CodexSandboxUsers`。
 2. **`apps/node/src/file-transfer.ts:96` 在 Windows 缺少管道/设备路径守卫**：
    - `readLocalMedia()` 使用 `open(path, constants.O_RDONLY | constants.O_NONBLOCK)`，但在 Windows Node 24 下 `constants.O_NONBLOCK === undefined`，传入 `\\.\pipe\...` 或保留 DOS 设备名时会在 `stat()` 前阻塞 libuv 线程池。
-3. **`packages/dsh-integration/tests/codex-file-approval.test.ts` 在 Windows 上稳定多出 4 次 `review-after` 并偶发 `skipped.txt ENOENT`**：
-   - 单跑 `pnpm exec vitest run packages/dsh-integration/tests/codex-file-approval.test.ts -t "uses current approval in both directions" --maxWorkers=1` 稳定失败：收到 8 条审核记录（`['review-before' x2, 'review-after' x6]`）而非预期的 4 条，且在分片负载下偶发 `ENOENT: skipped.txt`。
+3. **Windows `RuntimeClient.shutdown()` 退出前未释放外部 CLI worker 导致 `mcp.json` 凭据临时文件泄漏**：
+   - `packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts` 在通过 `expectPrivateWindowsFile(mcp.json)` 之后，在末尾 `await client.shutdown(); await closedWorker(turn3Cap);` 稳定失败（`existsSync(config) === true`）：`packages/dsh-integration/src/index.ts` 的 `shutdown` RPC 未调用 `workers.dispose()`，Windows 下 `RuntimeClient.shutdown()` 紧接着执行 `terminateRuntimeTree(pid)`（`taskkill /t /f`），绕过 Cordis `ctx.effect` 清理回调，导致含 `NANO_WORKER_THREAD_KEY` / `NANO_HOST_MCP_KEY` 的临时 `mcp.json` 永久残留在 `%TEMP%`。
+4. **`packages/dsh-integration/tests/codex-file-approval.test.ts` 在 Windows 上稳定多出 4 次 `review-after` 并偶发 `skipped.txt ENOENT`（且 Test 1 在 Windows 双冷启动下超时）**：
+   - 单跑 `pnpm exec vitest run packages/dsh-integration/tests/codex-file-approval.test.ts -t "uses current approval in both directions" --maxWorkers=1` 稳定失败：收到 8 条审核记录（`['review-before' x2, 'review-after' x6]`）而非预期的 4 条，且在分片负载下偶发 `ENOENT: skipped.txt`；Test 1 包含两次独立 DSH 启动与 `pwsh` 调用，30s 预算在 Windows 上触发超时。
 
 ## 根因
 
@@ -38,7 +40,10 @@
    - **实现约束**：使用 Windows 原生 `%SystemRoot%\System32\whoami.exe`（进程内缓存一次当前用户 SID）+ `%SystemRoot%\System32\icacls.exe`（`~25ms`，避免 PowerShell `.NET` 冷启 500ms+ 开销），置于 `@nano/cli-runtime` 供 `cli-runtime`、`dsh-integration`、`apps/node` 共用；先 `lstat` 拒绝符号链接/重解析点，再执行 `/inheritance:r /grant:r *<SID>:(OI)(CI)(F)`（目录）或 `*<SID>:(F)`（文件）。对临时目录（`nano-claude-mcp-*`、`nano-cred-cli-*`、`credentials/`）在写入敏感文件前先硬化目录；对任意父目录下的原子私有文件（`atomicPrivate`、`writePrivateAtomic`、`downloadAttachment`）先以独占方式创建空临时文件、硬化文件 ACL 后再写入内容并原子重命名（NTFS 同卷重命名保留受保护 DACL）。
 2. **`file-transfer.ts` 缺少 Windows 设备/管道前置校验（与 `feat-1265` / `external.ts` 同源缺口）**：
    - `readLocalMedia()` 假设 `O_NONBLOCK` 可阻断特殊文件打开；在 Windows 上需在 `open()` 前拦截设备前缀（`\\.\`、混合斜杠变体）、非白名单 `\\?\` 命名空间、UNC `pipe`/`mailslot` 共享（含重复分隔符）及 DOS 保留设备基名，同时不误伤常规盘符、Unicode/空格路径、常规 UNC 文件与 `\\?\<Drive>:\` 长路径。
-3. **`codex-file-approval.test.ts` 重启唤醒与内存 `seen` 集合交互缺陷**：
+3. **`shutdown` RPC 遗漏 `LocalWorkers.dispose()`（与 Windows `terminateRuntimeTree` 强杀交互）**：
+   - POSIX 上 `RuntimeClient.shutdown()` 在 `shutdown` RPC 后发送 `SIGTERM`，Cordis 会执行 `ctx.effect` 清理从而关闭外部 CLI worker 并删除 `mcp.json`；但 Windows 上 `RuntimeClient.shutdown()` 直接调用 `terminateRuntimeTree` 强杀进程树，未先在 `shutdown` RPC 中幂等调用 `workers.dispose()`，同时 `drivers.ts` 的 `rm(directory)` 未配置重试以应对 Windows 退出瞬间句柄释放延迟。
+   - **原始设计意图与不变量**：`RuntimeClient.shutdown()` 返回前必须已关闭热驻留/活跃外部 CLI worker 并清理所有临时 `mcp.json`/`prompt.txt` 凭据文件，`dispose()` 幂等不与 Cordis `ctx.effect` 重复冲突。
+4. **`codex-file-approval.test.ts` 重启唤醒与内存 `seen` 集合交互缺陷**：
    - 子 worker 完成一轮（`turn/end`）后会向 `root` 排入完成通知；测试在 `turn/end` 出现后立即 `client.shutdown()`，`root` 的唤醒尚未消费。下一轮 `start()` 启动新 DSH 进程时，`root` 醒来消费该完成通知；但测试夹具在新进程中的 `const seen = new Set()` 为空，`findLast(role === 'user' && 'FIXTURE_ACTION:')` 重新命中了上一条用户消息，重复下发 `delegate_worker(send)`，从而重放 `blocked-again.txt`（触发 `review-after` ×2 并与随后的 `new-revision` 触发 `assertCurrent()` `ContextRebuild` 再 ×2）以及在 Phase 4 重放 `still-blocked.txt` 提前消耗第 4 次 `turn/end`。
    - **原始设计意图与不变量**：测试夹具应对每条带 `FIXTURE_ACTION:` 的用户消息**至多执行一次**对应工具调用（跨进程重启同样幂等），不得改变任何真实审批/子 worker 行为。
 

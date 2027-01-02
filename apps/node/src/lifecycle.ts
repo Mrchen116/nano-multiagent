@@ -23,7 +23,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost, windowsStopTimeoutMs } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
-import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
+import { cliEnvironmentKey, cliSearchPath, protectWindowsPrivateFile } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import { gatewayStatePublisher, type GatewayState } from "./gateway-state-publisher.js";
@@ -53,17 +53,39 @@ const statePath = (config: string) =>
 export async function atomicPrivate(path: string, value: unknown) {
   await mkdir(dirname(path), { recursive: true });
   const temporary = path + "." + randomUUID() + ".tmp";
-  const file = await open(temporary, "wx", 0o600);
+  const payload = typeof value === "string" ? value : JSON.stringify(value);
+  let committed = false;
   try {
-    await file.writeFile(
-      typeof value === "string" ? value : JSON.stringify(value),
-    );
-    await syncFileIfPermitted(file);
+    if (process.platform === "win32") {
+      // Lock the empty temp file's NTFS DACL before writing any secret payload
+      // so plaintext never exists on disk with inherited parent ACEs.
+      const created = await open(temporary, "wx", 0o600);
+      await created.close();
+      await protectWindowsPrivateFile(temporary);
+      const file = await open(temporary, "r+");
+      try {
+        await file.writeFile(payload);
+        await syncFileIfPermitted(file);
+      } finally {
+        await file.close();
+      }
+    } else {
+      const file = await open(temporary, "wx", 0o600);
+      try {
+        await file.writeFile(payload);
+        await syncFileIfPermitted(file);
+      } finally {
+        await file.close();
+      }
+    }
+    await renameWithRetry(temporary, path);
+    committed = true;
+    await syncDirectoryIfSupported(dirname(path));
   } finally {
-    await file.close();
+    if (!committed) {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
   }
-  await renameWithRetry(temporary, path);
-  await syncDirectoryIfSupported(dirname(path));
 }
 export { processBirth } from "./process-identity.js";
 import { processBirth, groupCommand } from "./process-identity.js";

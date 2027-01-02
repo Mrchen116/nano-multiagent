@@ -5,7 +5,19 @@ import {
   randomBytes,
   randomUUID,
 } from 'node:crypto';
-import { existsSync, mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -25,6 +37,11 @@ import { cliEnvironmentKey, mergeCliEnvironment } from '../drivers/cli-environme
 import { spawnWindowsSafe } from '../drivers/cli-process.js';
 import { terminateRuntimeTree } from '../drivers/process-tree.js';
 import { resolveWorkerExecutable } from '../drivers/worker-executable.js';
+import {
+  protectWindowsPrivateDirectory,
+  protectWindowsPrivateDirectorySync,
+  protectWindowsPrivateFileSync,
+} from '../windows-acl.js';
 
 const MAX_CLI_FIELD_LENGTH = 8192;
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
@@ -214,7 +231,9 @@ function validateCliDeclarativeValues(
 
 function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    protectWindowsPrivateDirectorySync(dir);
+  } else {
     try {
       chmodSync(dir, 0o700);
     } catch {
@@ -226,8 +245,19 @@ function ensurePrivateDir(dir: string): void {
 function writePrivateAtomic(path: string, data: Buffer | string): void {
   const tmp = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(tmp, data, { mode: 0o600 });
-    if (process.platform !== 'win32') {
+    if (process.platform === 'win32') {
+      // Create empty file exclusively and lock its NTFS DACL before writing secret bytes.
+      const created = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      closeSync(created);
+      protectWindowsPrivateFileSync(tmp);
+      const fd = openSync(tmp, 'r+');
+      try {
+        writeFileSync(fd, data);
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      writeFileSync(tmp, data, { mode: 0o600 });
       try {
         chmodSync(tmp, 0o600);
       } catch {
@@ -908,8 +938,12 @@ export class HostCredentialVault {
         await mkdir(parentDir, { recursive: true, mode: 0o700 });
         tempDir = join(parentDir, `nano-cred-cli-${randomUUID()}`);
         await mkdir(tempDir, { mode: 0o700 });
-        if (process.platform !== 'win32') await chmod(tempDir, 0o700);
         this.activeTempDirs.add(tempDir);
+        if (process.platform === 'win32') {
+          await protectWindowsPrivateDirectory(tempDir);
+        } else {
+          await chmod(tempDir, 0o700);
+        }
         tempFile = join(tempDir, 'credential');
         await writeFile(tempFile, serializeCredentialFilePayload(slot.values), { encoding: 'utf8', mode: 0o600 });
         if (process.platform !== 'win32') await chmod(tempFile, 0o600);

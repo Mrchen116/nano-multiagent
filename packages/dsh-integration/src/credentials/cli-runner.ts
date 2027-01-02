@@ -6,6 +6,7 @@ import {
   cliEnvironmentKey,
   isWindowsBatch,
   mergeCliEnvironment,
+  protectWindowsPrivateDirectory,
   resolveWindowsCmdShim,
   resolveWorkerExecutable,
 } from '@nano/cli-runtime';
@@ -222,10 +223,12 @@ export async function runControlledCli(
       await mkdir(parentDir, { recursive: true, mode: 0o700 });
       tempDir = join(parentDir, `nano-cred-cli-${randomUUID()}`);
       await mkdir(tempDir, { mode: 0o700 });
-      if (process.platform !== 'win32') {
+      activeTempDirs.add(tempDir);
+      if (process.platform === 'win32') {
+        await protectWindowsPrivateDirectory(tempDir);
+      } else {
         await chmod(tempDir, 0o700);
       }
-      activeTempDirs.add(tempDir);
       tempFile = join(tempDir, 'credential');
       const payload = serializeCredentialFilePayload(values);
       await writeFile(tempFile, payload, { encoding: 'utf8', mode: 0o600 });

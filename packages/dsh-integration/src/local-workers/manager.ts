@@ -288,6 +288,7 @@ export class LocalWorkers {
   private readonly muted = new Set<string>();
   private readonly mutedThreadStop = new Set<string>();
   private readonly suppressNextSubagentSettled = new Set<string>();
+  private disposing?: Promise<void>;
   private readonly suppressNextCliTurnEnd = new Set<string>();
   private readonly threadTargets = new Map<string, { rootId: string; target: string; bindingCreatedAt?: number; shortTarget?: string; dispatchSummary?: string }>();
   private readonly emittedDshThreadReadIds = new Map<string, { bindingKey: string; ids: Set<string> }>();
@@ -391,14 +392,20 @@ export class LocalWorkers {
         }
       }
     });
-    ctx.effect(() => async () => {
+    ctx.effect(() => () => this.dispose());
+  }
+
+  /** Idempotently drain active external CLI workers (including temp MCP secret cleanup) and close worker state. */
+  dispose(): Promise<void> {
+    this.disposing ??= (async () => {
       this.warmPool.dispose();
       await Promise.allSettled([...this.commands.values()]);
       for (const id of [...this.dshSeats.keys()]) this.releaseDshSeat(id);
       await Promise.all([...this.active.keys()].map((id) => this.close(id)));
       await Promise.allSettled([...this.deliveries.values(), ...this.changes.values()]);
       await (await this.domain).close();
-    });
+    })();
+    return this.disposing;
   }
 
   private runRootCommand<T>(rootId: string, fn: () => Promise<T>): Promise<T> {
