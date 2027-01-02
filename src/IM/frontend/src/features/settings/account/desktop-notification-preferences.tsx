@@ -53,8 +53,14 @@ export function DesktopNotificationPreferencesCard() {
       <div className="settings-section-content">
         {!supported ? (
           <p
-            className="settings-inline-hint"
+            className="settings-muted"
             data-testid="desktop-notification-upgrade-hint"
+            style={{
+              margin: 0,
+              padding: "12px 14px",
+              borderRadius: 10,
+              background: "var(--im-surface-2)",
+            }}
           >
             {t("settings.account.notifications.upgradeHint")}
           </p>
@@ -107,7 +113,8 @@ export function DesktopNotificationPreferencesCard() {
             </div>
 
             <p
-              style={{ margin: 0, fontSize: 12, color: "var(--im-text-muted)" }}
+              className="settings-muted"
+              style={{ margin: "10px 0 0", fontSize: 12 }}
               data-testid="desktop-notification-os-hint"
             >
               {t("settings.account.notifications.osHint")}
@@ -117,8 +124,9 @@ export function DesktopNotificationPreferencesCard() {
 
         {error && (
           <p
-            className="settings-inline-error"
+            className="settings-error-text"
             role="alert"
+            style={{ margin: "8px 0 0", fontSize: "0.8125rem" }}
             data-testid="desktop-notification-error"
           >
             {error}

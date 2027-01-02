@@ -185,5 +185,37 @@ mod tests {
         let disk_raw = fs::read_to_string(paths.host_config_path()).unwrap();
         let disk_cfg: PersistedHostConfig = serde_json::from_str(&disk_raw).unwrap();
         assert_eq!(disk_cfg.notification_popup_mode, DesktopNotificationPopupMode::All);
+
+        // Inject a disk persistence failure by replacing host-config.json with a non-empty directory.
+        let cfg_path = paths.host_config_path();
+        fs::remove_file(&cfg_path).unwrap();
+        fs::create_dir_all(&cfg_path).unwrap();
+        fs::write(cfg_path.join("blocker"), b"cannot overwrite dir").unwrap();
+
+        // `set_notification_popup_mode` must fail without mutating in-memory config.
+        *ui.notification_popup_mode.lock().unwrap() = None;
+        let set_err = set_notification_popup_mode(
+            &host.state,
+            DesktopNotificationPopupMode::Important,
+        );
+        assert!(set_err.is_err());
+        assert_eq!(
+            effective_notification_popup_mode(&host.state),
+            DesktopNotificationPopupMode::All
+        );
+        assert_eq!(*ui.notification_popup_mode.lock().unwrap(), None);
+
+        // `toggle_pause_notification_popups` must fail, keep in-memory state intact,
+        // and re-emit the previous mode so the OS-flipped tray checkmark reverts cleanly.
+        let toggle_err = toggle_pause_notification_popups(&host.state);
+        assert!(toggle_err.is_err());
+        assert_eq!(
+            effective_notification_popup_mode(&host.state),
+            DesktopNotificationPopupMode::All
+        );
+        assert_eq!(
+            *ui.notification_popup_mode.lock().unwrap(),
+            Some(DesktopNotificationPopupMode::All)
+        );
     }
 }
