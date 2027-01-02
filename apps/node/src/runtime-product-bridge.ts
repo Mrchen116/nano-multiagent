@@ -1,3 +1,4 @@
+import { deliverScheduledReminder } from './schedule-delivery.js';
 import { randomUUID } from 'node:crypto';
 import { type AgentDeletionLedger } from './agent-deletion.js';
 import { type NodeAgentLifecycle } from './agent-lifecycle.js';
@@ -65,40 +66,22 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
       inbox.isCliPausedDegraded(agentId),
     legacyDshHomes: () => [home],
     onError: (error) => reportError(error),
-    deliver: async (payload) => {
+    deliver: async (payload, attempt) => {
       const agent = agents.find((a) => a.agentId === payload.agentId);
-      if (
-        !agent ||
-        options.stopping() ||
-        options.recovering(agent.agentId) ||
-        !options.hosts.runtime.availableFor(agent.agentId)
-      )
-        return { accepted: false };
-      const binding =
-        agent.mode === 'global'
-          ? await options.globalProduct.heartbeatBinding(agent)
-          : await options.product.heartbeatBinding(agent);
-      // A switch can retire the binding while it is being resolved. Leave the reminder due.
-      if (
-        options.stopping() ||
-        options.recovering(agent.agentId) ||
-        (agent.mode === 'global' &&
-          store.bindingFor(agent.agentId, binding.conversationId)?.sessionId !== binding.sessionId)
-      )
-        return { accepted: false };
-      await options.hosts.runtime.product.request('session.submit', {
-        sessionId: binding.sessionId,
-        inputId: payload.messageId,
-        mode: 'followup',
-        content: [
-          {
-            type: 'text',
-            text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}`,
-          },
-        ],
-        source: { kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId },
+      const available = () =>
+        !options.stopping() &&
+        !options.recovering(payload.agentId) &&
+        options.hosts.runtime.availableFor(payload.agentId);
+      if (!agent || !available()) return { accepted: false };
+      return deliverScheduledReminder(payload, {
+        attempt,
+        agent,
+        store,
+        single: options.product,
+        global: options.globalProduct,
+        runtime: options.hosts.runtime.product,
+        available,
       });
-      return { accepted: true, targetSessionId: binding.sessionId };
     },
   });
   const invokeGlobalMemoryRefresh = async (

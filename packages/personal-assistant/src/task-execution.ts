@@ -94,14 +94,37 @@ export class TaskExecution {
       return {kind:'quiescent',tasks};
     } catch {return {kind:'unavailable',...empty,reason:'task_source_unavailable'};}
   }
-  /** Resolve a Schedule only within the assignee's current product session scope. */
-  async inspect(input:{agent_id:string;conversation_id:string;schedule_id:string}):Promise<TaskWaitInspection> {
+  /** Verify new waits in the current session and existing waits in their trusted conversation. */
+  async inspect(input:{agent_id:string;conversation_id:string;schedule_id:string;bound_session_id?:string}):Promise<TaskWaitInspection> {
     this.options.store.lifecycle.assert(input.agent_id);
     const config=this.options.agents.find(a=>a.agentId===input.agent_id);
     if(!config)throw new Error('Unknown task owner');
     const binding=this.options.store.bindingFor(config.agentId,config.mode==='global'?`global:${config.agentId}`:input.conversation_id);
     if(!binding || (config.mode!=='global' && this.options.store.imConversation(binding.agentId,binding.conversationId)!==input.conversation_id))return {valid:false,checked_at:new Date().toISOString(),reason_code:'owner_or_session_mismatch'};
-    return await this.options.runtime.request('schedule.wait.inspect',{agentId:config.agentId,sessionId:binding.sessionId,scheduleId:input.schedule_id});
+    let sessionId = binding.sessionId;
+    const original = input.bound_session_id;
+    if (original && original !== sessionId) {
+      const prior = this.options.store.bindingForSession(original);
+      if (!prior || prior.agentId !== config.agentId || prior.ownerId !== this.options.ownerId ||
+          binding.ownerId !== prior.ownerId) {
+        return {valid:false,checked_at:new Date().toISOString(),reason_code:'owner_or_session_mismatch'};
+      }
+      // /new retains the old delivery conversation. Engine rotation retires the
+      // binding and transfers its schedules to this conversation's replacement.
+      if (config.mode !== 'global' && prior.conversationId !== `history:${original}`) {
+        if (prior.conversationId !== binding.conversationId)
+          return {valid:false,checked_at:new Date().toISOString(),reason_code:'owner_or_session_mismatch'};
+        sessionId = original;
+      }
+    }
+    const proof = await this.options.runtime.request('schedule.wait.inspect',{
+      agentId:config.agentId, sessionId, scheduleId:input.schedule_id,
+    });
+    if (original && original !== sessionId && proof.session_id === sessionId && proof.owner_agent_id === config.agentId &&
+        this.options.store.bindingFor(config.agentId,binding.conversationId)?.sessionId === sessionId) {
+      return { ...proof, rebound_from_session_id: original };
+    }
+    return proof;
   }
   /** Fence, drain, and atomically pause the host-attested human stop scope. */
   async stop(binding:SessionBinding,input:RelayInput):Promise<{wasRunning:boolean;paused:number}> {

@@ -186,6 +186,9 @@ export class Gateway {
         };
     return null;
   }
+  connectionActive(c: Connection) {
+    return this.nodes.get(c.node_id) === c && this.valid(c);
+  }
   valid(c: Connection) {
     const r = one(
       this.ctx.db,

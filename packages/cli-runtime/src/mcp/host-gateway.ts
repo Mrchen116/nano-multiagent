@@ -655,6 +655,7 @@ export class HostMcpGateway {
   private server?: Server;
   private socketDir?: string;
   private endpoint = '';
+  private closed = false;
 
   constructor(private readonly options: HostMcpGatewayOptions) {
     this.gate = new HostToolSecurityGate({
@@ -669,6 +670,7 @@ export class HostMcpGateway {
     hostTools: string[];
     computerLaunch?: WorkerMcpLaunch;
   }> {
+    if (this.closed) throw new Error('Host MCP gateway closed before listening');
     if (process.platform === 'win32') {
       this.endpoint = `\\\\.\\pipe\\nano-host-${randomUUID()}`;
     } else {
@@ -676,13 +678,27 @@ export class HostMcpGateway {
       await chmod(this.socketDir, 0o700).catch(() => {});
       this.endpoint = join(this.socketDir, 'host.sock');
     }
+    if (this.closed) {
+      await this.close();
+      throw new Error('Host MCP gateway closed before listening');
+    }
 
     const server = createServer(socket => this.handleConnection(socket));
     this.server = server;
     await new Promise<void>((resolveListen, rejectListen) => {
-      server.once('error', rejectListen);
+      const onError = (err: Error) => {
+        server.removeListener('close', onClose);
+        rejectListen(err);
+      };
+      const onClose = () => {
+        server.removeListener('error', onError);
+        rejectListen(new Error('Host MCP gateway closed before listening'));
+      };
+      server.once('error', onError);
+      server.once('close', onClose);
       server.listen(this.endpoint, () => {
-        server.removeListener('error', rejectListen);
+        server.removeListener('error', onError);
+        server.removeListener('close', onClose);
         resolveListen();
       });
     });
@@ -1146,6 +1162,7 @@ export class HostMcpGateway {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     for (const sock of this.connections) sock.destroy();
     this.connections.clear();
     this.eventSubscribers.clear();

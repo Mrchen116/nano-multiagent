@@ -557,9 +557,20 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         if (next.mode === 'global' && main) {
           globalProduct.recordRuntimeSwitch(main.oldBinding, main.newBinding, nextRuntime, next.mainRuntimeDisplayName);
         }
-        if (prevRuntime === 'dsh') hostScheduler.importLegacyDshSchedules(next.agentId);
-        const primary = main ?? rotated[0];
-        if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        if (prevRuntime === 'dsh') {
+          hostScheduler.importLegacyDshSchedules(next.agentId);
+        }
+        if (next.mode === 'global') {
+          const primary = main ?? rotated[0];
+          if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        } else {
+          for (const { oldBinding, newBinding, retiredResetSessionIds } of rotated) {
+            hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, oldBinding.sessionId);
+            for (const resetSessionId of retiredResetSessionIds) {
+              hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, resetSessionId);
+            }
+          }
+        }
       }
       if (!previous) options.agentLifecycle?.seedCreated(next.agentId);
       const applied = (await runtime.request('configuration.apply', {

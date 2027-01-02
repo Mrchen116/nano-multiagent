@@ -1,11 +1,11 @@
 import { requireLifecycle } from './agent-lifecycle.js';
 import { isDeepStrictEqual } from 'node:util';
 import { canViewAgentWork } from './identity.js';
-import { one, type Row, type ImContext } from './context.js';
+import { one, fail, type Row, type ImContext } from './context.js';
 import { TaskGraphError } from './task-graphs.js';
 import type { Connection, Gateway } from './gateway.js';
 
-type TaskGateway = Pick<Gateway, 'ctx' | 'tasks' | 'requireAgent'>;
+type TaskGateway = Pick<Gateway, 'ctx' | 'tasks' | 'requireAgent' | 'connectionActive'>;
 
 /** Keep lifecycle checks, pause ordering and PA restrictions on the same set of writes. */
 export function isTaskGraphMutation(action: unknown) {
@@ -37,7 +37,7 @@ export function syncTaskContext(gateway: TaskGateway, c: Connection, p: Row) {
 }
 
 /** Apply the original human stop authority for both Work and chat controls. */
-export function taskExecution(gateway: TaskGateway, c: Connection, type: string, p: Row) {
+export async function taskExecution(gateway: TaskGateway, c: Connection, type: string, p: Row) {
   const db = gateway.ctx.db;
   try {
     const agent = gateway.requireAgent(c, p.agent_id);
@@ -49,8 +49,10 @@ export function taskExecution(gateway: TaskGateway, c: Connection, type: string,
         : allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
           ? p.now_iso
           : new Date().toISOString();
-      const personal = one(db, 'SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?', p.agent_id);
-      const personalPolicy = personal
+      const personalBinding = () =>
+        one(db, 'SELECT binding_id, conversation_id FROM personal_agent_bindings WHERE agent_id=?', p.agent_id);
+      const initialPersonal = personalBinding();
+      const personalPolicy = initialPersonal
         ? (() => {
             const pa = gateway.ctx.personal!;
             const binding = pa.authority(c, { agent_id: p.agent_id });
@@ -62,7 +64,21 @@ export function taskExecution(gateway: TaskGateway, c: Connection, type: string,
             };
           })()
         : undefined;
-      const result = gateway.tasks.expireDueEventCues(actor, effectiveNowIso, personalPolicy);
+      const result = await gateway.tasks.expireDueEventCues(actor, effectiveNowIso, personalPolicy, () => {
+        if (!gateway.connectionActive(c)) fail(403, 'node_not_registered');
+        gateway.requireAgent(c, p.agent_id);
+        if (initialPersonal) {
+          const verified = gateway.ctx.personal!.authority(c, {
+            agent_id: p.agent_id,
+            binding_id: String(initialPersonal.binding_id),
+          });
+          if (String(verified.conversation_id) !== String(initialPersonal.conversation_id)) {
+            fail(403, 'personal_binding_not_authorized');
+          }
+        } else if (personalBinding()) {
+          fail(403, 'personal_binding_not_authorized');
+        }
+      });
       return { type: `${type}.result`, payload: { request_id: p.request_id, ok: true, result } };
     }
     if (type === 'task.execution.pause' && !p.work_stop && typeof p.control_message_id !== 'string')
