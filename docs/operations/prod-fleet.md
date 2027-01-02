@@ -60,19 +60,19 @@
 | Mac mini | `mac-mini` | `http://127.0.0.1:8011` | `~/Repos/LLM_Bridge` → `http://100.88.34.122:4000` |
 | MacBook Air | `macbook-air` | `https://im.nanoim.win` | `~/Repos/LLM_PROXY` → `:4000` |
 
-Mini 的生产 IM 与 Gateway 使用固定 detached checkout `~/.nanoassistant/prod-main/nano-multiagent`；Gateway LaunchAgent 使用 `~/.nanoassistant/config.yaml`。部署核对精确 SHA、进程与 checkout 的对应关系。
+Mini 的生产官网 IM（`public-im`）使用固定 detached checkout `~/.nanoassistant/prod-main/nano-multiagent`。Mini Gateway（`mac-mini`）已迁移为官网无头托管安装（`~/.nanoassistant/releases/<sha256>`，`release.kind: managed`），LaunchAgent 使用 `~/.nanoassistant/config.yaml` 与固定 Node 运行时；日常随官网正式清单在 IM「设置 → 节点」页一键更新，仅在明确要求源码热修时才临时走 `prod-main`。部署核对 IM 精确 SHA、官网四份清单与节点托管发行版本。
 
-Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常从个人菜单检查更新，在「电脑」页查看本机是否在线就绪。Air 已移除旧生产源码工作树，迁移前的数据快照按备份保留策略保存。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
+Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常在「设置 → 通用与桌面」点击「检查更新」（涉及桌面协议升级时页内自动下载校验并换装 DMG 重启），在「设置 → 节点」页查看本机是否在线就绪。Air 已移除旧生产源码工作树，迁移前的数据快照按备份保留策略保存。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
 
 Mini 的现有 LLM Bridge 为免密代理；Node 配置显式使用非秘密占位 `api_key: nano-local-proxy`，供原生 provider 完成配置。它不是身份凭据，也不能替代其他需要认证的上游密钥；不要为了获得 loopback 默认值改写已验证的代理地址。
 
 ### Node 运行时
 
-部署含 DSH 0.4.0-rc.2 的 Mini 源码版 IM 和 Gateway 时，目标运行时为官方 Node.js 24.22.3 LTS，目标目录为 `~/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/`。首次部署前先核对实际运行路径。仍在使用原 24.22.1 的机器须按[运行时升级步骤](../../.agents/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)并排安装并切换，保留原版本用于回退。Mini CI 工具链由管理员[独立同步](../development/testing.md#安装顺序)。
+部署含 DSH 0.4.0-rc.2 的 Mini 官网 IM 与无头托管 Gateway 时，目标运行时为官方 Node.js 24.22.3 LTS，目标目录为 `~/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/`。首次部署前先核对实际运行路径。仍在使用原 24.22.1 的机器须按[运行时升级步骤](../../.agents/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)并排安装并切换，保留原版本用于回退。Mini CI 工具链由管理员[独立同步](../development/testing.md#安装顺序)。
 
 下载包必须与官方 SHA256 清单一致。核对 [Brotli 解码修复](https://nodejs.org/en/blog/release/v24.22.1)时检查 `zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH === -17` 并确认运行进程未加载 Homebrew Brotli 动态库，不能仅凭 `process.versions.brotli` 判断补丁状态。
 
-切换后，Mini 的 IM launcher 和 Gateway LaunchAgent 应指向目标目录下 `bin/node` 的绝对路径。将该 `bin` 放在 `gateway.environment.PATH` 前部，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
+切换后，Mini 的 IM launcher 和 Gateway LaunchAgent 应指向目标目录下 `bin/node` 的绝对路径。将该 `bin` 放在 `gateway.environment.PATH` 前部，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行当前托管包 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
 
 Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会话的解压和重放。启动后按[可用性判断](#可用性判断)核对 Desktop 受管 Gateway 和 DSH 的状态。
 
@@ -130,8 +130,8 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 
 | 任务 | 去做 |
 |---|---|
-| 更新 Mini 的 IM、Web 或 Gateway | 按指定范围从已验证的源码 SHA 构建并部署 |
-| 更新 Air | 从 Desktop 检查更新，按该 IM 提供的 Mac 发行清单升级；在「电脑」页核对原节点在线 |
+| 正式发版并更新全舰队 | 发布 Docker IM + GitHub Release → 更新 Mini 官网 IM/Web 并切换四份官网清单 → Mini 节点在 IM「设置 → 节点」一键更新，Air 在 Desktop「设置 → 通用与桌面」点「检查更新」（自动含 DMG 换装重启） |
+| 仅更新 Mini IM / Web（或显式要求源码热修） | 按指定范围从已验证的源码 SHA 在 `prod-main` 构建并部署 |
 | 只重启 IM / 某一侧 Gateway / LLM 代理 | 同一 skill 的「局部动作」表 |
 | 改 Gateway 配置 | 目标机先 `stop`，改 config，再启动；运行中直接编辑可能被 token 回写覆盖，细节见 [`gateway.md`](gateway.md) |
 | 排障 | [`troubleshooting.md`](troubleshooting.md)；结合两边 `gateway.log` 与 IM `~/.nanoassistant/public-im.log` |
@@ -146,7 +146,7 @@ mini 的 IM 签名密钥是生产持久状态：`~/.nanoassistant/im-jwt-secret`
 2. 经官网认证的 `GET /im/v1/nodes` 中两个生产节点均为 `online` 且心跳新鲜；真实浏览器实时连接正常。
 3. IM/Tunnel LaunchAgent 正常、源站只监听 Mini `127.0.0.1:8011`；MacBook Air 无 IM `:8011`。
 4. 两边 `node.user_id` 等于 `GET /im/v1/me` 的用户 id；gateway 日志无持续的 `configured node owner differs`。
-5. Mini 核对源码 Gateway LaunchAgent、checkout 与真实进程；Air 核对 Desktop 登录项、当前激活发行包、唯一受管 Gateway 和旧自启入口退役。两者的 state 都应与进程 PID/process birth 对应，`ready=true`、`connected=true`，且 `runtime_pid` 为存活的 DSH 子进程。
+5. Mini 核对官网 IM 的 `prod-main` checkout/进程，以及无头托管 Gateway（`release.kind: managed`）的 LaunchAgent、发行版本与真实进程；Air 核对 Desktop 登录项、应用版本、当前激活发行包、唯一受管 Gateway 和旧自启入口退役。两者的 state 都应与进程 PID/process birth 对应，`ready=true`、`connected=true`，且 `runtime_pid` 为存活的 DSH 子进程。
 
 ## 飞书
 
@@ -162,7 +162,7 @@ Gateway YAML 的 `node.execution_access_address` 可选，填写执行设备供�
 
 ## 固定生产 checkout 与 DSH profile
 
-Mini 的源码服务复用上文固定生产 checkout。更新前记录旧 SHA、确认生产 checkout 干净并停止其 Gateway，再切到经 CI 验证的目标 SHA、安装锁定依赖、构建并启动；失败时停止候选，切回记录的旧 SHA 并重新安装/构建。回退涉及数据库时仍须遵守对应迁移的恢复契约，不能仅回退代码。
+Mini 的官网 IM 复用固定生产 checkout `prod-main`；Mini Gateway 改用官网无头托管安装包 `~/.nanoassistant/releases/<sha256>`（由官网 `/install.sh` 流程安装与更新）。更新 IM 前记录旧 SHA、确认 `prod-main` 干净，切到经 CI 验证的目标 SHA、安装锁定依赖、构建后端与前端并重启 IM；失败时回退记录的旧 SHA 并按备份恢复。回退涉及数据库时仍须遵守对应迁移的恢复契约，不能仅回退代码。
 
 每个节点的持久 DSH profile 位于 `~/.nanoassistant/.dsh-runtime/<node_id>/profiles/nano/`。启动时由 Nano 生成插件与 provider 配置，并核对 dsh-integration、dsh-base 两个依赖软链接，过期或悬空链接更新到当前安装；正确链接保留，同名普通文件/目录明确报错且不覆盖。不能通过删除整个 DSH_HOME 修复路径；会话、配置、工作区和设备身份继续持久保留。
 

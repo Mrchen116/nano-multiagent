@@ -14,6 +14,18 @@ def fetch(url: str) -> bytes:
     )
 
 
+def fetch_redirect_location(url: str) -> str:
+    """Inspect a counted IM download redirect without downloading the installer body."""
+    headers = subprocess.check_output(
+        ["curl", "-sSI", "--connect-timeout", "10", "--max-time", "30", url],
+        text=True,
+    )
+    for line in headers.splitlines():
+        if line.lower().startswith("location:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
 class HomepageOffers(HTMLParser):
     """Read the public install data embedded in the website landing page."""
 
@@ -71,8 +83,15 @@ def check(origin: str, directory: Path, version: str, commit: str) -> None:
                 raise ValueError(f"{name} differs from the release artifact at {field}")
         if offer_key:
             offer = offers.get(offer_key) or {}
-            if offer.get("download_url") != expected["installer"]["download_url"]:
-                raise ValueError(f"Incorrect download link for {offer_key}")
+            offer_url = offer.get("download_url")
+            expected_url = expected["installer"]["download_url"]
+            if offer_url != expected_url:
+                if not (
+                    isinstance(offer_url, str)
+                    and offer_url.startswith(f"{origin}/downloads/")
+                    and fetch_redirect_location(offer_url) == expected_url
+                ):
+                    raise ValueError(f"Incorrect download link for {offer_key}")
             if offer_key.startswith("desktop_") and offer.get("version") != version:
                 raise ValueError(f"Incorrect visible version for {offer_key}")
         print(name, version, commit, flush=True)

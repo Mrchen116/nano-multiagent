@@ -12,9 +12,9 @@
 
 ## 部署前
 
-安装包发布授权及版本选择见 [发布规范](../../../../docs/operations/local-stack.md#发布首次安装包)。正式升级已发布版本时，先记录 Mini 的 `IM_NODE_RELEASE_DIR` 和全部现行清单，再按[官网安装入口验收](#官网安装入口验收)整组切换。纯源码维护或重启保留当前已选定的整组清单。
+安装包发布授权及版本选择见 [发布规范](../../../../docs/operations/local-stack.md#发布首次安装包)。**正式发布 Release 并部署时默认走官网分发**：先完成 IM 镜像与 GitHub Release，再更新 Mini 官网 IM 与前端并整组切换 `IM_NODE_RELEASE_DIR`（先记录现有清单，按[官网安装入口验收](#官网安装入口验收)核对），随后由两台节点通过官网自动更新（Mini 无头托管节点走 IM「节点」页一键更新，Air Desktop 走应用内「检查更新」自动升级）。仅当用户明确要求源码直出或纯服务重启时，才不发包并沿用当前整组清单。
 
-1. 确认用户授权范围、Mini 目标源码 SHA 与 CI、Air 所选正式 Mac 清单及各自 live PID/cwd。由 Air 发起；两机开发主仓只 fetch，保留全部无关 dirty/untracked，Mini 核对生产 checkout，Air 核对当前 Gateway 的实际可执行文件和配置路径。
+1. 确认用户授权范围、Mini 官网 IM 目标源码 SHA 与 CI、目标正式 Release 版本（四份官网清单）及各机 live PID/cwd。由 Air 发起；两机开发主仓只 fetch，保留全部无关 dirty/untracked，Mini 核对 `prod-main` 与无头托管 Gateway 的当前版本及配置路径，Air 核对 Desktop 与受管 Gateway 的实际可执行文件和配置路径。
 2. 记录现有 IM/Tunnel/Gateway 的 LaunchAgent、launcher、数据库及附件绝对路径、节点 ID、owner、凭据文件位置和通道归属；不输出密钥/token。不要从历史部署记录猜当前 PID，也不按端口批量 kill。
 3. 常规更新复用持久 JWT signing key、公司准入、Gateway 私钥及节点运行凭据；缺失或身份不匹配先查原因。不要例行 `initialize_company`、重新 bind、重新批准成员、创建新 Tunnel 或迁移飞书。
 4. 涉及数据库迁移或运行配置修改时先备份。SQLite 使用 backup API，或正常停写后复制完整快照；不要只复制仍在写入的主库。数据库旁 `message-images/`、旧 uploads、配置及密钥一并备份到权限受限目录，不入 Git。
@@ -22,7 +22,7 @@
 6. 若仍使用旧 PA 目录，先执行 [无覆盖迁移](../../../../docs/operations/pa-workspace-layout-migration.md)。完成迁移后不重复执行。
 7. 在切换版本或停服务前完成下节 unit 部署提示词检查，将适用步骤排入部署顺序。
 
-Mini 复用固定 detached `prod-main` 并安装锁定依赖。Air 的一次性交接按[本文迁移步骤](#air-从源码节点迁移到-desktop)执行，之后使用 Desktop 内「检查更新」跟随所选 Mac 发行清单。每次记录各服务实际版本、对应源码 SHA 及回退点。
+Mini 官网 IM 复用固定 detached `prod-main` 并安装锁定依赖；Mini Gateway（`mac-mini`）以官网无头托管安装包运行（`~/.nanoassistant/releases/<sha256>`，`release.kind: managed`），日常在 IM「设置 → 节点」页一键更新；Air 由 Desktop 托管唯一生产 Gateway，日常在「设置 → 通用与桌面」点「检查更新」（含新版客户端自动下载、校验并换装 DMG 重启）。每次记录各服务实际版本、对应源码 SHA 及回退点。
 
 首次切换须同时完成迁移操作单中的「旧生产数据的额外对账」，尤其是 IM 旧全局主会话、可重放 relay 和工具镜像。停止旧 Python Gateway 时从保留的旧 checkout 使用 `PYTHONPATH=<旧checkout>/src <原venv>/bin/python -m personal_assistant.main stop --config …`；新代码已移除旧模块，不能从新 checkout 调旧入口。新状态安装后只用 Node 生命周期命令。
 
@@ -50,15 +50,16 @@ Mini 复用固定 detached `prod-main` 并安装锁定依赖。Air 的一次性�
 
 需要更新公网 IM 或 Tunnel 运行服务时，在停服务前用 Mini 的 `~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --ready` 检查已安装的路径。目标版本包含待更新 supervisor 时，先用 `git show <目标SHA>:scripts/prod_tunnel.py` 提取到本机临时文件，再用同一独立 Python 执行该临时文件的 `--ready`；这一步不切 live checkout，检查完成后移除临时文件。常规部署须两项均通过后才允许停止服务和切换版本。旧版仅识别有线、隧道已停时见[仅修复守护脚本](#tunnel-ipv6-路径与-supervisor)；目标版本未跟踪该脚本时保留已安装版本，不用未提交文件覆盖。脚本核对显式传输协议、IPv6、受管 metrics 地址和 Mini 的有线或 Wi-Fi 网卡路由；失败先恢复出口，不继续部署。当前路径与依赖以生产舰队的「源站与隧道」为准。
 
-以下为 Mini 版本更新顺序，由 Air SSH 发起。首次升级到 DSH 0.4.0-rc.2 时，先按[Node 运行时升级](#node-运行时升级)完成准备，将启动路径和自启定义的切换纳入同一次停机窗口。
+以下为 Mini 官网 IM 与前端更新顺序，由 Air SSH 发起。首次升级到 DSH 0.4.0-rc.2 时，先按[Node 运行时升级](#node-运行时升级)完成准备，将启动路径和自启定义的切换纳入同一次停机窗口。
 
-下面的常规流程仅适用于受管服务已使用目标 Node 的环境。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点。准备阶段只 fetch，不切开发主仓。更新时先停 Gateway 与 IM，再切生产 checkout 并构建，不能在 live checkout 上边运行边覆盖产物。Tunnel 已有独立 Python，普通代码更新无需重启它。
+下面的常规流程仅适用于受管服务已使用目标 Node 的环境。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点。准备阶段只 fetch，不切开发主仓。更新时先停 IM（若本次仅源码直出热修 Mini Gateway 再停源码 Gateway；常规 Release 升级时 Mini 无头托管 Gateway 保持运行或待官网清单切换后在 IM「节点」页一键更新），切 `prod-main` 并构建，不能在 live checkout 上边运行边覆盖产物。前端构建前备份旧 `src/IM/frontend/dist` 并通过 `IM_PREVIOUS_FRONTEND_DIST_DIR` 传入，确保已打开页面平滑加载旧分块。Tunnel 已有独立 Python，普通代码更新无需重启它。
 
 ```bash
-ssh mini 'git -C ~/Repos/nano-multiagent fetch origin'
+ssh mini 'git -C ~/Repos/nano-multiagent fetch origin --tags'
 # 以下在 Mini 执行，target 是本次已审查并授权的完整 SHA。
 set -e
 : "${target:?set the reviewed deployment SHA}"
+: "${prev_dist_dir:?set path to copied previous frontend dist}"
 prod_worktree="$HOME/.nanoassistant/prod-main/nano-multiagent"
 node_bin="$HOME/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/bin"
 export PATH="$node_bin:$PATH"
@@ -68,22 +69,29 @@ test -z "$(git -C "$prod_worktree" status --porcelain)" || exit 1
 if git -C "$prod_worktree" symbolic-ref -q HEAD; then exit 1; fi
 cd "$prod_worktree"
 previous_sha=$(git rev-parse HEAD)
-node apps/node/lib/cli.js stop --config ~/.nanoassistant/config.yaml
 launchctl bootout "gui/$(id -u)/io.github.mrchen116.nano-multiagent.public-im"
 git checkout --detach "$target"
 pnpm install --frozen-lockfile && pnpm build
-npm --prefix src/IM/frontend ci && npm --prefix src/IM/frontend run build
+npm --prefix src/IM/frontend ci && IM_PREVIOUS_FRONTEND_DIST_DIR="$prev_dist_dir" npm --prefix src/IM/frontend run build
+# 若本次升级已发布 Release，在此按「官网安装入口验收」原子切换 ~/.nanoassistant/node-release。
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.mrchen116.nano-multiagent.public-im.plist
 for attempt in $(seq 1 60); do
   if curl --noproxy '*' -fsS http://127.0.0.1:8011/health >/dev/null; then break; fi
   if [ "$attempt" = 60 ]; then exit 1; fi
   sleep 1
 done
-# 再核对 live cwd；失败按 previous_sha 和备份恢复，不启动 Gateway。
-node apps/node/lib/cli.js start --config ~/.nanoassistant/config.yaml
+# 再核对 live cwd 与官网资源；失败按 previous_sha 和备份恢复。
 ```
 
 前端或其依赖变更必须重建 `src/IM/frontend/dist`，它是未入仓的产物。记录本次 build 的资源文件名，随后确认官网 HTML 引用这些资源且请求成功；仅 pull 不等于官网前端更新。
+
+### Mini 无头托管节点更新
+
+Mini Gateway（`mac-mini`）已运行在官网无头托管目录 `~/.nanoassistant/releases/<sha256>`（`release.kind: managed`），复用 `~/.nanoassistant/config.yaml`、原 `node_id=mac-mini`、owner、设备密钥、`.dsh-runtime`、工作区与生产舰队记录的固定 Node 运行时（见[Node 运行时](../../../../docs/operations/prod-fleet.md#node-运行时)），并在 `~/.nanoassistant/tooling` 预装私有 `pnpm@11.7.0` 供自动更新器使用。
+
+- **日常正式发版升级**：完成 Mini 官网 IM 更新与四份清单切换后，在 IM 页面「设置 → 节点」找到 `mac-mini` 点击更新（由节点内 `NodeUpdater` 通过配置的 `HTTP_PROXY` 拉取官网 `manifest.json` 指定的 `nano-node.tgz`、校验 SHA-256、安装依赖并平滑切换重启）。
+- **重装或从源码回迁到无头托管**：停掉旧 Gateway 后，从 `https://im.nanoim.win/install/manifest.json` 校验并下载 `nano-node.tgz` 安装到 `~/.nanoassistant/releases/<sha256>`（写入 `.release-manifest.json` 与 `.installed`，确保 `~/.nanoassistant/tooling/node_modules/pnpm/bin/pnpm.cjs` 存在），再用固定 Node 执行 `"$node_bin/node" "$HOME/.nanoassistant/releases/<sha256>/apps/node/lib/cli.js" start --config ~/.nanoassistant/config.yaml` 重建 LaunchAgent。
+- **仅用户显式要求未发版源码直出时**：才临时从 `prod-main` 启动源码 Gateway，并在后续恢复到最新官网托管版。
 
 ## Node 运行时升级
 
@@ -92,7 +100,7 @@ node apps/node/lib/cli.js start --config ~/.nanoassistant/config.yaml
 1. 从 Node 官方下载指定平台发行包和 SHA256 清单，校验后安装到Mini 的固定版本目录；保留旧运行时用于恢复。用新 Node 安装锁定依赖并构建，先完成候选版本验证。
 2. 记录并备份Mini config、Gateway plist/state，以及 Mini 的 IM launcher/plist、持久 signing key 和安装清单；涉及数据库时使用一致快照。备份放本机权限受限目录，不输出秘密。
 3. 按原 Gateway 的生命周期入口 stop 后，仅在 `gateway.environment.PATH` 前置新 Node 的 `bin`，保留其他配置。Mini 的既有 IM launcher 改用新 Node 绝对路径，并前置同一 PATH；保留原公网参数、数据库、附件和密钥。
-4. 按 IM → Gateway 顺序切换。在 Mini 用新 Node 的绝对路径执行其生产 checkout 的 `apps/node/lib/cli.js restart --config …`，让生命周期入口重建自启定义；不要只改 Homebrew 软链接。
+4. 按 IM → Gateway 顺序切换。在 Mini 用新 Node 的绝对路径执行当前激活托管包（`~/.nanoassistant/releases/<sha256>/apps/node/lib/cli.js`）的 `restart --config ~/.nanoassistant/config.yaml`，让生命周期入口重建自启定义；不要只改 Homebrew 软链接。
 5. 核对Mini Gateway plist、state 和 live executable，确认各 DSH 子进程也使用新运行时；核对 IM live executable 与 Brotli 补丁。完成下文公网检查、30 秒 Tunnel 采样及两节点 ready/连接检查；模型兼容性复用候选版本的隔离验证，不例行向生产聊天发探针。安装清单和身份保持原值。
 Air 的 Desktop 发行包包含 Node。核对运行中 Gateway 和 DSH 的可执行文件与 Desktop 激活版本、运行时目录的实际解析结果。
 
@@ -141,7 +149,7 @@ launchctl kickstart -k "gui/$(id -u)/io.github.mrchen116.nano-multiagent.public-
 
 supervisor 或恢复机制变更的恢复演练优先在隔离环境完成；生产部署不自动暂停或结束健康的 Tunnel 子进程。确需生产演练时，按[生产验证边界](#生产验证范围与停止条件)取得明确授权并限定窗口与次数，再验证 supervisor 自动替换不健康进程及退出后重建；演练应在上面的最终连续采样命令之前完成。出口、协议、cloudflared 版本变更及 Tunnel 故障恢复的采样要求见 [Tunnel 验收分级](../../../../docs/operations/prod-fleet.md#tunnel-验收分级)。清理自己的临时 connector 后开始验收，并复核双 Gateway 心跳。故障恢复时间包含每 5 秒的检查、30 秒不健康判定、最多 10 秒的终止等待与重新握手，不能把 30 秒当作可用性承诺。
 
-顺序：IM 健康 → 需要更新的 LLM 代理 → 受影响 Gateway。Mini 源码 Gateway 使用其根配置及 CLI。Air 完成交接后由 Desktop「电脑」页启停，配置位置见生产拓扑。
+顺序：IM 健康与官网清单生效 → 需要更新的 LLM 代理 → 受影响 Gateway。Mini 无头托管 Gateway 使用 `~/.nanoassistant/config.yaml`（常规发版经官网一键更新）。Air 由 Desktop 托管，配置位置见生产拓扑。
 
 - 修改 Gateway config 必须先 stop，避免运行态回写覆盖；稳定环境写入 `gateway.environment`。保留节点身份、设备密钥、已绑定的机器运行凭据；不把人类账号密码写回 config 作为常规恢复方式。
 - Mini Gateway 的 IM URL 是 Mini loopback；MacBook Air Gateway 使用官网 HTTPS URL，具体值见拓扑文档。人类登录 token 与 Gateway 运行凭据不可互换。
@@ -159,7 +167,7 @@ supervisor 或恢复机制变更的恢复演练优先在隔离环境完成；生
 
 ### 固定生产 worktree
 
-Mini 使用固定生产 checkout，按上文「更新 Mini 代码和前端」切换并构建。保留旧 SHA 及一致快照以备恢复。Air 的旧源码 checkout 在交接期间作回退点；先核对运行进程、DSH profile 依赖、回退期限与保护标记，再按托管 worktree 规则决定是否回收。
+Mini 官网 IM 使用固定生产 checkout `prod-main`，按上文「更新 Mini 代码和前端」切换并构建；Mini Gateway 改用官网无头托管目录 `~/.nanoassistant/releases/<sha256>`。保留旧 SHA 及一致快照以备恢复。Air 的旧源码 checkout 在交接期间作回退点；先核对运行进程、DSH profile 依赖、回退期限与保护标记，再按托管 worktree 规则决定是否回收。
 
 ### Air 从源码节点迁移到 Desktop
 
@@ -169,7 +177,7 @@ Mini 使用固定生产 checkout，按上文「更新 Mini 代码和前端」切
 4. 从 Desktop 核对「检测到当前账号的本机节点」与原节点名称，再选择「接管并进入工作台」。如出现新建绑定或整机转移，返回检查 origin、登录账号与配置。核对单个 Gateway 来自激活包、DSH ready、IM online、原身份与工作区、Desktop 登录项及原启动项退役。只读验收即可。
 5. 失败时先停止 Desktop 对该节点的监督与 Gateway，保留失败现场，确认退出后按原配置、工作区、凭据及一致状态恢复旧 checkout；核对原启动项、心跳和单实例。首次验收后保留受保护的回退点。
 
-日常更新时，用生产 IM 的 Mac 清单核对目标版本及源码，Desktop 个人菜单「检查更新」应用新版。若显示需要更新客户端，在应用内下载并校验 DMG，替换 Applications 中的应用后重开。更新过程中保留节点身份和工作区，按第 4 步核对实际运行版本。正式升级时，Air 跟随官网同版清单中的 Mac Desktop 版本。
+日常更新时，先确认生产官网的 Mac 清单已切换到目标版本及源码，然后在 Desktop「设置 → 通用与桌面」点击「检查更新」（或顶栏新版提示）。同协议版本直接热更新内置运行时与页面；涉及 `shell_protocol` 升级需要更新桌面客户端时，直接在页内点「下载并升级客户端」→ 下载校验完成后点「立即更新并重启」，由 Desktop 自动挂载校验 DMG、替换 `/Applications/Crewden.app` 并重启，无需手工拖拽安装。更新过程中保留节点身份和工作区，重启后核对 `/Applications/Crewden.app` 版本、受管 Gateway 版本/PID 与节点在线。正式升级时，Air 跟随官网同版清单中的 Mac Desktop 版本。
 
 ## 官网安装入口验收
 
@@ -191,7 +199,7 @@ python3 .agents/skills/prod-fleet-deploy/scripts/check-install-versions.py \
 2. 官网 HTTPS 首页返回 200，TLS 验证开启；不使用 `curl -k`。HTTP 首页、带 query 的路径及假凭据登录 POST 返回到同主机 HTTPS 的 308，路径/query 保留。HTTP POST 不应返回应用登录结果。
 3. 官网实际静态资源属于本次 build；从真实浏览器只读检查受影响页面加载、既有历史展示和实时连接，使用现有真实账号及会话。附件/聊天功能复用隔离验收证据，不重新发送消息、上传附件、生成卡片或执行采用操作；生产写入式验证按[明确范围与停止条件](#生产验证范围与停止条件)处理。不得拿隔离环境结果充当生产版本或连接证据。
 4. 经官网认证读取 `/im/v1/me`、`/im/v1/nodes`：两生产节点均 online、心跳新鲜，owner 与 config 中真人 UUID 对齐。取人类有效会话用于这些 API，不使用机器凭据冒充用户；不打印 token，不在命令历史中拼接真实密码。
-5. Mini 核对源码 Gateway 的 LaunchAgent、live process 与 state；Air 核对 Desktop 登录项、激活版本、受管 Gateway 与 state，日志无持续认证/owner/重连错误。受影响代理和既有外部通道健康；本地 200 但官网/Tunnel 失败，不能报告部署成功。
+5. Mini 核对无头托管 Gateway（`release.kind: managed`）的 LaunchAgent、发行版本、live process 与 state；Air 核对 Desktop 登录项、应用版本、激活版本、受管 Gateway 与 state，日志无持续认证/owner/重连错误。受影响代理和既有外部通道健康；本地 200 但官网/Tunnel 失败，不能报告部署成功。
 6. 保留数据、附件、签名密钥、设备身份、成员准入；发现漂移先核实，普通更新不隐含迁移授权。验证完成后再清理旧生产 worktree。
 7. 完成本节验收后执行[备份轮转](#备份轮转)，记录保留的 2 次部署、迁移前快照及清理结果。
 
@@ -214,7 +222,7 @@ curl --proxy http://127.0.0.1:7890 --noproxy '' --max-time 15 -sS -D - -o /dev/n
 |---|---|
 | 只重启 IM | 复用 public-im LaunchAgent，验证 loopback、官网与双节点重连；无需例行重新 bind |
 | 只重建前端 | Mini 构建 dist，从官网核对资源和实际页面；通常无需重启 IM |
-| 只更新某一 Gateway | Mini 按源码 SHA；Air 交接后从 Desktop 更新，核对发行版本、state、官网节点在线及受影响入口 |
+| 只更新某一 Gateway | 常规发版走官网托管更新（Mini 在 IM「节点」页一键更新，Air 在 Desktop「通用与桌面」点检查更新）；仅显式要求未发版热修时才在 Mini 用源码 SHA 直出；核对发行版本、state、官网节点在线及受影响入口 |
 | 只更新 LLM 代理 | 核实该机真实管理方式与 base_url，保留配置；验证健康及受影响 Gateway 调用 |
 | 改 Gateway config | stop → 编辑 → start/restart；节点身份/owner/设备密钥与通道归属保持 |
 | 修改公网路由/HTTPS | 核对现有账号、hostname、源站及规则，限定授权范围；验证公网 HTTP/HTTPS 与 WS |
