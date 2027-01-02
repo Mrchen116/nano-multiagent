@@ -119,7 +119,28 @@ it.each(['beforePersist','afterPersist','afterRotation'] as const)('recovers a S
     expect(f.cliMainRuntime.exportHandoffSummary).not.toHaveBeenCalled();
     expect(f.handoffStore.save).not.toHaveBeenCalled();
     expect(f.handoffStore.consume).toHaveBeenCalledWith('a', 'chat');
-    expect(f.hostScheduler.rebindAgentSessions).toHaveBeenCalledWith('a', target);
+    expect(f.hostScheduler.rebindAgentSessions).toHaveBeenCalledWith('a', target, 'old');
+  } finally { await f.close(); }
+});
+
+it('replays /new-retained reset session rebinds after an interrupted SingleThread rotation', async () => {
+  const f = await fixture('single_thread', false, 'claude');
+  try {
+    // Simulate `/new` before runtime switch: `old` is moved to history:old while keeping binding.conversationId='chat'.
+    const oldBinding = f.store.bindingFor('a', 'chat')!;
+    f.store.reset(oldBinding, { ...oldBinding, sessionId: 'current' }, 'cmd-new');
+    expect(f.store.bindingFor('a', 'chat')?.sessionId).toBe('current');
+    f.interruptAt('afterRotation');
+    await expect(f.service.operations.handle('apply', f.intent)).rejects.toThrow('afterRotation');
+    const pending = f.service.operations.pending()[0]!;
+    const target = pending.switch!.bindings[0]!.newSessionId;
+    expect(pending.switch!.bindings[0]!.retiredResetSessionIds).toEqual(['old']);
+    f.hostScheduler.rebindAgentSessions.mockClear();
+    await f.restart();
+    await f.service.operations.recover();
+    expect(f.service.operations.status('op').status).toBe('applied');
+    expect(f.hostScheduler.rebindAgentSessions).toHaveBeenCalledWith('a', target, 'current');
+    expect(f.hostScheduler.rebindAgentSessions).toHaveBeenCalledWith('a', target, 'old');
   } finally { await f.close(); }
 });
 

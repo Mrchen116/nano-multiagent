@@ -608,6 +608,14 @@ export class NodeStore {
     });
   }
 
+  private retainedResetSessionIds(agentId: string, conversationId: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT session_id FROM sessions WHERE agent_id=? AND conversation_id LIKE 'history:%' AND json_extract(binding,'$.conversationId')=?")
+        .all(agentId, conversationId) as { session_id: string }[]
+    ).map(row => row.session_id);
+  }
+
   /** Allocate the destination roots once while the original runtime and identity are authoritative. */
   freezeRuntimeSwitch(previous: AgentConfiguration, toRuntime: MainAgentRuntime, operationId: string, prior?: RuntimeSwitch): RuntimeSwitch {
     const { agentId, personal } = previous;
@@ -618,10 +626,25 @@ export class NodeStore {
       bindings: [],
     };
     // A failed persist releases admissions. Only after a fresh safety check may we include additional chats.
-    const known = new Set(plan.bindings.map(binding => binding.conversationId));
+    const existing = plan.bindings.map(binding => {
+      const merged = Array.from(new Set([...(binding.retiredResetSessionIds ?? []), ...this.retainedResetSessionIds(agentId, binding.conversationId)]));
+      return merged.length > 0 ? { ...binding, retiredResetSessionIds: merged } : binding;
+    });
+    const known = new Set(existing.map(binding => binding.conversationId));
     const added = this.activeBindings(agentId).filter(binding => !known.has(binding.conversationId));
-    return { ...plan, bindings: [...plan.bindings, ...added.map(({ sessionId, conversationId, ownerId }) =>
-      ({ oldSessionId: sessionId, newSessionId: randomUUID(), conversationId, ownerId }))] };
+    return {
+      ...plan,
+      bindings: [
+        ...existing,
+        ...added.map(({ sessionId, conversationId, ownerId }) => {
+          const resetIds = this.retainedResetSessionIds(agentId, conversationId);
+          return {
+            oldSessionId: sessionId, newSessionId: randomUUID(), conversationId, ownerId,
+            ...(resetIds.length > 0 ? { retiredResetSessionIds: resetIds } : {}),
+          };
+        }),
+      ],
+    };
   }
 
   /** Refuse to reuse a prepared switch for another generation or a different set of chats. */
@@ -704,9 +727,9 @@ export class NodeStore {
       const identity = plan?.personal;
       const trusted = plan && current && this.matchesSwitchIdentity(plan, current);
       const entries = typeof rotation === 'function'
-        ? this.activeBindings(agentId).map(({sessionId, conversationId}) => ({ oldSessionId: sessionId, newSessionId: rotation(), conversationId }))
+        ? this.activeBindings(agentId).map(({sessionId, conversationId}) => ({ oldSessionId: sessionId, newSessionId: rotation(), conversationId, retiredResetSessionIds: undefined as string[] | undefined }))
         : rotation.switch.bindings;
-      return entries.map(({oldSessionId, newSessionId, conversationId}) => {
+      return entries.map(({oldSessionId, newSessionId, conversationId, retiredResetSessionIds: frozenResetIds}) => {
         const stored = this.bindingForSession(oldSessionId);
         const retired = `history:${oldSessionId}`;
         if (!stored || stored.agentId !== agentId || stored.ownerId !== this.ownerId || stored.sessionId !== oldSessionId ||
@@ -724,16 +747,15 @@ export class NodeStore {
                 link.pa_binding_id !== (identity?.bindingId ?? null) || link.pa_binding_epoch !== (identity?.epoch ?? null))))
             throw new Error('Runtime switch destination changed');
           newBinding.revision = actual.revision;
+          if (frozenResetIds?.length) retiredResetSessionIds.push(...frozenResetIds);
         } else {
           this.db.prepare('UPDATE sessions SET conversation_id=?,binding=? WHERE session_id=?')
             .run(retired, JSON.stringify({ ...oldBinding, conversationId: retired }), oldSessionId);
           // Also retire `/new`-reset sessions that still retained this conversationId for old-engine schedules.
-          const retainedResets = (
-            this.db
-              .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id LIKE 'history:%' AND json_extract(binding,'$.conversationId')=?")
-              .all(agentId, conversationId) as { binding: string }[]
-          ).map(row => JSON.parse(row.binding) as SessionBinding);
-          for (const resetBinding of retainedResets) {
+          const resetIds = Array.from(new Set([...(frozenResetIds ?? []), ...this.retainedResetSessionIds(agentId, conversationId)]));
+          for (const resetSessionId of resetIds) {
+            const resetBinding = this.bindingForSession(resetSessionId);
+            if (!resetBinding || resetBinding.agentId !== agentId) continue;
             const retiredReset: SessionBinding = {
               ...resetBinding,
               conversationId: `history:${resetBinding.sessionId}`,
