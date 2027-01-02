@@ -110,7 +110,6 @@ export async function reapTestProcesses(options: ReapTestProcessesOptions): Prom
 
   // Protect the test runner itself, its full ancestor chain, PID 1, and all of their process groups.
   const protectedPids = new Set<number>([0, 1, selfPid]);
-  if (isValidTargetPid(process.ppid)) protectedPids.add(process.ppid);
   const protectedPgids = new Set<number>([0, 1]);
   let cursor: number | undefined = selfPid;
   for (let depth = 0; cursor !== undefined && depth < 64; depth += 1) {
@@ -124,6 +123,7 @@ export async function reapTestProcesses(options: ReapTestProcessesOptions): Prom
     }
     cursor = row.ppid;
   }
+  if (isValidTargetPid(process.ppid)) protectedPids.add(process.ppid);
 
   const owned = new Set<number>();
   for (const pid of seedPids) {
