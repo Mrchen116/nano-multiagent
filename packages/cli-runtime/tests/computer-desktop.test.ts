@@ -75,7 +75,7 @@ beforeEach(() => {
   vi.mocked(openMcp).mockResolvedValue({ call, callStructured: structured, close } as Awaited<
     ReturnType<typeof openMcp>
   >);
-  backend = new DesktopBackend();
+  backend = new DesktopBackend(undefined, { platform: 'darwin' });
 });
 async function run(action: string, input: Record<string, unknown> = {}) {
   return (await backend.prepare(action, input, signal)).run(signal);

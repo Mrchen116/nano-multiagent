@@ -1,4 +1,4 @@
-use super::{LocalAdminCommand, LocalAdminResult};
+use super::{strip_windows_verbatim_prefix, LocalAdminCommand, LocalAdminResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -8,8 +8,25 @@ use std::sync::{LazyLock, Mutex};
 // the workspace lock, including supervisor, tray and background starts.
 static STOPPED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn normalize_windows_key(raw: &str) -> PathBuf {
+    let stripped = strip_windows_verbatim_prefix(raw);
+    PathBuf::from(stripped.replace('/', r"\").to_lowercase())
+}
+
+fn receipt_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        normalize_windows_key(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
+
 pub(crate) fn forget(path: &Path) {
-    STOPPED.lock().unwrap().remove(path);
+    STOPPED.lock().unwrap().remove(&receipt_key(path));
 }
 
 pub(super) fn before_command(path: &Path, command: LocalAdminCommand, action: Option<&str>) {
@@ -23,12 +40,12 @@ pub(super) fn before_command(path: &Path, command: LocalAdminCommand, action: Op
 
 pub(super) fn after_stop(path: &Path, result: &LocalAdminResult) {
     if result.ok && result.body["running"] == false {
-        STOPPED.lock().unwrap().insert(path.to_owned());
+        STOPPED.lock().unwrap().insert(receipt_key(path));
     }
 }
 
 pub(crate) fn confirmed(path: &Path) -> bool {
-    STOPPED.lock().unwrap().contains(path)
+    STOPPED.lock().unwrap().contains(&receipt_key(path))
 }
 
 #[cfg(test)]
@@ -58,5 +75,26 @@ mod tests {
         result.body = json!({"running": true});
         after_stop(path, &result);
         assert!(!confirmed(path));
+    }
+
+    #[test]
+    fn windows_receipt_keys_normalize_case_separators_and_verbatim_prefixes() {
+        let expected = normalize_windows_key(r"C:\Users\Alice\Solo\config.yaml");
+        assert_eq!(
+            normalize_windows_key("c:/users/alice/solo/config.yaml"),
+            expected
+        );
+        assert_eq!(
+            normalize_windows_key(r"\\?\C:\Users\ALICE\Solo\config.yaml"),
+            expected
+        );
+        assert_eq!(
+            normalize_windows_key(r"\\?\UNC\Server\Share\config.yaml"),
+            normalize_windows_key(r"\\server\share\config.yaml")
+        );
+        assert_eq!(
+            normalize_windows_key(r"\\?\Unc\Server\Share\config.yaml"),
+            normalize_windows_key(r"\\server\share\config.yaml")
+        );
     }
 }

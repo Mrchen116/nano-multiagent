@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -115,8 +116,9 @@ def find_contract_wildcard_violations(source: str, language: str) -> list[int]:
 
 def test_generated_client_contracts_are_fresh_and_complete() -> None:
     """Generated Swift and Rust contracts match @nano/product-contracts without drift."""
+    pnpm = shutil.which("pnpm") or "pnpm"
     result = subprocess.run(
-        ["pnpm", "exec", "tsx", "scripts/generate-client-contracts.ts", "--check"],
+        [pnpm, "exec", "tsx", "scripts/generate-client-contracts.ts", "--check"],
         cwd=ROOT,
         capture_output=True,
         text=True,

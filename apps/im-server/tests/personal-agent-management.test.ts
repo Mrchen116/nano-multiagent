@@ -5,7 +5,7 @@ import { connectFixtureGateway } from './control-fixture.js';
 import { personalFixture } from './personal-fixture.js';
 import { writeSettingsSnapshot } from '../src/agent-settings.js';
 import { catalogReads } from '../src/catalog-reads.js';
-import { parsePartialAgentChanges } from '../src/personal-agent-management.js';
+import { managementNeedsApproval, parsePartialAgentChanges, sensitiveTools } from '../src/personal-agent-management.js';
 
 function insertManagedAgent(
   f: ReturnType<typeof personalFixture>,
@@ -591,4 +591,13 @@ it.each(['applied','rejected'] as const)('reconciles an accepted PA rename after
   expect(await call({action:'status',operation_ref:first.operation_ref})).toMatchObject({status:finalStatus});
   expect((await call(input)).status).toBe(finalStatus);
   expect(writes).toHaveLength(1);
+});
+
+it('requires owner approval when adding Windows shell tool pwsh to tool_allowlist', () => {
+  expect(sensitiveTools.has('pwsh')).toBe(true);
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'win-helper', scope: 'owner_only', tools: ['read'], features: {} });
+  const profile = f.db.prepare('SELECT * FROM agent_profiles WHERE agent_id=?').get('win-helper') as Parameters<typeof managementNeedsApproval>[0];
+  expect(managementNeedsApproval(profile, { tool_allowlist: ['read', 'pwsh'] })).toBe(true);
+  expect(managementNeedsApproval({ ...profile, tool_allowlist_json: JSON.stringify(['read', 'pwsh']) }, { tool_allowlist: ['read', 'pwsh'] })).toBe(false);
 });

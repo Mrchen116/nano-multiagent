@@ -342,6 +342,7 @@ else process.exit(99);
     const res = spawnSync(bash, ['--noprofile', '--norc', '-c', `
       export NANO_INSTALL_ROOT="$PWD/nano"
       fixture="$PWD"
+      uname() { case "$1" in -s) echo Linux;; -m) echo x86_64;; *) echo Linux;; esac; }
       curl() { node "$fixture/curl.cjs" "$@"; }
       npm() { return 99; }
       source ./install.sh

@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+pytest.importorskip("pwd")
+
 from scripts.mini_ios import observe as o
 
 

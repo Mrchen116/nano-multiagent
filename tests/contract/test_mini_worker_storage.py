@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
+pytest.importorskip("fcntl")
+
 from scripts.mini_ios import worker
 
 JOB = dict(nonce="b" * 32, sha="d" * 40, journey=False)

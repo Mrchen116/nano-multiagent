@@ -13,7 +13,7 @@ mod webview_cache;
 
 use crate::config::{append_host_log, sha256_hex, DesktopPaths, StoredSessionsFile};
 use crate::generated_desktop_local::LocalAdminCommand;
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) use archive::publish_seed_runtime;
 pub(crate) use archive::{
     extract_tar_gz, is_runtime_slot_healthy, run_bundle_layout, RuntimeArchive,

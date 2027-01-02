@@ -31,6 +31,7 @@ internal static class WindowsJobRunner {
 
     public static int Main(string[] args) {
         IntPtr hParent = IntPtr.Zero;
+        IntPtr hStartupJob = IntPtr.Zero;
         IntPtr hJob = IntPtr.Zero;
         IntPtr hChildProcess = IntPtr.Zero;
         IntPtr hChildThread = IntPtr.Zero;
@@ -76,8 +77,21 @@ internal static class WindowsJobRunner {
                 }
             }
 
-            // Create a non-inheritable Job Object with KILL_ON_JOB_CLOSE | BREAKAWAY_OK
-            // (matching Orca/Codex: normal tools/MCPs stay contained, while explicit detached GUI/installers may break away).
+            // Place the runner itself in a temporary startup Job Object BEFORE CreateProcess so the
+            // suspended child atomically inherits KILL_ON_JOB_CLOSE from birth. If taskkill /t /f kills
+            // this wrapper between CreateProcess and AssignProcessToJobObject(hJob, hChildProcess), the
+            // kernel closes hStartupJob and immediately reaps the suspended child instead of leaking its
+            // inherited stdio pipes.
+            hStartupJob = CreateJobObject(IntPtr.Zero, null);
+            Check(hStartupJob != IntPtr.Zero, "CreateJobObject(startup)");
+            var startupLimits = new ExtendedLimits();
+            startupLimits.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            Check(SetInformationJobObject(hStartupJob, 9, ref startupLimits, Marshal.SizeOf(startupLimits)), "SetInformationJobObject(startup)");
+            Check(AssignProcessToJobObject(hStartupJob, GetCurrentProcess()), "AssignProcessToJobObject(startup)");
+
+            // Create the child-only Job Object (nested under hStartupJob on Windows 8+) with
+            // KILL_ON_JOB_CLOSE | BREAKAWAY_OK so TerminateAndDrainJob can drain the child tree
+            // without prematurely terminating this wrapper process.
             hJob = CreateJobObject(IntPtr.Zero, null);
             Check(hJob != IntPtr.Zero, "CreateJobObject");
 
@@ -118,12 +132,25 @@ internal static class WindowsJobRunner {
             hChildProcess = pi.Process;
             hChildThread = pi.Thread;
 
-            // Attach the suspended process to the Job BEFORE executing its first instruction.
+            // Attach the suspended process to the child-only Job BEFORE resuming its first instruction,
+            // then disarm hStartupJob explicitly so a failed disarm reports a diagnosable Win32 error
+            // before finally closes the startup handle (which would otherwise kill both processes silently).
             if (!AssignProcessToJobObject(hJob, hChildProcess)) {
                 int assignErr = Marshal.GetLastWin32Error();
                 TerminateProcess(hChildProcess, 1);
                 throw new Win32Exception(assignErr, "AssignProcessToJobObject failed");
             }
+            var releaseStartup = new ExtendedLimits();
+            releaseStartup.Basic.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            if (!SetInformationJobObject(hStartupJob, 9, ref releaseStartup, Marshal.SizeOf(releaseStartup))) {
+                int releaseErr = Marshal.GetLastWin32Error();
+                TerminateAndDrainJob(hJob, 1, JOB_DRAIN_TIMEOUT_MS);
+                throw new Win32Exception(
+                    releaseErr,
+                    "SetInformationJobObject(release startup) failed (Win32 error " + releaseErr + ")");
+            }
+            CloseHandle(hStartupJob);
+            hStartupJob = IntPtr.Zero;
 
             if (ResumeThread(hChildThread) == UInt32.MaxValue) {
                 int resumeErr = Marshal.GetLastWin32Error();
@@ -167,17 +194,22 @@ internal static class WindowsJobRunner {
                 return 1;
             }
         } catch (Exception ex) {
+            int failCode = Fail(ex.Message);
             if (hJob != IntPtr.Zero) {
                 TerminateAndDrainJob(hJob, 1, JOB_DRAIN_TIMEOUT_MS);
             } else if (hChildProcess != IntPtr.Zero) {
                 TerminateProcess(hChildProcess, 1);
             }
-            return Fail(ex.Message);
+            if (hStartupJob != IntPtr.Zero) {
+                ReleaseJob(hStartupJob);
+            }
+            return failCode;
         } finally {
             if (hChildThread != IntPtr.Zero) CloseHandle(hChildThread);
             if (hChildProcess != IntPtr.Zero) CloseHandle(hChildProcess);
             if (hParent != IntPtr.Zero) CloseHandle(hParent);
             if (hJob != IntPtr.Zero) CloseHandle(hJob);
+            if (hStartupJob != IntPtr.Zero) CloseHandle(hStartupJob);
         }
     }
 

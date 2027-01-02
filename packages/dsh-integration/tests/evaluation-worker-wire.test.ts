@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
 const run = promisify(execFile);
+const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
 const root = new URL('../../../', import.meta.url);
 
 it.each([
@@ -28,7 +29,7 @@ it.each([
 ] as const)('round trips the %s Python client through its real stdio worker', async (name, request) => {
   const program = ['import sys, os', 'from pathlib import Path', 'sys.path.insert(0, sys.argv[1])',
     'import run', ...request, 'print("done")'].join('\n');
-  const result = await run('python3', ['-c', program, 'evals/' + name], { cwd: root, timeout: 45_000 });
+  const result = await run(pythonBin, ['-c', program, 'evals/' + name], { cwd: root, timeout: 45_000 });
   expect(result.stdout.trim()).toBe('done');
 }, 50_000);
 
@@ -63,7 +64,7 @@ it.each(['stalled', 'exit-on-close'])('bounds a partial reply and reaps the work
     });
     setInterval(()=>{},1000);
   `;
-  const result = await run('python3', ['-c', program, worker], { cwd: root, timeout: 30_000 });
+  const result = await run(pythonBin, ['-c', program, worker], { cwd: root, timeout: 30_000 });
   const {pid, child} = JSON.parse(result.stdout);
   for (const id of [pid, child]) await expect.poll(() => {
     try { process.kill(id, 0); return 'live'; }

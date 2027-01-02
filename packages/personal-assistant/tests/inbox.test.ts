@@ -374,7 +374,8 @@ it('does not treat a legacy node-admission sent receipt as model delivery', () =
     const db = new DatabaseSync(path);
     db.exec("UPDATE relay_receipts SET status='sent',confirmed=1;");
     db.close();
-    const migrate = () => execFileSync('python3',['scripts/migrate_model_delivery_receipts.py','apply','--kind','inbox','--database',path,'--writers-stopped']);
+    const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+    const migrate = () => execFileSync(pythonBin,['scripts/migrate_model_delivery_receipts.py','apply','--kind','inbox','--database',path,'--writers-stopped']);
     migrate();
     store = new InboxStore(path);
     expect(store.pendingRelays().map(row=>row.status)).toEqual(['accepted']);

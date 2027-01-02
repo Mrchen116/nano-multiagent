@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+pytest.importorskip("fcntl")
+
 from scripts.mini_ios import admission, budget, controller, worker
 
 

@@ -207,7 +207,9 @@ def rel(path: Path) -> str:
 
 @pytest.mark.parametrize("name", ROLE_COLORSETS)
 def test_role_colorsets_are_never_deep_purple(name: str) -> None:
-    contents = json.loads((ASSETS / f"{name}.colorset/Contents.json").read_text())
+    contents = json.loads(
+        (ASSETS / f"{name}.colorset/Contents.json").read_text(encoding="utf-8")
+    )
     appearances = colorset_appearances(contents)
     assert {label for label, _ in appearances} >= {"any", "dark"}, (
         f"{name} needs light and dark values"
@@ -219,7 +221,9 @@ def test_role_colorsets_are_never_deep_purple(name: str) -> None:
 
 
 def test_toggle_on_is_low_saturation_in_every_appearance() -> None:
-    contents = json.loads((ASSETS / "ToggleOn.colorset/Contents.json").read_text())
+    contents = json.loads(
+        (ASSETS / "ToggleOn.colorset/Contents.json").read_text(encoding="utf-8")
+    )
     for label, rgba in colorset_appearances(contents):
         assert saturation(rgba) <= TOGGLE_MAX_SATURATION, (
             f"ToggleOn ({label}) saturation {saturation(rgba):.2f}"
@@ -230,7 +234,7 @@ def test_selected_tab_icons_use_ink_not_deep_purple() -> None:
     svgs = sorted(ASSETS.glob("Tab*Selected.imageset/*.svg"))
     assert svgs, "selected tab icons missing"
     for svg in svgs:
-        for color in svg_colors(svg.read_text()):
+        for color in svg_colors(svg.read_text(encoding="utf-8")):
             assert not is_deep_purple(parse_hex(color)), (
                 f"{svg.name} uses deep purple {color}; see {PRINCIPLES}"
             )
@@ -240,7 +244,7 @@ def test_no_raw_purple_in_settings_agents_and_shared_ui() -> None:
     offenders = [
         f"{rel(p)}:{line}"
         for p in swift_files(*PURPLE_FREE_DIRS)
-        for line in raw_purple_uses(p.read_text())
+        for line in raw_purple_uses(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, (
         f"use NanoTheme semantic colours instead of .purple ({PRINCIPLES}): {offenders}"
@@ -251,7 +255,7 @@ def test_brand_token_is_only_defined_not_used_in_views() -> None:
     offenders = [
         rel(p)
         for p in swift_files()
-        if "NanoTheme.brand" in strip_swift_noise(p.read_text())
+        if "NanoTheme.brand" in strip_swift_noise(p.read_text(encoding="utf-8"))
     ]
     assert set(offenders) <= BRAND_TOKEN_ALLOWED, (
         f"NanoTheme.brand is for brand marks only: {offenders}"
@@ -262,7 +266,7 @@ def test_every_toggle_uses_toggle_on_tint() -> None:
     offenders = [
         f"{rel(p)}:{line}"
         for p in swift_files()
-        for line in untinted_toggles(p.read_text())
+        for line in untinted_toggles(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, (
         "every Toggle must use CrewdenToggleRow or its own `.tint(NanoTheme.toggleOn)` so the white "

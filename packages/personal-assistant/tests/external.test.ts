@@ -1,7 +1,7 @@
 import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
 import { expect, it, vi } from 'vitest';
 import { ExternalStore } from '../src/external-store.js';
-import { ExternalChannels } from '../src/external.js';
+import { assertSafeLocalOutboundPath, ExternalChannels } from '../src/external.js';
 import { NodeStore } from '../src/store.js';
 import type { RelayInput } from '@nano/product-contracts';
 import { InboxStore } from '../src/inbox.js';
@@ -564,4 +564,40 @@ it('resumes the original provider destination once with the exact approved text'
     expect(JSON.stringify(mirrored)).toContain(approved.content);
     expect(JSON.stringify(received)).toContain(approved.content);
   }finally{await external.stop();store.close();}
+});
+
+it('rejects Windows named pipes and reserved DOS device paths before staging outbound files', () => {
+  for (const blocked of [
+    '\\\\.\\pipe\\nano-test',
+    '//./COM1',
+    '\\/./pipe/nano-test',
+    '/\\.\\pipe\\nano-test',
+    '/\\?\\pipe\\nano-test',
+    '\\\\?\\pipe\\nano-test',
+    '\\\\?\\GLOBALROOT\\Device\\ConDrv',
+    '\\\\?\\Mailslot\\nano-test',
+    '\\\\localhost\\pipe\\nano-test',
+    '\\\\localhost\\\\pipe\\nano-test',
+    '\\\\127.0.0.1\\pipe\\nano-test',
+    '\\\\127.0.0.1///pipe/nano-test',
+    '//localhost/pipe/nano-test',
+    '\\\\?\\UNC\\localhost\\pipe\\nano-test',
+    '\\\\localhost\\mailslot\\nano-test',
+    'C:\\Users\\alice\\CON',
+    'C:\\Users\\alice\\con.txt',
+    'C:\\Users\\alice\\NUL:stream',
+    'C:\\Users\\alice\\aux .png',
+  ]) {
+    expect(() => assertSafeLocalOutboundPath(blocked, 'win32')).toThrow(/regular local file path/i);
+  }
+  for (const allowed of [
+    'C:\\Users\\alice\\report.pdf',
+    '\\\\?\\C:\\Users\\alice\\report.pdf',
+    '\\\\server\\share\\report.pdf',
+    '\\\\?\\UNC\\server\\share\\report.pdf',
+    'C:\\Users\\alice\\console.log',
+  ]) {
+    expect(assertSafeLocalOutboundPath(allowed, 'win32')).toBe(allowed);
+  }
+  expect(assertSafeLocalOutboundPath('/tmp/con.txt', 'linux')).toBe('/tmp/con.txt');
 });

@@ -10,6 +10,8 @@ import tomllib
 import httpx
 import pytest
 
+pytest.importorskip("fcntl")
+
 from scripts import e2e_preview_remote as preview
 
 

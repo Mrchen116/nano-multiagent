@@ -300,7 +300,8 @@ it.each(['interrupted','error','aborted'])('retains a migrated non-attention wak
   const input:RelayInput={agent_id:'a',conversation_id:'group',relay_task_id:'legacy',idempotency_key:'legacy',metadata:{conversation_type:'group',agent_receipt:true},message:{id:'legacy',content:'original',sender_type:'user',sender_user_id:'owner',attachments:[]}};
   inbox.acceptRelay(input,false);inbox.close();
   const db=new DatabaseSync(path);db.exec("UPDATE relay_receipts SET status='sent',confirmed=1");db.close();
-  execFileSync('python3',['scripts/migrate_model_delivery_receipts.py','apply','--kind','inbox','--database',path,'--writers-stopped']);
+  const pythonBin=process.platform==='win32'?'python':'python3';
+  execFileSync(pythonBin,['scripts/migrate_model_delivery_receipts.py','apply','--kind','inbox','--database',path,'--writers-stopped']);
   inbox=new InboxStore(path);store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const admitted=new Map<string,any>(),submitted:string[]=[];let delivered:string[]=[];let notify!:(method:string,args:any)=>void;
   const product=createGlobalAgent({store,inbox,agents:[testAgent('global')],
