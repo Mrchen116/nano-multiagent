@@ -131,7 +131,8 @@ struct ModelServiceContractsTests {
          "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[]}]}
         """#
         let usageStatus = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(withUsage.utf8))
-        var officialDraft = ModelServiceDraft(service: usageStatus.services[0], revision: usageStatus.revision, usageRevision: usageStatus.usage_revision)
+        var officialDraft = ModelServiceDraft(service: usageStatus.services[0], revision: usageStatus.revision)
+        officialDraft.bindSnapshot(usageStatus)
         officialDraft.models[0].editID("deepseek-flash", catalog: usageStatus.catalog[0])
         let officialBody = try #require(JSONSerialization.jsonObject(with: try JSONEncoder().encode(officialDraft.payload)) as? [String: Any])
         let officialModels = try #require(officialBody["models"] as? [[String: Any]])
