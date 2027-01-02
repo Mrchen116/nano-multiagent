@@ -5,6 +5,7 @@ import { interactiveTextProjection } from "./interactive-source.js";
 import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
 import { parseRegistrationMode } from "./auth-config.js";
+import { SQLITE_JOURNAL_SIZE_LIMIT_BYTES } from "./sqlite-maintenance.js";
 import type { RegistrationMode } from '@nano/product-contracts/im-identity-http';
 /** Open and migrate the center's business database without replacing its data.
  *
@@ -18,7 +19,11 @@ import type { RegistrationMode } from '@nano/product-contracts/im-identity-http'
 export function openDatabase(path: string, options: { soloMode?: boolean; registrationMode?: RegistrationMode } = {}): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+  // Set auto_vacuum=INCREMENTAL before journal_mode=WAL so new DBs initialize with auto_vacuum=2;
+  // existing auto_vacuum=0 DBs require a one-time offline VACUUM to switch modes.
+  db.exec(
+    `PRAGMA busy_timeout=5000; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=${SQLITE_JOURNAL_SIZE_LIMIT_BYTES};`,
+  );
   const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(r=>r.name));
   if (tables.has("task_graphs")) {
     const required: Record<string,string[]> = {task_graphs:["conversation_id"],conversations:["visibility","dissolved_at"],task_graph_mutation_receipts:["conversation_id"]};
@@ -399,6 +404,9 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
         ).run(nowSec);
         db.exec("DROP TABLE auth_oauth_exchanges; ALTER TABLE auth_oauth_exchanges_v2 RENAME TO auth_oauth_exchanges;");
       }
+    });
+    migrate("drop-retired-usage-tables-v1", () => {
+      db.exec("DROP TABLE IF EXISTS usage_metrics; DROP TABLE IF EXISTS usage_receipts;");
     });
     db.exec("COMMIT");
   } catch (error) {

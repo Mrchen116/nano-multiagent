@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { DatabaseSync } from 'node:sqlite';
+import { reclaimSqliteSpace } from './sqlite.js';
 import {
   decodeWorkEvent,
   resolveMaintenanceRuntime,
@@ -768,13 +769,27 @@ export class NodeWorkStore {
     let journalFloor = prevFloor;
     if (throughSeq > 0) {
       const cutoffIso = new Date(nowMs - journalRetainMs).toISOString();
-      // O(1) fast path: if the oldest acked row is missing, un-timestamped (e.g. work_redacted), or still fresh,
+      // O(1) fast path: if the oldest acked row is missing, non-redacted un-timestamped, or still fresh,
       // no contiguous prefix can be pruned so avoid scanning or parsing any further rows.
+      // Legacy `work_redacted` rows with NULL/empty `observed_at` at `seq <= throughSeq` are already
+      // acknowledged by IM and must not permanently deadlock journal pruning.
       const firstRow = this.db
-        .prepare('SELECT seq, observed_at FROM journal WHERE seq<=? ORDER BY seq ASC LIMIT 1')
-        .get(throughSeq) as { seq: number; observed_at: string | null } | undefined;
+        .prepare(
+          `SELECT seq, observed_at,
+             CASE WHEN (observed_at IS NULL OR observed_at='') AND json_valid(event)=1
+               THEN json_extract(event,'$.type')
+               ELSE NULL
+             END AS null_obs_type
+           FROM journal WHERE seq<=? ORDER BY seq ASC LIMIT 1`,
+        )
+        .get(throughSeq) as { seq: number; observed_at: string | null; null_obs_type: string | null } | undefined;
       let maxPrunable = 0;
-      if (firstRow && firstRow.observed_at && firstRow.observed_at <= cutoffIso) {
+      const firstRowPrunable = Boolean(
+        firstRow &&
+          ((firstRow.observed_at && firstRow.observed_at <= cutoffIso) ||
+            ((!firstRow.observed_at || firstRow.observed_at === '') && firstRow.null_obs_type === workRedactedType)),
+      );
+      if (firstRowPrunable) {
         let scanUpperSeq = throughSeq;
         if (options.maxJournalDeleteRows !== undefined && options.maxJournalDeleteRows > 0) {
           const capped = this.db
@@ -784,12 +799,22 @@ export class NodeWorkStore {
             scanUpperSeq = capped.seq;
           }
         }
-        // Only prune a contiguous prefix whose timestamps are older than cutoff (never leave holes).
+        // Only prune a contiguous prefix whose timestamps are older than cutoff (or acked legacy work_redacted);
+        // non-redacted rows without observed_at and corrupt JSON remain barriers without throwing.
         const barrier = this.db
           .prepare(
-            "SELECT seq FROM journal WHERE seq<=? AND (observed_at IS NULL OR observed_at='' OR observed_at>?) ORDER BY seq ASC LIMIT 1",
+            `SELECT seq FROM journal
+             WHERE seq<=?
+               AND (
+                 observed_at>?
+                 OR (
+                   (observed_at IS NULL OR observed_at='')
+                   AND COALESCE(CASE WHEN json_valid(event)=1 THEN json_extract(event,'$.type') END, '')!=?
+                 )
+               )
+             ORDER BY seq ASC LIMIT 1`,
           )
-          .get(scanUpperSeq, cutoffIso) as { seq: number } | undefined;
+          .get(scanUpperSeq, cutoffIso, workRedactedType) as { seq: number } | undefined;
         maxPrunable = barrier
           ? Number(
               (this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq<?').get(barrier.seq) as { s: number }).s,
@@ -811,6 +836,10 @@ export class NodeWorkStore {
           .prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=max(CAST(metadata.value AS INTEGER),CAST(excluded.value AS INTEGER))')
           .run('journal_floor', String(journalFloor));
       }
+    }
+
+    if (prunedTurns > 0 || prunedJournalRows > 0) {
+      reclaimSqliteSpace(this.db);
     }
 
     return { prunedTurns, prunedJournalRows, journalFloor };

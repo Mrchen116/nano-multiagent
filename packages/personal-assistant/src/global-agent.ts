@@ -1,6 +1,7 @@
 import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
+import { WORK_STORAGE_BOUNDS } from '@nano/product-contracts/work-payload-bounds';
 import type { ExternalChannels, ExternalDelivery } from './external.js';
 import { hasIndependentGuardrail, isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
@@ -46,6 +47,57 @@ type PublicationPosition = {turn?: number; seq?: number; threadRoot?:string};
 const callPosition = (event: RuntimeEvent | undefined): PublicationPosition | undefined => event && {
   seq: event.seq, turn: typeof event.data.turn === 'number' ? event.data.turn : undefined,
 };
+
+/** Maximum age for an unsourced `sending`/`unknown` publication to hold back `runtime_events` pruning. */
+export const UNSOURCED_PUBLICATION_PRUNE_HORIZON_MS = WORK_STORAGE_BOUNDS.nodeJournalRetainMs;
+
+function parseEventWallClockMs(time: unknown): number | null {
+  if (typeof time === 'string') {
+    const parsed = Date.parse(time);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof time === 'number' && Number.isFinite(time)) {
+    if (time >= 1_000_000_000_000) return time;
+    if (time >= 1_000_000_000) return time * 1000;
+  }
+  return null;
+}
+
+/**
+ * Determine whether any unsourced pending publication still requires protecting its `tool/call` row
+ * in `runtime_events`. Ancient abandoned `unknown` publications, or ones whose `tool/call` is no
+ * longer present in `runtime_events`, must not deadlock `pruneGlobalRuntimeEvents` forever.
+ */
+export function resolveUnsourcedPublicationPruneGuard(
+  sessionId: string,
+  pendingPublications: readonly { id: string; state: string; source: string | null; updated_at: number | null }[],
+  lookupToolCall: (callId: string) => RuntimeEvent | undefined,
+  checkpointThroughSeq: number,
+  nowMs: number,
+  horizonMs = UNSOURCED_PUBLICATION_PRUNE_HORIZON_MS,
+): false | { protectedBeforeSeq: number } {
+  let minProtectedSeq = Infinity;
+  for (const pub of pendingPublications) {
+    if (pub.source !== null) continue;
+    const callId = pub.id.slice(sessionId.length + 1);
+    const call = lookupToolCall(callId);
+    if (!call) continue;
+    const referenceMs =
+      typeof pub.updated_at === 'number' && Number.isFinite(pub.updated_at)
+        ? pub.updated_at
+        : parseEventWallClockMs(call.time);
+    if (referenceMs !== null) {
+      if (nowMs - referenceMs > horizonMs) continue;
+    } else if (
+      pub.state === 'unknown' &&
+      checkpointThroughSeq - call.seq > WORK_STORAGE_BOUNDS.nodeRuntimeEventsTail
+    ) {
+      continue;
+    }
+    if (call.seq < minProtectedSeq) minProtectedSeq = call.seq;
+  }
+  return minProtectedSeq === Infinity ? false : { protectedBeforeSeq: minProtectedSeq };
+}
 
 function unwrapCredentialGatewayResult(payload: Record<string, unknown>, operation: string): Record<string, unknown> {
   if (payload.ok === false) {
@@ -2601,8 +2653,14 @@ export class GlobalAgent {
     const checkpoint=workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion);
     if(retries?.next)checkpoint.retryState=retries.next;
     inbox.commitWork(binding.sessionId,checkpoint,facts,undefined,positioned);
-    const hasUnsourcedPending = inbox.pendingPublications(binding.sessionId).some(pub => pub.source === null);
-    store.pruneGlobalRuntimeEvents(binding.sessionId, checkpoint.replayFrom, checkpoint.throughSeq, undefined, hasUnsourcedPending);
+    const pruneGuard = resolveUnsourcedPublicationPruneGuard(
+      binding.sessionId,
+      inbox.pendingPublications(binding.sessionId),
+      callId => store.toolCall(binding.sessionId, callId),
+      checkpoint.throughSeq,
+      this.options.clockNow?.() ?? inbox.now(),
+    );
+    store.pruneGlobalRuntimeEvents(binding.sessionId, checkpoint.replayFrom, checkpoint.throughSeq, undefined, pruneGuard);
     publishProgress();
     if (result.workerChanges?.length) await read('session.work.workers.confirm',{
       sessionId:binding.sessionId, stoppedRevision, changes:result.workerChanges.map(({workerId,id})=>({workerId,id})),

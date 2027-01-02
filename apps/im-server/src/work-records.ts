@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
 import { WORK_STORAGE_BOUNDS, skeletonizeWorkItemPayload } from '@nano/product-contracts/work-payload-bounds';
 import { all, one, now, fail, transaction } from './context.js';
+import { compactExpiredPaOperations, reclaimSqliteSpace } from './sqlite-maintenance.js';
 import { agentAvailable } from './identity.js';
 import { updateWorkLifetimeUsage } from './work-lifetime-usage.js';
 import { maintenanceTrajectoryFields, standaloneCompaction, standaloneCompactions, WorkSummaries } from './work-summaries.js';
@@ -88,6 +89,84 @@ export function workRedaction(db: DatabaseSync, node: string, journal: string, s
   if (row.node_id !== node || row.journal_id !== journal || row.seq !== seq || row.event_id !== eventId || (root !== undefined && row.root_agent_id !== root))
     failWorkSync(409, 'event_identity_conflict');
   return row.root_agent_id;
+}
+
+/** Prune superseded `work_sync_redactions` tombstones below the committed receipt floor
+ * once their deletion operation is no longer in-flight.
+ */
+export function pruneWorkSyncRedactions(
+  db: DatabaseSync,
+  scope?: { nodeId: string; journalId: string; throughSeq: number },
+): number {
+  const keep = WORK_STORAGE_BOUNDS.imWorkSyncReceiptsKeep;
+  if (scope) {
+    const pruneFloor = scope.throughSeq - keep;
+    if (pruneFloor <= 0) return 0;
+    const res = db
+      .prepare(
+        `DELETE FROM work_sync_redactions
+         WHERE node_id=? AND journal_id=? AND seq<=?
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_deletions d
+             WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+           )`,
+      )
+      .run(scope.nodeId, scope.journalId, pruneFloor);
+    return Number(res.changes ?? 0);
+  }
+  let removed = 0;
+  const resFloor = db
+    .prepare(
+      `DELETE FROM work_sync_redactions
+       WHERE EXISTS (
+         SELECT 1 FROM agent_work_journals j
+         WHERE j.node_id=work_sync_redactions.node_id
+           AND j.journal_id=work_sync_redactions.journal_id
+           AND work_sync_redactions.seq <= j.through_seq - ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM agent_deletions d
+         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+       )`,
+    )
+    .run(keep);
+  removed += Number(resFloor.changes ?? 0);
+  const hasUploadsTable = Boolean(
+    one(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_sync_uploads'"),
+  );
+  const uploadGuardSql = hasUploadsTable
+    ? `AND NOT EXISTS (
+         SELECT 1 FROM work_sync_uploads u
+         WHERE u.node_id=work_sync_redactions.node_id
+           AND u.journal_id=work_sync_redactions.journal_id
+           AND u.committed=0
+       )`
+    : '';
+  const resSuperseded = db
+    .prepare(
+      `DELETE FROM work_sync_redactions
+       WHERE EXISTS (
+         SELECT 1 FROM agent_work_journals j
+         WHERE j.node_id=work_sync_redactions.node_id AND j.through_seq > 0
+       )
+       AND work_sync_redactions.journal_id != (
+         SELECT latest.journal_id FROM agent_work_journals latest
+         WHERE latest.node_id=work_sync_redactions.node_id AND latest.through_seq > 0
+         ORDER BY latest.rowid DESC LIMIT 1
+       )
+       ${uploadGuardSql}
+       AND NOT EXISTS (
+         SELECT 1 FROM agent_deletions d
+         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+       )
+       AND EXISTS (
+         SELECT 1 FROM agent_deletions d
+         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state='deleted'
+       )`,
+    )
+    .run();
+  removed += Number(resSuperseded.changes ?? 0);
+  return removed;
 }
 
 /** Own the atomic Work journal and its persisted public projection. */
@@ -1466,6 +1545,7 @@ export class WorkRecords {
       eventWindowMs?: number;
       nowMs?: number;
       pruneCompletedNonIndexEvents?: boolean;
+      skipReclaim?: boolean;
     },
   ): { evictedTurns: number; prunedEvents: number } {
     const maxTurnsCap = options?.maxTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent;
@@ -1664,6 +1744,10 @@ export class WorkRecords {
       prunedEvents += Number(expiredRes.changes ?? 0);
     });
 
+    if (!options?.skipReclaim && (evictedTurns > 0 || prunedEvents > 0)) {
+      reclaimSqliteSpace(this.db);
+    }
+
     return { evictedTurns, prunedEvents };
   }
 
@@ -1690,7 +1774,7 @@ export class WorkRecords {
       maxAgents,
     );
     for (const row of candidates) {
-      this.pruneAgentRingBuffer(String(row.root_agent_id));
+      this.pruneAgentRingBuffer(String(row.root_agent_id), { skipReclaim: true });
       processed++;
     }
     // Also skeletonize legacy oversized (>4 KiB) non-exempt agent_work_items rows in bounded 200-row batches.
@@ -1719,6 +1803,11 @@ export class WorkRecords {
           processed++;
         }
       });
+    }
+    processed += pruneWorkSyncRedactions(this.db);
+    processed += compactExpiredPaOperations(this.db, { limit: itemBatchLimit });
+    if (processed > 0) {
+      reclaimSqliteSpace(this.db);
     }
     return processed;
   }

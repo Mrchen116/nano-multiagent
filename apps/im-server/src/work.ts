@@ -31,7 +31,8 @@ import { conversationAccess, qualifiedUser } from "./conversation-access.js";
 import { listAgentFollowedThreads, setAgentThreadFollow, threadRootOrFail } from "./threads.js";
 import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectAttachmentAnnotationForAgent, projectChatReplyContext } from "@nano/product-contracts";
 import type { Connection } from './gateway.js';
-import { WorkRecords } from './work-records.js';
+import { pruneWorkSyncRedactions, WorkRecords } from './work-records.js';
+import { compactExpiredPaOperations, reclaimSqliteSpace } from './sqlite-maintenance.js';
 import type { WorkWindow } from './work-summaries.js';
 import type { WorkCatalogFilter, WorkFocus, WorkItemView, WorkItemsPage, WorkTurnView, WorkTurnsPage, WorkView } from './work-record-types.js';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
@@ -1357,10 +1358,24 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     }
   }, 60_000);
   slimTimer.unref();
+  // Ongoing hourly sweep keeps redaction tombstones and terminal PA evidence bounded across long uptimes.
+  let periodicMaintenanceTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    try {
+      const cleaned = pruneWorkSyncRedactions(db) + compactExpiredPaOperations(db);
+      if (cleaned > 0) reclaimSqliteSpace(db);
+    } catch {
+      // Best-effort background maintenance; never fail requests.
+    }
+  }, 60 * 60_000);
+  periodicMaintenanceTimer.unref();
   app.addHook('onClose', async () => {
     if (slimTimer) {
       clearInterval(slimTimer);
       slimTimer = null;
+    }
+    if (periodicMaintenanceTimer) {
+      clearInterval(periodicMaintenanceTimer);
+      periodicMaintenanceTimer = null;
     }
   });
   function profile(req: any, owner = false) {

@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { createServer, defaultLoopbackPublicUrl, resolveSecret } from "./server.js";
 import { openDatabase } from "./db.js";
 import { createIdentity } from "./identity.js";
+import { formatStartupError } from "./startup-error.js";
 import {
   DockerMigrationExportError,
   exportDockerMigrationArchive,
@@ -169,7 +170,7 @@ async function main() {
     process.stdin.once("close", gracefulShutdown);
   }
 }
-main().catch((error) => {
-  console.error(error.message);
+main().catch((error: unknown) => {
+  console.error(formatStartupError(error));
   process.exitCode = 1;
 });

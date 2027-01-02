@@ -660,7 +660,9 @@ export class PersonalActions {
   }
   project(op:Row){
     const evidence=JSON.parse(op.evidence_json);
-    evidence.payload.attachment_snapshots=evidence.payload.attachment_snapshots.map((row:Row)=>row.image?{...row,base64:this.snapshotBytes(row).toString('base64')}:row);
+    if(Array.isArray(evidence?.payload?.attachment_snapshots)) {
+      evidence.payload.attachment_snapshots=evidence.payload.attachment_snapshots.map((row:Row)=>row.image?{...row,base64:this.snapshotBytes(row).toString('base64')}:row);
+    }
     return {proposal_ref:op.operation_id,payload_digest:op.payload_digest,evidence_digest:digest({evidence:op.evidence_json,policy:op.policy_revision}),evidence,policy_revision:op.policy_revision,state:op.state};
   }
   private validateDelivery(b:Row,op:Row,decisionRef?:string) {
@@ -675,6 +677,7 @@ export class PersonalActions {
   }
   review(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args),op=this.operation(b,args.proposal_ref);
+    if(op.state==='confirmed' && JSON.parse(op.evidence_json)?.compacted===true)return {state:op.state,verdict_ref:null};
     this.validateDelivery(b,op,op.state==='confirmed'?undefined:args.decision_ref);
     if(op.state==='confirmed')return {state:op.state,verdict_ref:null};
     if(args.decision_ref&&op.state!=='prepared')fail(409,'review_already_settled');
