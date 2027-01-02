@@ -197,6 +197,7 @@ function validateGatewayReply(operation:string, reply:ImGatewayFrame, args:Recor
 /** The handshake carries additional negotiated capabilities in both directions. */
 export const nodeRegistration = z.looseObject({
   node_id:id,agents:z.array(text),node_name:text.optional(),version:text.optional(),model_revision:text.optional(),
+  boot_id:text.optional(),capabilities_revision:z.int().nonnegative().optional(),
   agent_workspaces:z.record(text,text).optional(),agent_work_modes:z.record(text,text).optional(),
   agent_skills:z.record(text,z.array(text)).optional(),agent_tool_allowlist:z.record(text,z.array(text)).optional(),
   credential_key_id:text.optional(),credential_public_key:text.optional(),

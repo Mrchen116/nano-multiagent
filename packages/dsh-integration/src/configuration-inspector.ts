@@ -144,7 +144,7 @@ function phaseBudget(phase: InspectionPhase): PhaseBudget {
  *
  * Windows Defender scans and slow VM CPU contention can stall a single synchronous
  * native or bundle load past 30s without emitting a completed-module notification,
- * so Windows uses 60s (40% of its 150s startupMs, matching POSIX's 7s/20s ratio).
+ * so Windows uses 60s (40% of its 150s startupMs), while POSIX uses workerMs (12s).
  */
 export function defaultStartupIdleMs(windows: boolean, workerMs: number): number {
   return windows ? Math.max(workerMs, 60_000) : workerMs;

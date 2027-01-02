@@ -289,6 +289,17 @@ export class NodeRegistration {
     };
   }
 
+  private hasAgents(c: Connection): boolean {
+    return Boolean(
+      one(
+        this.ctx.db,
+        'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? AND is_stale=0 LIMIT 1',
+        c.owner_id,
+        c.node_id,
+      ),
+    );
+  }
+
   private scheduleCatalogRead(c: Connection) {
     setImmediate(() => {
       try {
@@ -303,16 +314,33 @@ export class NodeRegistration {
   }
 
   observeRegistration(c: Connection, p: Row) {
-    if (p.capabilities?.model_setup === true) {
-      if (typeof p.model_revision === 'string' && p.model_revision)
-        catalogReads(this.ctx).observeModelRevision(c, p.model_revision);
-
+    const catalogs = catalogReads(this.ctx);
+    const revisionChanged = catalogs.observeRegistrationRevision(c, {
+      modelRevision: typeof p.model_revision === 'string' && p.model_revision.length > 0 ? p.model_revision : undefined,
+      bootId: typeof p.boot_id === 'string' && p.boot_id.length > 0 ? p.boot_id : undefined,
+      capabilitiesRevision: typeof p.capabilities_revision === 'number' ? p.capabilities_revision : undefined,
+      version: typeof p.version === 'string' ? p.version : '',
+    });
+    if (p.capabilities?.model_setup !== true) return;
+    // Established nodes inspect on demand; only onboarding nodes without agents prewarm creation
+    // capabilities, and transient reconnects with an unchanged revision + warm cache skip re-running.
+    if (
+      !this.hasAgents(c) &&
+      (revisionChanged ||
+        !catalogs.peek({
+          owner_id: c.owner_id,
+          node_id: c.node_id,
+          node_epoch: c.node_epoch,
+          connection: c,
+        }))
+    ) {
       this.scheduleCatalogRead(c);
     }
   }
 
   capabilitiesChanged(c: Connection, p: Row) {
     const catalogs = catalogReads(this.ctx);
+    const capRevision = typeof p.capabilities_revision === 'number' ? p.capabilities_revision : undefined;
     if (typeof p.agent_id === 'string' && p.agent_id) {
       const agentRow = one(
         this.ctx.db,
@@ -326,20 +354,14 @@ export class NodeRegistration {
         p.agent_id,
         typeof agentRow?.workspace_root === 'string' ? agentRow.workspace_root : null,
       );
+      if (capRevision !== undefined) catalogs.observeCapabilitiesRevision(c, capRevision);
       return;
     }
     if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
     else catalogs.invalidateNode(c.node_id);
-    const hasAgents = Boolean(
-      one(
-        this.ctx.db,
-        'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1',
-        c.owner_id,
-        c.node_id,
-      ),
-    );
+    if (capRevision !== undefined) catalogs.observeCapabilitiesRevision(c, capRevision);
 
-    if (!hasAgents) this.scheduleCatalogRead(c);
+    if (!this.hasAgents(c)) this.scheduleCatalogRead(c);
   }
 
   heartbeat(c: Connection, p: Row) {

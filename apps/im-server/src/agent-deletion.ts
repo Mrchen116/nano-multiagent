@@ -1,3 +1,4 @@
+import { catalogReads } from './catalog-reads.js';
 import { captureContactChanges } from './contact-changes.js';
 import { settingsHttp, type AgentDeletionRequest } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -359,6 +360,9 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
       { conversation_id: id, execution_cleanup_revision: executionCleanupRevision(ctx, id) }, 'completed', false));
   });
   publishContacts?.();
+  if (input.state === 'deleted') {
+    catalogReads(ctx).invalidateAgentScope(operation.node_id, operation.agent_id);
+  }
   if (restoredLifecycle) {
     lifecycles.deliver(restoredLifecycle);
     lifecycles.publish(restoredLifecycle);

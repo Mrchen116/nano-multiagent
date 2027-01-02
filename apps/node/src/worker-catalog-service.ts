@@ -607,11 +607,15 @@ export function installWorkerCatalog(options: WorkerOptions) {
     void fanOutWorkerCatalog().catch(reportError);
     notifyImCapabilitiesChanged();
   });
+  let capabilitiesRevision = 0;
   function notifyImCapabilitiesChanged(options?: { modelRevision?: string; agentId?: string }) {
+    capabilitiesRevision += 1;
+    const revision = capabilitiesRevision;
     if (relay.ready)
       void relay
         .request('node.capabilities.changed', {
           node_id: config.node.node_id,
+          capabilities_revision: revision,
           ...(options?.modelRevision ? { model_revision: options.modelRevision } : {}),
           ...(options?.agentId ? { agent_id: options.agentId } : {}),
         })
@@ -653,6 +657,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
   return {
     warmOnStartup,
     capabilityRequests,
+    capabilitiesRevision: () => capabilitiesRevision,
     currentCatalogRevision,
     syncPartitionWorkerCatalog,
     markPartitionWorkerCatalogStale,

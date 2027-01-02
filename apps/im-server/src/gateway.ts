@@ -32,6 +32,7 @@ import { TrajectoryObservers } from './trajectory.js';
 import { UserEvents } from './gateway-user-events.js';
 import { closeUserStream, userStreamAdmission, type Browser } from './gateway-user-stream.js';
 import { NodeRegistration } from './gateway-registration.js';
+import { catalogReads } from './catalog-reads.js';
 import { connectNodeStream } from './gateway-node-stream.js';
 import { deliveryReceipt } from './gateway-delivery-receipts.js';
 import { isTaskGraphMutation, syncTaskContext, taskExecution, taskGraphCommand } from './gateway-task-commands.js';
@@ -349,6 +350,7 @@ export class Gateway {
   }
 
   revokeNode(id: string) {
+    catalogReads(this.ctx).resetModelRevision(id);
     const connection = this.nodes.get(id);
     if (!connection) return;
     this.disconnect(connection, 'authority_revoked');

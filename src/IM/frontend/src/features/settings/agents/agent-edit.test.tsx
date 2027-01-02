@@ -73,9 +73,9 @@ beforeEach(() => {
     const url = String(input);
     if (url === `${path}/capability-usage`) return json({checked_at: "now", active_tasks: 0, active_schedules: 0, busy: []});
     if (showPeer && url === "/im/v1/agents/peer/settings") return json({...settings(),config:{...config,agent_id:"peer",display_name:"Second assistant"}});
-    if (url === `${path}/settings`) return settingsRead();
+    if (url === `${path}/settings` || url === `${path}/settings?refresh=1`) return settingsRead();
     if (url === `${path}/settings?view=saved` && savedRead) return savedRead();
-    if (url === `${path}/settings?view=models` && modelsRead) return modelsRead();
+    if ((url === `${path}/settings?view=models` || url === `${path}/settings?view=models&refresh=1`) && modelsRead) return modelsRead();
     if (url === `${path}/role`) {
       if (!online) return json({code:"role_unavailable", message:"Unavailable"}, 503);
       if (init?.method !== "PUT") return json(role);
@@ -299,6 +299,14 @@ it("transitions capability timeout notice from retrying to exhausted after 2 aut
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(fullCalls).toBe(initialCalls + 2);
+
+    // Manual retry explicitly sends ?refresh=1 so IM bypasses any active negative-cache cooldown.
+    fetchMock.mockClear();
+    fireEvent.click(within(screen.getByTestId("capabilities-availability-notice")).getByRole("button", { name: "Refresh status" }));
+    await waitFor(() => expect(fullCalls).toBe(initialCalls + 3));
+    const requestedUrls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(requestedUrls).toContain(`${path}/settings?refresh=1`);
+    expect(requestedUrls).toContain(`${path}/settings?view=models&refresh=1`);
   } finally {
     vi.useRealTimers();
   }

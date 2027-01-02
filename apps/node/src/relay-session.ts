@@ -40,6 +40,7 @@ interface SessionOptions {
   updating?(): boolean;
   onFrame: WebRelayOptions['onFrame'];
   cancelInspections(): void;
+  capabilitiesRevision?(): number;
   readonly agentLifecycle: NodeAgentLifecycle;
   readonly deletions: NodeAgentDeletions;
   reconcileOrphanDeletions?(
@@ -75,6 +76,7 @@ export function createRelaySession(options: SessionOptions) {
   let registrationRetry: RecoveryRetry | undefined;
   let lifecycleSync: Promise<void> = Promise.resolve();
   let registrationGeneration = 0;
+  const bootId = randomUUID();
   const lan = config.im_service.lan_im_id === undefined ? undefined : new LanIdentity(config.im_service, configPath);
   const authorizeLan =
     lan &&
@@ -101,6 +103,8 @@ export function createRelaySession(options: SessionOptions) {
           agents: agents.map((agent) => agent.agentId),
           user_id: config.node.user_id,
           model_revision: configuration.modelRevision,
+          boot_id: bootId,
+          capabilities_revision: options.capabilitiesRevision?.() ?? 0,
           agent_configurations: Object.fromEntries(
             config.agents.map((agent) => [agent.agent_id, configuration.current(agent.agent_id)]),
           ),

@@ -217,6 +217,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req),
       id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
+    if (query(req, controlHttp.nodeCatalog.route).refresh === '1') {
+      catalogs.invalidateNodeCatalog(id);
+    }
     const result=await readNodeCreationCapabilities(ctx,id,u.owner_id);
     const current=user(req);
     requireNode(ctx,id,current.owner_id);
@@ -334,6 +337,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const view = parsedQuery.view;
     if (parsedQuery.refresh === '1' && profile.node_id) {
       catalogs.invalidateAgentScope(profile.node_id, profile.agent_id, profile.workspace_root);
+      catalogs.invalidateModels(profile.node_id);
     }
     let live: Row | null = null;
     let liveModels: import('@nano/product-contracts/im-control-http').WireLiveModels | null =
@@ -582,6 +586,13 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.agentCatalog), handler: async (req) => {
     const u = await user(req),
       agentId = controlRouteId(req, 'agent_id');
+    if (query(req, controlHttp.agentCatalog.route).refresh === '1') {
+      const initial = requireProfile(ctx, agentId, u.owner_id);
+      if (initial.node_id) {
+        catalogs.invalidateAgentScope(initial.node_id, initial.agent_id, initial.workspace_root);
+        catalogs.invalidateModels(initial.node_id);
+      }
+    }
     const timedOut = () => Object.assign(new Error('Catalog response timeout'), { statusCode: 504 });
     let deadline: number | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {

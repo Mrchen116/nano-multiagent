@@ -56,13 +56,22 @@ export function NodeRuntimeSettingsSection({
   const text = (cn: string, en: string) => (zh ? cn : en);
   const queryClient = useQueryClient();
 
+  const forceRefreshCapabilitiesRef = useRef(false);
   const capabilitiesQuery = useQuery({
     queryKey: ["settings", "node-capabilities", nodeId],
-    queryFn: () => getNodeCapabilities(nodeId),
+    queryFn: () => {
+      const refresh = forceRefreshCapabilitiesRef.current;
+      forceRefreshCapabilitiesRef.current = false;
+      return refresh ? getNodeCapabilities(nodeId, true) : getNodeCapabilities(nodeId);
+    },
     enabled: canManage,
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const refetchCapabilities = () => {
+    forceRefreshCapabilitiesRef.current = true;
+    return capabilitiesQuery.refetch();
+  };
 
   const catalog: WorkerRuntimeCatalogItem[] = useMemo(
     () => (Array.isArray(capabilitiesQuery.data?.worker_runtimes) ? capabilitiesQuery.data.worker_runtimes : []),
@@ -569,7 +578,7 @@ export function NodeRuntimeSettingsSection({
             <p className="node-runtime-status err" role="alert">
               {text("暂时无法读取节点能力目录，请稍后重试。", "Unable to load node capabilities right now.")}
             </p>
-            <button type="button" className="nodes-btn sm" onClick={() => void capabilitiesQuery.refetch()}>
+            <button type="button" className="nodes-btn sm" onClick={() => void refetchCapabilities()}>
               {text("重试", "Retry")}
             </button>
           </div>
@@ -583,7 +592,7 @@ export function NodeRuntimeSettingsSection({
                     "Could not refresh node capabilities. Showing last known state.",
                   )}
                 </p>
-                <button type="button" className="nodes-btn sm" onClick={() => void capabilitiesQuery.refetch()}>
+                <button type="button" className="nodes-btn sm" onClick={() => void refetchCapabilities()}>
                   {text("重试", "Retry")}
                 </button>
               </div>
@@ -598,7 +607,7 @@ export function NodeRuntimeSettingsSection({
                     disabled={capabilitiesQuery.isFetching}
                     onClick={() => {
                       const recheckEpoch = syncEpochRef.current;
-                      void capabilitiesQuery.refetch().then((refreshed) => {
+                      void refetchCapabilities().then((refreshed) => {
                         if (syncEpochRef.current !== recheckEpoch) return;
                         if (!refreshed.isError && refreshed.data) {
                           setEngineSaveError(null);

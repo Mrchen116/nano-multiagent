@@ -108,7 +108,7 @@ it('reserves cold startup only for the node creation catalog on POSIX',async()=>
   const {rpc,connection,sent}=fixture();
   const budget=inspectionTimeouts(false,true);
   expect(budget.startupMs).toBeGreaterThan(budget.workerMs);
-  expect(budget.workerMs).toBe(7000);
+  expect(budget.workerMs).toBe(12_000);
   expect(budget.nodeMs).toBeGreaterThan(budget.startupMs+budget.workerMs);
   expect(budget.rpcMs).toBeGreaterThan(budget.nodeMs);
   const result=rpc.request('node','node.capabilities.resolve',{request_id:'cold'});

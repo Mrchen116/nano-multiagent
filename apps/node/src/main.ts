@@ -265,6 +265,7 @@ const connection: RelaySession = createRelaySession({
   updating,
   onFrame: (frame) => inbound.onFrame(frame),
   cancelInspections: () => capabilityRequests.cancelAll(),
+  capabilitiesRevision: () => workers.capabilitiesRevision(),
   get agentLifecycle() {
     return agentLifecycle;
   },

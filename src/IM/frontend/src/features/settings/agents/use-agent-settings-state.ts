@@ -33,16 +33,24 @@ export function useAgentSettingsState(agentId: string) {
   });
   const models = useQuery({
     queryKey: [...prefix, "models"],
-    queryFn: ({signal}) => getAgentDetailState(agentId, signal, "models"),
+    queryFn: ({signal}) => {
+      const refresh = forceModelsRefreshRef.current;
+      forceModelsRefreshRef.current = false;
+      return refresh ? getAgentDetailState(agentId, signal, "models", true) : getAgentDetailState(agentId, signal, "models");
+    },
     staleTime: 0,
     retry: false,
   });
   const lastLiveCaps = useRef<AgentDetailState["capabilities"] | null>(null);
+  const forceRefreshRef = useRef(false);
+  const forceModelsRefreshRef = useRef(false);
   const query = useQuery({
     queryKey: key,
     queryFn: async ({signal}) => {
       const started = generation.current;
-      const result = await getAgentDetailState(agentId, signal);
+      const refresh = forceRefreshRef.current;
+      forceRefreshRef.current = false;
+      const result = refresh ? await getAgentDetailState(agentId, signal, false, true) : await getAgentDetailState(agentId, signal);
       if (signal.aborted || generation.current !== started) throw new DOMException("Superseded settings read", "AbortError");
       if (result.liveCapabilities) {
         lastLiveCaps.current = result.capabilities;
@@ -177,6 +185,8 @@ export function useAgentSettingsState(agentId: string) {
   const retryCapabilities = useCallback(() => {
     setTimeoutRetryCount(0);
     setTimeoutRetryScheduled(false);
+    forceRefreshRef.current = true;
+    forceModelsRefreshRef.current = true;
     void client.invalidateQueries({queryKey: ["settings", "agents", agentId]});
   }, [agentId, client]);
 

@@ -111,9 +111,10 @@ const windowsInspectionStartupMs = 150_000;
 export function inspectionTimeouts(windows: boolean, _nodeCatalog = false) {
   if (!windows) {
     // Managed POSIX inspections (creation, existing agent settings, and capability save validation)
-    // share bounded module-loading progress protection: stalled startups still fail at workerMs (7s),
-    // while active loading under local CPU pressure gets up to 20s before the 7s execution budget.
-    const startupMs = 20_000, workerMs = 7_000, residentMs = 15_000, cleanupMs = 500;
+    // share bounded module-loading progress protection: stalled startups still fail at workerMs (12s),
+    // keeping steady-state cold fallback well clear of observed laptop p99 (~6.9s), while active
+    // loading under local CPU pressure gets up to 20s before the 12s execution budget.
+    const startupMs = 20_000, workerMs = 12_000, residentMs = 15_000, cleanupMs = 500;
     const nodeMs = startupMs + workerMs + 2 * cleanupMs;
     return {startupMs, managedWorkerMs: workerMs, workerMs, residentMs, cleanupMs, nodeMs, rpcMs: nodeMs + 1_000};
   }

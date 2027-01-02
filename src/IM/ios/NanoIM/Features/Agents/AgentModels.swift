@@ -170,6 +170,9 @@ struct AgentHeartbeat: Codable, Sendable, Equatable {
 
 // Both creation POSTs may wait for a cold node catalog, then a separate configuration write.
 let agentCreationRequestTimeout: TimeInterval = 80
+// Keep full settings/capabilities GETs strictly above POSIX inspectionTimeouts(false).rpcMs (34s)
+// plus the 3s fallback node.models.catalog read so IM returns a degraded snapshot before iOS times out.
+let agentInspectionRequestTimeout: TimeInterval = 45
 
 struct AgentDraft: Equatable, Sendable {
     var agent_id = ""

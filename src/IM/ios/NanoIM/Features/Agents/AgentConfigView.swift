@@ -370,7 +370,7 @@ struct AgentConfigView: View {
                             CrewdenFeedbackBanner(error: capabilityError, retryTitle: loadingCapabilities ? nil : L("刷新状态", "Refresh status")) {
                                 timeoutRetryCount = 0
                                 timeoutRetryTask?.cancel()
-                                Task { await load() }
+                                Task { await load(refresh: true) }
                             }
                         }
                         capabilityGridSection
@@ -380,7 +380,7 @@ struct AgentConfigView: View {
                             CrewdenFeedbackBanner(error: capabilityError, retryTitle: loadingCapabilities ? nil : L("刷新状态", "Refresh status")) {
                                 timeoutRetryCount = 0
                                 timeoutRetryTask?.cancel()
-                                Task { await load() }
+                                Task { await load(refresh: true) }
                             }
                         }
                         automationSection
@@ -389,7 +389,7 @@ struct AgentConfigView: View {
                 } else {
                     if let error {
                         CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
-                            Task { await load() }
+                            Task { await load(refresh: true) }
                         }
                     } else {
                         CrewdenLoadingCard(title: L("正在读取助手配置…", "Loading assistant configuration…"))
@@ -503,7 +503,7 @@ struct AgentConfigView: View {
             if new != "online" { ready = false }
             if old != nil && old != new { Task { await load() } }
         }
-        .refreshable { await load() }
+        .refreshable { await load(refresh: true) }
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -1774,7 +1774,8 @@ struct AgentConfigView: View {
         defer { refreshingPermissions = false }
         if let refreshed: AgentConfigSnapshot = try? await client.get(
             agentPath(agentID) + "/settings",
-            query: IMQuery.controlSettings(refresh: "1")
+            query: IMQuery.controlSettings(refresh: "1"),
+            timeout: agentInspectionRequestTimeout
         ), let live = refreshed.live_capabilities {
             capabilities = live
         }
@@ -1834,11 +1835,15 @@ struct AgentConfigView: View {
         }
     }
 
-    private func loadFullSettings(preserveError: Bool = false) async {
+    private func loadFullSettings(preserveError: Bool = false, refresh: Bool = false) async {
         loadingCapabilities = true
         defer { loadingCapabilities = false }
         do {
-            let value: AgentConfigSnapshot = try await client.get(agentPath(agentID) + "/settings")
+            let value: AgentConfigSnapshot = try await client.get(
+                agentPath(agentID) + "/settings",
+                query: refresh ? IMQuery.controlSettings(refresh: "1") : .empty,
+                timeout: agentInspectionRequestTimeout
+            )
             try Task.checkCancellation()
             let wasFormDirty = formDirty
             // Never wipe an already-loaded live catalog when a pending operation is settling.
@@ -1919,7 +1924,7 @@ struct AgentConfigView: View {
         }
     }
 
-    private func load() async {
+    private func load(refresh: Bool = false) async {
         timeoutRetryTask?.cancel()
         // Run saved, lightweight models, and full settings concurrently in a structured task group
         // so view dismissal cancels every in-flight request while fast snapshots render immediately.
@@ -1930,12 +1935,12 @@ struct AgentConfigView: View {
                 }
             }
             group.addTask {
-                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "models")), !Task.isCancelled {
+                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "models", refresh: refresh ? "1" : nil)), !Task.isCancelled {
                     await MainActor.run { applyFastSnapshot(modelsSnap) }
                 }
             }
             group.addTask {
-                await loadFullSettings()
+                await loadFullSettings(refresh: refresh)
             }
         }
     }

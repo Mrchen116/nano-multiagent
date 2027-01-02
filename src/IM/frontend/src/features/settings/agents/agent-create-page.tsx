@@ -56,6 +56,7 @@ import {
   createNodeAgent,
   getAgentConfigRequestDetail,
   getAgentConfigRequestStatus,
+  getNodeCreateState,
   isConfigApplyPendingError,
   ModelOption,
   NodeAgentCreateRequest,
@@ -300,10 +301,20 @@ export function AgentCreatePage() {
     setExistingConfirmed(false);
   }, [selectedNodeId]);
 
+  const forceRefreshCatalogRef = useRef(false);
   const createStateQuery = useQuery({
     ...creationStateQuery(selectedNodeId),
+    queryFn: () => {
+      const refresh = forceRefreshCatalogRef.current;
+      forceRefreshCatalogRef.current = false;
+      return refresh ? getNodeCreateState(selectedNodeId, true) : getNodeCreateState(selectedNodeId);
+    },
     enabled: selectedNodeId.length > 0,
   });
+  const retryCreateCapabilities = () => {
+    forceRefreshCatalogRef.current = true;
+    void createStateQuery.refetch();
+  };
 
   const capabilities = createStateQuery.data?.capabilities;
   const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities);
@@ -674,7 +685,7 @@ export function AgentCreatePage() {
         </div>
         <button className="im-btn im-btn-muted w-fit" type="button" onClick={() => {
           void nodesQuery.refetch();
-          if (selectedNodeId) void createStateQuery.refetch();
+          if (selectedNodeId) retryCreateCapabilities();
         }}>
           {t("agents.retry")}
         </button>
@@ -901,7 +912,7 @@ export function AgentCreatePage() {
                   </div>
                   <button className="im-btn im-btn-muted w-fit" type="button" onClick={() => {
                     void nodesQuery.refetch();
-                    if (selectedNodeId) void createStateQuery.refetch();
+                    if (selectedNodeId) retryCreateCapabilities();
                   }}>
                     {t("agents.retry")}
                   </button>
@@ -1205,7 +1216,7 @@ export function AgentCreatePage() {
                       )}
                       isLoading={createStateQuery.isLoading}
                       errorMessage={null}
-                      onRetry={() => void createStateQuery.refetch()}
+                      onRetry={retryCreateCapabilities}
                       onChange={(skills) => {
                         capabilitiesEditedRef.current = true;
                         setIsDirty(true);
@@ -1219,7 +1230,7 @@ export function AgentCreatePage() {
                       {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools, [], features, effectiveFeatures)}
                       isLoading={createStateQuery.isLoading}
                       errorMessage={null}
-                      onRetry={() => void createStateQuery.refetch()}
+                      onRetry={retryCreateCapabilities}
                       onToggleOption={(option, nextEnabled) => {
                         capabilitiesEditedRef.current = true;
                         setIsDirty(true);

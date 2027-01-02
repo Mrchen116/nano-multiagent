@@ -93,7 +93,7 @@ export const gatewayInputs = {
   ...eventRequests,
   'node.heartbeat':z.object({signature_roles:z.record(id,text.regex(/^(?:[0-9a-f]{64})?$/)).optional(),status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
   'node.work.progress':agent.extend({progress:z.union([nodeProgress,z.strictObject({revision:z.int().nonnegative()})])}),
-  'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
+  'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional(),capabilities_revision:z.int().nonnegative().optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
   'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.discriminatedUnion('kind',[
