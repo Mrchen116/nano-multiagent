@@ -19,7 +19,7 @@
 - **个人助手审批中继与配置回执** (`packages/personal-assistant/src/`：`worker-approvals.ts`、`configuration.ts`、`global-agent.ts`)：`worker-approvals.ts:90` 在 `isMainAgent` 分支将 DSH 错标为 `'codex'`；`configuration.ts:116-123` 需透传 `mode_apply_timing`。
 - **IM 服务端与 PA 管理** (`apps/im-server/src/`：`schema.sql`、`control.ts`、`control-routes.ts`、`node-control-helpers.ts`、`agent-creation.ts`、`agent-settings.ts`、`configuration-input.ts`、`configuration-records.ts`、`message-records.ts`、`gateway-user-events.ts`、`personal-agent-management.ts`、`pa-agent-operations.ts`、`pa-create-agent.ts`、`agent-deletion.ts`、`scripts/contract-inventory/pa-coverage.ts`)：`control.ts:855-862` 现行 `lockApproval` 硬锁 DSH `approval_mode`；`personal-agent-management.ts` + `pa-agent-operations.ts` + `pa-create-agent.ts` 负责 PA 确认卡与 `managementNeedsApproval`。
 - **随包内置 Skill** (`packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md`、`nano-agent-management/SKILL.md`、`packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md`、`skills-tools-memory.md`)。
-- **Web / Desktop 共享前端** (`src/IM/frontend/src/features/settings/nodes/{custom-acp-mode-controls,custom-acp-worker-modal,node-runtime-engine-row}.tsx`、`features/settings/agents/{agent-create-page,agent-detail-page,agent-behavior-fields,agent-draft-fields,agent-settings-comparison}.tsx`、`features/chat/components/{message-pane-header,permission-card,system-notice-message}.tsx`、`features/chat/system-notice.ts`)。
+- **Web / Desktop 共享前端** (`src/IM/frontend/src/features/settings/nodes/{custom-acp-mode-controls,custom-acp-worker-modal,node-runtime-engine-row}.tsx`、`features/settings/agents/{agent-create-page,agent-detail-page,agent-behavior-fields,agent-draft-fields,agent-settings-comparison}.tsx`、`features/chat/components/{message-pane-header,permission-card,message-bubble}.tsx`、`features/chat/system-notice.ts`)。
 - **iOS 原生端** (`src/IM/ios/NanoIM/Features/Agents/{AgentModels,AgentCreateView,AgentConfigView,AgentCapabilityQueueStore}.swift`、`Features/Chat/{ChatMessageView,ChatPermissionPresentation,ChatModels}.swift`)。
 
 ### 既有约束
@@ -142,11 +142,11 @@ flowchart LR
         - Codex：安全 `hibernateSession(slot)`（保留原 `threadId`），下轮 `thread/resume` 携带新 `sandbox`、`approvalPolicy`、`approvalsReviewer`。
       - `slot.state === 'running'` 或 `this.pendingApprovals` 存在该 session 挂起审批卡：不中断当前 turn、不修改挂起审批卡，记录 `slot.pendingModeApply = effectiveMode`；在当前 turn 结束回到空闲瞬间自动执行上述 `setMode` / `hibernateSession`，返回 `mode_apply_timing: 'next_turn'`。
       - `slot.state === 'hibernated'`：直接返回 `mode_apply_timing: 'immediate'`，下次唤醒自动以 `ledger.cliSessionId` + 新 `effectiveMode` 恢复。
-- **DSH 运行中切换与 `mode_apply_timing` 统一协议（消除 503 冲突）**：
+- **DSH 运行中切换与 `mode_apply_timing` 统一协议（消除 503 冲突与运行中 `scope.skills` 销毁风险）**：
   - 在 `packages/dsh-integration/src/policy/approval.ts` 中，每个 session 维护一个**每 turn 冻结的审批快照 `turnApproval`**（在 `turn/start` 时从最新 `config.approval` 抓取一份冻结快照；整个进行中的 turn 内所有 `review()` 读该冻结快照，确保**不会在轮次中途突变权限**，也不改动已发出的待决审批卡）。
-  - 在 `packages/dsh-integration/src/index.ts:1388-1416` 的配置更新入口中，**对纯 `runtime_mode`（审批模式）变更豁免 `await scopes.whenIdle(next.agentId)`**：
-    - 立即更新 `configurationService` 与 `agent.approval`，并在空闲时立刻同步调用 `ctx.permissionPresets.set(agent.session, ...)` 与 `setApprovalPolicy(...)`（`agent-config.ts:435` 的 `setConfiguration` 同步刷新，彻底修复 `ask → smart/full-auto` 活会话失效问题）；
-    - 若目标 Agent 当下正在执行 turn，则立即落盘并返回成功 + `mode_apply_timing: 'next_turn'`（不触发 `waiting_idle` HTTP 503！），在下一轮 `turn/start` 自动抓取新 `turnApproval` 并刷新 `permissionPresets`。
+  - 在 `packages/dsh-integration/src/agent-config.ts` 中新增与 `applyRevisionOnly`（第 79 行）对等的轻量 **`applyApprovalOnly(next)`** 路径：在 `index.ts:1388-1416` 对纯 `runtime_mode`（审批模式）变更豁免 `await scopes.whenIdle(next.agentId)` 时，**仅调用 `applyApprovalOnly(next)`** 原地更新 `config.approval` 与 `config.revision`（**严禁在运行中调用完整 `setConfiguration()`**，绝不销毁/重建 `scope.skills`，不重跑 `mountDelegation` 或 `setFeatures`）：
+    - 若目标 Agent 当下处于空闲态：立即同步刷新 `ctx.permissionPresets` 与 `setApprovalPolicy(...)`（同时普通空闲路径调用 `setConfiguration()` 时也须同步刷新 `permissionPresets`，彻底修复 `ask → smart/full-auto` 活会话失效问题），返回 `mode_apply_timing: 'immediate'`；
+    - 若目标 Agent 当下正在执行 turn：立即落盘并返回 200 成功 + `mode_apply_timing: 'next_turn'`（不触发 `waiting_idle` HTTP 503），在当前 turn 结束 / 下轮 `turn/start` 抓取新 `turnApproval` 时同步刷新 `ctx.permissionPresets` 与 `setApprovalPolicy(...)`。
   - 扩展 `ConfigurationOperations.result()`（`packages/personal-assistant/src/configuration.ts:116-123`）与 `agent.config.apply` 回执，透传可选 `mode_apply_timing: 'immediate' | 'next_turn'`。
 
 ### 决策 4：DSH `localFullAuto` 安全门禁后置 + DSH Global/PA `ask` 审批卡全链路闭合
@@ -160,7 +160,10 @@ flowchart LR
   6. 仅当以上 5 层全部通过后，对剩余常规本地工具（`bash`、`write`、`edit`、`apply_patch`、本地工作区工具）若 `policy.localFullAuto === true`，直接返回 `allow('local_full_auto')`。
   - 同步更新 `approval.attach()` 第 174 行：`if (config.approval.enabled || config.approval.localFullAuto || config.approval.dangerouslySkipPermissions) this.ctx.permissionPresets.set(agent.session, 'auto')`。
 - **DSH Global / PA `ask`（手动确认）审批卡 4 段完整闭合**：
-  1. **精确主人直连交互判定 (`approval.ts:199`)**：仅当 `config.mode === 'global' && !policy.enabled`、非 `subagent`、非 `unattended`、非 `external_event`，且**当轮存在经过宿主核验的真实主人直连参与输入**（通过 `this.sources.humanInputs(agent, { personal: Boolean(config.personal), participantInboxOnly: true })` 确认存在 `input.sender?.is_owner === true && !input.pa_agent_id` 的当轮输入，严格排除纯非主人群聊/私聊与 PA 旁观 `observer` 轮次）时，`route()` 返回 `'interactive'`；纯非主人或旁观轮次仍走 `'return_to_agent'`（绝不向主人错发非主人触发的审批卡）。
+  1. **区分 PA 与非 PA Global 的精确主人直连交互判定 (`approval.ts:199`)**：仅当 `config.mode === 'global' && !policy.enabled`、非 `subagent`、非 `unattended`、非 `external_event` 时，按角色分别核验当轮宿主真实主人直连输入：
+     - **PA (`config.personal`)**：通过 `this.sources.humanInputs(agent, { personal: true, participantInboxOnly: true })` 确认当轮存在 `input.sender?.is_owner === true && !input.pa_agent_id` 的实时参与输入（严格排除 `observer` 旁观与非主人消息）；
+     - **非 PA Global (`!config.personal`)**：通过 `this.sources.humanInputs(agent, { personal: false })`（不传 `participantInboxOnly`，因非 PA Inbox 无 `delivery` / `is_owner` 字段），确认当轮实时 `inbox` 消费结果中存在 `input.sender?.type === 'user' && !input.pa_agent_id` 且 `input.sender.id` 匹配该 Agent 绑定主人身份（复用 `this.boundOwnerOf?.(agent)` / `binding.ownerId` / `binding.ownerRef`）的直连主人输入（严格排除非主人群聊/私聊与其他 Agent 消息）。
+     - 满足上述任一主人直连条件时 `route()` 返回 `'interactive'`；纯非主人或旁观轮次仍走 `'return_to_agent'`（绝不向主人错发非主人触发的审批卡）。
   2. **放行 DSH Global/PA 主会话 `approval/request` (`dsh-integration/src/index.ts:756`)**：将第 756 行拦截条件细化为仅阻止 `subagent`、非主人交互轮次，以及 `config?.mode === 'global' && config.approval?.enabled !== false`；当 Global/PA 处于 `ask` 模式且命中上述主人直连交互判定时放行，并在调用 `waitForApproval(...)` 时显式透传 `isMainAgent: true`、`runtime: 'dsh'` 与 `runtimeDisplayName`。
   3. **扩展 `WorkerApprovals` (`packages/personal-assistant/src/worker-approvals.ts:90`)**：当 `request.isMainAgent` 为真时，读取 `agentCfg?.mainRuntime ?? 'dsh'`（不再强制回退为 `'codex'`），正确设置 `workerMeta.runtime = 'dsh'` 与 `isMainAgent: true`。
   4. **扩展共享契约与解码器 (`packages/product-contracts/src/chat.ts:81` & `chat-codec.ts:82`)**：将 `WorkerPermissionRequest.worker.runtime` 类型从 `Exclude<WorkerRuntime, 'dsh'>` 放宽为 `WorkerRuntime`（`decodeChatStream` 当 `worker.isMainAgent === true` 时允许 `runtime === 'dsh'`，仍拒绝非主会话的非法值）；Web `permission-card.tsx` 与 iOS `ChatPermissionPresentation.swift` 正确展示 DSH 主助手名称（如「Crewden 内置」或助手显示名）而非「Codex」。
@@ -171,7 +174,7 @@ flowchart LR
   - 写入条件：当 `PATCH /im/v1/agents/:agent_id` 或 PA 确认卡成功变更了 `effective_runtime_mode` 时，IM 仅查找主人与该助手**已存在的 1:1 私聊**（`findDirectChatId(owner, agent)`）；若尚未创建私聊则跳过写入（不凭空新建聊天，绝不写入群聊或他人私聊）。
   - 副效应隔离：写入 `messages` 时跳过 `relay_tasks` 入队（不唤醒 Agent、不进入其对话上下文/Inbox）、不递增主人未读数、不覆盖会话列表 `last_message_preview`（仅作为聊天内操作留痕分隔线）。
   - 防御性可见性门禁：在 `apps/im-server/src/message-records.ts` 与 `gateway-user-events.ts` 中对 `system_notice_json.kind === 'agent_permission_mode_changed'` 加显式 `viewerId === owner_user_id` 过滤兜底（确保历史交接或只读查看视图绝不向非主人泄露）。
-  - 契约同步：在 `packages/product-contracts/src/im-chat-http.ts` 的 `chatSystemNoticeSchema` 中正式注册 `agent_permission_mode_changed` 字段并重生成 `NativeHTTPValidation.js`；前端 `system-notice.ts` / `system-notice-message.tsx` 与 iOS `ChatMessageView.swift` 统一渲染为轻量灰色居中分隔提示。
+  - 契约同步：在 `packages/product-contracts/src/im-chat-http.ts` 的 `chatSystemNoticeSchema` 中正式注册 `agent_permission_mode_changed` 字段并重生成 `NativeHTTPValidation.js`；前端 `system-notice.ts` / `message-bubble.tsx` 与 iOS `ChatMessageView.swift` 统一渲染为轻量灰色居中分隔提示。
 - **跨端实时胶囊同步**：`PATCH /im/v1/agents/:id` 与节点 `runtime_default_modes` 生效后，经既有用户 WS 事件（`agent.config.updated` / `node.capabilities.updated`）携带最新 `runtime_mode` / `effective_runtime_mode` / `effective_runtime_mode_label` / `effective_runtime_mode_risk`，Web/Desktop 与 iOS 已打开的私聊页直接无刷新更新顶栏胶囊。
 - **PA 全路径权限边界与确认卡路由（修复 `R1-C5`）**：
   - `agent_management(action="get"|"list")`、`agent_creation(action="options")`、`pa.profile`：自主只读（`D`），返回 `runtime_mode`、`effective_runtime_mode`、`effective_runtime_mode_risk` 与各引擎 `available_modes` / `default_mode`；PA 仅在主人私聊中向主人回报，不得在非主人群聊/会话中泄露主人助手的权限模式配置。
@@ -230,7 +233,7 @@ sequenceDiagram
   IM->>IM: 校验 owner 身份、乐观锁与节点当前 available_modes
   IM->>Node: agent.config.apply (canonical config with runtime_mode)
   Node->>Node: 校验本机 CLI 支持并原子落盘 config.yaml（保留原 session/thread 映射）
-  Node->>RT: registerAgent / setConfiguration (纯 runtime_mode 变更豁免 whenIdle)
+  Node->>RT: registerAgent / applyApprovalOnly (纯 runtime_mode 变更豁免 whenIdle)
   alt 会话空闲且支持活切 (Agy / ACP / Claude / DSH)
     RT->>CLI: session/set_mode | set_permission_mode | 刷新 DSH approval+presets
     CLI-->>RT: OK (原 sessionId 完整保留)

@@ -34,3 +34,25 @@
 - `R1-W3`: **accepted** — 在 `design.md` 现状分析 & 决策 1/2/3 明确 `registerAgent` 与 `revision` 差分处理、使用正确字段名 `pendingApprovals`、补充 Claude/Codex 探测期支持列表校验、列出 Codex 5 档完整映射表、收口跨引擎重置规则并修正错误文件路径。
 - `R1-W4`: **accepted** — 在 `design.md` §契约层增量中按精确 canonical Requirement 名称标明 `MODIFIED` / `ADDED` 与保留不变量，并在 Runbook 诚实声明当前开发机 LLM 凭据状态及 `JOURNEYS`（`agent_creation`/`agent_settings`）覆盖投影。
 - `R1-R1` / `R1-R2` / `R1-R3`: **accepted** — 将 Milestone 拆分为 `M1a` / `M1b` / `M2` 并同步更新骨架目录；由 Node 统一计算并下发 `risk_tier`；明确经用户 WS 实时刷新已打开私聊胶囊。
+
+## Round 2
+
+- **Reviewed HEAD**: `f850ddb3cb3b550668c9893e9b6db3244c50388c`
+- **Reviewer**: Independent `Gate 2 Design Reviewer feat-1280` (`full`)
+
+### Verdict
+
+**`Changes Requested`** (`1 CRITICAL` / `1 WARNING` / `1 INFO`)
+
+### Findings Summary
+
+- Round 1 `R1-C3`, `R1-C4`, `R1-C5`, `R1-W1`–`R1-W4`, `R1-R1`–`R1-R3` 全部 `closed`。
+- `R2-C1` [CRITICAL]: 决策 4 统一使用 `participantInboxOnly: true` + `sender.is_owner === true` 对非 PA 普通 Global DSH 助手 100% 失效（因 `inbox.ts:1378, 1429-1434` 仅为 `personal === true` 填充 `delivery` 与 `is_owner`）。
+- `R2-W1` [WARNING]: DSH 纯 `runtime_mode` 豁免 `whenIdle` 时不可在运行中直接调用完整 `setConfiguration()`（会销毁并重建 `scope.skills`），应新增对等于 `applyRevisionOnly` 的轻量 `applyApprovalOnly(next)` 路径。
+- `R2-R1` [INFO]: `design.md` 现状分析中 `system-notice-message.tsx` 文件当前不存在（实际逻辑在 `system-notice.ts` / `message-bubble.tsx`）。
+
+### Author Resolutions
+
+- `R2-C1`: **accepted** — 在 `design.md` 决策 4 明确区分 PA（`personal: true, participantInboxOnly: true` + `sender.is_owner === true && !pa_agent_id`）与非 PA Global（`personal: false` + `sender.type === 'user' && !pa_agent_id` 且 `sender.id` 匹配 `boundOwnerOf` / `binding.ownerId` / `binding.ownerRef`）。
+- `R2-W1`: **accepted** — 在 `design.md` 决策 3 与时序图新增 `agent-config.ts` 的轻量 `applyApprovalOnly(next)` 路径：豁免 `whenIdle` 时仅原地更新 `config.approval` 与 `config.revision`，绝不销毁 `scope.skills` 或重跑 `mountDelegation`/`setFeatures`，空闲立即刷新 `permissionPresets`，运行中留待下一轮 `turn/start` 刷新。
+- `R2-R1`: **accepted** — 修正 `design.md` 现状分析与决策 5 中的路径为 `message-bubble.tsx` 与 `system-notice.ts`。
