@@ -1,8 +1,8 @@
-import { eventSecretAad, eventSourceConsumer, gmailConfigSchema, localPluginConfigSchema } from '@nano/product-contracts/event-sources';
+import { eventSourceConsumer, gmailConfigSchema, localPluginConfigSchema } from '@nano/product-contracts/event-sources';
 import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { ChannelKey, type ProtocolFrame } from '@nano/channels';
+import type { ProtocolFrame } from '@nano/channels';
 import type {
   EventRecentReportFrame,
   EventSourceManifest,
@@ -14,10 +14,16 @@ import type {
 } from '@nano/product-contracts';
 import type { EventInboxStore } from './event-inbox.js';
 import { EventSourceIncidentStore } from './event-source-incidents.js';
+import { EventSourceOutbox } from './event-source-outbox.js';
+import {
+  createSecretRedactor,
+  openEventSourceSecret,
+  resealEventSourceSecret,
+  type EventSourceKeyRing,
+} from './event-source-secrets.js';
 import {
   buildEventSourceDiagnosticView,
   buildEventSourceStatusFrame,
-  coalesceEventSourceStatusPayload,
   type EmittedSourceEvent,
   type EventIngestOutcome,
   type EventSourceCallbacks,
@@ -40,7 +46,7 @@ export type {
 interface Options {
   nodeId: string;
   ownerId: string;
-  key: Pick<ChannelKey, 'registration' | 'openEventSource' | 'openSecret' | 'sealSecret'>;
+  key: EventSourceKeyRing;
   hasAgent(agentId: string): boolean;
   isAgentEnabled(agentId: string): boolean;
   relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
@@ -77,6 +83,7 @@ interface ActiveInstance {
 export class ManagedEventSources {
   private readonly db: DatabaseSync;
   private readonly incidents: EventSourceIncidentStore;
+  private readonly outbox: EventSourceOutbox;
   private readonly instances = new Map<string, ActiveInstance>();
   private readonly lastStatus = new Map<string, {
     state: EventSourceRuntimeState;
@@ -85,8 +92,6 @@ export class ManagedEventSources {
     lastActivityAt: string | null;
   }>();
   private chain: Promise<unknown> = Promise.resolve();
-  private flushing?: Promise<void>;
-  private inFlightOutboxSeq?: number;
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private revoked = false;
@@ -114,6 +119,12 @@ export class ManagedEventSources {
       sleepResumeGraceMs: options.sleepResumeGraceMs,
       llmUnavailableFallbackMs: options.llmUnavailableFallbackMs,
       nowMs: this.clockNowFn(),
+    });
+    this.outbox = new EventSourceOutbox(this.db, {
+      nodeId: options.nodeId,
+      relay: options.relay,
+      isActive: () => !this.closed && !this.revoked,
+      onError: error => options.onError(error),
     });
   }
 
@@ -146,21 +157,7 @@ export class ManagedEventSources {
   }
 
   private enqueue(type: string, payload: Record<string, unknown>): void {
-    if (this.closed || this.revoked) return;
-    let nextPayload = payload;
-    if (type === 'event_source.status' && typeof payload.source_id === 'string') {
-      const existing = (this.inFlightOutboxSeq === undefined
-        ? this.db.prepare("SELECT seq, payload FROM outbox WHERE type='event_source.status' AND json_extract(payload,'$.source_id')=? ORDER BY seq ASC")
-          .all(payload.source_id)
-        : this.db.prepare("SELECT seq, payload FROM outbox WHERE type='event_source.status' AND json_extract(payload,'$.source_id')=? AND seq!=? ORDER BY seq ASC")
-          .all(payload.source_id, this.inFlightOutboxSeq)) as { seq: number; payload: string }[];
-      if (existing.length > 0) {
-        nextPayload = coalesceEventSourceStatusPayload(payload, existing);
-        const del = this.db.prepare('DELETE FROM outbox WHERE seq=?');
-        for (const row of existing) del.run(row.seq);
-      }
-    }
-    this.db.prepare('INSERT INTO outbox(type, payload) VALUES(?,?)').run(type, JSON.stringify(nextPayload));
+    this.outbox.enqueue(type, payload);
   }
 
   private enqueueServiceCard(card: EventSourceServiceCardUpsertFrame): void {
@@ -173,42 +170,13 @@ export class ManagedEventSources {
   }
 
   private openSecret(cached: EventSourceManifest, item: ManagedEventSourceItem): Record<string, string> {
-    if (!item.secret_envelope) return {};
-    const binding = {
-      owner_id: cached.owner_id,
-      node_id: cached.node_id,
-      agent_id: item.agent_id,
-      source_id: item.source_id,
-      source_type: item.source_type,
-      secret_revision: item.secret_revision,
-    };
-    const keyId = this.options.key.registration.credential_key_id;
-    if (item.secret_key_id && keyId !== item.secret_key_id) throw new Error('Event source key changed');
-    if (item.secret_envelope.version === 1) return this.options.key.openEventSource(item.secret_envelope, binding);
-    if (!item.secret_key_id) throw new Error('Missing event source key');
-    const secret = this.options.key.openSecret('event-source', item.secret_envelope,
-      eventSecretAad(binding, keyId, item.config, item.oauth_client_id));
-    if (!Object.keys(secret).length || Object.entries(secret).some(([k, v]) => !k.trim() || k.length > 128 || v.length > 8192)
-      || (item.source_type === 'gmail' && (!secret.refresh_token || secret.client_id !== item.oauth_client_id))) {
-      throw new Error('Invalid event source secret');
-    }
-    return secret;
+    return openEventSourceSecret(this.options.key, cached, item);
   }
 
   /** Rebind only an installed listener after the owner confirmed its new command. */
   reseal(input: NodeParams<'node.event_source.reseal'>): NodeReply<'node.event_source.reseal'> {
     if (this.closed || this.revoked || !this.options.hasAgent(input.agent_id)) return {};
-    const cached = this.get<EventSourceManifest>('manifest');
-    const item = cached?.sources.find(s => s.source_id === input.source_id && s.agent_id === input.agent_id);
-    if (!cached || !item?.secret_envelope || item.source_type !== 'local_plugin'
-      || item.source_revision !== input.source_revision || item.secret_revision !== input.secret_revision
-      || input.key_id !== this.options.key.registration.credential_key_id) return {};
-    const secret = this.openSecret(cached, item);
-    const aad = eventSecretAad({
-      owner_id: cached.owner_id, node_id: cached.node_id, agent_id: item.agent_id,
-      source_id: item.source_id, source_type: item.source_type, secret_revision: item.secret_revision + 1,
-    }, input.key_id, input.config);
-    return { envelope: this.options.key.sealSecret('event-source', secret, aad) };
+    return resealEventSourceSecret(this.options.key, this.get<EventSourceManifest>('manifest'), input);
   }
 
   /** Start from locally cached encrypted manifest before relay connects for offline autonomy. */
@@ -326,7 +294,7 @@ export class ManagedEventSources {
     await this.drop(sourceId);
     await this.options.purgeSource?.({ sourceId, agentId, sourceType });
     this.lastStatus.delete(sourceId);
-    this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(sourceId);
+    this.outbox.deleteForSource(sourceId);
   }
 
   /** Permanently remove all cached/running event sources owned by a deleted Agent. */
@@ -459,7 +427,7 @@ export class ManagedEventSources {
         await this.drop(sourceId);
       }
       this.db.prepare('DELETE FROM state').run();
-      this.db.prepare('DELETE FROM outbox').run();
+      this.outbox.clear();
       this.db.prepare('DELETE FROM alert_state').run();
       this.incidents.clearAll();
       this.lastStatus.clear();
@@ -480,31 +448,8 @@ export class ManagedEventSources {
   }
 
   /** Flush durable status/reconcile/service-card/recent-event outbox frames when relay is ready. */
-  async flush(): Promise<void> {
-    if (this.closed || this.revoked || !this.options.relay.ready) return;
-    if (this.flushing) return this.flushing;
-    this.flushing = (async () => {
-      while (!this.closed && !this.revoked && this.options.relay.ready) {
-        const row = this.db.prepare('SELECT seq, type, payload FROM outbox ORDER BY seq ASC LIMIT 1').get() as
-          | { seq: number; type: string; payload: string }
-          | undefined;
-        if (!row) break;
-        this.inFlightOutboxSeq = row.seq;
-        try {
-          await this.options.relay.request(row.type, {
-            node_id: this.options.nodeId,
-            ...(JSON.parse(row.payload) as Record<string, unknown>),
-          });
-          this.db.prepare('DELETE FROM outbox WHERE seq=?').run(row.seq);
-        } catch (error) {
-          this.options.onError(error);
-          break;
-        } finally {
-          this.inFlightOutboxSeq = undefined;
-        }
-      }
-    })().finally(() => { this.flushing = undefined; });
-    return this.flushing;
+  flush(): Promise<void> {
+    return this.outbox.flush();
   }
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -675,9 +620,8 @@ export class ManagedEventSources {
     }
 
     let sequence = 0;
-    const tokens = Object.values(secret).filter(Boolean).flatMap(v => [v, encodeURIComponent(v)]);
-    const redact = (value: string) => tokens.reduce((text, token) =>
-      text === token || token.length >= 4 ? text.replaceAll(token, '[redacted]') : text, value);
+    const redactor = createSecretRedactor(secret);
+    const redact = (value: string) => redactor.text(value);
     const callbacks: EventSourceCallbacks = {
       status: report => {
         report = {
@@ -701,11 +645,8 @@ export class ManagedEventSources {
         if (!active || active.incarnation !== incarnation) return 'dropped_disabled';
         active.lastActivityAt = new Date(this.nowMs()).toISOString();
         // Plugin output is untrusted. Strip credential echoes before the inbox or recent-event report.
-        if (tokens.length && effectiveItem.source_type === 'local_plugin') {
-          event = JSON.parse(JSON.stringify(event, (key, value) => {
-            if (key && redact(key) !== key) return undefined;
-            return typeof value === 'string' ? redact(value) : value;
-          }));
+        if (redactor.active && effectiveItem.source_type === 'local_plugin') {
+          event = redactor.object(event);
         }
         const outcome = await this.options.onEvent(effectiveItem, event);
         this.reportRecent({
@@ -732,8 +673,12 @@ export class ManagedEventSources {
               if (!this.options.isAgentEnabled(effectiveItem.agent_id)) {
                 throw new Error('agent_disabled');
               }
+              const sanitizedEvents = redactor.active && effectiveItem.source_type === 'local_plugin'
+                ? redactor.object(batch.events)
+                : batch.events;
               const result = this.options.eventInbox!.commitPollBatch({
                 ...batch,
+                events: sanitizedEvents,
                 agent_id: effectiveItem.agent_id,
                 source_id: effectiveItem.source_id,
                 source_name: effectiveItem.display_name,
