@@ -14,6 +14,10 @@ export interface ReapCliTestProcessesOptions {
   pids?: readonly number[];
 }
 
+function isValidTargetPid(pid: unknown): pid is number {
+  return typeof pid === 'number' && Number.isInteger(pid) && pid > 1;
+}
+
 function parsePidsFromFile(filePath: string): number[] {
   if (!existsSync(filePath)) return [];
   try {
@@ -26,15 +30,17 @@ function parsePidsFromFile(filePath: string): number[] {
       if (trimmed.startsWith('{')) {
         try {
           const obj = JSON.parse(trimmed) as { pid?: unknown; parent?: unknown };
-          if (typeof obj.pid === 'number' && Number.isInteger(obj.pid) && obj.pid > 0) found.push(obj.pid);
-          if (typeof obj.parent === 'number' && Number.isInteger(obj.parent) && obj.parent > 0) found.push(obj.parent);
+          if (isValidTargetPid(obj.pid)) found.push(obj.pid);
+          // Only Windows wraps fixtures under a job-runner parent PID; on POSIX `parent` can be
+          // the test runner or PID 1 (init/launchd) after reparenting.
+          if (process.platform === 'win32' && isValidTargetPid(obj.parent)) found.push(obj.parent);
           continue;
         } catch {
           // Fall through to numeric parse.
         }
       }
       const parsed = Number(trimmed);
-      if (Number.isInteger(parsed) && parsed > 0) found.push(parsed);
+      if (isValidTargetPid(parsed)) found.push(parsed);
     }
     return found;
   } catch {
@@ -53,7 +59,7 @@ export async function reapCliTestProcesses(options: ReapCliTestProcessesOptions)
   const selfPid = process.pid;
   const seedPids = new Set<number>();
   for (const pid of options.pids ?? []) {
-    if (Number.isInteger(pid) && pid > 0 && pid !== selfPid) seedPids.add(pid);
+    if (isValidTargetPid(pid) && pid !== selfPid) seedPids.add(pid);
   }
   for (const filePath of options.pidFiles ?? []) {
     for (const pid of parsePidsFromFile(filePath)) {
@@ -72,7 +78,7 @@ export async function reapCliTestProcesses(options: ReapCliTestProcessesOptions)
   const markers = (options.markerPaths ?? []).filter(p => typeof p === 'string' && p.length > 0);
   type PsRow = { pid: number; ppid: number; pgid: number; command: string };
   let rows: PsRow[] = [];
-  let selfPgid: number | undefined;
+  const rowByPid = new Map<number, PsRow>();
   try {
     const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,pgid=,command='], { timeout: 3_000 });
     for (const line of stdout.split('\n')) {
@@ -82,17 +88,38 @@ export async function reapCliTestProcesses(options: ReapCliTestProcessesOptions)
       const ppid = Number(match[2]);
       const pgid = Number(match[3]);
       const command = match[4] ?? '';
-      if (pid === selfPid) selfPgid = pgid;
-      rows.push({ pid, ppid, pgid, command });
+      const row = { pid, ppid, pgid, command };
+      rows.push(row);
+      rowByPid.set(pid, row);
     }
   } catch {
     rows = [];
   }
 
-  const owned = new Set<number>(seedPids);
+  // Protect the test runner itself, its full ancestor chain, PID 1, and all of their process groups.
+  const protectedPids = new Set<number>([0, 1, selfPid]);
+  if (isValidTargetPid(process.ppid)) protectedPids.add(process.ppid);
+  const protectedPgids = new Set<number>([0, 1]);
+  let cursor: number | undefined = selfPid;
+  for (let depth = 0; cursor !== undefined && depth < 64; depth += 1) {
+    protectedPids.add(cursor);
+    const row = rowByPid.get(cursor);
+    if (!row) break;
+    if (row.pgid > 0) protectedPgids.add(row.pgid);
+    if (row.ppid <= 1 || protectedPids.has(row.ppid)) {
+      if (row.ppid > 0) protectedPids.add(row.ppid);
+      break;
+    }
+    cursor = row.ppid;
+  }
+
+  const owned = new Set<number>();
+  for (const pid of seedPids) {
+    if (isValidTargetPid(pid) && !protectedPids.has(pid)) owned.add(pid);
+  }
   if (markers.length > 0) {
     for (const row of rows) {
-      if (row.pid === selfPid) continue;
+      if (!isValidTargetPid(row.pid) || protectedPids.has(row.pid)) continue;
       if (markers.some(marker => row.command.includes(marker))) {
         owned.add(row.pid);
       }
@@ -102,27 +129,30 @@ export async function reapCliTestProcesses(options: ReapCliTestProcessesOptions)
   for (let prevSize = -1; prevSize !== owned.size; ) {
     prevSize = owned.size;
     for (const row of rows) {
-      if (row.pid !== selfPid && owned.has(row.ppid)) {
+      if (isValidTargetPid(row.pid) && !protectedPids.has(row.pid) && owned.has(row.ppid)) {
         owned.add(row.pid);
       }
     }
   }
-  owned.delete(selfPid);
+  for (const protectedPid of protectedPids) owned.delete(protectedPid);
   if (owned.size === 0) return;
 
   for (const pid of owned) {
-    if (!isProcessExited(pid)) {
+    if (pid > 1 && !protectedPids.has(pid) && !isProcessExited(pid)) {
       await terminateRuntimeTree(pid).catch(() => {});
     }
   }
 
   const groups = new Set<number>();
   for (const row of rows) {
-    if (owned.has(row.pid) && row.pgid > 0 && row.pgid !== selfPgid) {
+    if (owned.has(row.pid) && row.pgid > 1 && !protectedPgids.has(row.pgid)) {
       groups.add(row.pgid);
     }
   }
   const safeKill = (target: number, sig: NodeJS.Signals) => {
+    if (!Number.isInteger(target) || target === 0 || target === 1 || target === -1) return;
+    if (target < 0 && protectedPgids.has(-target)) return;
+    if (target > 0 && protectedPids.has(target)) return;
     try {
       process.kill(target, sig);
     } catch {

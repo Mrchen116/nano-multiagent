@@ -402,15 +402,18 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       }
     });
     migrate("settle-passive-sent-relays-v1", () => {
-      // Settle historical passive unaddressed global-agent relays left stuck in status='sent'
+      // Settle historical passive unaddressed global-agent group relays left stuck in status='sent'
       // after model notification without an explicit inbox(action="read").
       const stuck = db.prepare(`
         SELECT r.relay_task_id, r.payload_json, r.receipt_detail,
                m.sender_type, m.thread_root_id, m.system_notice_json
         FROM relay_tasks r
+        JOIN conversations c ON c.id = r.conversation_id
         LEFT JOIN messages m ON m.id = r.message_id
         WHERE r.status = 'sent' AND r.receipt_status = 'sent'
+          AND c.type = 'group'
           AND r.idempotency_key NOT LIKE 'retry:%'
+          AND r.idempotency_key NOT LIKE 'failure-bounce:%'
           AND EXISTS (
             SELECT 1 FROM agent_profiles ap
             WHERE ap.agent_id = CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.agent_id') END
@@ -437,7 +440,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
           continue;
         }
         const meta = (payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}) as Record<string, unknown>;
-        if (meta.task_context) continue;
+        if (meta.task_context || meta.failure_bounce || meta.addressed_to_agent === true) continue;
         if (isRelayAddressedToAgent(payload, row)) continue;
         settle.run(ts, row.relay_task_id);
       }

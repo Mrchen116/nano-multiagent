@@ -12,8 +12,8 @@ import {
 
 const temps = createTempDirTracker();
 
-afterEach(() => {
-  temps.cleanup();
+afterEach(async () => {
+  await temps.cleanupAsync();
 });
 
 describe('CliDreamingRunner Work recording edge cases and turn-scoped IDs', () => {

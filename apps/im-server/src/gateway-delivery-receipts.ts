@@ -459,7 +459,8 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   if (!relay) fail(404, 'relay task not found');
   const input = JSON.parse(relay.payload_json);
   const targetAgent = gateway.requireAgent(c, input.agent_id);
-  if (!one(db, 'SELECT 1 FROM conversations WHERE id=?', relay.conversation_id) || !agentAvailable(db, targetAgent)) {
+  const conversation = one(db, 'SELECT type FROM conversations WHERE id=?', relay.conversation_id);
+  if (!conversation || !agentAvailable(db, targetAgent)) {
     fail(404, 'conversation_id not found');
   }
   if (p.delivery_status === 'skipped') {
@@ -522,20 +523,27 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   } else if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
     settleGlobalFailure(settlement, input);
   } else {
-    const sourceMsg =
-      targetAgent.work_mode === 'global' && p.delivery_status === 'sent' && !retryNoticeRow && !input.metadata?.task_context
-        ? one(db, 'SELECT sender_type, thread_root_id, system_notice_json FROM messages WHERE id=?', relay.message_id)
-        : undefined;
+    const meta = (input.metadata && typeof input.metadata === 'object' ? input.metadata : {}) as Record<string, unknown>;
+    const relayKey = String(relay.idempotency_key ?? '');
+    const eligibleForPassiveSettlement =
+      conversation.type === 'group'
+      && targetAgent.work_mode === 'global'
+      && p.delivery_status === 'sent'
+      && !retryNoticeRow
+      && !relayKey.startsWith('retry:')
+      && !relayKey.startsWith('failure-bounce:')
+      && !meta.task_context
+      && !meta.failure_bounce
+      && meta.addressed_to_agent !== true;
+    const sourceMsg = eligibleForPassiveSettlement
+      ? one(db, 'SELECT sender_type, thread_root_id, system_notice_json FROM messages WHERE id=?', relay.message_id)
+      : undefined;
     // Unaddressed passive group messages (attention=0) may legitimately never be opened via
     // inbox(action="read"); once model notification ('sent') is confirmed and message_receipts
     // has advanced to stage 1, settle relay_tasks to 'completed' so it never sticks in 'sent'.
     // A later 'read' receipt still advances message_receipts to stage 2 independently.
     const settlePassiveObserved = Boolean(
-      targetAgent.work_mode === 'global'
-      && p.delivery_status === 'sent'
-      && !retryNoticeRow
-      && !input.metadata?.task_context
-      && !isRelayAddressedToAgent(input, sourceMsg),
+      eligibleForPassiveSettlement && !isRelayAddressedToAgent(input, sourceMsg),
     );
     effectiveStatus = settlePassiveObserved ? 'completed' : String(p.delivery_status);
     db.prepare(

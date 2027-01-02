@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: [feat-928-cli-main-agent-runtimes](../archive/feat-928-cli-main-agent-runtimes/spec.md)、[bugfix-1126-engine-lifecycle](../archive/bugfix-1126-engine-lifecycle/fix.md)
+- Related: [feat-932-cli-main-agent-runtimes](../archive/feat-932-cli-main-agent-runtimes/spec.md)、[bugfix-1230-cli-main-hibernate-ownership](../archive/bugfix-1230-cli-main-hibernate-ownership/fix.md)
 
 ## 原始报告
 
@@ -34,7 +34,7 @@
 ## 根因
 
 - **原始设计意图与必须保住的不变量**：
-  - **CLI 生命周期所有权（`bugfix-1126` / `cli-hibernate-ownership.test.ts`）**：在 `slot.retiring` 尚未确认关闭前必须 fail-closed 阻止启动替换进程；`CliProcess.close()` 失败/超时后允许重试而不是永久缓存 rejection；writer-lock 冲突不得误判为 `cli_auth_required` / `cli_rate_limited`（不进入 `degraded_paused`），也不得误触发 `isCliSessionLostError`（`SessionRehydration` 丢弃原 Codex thread）。
+  - **CLI 生命周期所有权（`bugfix-1230` / `cli-hibernate-ownership.test.ts`）**：在 `slot.retiring` 尚未确认关闭前必须 fail-closed 阻止启动替换进程；`CliProcess.close()` 失败/超时后允许重试而不是永久缓存 rejection；writer-lock 冲突不得误判为 `cli_auth_required` / `cli_rate_limited`（不进入 `degraded_paused`），也不得误触发 `isCliSessionLostError`（`SessionRehydration` 丢弃原 Codex thread）。
   - **IM 回执与消息状态分离（`relay-recovery.test.ts` / `inbox.test.ts`）**：`message_receipts` 的两阶段展示（`sent` -> `received`，`read` -> `read`）独立于 `relay_tasks.status`（即使 `relay_tasks.status='completed'`，后续 `read` 仍可推进 `message_receipts` 至 `2`）；`attention=1` 的单聊 / `@Agent` / 回复 / 线程追问 / 重试 relay 与 `task_context` relay 必须保留原有在途追踪（不得在 `sent` 时提前 `completed`）。
   - **DSH 与 Worker 用量兼容（`store.test.ts` / `token-usage-fallback.test.ts` / `model-fallback.test.ts`）**：DSH 原生事件不含 `contextUsed`/`contextWindow` 时，`tokenUsage()` 必须沿用 `inputTokens + cacheReadTokens + cacheWriteTokens` 计算 `context_used`，且当 `request/context` 含 `contextWindow` 时仍以 `request/context` 优先。
   - **测试清理安全边界**：清理 helper 仅回收命中当前测试唯一 `mkdtemp` 路径或显式记录 PID 的子进程树，绝不波及测试进程自身或其进程组。
@@ -56,19 +56,20 @@
 
 1. **Codex Native writer-lock 防撞、PID 串行化与重试诊断（`packages/cli-runtime/src/drivers/cli-process.ts`、`error-classification.ts`、`drivers.ts`、`packages/cli-runtime/src/runtime/cli-main-runtime.ts`）**：
    - 在 `CliProcess` 公开只读 `pid` 属性；在 `error-classification.ts` 新增 `isCodexActiveWriterError()` 并在 `classifyCliError('codex', ...)` 中将 `/already has an active writer/i` 归类为 `{ category: null, confirmAuthWithProbe: false, diagnosticCode: 'cli_writer_lock' }`（不误入 `degraded_paused`）。
-   - 在 `CliMainRuntime` 按 `(agentId, cliSessionId)` 与 slot 追踪派生 PID：
-     - `detachDriver()` 在退出/清理阶段检查存活追踪 PID，若优雅关闭超时或提前返回仍见进程存活，则升级 `terminateRuntimeTree`（`SIGKILL` 兜底）并等待 OS 退出后再完成回收与清理 `slot.closing`；若进程仍无法退出则保持所有权并 fail-closed 报错。
+   - 在 `CliMainRuntime` 按 `(agentId, cliSessionId)` 与 slot 以 `Map<number, CliProcess | undefined>` 追踪派生 PID 及其进程句柄：
+     - 进程句柄 `proc.exited === true` 时立即判定已退出并剪枝，绝不对操作系统复用后的无关 PID 发起探测或 `SIGKILL`；`reapTrackedPids` 中直发 `process.kill` 兜底仅在未注入 `terminateTree` 且 `pid > 1` 的真实 POSIX 主机上触发。
+     - `detachDriver()` 在退出/清理阶段检查存活追踪 PID，若优雅关闭超时或提前返回仍见进程存活，则升级 `terminateRuntimeTree`（`SIGKILL` 兜底）并等待 OS 退出后再完成回收与清理 `slot.closing`；若进程仍无法退出则保持所有权并 fail-closed 报错，同时经 `handleTurnFailure` 将 `error.code === 'cli_writer_lock'` 透传写入 `modelRun.attempts[].error.code`。
      - `ensureLiveDriver()` 在启动新 `codex app-server` 前先等待/回收当前 slot 与 `(agentId, cliSessionId)` 下的所有已追踪旧 PID，绝不并发启动双实例。
    - 在 `drivers.ts`（`codex()` 的 `thread/resume`）与 `cli-main-runtime.ts`（`ensureLiveDriver` 兜底）识别 `/already has an active writer/i`，按默认 `[500, 1000, 2000, 4000]` ms（测试可注入）有界指数退避重试，并在每次重试前通过 `onBeforeResumeRetry` 回收该会话下其他孤儿追踪 PID；锁冲突不触发 `SessionRehydration`，重试耗尽后在 `modelRun.attempts[].error.code` 写入 `cli_writer_lock`。
 2. **修复 `attention=0` 被动群消息 `relay_tasks` 永久滞留 `status='sent'`（`apps/im-server/src/gateway-delivery-receipts.ts`、`apps/im-server/src/db.ts`）**：
-   - 在 `gateway-delivery-receipts.ts` 的 `deliveryReceipt()` 中，保持原有 `message_receipts` 推进逻辑不变（`sent -> 1`、`read -> 2` 均独立于 `relay.status`）；对于 `targetAgent.work_mode === 'global'`、非重试、非 `task_context` 且 `!isRelayAddressedToAgent(input, sourceMsg)` 的被动未寻址群消息，在收到 `delivery_status='sent'` 时将 `relay_tasks.status` 直接收敛为 `'completed'`（保留 `receipt_status='sent'`、`receipt_detail='passive_observed'`）。
-   - 在 `apps/im-server/src/db.ts` 增加幂等迁移 `settle-passive-sent-relays-v1`，在升级启动时同步收口存量卡在 `status='sent', receipt_status='sent'` 的被动未寻址 Global Agent 群消息 relay，同时保持已寻址（`attention=1`）、单聊、重试与 `task_context` 行原样不变。
+   - 在 `gateway-delivery-receipts.ts` 的 `deliveryReceipt()` 中，保持原有 `message_receipts` 推进逻辑不变（`sent -> 1`、`read -> 2` 均独立于 `relay.status`）；严格限定仅对 `conversations.type === 'group'`、`targetAgent.work_mode === 'global'`、非 `retry:`、非 `failure-bounce:`（且 `!meta.failure_bounce`）、非 `task_context`、`meta.addressed_to_agent !== true` 且 `!isRelayAddressedToAgent(input, sourceMsg)` 的被动未寻址群消息，在收到 `delivery_status='sent'` 时将 `relay_tasks.status` 直接收敛为 `'completed'`（保留 `receipt_status='sent'`、`receipt_detail='passive_observed'`）。历史缺 `metadata.conversation_type` 的单聊与 `failure_bounce` 群消息保持 `status='sent'`，后续 `'failed'` 回执仍正常触发 `settleGlobalFailure` 与 `agent_health='degraded'`。
+   - 在 `apps/im-server/src/db.ts` 增加幂等迁移 `settle-passive-sent-relays-v1`，按同样严格条件（`JOIN conversations c` 且 `c.type='group'`、排除 `retry:` / `failure-bounce:` / `task_context` / `failure_bounce` / `addressed_to_agent`）在升级启动时同步收口存量卡在 `status='sent', receipt_status='sent'` 的被动未寻址 Global Agent 群消息 relay。
 3. **修复 CLI 主引擎 `context_used` / `context_window` 失真（`packages/cli-runtime/src/runtime/cli-main-runtime.ts`、`packages/personal-assistant/src/presentation.ts`）**：
    - 导出并更新 `normalizeTurnUsage()`，在保留原有 `inputTokens` / `outputTokens` / `totalTokens` / `cacheReadTokens` 的同时，完整保留 `outcome.usage` 中的 `contextUsed`（`context_used`）与 `contextWindow`（`context_window`），落盘至 `assistant/message`、`turn/end` 与 `modelRun`。
    - 更新 `presentation.ts` 的 `tokenUsage()`：存在显式非负有限 `last.contextUsed`（或 `last.context_used`）时优先作为 `context_used`，避免被多步累计 `inputTokens + cacheReadTokens` 覆盖；当 `request/context` 未提供 `contextWindow` 时，自动沿用 `last.contextWindow`（或 `last.context_window`），并经 `work-projection.ts` 完整透传到 `turn_end.payload.usage`。
-4. **修复测试子进程组泄漏（`apps/node/tests/process-cleanup.ts`、`update-process.test.ts`、`desktop-update-fixture.ts`、`cli-main-node-bootstrap.test.ts`、`packages/cli-runtime/tests/process-cleanup.ts`、`cli-dreaming-work-recording.helpers.ts`、`cli-dreaming-timeout-watchdog.test.ts`、`degraded-reap-and-workers.test.ts`、`cli-dreaming-schedule-and-retry.test.ts`、`cli-dreaming-wake-and-prelaunch.test.ts`、`security-gate-and-runtime.test.ts`）**：
-   - 新增进程组兜底清理 helper（`reapTestProcesses` / `reapCliTestProcesses`）：按唯一 `mkdtemp` 目录命令行匹配、PID 文件与显式 PID 递归收集子进程树，使用 `terminateRuntimeTree` 与 `-pgid` / `pid` `SIGKILL` 兜底（Windows 使用 `taskkill /t /f`），确定性终结忽略 `SIGTERM` 或处于 `SIGSTOP` 状态的孤儿进程组。
-   - 在 `update-process.test.ts`、`desktop-update-fixture.ts` 记录所有派生的 detached gateway PID，并在 `finally` / `onTestFinished` 中即便 `runCli('stop')` 失败也无条件执行进程组清理；在 `cli-runtime` 相关测试的 `afterEach` / `temps.cleanupAsync()` / `finally` 中无条件执行 `reapCliTestProcesses` 并在 `nano-delayed-reap-*` 结束前等待 `runner.whenIdle`。
+4. **修复测试子进程组泄漏（`apps/node/tests/process-cleanup.ts`、`update-process.test.ts`、`desktop-update-fixture.ts`、`cli-main-node-bootstrap.test.ts`、`packages/cli-runtime/tests/process-cleanup.ts`、`cli-dreaming-work-recording.helpers.ts`、`cli-dreaming-timeout-watchdog.test.ts`、`cli-dreaming-work-recording.test.ts`、`cli-dreaming-work-edge-cases.test.ts`、`degraded-reap-and-workers.test.ts`、`cli-dreaming-schedule-and-retry.test.ts`、`cli-dreaming-wake-and-prelaunch.test.ts`、`security-gate-and-runtime.test.ts`）**：
+   - 新增进程组兜底清理 helper（`reapTestProcesses` / `reapCliTestProcesses`）：仅在 Windows 解析 JSON `parent`（避免 POSIX reparent 到 PID 1 或测试父进程误杀），严格约束 `pid > 1` / `pgid > 1` 并基于 `ps` 构造当前进程完整祖先链及其 PGID 白名单保护；对命中唯一 `mkdtemp` 目录、PID 文件与显式 PID 的子进程树使用 `terminateRuntimeTree` 与 `-pgid` / `pid` `SIGKILL` 兜底（Windows 使用 `taskkill /t /f`），确定性终结忽略 `SIGTERM` 或处于 `SIGSTOP` 状态的孤儿进程组。
+   - 在 `update-process.test.ts`、`desktop-update-fixture.ts` 记录所有派生的 detached gateway PID，并在 `finally` / `onTestFinished` 中即便 `runCli('stop')` 失败也无条件执行进程组清理；在 `cli-runtime` 相关测试（含 `cli-dreaming-work-recording.test.ts` 与 `cli-dreaming-work-edge-cases.test.ts`）的 `afterEach` / `temps.cleanupAsync()` / `finally` 中无条件执行 `reapCliTestProcesses` 并在 `nano-delayed-reap-*` 结束前等待 `runner.whenIdle`。
 
 ## 验证
 

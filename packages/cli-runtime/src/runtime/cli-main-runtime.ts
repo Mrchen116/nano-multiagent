@@ -214,7 +214,7 @@ interface LiveSessionSlot {
   rehydrated?: 'reset' | 'lost';
   retryingRehydrate?: boolean;
   skippedHostToolCallIds?: Set<string>;
-  trackedPids: Set<number>;
+  trackedPids: Map<number, CliProcess | undefined>;
   trackedCliSessionId?: string;
 }
 
@@ -317,7 +317,7 @@ export class CliMainRuntime {
   private readonly agents = new Map<string, AgentConfiguration>();
   private readonly ledgers = new Map<string, HostEventLedger>();
   private readonly sessions = new Map<string, LiveSessionSlot>();
-  private readonly trackedSessionPids = new Map<string, Set<number>>();
+  private readonly trackedSessionPids = new Map<string, Map<number, CliProcess | undefined>>();
   private readonly memoryDocs = new Map<string, Promise<MemoryDocuments>>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly preparedConfigs = new Map<string, { operationId: string; fingerprint: string; config: AgentConfiguration }>();
@@ -1725,7 +1725,7 @@ export class CliMainRuntime {
         activeTurnNumber: ledger.latestTurn(sessionId),
         activeMediaPaths: new Set(),
         queuedInputs: [],
-        trackedPids: new Set(),
+        trackedPids: new Map(),
       });
     }
     return { sessionId, revision };
@@ -2297,7 +2297,18 @@ export class CliMainRuntime {
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      await this.handleTurnFailure(slot, turnId, turnInput.turnNumber, slot.interrupting ? 'interrupted' : 'failed', msg);
+      const errorCode =
+        error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : undefined;
+      await this.handleTurnFailure(
+        slot,
+        turnId,
+        turnInput.turnNumber,
+        slot.interrupting ? 'interrupted' : 'failed',
+        msg,
+        errorCode,
+      );
     }
   }
 
@@ -2307,6 +2318,7 @@ export class CliMainRuntime {
     turnNumber: number,
     state: CliEndState,
     rawErrorText: string,
+    rawErrorCode?: string,
   ): Promise<void> {
     const cfg = this.agents.get(slot.agentId)!;
     const ledger = this.ledgerFor(slot.agentId);
@@ -2317,7 +2329,7 @@ export class CliMainRuntime {
     let diagnosticCode: 'cli_writer_lock' | undefined;
     if (state === 'failed') {
       const classified = classifyCliError(runtime, cleanText);
-      diagnosticCode = classified.diagnosticCode;
+      diagnosticCode = classified.diagnosticCode ?? (rawErrorCode === 'cli_writer_lock' ? 'cli_writer_lock' : undefined);
       if (classified.category === 'cli_auth_required') {
         if (classified.confirmAuthWithProbe && this.options.confirmCliAuth) {
           const probe = await acknowledged(this.options.confirmCliAuth(runtime), 'CLI auth confirmation', 3000)
@@ -2747,7 +2759,7 @@ export class CliMainRuntime {
         },
         onSpawn: process => {
           if (typeof process.pid === 'number') {
-            this.recordTrackedPid(slot, process.pid, cliSessionId);
+            this.recordTrackedPid(slot, process.pid, cliSessionId, process);
           }
           if (slot.controller === controller) slot.process = process;
         },
@@ -3333,23 +3345,27 @@ export class CliMainRuntime {
     return `${agentId}\0${cliSessionId}`;
   }
 
-  private isTrackedPidExited(pid: number): boolean {
+  private isTrackedProcessExited(pid: number, proc?: CliProcess): boolean {
+    // Trust the CliProcess handle when it already observed OS exit so a recycled OS PID
+    // belonging to an unrelated process is never probed or signaled.
+    if (proc?.exited) return true;
     return (this.options.isProcessExited ?? isProcessExited)(pid);
   }
 
-  private recordTrackedPid(slot: LiveSessionSlot, pid: number, cliSessionId?: string): void {
-    if (!Number.isInteger(pid) || pid <= 0) return;
-    slot.trackedPids.add(pid);
+  private recordTrackedPid(slot: LiveSessionSlot, pid: number, cliSessionId?: string, proc?: CliProcess): void {
+    if (!Number.isInteger(pid) || pid <= 1) return;
+    if (proc?.exited) return;
+    slot.trackedPids.set(pid, proc);
     const effectiveSessionId = cliSessionId ?? slot.trackedCliSessionId;
     if (effectiveSessionId) {
       slot.trackedCliSessionId = effectiveSessionId;
       const key = this.trackedPidKey(slot.agentId, effectiveSessionId);
-      let set = this.trackedSessionPids.get(key);
-      if (!set) {
-        set = new Set();
-        this.trackedSessionPids.set(key, set);
+      let map = this.trackedSessionPids.get(key);
+      if (!map) {
+        map = new Map();
+        this.trackedSessionPids.set(key, map);
       }
-      set.add(pid);
+      map.set(pid, proc);
     }
   }
 
@@ -3357,17 +3373,17 @@ export class CliMainRuntime {
     if (!cliSessionId) return;
     slot.trackedCliSessionId = cliSessionId;
     const key = this.trackedPidKey(slot.agentId, cliSessionId);
-    let set = this.trackedSessionPids.get(key);
-    for (const pid of slot.trackedPids) {
-      if (this.isTrackedPidExited(pid)) {
+    let map = this.trackedSessionPids.get(key);
+    for (const [pid, proc] of slot.trackedPids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
         slot.trackedPids.delete(pid);
         continue;
       }
-      if (!set) {
-        set = new Set();
-        this.trackedSessionPids.set(key, set);
+      if (!map) {
+        map = new Map();
+        this.trackedSessionPids.set(key, map);
       }
-      set.add(pid);
+      map.set(pid, proc);
     }
   }
 
@@ -3375,53 +3391,74 @@ export class CliMainRuntime {
     slot: LiveSessionSlot,
     cliSessionId?: string,
     excludePid?: number,
-  ): number[] {
-    const pids = new Set<number>();
-    for (const pid of slot.trackedPids) pids.add(pid);
-    for (const candidate of [slot.process?.pid, slot.retiring?.process?.pid]) {
-      if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) {
-        pids.add(candidate);
+  ): Map<number, CliProcess | undefined> {
+    const pids = new Map<number, CliProcess | undefined>();
+    const addEntry = (pid: number, proc?: CliProcess) => {
+      if (!Number.isInteger(pid) || pid <= 1) return;
+      if (proc?.exited) {
+        this.pruneExitedTrackedPid(slot, pid, cliSessionId);
+        return;
+      }
+      const existing = pids.get(pid);
+      if (!existing && proc) pids.set(pid, proc);
+      else if (!pids.has(pid)) pids.set(pid, proc);
+    };
+    for (const [pid, proc] of slot.trackedPids) addEntry(pid, proc);
+    for (const candidate of [slot.process, slot.retiring?.process]) {
+      if (!candidate) continue;
+      const candidatePid = candidate.pid;
+      if (typeof candidatePid === 'number' && Number.isInteger(candidatePid) && candidatePid > 1) {
+        if (candidate.exited) {
+          this.pruneExitedTrackedPid(slot, candidatePid, cliSessionId);
+        } else {
+          addEntry(candidatePid, candidate);
+        }
       }
     }
     for (const sid of new Set([cliSessionId, slot.trackedCliSessionId].filter((v): v is string => Boolean(v)))) {
-      const set = this.trackedSessionPids.get(this.trackedPidKey(slot.agentId, sid));
-      if (set) {
-        for (const pid of set) pids.add(pid);
+      const map = this.trackedSessionPids.get(this.trackedPidKey(slot.agentId, sid));
+      if (map) {
+        for (const [pid, proc] of map) addEntry(pid, proc);
       }
     }
     if (excludePid !== undefined) pids.delete(excludePid);
-    return [...pids];
+    return pids;
   }
 
   private pruneExitedTrackedPid(slot: LiveSessionSlot, pid: number, cliSessionId?: string): void {
     slot.trackedPids.delete(pid);
     for (const sid of new Set([cliSessionId, slot.trackedCliSessionId].filter((v): v is string => Boolean(v)))) {
       const key = this.trackedPidKey(slot.agentId, sid);
-      const set = this.trackedSessionPids.get(key);
-      if (set) {
-        set.delete(pid);
-        if (set.size === 0) this.trackedSessionPids.delete(key);
+      const map = this.trackedSessionPids.get(key);
+      if (map) {
+        map.delete(pid);
+        if (map.size === 0) this.trackedSessionPids.delete(key);
       }
     }
   }
 
   private hasLiveTrackedPid(slot: LiveSessionSlot, cliSessionId?: string): boolean {
-    for (const pid of this.collectTrackedPids(slot, cliSessionId)) {
-      if (!this.isTrackedPidExited(pid)) return true;
+    for (const [pid, proc] of this.collectTrackedPids(slot, cliSessionId)) {
+      if (!this.isTrackedProcessExited(pid, proc)) return true;
       this.pruneExitedTrackedPid(slot, pid, cliSessionId);
     }
     return false;
   }
 
-  private async waitForPidExit(pid: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
-    if (this.isTrackedPidExited(pid)) return true;
+  private async waitForPidExit(
+    pid: number,
+    proc: CliProcess | undefined,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (this.isTrackedProcessExited(pid, proc)) return true;
     const deadline = Date.now() + Math.max(0, timeoutMs);
     while (Date.now() < deadline) {
-      if (signal?.aborted) return this.isTrackedPidExited(pid);
+      if (signal?.aborted) return this.isTrackedProcessExited(pid, proc);
       await sleepWithSignal(25, signal).catch(() => {});
-      if (this.isTrackedPidExited(pid)) return true;
+      if (this.isTrackedProcessExited(pid, proc)) return true;
     }
-    return this.isTrackedPidExited(pid);
+    return this.isTrackedProcessExited(pid, proc);
   }
 
   private async reapTrackedPids(
@@ -3430,12 +3467,12 @@ export class CliMainRuntime {
     options?: { excludePid?: number; signal?: AbortSignal },
   ): Promise<void> {
     const pids = this.collectTrackedPids(slot, cliSessionId, options?.excludePid);
-    const livePids: number[] = [];
-    for (const pid of pids) {
-      if (this.isTrackedPidExited(pid)) {
+    const livePids: Array<[number, CliProcess | undefined]> = [];
+    for (const [pid, proc] of pids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
         this.pruneExitedTrackedPid(slot, pid, cliSessionId);
       } else {
-        livePids.push(pid);
+        livePids.push([pid, proc]);
       }
     }
     if (livePids.length === 0) return;
@@ -3444,23 +3481,23 @@ export class CliMainRuntime {
     const waitMs = this.options.pidExitWaitMs ?? 2_000;
     const stillAlive: number[] = [];
 
-    for (const pid of livePids) {
-      if (this.isTrackedPidExited(pid)) {
+    for (const [pid, proc] of livePids) {
+      if (this.isTrackedProcessExited(pid, proc)) {
         this.pruneExitedTrackedPid(slot, pid, cliSessionId);
         continue;
       }
       try {
         await terminateTree(pid);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH' && !this.isTrackedPidExited(pid)) {
-          // Best-effort direct SIGKILL fallback on POSIX before checking exit status.
-          if (process.platform !== 'win32') {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH' && !this.isTrackedProcessExited(pid, proc)) {
+          // Best-effort direct SIGKILL fallback on real POSIX hosts only (never when terminateTree is injected).
+          if (!this.options.terminateTree && process.platform !== 'win32' && pid > 1) {
             try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
             try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
           }
         }
       }
-      const exited = await this.waitForPidExit(pid, waitMs, options?.signal);
+      const exited = await this.waitForPidExit(pid, proc, waitMs, options?.signal);
       if (exited) {
         this.pruneExitedTrackedPid(slot, pid, cliSessionId);
       } else {

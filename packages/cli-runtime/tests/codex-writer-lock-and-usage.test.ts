@@ -383,7 +383,8 @@ createInterface({ input: process.stdin }).on('line', line => {
       expect(reapedPids).toContain(41001);
       expect(runtime.getSessionState('sess-pid')).not.toBe('hibernated');
 
-      // While PID 41001 still refuses to exit, a new prompt MUST NOT launch a second codex app-server!
+      // While PID 41001 still refuses to exit, a new prompt MUST NOT launch a second codex app-server
+      // and MUST preserve error.code === 'cli_writer_lock' on the recorded modelRun!
       await runtime.request('session.submit', {
         sessionId: 'sess-pid',
         inputId: 'in-2',
@@ -393,6 +394,13 @@ createInterface({ input: process.stdin }).on('line', line => {
       });
       await runtime.drainAgent(cfg.agentId);
       expect(launchCount).toBe(1);
+      const observedBlocked = (await runtime.request('session.observe', {
+        sessionId: 'sess-pid',
+        afterSeq: -1,
+      })) as {
+        modelRuns: Array<{ attempts: Array<{ error?: { code?: string; message?: string } }> }>;
+      };
+      expect(observedBlocked.modelRuns.at(-1)?.attempts.at(-1)?.error?.code).toBe('cli_writer_lock');
 
       // Once SIGKILL actually terminates PID 41001, the next prompt reaps it first and launches replacement PID 41002.
       allowExitOnKill = true;
@@ -409,6 +417,109 @@ createInterface({ input: process.stdin }).on('line', line => {
     } finally {
       allowExitOnKill = true;
       livePids.clear();
+      await runtime.shutdown().catch(() => {});
+    }
+  });
+
+  it('prunes exited CliProcess PIDs without probing or killing recycled PIDs, and skips raw process.kill when terminateTree is injected', async () => {
+    const root = makeTempDir('nano-pid-recycled-');
+    const agentHome = join(root, 'home');
+    const workspace = join(root, 'work');
+
+    const recycledPid = 42001;
+    let firstProcExited = false;
+    let launchCount = 0;
+    const terminatedPids: number[] = [];
+
+    vi.spyOn(driversMod, 'openCliWorker').mockImplementation(async options => {
+      launchCount += 1;
+      const myPid = launchCount === 1 ? recycledPid : 42002;
+      let ended = false;
+      options.onSpawn?.({
+        pid: myPid,
+        get exited() { return launchCount === 1 ? firstProcExited : ended; },
+        get ended() { return ended; },
+        close: async () => {
+          ended = true;
+          if (launchCount === 1) firstProcExited = true;
+        },
+      } as never);
+      return {
+        get ended() { return ended; },
+        sessionId: options.sessionId ?? 'codex-recycled-thread',
+        send: async () => {
+          setTimeout(() => {
+            void options.onEnd(`turn-${launchCount}`, 'completed', `reply-${launchCount}`, 10);
+          }, 5);
+          return `turn-${launchCount}`;
+        },
+        stop: async () => {},
+        close: async () => {
+          ended = true;
+          if (launchCount === 1) firstProcExited = true;
+        },
+      };
+    });
+
+    const killSpy = vi.spyOn(process, 'kill');
+    const cfg: AgentConfiguration = {
+      agentId: 'agent-recycled',
+      agentHome,
+      mainRuntime: 'codex',
+      provider: 'codex',
+      model: 'gpt-5',
+      workspace,
+      mode: 'single_thread',
+      revision: 'rev-1',
+    };
+    const runtime = new CliMainRuntime({
+      agents: [cfg],
+      idleTimeoutMs: 900_000,
+      // Simulate OS PID recycling: pid 42001 appears alive in the OS table even after CliProcess exited!
+      isProcessExited: pid => pid !== recycledPid,
+      terminateTree: async pid => {
+        terminatedPids.push(pid);
+        throw new Error('should not be invoked for exited CliProcess');
+      },
+    });
+    await runtime.start();
+    try {
+      await runtime.request('session.ensure', {
+        sessionId: 'sess-recycled',
+        agentId: cfg.agentId,
+        ownerId: 'owner-1',
+        cwd: workspace,
+        revision: 'rev-1',
+      });
+      await runtime.request('session.submit', {
+        sessionId: 'sess-recycled',
+        inputId: 'in-1',
+        mode: 'followup',
+        content: [{ type: 'text', text: 'first' }],
+        source: { kind: 'human', actorId: 'owner-1', channel: 'web', messageId: 'm1' },
+      });
+      await runtime.drainAgent(cfg.agentId);
+
+      // Process exits cleanly on its own; OS later recycles recycledPid to an unrelated process.
+      firstProcExited = true;
+      const slot = (runtime as unknown as { sessions: Map<string, never> }).sessions.get('sess-recycled')!;
+      await runtime.hibernateSession(slot);
+      expect(runtime.getSessionState('sess-recycled')).toBe('hibernated');
+
+      // Second turn launches replacement without ever signaling recycledPid.
+      await runtime.request('session.submit', {
+        sessionId: 'sess-recycled',
+        inputId: 'in-2',
+        mode: 'followup',
+        content: [{ type: 'text', text: 'second' }],
+        source: { kind: 'human', actorId: 'owner-1', channel: 'web', messageId: 'm2' },
+      });
+      await runtime.drainAgent(cfg.agentId);
+      expect(launchCount).toBe(2);
+      expect(terminatedPids).toEqual([]);
+      expect(killSpy).not.toHaveBeenCalledWith(recycledPid, expect.anything());
+      expect(killSpy).not.toHaveBeenCalledWith(-recycledPid, expect.anything());
+    } finally {
       await runtime.shutdown().catch(() => {});
     }
   });
@@ -541,5 +652,19 @@ describe('OPT-16: reapCliTestProcesses terminates detached SIGTERM-ignoring and 
 
     await reapCliTestProcesses({ markerPaths: [dir] });
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it('never signals PID 0, 1, -1, selfPid, or parent/ancestor PIDs even when present in pids or JSON pidFiles', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTempDir('nano-reap-guard-');
+    const pidFile = join(dir, 'peer.json');
+    writeFileSync(pidFile, JSON.stringify({ pid: 1, parent: process.ppid }) + '\n', 'utf8');
+
+    const killSpy = vi.spyOn(process, 'kill');
+    await reapCliTestProcesses({
+      pidFiles: [pidFile],
+      pids: [0, 1, -1, process.pid, process.ppid],
+    });
+    expect(killSpy).not.toHaveBeenCalled();
   });
 });

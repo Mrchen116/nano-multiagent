@@ -15,8 +15,8 @@ import {
 
 const temps = createTempDirTracker();
 
-afterEach(() => {
-  temps.cleanup();
+afterEach(async () => {
+  await temps.cleanupAsync();
 });
 
 describe('CliDreamingRunner Work recording, ledger replay, and KnowledgeUpdates contract', () => {
