@@ -63,8 +63,35 @@
 
 ## 修复
 
-（待实施完成后回填）
+- Commit `8807006a0` (`fix(bugfix-1281/M1-fix): guard Windows pwsh approval, JobRunner startup race, pipe paths, and stop receipts`)：
+  - `apps/im-server/src/personal-agent-management.ts`：在 `sensitiveTools` 中补齐 `'pwsh'`（覆盖 `managementNeedsApproval`、`pa-create-agent.ts`、`personal-agent-creation.ts`），并在 `apps/im-server/tests/personal-agent-management.test.ts` 新增回归测试。
+  - `packages/dsh-integration/src/policy/approval.ts`：在 `NanoApproval` 的 `alwaysAllowTools` 禁止名单中补齐 `'pwsh'`，并在 `packages/dsh-integration/tests/windows-security-guards-and-paths.test.ts` 新增回归测试（同时修复该文件 `applyHaloRuntime` 的 `NANO_EVAL_PIPE_TOKEN` 异步未捕获拒绝）。
+  - `packaging/windows-host/WindowsJobRunner.cs`：在 `CreateProcess` 之前创建并绑定临时嵌套 `hStartupJob`（`KILL_ON_JOB_CLOSE | BREAKAWAY_OK`）到 runner 自身，使 `CREATE_SUSPENDED` 子进程从出生起原子继承 Job 管控；待子进程绑定到仅含子树的 `hJob` 后立即 `ReleaseJob(hStartupJob)` + `CloseHandle(hStartupJob)`，消除 `taskkill /t /f` 并发关停时的挂起孤儿窗口，并保持正常退出码 `0` 时 `ReleaseJob(hJob)` 与异常退出时 `TerminateAndDrainJob(hJob)` 的全部原不变量。
+  - `packages/personal-assistant/src/external.ts`：新增并接入 `assertSafeLocalOutboundPath()`，在 `stageOutboundImage` 与 `stageOutboundFile` 的 `open()` 前拦截 Windows 设备命名空间（`\\.\...`、`\\?\pipe\...`、`\\?\GLOBALROOT\...`）与保留 DOS 设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`），并改用 `constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)`；在 `packages/personal-assistant/tests/external.test.ts` 新增覆盖正常本地/UNC/长路径与拦截用例的回归测试。
+  - `apps/desktop/src/local_node/stop_receipts.rs` 与 `apps/desktop/src/local_node.rs`：新增 Windows 路径规范化键（剥离 `\\?\` 与 `\\?\UNC\`、统一分隔符、转小写）及单测；将 `publish_seed_runtime` 导出收窄为 `#[cfg(all(windows, test))]` 消除非测试构建告警。
+- Commit `dc6bb0373` (`test(bugfix-1281/M1-fix): fix Windows compatibility across TS and Python test suites`)：
+  - `packages/dsh-integration/tests/deepseek-official.test.ts`：为 `0o600` POSIX 模式断言加 `process.platform !== 'win32'` 守卫。
+  - `packages/personal-assistant/tests/global-work-recovery.test.ts`、`packages/personal-assistant/tests/inbox.test.ts`、`apps/node/tests/logical-clock.test.ts`、`packages/dsh-integration/tests/evaluation-worker-wire.test.ts`：按平台选择 `python` / `python3`，避开 Windows Store `python3` alias stub（exit `9009`）。
+  - `packages/cli-runtime/tests/cli-dreaming-schedule-and-retry.test.ts`：Windows 下生成标准 npm `.cmd` shim 包装假 codex `.mjs`，并为多子进程用例补充 Windows 60s 超时预算。
+  - `apps/node/tests/device-pairing.test.ts` 与 `packages/cli-runtime/tests/computer-desktop.test.ts`：分别在 Git Bash 测试桩中提供 `uname()` 模拟并在 macOS 测试中显式传入 `{ platform: 'darwin' }`，保留全部断言覆盖。
+  - 9 个 POSIX 专属 Python 测试文件（`tests/contract/test_mini_*.py` 7 个、`tests/integration/test_e2e_preview.py`、`tests/unit/test_dolphinbench_runner.py`）：按 `docs/development/testing.md` §5 在顶层补充 `pytest.importorskip("fcntl"|"pwd")`；`tests/unit/test_desktop_packaging.py` 对 pnpm NTFS junction 改用 `.resolve()`；`tests/contract/test_client_contract_parity.py` 使用 `shutil.which("pnpm") or "pnpm"`；`tests/contract/test_ios_palette_contract.py`、`tests/contract/test_release_parallel.py`、`tests/contract/test_ci_change_scope_contract.py`、`tests/contract/test_mini_candidate.py` 补齐 `encoding="utf-8"`；`tests/contract/test_ci_change_scope_contract.py` 增加相对导入与直接依赖缓存消除 Windows `os.stat` 超时；`tests/e2e/critical_paths/_wire_check.py` 与 `_im_client.py` 对回环地址关闭 `httpx` 系统代理（`trust_env=False`）。
 
 ## 验证
 
-（待实施完成后回填）
+在 Windows x64（worktree `c:\Repos\nano-multiagent\.worktrees\bugfix-1281-windows-compat-and-tests`，Node `v24.22.1`，pnpm `11.7.0`，Python `3.12.10`）执行并全部通过：
+
+1. **构建、类型、契约与静态门禁**：
+   - `pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts`、`pnpm check:ios-runtime`、`pnpm inventory:contracts`（267/267 IM 操作、0 边界错误）全部通过。
+   - `./tests/integration/windows/build-helpers.ps1` 编译 `GatewayHost.exe`、`DesktopGatewayHost.exe`、`WindowsJobRunner.exe` 通过。
+   - `python scripts/docs_check.py`（260 Markdown、77 路由）、`python scripts/change_unit_ids.py check`（928 unit）、`python scripts/check_source_size.py`（0 阻断）、`git diff --check` 全部通过。
+2. **P0-2 `WindowsJobRunner.exe` 并发关停压测**：
+   - 修前：连续 5 次 `new CliProcess(process.execPath, ['-e', 'process.exit(0)'], tmpdir(), { closeTimeoutMs: 2500 }).close()` 4/5 超时并泄漏 4 个挂起 `node.exe`。
+   - 修后：连续 15 次压测 `STRESS_RESULT: 15 runs, fails=0`，`packages/cli-runtime/tests/windows-ipc-spawn-and-vault.test.ts` 12/12 通过。
+3. **Rust Desktop**：
+   - `cargo test --locked --manifest-path apps/desktop/Cargo.toml stop_receipts` 编译 0 lib warning，2/2 通过（含新增 Windows 大小写/分隔符/verbatim 规范化单测）。
+4. **Vitest 定向回归**：
+   - 10 份套件（`personal-agent-management`、`windows-security-guards-and-paths`、`external`、`global-work-recovery`、`inbox`、`logical-clock`、`windows-ipc-spawn-and-vault`、`cli-dreaming-schedule-and-retry`、`computer-desktop`、`evaluation-worker-wire`）：**126 passed, 0 failed**。
+   - `apps/node/tests/device-pairing.test.ts -t "forwards --pairing-code"`：**1 passed**。
+5. **Python 定向回归（强制 `PYTHONUTF8=0` / 默认中文 GBK 编码，且不设置 `NO_PROXY`）**：
+   - `pytest` 运行 `test_ios_palette_contract.py`、`test_ci_change_scope_contract.py`、`test_client_contract_parity.py::test_generated_client_contracts_are_fresh_and_complete`、`test_desktop_packaging.py::test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge` 及 9 个 POSIX 守卫测试：**140 passed, 9 skipped, 0 failed, 0 errors**。
+   - `node tests/integration/critical-im-client.mjs`（有 Windows 系统代理、未设 `NO_PROXY`）：通过（exit 0）。
