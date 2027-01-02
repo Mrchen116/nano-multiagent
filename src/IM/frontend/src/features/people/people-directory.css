@@ -71,18 +71,18 @@
   align-items: center;
   gap: 5px;
   padding: 5px 11px;
-  border: 1px solid var(--im-accent-border, #d8cbff);
+  border: 1px solid var(--im-tint-border);
   border-radius: 8px;
-  background: var(--im-accent-soft, #f5f1ff);
-  color: var(--im-accent, #6b4ce6);
+  background: var(--im-tint);
+  color: var(--im-text);
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
-.im-people-invite-btn:hover { background: #ece5ff; border-color: #c7b6ff; }
-.im-people-sidebar header a { font-size: 13px; font-weight: 500; color: var(--im-accent); }
+.im-people-invite-btn:hover { background: var(--im-tint-strong); border-color: var(--im-tint-border); }
+.im-people-sidebar header a { font-size: 13px; font-weight: 500; color: var(--im-action); }
 .im-people-sidebar label { position: relative; width: 100%; }
 .im-people-sidebar label svg { position: absolute; left: 11px; top: calc(50% - 8px); color: var(--im-text-muted); }
 .im-people-sidebar .im-input { padding: 9px 12px 9px 34px; background: var(--im-surface-2); border-color: transparent; font-size: 13px; }
@@ -110,7 +110,7 @@
 }
 
 .im-people-item:hover { background: var(--im-hover); }
-.im-people-item[aria-current] { background: var(--im-accent-soft); color: var(--im-accent-2); }
+.im-people-item[aria-current] { background: var(--im-tint); color: var(--im-action-hover); }
 .im-people-item > svg { flex-shrink: 0; color: var(--im-text-muted); }
 .im-people-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .im-people-copy small { display: block; margin-top: 2px; font-size: 13px; line-height: 1.5; font-weight: 400; color: var(--im-text-muted); }
@@ -142,7 +142,7 @@
   white-space: nowrap;
 }
 
-.im-person-profile header .im-btn:hover { background: var(--im-accent-2); }
+.im-person-profile header .im-btn:hover { background: var(--im-action-hover); }
 .im-person-profile section { margin-top: 22px; border-top: 1px solid var(--im-border); padding-top: 10px; }
 .im-person-profile section:first-of-type { margin-top: 34px; }
 .im-person-profile .im-people-item { padding-block: 12px; font-size: 15px; }

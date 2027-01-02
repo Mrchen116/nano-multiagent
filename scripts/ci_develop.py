@@ -8,7 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from scripts import ci_change_scope as scope
-from scripts.ci_mac import CI_PATHS
+from scripts.mini_ios.ci_paths import protected
 
 WORKFLOW = "actions/workflows/ci.yml/runs"
 TOOLING = "Documentation, parity and Python tooling"
@@ -84,7 +84,14 @@ def executed(job):
     if job["conclusion"] != "success" or not job["steps"]:
         return False
     name = job["name"]
-    if name.startswith("Mini "):
+    if name == "Verify asynchronous Mini results":
+        label, step = "ubuntu-latest", name
+    elif name == "Mac CI coverage":
+        label, step = (
+            "ubuntu-latest",
+            "Require completed checks for every selected Mac lane",
+        )
+    elif name.startswith("Mini "):
         label, step = "ubuntu-latest", "Wait for authenticated Mini result v3"
     elif name in PAYLOAD:
         label, step = PAYLOAD[name]
@@ -133,6 +140,18 @@ def successes(jobs, tested):
             ),
             None,
         )
+        # The short dispatch is green even if the collector or late cloud test fails.
+        if (
+            local
+            and any(
+                step["name"] == "Acknowledge asynchronous Mini dispatch"
+                and step["conclusion"] == "success"
+                for step in passed[local]["steps"]
+            )
+            and not {"Verify asynchronous Mini results", "Mac CI coverage"}
+            <= passed.keys()
+        ):
+            continue
         if name in passed or (name in skipped and local):
             done.add(key)
             if lane == "iOS" and (
@@ -145,6 +164,12 @@ def successes(jobs, tested):
                 )
             ):
                 done.add("ios_journey")
+    routed_candidate = any(
+        j["name"].startswith("Mini candidate #") and j["conclusion"] != "skipped"
+        for j in jobs
+    )
+    if routed_candidate and "Mac CI coverage" not in passed:
+        done.discard("mac26")
     # PR-only installers carry platform checks omitted from their native jobs.
     for prefix, keys in [
         ("desktop-candidate / macos-arm64", ["mac26"]),
@@ -152,6 +177,8 @@ def successes(jobs, tested):
         ("desktop-candidate / windows-x64", ["desktop"]),
         ("windows-candidate / build", ["desktop"]),
     ]:
+        if prefix == "desktop-candidate / macos-arm64" and routed_candidate:
+            continue
         if any(j["name"] == prefix and j["conclusion"] != "success" for j in jobs):
             done.difference_update(keys)
     return done
@@ -308,7 +335,7 @@ def plan(base, head):
                     )
                     paths += delta
                     packages += extra
-            safe &= not any(p.startswith(CI_PATHS) for p in paths)
+            safe &= not any(protected(p) for p in paths)
             needed = required(paths, packages)
             covered.update(done)
             pending.update(needed - covered)

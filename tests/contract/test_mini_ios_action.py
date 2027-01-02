@@ -12,6 +12,9 @@ import yaml
     "events,expected,seconds",
     [
         ("", "hosted", 50),
+        ("10:claimed", "deferred", 10),
+        ("10:standby", "deferred", 10),
+        ("10:offer", "deferred", 10),
         ("10:standby 100:offer", "standby", 100),
         ("10:standby", "hosted", 220),
         ("10:offer", "standby", 10),
@@ -50,6 +53,11 @@ timeout() {
          {"creator":{"id":45305047},"context":"Mini dispatch 24/2/other","description":"pass"},'"${history}"'{}]'
 }
 """ + job["steps"][0]["run"]
+    if expected == "deferred":
+        script = script.replace(
+            'history="{',
+            r'history="{\"target_url\":\"https://github.com/owner/repo/actions/runs/24/job/34\",',
+        )
     run = subprocess.run(
         ["bash", "-e", "-c", script],
         text=True,
@@ -57,6 +65,8 @@ timeout() {
         timeout=30,
         env=dict(
             events=events,
+            MINI_ASYNC="true",
+            GITHUB_REPOSITORY="owner/repo",
             GITHUB_RUN_ID="24",
             GITHUB_RUN_ATTEMPT="2",
             GITHUB_SHA="merge",

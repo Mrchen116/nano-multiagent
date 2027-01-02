@@ -34,6 +34,8 @@ export interface EventSourceModalProps {
   modalError: string | null;
   saving: boolean;
   gmailOAuthConfigured: boolean;
+  pluginProtection?: string;
+  gmailProtection?: string;
   onChange: (updater: (prev: SourceModalState | null) => SourceModalState | null) => void;
   onSwitchType: (type: EventSourceType) => void;
   onChatAssist: () => void;
@@ -47,6 +49,8 @@ export function EventSourceModal({
   modalError,
   saving,
   gmailOAuthConfigured,
+  pluginProtection,
+  gmailProtection,
   onChange,
   onSwitchType,
   onChatAssist,
@@ -419,9 +423,16 @@ export function EventSourceModal({
                     value={modal.secretText}
                     onChange={e => onChange(prev => (prev ? { ...prev, secretText: e.target.value } : prev))}
                   />
+                  {pluginProtection === "legacy" ? (
+                    <p className="mt-1 mb-0 text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {modal.sourceType === "gmail" && modal.mode === "create" && gmailOAuthConfigured && gmailProtection === "legacy" ? (
+            <p className="m-0 text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
           ) : null}
 
           {modalError ? (

@@ -6,7 +6,10 @@ import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {createAgent, requireCreationMode, nodeMainRuntime, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
-import {readConfigOperation} from './configuration-records.js';
+import {configurationOperations} from './configuration-assembly.js';
+import {sensitiveTools} from './personal-agent-management.js';
+import {profileResponse} from './control.js';
+import {readAgentProfile,readConfigOperation} from './configuration-records.js';
 import {requireSettingsNodeOnline} from './agent-settings.js';
 
 const fields = {
@@ -18,7 +21,7 @@ const fields = {
   main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',
   default_model:'For dsh use defaults.default_model or a name from capabilities.models. External engines accept a model ID or null to follow the engine default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
-  execution_mode:'Native (native, default) works directly with engine-native assistance. Super (super) enables Nano background Workers.',
+  execution_mode:'Native (native, default) works directly with engine-native assistance. Super (super) enables Crewden background Workers.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
@@ -30,7 +33,7 @@ const fields = {
 
 /** Bind PA requests to configuration receipts; configuration remains the lifecycle owner. */
 export class PersonalAgentCreation {
-  constructor(private readonly pa: PersonalAgents, private readonly admitCreate: () => void) {}
+  constructor(private readonly pa: PersonalAgents, private readonly admitCreate: () => void, private readonly approvedPlan=false) {}
 
   /** Query options, submit agreed configuration, or recover one existing request.
    *
@@ -83,6 +86,7 @@ export class PersonalAgentCreation {
       const node=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,node,binding.owner_id);
       const parsedConfiguration=parseConfigurationInput(args.configuration,true);
+      if(parsedConfiguration.confirm_existing_workspace&&!this.approvedPlan)fail(409,{code:'owner_card_required',message:'Use crewden request agent.create with display_name, initial_role and workspace_root for owner approval.'});
       const configuration=isSoloPersonalOnly(ctx)
         ? {...parsedConfiguration,collaboration_scope:'owner_only' as const}
         : parsedConfiguration;
@@ -92,9 +96,18 @@ export class PersonalAgentCreation {
         if(record.node_id!==node||record.configuration_json!==frozen)fail(409,'creation_request_key_conflict');
       } else {
         requireCreationMode(configuration.work_mode);
+        if(!this.approvedPlan){
+          const extraTools=(configuration.tool_allowlist??[]).filter((t:string)=>sensitiveTools.has(t)||t.startsWith('mcp__'));
+          const extraFeatures=['computer_use','plugin_management'].filter(k=>(configuration.features as Row|undefined)?.[k]);
+          if(extraTools.length||extraFeatures.length){
+            const {defaults}=await this.handle(binding,{action:'options',target_node_id:node});
+            if(extraTools.some((t:string)=>!defaults.tool_allowlist.includes(t))||extraFeatures.some(k=>!defaults.features[k]))
+              fail(409,{code:'owner_card_required',message:'Use crewden agent.create with extra_tools and extra_features for owner approval.'});
+          }
+        }
         requireSettingsNodeOnline(ctx,{owner_id:binding.owner_id,node_id:node});
         const operation=randomUUID().replaceAll('-','');
-        ctx.db.prepare('INSERT INTO pa_agent_creations(binding_id,request_key,node_id,agent_id,operation_id,source_message_id,configuration_json,created_at) VALUES(?,?,?,?,?,?,?,?)')
+        ctx.db.prepare('INSERT INTO pa_agent_creations(binding_id,request_key,node_id,agent_id,operation_id,source_message_id,configuration_json,created_at,direct_chat_id) VALUES(?,?,?,?,?,?,?,?,NULL)')
           .run(binding.binding_id,args.request_key,node,configuration.agent_id,operation,args.source_message_id,frozen,now());
         record=one(ctx.db,'SELECT * FROM pa_agent_creations WHERE binding_id=? AND request_key=?',binding.binding_id,args.request_key)!;
       }
@@ -106,14 +119,42 @@ export class PersonalAgentCreation {
     if(operation?.status==='rejected')return {status:'rejected',request_key:args.request_key,
       error:{code:operation.error_code,message:operation.error_message}};
     try {
-      const agent=await createAgent(ctx,binding.owner_id,saved.node_id,parseConfigurationInput(JSON.parse(saved.configuration_json),true),saved.operation_id,
-        args.action==='create'?this.admitCreate:undefined);
+      // Read a completed receipt without re-running direct-chat creation: opening
+      // a hidden direct is an explicit owner action, never a status side effect.
+      const profile=operation?.status==='committed'?readAgentProfile(ctx.db,saved.agent_id,binding.owner_id):undefined;
+      if(operation?.status==='committed'&&(!profile||profile.node_id!==saved.node_id))fail(409,'created_agent_unavailable');
+      const ops=configurationOperations(ctx);
+      const create=async()=>{
+        const config=parseConfigurationInput(JSON.parse(saved.configuration_json),true);
+        // Freeze the same recommendation used by agent.create in the first config operation.
+        // An explicit list (including []) or a replay must never acquire new permissions.
+        if(!operation&&config.work_mode==='global'&&config.tool_allowlist===undefined){
+          const {defaults}=await this.handle(binding,{action:'options',target_node_id:saved.node_id});
+          config.tool_allowlist=defaults.tool_allowlist;
+          if(config.features===undefined)config.features=defaults.features;
+        }
+        return createAgent(ctx,binding.owner_id,saved.node_id,config,saved.operation_id,this.admitCreate);
+      };
+      const agent=profile?profileResponse(profile):args.action==='status'
+        ?await ops.serialized(saved.agent_id,()=>ops.creationReceipt(saved.agent_id,binding.owner_id,saved.operation_id))
+        :await create();
       if(!agent)return {status:'pending',request_key:args.request_key};
-      const chat=ctx.messaging.createConversation(ctx.identity.user(binding.owner_user_id)!,
-        {type:'direct',title:agent.display_name,participants:[{type:'agent',id:agent.agent_id}]});
+      const owner=ctx.identity.user(binding.owner_user_id)!;
+      const remember=(cid:string)=>ctx.db.prepare('UPDATE pa_agent_creations SET direct_chat_id=? WHERE operation_id=? AND direct_chat_id IS NULL').run(cid,saved.operation_id);
+      const direct=ctx.messaging.prepareCreateConversation(owner,
+        {type:'direct',title:agent.display_name,participants:[{type:'agent',id:agent.agent_id}]},false,remember);
+      let cid=direct.existingId;
+      const receipt=one(ctx.db,'SELECT direct_chat_id FROM pa_agent_creations WHERE operation_id=?',saved.operation_id);
+      if(args.action==='create'&&receipt?.direct_chat_id===null){
+        this.admitCreate();
+        if(cid)remember(cid);
+        else cid=direct.execute().id;
+      }
+      // Looking up a receipt must not offer an obsolete or deliberately hidden chat.
+      if(cid&&one(ctx.db,'SELECT 1 FROM conversation_user_hidden WHERE conversation_id=? AND user_id=?',cid,owner.id))cid=undefined;
       const base=ctx.publicUrl.replace(/\/$/,'');
       return {status:'created',request_key:args.request_key,agent,
-        urls:{settings:`${base}/settings/agents/${encodeURIComponent(agent.agent_id)}`,chat:`${base}/chat/${encodeURIComponent(chat.id)}`}};
+        urls:{settings:`${base}/settings/agents/${encodeURIComponent(agent.agent_id)}`,...(cid?{chat:`${base}/chat/${encodeURIComponent(cid)}`}:{})}};
     } catch(error) {
       const failure=error as {statusCode?:number;detail?:Row|string};
       const detail=failure.detail;

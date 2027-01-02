@@ -1,3 +1,4 @@
+import { credentialTarget, submission } from '../node-secrets';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { settingsHttp, nodeUpdateHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp } from '@nano/product-contracts/im-control-http';
@@ -129,7 +130,12 @@ export async function manageNodeBrowser(
   nodeId: string,
   input: DesktopBrowserActionInput,
 ): Promise<DesktopBrowserActionResponse> {
-  const request = onboardingHttp.browser.request({params: {node_id: nodeId}, body: input});
+  const target=input.action==='pair' ? await credentialTarget(nodeId,'browser') : null;
+  const params={node_id:nodeId};
+  const request = target && input.action==='pair' ? (() => {
+    const {token,...fields}=input;
+    return onboardingHttp.sealedBrowser.request({params,body:{input:fields,submission:submission(target,'browser',fields,{token})}});
+  })() : onboardingHttp.browser.request({params, body: input});
   const response = await authFetch(request.path, request.init);
   if (!response.ok) {
     const err = await readHttpError(response);

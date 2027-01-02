@@ -138,6 +138,8 @@ interface ThreadColumnProps {
   activeMenuMessageId?: string | null;
   onDismissMenu?(): void;
   onRead?(id: string): void | Promise<boolean | void>;
+  /** Register a pre-close read flush callback so parent close triggers (Escape / panel switch) share it. */
+  registerFlushReadOnClose?(fn: (() => void) | null): void;
   onSent(message: Message): void;
   onClose(): void;
   onPickerOpenChange?(open: boolean): void;
@@ -353,6 +355,7 @@ export function ThreadColumn({
   activeMenuMessageId,
   onDismissMenu,
   onRead,
+  registerFlushReadOnClose,
   onSent,
   onClose,
   onPickerOpenChange,
@@ -599,6 +602,27 @@ export function ThreadColumn({
     () => (data?.items ?? []).map((item) => item.message),
     [data?.items],
   );
+  const threadAnchorScope = `${conversation.id}:${rootId}`;
+  const initialThreadUnreadRef = useRef<{ scope: string; captured: boolean; firstUnreadId: string | null }>({
+    scope: threadAnchorScope,
+    captured: false,
+    firstUnreadId: null,
+  });
+  if (initialThreadUnreadRef.current.scope !== threadAnchorScope) {
+    initialThreadUnreadRef.current = { scope: threadAnchorScope, captured: false, firstUnreadId: null };
+  }
+  if (!initialThreadUnreadRef.current.captured && data) {
+    initialThreadUnreadRef.current.captured = true;
+    initialThreadUnreadRef.current.firstUnreadId = data.first_unread_message_id ?? null;
+  }
+  const initialFirstUnreadMessageId = initialThreadUnreadRef.current.captured
+    ? initialThreadUnreadRef.current.firstUnreadId
+    : undefined;
+  const unreadRetryToken =
+    data && (data.unread_count ?? 0) > 0
+      ? `${latest.dataUpdatedAt}:${data.unread_count}`
+      : null;
+
   const showHistory = allowSavedHistory && !denied && !targetId;
   const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
   const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
@@ -614,6 +638,7 @@ export function ThreadColumn({
     scrollToLatestBottom,
     capturePrependAnchor,
     forceFollowTail,
+    flushReadOnClose,
     resetLocatedTarget,
   } = useThreadScroll({
     conversationId: conversation.id,
@@ -623,8 +648,10 @@ export function ThreadColumn({
     replyMessages,
     hasOnlineData: Boolean(data),
     hasSavedReplies: replies.length > 0,
-    firstUnreadMessageId: data ? (data.first_unread_message_id ?? null) : undefined,
+    firstUnreadMessageId: initialFirstUnreadMessageId,
     awaitingUnreadAnchor: !data && !denied && !pendingTarget && remoteEnabled && !isOffline,
+    unreadRetryToken,
+    slot3Superseded,
     pendingTarget,
     hasRouteTarget: Boolean(targetId),
     nextCursor,
@@ -642,6 +669,17 @@ export function ThreadColumn({
   handleThreadScrollRef.current = trackScroll;
   capturePrependAnchorRef.current = capturePrependAnchor;
   forceFollowTailRef.current = forceFollowTail;
+  const flushReadOnCloseRef = useRef(flushReadOnClose);
+  flushReadOnCloseRef.current = flushReadOnClose;
+  useEffect(() => {
+    if (!registerFlushReadOnClose) return;
+    registerFlushReadOnClose(() => flushReadOnCloseRef.current());
+    return () => registerFlushReadOnClose(null);
+  }, [registerFlushReadOnClose]);
+  const handleCloseThread = useCallback(() => {
+    flushReadOnCloseRef.current();
+    onClose();
+  }, [onClose]);
 
   function enqueueUploadItems(items: ComposerUpload[]) {
     const targetStore = store;
@@ -1333,7 +1371,7 @@ export function ThreadColumn({
         >
         <header className="chat-pane-header">
           {isMobile && (
-            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
+            <button type="button" className="chat-pane-back" onClick={handleCloseThread} aria-label={t("common.back", "Back")}>
               <ArrowLeft size={20} />
             </button>
           )}
@@ -1485,7 +1523,7 @@ export function ThreadColumn({
             </button>
           )}
           {!isMobile && (
-            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close", "Close")}>
+            <button type="button" className="chat-pane-back" onClick={handleCloseThread} aria-label={t("common.close", "Close")}>
               <X size={18} />
             </button>
           )}

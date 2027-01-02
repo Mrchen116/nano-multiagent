@@ -71,34 +71,38 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
   * { box-sizing: border-box; }
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: auto;
-    background: #F6F5FA; color: #241C35;
+    background-color: #FCFBFE;
+    background-image:
+      radial-gradient(ellipse 50% 46% at 16% 14%, rgba(255, 226, 128, 0.24), transparent 72%),
+      radial-gradient(ellipse 54% 50% at 86% 86%, rgba(214, 199, 252, 0.28), transparent 72%);
+    color: #241D31;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
     display: flex; align-items: center; justify-content: center; padding: 20px;
   }
   .card {
     width: min(472px, 100%);
     background: #FFFFFF;
-    border: 1px solid rgba(36, 28, 53, 0.08);
+    border: 1px solid #EBE6F4;
     border-radius: 22px;
     padding: 30px 28px 26px;
-    box-shadow: 0 18px 44px -18px rgba(36, 28, 53, 0.14);
+    box-shadow: 0 22px 54px -22px rgba(48, 32, 73, 0.16);
   }
   .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
   .mark {
-    width: 44px; height: 44px; border-radius: 14px; background: #FFF0B5;
+    width: 44px; height: 44px; border-radius: 14px; background: #FFE688; border: 1px solid #EFD062;
     display: grid; place-items: center; flex-shrink: 0;
   }
   .mark svg { width: 26px; height: 26px; }
-  .brand-name { font-size: 16px; font-weight: 700; color: #6B43D8; letter-spacing: -0.2px; }
+  .brand-name { font-size: 16px; font-weight: 700; color: #241D31; letter-spacing: -0.2px; }
   h1 { margin: 0 0 8px; font-size: 21px; font-weight: 700; line-height: 1.3; }
-  p { margin: 0; font-size: 13.5px; line-height: 1.55; color: #655D77; }
+  p { margin: 0; font-size: 13.5px; line-height: 1.55; color: #726886; }
   .bar-track {
     margin-top: 22px; height: 7px; border-radius: 999px;
-    background: #EEEAF8; overflow: hidden; position: relative;
+    background: #F1ECFC; overflow: hidden; position: relative;
   }
   .bar-fill {
     position: absolute; inset: 0 auto 0 0; width: 42%; border-radius: 999px;
-    background: linear-gradient(90deg, #6B43D8, #8D68F0);
+    background: linear-gradient(90deg, #D8CEF3, #FFD966);
     animation: slide 1.35s ease-in-out infinite;
   }
   @keyframes slide {
@@ -126,15 +130,15 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
   }
   .actions { display: none; margin-top: 16px; gap: 10px; flex-wrap: wrap; }
   button {
-    border: 0; border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600;
-    background: #6B43D8; color: #FFFFFF; cursor: pointer;
+    border: 1px solid #E8BF44; border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 650;
+    background: #FFD966; color: #231B2E; cursor: pointer;
   }
-  button:hover { background: #5B35C5; }
+  button:hover { background: #FFCF44; }
   button:disabled { opacity: 0.6; cursor: default; }
   .btn-secondary {
-    background: #F3EFFC; color: #5433B5; border: 1px solid rgba(107, 67, 216, 0.2);
+    background: #F1ECFC; color: #241D31; border: 1px solid #D8CEF3;
   }
-  .btn-secondary:hover { background: #EAE3FA; }
+  .btn-secondary:hover { background: #E7DEFA; }
   .team-divider {
     margin-top: 22px; padding-top: 16px;
     border-top: 1px solid rgba(36, 28, 53, 0.08);
@@ -148,13 +152,13 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
   .team-input-row { display: flex; gap: 8px; }
   .team-input-row input {
     flex: 1; min-width: 0; height: 36px; border-radius: 10px;
-    border: 1px solid rgba(36, 28, 53, 0.16); padding: 0 12px; font-size: 13px; color: #241C35;
+    border: 1px solid rgba(36, 28, 53, 0.16); padding: 0 12px; font-size: 13px; color: #1F1D24;
   }
-  .team-input-row input:focus { outline: 2px solid rgba(107, 67, 216, 0.35); border-color: #6B43D8; }
+  .team-input-row input:focus { outline: 3px solid rgba(185, 169, 238, 0.35); border-color: #B9A9EE; }
   .team-err { display: none; margin-top: 8px; font-size: 12px; color: #B91C1C; }
   .dl-overlay {
     display: none; position: fixed; inset: 0; z-index: 40;
-    background: rgba(24, 18, 38, 0.48); backdrop-filter: blur(2px);
+    background: rgba(20, 18, 26, 0.48); backdrop-filter: blur(2px);
     align-items: center; justify-content: center; padding: 20px;
   }
   .dl-overlay.open { display: flex; }
@@ -165,11 +169,11 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
   }
   .dl-chip {
     display: inline-block; padding: 3px 10px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 600; background: #F3EFFC; color: #5B35C5;
+    font-size: 11.5px; font-weight: 600; background: #F1EDFB; color: #1F1D24;
     margin-bottom: 10px;
   }
   .dl-chip.warn { background: #FEF3C7; color: #92400E; }
-  .dl-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: #241C35; }
+  .dl-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: #1F1D24; }
   .dl-compare {
     margin-top: 14px; padding: 12px 14px; border-radius: 12px;
     background: #F8F7FC; border: 1px solid rgba(36, 28, 53, 0.08);
@@ -178,7 +182,7 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
   .dl-compare-row span { display: block; font-size: 11.5px; color: #655D77; margin-bottom: 2px; }
   .dl-compare-row code {
     display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12.5px; color: #241C35; overflow-wrap: anywhere;
+    font-size: 12.5px; color: #1F1D24; overflow-wrap: anywhere;
   }
   .dl-http-warn {
     display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px;
@@ -227,10 +231,10 @@ pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {
           </g>
         </svg>
       </div>
-      <span class="brand-name">crewden</span>
+      <span class="brand-name">Crewden</span>
     </div>
-    <h1 id="heading">正在准备运行环境…</h1>
-    <p id="desc">首次启动正在解压内置运行环境，无需打开命令行，准备完成后将自动进入工作台。</p>
+    <h1 id="heading">正在准备启动…</h1>
+    <p id="desc">正在准备首次启动环境，完成后将自动进入工作台。</p>
     <div class="bar-track" id="progress"><div class="bar-fill"></div></div>
     <div class="startup-meta" id="startup-meta" data-testid="solo-startup-meta"></div>
     <div class="error-box" id="error-box">

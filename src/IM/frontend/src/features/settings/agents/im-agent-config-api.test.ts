@@ -21,6 +21,7 @@ import {
   updateAgentChannel,
 } from "./im-agent-config-api";
 
+vi.mock("../../node-secrets", () => ({credentialTarget:vi.fn(async () => null)}));
 vi.mock("../../auth/auth-fetch", () => ({
   authFetch: vi.fn(),
 }));
@@ -366,14 +367,14 @@ describe("agent channel API", () => {
       config: { app_id: "cli_test" },
       credentials: { mode: "replace" as const, app_secret: "new-secret" },
     };
-    await createAgentChannel("agent/a", createPayload);
+    await createAgentChannel("agent/a", createPayload,"node");
     const updatePayload = {
       channel_revision: 1,
       enabled: true,
       config: { app_id: "cli_test" },
       credentials: { mode: "keep" as const },
     };
-    await updateAgentChannel("agent/a", "channel/1", updatePayload);
+    await updateAgentChannel("agent/a", "channel/1", updatePayload,"node");
     await reconnectAgentChannel("agent/a", "channel/1");
     await deleteAgentChannel("agent/a", "channel/1", 1);
     await retryAgentChannelRemoval("agent/a", "channel/1");

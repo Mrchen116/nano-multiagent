@@ -16,6 +16,8 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type {
+  ControlInput,
+  ControlResult,
   NotificationListener,
   ProductCallMethod,
 } from '@nano/product-contracts/runtime-rpc';
@@ -30,6 +32,7 @@ import {
   type DreamingHandoffSnapshot,
 } from '../knowledge/dreaming-schedule.js';
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
+import { ANTIGRAVITY_MAX_INPUT_BYTES } from '../drivers/acp-driver.js';
 import { acknowledged, type CliProcess } from '../drivers/cli-process.js';
 import { cliOneshotText, cliSignature } from '../drivers/signature.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
@@ -157,7 +160,8 @@ interface LiveSessionSlot {
   agentId: string;
   conversationId: string;
   state: CliSessionLifecycleState;
-  activeTurn?: ActiveTurnContext & { hasBackgroundInput: boolean };
+  activeTurn?: ActiveTurnContext & { hasBackgroundInput: boolean; inputIds: string[] };
+  contextUsage?: WorkUsage;
   activeTurnNumber: number;
   activeTurnId?: string;
   activeTurnPendingInboxIds?: Set<string>;
@@ -337,7 +341,7 @@ export class CliMainRuntime {
   private readonly redaction: SecretRedactionCore;
   private readonly idleTimeoutMs: number;
   private readonly workerWarmPool: WorkerWarmPool;
-  private workerCatalog: WorkerRuntimeCatalogItem[] = [];
+  private workerCatalog?: WorkerRuntimeCatalogItem[];
   private readonly acpWorkers = new Map<string, ResolvedAcpWorkerLaunchConfig>();
   private ownerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   private logicalNowOffsetMs = 0;
@@ -409,7 +413,7 @@ export class CliMainRuntime {
   private displayNameForRuntime(runtime: ExternalCliMainRuntime): string | undefined {
     if (isCustomAcpWorkerRuntime(runtime)) {
       return this.acpWorkers.get(runtime)?.display_name
-        ?? this.workerCatalog.find(item => item.runtime === runtime)?.display_name
+        ?? this.workerCatalog?.find(item => item.runtime === runtime)?.display_name
         ?? runtime.slice(4);
     }
     return undefined;
@@ -467,6 +471,7 @@ export class CliMainRuntime {
       if (modelChanged) {
         for (const slot of this.sessions.values()) {
           if (slot.agentId !== config.agentId) continue;
+          if (slot.activeTurn) slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
           const ledger = this.ledgerFor(config.agentId);
           // A resumed native session can retain its explicit model or effort. Clearing either
           // requires a fresh session to use the same defaults as the verified candidate.
@@ -1038,6 +1043,9 @@ export class CliMainRuntime {
       case 'session.submit':
         return this.handleSessionSubmit(params);
 
+      case 'session.interruptTurn':
+        return this.interruptTurn(params);
+
       case 'session.cancel':
         return this.handleSessionCancel(params);
 
@@ -1379,16 +1387,17 @@ export class CliMainRuntime {
         const prev = this.agents.get(cfg.agentId);
         const prevRt = prev?.mainRuntime && prev.mainRuntime !== 'dsh' ? prev.mainRuntime : undefined;
         const nextRt = cfg.mainRuntime && cfg.mainRuntime !== 'dsh' ? cfg.mainRuntime : undefined;
-        // Seamless CLI <-> CLI hot switch: drain active turns, persist per-conversation handoff
-        // snapshots, clear old CLI session bindings, and close old CLI processes.
+        // Node-managed engine switches use predecessor links. Standalone and
+        // architecture-only changes retain their original snapshot path.
         const architectureChanged = (prev?.executionMode ?? 'super') !== (cfg.executionMode ?? 'super');
         if (prevRt && nextRt && (prevRt !== nextRt || architectureChanged)) {
           await this.drainAgent(cfg.agentId);
           const ledger = this.ledgerFor(cfg.agentId);
+          const legacy = prevRt === nextRt || !this.reverseHandlers.has('product.handoff.prepare');
           for (const sess of ledger.listSessionsForAgent(cfg.agentId)) {
-            const summary = ledger.recentConversationSummary(sess.sessionId, 7_500);
-            // The Node coordinator has already saved the current binding during a managed switch.
-            if (!this.recovering.has(cfg.agentId) && summary.trim() && this.options.handoffs) {
+            const summary = legacy && !this.recovering.has(cfg.agentId) && this.options.handoffs
+              ? ledger.recentConversationSummary(sess.sessionId, 7_500) : '';
+            if (summary.trim() && this.options.handoffs) {
               this.options.handoffs.save({
                 agentId: cfg.agentId,
                 conversationId: sess.conversationId,
@@ -1411,6 +1420,11 @@ export class CliMainRuntime {
 
       case 'configuration.restrictChat': {
         const agentId = String(params.agentId);
+        for (const slot of this.sessions.values()) {
+          if (slot.agentId === agentId && slot.activeTurn) {
+            slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
+          }
+        }
         const ledger = this.ledgerFor(agentId);
         const withdrawn: Array<{ sessionId: string; inputId?: string }> = [];
         for (const change of (Array.isArray(params.changes) ? params.changes : []) as Array<{ sessionId: string; inputId?: string; toolCallId?: string }>) {
@@ -1817,7 +1831,7 @@ export class CliMainRuntime {
     // - Claude / Antigravity / non-steer inputs queue for `activeTurnNumber + 1` so `turn/start` precedes `user/message`
     const runtime = this.runtimeOf(slot.agentId);
     if (slot.state === 'running') {
-      if (runtime === 'codex' && mode === 'steer' && slot.driver && !slot.driver.ended) {
+      if (runtime === 'codex' && mode === 'steer' && slot.activeTurnPromptSent && slot.driver && !slot.driver.ended) {
         if (slot.activeTurn) {
           if (srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
           if (srcInfo.isExternalEvent) {
@@ -1856,6 +1870,7 @@ export class CliMainRuntime {
             () => {
               if (slot.activeTurnId === steerTurnId && slot.state === 'running') {
                 slot.activeTurnSteerInboxIds?.add(inputId);
+                slot.activeTurn?.inputIds.push(inputId);
               }
             },
             () => {},
@@ -2012,6 +2027,7 @@ export class CliMainRuntime {
     slot.activeStreamStarted = false;
     slot.lastPersistedAssistantText = undefined;
     slot.activeTurn = {
+      inputIds: turnInput.initialMessages?.map(msg => msg.inputId) ?? [turnInput.inputId],
       // Authority still comes from the first input. Recovery must protect the entire batch.
       hasBackgroundInput: turnInput.hasBackgroundInput ?? (turnInput.inputSource !== 'user'),
       turnId,
@@ -2083,6 +2099,37 @@ export class CliMainRuntime {
     return { turnId, userSeqs };
   }
 
+  private async commitHandoff(slot: LiveSessionSlot, token: string): Promise<boolean> {
+    const commit = this.reverseHandlers.get('product.handoff.commit');
+    if (!commit) return false;
+    try {
+      await commit({ agentId: slot.agentId, sessionId: slot.sessionId, token });
+      this.ledgerFor(slot.agentId).setPendingHandoff(slot.sessionId, null);
+      return true;
+    } catch {
+      // The driver already accepted the prompt. Retry only its acknowledgement.
+      return false;
+    }
+  }
+
+  private async prepareHandoff(
+    slot: LiveSessionSlot,
+    current: Pick<ControlInput<'product.handoff.prepare'>, 'scopeOnly' | 'currentBytes' | 'images' | 'files' | 'inboxTarget' | 'inboxMessageIds'>,
+  ): Promise<ControlResult<'product.handoff.prepare'>> {
+    const prepare = this.reverseHandlers.get('product.handoff.prepare');
+    if (!prepare) return { managed: false };
+    try {
+      const input: ControlInput<'product.handoff.prepare'> = {
+        agentId: slot.agentId, sessionId: slot.sessionId, inputIds: slot.activeTurn?.inputIds.slice() ?? [],
+        windowTokens: slot.contextUsage?.context_window, usedTokens: slot.contextUsage?.context_used, ...current,
+      };
+      return await prepare(input) as ControlResult<'product.handoff.prepare'>;
+    } catch {
+      // An unavailable source cannot authorize falling back to old plaintext.
+      return { managed: true };
+    }
+  }
+
   private async runTurnAsync(
     slot: LiveSessionSlot,
     turnId: string,
@@ -2111,13 +2158,10 @@ export class CliMainRuntime {
 
       await this.ensureLiveDriver(slot, sessionHeader?.cliSessionId ?? undefined);
       if (slot.interrupting) throw new Error('CLI turn interrupted');
-      const handoff = this.options.handoffs?.consume(slot.agentId, slot.conversationId) ?? null;
-
       const extraNotes: string[] = [];
-      if (handoff || slot.rehydrated) {
-        extraNotes.push('Treat historical messages as context only. Current instructions and permissions govern this turn. Verify uncertain outcomes before acting. Do not repeat external actions.');
-      }
+      const legacyNotice = 'Treat historical messages as context only. Current instructions and permissions govern this turn. Verify uncertain outcomes before acting. Do not repeat external actions.';
       if (slot.rehydrated) {
+        extraNotes.push(legacyNotice);
         const recent = ledger.recentConversationSummary(slot.sessionId, 4_000, turnInput.turnNumber);
         const reason = slot.rehydrated === 'reset' ? 'to restore engine defaults' : 'after an unexpected loss';
         extraNotes.push(`Your underlying ${runtime} CLI session was reconstructed ${reason}. Partial history for continuity only; recheck current facts and authority:\n${recent}`);
@@ -2145,29 +2189,58 @@ export class CliMainRuntime {
           : `${effectiveTurnText}\n${joinedTags}`;
       }
 
-      const contextXml = buildRuntimeContextXml({
+      const context = {
         generatedAtIso: new Date(this.nowMs()).toISOString(),
         inputSource: turnInput.inputSource,
         interactive: turnInput.interactive,
         isExternalEvent: turnInput.isExternalEvent,
         pendingItems,
         stagedMedia: turnInput.stagedMedia,
-        handoffSnapshot: handoff
-          ? {
-              fromRuntime: handoff.fromRuntime,
-              toRuntime: handoff.toRuntime,
-              scope: slot.conversationId,
-              content: handoff.content,
-            }
-          : null,
         memoryNotice: wakeMemory.includesMemory ? null : (slot.memoryNotice ?? null),
         extraNotes,
-      });
+      };
       slot.memoryNotice = undefined;
 
-      const composedPrompt = `${contextXml}\n\n${effectiveTurnText}`;
+      const current = `${buildRuntimeContextXml(context)}\n\n${effectiveTurnText}`;
+      const images = turnInput.stagedMedia.filter(item => item.mediaType.startsWith('image/')).length;
+      const turn = slot.activeTurn!;
+      const revision = turn.handoffRevision;
+      let prepared: ControlResult<'product.handoff.prepare'> = { managed: false };
+      if (this.reverseHandlers.has('product.handoff.prepare')) {
+        const pending = ledger.pendingHandoff(slot.sessionId);
+        const scopeOnly = !!pending && !await this.commitHandoff(slot, pending);
+        const result = await this.prepareHandoff(slot, {
+          currentBytes: Buffer.byteLength(current), images, files: turnInput.stagedMedia.length - images,
+          ...(scopeOnly ? { scopeOnly } : {}),
+        });
+        // A lost ACK blocks another projection, not lookup in the new wake.
+        prepared = scopeOnly ? { managed: true } : result;
+      }
+      if (slot.interrupting || slot.activeTurn !== turn) throw new Error('CLI turn interrupted');
+      // Discard any pre-upgrade snapshot for a linked root, including an empty preparation.
+      const legacy = this.options.handoffs?.consume(slot.agentId, slot.conversationId);
+      const handoff = prepared.managed
+        ? prepared.content && { fromRuntime: prepared.fromRuntime ?? 'unknown', toRuntime: runtime, content: prepared.content }
+        : legacy;
+      let composedPrompt = current;
+      let token: string | undefined;
+      if (handoff && turn.handoffRevision === revision) {
+        if (!prepared.managed && !extraNotes.includes(legacyNotice)) extraNotes.unshift(legacyNotice);
+        const xml = buildRuntimeContextXml({ ...context, handoffSnapshot: { ...handoff, scope: slot.conversationId } });
+        const prompt = `${xml}\n\n${effectiveTurnText}`;
+        const limit = slot.contextUsage?.context_window && slot.contextUsage.context_used !== undefined ? 64_000 : 8192;
+        const fitsDriver = runtime !== 'antigravity' || Buffer.byteLength(prompt) <= ANTIGRAVITY_MAX_INPUT_BYTES;
+        if (fitsDriver && (!prepared.managed || Buffer.byteLength(prompt) - Buffer.byteLength(current) <= limit)) {
+          composedPrompt = prompt;
+          token = prepared.token;
+        }
+      }
       slot.activeTurnPromptSent = true;
       await slot.driver!.send(composedPrompt);
+      if (token) {
+        ledger.setPendingHandoff(slot.sessionId, token);
+        await this.commitHandoff(slot, token);
+      }
       wakeMemory.commit?.();
       if (pendingItems.length > 0) {
         // Persist consumed passive_task_context into `events` so daytime human task decisions survive for nightly Dreaming.
@@ -2208,6 +2281,7 @@ export class CliMainRuntime {
         }
         this.confirmTurnModelOutput(slot);
         const safeText = this.redaction.redactText(outcome.text);
+        slot.contextUsage = outcome.usage && typeof outcome.usage === 'object' ? outcome.usage : undefined;
         const normalizedUsage = normalizeTurnUsage(outcome.usage);
         const alreadyPersistedFinal =
           cfg.mode === 'global' &&
@@ -2525,6 +2599,7 @@ export class CliMainRuntime {
         rootSessionId: slot.sessionId,
         agentHome,
         getConfig: () => this.agents.get(slot.agentId) ?? cfg,
+        getWorkerCatalog: () => this.workerCatalog,
         getActiveTurn: () => (current() && !slot.driver?.ended ? slot.activeTurn : undefined),
         ledger,
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
@@ -2586,6 +2661,7 @@ export class CliMainRuntime {
         isToolAllowed: name => allowedSet.has(name) && !(name === 'delegate_worker' && this.recovering.get(slot.agentId)),
         requestHumanApproval: (req, signal) => this.requestOwnerApproval(slot, req, signal),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
+        prepareInboxHandoff: async input => (await this.prepareHandoff(slot, input)).content,
         onToolTrace: trace => {
           if (!current() || !slot.activeTurn) return;
           onActivity();
@@ -2803,17 +2879,16 @@ export class CliMainRuntime {
             );
             this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           } else if (fact.type === 'tool_end') {
-            const p = fact.payload as {
-              call_id?: string;
-              tool_name?: string;
-              is_error?: boolean;
-              presentation?: { detail?: { content?: unknown } };
-            };
+            const p = fact.payload;
             const toolName = String(p.tool_name ?? '');
             const callId = String(p.call_id ?? '');
             if (isHostMcpPrefixedTool(toolName) || (callId && slot.skippedHostToolCallIds?.delete(callId))) return;
             if (!callId) return;
-            const rawOut = p.presentation?.detail?.content;
+            const rawOut = (p.presentation?.detail as { content?: unknown } | undefined)?.content;
+            const changes = (p.arguments as { changes?: { path?: string }[] } | undefined)?.changes;
+            const paths = toolName === 'fileChange' && Array.isArray(changes)
+              ? changes.flatMap(change => typeof change?.path === 'string' ? [{ path: this.redaction.redactText(change.path) }] : [])
+              : [];
             const outText = typeof rawOut === 'string'
               ? this.redaction.redactText(rawOut)
               : this.redaction.redactText(JSON.stringify(rawOut ?? ''));
@@ -2823,6 +2898,10 @@ export class CliMainRuntime {
               'tool/result',
               {
                 turn: turnNum,
+                handoff_terminal: p.handoff_terminal,
+                exit_code: p.exit_code,
+                reason_code: p.reason_code,
+                ...(paths.length ? { changes: paths } : {}),
                 message: {
                   toolCallId: callId,
                   isError: Boolean(p.is_error),
@@ -2905,7 +2984,7 @@ export class CliMainRuntime {
     if (cfg?.mode === 'global' && cfg.executionMode !== 'native' && isNativeSubagentToolName(toolName)) {
       return {
         allow: false,
-        reason: 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.',
+        reason: 'Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.',
         report: true,
       };
     }
@@ -3109,10 +3188,43 @@ export class CliMainRuntime {
     });
   }
 
+  private async interruptTurn(params:Record<string,unknown>) {
+    const slot=this.sessions.get(String(params.sessionId));
+    if (!slot || slot.agentId!==params.agentId || this.disabledAgents.has(slot.agentId) ||
+        this.agents.get(slot.agentId)?.mode!=='global' || this.recovering.has(slot.agentId) ||
+        !params.operationId || !params.nodeEpoch || !params.lifecycle_revision || !params.ownerId ||
+        this.ledgerFor(slot.agentId).getSession(slot.sessionId)?.ownerId!==params.ownerId) return {status:'stale'};
+    if (slot.state!=='running' || !slot.activeTurn) return {status:'ended'};
+    if (String(slot.activeTurnNumber)!==params.turnId || slot.interrupting) return {status:'stale'};
+    const {driver,controller,activeTurn,activeTurnId,activeTurnDone,activeTurnPromise}=slot;
+    if (!driver || driver.ended || !activeTurnDone || !activeTurnPromise || !slot.activeTurnPromptSent)
+      return {status:'unavailable'};
+    // Capture the driver generation before requesting stop. Never detach a replacement after an await.
+    slot.interrupting=true;
+    try {
+      await acknowledged(driver.stop(),'CLI turn cancellation',1000).catch(()=>{});
+      if (slot.driver!==driver || slot.controller!==controller || slot.activeTurn!==activeTurn) return {status:'pending'};
+      const closing=this.detachDriver(slot);
+      activeTurnDone.resolve({state:'interrupted',text:'Owner interrupted this turn'});
+      await Promise.all([closing,activeTurnPromise]);
+      const run=this.ledgerFor(slot.agentId).listModelRuns(slot.sessionId).find(r=>r.id===activeTurnId);
+      const end=run?.terminal;
+      return {status:end && typeof end==='object' && 'kind' in end && end.kind==='cancelled'?'interrupted':'pending'};
+    } finally {
+      slot.interrupting=false;
+      if (!slot.activeTurn && !this.hasOwnedRuntime(slot) && !this.recovering.has(slot.agentId)) {
+        slot.state='hibernated';
+        this.startQueuedTurn(slot);
+      }
+    }
+  }
+
   private async handleSessionCancel(params: Record<string, unknown>): Promise<{ stopped: true; wasRunning: boolean }> {
     const slot = this.sessions.get(String(params.sessionId));
     if (!slot) return { stopped: true, wasRunning: false };
     const wasRunning = slot.state === 'running';
+    if (params.expectedTurnId!==undefined && (!wasRunning || !slot.activeTurn || slot.interrupting ||
+        params.expectedTurnId!==String(slot.activeTurnNumber))) return {stopped:true,wasRunning:false};
     this.ledgerFor(slot.agentId).withdrawQueuedInbox(slot.sessionId);
     slot.queuedInputs.length = 0;
     if (wasRunning) await this.interruptMain(slot);
@@ -3130,7 +3242,7 @@ export class CliMainRuntime {
     if (action === 'compact') {
       return {
         success: false,
-        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Nano 内置 /compact。`,
+        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Crewden 内置 /compact。`,
       };
     }
     if (action === 'workflows') {

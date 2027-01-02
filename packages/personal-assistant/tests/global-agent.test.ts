@@ -939,6 +939,9 @@ it.each(['mirrored','delayed','unavailable'])('links a confirmed PA owner reply 
     expect(JSON.stringify(sent)).not.toContain('Private reply');
     expect(request).toHaveBeenCalledTimes(1);
     expect(publication).toHaveBeenCalledTimes(evidence==='mirrored'?0:1);
+    const origin=JSON.parse(inbox.publication(call.operationId)!.source!);
+    expect(origin).toMatchObject({text:'Private reply',destination:'c_owner'});
+    expect(origin.turn).toBe(evidence==='unavailable'?undefined:9);
   } finally {await product.stop();inbox.close();store.close();}
 });
 

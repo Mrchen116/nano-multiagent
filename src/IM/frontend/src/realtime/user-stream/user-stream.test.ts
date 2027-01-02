@@ -62,6 +62,7 @@ class FakeSocket {
 }
 
 interface MutableSession {
+  workspace?: string;
   userId: string | null;
   accessToken: string | null;
 }
@@ -107,6 +108,7 @@ function setup(overrides: Partial<UserStreamRuntimeDependencies> = {}) {
     sync,
     ensureSession,
     updateSession(next: MutableSession) {
+      session.workspace = next.workspace;
       session.userId = next.userId;
       session.accessToken = next.accessToken;
       for (const listener of listeners) listener();
@@ -172,6 +174,38 @@ describe("user stream runtime", () => {
     expect(onConnectionStatus).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "cooldown" }));
     FakeSocket.instances[0]!.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reports admission across silent reconnects, workspace changes and late frames", async () => {
+    const { runtime, session, updateSession } = setup();
+    session.workspace = "team-a";
+    const onAdmission = vi.fn();
+    const onConnectionStatus = vi.fn();
+    runtime.subscribe({ onEvent: vi.fn(), onAdmission, onConnectionStatus });
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    expect(onAdmission).toHaveBeenLastCalledWith(null, null);
+    socket.message({ op: "event", event_type: "stream.ready", data: {} });
+    expect(onAdmission).toHaveBeenLastCalledWith("user-a", "team-a");
+    socket.message({ op: "resync_required" });
+    expect(onAdmission).toHaveBeenLastCalledWith("user-a", "team-a");
+    socket.disconnect();
+    expect(onAdmission).toHaveBeenLastCalledWith(null, null);
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
+    runtime.retryNow();
+    await settle();
+    const restored = FakeSocket.instances[1]!;
+    restored.admit();
+    expect(onAdmission).toHaveBeenLastCalledWith("user-a", "team-a");
+    updateSession({ ...session, workspace: "team-b" });
+    await settle();
+    restored.admit();
+    expect(onAdmission).toHaveBeenLastCalledWith(null, null);
+    FakeSocket.instances[2]!.admit();
+    expect(onAdmission).toHaveBeenLastCalledWith("user-a", "team-b");
+    updateSession({ userId: null, accessToken: null });
+    expect(onAdmission).toHaveBeenLastCalledWith(null, null);
   });
 
   it("breaks cached-read continuity while resyncing and on socket loss", async () => {

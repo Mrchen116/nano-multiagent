@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 16 } else { 15 };
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 17 } else { 16 };
 
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 

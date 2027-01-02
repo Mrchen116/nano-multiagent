@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { handoffEventPage, type HandoffPage, type HandoffPageRequest } from '@nano/product-contracts';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
 import type { DreamingScheduleState } from '../knowledge/dreaming-schedule.js';
 import type { DreamingReferences, DreamingRequest } from './dreaming-sources.js';
@@ -100,14 +101,60 @@ export class HostEventLedger {
   private readonly dreamingIndex: DreamingIncrementalIndex;
   private readonly pendingWorkerChanges = new Map<string, LedgerWorkerChange[]>();
 
-  /** Read retired CLI sessions without registering the Agent or initializing a new ledger. */
-  static deletionSessionIds(agentHome: string, agentId: string): string[] {
+  private static openRetiredLedger(agentHome: string): DatabaseSync | undefined {
     const path = join(agentHome, 'cli-ledger.sqlite3');
     for (const entry of [agentHome, path, path + '-wal', path + '-shm']) {
       if (lstatSync(entry, {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error('Unexpected Agent Home link');
     }
-    if (!lstatSync(path, {throwIfNoEntry:false})) return [];
-    const db = new DatabaseSync(path, {readOnly:true});
+    if (!lstatSync(path, {throwIfNoEntry:false})) return;
+    return new DatabaseSync(path, { readOnly: true });
+  }
+
+  /** Read one bounded page of a retired main session without launching the old runtime. */
+  static readHandoff(agentHome: string, params: HandoffPageRequest & { agentId: string; sessionId: string; actionsOnly?: boolean }): HandoffPage {
+    const db = this.openRetiredLedger(agentHome);
+    if (!db) return { events: [] };
+    try {
+      const { sessionId, agentId, detailSeq, beforeSeq } = params;
+      // Preserve actual operations even when a long tail of file reads fills the normal pages.
+      const actions = params.actionsOnly ? `AND (e.type='assistant/message' OR
+        (e.type IN ('tool/call','tool/result') AND
+        coalesce(json_extract(e.payload_json,'$.callId'),json_extract(e.payload_json,'$.message.toolCallId'))
+        IN (SELECT call_id FROM (
+          SELECT json_extract(payload_json,'$.callId') call_id FROM events WHERE session_id=? AND type='tool/call'
+          AND lower(json_extract(payload_json,'$.name')) IN ('bash','run_command','commandexecution','exec_command','shell','terminal',
+            'filechange','save_file','edit','write','write_file','apply_patch','replace') ORDER BY seq DESC LIMIT 24)
+          UNION ALL SELECT call_id FROM (
+          SELECT json_extract(payload_json,'$.callId') call_id FROM events WHERE session_id=? AND type='tool/call'
+          AND lower(json_extract(payload_json,'$.name'))='inspect' ORDER BY seq LIMIT 4))))` : '';
+      const rows = db.prepare(`
+        SELECT e.seq, e.time, e.turn, e.type, e.payload_json
+        FROM events e JOIN sessions s ON s.session_id = e.session_id
+        WHERE s.agent_id = ? AND e.session_id = ? AND e.seq ${detailSeq === undefined ? '<' : '='} ?
+        ${params.resultFor ? "AND e.type='tool/result' AND json_extract(e.payload_json,'$.message.toolCallId')=?" : ''}
+        ${actions} ORDER BY e.seq DESC LIMIT ?
+      `).all(agentId, sessionId, detailSeq ?? beforeSeq ?? Number.MAX_SAFE_INTEGER,
+        ...(params.resultFor ? [params.resultFor] : []),
+        ...(params.actionsOnly ? [sessionId,sessionId] : []),
+        detailSeq === undefined ? Math.min(64, Math.max(1, params.limit)) + 1 : 1);
+      const events = rows.reverse().map(row => ({
+        seq: Number(row.seq), time: Number(row.time), type: String(row.type),
+        data: { ...JSON.parse(String(row.payload_json)), turn: Number(row.turn) },
+      }));
+      // A later page may not contain the read that made this entire turn multi-source.
+      const unsafe = new Set(db.prepare(`SELECT DISTINCT turn FROM events WHERE session_id=?
+        AND turn IN (SELECT value FROM json_each(?)) AND type='tool/call'
+        AND json_extract(payload_json,'$.name') IN ('read_messages','search_messages','conversations','read_handoff')`)
+        .all(sessionId,JSON.stringify(events.map(e=>e.data.turn))).map(r=>Number(r.turn)));
+      for(const event of events)if(unsafe.has(event.data.turn))event.data={turn:event.data.turn,handoffMixed:true};
+      return handoffEventPage(events, params);
+    } finally { db.close(); }
+  }
+
+  /** Read retired CLI sessions without registering the Agent or initializing a new ledger. */
+  static deletionSessionIds(agentHome: string, agentId: string): string[] {
+    const db = this.openRetiredLedger(agentHome);
+    if (!db) return [];
     try {
       db.exec('PRAGMA busy_timeout = 5000;');
       const rows = db.prepare('SELECT session_id FROM sessions WHERE agent_id=? UNION SELECT child_session_id FROM dreaming_runs WHERE agent_id=?').all(agentId, agentId);
@@ -192,6 +239,10 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pending_handoff_commit (
+        session_id TEXT PRIMARY KEY,
+        token TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS pending_inbox_delivered (
         session_id TEXT NOT NULL,
         input_id TEXT NOT NULL,
@@ -258,6 +309,17 @@ export class HostEventLedger {
     }
     this.cliWorkers = new CliWorkerLedgerStore(this.db);
     this.dreamingIndex = new DreamingIncrementalIndex(this.db);
+  }
+
+  /** Record driver acceptance before acknowledging the prepared delivery to Node. */
+  setPendingHandoff(sessionId: string, token: string | null): void {
+    if (token === null) this.db.prepare('DELETE FROM pending_handoff_commit WHERE session_id = ?').run(sessionId);
+    else this.db.prepare('INSERT OR REPLACE INTO pending_handoff_commit VALUES (?, ?)').run(sessionId, token);
+  }
+
+  /** Find a sent prompt whose delivery acknowledgement is still pending. */
+  pendingHandoff(sessionId: string): string | undefined {
+    return this.db.prepare('SELECT token FROM pending_handoff_commit WHERE session_id = ?').get(sessionId)?.token as string | undefined;
   }
 
   /** Create or update a durable session header record. */

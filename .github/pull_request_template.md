@@ -20,4 +20,6 @@ No-Unit-Reason: 请填写具体豁免理由
 
 ## 验证情况
 
+<!-- 产品名、角色、操作入口或能力变化时，按 docs/development/change-workflow.md 的“随包内置 Skill 同步”记录一个用户问题及对应验证，关联 review.md 中的证据或未改理由。 -->
+
 - <!-- 填写已运行的测试、检查或真实验证结果 -->

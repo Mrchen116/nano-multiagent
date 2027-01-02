@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
-const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
+const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes', 'read_handoff'];
 
 // One multi-workspace boot took 29s under Windows shard load. This test boots twice.
 it('defaults new and existing Agents to context management and persists explicit workspace opt-out', async () => {
@@ -53,7 +53,7 @@ it('defaults new and existing Agents to context management and persists explicit
       expect(await tools(id),id).not.toContain('pwsh');
       expect(await tools(id),id).not.toContain('plugin_manager');
     }
-    expect(await tools('disabled')).toEqual([]);
+    expect(await tools('disabled')).toEqual(['read_handoff']);
     expect((await view('fresh')).entries.find(entry => entry.name === 'dsh-agent-context')).toMatchObject({enabled:true,removable:false,state:'enabled'});
     expect(JSON.parse(await readFile(join(workspaces.old!,'.nanoassistant','plugins','package.json'),'utf8')).custom).toEqual({keep:'EXISTING_USER_FIELD'});
     await client!.rpc.request('plugins.manage',{agentId:'fresh',action:'remove_bundle',target:'dsh-agent-context'});
@@ -61,12 +61,12 @@ it('defaults new and existing Agents to context management and persists explicit
     expect((await view('fresh')).error).toContain('cannot be removed');
     expect(await tools('fresh')).toEqual(expect.arrayContaining(contextTools));
     await toggle(false);
-    expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
+    expect(await tools('fresh')).toEqual(['read_handoff']); expect(await tools('peer')).toEqual(['read_handoff']);
     expect(await tools('old')).toEqual(expect.arrayContaining(contextTools));
     phase('restart and resume');
     await client!.shutdown(); client = undefined; await start(true);
-    expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
-    expect(await tools('disabled')).toEqual([]);
+    expect(await tools('fresh')).toEqual(['read_handoff']); expect(await tools('peer')).toEqual(['read_handoff']);
+    expect(await tools('disabled')).toEqual(['read_handoff']);
     expect(await tools('old')).toEqual(expect.arrayContaining(contextTools));
     await toggle(true);
     expect((await tools('fresh')).sort()).toEqual(contextTools);
@@ -109,7 +109,7 @@ export const inject=['tools','llm','subagents','agents'];
 export function apply(ctx) {
   ctx.tools.register({name:'context_forbidden',description:'A business side effect',parameters:{type:'object',properties:{}},output:{schema:{type:'object'},render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}]},execute:()=>{throw Error('BUSINESS_TOOL_EXECUTED');}});
   ctx.on('tools/pre-execute',(exec,next)=>exec.name==='notes'&&exec.arguments.path==='blocked'?{kind:'deny',reason:'EXPLICIT_CONTEXT_DENY'}:next());
-  const probe=async(target)=>{const results=[];for(const [name,args] of [['notes',{action:'write',path:'checkpoint',text:'PRIVATE_PROGRESS'}],['history',{action:'list_windows'}],['get_context_remaining',{}],['new_context',{}],['notes',{action:'write',path:'blocked',text:'must not write'}],['context_forbidden',{}]]){const sig=new AbortController().signal;const modelSelection=target.model.current()??{provider:target.options.provider??'deepseek-official',model:target.options.model??'deepseek-flash'};const toolSet=await ctx.tools.resolve({scope:target,agent:target,modelSelection,signal:sig});const out=(await ctx.tools.execute({calls:[{type:'tool-call',id:'probe-'+target.id+'-'+name,name,arguments:JSON.stringify(args)}],agent:target,toolSet,signal:sig})).results[0].result;toolSet.dispose();results.push({name,blocked:args.path==='blocked',result:out});}return results;};
+  const probe=async(target)=>{const results=[];for(const [name,args] of [['notes',{action:'write',path:'checkpoint',text:'PRIVATE_PROGRESS'}],['history',{action:'list_windows'}],['get_context_remaining',{}],['new_context',{}],['notes',{action:'write',path:'blocked',text:'must not write'}],['context_forbidden',{}]]){const sig=new AbortController().signal;const out=(await ctx.tools.execute({calls:[{type:'tool-call',id:'probe-'+target.id+'-'+name,name,arguments:JSON.stringify(args)}],agent:target,signal:sig})).results[0].result;results.push({name,blocked:args.path==='blocked',result:out});}return results;};
   let childProbed;
   ctx.on('llm/stream',async function*(o){const c=o.sessionId&&o.sessionId!=='root'?ctx.agents.get(o.sessionId):undefined;if(c&&!childProbed)childProbed=await probe(c);yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};});
   ctx.on('agent/created',({agent})=>{if(agent.id!=='root')return;setTimeout(async()=>{

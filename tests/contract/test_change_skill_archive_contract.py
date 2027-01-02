@@ -59,6 +59,8 @@ def _create_unit(
     scope: str,
     unit_dir: str,
     files: dict[str, str] | None = None,
+    *,
+    register_id: bool = True,
 ) -> Path:
     root = repo_root / "docs/changes"
     if scope != "active":
@@ -77,6 +79,12 @@ def _create_unit(
     )
     for name, content in payloads.items():
         (target / name).write_text(content, encoding="utf-8")
+    if register_id:
+        parts = unit_dir.split("-")
+        reg = repo_root / "docs/changes/ids" / f"{parts[1]}.md"
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        with reg.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(f"{unit_dir}\n")
     return target
 
 
@@ -507,6 +515,28 @@ def test_non_unit_docs_only_and_chinese_paths_pass_but_runtime_assets_fail(
     assert "No-Unit-Reason" in asset_blocked.stderr
 
 
+def test_archive_gate_blocks_missing_registry_on_unit_and_docs_only_prs(
+    tmp_path: Path,
+) -> None:
+    _create_unit(tmp_path, "archive", "feat-910-no-registry", register_id=False)
+    unit_res = _run_archive_check(tmp_path, "unit/feat-910-no-registry")
+    assert unit_res.returncode == 1
+    assert "UNIT_ID_REGISTRY_MISSING" in unit_res.stderr
+    assert "scripts/change_unit_ids.py sync" in unit_res.stderr
+
+    docs_repo = tmp_path / "docs-pr"
+    docs_repo.mkdir()
+    _init_git_repo(docs_repo, {"README.md": "hello\n"}, head_branch="docs/new-spec")
+    _commit_changes(docs_repo, {"docs/changes/feat-911-spec-only/spec.md": "# spec\n"})
+    docs_res = _run_archive_check(docs_repo, "docs/new-spec", base_ref="develop")
+    assert docs_res.returncode == 1
+    assert "UNIT_ID_REGISTRY_MISSING" in docs_res.stderr
+
+    _commit_changes(docs_repo, {"docs/changes/ids/911.md": "feat-911-spec-only\n"})
+    docs_ok = _run_archive_check(docs_repo, "docs/new-spec", base_ref="develop")
+    assert docs_ok.returncode == 0, docs_ok.stderr
+
+
 def test_non_unit_narrow_exemption_pass_and_threshold_rejections(
     tmp_path: Path,
 ) -> None:
@@ -684,3 +714,39 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
         step["env"]["CHANGE_MANIFEST"] == "${{ runner.temp }}/pr-change-manifest.json"
     )
     assert step.get("continue-on-error", "false") == "false"
+
+
+def test_change_unit_id_registry_workflow_runs_unconditionally_on_all_prs() -> None:
+    """Standalone registry check keeps a distinct check identity and never skips PRs."""
+    workflow = yaml.load(
+        (REPO_ROOT / ".github/workflows/change-unit-id-registry.yml").read_text(
+            encoding="utf-8"
+        ),
+        Loader=yaml.BaseLoader,
+    )
+    triggers = workflow["on"]
+    assert "pull_request" in triggers
+    assert "merge_group" in triggers
+    pr_trigger = triggers["pull_request"] or {}
+    assert "paths" not in pr_trigger
+    assert "paths-ignore" not in pr_trigger
+    assert "branches" not in pr_trigger
+    assert "branches-ignore" not in pr_trigger
+
+    jobs = workflow["jobs"]
+    assert list(jobs.keys()) == ["registry"]
+    job = jobs["registry"]
+    assert job["name"] == "Change unit ID registry"
+    assert job["runs-on"] == "ubuntu-latest"
+    assert "if" not in job
+    steps = job["steps"]
+    assert len(steps) == 2
+    assert steps[0]["uses"] == "actions/checkout@v4"
+    assert steps[0]["with"]["fetch-depth"] == "1"
+    assert "if" not in steps[0]
+    assert (
+        steps[1]["run"].strip()
+        == "python3 scripts/change_unit_ids.py check --tracked-only"
+    )
+    assert "if" not in steps[1]
+    assert steps[1].get("continue-on-error", "false") == "false"

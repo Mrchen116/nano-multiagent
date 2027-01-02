@@ -603,7 +603,7 @@ CREATE TABLE IF NOT EXISTS pa_agent_creations (
  binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id),
  request_key TEXT NOT NULL, node_id TEXT NOT NULL, agent_id TEXT NOT NULL,
  operation_id TEXT NOT NULL UNIQUE, source_message_id TEXT NOT NULL,
- configuration_json TEXT NOT NULL, created_at TEXT NOT NULL,
+ configuration_json TEXT NOT NULL, created_at TEXT NOT NULL, direct_chat_id TEXT DEFAULT '',
  PRIMARY KEY(binding_id,request_key)
 );
 CREATE TABLE IF NOT EXISTS conversation_participation_history (
@@ -689,7 +689,7 @@ BEGIN
     CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
       THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
       ELSE u.username='agent:'||b.agent_id END)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed','inbound_media_rejected'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (
@@ -1203,6 +1203,14 @@ CREATE TABLE IF NOT EXISTS agent_credential_wakeups (
 );
 CREATE INDEX IF NOT EXISTS agent_credential_wakeups_pending ON agent_credential_wakeups(agent_id, node_id, state, lifecycle_revision);
 
+-- Survives consumption and expiry of the state so late OAuth exchanges cannot win.
+CREATE TABLE IF NOT EXISTS gmail_authorization_heads (
+  source_id TEXT PRIMARY KEY REFERENCES agent_event_sources(source_id) ON DELETE CASCADE,
+  state_digest TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  grant_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS oauth_pending_states (
   state_token TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -1398,3 +1406,32 @@ CREATE TABLE IF NOT EXISTS agent_signatures (
   attempts INTEGER NOT NULL DEFAULT 0,
   retry_at INTEGER NOT NULL DEFAULT 0
 );
+
+-- The creator's PA cannot decide its own proposal. Only IM holds the
+-- immutable input and the generation against which approval was requested.
+CREATE TABLE IF NOT EXISTS pa_delegated_operations (
+ id TEXT PRIMARY KEY, binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL, request_key TEXT NOT NULL, operation TEXT NOT NULL,
+ owner_guard TEXT NOT NULL, lifecycle_revision INTEGER NOT NULL, node_epoch INTEGER NOT NULL,
+ args_json TEXT NOT NULL, snapshot_json TEXT NOT NULL, progress_json TEXT NOT NULL DEFAULT '{}',
+ message_id TEXT UNIQUE, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+ card_json TEXT NOT NULL, result_json TEXT, expires_at TEXT, created_at TEXT NOT NULL,
+ UNIQUE(binding_id, request_key), UNIQUE(binding_id,source_id,operation,args_json)
+);
+
+-- Only the human owner's history projection survives deletion of a PA binding.
+CREATE TABLE IF NOT EXISTS pa_operation_history (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ card_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pa_reconnect_attempts (
+ binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ agent_id TEXT NOT NULL, source_id TEXT NOT NULL, profile_version INTEGER NOT NULL,
+ node_id TEXT NOT NULL, verification_code TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(binding_id,agent_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS pa_interrupt_by_source ON pa_delegated_operations(binding_id,source_id)
+  WHERE operation='work.interrupt_turn';

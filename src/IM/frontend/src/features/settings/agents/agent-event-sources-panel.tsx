@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCredentialProtection } from "../../node-secrets";
+import { useAuthStore } from "../../auth/auth-store";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
@@ -110,6 +112,19 @@ export function AgentEventSourcesPanel({
 
   const nodeOnline = (listQuery.data?.node_online ?? nodeStatus === "online") && !readOnly;
   const writesDisabled = !nodeOnline;
+  const ownerId = useAuthStore(state => state.user?.owner_id);
+  const nodeId = listQuery.data?.node_id;
+  const pluginProtection = useCredentialProtection(nodeOnline && modal?.sourceType === "local_plugin" ? nodeId : undefined, "event-source");
+  const gmailProtection = useCredentialProtection(nodeOnline && (modal?.sourceType === "gmail"
+    || listQuery.data?.sources.some(s => s.source_type === "gmail")) ? nodeId : undefined, "gmail");
+  const draft = useRef<{nodeId: string; sourceId?: string} | null>(null);
+  useEffect(() => {
+    setModal(null);
+    setTokenReveal(null);
+  }, [agentId, nodeId, ownerId]);
+  useEffect(() => {
+    if (!modal || modal.sourceType !== "local_plugin") draft.current = null;
+  }, [modal]);
   const gmailOAuthConfigured = listQuery.data?.capabilities?.gmail_oauth_configured ?? true;
   const oauthStatus = searchParams.get("oauth");
   const oauthReason = searchParams.get("reason");
@@ -191,6 +206,7 @@ export function AgentEventSourcesPanel({
   });
 
   const saveMutation = useMutation({
+    gcTime: 0,
     mutationFn: async (state: SourceModalState) => {
       const displayName = state.displayName.trim();
       if (!displayName) throw new Error(t("agents.eventSources.modal.nameRequired"));
@@ -248,7 +264,7 @@ export function AgentEventSourcesPanel({
           display_name: displayName,
           config,
           ...(secret ? { secret } : {}),
-        });
+        }, secret && nodeId ? (draft.current ??= { nodeId }) : undefined);
         if (state.sourceType === "gmail") {
           if (!gmailOAuthConfigured) return { created, gmailOAuthSkipped: true as const };
           try {
@@ -271,7 +287,7 @@ export function AgentEventSourcesPanel({
             }
           : {}),
         expected_revision: state.editing!.source_revision,
-      });
+      }, state.editing);
       return { updated };
     },
     onSuccess: async result => {
@@ -367,6 +383,9 @@ export function AgentEventSourcesPanel({
   });
 
   const sources = listQuery.data?.sources ?? [];
+  const showProposalSource = useCallback((node: HTMLElement | null) => {
+    node?.scrollIntoView?.({ block: "nearest" });
+  }, []);
 
   const clearOAuthBanner = () => {
     const next = new URLSearchParams(searchParams);
@@ -454,7 +473,7 @@ export function AgentEventSourcesPanel({
           </button>
           <button
             type="button"
-            className="rounded-lg bg-[var(--im-accent)] px-3.5 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg bg-[var(--im-action)] px-3.5 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={writesDisabled}
             onClick={() => {
               setModalError(null);
@@ -521,9 +540,11 @@ export function AgentEventSourcesPanel({
           {sources.map(source => (
             <EventSourceRow
               key={source.source_id}
+              articleRef={!oauthStatus && searchParams.get("source_id") === source.source_id ? showProposalSource : undefined}
               agentId={agentId}
               source={source}
               writesDisabled={writesDisabled}
+              gmailProtection={gmailProtection}
               togglePending={toggleMutation.isPending}
               retryPending={retryMutation.isPending}
               reauthPending={reauthMutation.isPending}
@@ -555,6 +576,8 @@ export function AgentEventSourcesPanel({
           modalError={modalError}
           saving={saveMutation.isPending}
           gmailOAuthConfigured={gmailOAuthConfigured}
+          pluginProtection={pluginProtection}
+          gmailProtection={gmailProtection}
           onChange={setModal}
           onSwitchType={type => {
             setModalError(null);

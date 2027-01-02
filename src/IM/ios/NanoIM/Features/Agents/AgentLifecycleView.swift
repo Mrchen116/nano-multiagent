@@ -677,7 +677,7 @@ struct AgentLifecycleControls: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(NanoTheme.ink)
                     }
-                    .tint(NanoTheme.accent)
+                    .tint(NanoTheme.toggleOn)
                     .disabled(store.readFailed)
                     .frame(minHeight: 36)
                 } else {

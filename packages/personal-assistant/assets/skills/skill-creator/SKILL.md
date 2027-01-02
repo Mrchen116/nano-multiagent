@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create or update a reusable Nano skill with appropriately scoped instructions and any needed supporting resources.
+description: Create or update a reusable Crewden skill with appropriately scoped instructions and any needed supporting resources.
 metadata:
   short-description: Create or update a skill
 ---
@@ -123,7 +123,7 @@ These examples illustrate options, not a required structure. Choose the organiza
 
 Adapt the work to the request. Creating a complex new skill may involve understanding realistic use cases, choosing supporting resources, initializing files, writing instructions, and validating the result. A narrow update to an existing skill may require only a focused edit and validation.
 
-Ask clarifying questions only when the missing information matters and cannot be reasonably inferred. Nano creates skills in `project` scope (`<workspace>/.agents/skills`) by default. Use `global` scope (`~/.agents/skills`) only when the request and existing authorization permit sharing the skill. Preserve user intent: ordinary task experience, preferences, project facts and feedback belong in role memory; promote only mature reusable methods into a Skill. Do not create one after every task.
+Ask clarifying questions only when the missing information matters and cannot be reasonably inferred. Crewden creates skills in `project` scope (`<workspace>/.agents/skills`) by default. Use `global` scope (`~/.agents/skills`) only when the request and existing authorization permit sharing the skill. Preserve user intent: ordinary task experience, preferences, project facts and feedback belong in role memory; promote only mature reusable methods into a Skill. Do not create one after every task.
 
 Use the available `skill_manage` tool for creation and updates, including supporting files. Do not write directly to shared skill directories or overwrite packaged skills. If `skill_manage` is unavailable or disallowed, explain the limitation and provide a proposal; do not claim that it was saved. A restricted child can prepare guidance for an authorized root to publish.
 
@@ -142,7 +142,7 @@ Create those resources only when their concrete benefit justifies them. If the u
 - Namespace by tool or domain when doing so improves discovery.
 - Name the skill folder after the skill.
 
-### Publish Through Nano
+### Publish Through Crewden
 
 Use `skill_manage` with `action="list"` to inspect existing skills and avoid duplicates. Use `skill` to load relevant guidance and `read` to inspect the complete existing SKILL.md before replacing it. Prefer a focused `patch` for a local correction; `edit` replaces the whole entrypoint.
 
@@ -152,7 +152,7 @@ Write lessons, not logs: state imperative rule + why, avoid PR numbers/dates/inc
 
 The tool validates the document and returns the actual scope, path and result. Report success only after that receipt; if a resource operation fails, report what was saved and what remains incomplete.
 
-For explicit historical JSONL distillation, use the available `conversation-skill-distiller` instructions; that workflow selects evidence, while this skill guides the reusable result.
+For explicit historical JSONL distillation in a `single_thread` session with `conversation-skill-distiller` enabled, use its instructions; that workflow selects evidence, while this skill guides the reusable result.
 
 ### Write the Instructions
 

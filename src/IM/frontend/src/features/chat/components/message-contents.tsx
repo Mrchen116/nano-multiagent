@@ -6,16 +6,17 @@ import { extractMessageReferences, splitFoldedMessageContent } from "../message-
 import { useCallback, useMemo, useState } from "react";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { useTranslation } from "../../../i18n";
+import { OperationCard } from "./pa-operation-card";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { EventSourceServiceCard } from "./event-source-service-card";
 import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
-import { isLegacyPermissionFallbackContent } from "@nano/product-contracts/permission-presentation";
+import { isStandaloneApproval } from "./approval-runs";
 import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import type { Actor, Message } from "../chat-types";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
-import { PermissionCard } from "./permission-card";
+import { PermissionCard, type PermissionCardProps } from "./permission-card";
 import { TokenChip } from "./token-chip";
 import { ToolCallsPanel } from "./tool-calls-panel";
 import { formatSystemNotice } from "../system-notice";
@@ -130,11 +131,12 @@ function parseTaskNoticeOperator(
 }
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */
-export function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
+export function MessageContents({message, approval, participants, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
   submittedMessageId, onSend, onComposeMessage, onCredentialConverged, historyProcess, availableMessageIds, onNavigateMessage,
   onMentionClick}: {
   message: Message;
   participants?: Actor[];
+  approval?: PermissionCardProps["timeline"];
   bodyRef?: React.Ref<HTMLDivElement>;
   onCopyCode?(element:HTMLElement):void;
   readOnly?:boolean;
@@ -181,30 +183,7 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
     (isHuman && message.delivery_status === "pending")) ? message.id : undefined;
   const enlargeHumanInlineEmoji = Boolean(visibleText) && isHuman && !message.pa_agent_id && !message.attachments?.length && shouldEnlargeInlineEmojis(visibleText);
   const permissionList = message.permission_requests ?? [];
-  const hasNonEmptyProcessSummary = Boolean(
-    message.process_summary && (
-      (message.process_summary.tool_count ?? 0) > 0 ||
-      (message.process_summary.thinking_count ?? 0) > 0 ||
-      (message.process_summary.background_return_count ?? 0) > 0 ||
-      Object.values(message.process_summary.reply_process_counts ?? {}).some((count) => count > 0)
-    ),
-  );
-  const hasProcessPanel =
-    hasNonEmptyProcessSummary ||
-    Boolean(message.tool_calls && message.tool_calls.length > 0) ||
-    Boolean(message.thinking && message.thinking.length > 0) ||
-    Boolean(message.background_returns && message.background_returns.length > 0) ||
-    Boolean(message.reply_process && message.reply_process.length > 0);
-  const isStandalonePermissionMessage =
-    isAgent &&
-    permissionList.length > 0 &&
-    !hasProcessPanel &&
-    !(message.attachments && message.attachments.length > 0) &&
-    !message.interactive &&
-    !(message.task_cards && message.task_cards.length > 0) &&
-    (permissionList.some((req) => Boolean(req.worker)) ||
-      isLegacyPermissionFallbackContent(message.content, permissionList));
-
+  const isStandalonePermissionMessage = isStandaloneApproval(message);
   return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
     {message.sticker && !message.content && (
       <StickerMessageBody
@@ -328,6 +307,7 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
         <PermissionCard
           key={req.request_id}
           request={req}
+          timeline={approval}
           standalone={isStandalonePermissionMessage || Boolean(req.worker)}
           readOnly={readOnly}
           disabled={!!req.agent_id && !(participants ?? []).some(p => p.type === "agent" && p.id === req.agent_id)}
@@ -336,6 +316,8 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
           onResolved={() => {/* WS event will update the message status */}}
         />
       ))}
+    {isAgent && message.pa_operation && <OperationCard key={message.pa_operation.operation_ref}
+      message={message} operation={message.pa_operation} readOnly={Boolean(readOnly || isGroup || message.thread_root_message_id)} />}
     {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
       <EventSourceProposalCard
         key={proposal.proposal_id}

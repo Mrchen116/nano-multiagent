@@ -6,6 +6,7 @@ mod installer;
 mod platform;
 mod publication;
 mod seed;
+pub(crate) mod stop_receipts;
 mod shell;
 mod storage;
 mod webview_cache;
@@ -469,7 +470,12 @@ pub fn run_local_admin_sync(
     stdin_payload: Option<&Value>,
     storage_key: Option<&str>,
 ) -> Result<LocalAdminResult, String> {
-    run_local_admin_with_inspect_options_sync(
+    let action = stdin_payload.and_then(|v| v["action"].as_str());
+    let config_path = paths.connection_config_path(storage_key.unwrap_or(im_origin)).ok();
+    if let Some(path) = &config_path {
+        stop_receipts::before_command(path, subcommand, action);
+    }
+    let result = run_local_admin_with_inspect_options_sync(
         paths,
         bundle,
         im_origin,
@@ -479,7 +485,13 @@ pub fn run_local_admin_sync(
         LocalInspectOptions::default(),
         stdin_payload,
         storage_key,
-    )
+    )?;
+    if let Some(path) = &config_path {
+        if subcommand == LocalAdminCommand::Lifecycle && action == Some("stop") {
+            stop_receipts::after_stop(path, &result);
+        }
+    }
+    Ok(result)
 }
 
 /// Invoke `apps/node/lib/cli.js local-admin inspect` with optional scoped diagnostic flags.

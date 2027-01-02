@@ -82,9 +82,11 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
 }
 
 export interface EventSourceRowProps {
+  articleRef?: (node: HTMLElement | null) => void;
   agentId: string;
   source: EventSourceView;
   writesDisabled: boolean;
+  gmailProtection?: string;
   togglePending: boolean;
   retryPending: boolean;
   reauthPending: boolean;
@@ -104,9 +106,11 @@ export interface EventSourceRowProps {
 
 /** Single de-noised event source row with 4+1 honest health phases, Switch + overflow menu, and action strip. */
 export function EventSourceRow({
+  articleRef,
   agentId,
   source,
   writesDisabled,
+  gmailProtection,
   togglePending,
   retryPending,
   reauthPending,
@@ -144,6 +148,7 @@ export function EventSourceRow({
 
   return (
     <article
+      ref={articleRef}
       data-testid={`event-source-item-${source.source_id}`}
       data-health-phase={phase}
       className="p-4 sm:p-5"
@@ -309,16 +314,21 @@ export function EventSourceRow({
                 : t("agents.eventSources.banner.runtimeError")}
             </span>
             {phase === "auth_expired" && source.source_type === "gmail" ? (
-              <button
-                type="button"
-                className="rounded-md bg-[var(--im-accent)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
-                disabled={writesDisabled || reauthPending}
-                onClick={onReauth}
-              >
-                {source.secret_configured
-                  ? t("agents.eventSources.actions.reauthorize")
-                  : t("agents.eventSources.actions.authorize")}
-              </button>
+              <div className="flex items-center gap-2">
+                {gmailProtection === "legacy" ? (
+                  <span className="text-xs text-slate-600">{t("app.legacyNodeConnection")}</span>
+                ) : null}
+                <button
+                  type="button"
+                  className="rounded-md bg-[var(--im-accent)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
+                  disabled={writesDisabled || reauthPending}
+                  onClick={onReauth}
+                >
+                  {source.secret_configured
+                    ? t("agents.eventSources.actions.reauthorize")
+                    : t("agents.eventSources.actions.authorize")}
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

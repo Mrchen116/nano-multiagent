@@ -83,7 +83,7 @@ struct InteractiveControl: View {
                     var next = aggregate; next[name] = .bool(checked)
                     runtime.edit(node, form: form, value: .object(next))
                 })
-                if type == "SwitchGroup" { Toggle(isOn: binding) { optionLabel(p) } }
+                if type == "SwitchGroup" { Toggle(isOn: binding) { optionLabel(p) }.tint(NanoTheme.toggleOn) }
                 else {
                     Button { binding.wrappedValue.toggle() } label: {
                         HStack(alignment: .top, spacing: 9) {

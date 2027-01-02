@@ -21,7 +21,7 @@ import {
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
 import { inspectionTimeouts, type AgentConfiguration } from '@nano/product-contracts';
-import { prepareProfile, RuntimeSupervisor, type ConfigurationInspector } from '@nano/dsh-integration/client';
+import { buildProviderPatches, prepareProfile, RuntimeSupervisor, type ConfigurationInspector } from '@nano/dsh-integration/client';
 import {
   CliMainRuntime,
   HostComputerService,
@@ -212,9 +212,10 @@ export function createRuntimeHosts(options: HostOptions) {
           callId?: string;
         },
       ),
+    hasHandoff: id => !!store.handoffSource(id),
     beforeDshSubmit: (sessionId, params) => {
       const binding = store.bindingForSession(sessionId);
-      if (!binding) return params;
+      if (!binding || store.handoffSource(sessionId)) return params;
       const snap = handoffStore.consume(binding.agentId, binding.conversationId);
       if (!snap || !snap.content.trim()) return params;
       const existing = Array.isArray(params.content) ? params.content : [];
@@ -408,6 +409,7 @@ export function createRuntimeHosts(options: HostOptions) {
               )
               .map(({ conversationId: _, ...binding }) => ({
                 ...binding,
+                ...(store.handoffSource(binding.sessionId)?{hasHandoff:true}:{}),
                 ownerRef: store.toolReferences.userRef(binding.agentId, binding.ownerId),
               })),
             historicalTrajectoryBindings: store
@@ -431,7 +433,10 @@ export function createRuntimeHosts(options: HostOptions) {
             .catch(reportError);
           if (!options.updating())
             await admitted(async () => {
-              if (partition.key === 'ordinary') await options.modelSetup.recover();
+              if (partition.key === 'ordinary') {
+                await options.modelSetup.recover();
+                if (!options.modelSetup.busy) void options.modelSetup.refreshCatalog().catch(reportError);
+              }
               if (options.operations) {
                 if (partition.key === 'ordinary') await options.operations.recover();
                 else
@@ -530,7 +535,7 @@ export function createRuntimeHosts(options: HostOptions) {
           await mkdir(partitionHome, { recursive: true, mode: 0o700 });
           await prepareProfile(
             partitionHome,
-            [{ id: 'llm-pi-ai', config: { providers: providerProfiles(config.llm).providers } }],
+            buildProviderPatches(providerProfiles(config.llm).providers),
             { agentDeletion: partition.key === 'ordinary' },
           );
           await supervisor.start();

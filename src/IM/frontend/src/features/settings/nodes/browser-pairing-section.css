@@ -16,7 +16,7 @@
 .chrome-row.local-browser-strip { margin: 0; background: var(--im-surface); padding: 16px 22px; }
 .chrome-symbol {
   box-sizing: content-box;
-  color: var(--im-accent);
+  color: var(--im-action);
   background: #f3efff;
   padding: 9px;
   border-radius: 13px;
@@ -53,14 +53,14 @@
   font-weight: 600;
   cursor: pointer;
 }
-.chrome-row .chrome-btn, .chrome-step .chrome-btn { color: var(--im-accent); }
+.chrome-row .chrome-btn, .chrome-step .chrome-btn { color: var(--im-action); }
 .chrome-btn:hover:enabled, .chrome-close:hover:enabled { background: #f5f2ff; }
-.chrome-btn.primary { background: var(--im-accent); border-color: transparent; color: white; min-width: 86px; }
-.chrome-btn.primary:hover:enabled { background: #5934c3; }
+.chrome-btn.primary { background: var(--im-hero); border-color: var(--im-hero-border); color: var(--im-hero-fg); min-width: 86px; }
+.chrome-btn.primary:hover:enabled { background: var(--im-hero-hover); }
 .chrome-btn.danger { color: #b12d38; }
 .chrome-btn.danger:hover:enabled { background: #fff3f4; }
 .chrome-dialog :disabled { opacity: .5; cursor: default; }
-.chrome-btn:focus-visible, .chrome-dialog :focus-visible { outline: 2px solid var(--im-accent); outline-offset: 2px; }
+.chrome-btn:focus-visible, .chrome-dialog :focus-visible { outline: 2px solid var(--im-action); outline-offset: 2px; }
 .chrome-overlay { position: fixed; inset: 0; z-index: 150; background: #25194350; }
 .chrome-dialog {
   position: fixed;

@@ -366,7 +366,7 @@ export function AgentCreatePage() {
     () =>
       draft.execution_mode === "native" ? null : validateWorkerPolicyDraft(
         draft.worker_policy,
-        capabilities?.worker_runtimes ?? [],
+        capabilities?.worker_runtimes,
         draft.work_mode,
         zh,
         undefined,
@@ -648,7 +648,7 @@ export function AgentCreatePage() {
         {!isMobile && <AgentsRailDesktop isCreatePage />}
         <div className="im-agent-panel im-agent-settings im-create-state">
           <section className="grid w-full max-w-lg gap-4">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--im-accent)"
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--im-action)"
               strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" />
             </svg>
@@ -988,7 +988,7 @@ export function AgentCreatePage() {
                   workMode={draft.work_mode ?? "global"}
                   mainRuntime={draft.main_runtime ?? "dsh"}
                   value={draft.worker_policy ?? null}
-                  nodeCatalog={capabilities.worker_runtimes ?? []}
+                  nodeCatalog={capabilities.worker_runtimes}
                   dshModelOptions={availableModels}
                   platformDefaultModel={platformDefaultModel}
                   agentDefaultModel={draft.default_model ?? null}

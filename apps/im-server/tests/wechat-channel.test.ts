@@ -49,14 +49,14 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
           queueMicrotask(() => {
             if (action === 'start') {
               rpc.accept(fakeConn, 'node.wechat.setup.result', {
-                request_id: reqId,
+                request_id: reqId, node_id: "node",
                 setup_id: 'setup_1',
                 state: 'waiting_scan',
                 qr_svg: '<svg>qr</svg>',
               });
             } else if (action === 'verify_code') {
               rpc.accept(fakeConn, 'node.wechat.setup.result', {
-                request_id: reqId,
+                request_id: reqId, node_id: "node",
                 setup_id: 'setup_1',
                 state: 'confirmed',
                 binding: {
@@ -112,6 +112,7 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
       payload: { action: 'start' },
     });
     expect(startRes.statusCode).toBe(200);
+    expect(startRes.json()).not.toHaveProperty('node_id');
     expect(startRes.json()).toMatchObject({ setup_id: 'setup_1', state: 'waiting_scan', qr_svg: '<svg>qr</svg>' });
 
     const confirmRes = await app.inject({

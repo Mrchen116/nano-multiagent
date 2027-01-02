@@ -248,3 +248,21 @@ def test_reuse_requires_both_shards_on_the_right_runner():
     jobs[0]["steps"][1]["conclusion"] = "success"
     jobs[0]["labels"] = ["windows-2025"]
     assert not d.successes(jobs[:1], SHA)
+
+
+def test_deferred_mini_needs_both_verified_receipt_and_coverage():
+    jobs = [job(f"Mini iOS #99 {SHA} true"), job("iOS test", "skipped")]
+    jobs[0]["steps"].append(
+        dict(name="Acknowledge asynchronous Mini dispatch", conclusion="success")
+    )
+    assert not d.successes(jobs, SHA)
+    for name, step in [
+        ("Verify asynchronous Mini results", "Verify asynchronous Mini results"),
+        ("Mac CI coverage", "Require completed checks for every selected Mac lane"),
+    ]:
+        assert not d.successes(jobs, SHA)
+        jobs.append(job(name))
+        jobs[-1]["steps"][0]["name"] = step
+    assert d.successes(jobs, SHA) == {"ios_test", "ios_journey"}
+    jobs[-1]["conclusion"] = "failure"
+    assert not d.successes(jobs, SHA)

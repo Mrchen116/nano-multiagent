@@ -22,7 +22,7 @@ extension ChatLocalFirstTests {
         await stub.setMessages(try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(2, conversation: "a"))], next_before_message_id: "m2", execution_cleanup_revision: 2)))
         await stub.hold("/im/v1/conversations/a/messages", body: try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(1, conversation: "a"))], execution_cleanup_revision: 2)), before: "m2")
         let load = Task { await store.loadChat("a") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         store.history.restoreReadingPositions["a"] = "m1"
         store.history.recordReadingPosition(nil, in: "a")
         XCTAssertNil(store.history.restoreReadingPositions["a"])
@@ -86,7 +86,7 @@ extension ChatLocalFirstTests {
         if older { store.history.before["a"] = "m1" }
         await stub.hold("/im/v1/conversations/a/messages", body: body, before: older ? "m1" : nil)
         let task = Task { await store.loadChat("a", older: older) }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.execution_cleanup","event_id":5,"data":{"conversation_id":"a","execution_cleanup_revision":2}}"#.utf8))
         await store.consume(event)
         await stub.release()
@@ -203,7 +203,7 @@ extension ChatLocalFirstTests {
                 let body = isList ? try listData(obsolete) : try wireFixture(obsolete)
                 await stub.hold(isList ? "/im/v1/conversations" : "/im/v1/conversations/a", body: body)
                 let request = Task { if isList { await store.conversationUpdates.loadConversations() } else { await store.conversationUpdates.inspectConversation("a") } }
-                await stub.waitUntilHeld()
+                try await stub.waitUntilHeld()
                 // makeStore shares this test's partition; each accepted event must advance
                 // its durable cursor rather than reuse a previously consumed event ID.
                 let event = try JSONDecoder().decode(UserEvent.self, from: JSONSerialization.data(withJSONObject: [

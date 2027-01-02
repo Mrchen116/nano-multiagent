@@ -121,7 +121,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
     if (write.queued) globalProduct.scheduleReceipts();
   }
   // Hold new admissions until old Work has been projected and the operation is applied.
-  const recoveringRoots = new Map<string, string>();
+  const recoveringRoots = new Set<string>();
   async function recoverAssistant(
     input: NodeParams<'agent.runtime.restart'> | NodeParams<'agent.runtime.reconnect'>,
     deadlineAt?: number,
@@ -161,6 +161,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
 
   function releaseRoot(agentId: string) {
     if (!recoveringRoots.delete(agentId)) return;
+    store.holdRuntimeSwitch(agentId, false);
     hosts.cliMainRuntime?.releaseRecovery(agentId);
     globalProduct.releaseRecovery(agentId);
   }
@@ -191,12 +192,11 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
   ) {
     let interruptedTurn: { turn: number; channel: string } | undefined;
     const id = current.agentId;
-    if (recoveringRoots.has(id) && !idleOnly && !restart) return false;
     const deadlineAt = Math.min(expires ?? Infinity, Date.now() + 9000);
     const busy = () => Object.assign(new Error('Cannot safely interrupt the current work'), { code: 'agent_busy' });
     const revision = store.lifecycle.assert(id);
-    if (recoveringRoots.has(id) || Date.now() >= deadlineAt || !runtime.availableFor(id)) throw busy();
-    recoveringRoots.set(id, '');
+    if (Date.now() >= deadlineAt || !runtime.availableFor(id)) throw busy();
+    recoveringRoots.add(id);
     await globalProduct.holdRecovery(id);
     const binding = restart ? globalProduct.binding(current) : store.bindingFor(id, `global:${id}`);
     if (!binding) return false;
@@ -217,13 +217,13 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         agentId: id,
         sessionId: binding.sessionId,
         recover: true,
+        maxBytes: 0,
         idleOnly,
         restart,
         deadlineAt: Math.min(deadlineAt, Date.now() + 5000),
-      })) as { busy: boolean; summary: string; interruptedTurn?: { turn: number; channel: string } };
+      })) as { busy: boolean; interruptedTurn?: { turn: number; channel: string } };
       if (snapshot.busy) throw busy();
       interruptedTurn = snapshot.interruptedTurn;
-      recoveringRoots.set(id, snapshot.summary);
     }
     await globalProduct.settleRecovery(id);
     store.lifecycle.assert(id, revision);
@@ -294,7 +294,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         });
     },
     persist: (candidate) => configuration.persist(candidate),
-    prepare: async (candidate, intent, replay) => {
+    prepare: async (candidate, intent, replay, priorSwitch, persisted) => {
       const previous = agents.find((agent) => agent.agentId === candidate.agent_id);
       const withdrawHeartbeat = previous?.features?.heartbeat === true && candidate.features.heartbeat !== true;
       if (withdrawHeartbeat && !options.heartbeat.hold(candidate.agent_id, intent.operation_id)) {
@@ -326,11 +326,14 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
           blocks: [{ code: 'capability_busy', target: { kind: 'feature', name: 'proactive_planning' } }],
         };
       }
+      const switching = !!previous && previousRuntime !== candidateRuntime;
+      if (priorSwitch || switching) {
+        recoveringRoots.add(candidate.agent_id);
+        store.holdRuntimeSwitch(candidate.agent_id, true);
+      }
       // Check DSH-exclusive active subagents / workflows before admitting a DSH -> CLI hot switch.
-      if (previous && previous.mode !== 'global' && previousRuntime === 'dsh' && candidateRuntime !== 'dsh') {
-        const activeBindings = store
-          .bindings(candidate.agent_id)
-          .filter((b) => !b.conversationId.startsWith('history:'));
+      if (!persisted && previous && previous.mode !== 'global' && previousRuntime === 'dsh' && candidateRuntime !== 'dsh') {
+        const activeBindings = store.activeBindings(candidate.agent_id);
         const dshPart = runtime.forAgent(candidate.agent_id);
         if (dshPart.key !== 'cli-main' && dshPart.runtime.available) {
           for (const binding of activeBindings) {
@@ -338,7 +341,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
               .request('session.handoff.snapshot', {
                 agentId: candidate.agent_id,
                 sessionId: binding.sessionId,
-                maxBytes: 512,
+                maxBytes: 0,
               })
               .catch(() => ({ busy: false, summary: '' }))) as { busy: boolean; busyReason?: string };
             if (check.busy) {
@@ -378,10 +381,16 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         })) as import('@nano/personal-assistant').ConfigurationPreparation;
         finishCheck?.(prepared.ready ? undefined : prepared.error_code ?? 'failed');
         finishCheck = undefined;
-        if (prepared.ready && replay) return { ...prepared, transition: replay };
+        if (!prepared.ready) return prepared;
+        // A restart may already have loaded the destination configuration. Only the receipt knows its predecessor.
+        if (persisted && priorSwitch) {
+          store.checkRuntimeSwitch(priorSwitch, next, intent.operation_id);
+          return { ...prepared, switch: priorSwitch, transition: replay };
+        }
+        if (replay) return { ...prepared, transition: replay };
         const changeArchitecture =
           previous?.mode === 'global' && (previous.executionMode ?? 'super') !== (next.executionMode ?? 'super');
-        if (prepared.ready && previous?.mode === 'global' && (changeArchitecture || changesRoute(previous, next))) {
+        if (previous?.mode === 'global' && (changeArchitecture || changesRoute(previous, next))) {
           try {
             const id = previous.agentId;
             const delegated = () => changeArchitecture && store.threadDelegations.listActive(id).length > 0;
@@ -400,10 +409,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
             if (delegated()) return reclaim;
             if (changeArchitecture) {
               const oldSessionId = store.bindingFor(id, `global:${id}`)?.sessionId ?? null;
-              return {
-                ...prepared,
-                transition: { oldSessionId, fromMode: previous.executionMode ?? 'super', fromRuntime: previousRuntime },
-              };
+              prepared.transition = { oldSessionId, fromMode: previous.executionMode ?? 'super', fromRuntime: previousRuntime };
             }
           } catch (error) {
             reportError(error);
@@ -413,6 +419,15 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
               message: 'Could not prepare the current session for the switch.',
             };
           }
+        }
+        if (previous && switching) {
+          const plan = store.freezeRuntimeSwitch(previous, candidateRuntime, intent.operation_id, priorSwitch);
+          if (previous.mode === 'single_thread' && plan.bindings.some(({oldSessionId}) => store.hasRecoveryWork(oldSessionId))) {
+            return {ready: false, error_code: 'agent_busy', message: 'Wait for pending messages and delivery receipts before switching engines.'};
+          }
+          plan.toRevision = next.revision;
+          store.checkRuntimeSwitch(plan, next, intent.operation_id);
+          return { ...prepared, switch: plan };
         }
         return prepared;
       } catch (error) {
@@ -458,7 +473,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
           operationId: intent.operation_id,
         });
     },
-    apply: async (candidate, intent, transition) => {
+    apply: async (candidate, intent, transition, runtimeSwitch) => {
       const next = configuration.runtime(candidate);
       const previous = agents.find((agent) => agent.agentId === next.agentId);
       if (previous && next.collaborationScope === 'owner_only') {
@@ -482,13 +497,14 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         previous.collaborationScope = 'project';
         external.restrictToOwner(next.agentId);
       }
-      const prevRuntime = previous?.mainRuntime ?? 'dsh';
+      const prevRuntime = runtimeSwitch?.fromRuntime ?? transition?.fromRuntime ?? previous?.mainRuntime ?? 'dsh';
       const nextRuntime = next.mainRuntime ?? 'dsh';
       const runtimeChanged = Boolean(previous && prevRuntime !== nextRuntime);
       const crossingDshBoundary = Boolean(previous && (prevRuntime === 'dsh') !== (nextRuntime === 'dsh'));
+      const transferDreaming = crossingDshBoundary && (!runtimeSwitch || store.matchesSwitchIdentity(runtimeSwitch, next));
       const agentHomeDir = next.agentHome ?? previous?.agentHome ?? configuration.agentHome(next.agentId);
       let dreamingHandoff: DreamingHandoffSnapshot | null = null;
-      if (crossingDshBoundary) {
+      if (transferDreaming) {
         // Phase 1: export Dreaming schedule/dedup/signals BEFORE unregisterAgent or DSH reclaim closes the source runtime.
         if (prevRuntime === 'dsh') {
           const oldPart = runtime.forAgent(next.agentId);
@@ -519,71 +535,30 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
               dreamingHandoff = { ...(dreamingHandoff ?? {}), proactivitySignalsMd: diskSignals };
             }
           }
-        } else if (hosts.cliMainRuntime) {
-          dreamingHandoff = hosts.cliMainRuntime.exportDreamingHandoff(next.agentId);
+        } else {
+          dreamingHandoff = hosts.cliMainRuntime?.exportDreamingHandoff(next.agentId) ?? null;
+          // After a crash the CLI may already be unregistered. Its durable Dreaming state still belongs to this Agent.
+          if (!dreamingHandoff && existsSync(join(agentHomeDir, 'cli-ledger.sqlite3'))) {
+            const ledger = new HostEventLedger(agentHomeDir);
+            try { dreamingHandoff = ledger.getDreamingState(next.agentId) ?? null; }
+            finally { ledger.close(); }
+          }
         }
       }
-      if (runtimeChanged && !transition) {
-        const activeBindings = store.bindings(next.agentId).filter((b) => !b.conversationId.startsWith('history:'));
+      if (runtimeSwitch) {
         if (prevRuntime !== 'dsh' && hosts.cliMainRuntime) {
-          if (previous?.mode !== 'global') await hosts.cliMainRuntime.drainAgent(next.agentId);
-          for (const binding of activeBindings) {
-            const summary = hosts.cliMainRuntime.exportHandoffSummary(next.agentId, binding.sessionId);
-            if (summary.trim()) {
-              handoffStore.save({
-                agentId: next.agentId,
-                conversationId: binding.conversationId,
-                fromRuntime: prevRuntime,
-                toRuntime: nextRuntime,
-                content: summary,
-              });
-            }
-          }
-          if (crossingDshBoundary) {
-            await hosts.cliMainRuntime.unregisterAgent(next.agentId);
-          }
-        } else if (prevRuntime === 'dsh') {
-          const oldPart = runtime.forAgent(next.agentId);
-          if (oldPart.key !== 'cli-main' && oldPart.runtime.available) {
-            for (const binding of activeBindings) {
-              const snap =
-                previous?.mode === 'global'
-                  ? { summary: recoveringRoots.get(next.agentId) }
-                  : ((await oldPart.runtime
-                      .request('session.handoff.snapshot', {
-                        agentId: next.agentId,
-                        sessionId: binding.sessionId,
-                        maxBytes: 7_500,
-                      })
-                      .catch(() => ({ busy: false, summary: '' }))) as { busy: boolean; summary: string });
-              if (snap.summary?.trim()) {
-                handoffStore.save({
-                  agentId: next.agentId,
-                  conversationId: binding.conversationId,
-                  fromRuntime: prevRuntime,
-                  toRuntime: nextRuntime,
-                  content: snap.summary,
-                });
-              }
-            }
-          }
+          if (next.mode !== 'global') await hosts.cliMainRuntime.drainAgent(next.agentId);
+          if (crossingDshBoundary) await hosts.cliMainRuntime.unregisterAgent(next.agentId);
         }
-        const rotated = store.rotateAgentSessions(next.agentId, next.revision);
-        if (next.mode === 'global') {
-          const mainRot = rotated.find((r) => r.conversationId === `global:${next.agentId}`);
-          if (mainRot) {
-            globalProduct.recordRuntimeSwitch(
-              mainRot.oldBinding,
-              mainRot.newBinding,
-              nextRuntime,
-              next.mainRuntimeDisplayName,
-            );
-          }
+        const rotated = store.rotateAgentSessions(next.agentId, next.revision, { switch: runtimeSwitch, current: next });
+        // Never let an older one-shot snapshot survive a switch, including replays after a committed rotation.
+        for (const { conversationId } of rotated) handoffStore.consume(next.agentId, conversationId);
+        const main = rotated.find((r) => r.conversationId === `global:${next.agentId}`);
+        if (next.mode === 'global' && main) {
+          globalProduct.recordRuntimeSwitch(main.oldBinding, main.newBinding, nextRuntime, next.mainRuntimeDisplayName);
         }
-        if (prevRuntime === 'dsh') {
-          hostScheduler.importLegacyDshSchedules(next.agentId);
-        }
-        const primary = rotated.find((r) => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
+        if (prevRuntime === 'dsh') hostScheduler.importLegacyDshSchedules(next.agentId);
+        const primary = main ?? rotated[0];
         if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
       }
       if (!previous) options.agentLifecycle?.seedCreated(next.agentId);
@@ -593,7 +568,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         fingerprint: intent.candidate_fingerprint,
       })) as { effective: boolean; message?: string };
       if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
-      if (transition) {
+      if (transition && !runtimeSwitch) {
         const id = next.agentId;
         const conversationId = `global:${id}`;
         if (crossingDshBoundary && prevRuntime !== 'dsh') await hosts.cliMainRuntime?.unregisterAgent(id);
@@ -605,7 +580,9 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
             store.rotateAgentSessions(id, next.revision);
           const current = store.bindingFor(id, conversationId)!;
           // Global user text lives in committed Inbox reads, not the model's wake notices.
-          const content = inbox.architectureHandoff(id, old.sessionId);
+          // A legacy mixed transition has no frozen PA identity. Reconcile its roots without exporting history.
+          if (runtimeChanged) handoffStore.consume(id, conversationId);
+          const content = runtimeChanged ? '' : inbox.architectureHandoff(id, old.sessionId);
           if (content.trim())
             handoffStore.save({
               agentId: id,
@@ -631,7 +608,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         Object.assign(previous, next);
       } else agents.push(next);
       // Phase 2: import Dreaming continuity snapshot AFTER configuration.apply succeeds and BEFORE reclaiming dormant DSH.
-      if (crossingDshBoundary) {
+      if (transferDreaming) {
         try {
           if (nextRuntime !== 'dsh' && hosts.cliMainRuntime) {
             await hosts.cliMainRuntime.importDreamingHandoff(next.agentId, dreamingHandoff ?? {});
@@ -706,11 +683,14 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
   });
 
   async function restorePending() {
+    // Device recovery may have reissued the PA epoch before startup.
+    for (const agent of agents) store.pruneHandoffs(agent);
     // A committed local write may still point at the old session until its receipt is reconciled.
-    for (const { transition, candidate } of operations.pending()) {
-      if (!transition) continue;
-      recoveringRoots.set(candidate.agent_id, '');
-      await globalProduct.holdRecovery(candidate.agent_id);
+    for (const { transition, candidate, switch: runtimeSwitch } of operations.pending()) {
+      if (!transition && !runtimeSwitch) continue;
+      recoveringRoots.add(candidate.agent_id);
+      if (runtimeSwitch) store.holdRuntimeSwitch(candidate.agent_id, true);
+      if (candidate.work_mode === 'global') await globalProduct.holdRecovery(candidate.agent_id);
     }
   }
   return {

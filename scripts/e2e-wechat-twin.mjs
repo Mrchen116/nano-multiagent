@@ -124,6 +124,9 @@ const server = createServer(async (req, res) => {
         max_concurrent_pollers: Object.fromEntries(maxConcurrentPollersByToken),
         uploaded_media: Array.from(uploadedMedia.entries()).map(([key, item]) => ({
           key,
+          media_type: item.media_type ?? null,
+          rawfilemd5: item.rawfilemd5 ?? null,
+          md5_matched: item.md5_matched ?? null,
           cipher_size: item.ciphertext.length,
           plaintext_size: item.plaintext ? item.plaintext.length : null,
           plaintext_base64: item.plaintext ? item.plaintext.toString("base64") : null,
@@ -391,8 +394,19 @@ const server = createServer(async (req, res) => {
 
     if (pathname === "/ilink/bot/getuploadurl" && req.method === "POST") {
       const body = await readJsonBody(req);
+      const mediaType = Number(body.media_type ?? 0);
+      if (![1, 2, 3, 4].includes(mediaType)) {
+        return sendJson(res, 200, { ret: -1, errcode: -1, errmsg: `unsupported media_type ${mediaType}` });
+      }
+      const rawfilemd5 = typeof body.rawfilemd5 === "string" ? body.rawfilemd5.trim().toLowerCase() : "";
+      if (!/^[0-9a-f]{32}$/.test(rawfilemd5)) {
+        return sendJson(res, 200, { ret: -1, errcode: -1, errmsg: "invalid rawfilemd5" });
+      }
       const filekey = String(body.filekey ?? randomBytes(8).toString("hex"));
       uploadedMedia.set(filekey, {
+        media_type: mediaType,
+        rawfilemd5,
+        md5_matched: null,
         aeskey_hex: String(body.aeskey ?? ""),
         rawsize: Number(body.rawsize ?? 0),
         filesize: Number(body.filesize ?? 0),
@@ -413,15 +427,19 @@ const server = createServer(async (req, res) => {
       const ciphertext = await readRawBody(req);
       const existing = uploadedMedia.get(filekey) ?? { aeskey_hex: "", ciphertext: Buffer.alloc(0), plaintext: null };
       let plaintext = null;
+      let md5_matched = null;
       if (existing.aeskey_hex && existing.aeskey_hex.length === 32) {
         try {
           plaintext = decryptAes128Ecb(ciphertext, Buffer.from(existing.aeskey_hex, "hex"));
+          if (existing.rawfilemd5) {
+            md5_matched = createHash("md5").update(plaintext).digest("hex") === existing.rawfilemd5;
+          }
         } catch {
           plaintext = null;
         }
       }
       const encParam = `enc_${filekey}`;
-      uploadedMedia.set(filekey, { ...existing, ciphertext, plaintext });
+      uploadedMedia.set(filekey, { ...existing, ciphertext, plaintext, md5_matched });
       mediaBlobs.set(encParam, ciphertext);
       persistSnapshot(boundPort);
       res.writeHead(200, {

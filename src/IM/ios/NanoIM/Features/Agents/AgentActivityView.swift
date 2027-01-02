@@ -221,7 +221,7 @@ struct AgentActivityView: View {
                             } label: {
                                 Label(L("发消息", "Message"), systemImage: "message.fill")
                             }
-                            .buttonStyle(.crewdenPrimaryFull)
+                            .buttonStyle(.crewdenHeroFull)
                             .disabled(dmBusy)
                         }
                         if page != nil || error != nil {

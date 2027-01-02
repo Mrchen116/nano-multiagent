@@ -1,6 +1,7 @@
 import { writeCliFixture } from '../../../tests/cli-fixture.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +41,7 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   if (runtime === 'acp:lab') writeFileSync(script, source);
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
-    mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime,
+    mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime, workerRuntimes: [runtime],
   };
   let now = 100;
   const rt = new CliMainRuntime({
@@ -631,4 +632,87 @@ it('returns one handback through the CLI root, re-opens its closed worker sessio
   expect(f.wire().filter(m => m.method === 'session/new')).toHaveLength(2);
   expect(prompts()).toHaveLength(5);
   expect(prompts()[4].params.prompt[0].text).toContain('resume');
+});
+
+it('delivers ACP history on the wire, attaches an Inbox lookup until the first direct MCP read, and keeps both out of receipts', async () => {
+  const f = fixture();
+  const prepare = vi.fn((input: any) => input.inboxTarget
+    ? { managed: true, content: 'H7: earlier failure' }
+    : { managed: true, content: 'switch history', token: 't', fromRuntime: 'codex' });
+  const commit = vi.fn(() => ({ ok: true }));
+  const page = { target: 'chat:topic', messages: [{ id: 'message', sender: { type: 'user' }, content: [{ type: 'text', text: 'H7?' }] }] };
+  const product = vi.fn(({ method }) => method === 'inbox' ? page : { text: 'read via reference' });
+  f.rt.handle('product.call', product);
+  f.rt.handle('product.handoff.prepare', prepare);
+  f.rt.handle('product.handoff.commit', commit);
+  f.mode('tool');
+  await f.start();
+  await f.submit('wake');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+  const prompt = f.wire().find(m => m.method === 'session/prompt').params.prompt[0].text;
+  expect(prompt).toMatch(/<handoff_snapshot[^>]+>\nswitch history\n  <\/handoff_snapshot>[\s\S]*wake$/);
+  expect(commit).toHaveBeenCalledExactlyOnceWith({ sessionId: 's', agentId: 'a', token: 't' });
+  const host = f.wire().find(m => m.method === 'session/new').params.mcpServers.find(s => s.name === 'nano-host');
+  const mcp = (op: string, tool?: string, args?: object) => new Promise<any>((resolve, reject) => {
+    const socket = connect(host.args.at(-1));
+    socket.on('error', reject);
+    createInterface({ input: socket }).once('line', line => resolve(JSON.parse(line)));
+    socket.write(JSON.stringify({ key: host.env[0].value, op, tool, args }) + '\n');
+  });
+  const inbox = async () => JSON.parse((await mcp('call_tool', 'inbox', { action: 'read', target: page.target })).content[0].text);
+  expect((await mcp('list_tools')).tools.some(t => t.name === 'read_handoff')).toBe(true);
+  expect(await inbox()).toEqual({ ...page, historical_context: 'H7: earlier failure' });
+  expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({
+    inputIds: ['wake'], inboxTarget: page.target, inboxMessageIds: ['message'], currentBytes: Buffer.byteLength(JSON.stringify(page)),
+  }));
+  expect((await mcp('call_tool', 'read_handoff', { ref: 'H7' })).content[0].text).toContain('read via reference');
+  expect(product).toHaveBeenLastCalledWith(expect.objectContaining({
+    agentId: 'a', rootSessionId: 's', sessionId: 's', method: 'read_handoff', args: { ref: 'H7' },
+  }));
+  expect(await inbox()).toEqual(page);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  f.mode('ok');
+  await f.rt.drainAgent('a');
+  expect(JSON.stringify(await f.observe())).not.toMatch(/switch history|earlier failure|read via reference/);
+});
+
+it('retries only a failed acknowledgement before preparing the next ACP input', async () => {
+  const f = fixture();
+  const commit = vi.fn().mockRejectedValueOnce(new Error('lost ack')).mockResolvedValue({ ok: true });
+  const prepare = vi.fn().mockResolvedValueOnce({ managed: true, content: 'first history', token: 'token' })
+    .mockResolvedValue({ managed: true });
+  f.rt.handle('product.handoff.prepare', prepare);
+  f.rt.handle('product.handoff.commit', commit);
+  f.mode('ok');
+  await f.start();
+  for (const id of ['first', 'second']) {
+    await f.submit(id);
+    await f.rt.drainAgent('a');
+  }
+  expect(commit).toHaveBeenCalledTimes(2);
+  expect(commit.mock.calls[1]).toEqual(commit.mock.calls[0]);
+  expect(commit.mock.invocationCallOrder[1]).toBeLessThan(prepare.mock.invocationCallOrder[1]!);
+  const prompts = f.wire().filter(m => m.method === 'session/prompt').map(m => m.params.prompt[0].text);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain('first history');
+  expect(prompts[1]).not.toContain('first history');
+});
+
+it('interrupts only the matched main turn and retains an already queued Inbox prompt', async () => {
+  const f = fixture();
+  f.mode('restore-silent');
+  await f.start();
+  await f.submit('first');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+  const target={agentId:'a',sessionId:'s',turnId:'1',ownerId:'owner',nodeEpoch:3,lifecycle_revision:1,operationId:'interrupt'};
+  expect(await f.rt.request('session.interruptTurn',{...target,turnId:'2'})).toEqual({status:'stale'});
+  expect(f.wire().some(m=>m.method==='session/cancel')).toBe(false);
+  await f.submit('next');
+  expect(await f.rt.request('session.cancel',{sessionId:'s',expectedTurnId:'99'})).toEqual({stopped:true,wasRunning:false});
+  f.mode('ok');
+  expect(await f.rt.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
+  await f.rt.drainAgent('a');
+  expect((await f.observe()).filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind)).toEqual(['cancelled','completed']);
+  expect(f.wire().filter(m=>m.method==='session/prompt')).toHaveLength(2);
+  expect(await f.rt.request('session.interruptTurn',target)).toEqual({status:'ended'});
 });

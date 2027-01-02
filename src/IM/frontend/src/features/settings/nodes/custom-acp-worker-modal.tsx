@@ -1,42 +1,37 @@
-import {
-  isCustomAcpWorkerRuntime,
-  type AcpDraftProbeOutcome,
-  type CustomAcpEnvUpdate,
-  type CustomAcpModeOption,
-  type CustomAcpWorkerProbeInput,
-  type CustomAcpWorkerProbeResult,
-  type CustomAcpWorkerRuntime,
-  type CustomAcpWorkerUpsertInput,
-  type WorkerRuntimeCatalogItem,
+import { useCredentialProtection } from "../../node-secrets";
+import type {
+  AcpDraftProbeOutcome,
+  CustomAcpModeOption,
+  CustomAcpWorkerProbeInput,
+  CustomAcpWorkerProbeResult,
+  CustomAcpWorkerRuntime,
+  CustomAcpWorkerUpsertInput,
+  WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../../i18n";
 import { isImeComposing } from "../../chat/ime-guard";
-import { AcpEnvSection, AcpLaunchFields, AcpTopBanners, hasCustomAcpModalUnsavedState, type ExistingEnvRow, type NewEnvRow } from "./custom-acp-env-fields";
+import {
+  ACP_BRAND_PRESETS,
+  AcpBrandPresetGallery,
+  CUSTOM_ACP_PRESET_ID,
+  deriveUniquePresetSlug,
+  isAbortError,
+  pickInitialAcpPresetId,
+  slugifyDisplayName,
+} from "./acp-brand-presets";
+import {
+  AcpEnvSection,
+  AcpLaunchFields,
+  AcpTopBanners,
+  hasCustomAcpModalUnsavedState,
+  validateAcpConnectionFields,
+  type ExistingEnvRow,
+  type NewEnvRow,
+} from "./custom-acp-env-fields";
 import { AcpCreateModeStep, AcpEditModeField } from "./custom-acp-mode-controls";
 import "./custom-acp-worker-modal.css";
-
-const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function slugifyDisplayName(raw: string): string {
-  const ascii = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .replace(/-+$/, "");
-  return ascii.slice(0, 64);
-}
-
-function parseLiteralArgs(argsText: string): string[] {
-  return argsText.split(/\r?\n/).filter((line) => line.length > 0);
-}
-
-function isAbortError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  return (error as { name?: string }).name === "AbortError";
-}
 
 export type EditableCustomAcpItem = Pick<
   WorkerRuntimeCatalogItem,
@@ -45,6 +40,7 @@ export type EditableCustomAcpItem = Pick<
   Partial<Pick<WorkerRuntimeCatalogItem, "available" | "detail" | "models" | "default_model" | "resolved_path">>;
 
 export interface CustomAcpWorkerModalProps {
+  nodeId?: string;
   open: boolean;
   editingItem?: EditableCustomAcpItem | null;
   existingIds: readonly string[];
@@ -64,6 +60,7 @@ export interface CustomAcpWorkerModalProps {
 
 /** Shared create (2-stage connect -> mode discovery) and edit (single-page + rich mode dropdown) modal for custom ACP v1 engines. */
 export function CustomAcpWorkerModal({
+  nodeId,
   open,
   editingItem,
   existingIds,
@@ -74,14 +71,17 @@ export function CustomAcpWorkerModal({
   onProbe,
   onSubmit,
 }: CustomAcpWorkerModalProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const protection=useCredentialProtection(open ? nodeId : undefined,'acp');
   const titleId = useId();
   const isEdit = Boolean(editingItem);
   const targetRuntimeKey = editingItem?.runtime ?? "__create__";
 
   const [createStep, setCreateStep] = useState<1 | 2>(1);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(CUSTOM_ACP_PRESET_ID);
+  const [advancedFieldsOpen, setAdvancedFieldsOpen] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
@@ -164,12 +164,16 @@ export function CustomAcpWorkerModal({
       setAvailableModes(editingItem.acp?.available_modes ?? []);
       setDefaultMode(editingItem.acp?.default_mode ?? null);
     } else {
-      setDisplayName("");
-      setSlug("");
+      const initialPresetId = pickInitialAcpPresetId(existingIds);
+      const initialPreset = ACP_BRAND_PRESETS.find((p) => p.id === initialPresetId);
+      setSelectedPresetId(initialPreset ? initialPreset.id : CUSTOM_ACP_PRESET_ID);
+      setAdvancedFieldsOpen(!initialPreset);
+      setDisplayName(initialPreset ? initialPreset.name : "");
+      setSlug(initialPreset ? deriveUniquePresetSlug(initialPreset.id, existingIds) : "");
       setSlugTouched(false);
       setSlugEditorOpen(false);
-      setCommand("");
-      setArgsText("");
+      setCommand(initialPreset ? initialPreset.command : "");
+      setArgsText(initialPreset ? initialPreset.args.join("\n") : "");
       setMode("");
       setExistingEnvRows([]);
       setNewEnvRows([]);
@@ -177,7 +181,7 @@ export function CustomAcpWorkerModal({
       setAvailableModes([]);
       setDefaultMode(null);
     }
-  }, [open, targetRuntimeKey, editingItem]);
+  }, [open, targetRuntimeKey, editingItem, existingIds]);
 
   useEffect(() => {
     return () => {
@@ -267,85 +271,23 @@ export function CustomAcpWorkerModal({
     clearErrors();
   }
 
-  function collectValidatedConnectionFields(): {
-    displayName: string;
-    runtimeId: CustomAcpWorkerRuntime;
-    command: string;
-    args: string[];
-    envUpdates: CustomAcpEnvUpdate[];
-  } | null {
-    const trimmedName = displayName.trim();
-    if (!trimmedName) {
-      setLocalError(text("请填写引擎显示名称。", "Please enter a display name."));
+  function collectValidatedConnectionFields() {
+    const res = validateAcpConnectionFields({
+      isEdit,
+      displayName,
+      runtimeIdCandidate,
+      existingIds,
+      command,
+      argsText,
+      existingEnvRows,
+      newEnvRows,
+      text,
+    });
+    if ("error" in res) {
+      setLocalError(res.error);
       return null;
     }
-    if (!isCustomAcpWorkerRuntime(runtimeIdCandidate)) {
-      setLocalError(
-        text(
-          "引擎标识仅支持小写字母、数字、点、下划线和连字符（长度 1–64，以字母或数字开头）。",
-          "Engine ID slug must start with a-z or 0-9 and contain only a-z, 0-9, ., _, - (max 64 chars).",
-        ),
-      );
-      return null;
-    }
-    if (!isEdit && existingIds.includes(runtimeIdCandidate)) {
-      setLocalError(
-        text(
-          `该节点已存在标识为 ${runtimeIdCandidate} 的引擎，请换一个标识或直接编辑已有条目。`,
-          `An engine with ID ${runtimeIdCandidate} already exists on this node.`,
-        ),
-      );
-      return null;
-    }
-    const trimmedCommand = command.trim();
-    if (!trimmedCommand) {
-      setLocalError(text("请填写本地可执行命令或绝对路径。", "Please enter the local command or executable path."));
-      return null;
-    }
-
-    const args = parseLiteralArgs(argsText);
-    const envUpdates: CustomAcpEnvUpdate[] = [];
-    const seenKeys = new Set<string>();
-    for (const row of existingEnvRows) {
-      seenKeys.add(row.key);
-      if (row.markedDelete) {
-        envUpdates.push({ key: row.key, value: null });
-      } else if (row.overwriteValue.length > 0) {
-        envUpdates.push({ key: row.key, value: row.overwriteValue });
-      }
-    }
-    for (const row of newEnvRows) {
-      const k = row.key.trim();
-      if (!k && !row.value) continue;
-      if (!k || !ENV_KEY_PATTERN.test(k)) {
-        setLocalError(
-          text(
-            `环境变量名「${k || "空"}」不合法（需以字母或下划线开头，仅含字母、数字和下划线）。`,
-            `Invalid environment variable name "${k || "(empty)"}".`,
-          ),
-        );
-        return null;
-      }
-      if (seenKeys.has(k)) {
-        setLocalError(
-          text(
-            `环境变量「${k}」重复，请在上方已有条目中修改或移除重复项。`,
-            `Duplicate environment variable "${k}".`,
-          ),
-        );
-        return null;
-      }
-      seenKeys.add(k);
-      envUpdates.push({ key: k, value: row.value });
-    }
-
-    return {
-      displayName: trimmedName,
-      runtimeId: runtimeIdCandidate as CustomAcpWorkerRuntime,
-      command: trimmedCommand,
-      args,
-      envUpdates,
-    };
+    return res.value;
   }
 
   async function runProbe(options: { advanceToStep2: boolean }) {
@@ -486,6 +428,10 @@ export function CustomAcpWorkerModal({
 
   function renderEnvSection() {
     return (
+      <>
+      {protection === "legacy" && (newEnvRows.length > 0 || existingEnvRows.length > 0) && (
+        <p className="text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
+      )}
       <AcpEnvSection
         existingEnvRows={existingEnvRows}
         newEnvRows={newEnvRows}
@@ -519,39 +465,81 @@ export function CustomAcpWorkerModal({
           clearErrors();
         }}
       />
+      </>
     );
   }
 
+  function handleSelectPreset(presetId: string) {
+    setSelectedPresetId(presetId);
+    clearErrors();
+    setProbeResult(null);
+    if (presetId === CUSTOM_ACP_PRESET_ID) {
+      setAdvancedFieldsOpen(true);
+      setDisplayName("");
+      setSlug("");
+      setSlugTouched(false);
+      setSlugEditorOpen(false);
+      setCommand("");
+      setArgsText("");
+      return;
+    }
+    const preset = ACP_BRAND_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    setAdvancedFieldsOpen(false);
+    setDisplayName(preset.name);
+    setSlug(deriveUniquePresetSlug(preset.id, existingIds));
+    setSlugTouched(false);
+    setSlugEditorOpen(false);
+    setCommand(preset.command);
+    setArgsText(preset.args.join("\n"));
+  }
+
   function renderCreateStep1() {
+    const showLaunchFields = selectedPresetId === CUSTOM_ACP_PRESET_ID || advancedFieldsOpen || Boolean(localError);
     return (
       <>
-        <AcpLaunchFields
-          displayName={displayName}
+        <AcpBrandPresetGallery
+          selectedPresetId={selectedPresetId}
+          existingIds={existingIds}
           command={command}
           argsText={argsText}
+          advancedOpen={showLaunchFields}
           busy={busy}
           text={text}
-          showSlugEditor
-          trimmedSlug={trimmedSlug}
-          slug={slug}
-          slugEditorOpen={slugEditorOpen}
-          onDisplayNameChange={handleDisplayNameChange}
-          onToggleSlugEditor={() => setSlugEditorOpen((prev) => !prev)}
-          onSlugChange={(value) => {
-            setSlugTouched(true);
-            setSlug(value);
-            clearErrors();
-          }}
-          onCommandChange={(value) => {
-            setCommand(value);
-            clearErrors();
-          }}
-          onArgsChange={(value) => {
-            setArgsText(value);
-            clearErrors();
-          }}
+          onSelectPreset={handleSelectPreset}
+          onToggleAdvanced={() => setAdvancedFieldsOpen((prev) => !prev)}
         />
-        {renderEnvSection()}
+        {showLaunchFields && (
+          <>
+            <AcpLaunchFields
+              displayName={displayName}
+              command={command}
+              argsText={argsText}
+              busy={busy}
+              text={text}
+              showSlugEditor
+              trimmedSlug={trimmedSlug}
+              slug={slug}
+              slugEditorOpen={slugEditorOpen}
+              onDisplayNameChange={handleDisplayNameChange}
+              onToggleSlugEditor={() => setSlugEditorOpen((prev) => !prev)}
+              onSlugChange={(value) => {
+                setSlugTouched(true);
+                setSlug(value);
+                clearErrors();
+              }}
+              onCommandChange={(value) => {
+                setCommand(value);
+                clearErrors();
+              }}
+              onArgsChange={(value) => {
+                setArgsText(value);
+                clearErrors();
+              }}
+            />
+            {renderEnvSection()}
+          </>
+        )}
       </>
     );
   }
@@ -658,8 +646,8 @@ export function CustomAcpWorkerModal({
             <div className="acp-modal-title-row">
               <h3 id={titleId} className="acp-modal-title">
                 {isEdit
-                  ? text("编辑本地 ACP 引擎", "Edit local ACP engine")
-                  : text("添加本地 ACP 引擎", "Add local ACP engine")}
+                  ? text("编辑外部 AI 引擎", "Edit external AI engine")
+                  : text("连接其他 AI 引擎", "Connect external AI engine")}
               </h3>
               {isEdit && editingItem && (
                 <code className="acp-modal-readonly-id" data-testid="acp-worker-readonly-id">
@@ -674,8 +662,8 @@ export function CustomAcpWorkerModal({
                     "Rename or switch running mode and save directly; click Re-probe after changing launch settings.",
                   )
                 : text(
-                    "先测试本机 ACP v1（stdio）引擎连接并读取可用模式，再确认启用；免重启生效。",
-                    "Test the local ACP v1 (stdio) connection and discover modes first, then enable without restarting.",
+                    "点选本机已安装的工具即可一键探测接入，或选择自定义工具配置本地 ACP 命令；免重启生效。",
+                    "Pick an installed tool to probe and connect in one click, or configure a custom local ACP command.",
                   )}
             </p>
           </div>

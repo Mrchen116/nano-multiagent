@@ -53,7 +53,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
-import { useRuntimeVerification, RuntimeFeedback, runtimeLabel, knownRuntimeRecoveryReason } from "./runtime-verification";
+import { AgentRuntimeSummaryBar, useRuntimeVerification, RuntimeFeedback, runtimeLabel, knownRuntimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -644,6 +644,7 @@ export function CronCard({ agentId, operationReadOnly, arrange }: {
 
 type SkillsUsageView = "list" | "agent" | "health";
 type EditorProps = {
+  checkingChannelOwner?: boolean;
   personal?: boolean;
 };
 
@@ -1190,7 +1191,7 @@ export function AgentDetailPage(props: EditorProps = {}) {
   return <AgentDetailPageContent key={agentId} agentId={agentId} {...props} />;
 }
 
-function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentId: string}) {
+function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}: EditorProps & {agentId: string}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
@@ -1274,7 +1275,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const selfOwner = useAuthStore(s => ownerIdForUser(s.user));
   const settings = useAgentSettingsState(agentId);
-  const canManageOwner = Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
+  const canManageOwner = !checkingChannelOwner && Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
   const deletion = useAgentDeletion(agentId, canManageOwner, true);
   const hasDeletionOperation = Boolean(deletion.query.data?.operation);
   const deleting = isBlockingAgentDeletionOperation(deletion.query.data?.operation);
@@ -1585,7 +1586,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     () =>
       draft?.execution_mode === "native" ? null : validateWorkerPolicyDraft(
         draft?.worker_policy,
-        capabilities?.worker_runtimes ?? [],
+        capabilities?.worker_runtimes,
         draft?.work_mode,
         zh,
         detailQuery.data?.display.data?.revoked_runtimes,
@@ -1909,7 +1910,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         className="flex items-center gap-3"
       >
         <span
-          className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-slate-200 border-t-[var(--im-accent)]"
+          className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-slate-200 border-t-[var(--im-action)]"
           aria-hidden="true"
         />
         <p className="m-0 text-sm font-medium text-slate-600">{t("agents.detail.loading")}</p>
@@ -2214,7 +2215,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               <button
                 type="button"
                 className="im-settings-action agent-chat"
-                disabled={saving || openDirectChatMutation.isPending}
+                disabled={checkingChannelOwner || saving || openDirectChatMutation.isPending}
                 onClick={openChat}
               >
                 <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
@@ -2291,7 +2292,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             )}
           </AgentOverviewPanel>
         ) : activeSection === "channels" ? (
-          <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
+          <AgentChannelsPanel checkingOwner={checkingChannelOwner} nodeId={displayedNodeId} agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
@@ -2334,13 +2335,15 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         <section className="im-agent-card" tabIndex={-1} data-group="model">
           <div><h3 className="im-agent-card-title">{zh?"模型与推理":t("agents.redesign.model")}</h3></div>
           {globalEngine && <>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
-              {!closed && !deleting && !testingModel &&
-                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={testDisabled || mutation.isPending || check.busy} onClick={() => setTestingModel(true)}>
-                  {zh ? "测试模型" : "Test model"}
-                </button>}
-            </div>
+            <AgentRuntimeSummaryBar
+              candidate={savedConfig}
+              entries={mainRuntimes}
+              platformDefault={platformDefaultModel}
+              showTestButton={!closed && !deleting && !testingModel}
+              testDisabled={testDisabled || mutation.isPending || check.busy}
+              onStartTest={() => setTestingModel(true)}
+              zh={zh}
+            />
             {testingModel && !closed && !deleting && <div className="space-y-2">
               <RuntimeFeedback check={modelTest} intent="test" target={current}/>
               {!modelTest.busy && <div className="flex items-center gap-3">
@@ -2382,7 +2385,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
-              nodeCatalog={capabilities.worker_runtimes ?? []}
+              nodeCatalog={capabilities.worker_runtimes}
               dshModelOptions={availableModels}
               platformDefaultModel={platformDefaultModel}
               agentDefaultModel={draft.default_model ?? null}

@@ -109,7 +109,7 @@ export function DesktopDualInstallPicker({
             onClick={() => updateSelection(os, "desktop")}
           >
             <div>
-              <span className="desktop-chip">{text("推荐 · 主力桌面工作台", "Recommended · Desktop workspace")}</span>
+              <span className="desktop-chip butter">{text("推荐 · 主力桌面工作台", "Recommended · Desktop workspace")}</span>
             </div>
             <strong>{text("下载完整 Desktop 客户端", "Download Crewden Desktop")}</strong>
             <span className="desc">

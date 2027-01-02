@@ -1,3 +1,5 @@
+import {PaOperations} from './pa-operations.js';
+import {observeCredentialTraffic} from "./node-secrets.js";
 import { Usage, registerUsage, type UsageOptions } from './usage.js';
 import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
@@ -62,6 +64,7 @@ export interface ServerOptions {
   jwtSecret?: string;
   uploadDir?: string;
   frontendDistDir?: string;
+  previousFrontendDistDir?: string;
   frontendDevBaseUrl?: string;
   trajectoryDistDir?: string;
   nodeReleaseDir?: string;
@@ -460,6 +463,7 @@ export async function createServer(options: ServerOptions = {}) {
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
   ctx.personal = new PersonalAgents(ctx);
+  new PaOperations(ctx.personal).recoverInterrupted();
   ctx.threadTitles = new ThreadTitleJobs(ctx);
   app.decorate("im", ctx);
   // Preserve the shutdown reason before the WebSocket plugin closes its clients.
@@ -599,6 +603,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     return payload;
   });
+  observeCredentialTraffic(app);
   app.setErrorHandler((error, req, reply) => {
     const e = error as any;
     const status = e.statusCode ?? 500;
@@ -671,7 +676,7 @@ export async function createServer(options: ServerOptions = {}) {
       ).map((a) => a.agent_id),
     };
   } });
-  const channels = new ChannelService(db);
+  const channels = new ChannelService(db, ctx);
   ctx.gateway.channelInitialize = (node) => {
     if (!one(db, "SELECT 1 FROM node_credential_keys WHERE node_id=?", node)) return;
     const init = channels.initialize(node);
@@ -739,7 +744,7 @@ export async function createServer(options: ServerOptions = {}) {
     fail(400, "unsupported channel message");
   };
   const eventDeliveries = new EventDeliveryLoop(ctx);
-  const eventSources = new EventSourceService(ctx, eventDeliveries);
+  const eventSources = ctx.eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
   const eventSourceServiceCards = new EventSourceServiceCards(ctx);
   const credentialRequests = new CredentialRequestsService(ctx);
@@ -805,6 +810,8 @@ export async function createServer(options: ServerOptions = {}) {
     ),
     dev =
       options.frontendDevBaseUrl ?? process.env.IM_FRONTEND_DEV_BASE_URL ?? "http://127.0.0.1:4173";
+  const previousDist = options.previousFrontendDistDir ?? process.env.IM_PREVIOUS_FRONTEND_DIST_DIR;
+  const immutableAsset = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:m?js|css|woff2?|ttf|svg|png|webp|jpe?g)$/;
   const mime: Row = {
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -841,8 +848,11 @@ export async function createServer(options: ServerOptions = {}) {
     const path = req.url.split("?")[0]!;
     if (req.method !== "GET" || path.startsWith("/im/"))
       return reply.code(404).send({ detail: "not found" });
-    const file = resolve(dist, "." + path);
-    if (isStaticAssetWithinDir(file, dist) && isRegularFile(file) && extname(file)) {
+    // An open tab may request a lazy chunk after the entrypoint has been replaced.
+    const currentFile = resolve(dist, "." + path);
+    const root = previousDist && immutableAsset.test(path) && !isRegularFile(currentFile) ? resolve(previousDist) : dist;
+    const file = resolve(root, "." + path);
+    if (isStaticAssetWithinDir(file, root) && isRegularFile(file) && extname(file)) {
       // The HTML entrypoint must not retain a bundle with obsolete config semantics.
       if (extname(file) === ".html") reply.header("Cache-Control", "no-store");
       else if (/^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path))

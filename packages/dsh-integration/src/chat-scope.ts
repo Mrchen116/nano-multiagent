@@ -53,6 +53,8 @@ export class ChatScope {
     string,
     { operationId: string; done: Promise<void>; release: () => void }
   >();
+  private readonly handoffEpoch = new Map<string, number>();
+  private readonly pendingHistory = new Map<string, {valid: () => boolean; confirm?: () => Promise<void>}>();
   private readonly holds = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -79,6 +81,14 @@ export class ChatScope {
       },
       { prepend: true }
     );
+    ctx.on('tools/pre-execute', (exec, next) => {
+      if (exec.name === 'read_handoff' && exec.agent) {
+        const sessionId = exec.agent.id;
+        const owner = this.owner(sessionId);
+        if (owner) this.trackHandoff({sessionId, toolCallId: exec.callId}, this.handoffGuard(owner));
+      }
+      return next();
+    });
     const scope = this;
     ctx.on(
       'llm/stream',
@@ -93,6 +103,18 @@ export class ChatScope {
         while (scope.preparations.has(agentId) || scope.holds.has(agentId))
           await (scope.preparations.get(agentId)?.done ?? scope.holds.get(agentId));
         const session = ctx.sessions.get(SessionId(sessionId));
+        // After a restart an unconfirmed candidate has no live authorization stamp.
+        const lookupIds = new Set(options.messages.flatMap(m => m.role === 'assistant' ?
+          m.content.flatMap(b => b.type === 'tool-call' && b.name === 'read_handoff' ? [b.id] : []) : []));
+        const history = (m: Message) => m.role === 'user' && m.source.kind === 'nano-system' && m.source.channel === 'harness-handoff' ||
+          m.role === 'tool' && lookupIds.has(m.toolCallId);
+        for (const message of options.messages) {
+          if (!message.id || !history(message)) continue;
+          const id = identity(sessionId, message)!;
+          if (scope.rows.has(key(id)) || scope.pendingHistory.get(key(id))?.valid()) continue;
+          scope.pendingHistory.delete(key(id));
+          await scope.save(id);
+        }
         const changes = options.messages.filter((m) => m.id && scope.stale(sessionId, m));
         if (changes.length && session) {
           scope.project(session);
@@ -127,7 +149,7 @@ export class ChatScope {
           const id = identity(sessionId, m);
           if (!id || scope.rows.get(key(id))?.delivered || scope.removed(sessionId, m)) return [];
           if (
-            (m.role === 'tool' && inboxCalls.has(m.toolCallId)) ||
+            history(m) || (m.role === 'tool' && inboxCalls.has(m.toolCallId)) ||
             (m.role === 'user' &&
               (('nanoTeamChat' in m.source && m.source.nanoTeamChat === true) ||
                 ('trackReceipt' in m.source && m.source.trackReceipt === true) ||
@@ -155,6 +177,12 @@ export class ChatScope {
               seen = true;
               await Promise.all(fresh.map((row) => scope.save({ ...row, delivered: true })));
               confirm();
+              for (const row of fresh) {
+                const entry = scope.pendingHistory.get(key(row));
+                scope.pendingHistory.delete(key(row));
+                // Node receipt loss is reconciled by stable message ID on the next preparation.
+                await entry?.confirm?.().catch(() => {});
+              }
             }
             yield chunk;
           }
@@ -167,8 +195,8 @@ export class ChatScope {
       { prepend: true }
     );
     ctx.on(
-      'agent/request-error',
-      async ({ failure }, next) => (failure.code === rebuild ? { kind: 'retry' } : next()),
+      'agent/request-finish',
+      async ({ reason }, next) => (reason.kind === 'error' && reason.failure.code === rebuild ? { kind: 'retry' } : next()),
       { prepend: true }
     );
     ctx.effect(() => async () => {
@@ -244,6 +272,19 @@ export class ChatScope {
     await this.ready;
     return this.rows.get(key({ sessionId, inputId }))?.delivered === true;
   }
+  /** A tightening between candidate selection and first dispatch invalidates the entire block. */
+  handoffGuard(agentId: string) {
+    const epoch = this.handoffEpoch.get(agentId);
+    return () => epoch === this.handoffEpoch.get(agentId) && !this.preparations.has(agentId) && !this.holds.has(agentId);
+  }
+  /** Check for an undelivered copy still eligible for the next dispatch. */
+  pendingHandoff(sessionId: string, inputId: string) {
+    return this.pendingHistory.get(key({sessionId, inputId}))?.valid() === true;
+  }
+  /** Track only pending evidence. Already delivered history follows ordinary retention. */
+  trackHandoff(row: Decision, valid: () => boolean, confirm?: () => Promise<void>) {
+    this.pendingHistory.set(key(row), {valid, confirm});
+  }
   reserve(agentId: string, operationId: string) {
     if (this.preparations.has(agentId)) return;
     let release!: () => void;
@@ -259,6 +300,7 @@ export class ChatScope {
     hold.release();
   }
   async restrict(agentId: string, changes: Decision[]) {
+    this.handoffEpoch.set(agentId, (this.handoffEpoch.get(agentId) ?? 0) + 1);
     const prior = this.holds.get(agentId);
     const operation = (async () => {
       await prior;
@@ -291,6 +333,7 @@ export class ChatScope {
   }
   async forget(sessionIds: ReadonlySet<string>) {
     await this.ready;
+    for (const id of this.pendingHistory.keys()) if (sessionIds.has(JSON.parse(id)[0])) this.pendingHistory.delete(id);
     await this.writes.forget((_, row) => sessionIds.has(row.sessionId));
     const table = (await this.storage).table('decisions');
     for (const [id, row] of this.rows)

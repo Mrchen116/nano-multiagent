@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context } from '@deepseek-ai/cordis';
 import { assembleContextFor, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent';
@@ -21,16 +22,13 @@ function selectionFor(agent: Agent): Readonly<ModelSelection> | undefined {
   return { provider, model, ...(effort ? { reasoningEffort: ReasoningEffortId(effort) } : {}) };
 }
 
-/** Assemble an Agent's system prompt and admitted tool schemas using step toolSet admission. */
+/**
+ * Project the same scoped tool declarations as a native model step.
+ */
 export async function assembleAgentPrompt(ctx: Context, agent: Agent, signal = new AbortController().signal): Promise<PromptAssembly> {
-  return diagnosticAssembly.run(true, async () => {
-    const modelSelection = selectionFor(agent);
-    if (!modelSelection) return ctx.systemPrompt.assemble({ ...assembleContextFor(agent, signal) });
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection, signal });
-    try {
-      return await ctx.systemPrompt.assemble({ ...assembleContextFor(agent, signal), modelSelection, toolSet });
-    } finally {
-      toolSet.dispose();
-    }
-  });
+  return diagnosticAssembly.run(true, () => ctx.systemPrompt.assemble({
+    ...assembleContextFor(agent, signal),
+    modelSelection: selectionFor(agent),
+    toolStep: ToolStep.capture(ctx.tools, agent),
+  }));
 }

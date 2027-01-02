@@ -9,6 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
 import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { isDiagnosticPromptAssembly } from './prompt-assembly.js';
 import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
@@ -23,6 +24,7 @@ import * as SkillCreation from './features/skill-creation.js';
 import * as Cron from './features/cron.js';
 import type { AgentConfiguration } from './index.js';
 import { WorkspaceExtensions, type CatalogToolSchema, type PluginCommand, type WorkspaceToolMetadata } from './workspace-tools.js';
+import { registerHandoffTool } from './harness-handoff.js';
 import { registerCredentialAndMcpTools } from './credentials/tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
@@ -216,9 +218,9 @@ export class ConfigurationScopes extends Service {
     if (config.extensions?.global) {
       const path = config.extensions.global;
       if (!this.sharedExtensions.has(path)) {
-        const before = new Set(this.host.tools.schemas().map(tool => tool.name));
+        const before = new Set(this.host.tools.getAll().map(tool => tool.name));
         const mounting = mountExtensions(this.host, path, this.beforeOwnerPlugin).then(() => {
-          for (const tool of this.host.tools.schemas()) {
+          for (const tool of this.host.tools.getAll()) {
             if (!before.has(tool.name)) {
               this.globalPluginTools.add(tool.name);
               this.globalPluginToolSchemas.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
@@ -232,7 +234,7 @@ export class ConfigurationScopes extends Service {
     }
     const agentManifest = config.extensions?.agent ?? config.extensions?.workspace;
     if (agentManifest) {
-      const before = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+      const before = new Set(ctx.tools.getAll(scopeOf(ctx)).map(tool => tool.name));
       await mountExtensions(ctx, agentManifest, this.beforeOwnerPlugin);
       const mountedPaths = this.mountedAgentExtensions.get(agentId) ?? new Set<string>();
       mountedPaths.add(agentManifest);
@@ -244,7 +246,7 @@ export class ConfigurationScopes extends Service {
         if (!current.size) this.mountedAgentExtensions.delete(agentId);
       });
       const added = new Map<string, CatalogToolSchema>();
-      for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
+      for (const tool of ctx.tools.getAll(scopeOf(ctx))) {
         if (!before.has(tool.name)) added.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
       }
       if (added.size) {
@@ -308,10 +310,19 @@ export class ConfigurationScopes extends Service {
         }
       }
       for (const [feature, section] of [['intelligent_ui', 'nano-interactive-replies'], ['task_graph', 'nano-task-graphs'], ['memory_curation', 'nano-memory']] as const) if (selected.features?.[feature] === false) disabled.add(section);
+      if (!this.extensions.tools(selected.agentId).some(name => contextTools.has(name))) disabled.add('context:agent-context');
       if (!selected.features?.cron_scheduling) disabled.add('nano-cron');
       if (!selected.features?.heartbeat) disabled.add('nano-heartbeat');
       if (!this.tools.selection(selected, Skills.goalTools).length) disabled.add('tool:goal');
+      // DSH keeps previously admitted instructions when a section is omitted.
+      // Explicit retirements also work after a restart and are ignored unless previously admitted.
       assembly.sections = assembly.sections.filter(section => !disabled.has(section.name));
+      if (!isDiagnosticPromptAssembly()) {
+        for (const name of disabled) {
+          assembly.sections.push({ name, order: 0, retire: true, interpolate: false,
+            text: `The earlier instructions from ${name} no longer apply.` });
+        }
+      }
       assembly.contexts = assembly.contexts.filter(section => !disabled.has(section.name));
       return assembly;
     }, { prepend: true });
@@ -342,12 +353,12 @@ export class ConfigurationScopes extends Service {
       const paAnchor = scope.config.personal
         ? 'You are the personal assistant exclusively serving your owner (identified by sender.is_owner=true).\n'
         : '';
-      const identity = `${paAnchor}Your Agent name: ${name}\nYour Agent ID: ${id}`;
+      const identity = `${paAnchor}Product: Crewden\nYour Agent name: ${name}\nYour Agent ID: ${id}`;
       const node = scope.config.executionNode;
       if (!node) return identity;
       const nodeName = node.name && node.name !== node.id ? `, name=${JSON.stringify(node.name)}` : '';
       return `${identity}\nExecution node: id=${JSON.stringify(node.id)}${nodeName}
-Other Agents in Nano IM may run on different nodes. A local path shared by another Agent belongs to the environment where the file was produced. Use the latest group info when you need to check where that Agent runs now. If the node differs, the file's origin is unclear, or a local read fails, ask for an attachment in the conversation or a link you can access. When sharing local images or files with peers who may run on another node, attach images via send_message(local_images) or files via send_message(local_files) instead of sending only a local path, and use download_attachment(attachment_id) to retrieve received attachments locally. Verify file access before working from a path known to be local.`;
+Other Agents in Crewden IM may run on different nodes. A local path shared by another Agent belongs to the environment where the file was produced. Use the latest group info when you need to check where that Agent runs now. If the node differs, the file's origin is unclear, or a local read fails, ask for an attachment in the conversation or a link you can access. When sharing local images or files with peers who may run on another node, attach images via send_message(local_images) or files via send_message(local_files) instead of sending only a local path, and use download_attachment(attachment_id) to retrieve received attachments locally. Verify file access before working from a path known to be local.`;
     } });
     for (const preset of this.presets) if (preset.agentId === config.agentId) await this.features(preset);
     scope.skills = agent.ctx.plugin(Skills, {config, isWorkWorker, isInternalChild: internal}); await scope.skills.await();
@@ -383,6 +394,8 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
       await agent.ctx.plugin(GlobalMode,{mode:config.mode,executionMode:config.executionMode,personal:!!config.personal,proactiveCare:Skills.allowsProactiveCareSkill(config, false)}).await();
     }
     if (config.personal && !internal) await agent.ctx.inject(['tools', 'nanoProduct'], child => GlobalMode.registerUserMessage(child)).await();
+    // Explicit root forks retain the parent's wire prefix but never its product identity.
+    if (!internal && !isWorkWorker) await agent.ctx.inject(['tools', 'nanoProduct'], registerHandoffTool).await();
     this.tools.attach(agent, config, isWorkWorker);
     await agent.ctx.plugin(ContextOrder).await();
   }

@@ -131,8 +131,9 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
       />,
     );
 
-    // Step 1: no free-text mode input exposed; auto-slug is de-emphasized inline
+    // Step 1: preset gallery -> choose custom tool -> no free-text mode input exposed
     expect(screen.queryByLabelText(/可选模式/)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "My Local ACP");
     expect(screen.getByTestId("acp-slug-preview")).toHaveTextContent("acp:my-local-acp");
     await user.type(screen.getByLabelText("可执行命令"), "/opt/bin/my-acp");
@@ -247,6 +248,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         onSubmit={vi.fn()}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "Minimal ACP");
     await user.type(screen.getByLabelText("可执行命令"), "min-acp");
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
@@ -287,6 +289,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         onSubmit={onDraftSubmit}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "Auth ACP");
     await user.type(screen.getByLabelText("可执行命令"), "auth-acp");
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
@@ -391,9 +394,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     expect(screen.queryByTestId("acp-mode-pill-acp:broken")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("add-custom-acp-btn"));
-    await user.type(screen.getByLabelText("显示名称"), "OpenCode");
-    await user.type(screen.getByLabelText("可执行命令"), "opencode");
-    await user.type(screen.getByLabelText("启动参数（每行一个参数）"), "acp");
+    await user.click(screen.getByTestId("acp-preset-card-opencode"));
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
     await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
     await user.click(await screen.findByTestId("acp-mode-card-auto"));
@@ -406,6 +407,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         expect.objectContaining({ command: "opencode", mode: "auto" }),
       ),
     );
+    expect(upsertSpy.mock.calls[0][2]).not.toHaveProperty("env_updates");
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
     expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
 
@@ -502,8 +504,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     await user.type(envValInputs[envValInputs.length - 1]!, "keep_me");
 
     await user.click(screen.getByTestId("desktop-add-custom-acp-btn"));
-    await user.type(screen.getByLabelText("显示名称"), "OpenCode");
-    await user.type(screen.getByLabelText("可执行命令"), "opencode");
+    await user.click(screen.getByTestId("acp-preset-card-opencode"));
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
     await user.click(await screen.findByTestId("acp-mode-card-auto"));
     await user.click(screen.getByTestId("acp-modal-submit"));
@@ -534,7 +535,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
     const row = screen.getByTestId("worker-row-acp:opencode");
     expect(row).toHaveTextContent("OpenCode");
-    expect(row).toHaveTextContent("acp:opencode");
+    expect(row.querySelector('[data-brand-key="opencode"]')).not.toBeNull();
 
     await user.click(within(row).getByRole("button", { name: "设为默认" }));
     expect(onChange).toHaveBeenCalledWith({
@@ -615,6 +616,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         onSubmit={step2Submit}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "Step2 ACP");
     await user.type(screen.getByLabelText("可执行命令"), "step2-acp");
     await user.click(screen.getByTestId("acp-probe-connect-btn"));

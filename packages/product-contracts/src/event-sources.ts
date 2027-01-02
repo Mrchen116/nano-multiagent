@@ -127,6 +127,7 @@ export interface ManagedEventSourceItem {
   enabled: boolean;
   config: Record<string, unknown>;
   secret_key_id?: string | null;
+  oauth_client_id?: string;
   secret_envelope?: EventSourceCredentialEnvelope | null;
   secret_revision: number;
   source_revision: number;
@@ -471,7 +472,7 @@ export const eventSourceRecentItem = z.object({
 export const eventSourceManifest = z.object({
   request_id:text, node_id:text, owner_id:text, manifest_revision:integer,
   sources:z.array(z.object({source_id:text,node_id:text,agent_id:text,source_type:sourceType,display_name:text,enabled:z.boolean(),
-    config,secret_key_id:optionalText, secret_envelope:z.object({version:integer,algorithm:text,ephemeral_public_key:text,salt:text,nonce:text,ciphertext:text}).nullish(),
+    config,secret_key_id:optionalText,oauth_client_id:text.optional(), secret_envelope:z.object({version:integer,algorithm:text,ephemeral_public_key:text,salt:text,nonce:text,ciphertext:text}).nullish(),
     secret_revision:integer,source_revision:integer})),
   removals:z.array(z.object({removal_token:text,source_id:text,agent_id:text.optional(),source_type:sourceType.optional(),deletion_manifest_revision:integer})),
 }) satisfies z.ZodType<EventSourceManifest>;
@@ -520,3 +521,36 @@ export const gmailReplies = {
     internalDate:text.optional(),payload:z.object({headers:z.array(z.object({name:text,value:text})).optional()}).optional()}),
 };
 export type GmailMessageResponse = z.output<typeof gmailReplies.message>;
+
+
+/** Only the effective consumer identity is immutable across display and filtering edits. */
+export function eventSourceConsumer(type: EventSourceType, config: Record<string, unknown>, clientId?: string) {
+  if (type === 'local_plugin') {
+    const { command, args, cwd, runtime, entry_filename, artifact_ref, artifact_digest } = localPluginConfigSchema.parse(config);
+    if (runtime || entry_filename || artifact_ref || artifact_digest) {
+      return {
+        command: command ?? null,
+        args,
+        cwd: cwd ?? null,
+        runtime: runtime ?? null,
+        entry_filename: entry_filename ?? null,
+        artifact_ref: artifact_ref ?? null,
+        artifact_digest: artifact_digest ?? null,
+      };
+    }
+    return { command, args, cwd: cwd ?? null };
+  }
+  if (type === 'gmail') return { account_email: config.account_email ?? null, client_id: clientId ?? null };
+  throw new Error('Webhook authentication belongs to IM');
+}
+
+/** Bind a durable credential to the exact listener and resource revision, independent of reconnects. */
+export function eventSecretAad(aad: EventSourceAad, keyId: string, config: Record<string, unknown>, clientId?: string) {
+  return { ...aad, version: 2, purpose: 'event-source', key_id: keyId, consumer: eventSourceConsumer(aad.source_type, config, clientId) };
+}
+
+export const gmailGrant = z.object({
+  owner_id: text, node_id: text, node_epoch: integer, key_id: text, agent_id: text, source_id: text,
+  source_revision: integer, secret_revision: integer, state: text, redirect_uri: text, expires_at: text, client_id: text,
+}).strict();
+export type GmailGrant = z.infer<typeof gmailGrant>;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Message } from "../chat-types";
+import { collapsedApprovalAnchor } from "./message-scroll-geometry";
 import { isSystemMessage } from "./message-actions";
 
 export type UnreadAnchorPhase = "idle" | "paging" | "anchored" | "skipped";
@@ -21,7 +22,7 @@ function findMessageElement(
   for (let i = 0; i < rows.length; i += 1) {
     if (rows[i]?.dataset.messageId === messageId) return rows[i]!;
   }
-  return null;
+  return elementIdPrefix === "chat-message-" ? collapsedApprovalAnchor(container, messageId) ?? null : null;
 }
 
 /** Check whether a scroll container is genuinely pinned to the bottom including its last readable row.
@@ -213,6 +214,7 @@ export function useUnreadAnchor({
   const pagesRequestedRef = useRef(0);
   const lastRequestedOldestRef = useRef<string | null>(null);
   const latchedDividerRef = useRef<string | null>(null);
+  const entryUnreadConsumedRef = useRef(false);
   const scopeKeyRef = useRef(scopeKey);
   const [latchedDividerId, setLatchedDividerId] = useState<string | null>(null);
 
@@ -241,6 +243,7 @@ export function useUnreadAnchor({
     pagesRequestedRef.current = 0;
     lastRequestedOldestRef.current = null;
     latchedDividerRef.current = null;
+    entryUnreadConsumedRef.current = false;
   }
 
   useLayoutEffect(() => {
@@ -285,11 +288,27 @@ export function useUnreadAnchor({
     return awaitingUnreadAnchor || typeof firstUnreadMessageId === "string";
   }, [awaitingUnreadAnchor, firstUnreadMessageId, hasExplicitTarget]);
 
+  const recordLiveBookmark = useCallback((firstIncomingMessageId: string) => {
+    if (hasExplicitTarget || !firstIncomingMessageId) return;
+    if (latchedDividerRef.current !== null) return;
+    entryUnreadConsumedRef.current = true;
+    latchedDividerRef.current = firstIncomingMessageId;
+    setLatchedDividerId(firstIncomingMessageId);
+  }, [hasExplicitTarget]);
+
+  const clearBookmark = useCallback(() => {
+    entryUnreadConsumedRef.current = true;
+    latchedDividerRef.current = null;
+    setLatchedDividerId(null);
+  }, []);
+
   // Synchronously expose the divider during the very first render carrying firstUnreadMessageId
   // so useLayoutEffect can measure the divider without a second-pass flash.
   const entryFirstUnreadId =
     latchedDividerId
-    ?? (!hasExplicitTarget && typeof firstUnreadMessageId === "string" ? firstUnreadMessageId : null);
+    ?? (!entryUnreadConsumedRef.current && !hasExplicitTarget && typeof firstUnreadMessageId === "string"
+      ? firstUnreadMessageId
+      : null);
 
   useLayoutEffect(() => {
     if (hasExplicitTarget) {
@@ -302,8 +321,9 @@ export function useUnreadAnchor({
       return;
     }
 
-    // Passively latch divider once per visit even if user scrolled early during cached paint.
-    if (typeof firstUnreadMessageId === "string" && latchedDividerRef.current === null) {
+    // Passively latch the entry divider at most once per visit even if user scrolled early during cached paint.
+    if (!entryUnreadConsumedRef.current && typeof firstUnreadMessageId === "string" && latchedDividerRef.current === null) {
+      entryUnreadConsumedRef.current = true;
       latchedDividerRef.current = firstUnreadMessageId;
       setLatchedDividerId(firstUnreadMessageId);
     }
@@ -312,6 +332,7 @@ export function useUnreadAnchor({
     if (phaseRef.current === "anchored" || phaseRef.current === "skipped") return;
 
     if (firstUnreadMessageId === null) {
+      entryUnreadConsumedRef.current = true;
       phaseRef.current = "skipped";
       cancelSettleRafs();
       settlingRef.current = false;
@@ -380,6 +401,7 @@ export function useUnreadAnchor({
     // Bounded paging exhausted or no older pages exist: anchor honestly to earliest loaded message.
     if (!isLoadingOlder && el) {
       const fallbackId = messages[0]!.id;
+      entryUnreadConsumedRef.current = true;
       latchedDividerRef.current = fallbackId;
       setLatchedDividerId(fallbackId);
       phaseRef.current = "anchored";
@@ -415,6 +437,8 @@ export function useUnreadAnchor({
     hasPendingAnchor,
     shouldSuppressInitialRead,
     tripUserScroll,
+    recordLiveBookmark,
+    clearBookmark,
   };
 }
 
@@ -428,7 +452,7 @@ export function useUnreadAnchor({
  *   messages: Chronological messages currently loaded in the timeline.
  *   selfUserId: Current user id used to ignore self-authored messages.
  *   disabled: When true (e.g. historical context window), tracks known ids without counting.
- *   onIncoming: Callback invoked with the positive count of newly appended peer messages.
+ *   onIncoming: Callback invoked with the positive count and first newly appended peer message id.
  *   onUpdated: Optional callback invoked after processing each message list update.
  */
 export function useIncomingUnseenTracker(
@@ -436,7 +460,7 @@ export function useIncomingUnseenTracker(
   messages: readonly AnchorableMessage[],
   selfUserId: string | null | undefined,
   disabled: boolean,
-  onIncoming: (count: number) => void,
+  onIncoming: (count: number, firstIncomingId: string | null) => void,
   onUpdated?: () => void,
 ) {
   const seenRef = useRef<{ scope: string; hydrated: boolean; tailId: string | null; knownIds: Set<string> }>({
@@ -489,17 +513,21 @@ export function useIncomingUnseenTracker(
     }
     const appendedSlice = anchorIdx >= 0 ? messages.slice(anchorIdx + 1) : [];
     let incomingCount = 0;
+    let firstIncomingId: string | null = null;
     for (const m of appendedSlice) {
       if (tracker.knownIds.has(m.id) || isSystemMessage(m as Message)) continue;
       const isSelf = Boolean(selfUserId)
         && (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
-      if (!isSelf) incomingCount += 1;
+      if (!isSelf) {
+        incomingCount += 1;
+        if (firstIncomingId === null) firstIncomingId = m.id;
+      }
     }
     for (const m of messages) tracker.knownIds.add(m.id);
     if (messages.length > 0) {
       tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
     }
-    if (incomingCount > 0) onIncomingRef.current(incomingCount);
+    if (incomingCount > 0) onIncomingRef.current(incomingCount, firstIncomingId);
     onUpdatedRef.current?.();
   }, [scopeKey, messages, selfUserId, disabled]);
 }

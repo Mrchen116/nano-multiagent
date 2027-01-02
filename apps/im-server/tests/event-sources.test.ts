@@ -3,7 +3,9 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { ChannelKey } from '@nano/channels';
+import { eventSecretAad } from '@nano/product-contracts/event-sources';
+import { describe, expect, it, vi } from 'vitest';
 import { chatSystemNoticeSchema } from '@nano/product-contracts/im-chat-http';
 import { createServer } from '../src/server.js';
 import type { Connection } from '../src/gateway.js';
@@ -642,4 +644,232 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('Gmail grant ownership', () => {
+  it('discards a consumed legacy exchange when another authorization starts before it finishes', async () => {
+    const { app, key, target, close, sentFrames } = await sealedFixture();
+    const { promise: exchanging, resolve: started } = Promise.withResolvers<void>();
+    const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+    const prior = globalThis.fetch;
+    try {
+      vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_ID', 'test-client');
+      vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_SECRET', 'isolated-secret');
+      vi.stubEnv('NANO_GOOGLE_OAUTH_TOKEN_URL', 'https://oauth.invalid/token');
+      globalThis.fetch = async (_url, init) => {
+        const code = (init!.body as URLSearchParams).get('code');
+        if (code === 'first') {
+          started();
+          await resume;
+        }
+        return Response.json({ refresh_token: 'synthetic-' + code });
+      };
+      const headers = { authorization: 'Bearer owner-a' };
+      const base = '/im/v1/agents/pa-a/event-sources';
+      const create = await app.inject({ method: 'POST', url: base, headers, payload: { source_type: 'gmail', display_name: 'test' } });
+      const id = create.json().source.source_id;
+      const start = async () => (await app.inject({
+        method: 'POST', url: base + '/' + id + '/oauth/gmail/start', headers, payload: {},
+      })).json().state;
+      const callback = (state: string, code: string) => app.inject({ method: 'GET', url: '/oauth/gmail/callback?state=' + state + '&code=' + code });
+      const first = callback(await start(), 'first').then(r => r.headers.location);
+      await exchanging;
+      vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node: string, name: string, input: any) => {
+        if (name.endsWith('.begin')) return { challenge: 'a'.repeat(43) };
+        const account_email = 'new@example.invalid';
+        const aad = eventSecretAad({ node_id: 'node-a', owner_id: 'owner-a', agent_id: 'pa-a',
+          source_id: id, source_type: 'gmail', secret_revision: 1 }, target.key_id, { account_email }, input.grant.client_id);
+        return { credential: { account_email, envelope: key.sealSecret('event-source', {
+          refresh_token: 'new-token', client_id: input.grant.client_id, client_secret: 'isolated-secret',
+        }, aad) } };
+      });
+      const sealed = await app.inject({ method: 'POST', url: base + '/' + id + '/oauth/gmail/start-sealed', headers, payload: target });
+      expect((await callback(sealed.json().state, 'second')).headers.location).toContain('oauth=success');
+      const count = sentFrames.length;
+      release();
+      expect(await first).toContain('oauth=error');
+      expect(sentFrames).toHaveLength(count);
+      expect(app.im.db.prepare('SELECT secret_revision FROM agent_event_sources WHERE source_id=?').get(id)).toMatchObject({ secret_revision: 1 });
+    } finally {
+      release();
+      globalThis.fetch = prior;
+      await close();
+    }
+  });
+});
+
+async function sealedFixture() {
+  const fixture = await setupFixture();
+  const { app, nodeConn, dir } = fixture;
+  nodeConn.nodeSecrets = true;
+  const key = await ChannelKey.load(join(dir, 'node.pem'));
+  const { credential_key_id, credential_public_key } = key.registration;
+  app.im.db.prepare('UPDATE node_credential_keys SET key_id=?, public_key=? WHERE node_id=?').run(credential_key_id, credential_public_key, 'node-a');
+  const target = { key_id: credential_key_id, node_id: 'node-a', node_epoch: 1 };
+  const headers = { authorization: 'Bearer owner-a' };
+  const base = '/im/v1/agents/pa-a/event-sources';
+  async function close() {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  return { ...fixture, key, target, headers, base, close };
+}
+
+it('keeps listener envelopes opaque, fences replay and key rotation, and lets old clients manage v2 without downgrading', async () => {
+  const { app, sentFrames, key, target, headers, base, close } = await sealedFixture();
+  try {
+    const source_id = '9f41e172-c44a-40ae-ae72-50cc8afaa412';
+    const config = { command: 'node', args: ['plugin.js'], cwd: '/test' };
+    const identity = { node_id: 'node-a', owner_id: 'owner-a', source_id, agent_id: 'pa-a', source_type: 'local_plugin' as const };
+    const aad = (revision: number) => eventSecretAad({ ...identity, secret_revision: revision }, target.key_id, config);
+    const envelope = key.sealSecret('event-source', { KEY: 'synthetic-secret' }, aad(1));
+    const payload = { ...target, source_id, source_type: 'local_plugin', display_name: 'test', config, secret_revision: 1, envelope };
+    const create = (body: object) => app.inject({ method: 'POST', url: base + '/sealed-v2', headers, payload: body });
+    const update = (body: object) => app.inject({ method: 'PUT', url: base + '/' + source_id, headers, payload: body });
+    expect((await create({ ...payload, secret: {} })).statusCode).toBe(422);
+    expect((await create({ ...payload, node_epoch: 9 })).statusCode).toBe(409);
+    expect((await create({ ...payload, key_id: 'rotated' })).statusCode).toBe(409);
+    const first = await create(payload);
+    expect(first.statusCode).toBe(201);
+    expect(first.body).not.toContain('ciphertext');
+    expect((await create(payload)).statusCode).toBe(201);
+    expect((await create({ ...payload, display_name: 'conflicting' })).statusCode).toBe(409);
+    expect(sentFrames).toHaveLength(1);
+    expect(sentFrames[0]!.payload.sources[0].secret_envelope).toEqual(envelope);
+    expect((await update({ secret: { KEY: 'legacy-secret' }, expected_revision: 1 })).statusCode).toBe(200);
+    const replacement = sentFrames.at(-1)!.payload.sources[0].secret_envelope;
+    expect(replacement.version).toBe(2);
+    expect(key.openSecret('event-source', replacement, aad(2))).toEqual({ KEY: 'legacy-secret' });
+    expect((await update({ enabled: false })).json().source.secret_revision).toBe(2);
+    vi.stubEnv('IM_NODE_SECRET_POLICY', 'sealed-only');
+    expect((await update({ secret: { KEY: 'unaccepted' } })).statusCode).toBe(409);
+    expect((await update({ secret_mode: 'replace', secret: {} })).json().source.secret_configured).toBe(false);
+    expect(sentFrames.at(-1)!.payload.sources[0].secret_envelope).toBeNull();
+    expect(JSON.stringify(sentFrames)).not.toContain('synthetic-secret');
+    expect(JSON.stringify(sentFrames)).not.toContain('legacy-secret');
+  } finally { await close(); }
+});
+
+it('confirms one pending Gmail proposal before requesting PKCE, resumes on the same source, and never exchanges a sealed grant on IM', async () => {
+  const { app, sentFrames, key, nodeConn, target, headers, base, close } = await sealedFixture();
+  const { promise: inFlight, resolve: began } = Promise.withResolvers<void>();
+  const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+  try {
+    vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_ID', 'client');
+    vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_SECRET', 'fake-client-secret');
+    vi.stubEnv('IM_NODE_SECRET_POLICY', 'sealed-only');
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+    const requests: unknown[] = [];
+    let begins = 0;
+    vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node: string, name: string, input: any) => {
+      requests.push(input);
+      const grant = input.grant;
+      if (name === 'node.event_source.gmail.begin') {
+        expect(key.openSecret('gmail-app', input.app, grant)).toEqual({ client_secret: 'fake-client-secret' });
+        if (++begins === 1) {
+          began();
+          await resume;
+          return {};
+        }
+        return { challenge: 'a'.repeat(43) };
+      }
+      expect(name).toBe('node.event_source.gmail.finish');
+      expect(key.openSecret('gmail-code', input.authorization, grant)).toEqual({ code: 'synthetic-once' });
+      const account_email = 'member@example.invalid';
+      const aad = eventSecretAad({
+        node_id: 'node-a', owner_id: 'owner-a', source_id: grant.source_id, agent_id: 'pa-a', source_type: 'gmail', secret_revision: 1,
+      }, target.key_id, { account_email }, 'client');
+      return { credential: { account_email, envelope: key.sealSecret('event-source', {
+        refresh_token: 'synthetic-refresh', client_id: 'client', client_secret: 'fake-client-secret',
+      }, aad) } };
+    });
+    const ownerMsg = app.im.messaging.records.insert('dm-pa-a', 'owner-a', 'user', '接入 Gmail', [], null, 'completed', { publish: false });
+    const proposal = await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.proposal.create', {
+      request_id: 'gmail', request_key: 'gmail', node_epoch: 1, source_message_id: ownerMsg.id, agent_id: 'pa-a',
+      action: 'create', draft: { source_type: 'gmail', display_name: 'test' }, expires_at: Date.now() + 60_000,
+    });
+    const url = '/im/v1/event-source-proposals/' + proposal.payload.proposal_id + '/confirm';
+    expect((await app.inject({ method: 'POST', url, headers, payload: {} })).statusCode).toBe(409);
+    const confirm = () => app.inject({ method: 'POST', url: url + '-sealed', headers, payload: target });
+    const pending = confirm().then(res => res.statusCode);
+    await inFlight;
+    const retry = (await confirm()).json();
+    expect(retry.proposal.status).toBe('confirmed');
+    expect(retry.proposal.created_source_id).toBe(retry.source.source_id);
+    expect(retry.source.secret_configured).toBe(false);
+    expect(begins).toBe(1);
+    release();
+    expect(await pending).toBe(409);
+    const source = base + '/' + retry.source.source_id;
+    const start = await app.inject({ method: 'POST', url: source + '/oauth/gmail/start-sealed', headers, payload: target });
+    const { state, authorize_url } = start.json();
+    expect(new URL(authorize_url).searchParams.get('code_challenge_method')).toBe('S256');
+    expect(new URL(authorize_url).searchParams.get('code_challenge')).toBe('a'.repeat(43));
+    const callback = () => app.inject({ method: 'GET', url: '/oauth/gmail/callback?state=' + state + '&code=synthetic-once' });
+    expect((await callback()).headers.location).toContain('oauth=success');
+    expect((await callback()).statusCode).toBe(400);
+    expect(provider).not.toHaveBeenCalled();
+    const view = (await app.inject({ method: 'GET', url: base, headers })).json();
+    expect(view.sources).toHaveLength(1);
+    expect(view.sources[0].config.account_email).toBe('member@example.invalid');
+    expect(view.sources[0].secret_revision).toBe(1);
+    const persisted = ['oauth_pending_states','gmail_authorization_heads','agent_event_sources'].map(table =>
+      app.im.db.prepare('SELECT * FROM ' + table).all());
+    expect(JSON.stringify({ requests, sentFrames, persisted, view, authorize_url })).not.toMatch(/synthetic-once|synthetic-refresh|fake-client-secret|code_verifier/);
+    expect((await app.inject({ method: 'DELETE', url: source, headers })).statusCode).toBe(200);
+    expect((await confirm()).json().source).toBeUndefined();
+    expect((await app.inject({ method: 'GET', url: base, headers })).json().sources).toHaveLength(0);
+  } finally { release(); await close(); }
+});
+
+it('claims only unchanged pre-upgrade states and discards late sealed grants superseded by a legacy start or binding change', async () => {
+  const { app, key, target, headers, base, sentFrames, close } = await sealedFixture();
+  const { promise: inFlight, resolve: began } = Promise.withResolvers<void>();
+  const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+  try {
+    vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_ID', 'client');
+    vi.stubEnv('NANO_GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+    const provider = vi.fn(async () => Response.json({ refresh_token: 'test-refresh', access_token: 'test-access', emailAddress: 'old@example.invalid' }));
+    vi.stubGlobal('fetch', provider);
+    vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node: string, command: string, input: any) => {
+      if (command.endsWith('.begin')) return { challenge: 'a'.repeat(43) };
+      began();
+      await resume;
+      const account_email = 'late@example.invalid';
+      return { credential: { account_email, envelope: key.sealSecret('event-source', { refresh_token: 'late-token' }, input.grant) } };
+    });
+    const create = async () => (await app.inject({
+      method: 'POST', url: base, headers, payload: { source_type: 'gmail', display_name: 'upgrade' },
+    })).json().source.source_id;
+    const callback = (state: string) => app.inject({ method: 'GET', url: '/oauth/gmail/callback?code=test-code&state=' + state });
+    const sourceId = await create();
+    const insert = app.im.db.prepare(`INSERT INTO oauth_pending_states(state_token, owner_id,agent_id,node_id,source_id,provider,expires_at,created_at)
+      VALUES(?,'owner-a','pa-a','node-a',?,'gmail',?,?)`);
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    insert.run('old', sourceId, expiresAt, new Date().toISOString());
+    expect((await callback('old')).headers.location).toContain('oauth=success');
+    const secondId = await create();
+    insert.run('ambiguous', secondId, expiresAt, new Date().toISOString());
+    insert.run('another', secondId, expiresAt, new Date().toISOString());
+    expect((await callback('ambiguous')).statusCode).toBe(400);
+    const start = async (sealed: boolean) => (await app.inject({
+      method: 'POST', url: base + '/' + sourceId + '/oauth/gmail/start' + (sealed ? '-sealed' : ''),
+      headers, payload: sealed ? target : {},
+    })).json().state;
+    const pending = callback(await start(true)).then(res => res.headers.location);
+    await inFlight;
+    const newer = await start(false);
+    const count = sentFrames.length;
+    release();
+    expect(await pending).toContain('oauth=error');
+    expect(sentFrames).toHaveLength(count);
+    app.im.db.prepare('UPDATE node_binding_state SET node_epoch=node_epoch+1 WHERE node_id=?').run('node-a');
+    expect((await callback(newer)).statusCode).toBe(400);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(app.im.db.prepare('SELECT secret_revision FROM agent_event_sources WHERE source_id=?').get(sourceId)).toMatchObject({ secret_revision: 1 });
+  } finally { release(); await close(); }
 });

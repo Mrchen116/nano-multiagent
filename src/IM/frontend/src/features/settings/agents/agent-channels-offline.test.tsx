@@ -26,7 +26,7 @@ function deferred<T>() {
 }
 function panel() {
   const queryClient = createTestQueryClient({ mutations: { retry: false } });
-  const tree = (status: string, readOnly = false) => withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus={status} readOnly={readOnly} />);
+  const tree = (status: string, readOnly = false) => withQueryClient(queryClient, <AgentChannelsPanel nodeId="node-1" agentId="agent-1" nodeStatus={status} readOnly={readOnly} />);
   const view = render(tree("online"));
   return { queryClient, rerender: (status: string, readOnly = false) => view.rerender(tree(status, readOnly)) };
 }

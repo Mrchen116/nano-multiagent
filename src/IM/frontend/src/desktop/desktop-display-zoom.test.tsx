@@ -155,7 +155,7 @@ describe("desktop-display-zoom and typography contract", () => {
     expect(globalCss).toMatch(/\.chat-bubble-avatar-spacer\s*\{[^}]*width:\s*32px;/);
     expect(globalCss).toMatch(/\.chat-thread-avatar-spacer\s*\{[^}]*width:\s*32px;/);
     expect(globalCss).toMatch(/\.chat-bubble-card\s*\{[^}]*font-size:\s*0\.875rem;/);
-    expect(globalCss).toMatch(/--im-surface-2:\s*#f6f6f6;/);
+    expect(globalCss).toMatch(/--im-surface-2:\s*#f6f4fb;/);
     expect(globalCss).toMatch(/\.chat-bubble--grouped\s*\{\s*margin-top:\s*-5px;\s*\}/);
 
     // Group clickable sender names and thread mention buttons must not override back to 0.72rem / 0.8rem.

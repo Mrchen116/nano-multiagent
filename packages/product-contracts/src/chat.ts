@@ -658,7 +658,7 @@ export interface ChatMessage {
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; event_source_service_card?: ChatEventSourceServiceCard | null; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; pa_operation?: import("./pa-operation.js").PaOperationCard; event_source_proposals?: ChatEventSourceProposal[]; event_source_service_card?: ChatEventSourceServiceCard | null; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   agent_wait?: import('./work-progress.js').AgentWait;
@@ -687,6 +687,7 @@ export interface ChatProcessSummary {
 export type ChatHistoryMessage = ChatMessage & { process_summary?: ChatProcessSummary };
 
 export type ChatEvent =
+  | {type: 'pa.operation.updated'; data: {pa_operation:import('./pa-operation.js').PaOperationCard;message_id:string;conversation_id:string}}
   | {type: 'message.created'; data: ChatMessage & {message_id: string}}
   | {type: 'message.delta'; data: {delta: string; delta_text: string; offset?: number; idempotency_key?: string}}
   | {type: 'message.completed'; data: {content: string; token_usage: ChatUsage | null} | ChatMessage}

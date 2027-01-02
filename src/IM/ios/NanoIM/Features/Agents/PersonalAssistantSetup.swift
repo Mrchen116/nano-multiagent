@@ -288,6 +288,7 @@ struct PersonalAssistantSetup: View {
         .onAppear { restoreDraft() }
         .onChange(of: draft) { runtimeCheck.cancel(client); saveDraft() }
         .onChange(of: draft.nodeID) { verifiedSetupID = nil }
+        .onChange(of: draft.executionMode) { creationError = nil }
         .onDisappear { runtimeCheck.cancel(client) }
         .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
         .task(id: phase) {
@@ -565,7 +566,11 @@ struct PersonalAssistantSetup: View {
                 UserDefaults.standard.removeObject(forKey: draftKey)
                 openChat(id)
             }
-        } catch { creationError = error.localizedDescription; await refresh() }
+        } catch {
+            creationError = (error as? APIError)?.code == "invalid_worker_policy"
+                ? AgentExecutionMode.superWorkerRequirement : error.localizedDescription
+            await refresh()
+        }
     }
 }
 

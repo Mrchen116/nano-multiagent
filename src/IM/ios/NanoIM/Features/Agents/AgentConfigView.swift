@@ -2220,7 +2220,7 @@ struct AgentToolsAndFeaturesView: View {
 
             NanoSearchField(text: $search, prompt: L("搜索工具名称或说明", "Search tools"))
 
-            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).font(.subheadline).padding(.horizontal, 4)
+            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).tint(NanoTheme.toggleOn).font(.subheadline).padding(.horizontal, 4)
 
             CrewdenSection(L("可用工具", "Available tools"), trailing: "\(visibleTools.count)") {
                 if visibleTools.isEmpty {
@@ -2387,7 +2387,7 @@ struct AgentSkillsPickerView: View {
                 .padding(.horizontal, 4)
 
             NanoSearchField(text: $search, prompt: L("搜索技能名称或说明", "Search skills"))
-            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).font(.subheadline).padding(.horizontal, 4)
+            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).tint(NanoTheme.toggleOn).font(.subheadline).padding(.horizontal, 4)
 
             if capabilities == nil {
                 CrewdenLoadingCard(title: L("正在读取技能目录…", "Loading skill catalog…"))

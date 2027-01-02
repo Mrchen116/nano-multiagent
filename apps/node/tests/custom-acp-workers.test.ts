@@ -443,6 +443,20 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     expect(leakProbe.detail).not.toContain(secretVal);
     expect(leakProbe.detail).toContain('[redacted]');
 
+    for (const echo of [
+      {models:[{id:'model-'+secretVal}]}, {default_model:secretVal},
+      {available_modes:[{id:secretVal}]}, {default_mode:secretVal},
+    ]) {
+      const result = await probeAcpWorkerDraft({
+        input:{runtime_id:'acp:existing',command:process.execPath,args:[FIXTURE]},
+        existingLaunches:await config.resolveAcpWorkerLaunchConfigs(),
+        baseEnv:process.env,
+        probeCustomAcp:async()=>({outcome:'ready',models:[],default_model:null,...echo}),
+      });
+      expect(result.available).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(secretVal);
+    }
+
     // Unknown/deleted runtime_id probes gracefully without throwing 404
     const unknownProbe = await probeAcpWorkerDraft({
       input: {
@@ -724,6 +738,17 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const goodSecrets = await readFile(join(ownerRoot, 'acp-worker-secrets.json'), 'utf8');
     expect(goodSecrets).toContain('secret-good-1');
 
+    await expect(upsertLocalNodeAcpWorker({
+      origin:'http://127.0.0.1:8011',ownerId:'owner-1',runtimeId:'acp:good',
+      input:{display_name:'Good ACP', command:process.execPath,args:[FIXTURE,'--echo'],mode:'auto'},
+      configPath:config.path,
+      proberDeps:{probeCustomAcp:async launch=>({
+        outcome:'ready',default_model:null,models:[{id:launch.env.API_KEY!}],
+      })},
+    })).rejects.toMatchObject({status:422,errorCode:'acp_worker_probe_failed'});
+    expect(await readFile(config.path, 'utf8')).toBe(goodYaml);
+    expect(await readFile(join(ownerRoot,'worker-models-cache.json'), 'utf8')).not.toContain('secret-good-1');
+
     // 3. Offline edit with broken args + new secret -> 422, original config.yaml & secrets 100% preserved, secret scrubbed!
     probeCalls = 0;
     await expect(
@@ -822,4 +847,20 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const src = await readFile(resolve(fileURLToPath(new URL('../src/worker-models.ts', import.meta.url))), 'utf8');
     expect(src).not.toMatch(/\bshell\s*:\s*(?:true|isWindowsBatch)/);
   });
+});
+
+it('keeps CLI main selection separate from node grants when enabling Super', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-grants-'));
+  tempDirs.push(root);
+  const config = await makeNodeConfig(root);
+  const agent = { agent_id: 'expert', work_mode: 'global' as const, main_runtime: 'codex' as const,
+    execution_mode: 'super' as const, worker_policy: null, workspace_root: root,
+    skills: [], skills_selection_mode: 'explicit_denylist' as const };
+  expect(config.runtime(agent)).toMatchObject({ workerRuntimes: [], mainRuntime: 'codex' });
+  const catalog = [{ runtime: 'codex', ready_for_main: true }];
+  await expect(config.resolve(agent as any, true, catalog as any)).rejects.toThrow(/compatible background engine/);
+  await config.persistRuntimeSettings({worker_runtimes: ['dsh','claude']});
+  expect(config.runtime(agent)).toMatchObject({ workerRuntimes: ['claude'], workerRuntime: 'claude' });
+  await config.persistRuntimeSettings({worker_runtimes: ['claude','codex']});
+  expect(config.runtime(agent).workerRuntime).toBe('codex');
 });

@@ -19,6 +19,6 @@ The node exports new DSH history as JSONL. Its first record has `type="nano-dsh-
 
 ## Completion
 
-Create one concise SKILL.md with `name` and a precise activation `description`, purpose, genuine constraints, useful checkpoints and completion criteria. Avoid micromanaging reasoning. Call `skill_manage` with `action="create"`, `scope=<target_scope>`, `name` and complete `content`.
+Create one concise SKILL.md with `name` and a precise activation `description`, purpose, genuine constraints, useful checkpoints and completion criteria. Avoid micromanaging reasoning. Call `skill_manage` with `action="create"`, `name`, complete `content` and the matching tool scope. Map `target_scope: agent` to `scope="project"` (`<workspace>/.agents/skills/`, visible to other Agents using that workspace) and `target_scope: global` to `scope="global"` (`~/.agents/skills/`). If the user requires Agent-private storage, clarify before writing to a shared location.
 
 Report the actual tool result, skill name, scope and material limitations. Historical distillation is user-initiated and uses the manual/user-created lifecycle. Do not patch an existing Skill unless the user explicitly requests editing instead.

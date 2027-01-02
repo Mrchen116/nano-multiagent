@@ -263,7 +263,7 @@ export function NodeDetailPage() {
                 )}
                 {local.online && local.matchedNode ? (
                   <Link
-                    className="nodes-btn primary sm"
+                    className="nodes-btn hero sm"
                     to={`/settings/nodes/${encodeURIComponent(local.matchedNode.node_id)}/agents/new`}
                   >
                     <NodeIcon name="plus" />

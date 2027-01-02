@@ -6,12 +6,12 @@ Workflow 会消耗比单次聊天更多的模型资源。因此 Agent 只会在�
 
 ## 启用与启动
 
-1. 在 Agent 的设置中启用 `workflow` 工具并保存。它从该 Agent 下一轮新回复开始生效；未启用时，Workflow 命令和 `ultracode` 都不会出现。
+1. 使用内置引擎 `dsh` 时，在 Agent 的设置中启用 `workflow` 工具并保存。它从该 Agent 下一轮新回复开始生效；未启用时，Workflow 命令和 `ultracode` 都不会出现。
 2. 在聊天中直接说明意图，例如“用 Workflow 研究这个问题”“让多个 Agent 并行审查这组改动”或“用子 Agent 编排完成”。这让 Agent 可以据此规划并启动 Workflow。
 3. 人工输入中包含 `ultracode` 也只为**当前请求**明确 opt-in；下一条任务仍按默认的逐次确认规则处理。自动 heartbeat、cron、webhook 或后台通知里的同一个词不会启动 Workflow。
 4. 在输入框输入 `/` 可查看当前 Agent 提供的 Workflow 命令。`/deep-research <问题>` 是内置的深度调研 Workflow；已保存、对当前 Agent 可用的 Workflow 也会显示为各自的 slash 命令。实际列表以面板为准。
 
-启动时若当前权限设置要求确认，聊天中会出现与其他工具相同的批准卡。允许后才会创建后台运行；子 Agent 后续需要批准的工具，也会回到发起这项 Workflow 的同一聊天。
+启动与子任务分别审核。启动被拒绝时不会创建后台运行。`single_thread` 交互会话可在聊天中确认启动，`global`（含 PA）遇到阻断时由主 Agent 接收原因。后台子 Agent 的操作未获自动放行时，阻断结果交回父 Agent，不会弹出子任务批准卡或等待用户点击。补充指令后仍须重新审核。
 
 ## 运行期间与完成后
 
@@ -23,6 +23,8 @@ Workflow 在后台运行。启动消息里的工具行显示“已启动”只�
 - 完成、失败或停止时，Agent 会在原聊天发送一次普通总结。Web IM 的同一消息“过程”区域可展开查看原始结果、错误、run/task 标识、资源使用和恢复提示。
 
 Workflow 不会为每一个中间子 Agent 消息刷屏；运行中想了解进度时，使用 `/workflows` 查询即可。页面也不会新增独立的 Workflow 面板，所有信息仍在原聊天、工具行和权限卡中。
+
+禁用 `workflow` 后，下一轮不再提供专属命令，已有运行仍可回报终态。外部 CLI 与自定义 ACP 主引擎不支持 DSH Workflow。
 
 Web IM 与已配置的外部聊天入口使用相同的启动、批准、查询和控制语义。Web IM 额外保留可展开的原始后台返回；外部聊天只收到普通文本总结。
 

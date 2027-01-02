@@ -195,6 +195,13 @@ function liveMessageSender(ev: LiveMessageEvent, names?: SenderNames): Message["
   };
 }
 
+/** An older page or response must never reactivate an already decided operation. */
+export function latestOperation(current: Message["pa_operation"], incoming: Message["pa_operation"]) {
+  if (!current) return incoming;
+  return incoming && incoming.operation_ref === current.operation_ref && incoming.revision > current.revision
+    ? incoming : current;
+}
+
 function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderNames): Message {
   const cards = ev.task_cards === undefined ? current?.task_cards : ev.task_cards;
   const proposals = ev.event_source_proposals === undefined ? current?.event_source_proposals : ev.event_source_proposals;
@@ -226,6 +233,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     ...(ev.client_idempotency_key ? { client_idempotency_key: ev.client_idempotency_key } : current?.client_idempotency_key ? { client_idempotency_key: current.client_idempotency_key } : {}),
     attachments: ev.type === "message.created" ? ev.attachments ?? [] : ev.attachments,
     ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
+    pa_operation: latestOperation(current?.pa_operation, ev.pa_operation),
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
     ...(serviceCard !== undefined ? { event_source_service_card: serviceCard } : {}),
     ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
@@ -307,6 +315,7 @@ export function applyWsEvent(
         content: ev.content,
         ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
         ...(ev.permission_requests !== undefined ? { permission_requests: ev.permission_requests } : {}),
+        pa_operation: latestOperation(m.pa_operation, ev.pa_operation),
         ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
         ...(ev.event_source_service_card !== undefined ? { event_source_service_card: ev.event_source_service_card } : {}),
         ...(ev.credential_requests !== undefined ? { credential_requests: ev.credential_requests } : {}),
@@ -394,6 +403,10 @@ export function applyWsEvent(
         return { ...m, permission_requests: next };
       });
     }
+    case "pa.operation.updated":
+      return patchMessage(state, ev.message_id, m => ({
+        ...m, pa_operation: latestOperation(m.pa_operation, ev.pa_operation),
+      }));
     case "event_source.proposal.resolved": {
       return patchMessage(state, ev.message_id, (m) => {
         const current = m.event_source_proposals ?? [];

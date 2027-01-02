@@ -265,13 +265,16 @@ fn strips_windows_verbatim_drive_and_unc_prefixes_while_preserving_standard_path
     })
     .unwrap();
     let dev_repo = tmp.path().join("dev-repo");
-    fs::create_dir_all(dev_repo.join(".cache/desktop-archives/node-v24.22.1-win-x64")).unwrap();
-    fs::write(
-        dev_repo.join(".cache/desktop-archives/node-v24.22.1-win-x64/node.exe"),
-        b"node",
-    )
-    .unwrap();
+    let cached = dev_repo.join(".cache/desktop-archives/node-v24.22.3-win-x64/node.exe");
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, b"node").unwrap();
     let bundle = resolve_active_bundle(&paths, "https://im.example.com", Some(&dev_repo)).unwrap();
+    if std::env::var_os("CREWDEN_NODE_BIN").is_none() {
+        assert_eq!(
+            bundle.node_bin,
+            normalize_windows_verbatim_path(cached.canonicalize().unwrap())
+        );
+    }
     assert!(
         !bundle.version_root.to_string_lossy().starts_with(r"\\?\"),
         "resolve_dev_bundle must never leak Windows verbatim prefixes into version_root: {}",

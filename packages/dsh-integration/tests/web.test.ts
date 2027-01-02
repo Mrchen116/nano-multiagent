@@ -45,7 +45,7 @@ export function apply(ctx) {
  const seen = new Set();
  ctx.on('llm/stream', async function* (o) {
    const text = JSON.stringify(o);
-   const extraction = text.includes('Nano web extraction');
+   const extraction = text.includes('Crewden web extraction');
    const input = extraction ? o.messages.findLast(m => m.role === 'user') : o.messages.findLast(m => m.role === 'user' && ['search', 'raw', 'extract', 'fallback'].includes(m.content[0]?.text));
    if (extraction) {
      await writeFile(process.env.DSH_HOME + '/extraction.json', JSON.stringify(o));

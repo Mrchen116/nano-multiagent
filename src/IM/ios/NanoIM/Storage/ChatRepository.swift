@@ -832,6 +832,14 @@ actor ChatRepository {
             if event.event_type == "conversation.execution_cleanup", let conversation {
                 try Self.applyExecutionCleanup(conversation, revision: event.data?["execution_cleanup_revision"].intValue ?? 0, db: db)
             }
+            // The complete card is authoritative only for an already cached, matching private message.
+            if let conversation, let id = event.data?["message_id"].stringValue, let update = event.paOperationUpdate,
+               let snapshot = try String.fetchOne(db, sql: "SELECT payload_json FROM messages WHERE conversation_id=? AND id=?", arguments: [conversation, id]),
+               var message = try? Self.decode(ChatMessage.self, from: snapshot), let current = message.pa_operation {
+                message.pa_operation = current.newer(update)
+                let payload = String(decoding: try Self.encode(message), as: UTF8.self)
+                try db.execute(sql: "UPDATE messages SET payload_json=? WHERE conversation_id=? AND id=?", arguments: [payload, conversation, id])
+            }
             if event.event_type == "message.discarded", let conversation,
                let messageID = event.data?["message_id"].stringValue {
                 try db.execute(sql: "INSERT OR IGNORE INTO discarded_messages(conversation_id, message_id) VALUES(?,?)",
@@ -1324,7 +1332,13 @@ actor ChatRepository {
         return true
     }
 
-    private static func upsertMessage(_ message: ChatMessage, writtenAt: String, db: Database) throws {
+    private static func upsertMessage(_ incoming: ChatMessage, writtenAt: String, db: Database) throws {
+        var message = incoming
+        if let card = incoming.pa_operation,
+           let snapshot = try String.fetchOne(db, sql: "SELECT payload_json FROM messages WHERE id=?", arguments: [incoming.id]),
+           let cached = try? decode(ChatMessage.self, from: snapshot).pa_operation {
+            message.pa_operation = cached.newer(card)
+        }
         let payload = (try? encode(message)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         let attachments = (try? encode(message.attachments)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let taskCards: String?

@@ -64,8 +64,8 @@ struct SettingsNodesView: View {
                     Label(L("连接新节点", "Connect a node"), systemImage: "plus")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(NanoTheme.surface)
-                        .background(NanoTheme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(NanoTheme.heroForeground)
+                        .background(NanoTheme.hero, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
 

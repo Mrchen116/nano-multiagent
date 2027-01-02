@@ -1,4 +1,4 @@
-import {workStopTarget} from './work-progress.js';
+import {workStopTarget,turnInterruption} from './work-progress.js';
 import { z } from 'zod';
 import type { RuntimeWorkPage } from './index.js';
 import type { TaskWaitInspection } from './task-execution.js';
@@ -82,7 +82,7 @@ const approval = z.object({
 });
 
 const methods = {
-  'session.ensure': rpc(input({...session, ...agent, ownerId: id, ownerRef: id.optional(), cwd: id, revision: id}), z.object({...session, revision: id})),
+  'session.ensure': rpc(input({hasHandoff:bool.optional(),...session, ...agent, ownerId: id, ownerRef: id.optional(), cwd: id, revision: id}), z.object({...session, revision: id})),
   'session.lookup': rpc(input({...session, inputId: id}), evidence),
   'session.submit': rpc(input({...session, inputId: id, mode: z.enum(['followup','steer','inject']), content, source,
     attachmentSources: attachments.optional(), onlyIfIdle: bool.optional()}), z.union([
@@ -90,9 +90,11 @@ const methods = {
     z.object({accepted: z.literal(false), busy: z.literal(true), busy_reason: z.enum(['running', 'queued', 'schedule_imminent', 'llm_unavailable']).optional()}),
     z.object({accepted: z.literal(false), withdrawn: z.literal(true), durable: z.literal(true)}),
   ])),
+  'session.interruptTurn': rpc(input({...session,...agent,ownerId:id,turnId:id,nodeEpoch:z.int().positive(),
+    operationId:id}).extend({lifecycle_revision:z.int().positive()}),turnInterruption),
   'session.cancelRetry': rpc(input({...session, ...agent, operationId:id, target:workStopTarget, stoppedAt:id}), z.object({claimed:bool})),
   'session.settleRetryStop': rpc(input({...session, operationId:id}), ok),
-  'session.cancel': rpc(input({...session, stoppedAt: text.optional(), settleTaskContext: bool.optional()}), z.object({stopped: z.literal(true), wasRunning: bool})),
+  'session.cancel': rpc(input({...session, expectedTurnId: id.optional(), stoppedAt: text.optional(), settleTaskContext: bool.optional()}), z.object({stopped: z.literal(true), wasRunning: bool})),
   'session.command': rpc(input({...session, id, action: z.enum(['compact','effort','config','workflows']), argument: text.optional()}), z.object({text, success: bool.optional()})),
   'session.observe': rpc(input({...session, afterSeq: cursor.optional()}), z.object({
     status: z.enum(['idle','running']), events: z.array(runtimeEvent), durable: z.literal(true), throughSeq: cursor,

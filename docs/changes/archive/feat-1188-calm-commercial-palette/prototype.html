@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>feat-1188 应用内配色方案对照原型</title>
+<style>
+  /* ---------- Palette tokens (product area only) ---------- */
+  .app { --bg:#fff; --surface:#fff; --surface-2:#f6f6f6; --rail:#fafafa; --text:#2b2733; --muted:#6d6676; --border:#e9e6ec;
+         --success:#20835d; --success-soft:#e7f5ec; --danger:#c44747; --danger-soft:#fdeeee; --warning:#aa6b1d;
+         --brand:#6b43d8; --butter:#fff0b5; }
+  /* Current: deep violet everywhere */
+  .app[data-p="current"] { --primary:#6b43d8; --primary-fg:#fff; --primary-hover:#5732bf;
+    --select-bg:#eee7fc; --select-fg:#5834ae; --link:#6b43d8; --check:#6b43d8; --tab:#6b43d8; --focus:#6b43d8;
+    --chip-bg:#eee7fc; --chip-fg:#5834ae; --rec-border:#6b43d8; --rec-bg:#f8f5ff; --page-bg:#f7f6fb; }
+  /* A: charcoal primary */
+  .app[data-p="ink"] { --primary:#1f1d24; --primary-fg:#fff; --primary-hover:#3a3741;
+    --select-bg:#f3f0fa; --select-fg:#2b2733; --link:#2b2733; --check:#1f1d24; --tab:#1f1d24; --focus:#b9a9ee;
+    --chip-bg:#f3f1f6; --chip-fg:#4a4458; --rec-border:#1f1d24; --rec-bg:#fbfaf7; --page-bg:#faf9f7; }
+  /* B: warm butter primary */
+  .app[data-p="butter"] { --primary:#ffd862; --primary-fg:#2b2214; --primary-hover:#f7cb45;
+    --select-bg:#fff6d8; --select-fg:#5a4310; --link:#8a5a00; --check:#d79b00; --tab:#d79b00; --focus:#f0c36c;
+    --chip-bg:#fff6d8; --chip-fg:#6b4e0e; --rec-border:#e9b93a; --rec-bg:#fffcf0; --page-bg:#fdfcf8; }
+  /* C: charcoal for actions + butter only for the page's single hero action, lavender tint for selection */
+  .app[data-p="mix"] { --primary:#1f1d24; --primary-fg:#fff; --primary-hover:#3a3741;
+    --hero:#ffd862; --hero-fg:#2b2214; --hero-hover:#f7cb45;
+    --select-bg:#f1edfb; --select-fg:#2b2733; --link:#2b2733; --check:#1f1d24; --tab:#1f1d24; --focus:#b9a9ee;
+    --chip-bg:#fff6d8; --chip-fg:#6b4e0e; --rec-border:#1f1d24; --rec-bg:#fffcf0; --page-bg:#faf9f7; }
+
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Helvetica Neue","PingFang SC","Segoe UI",system-ui,sans-serif; background:#2a2830; color:#2b2733; }
+
+  /* ---------- Demo chrome (not product) ---------- */
+  .demo-bar { position:sticky; top:0; z-index:50; background:#17161b; color:#eee; padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; font-size:13px; }
+  .demo-bar b { color:#ff9d3c; font-weight:600; }
+  .demo-group { display:flex; gap:6px; align-items:center; }
+  .demo-btn { background:#2c2a33; color:#eee; border:1px solid #444; border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  .demo-btn[aria-pressed="true"] { background:#ff9d3c; color:#17161b; border-color:#ff9d3c; font-weight:600; }
+  .demo-brief { background:#1f1e24; color:#ddd; padding:12px 16px; font-size:13px; line-height:1.65; border-bottom:1px solid #333; }
+  .demo-brief ol { margin:4px 0 0; padding-left:20px; }
+  .demo-brief .k { color:#ff9d3c; }
+  .legend { display:inline-flex; gap:12px; margin-left:auto; color:#aaa; }
+  .legend i { display:inline-block; width:14px; height:10px; border:2px dashed #ff9d3c; vertical-align:middle; margin-right:4px; }
+  .anno-on .mark { outline:2px dashed #ff9d3c; outline-offset:3px; }
+
+  /* ---------- Product area ---------- */
+  .stage { padding:18px; display:flex; justify-content:center; }
+  .app { width:1280px; height:800px; background:var(--bg); display:grid; grid-template-columns:88px 232px 1fr; border-radius:10px; overflow:hidden; color:var(--text); }
+  .rail { background:var(--rail); border-right:1px solid var(--border); display:flex; flex-direction:column; align-items:center; padding:20px 0; gap:18px; }
+  .logo { width:48px; height:48px; border-radius:14px; background:var(--butter); display:grid; place-items:center; }
+  .logo svg { width:28px; height:28px; }
+  .rail-item { width:60px; padding:8px 0; border-radius:12px; display:flex; flex-direction:column; align-items:center; gap:4px; font-size:12px; color:var(--muted); }
+  .rail-item.on { background:var(--select-bg); color:var(--select-fg); font-weight:600; }
+  .rail-ico { width:20px; height:20px; border:2px solid currentColor; border-radius:6px; }
+  .rail .avatar { margin-top:auto; width:38px; height:38px; border-radius:50%; background:#ffe8c9; color:#795839; display:grid; place-items:center; font-size:13px; font-weight:700; }
+
+  .side { background:#fff; border-right:1px solid var(--border); padding:22px 14px; overflow:hidden; }
+  .side h3 { margin:0 0 14px 6px; font-size:16px; }
+  .side-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .search { border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; color:#a19aab; margin-bottom:12px; }
+  .seg { display:grid; grid-template-columns:1fr 1fr; background:var(--surface-2); border-radius:10px; padding:3px; margin-bottom:14px; font-size:13px; text-align:center; }
+  .seg span { padding:6px; border-radius:8px; color:var(--muted); }
+  .seg span.on { background:#fff; color:var(--text); font-weight:600; box-shadow:0 1px 2px rgb(0 0 0 / .06); }
+  .side-label { font-size:12px; color:var(--muted); margin:10px 6px 6px; }
+  .agent-row { display:flex; gap:10px; padding:9px 8px; border-radius:12px; align-items:center; border:1px solid transparent; }
+  .agent-row.on { background:var(--select-bg); }
+  .agent-row .pic { width:34px; height:34px; border-radius:50%; flex:none; }
+  .agent-row b { display:block; font-size:13px; }
+  .agent-row small { display:block; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:150px; }
+  .nav-item { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:10px; font-size:14px; color:var(--text); }
+  .nav-item.on { background:var(--select-bg); color:var(--select-fg); font-weight:600; }
+  .nav-item .count { margin-left:auto; font-size:11px; background:var(--success-soft); color:var(--success); padding:1px 7px; border-radius:99px; font-weight:600; }
+
+  .main { flex:1; overflow:auto; background:var(--page-bg); }
+  .head { background:#fff; padding:22px 36px 0; border-bottom:1px solid var(--border); }
+  .head-top { display:flex; align-items:center; gap:14px; }
+  .head-top .pic { width:48px; height:48px; border-radius:50%; }
+  .head-top h2 { margin:0; font-size:21px; }
+  .head-top small { color:var(--muted); font-size:12.5px; }
+  .online { color:var(--success); }
+  .head-actions { margin-left:auto; display:flex; gap:10px; }
+  .tabs { display:flex; gap:26px; margin-top:18px; font-size:14px; }
+  .tabs span { padding:10px 0 12px; color:var(--muted); border-bottom:2px solid transparent; }
+  .tabs span.on { color:var(--text); font-weight:600; border-bottom-color:var(--tab); }
+  .subtabs { display:flex; gap:22px; font-size:13.5px; padding:12px 36px 0; background:#fff; border-bottom:1px solid var(--border); }
+  .subtabs span { padding-bottom:10px; color:var(--muted); border-bottom:2px solid transparent; }
+  .subtabs span.on { color:var(--text); font-weight:600; border-bottom-color:var(--tab); }
+
+  .body { display:grid; grid-template-columns:150px 1fr; gap:22px; padding:22px 36px 40px; }
+  .local-nav span { display:block; padding:10px 14px; border-radius:10px; font-size:13.5px; color:var(--muted); margin-bottom:4px; }
+  .local-nav span.on { background:var(--select-bg); color:var(--select-fg); font-weight:600; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:16px; padding:20px 22px; margin-bottom:16px; }
+  .card h4 { margin:0 0 14px; font-size:16px; }
+  .card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:12px; }
+  .card-head p { margin:4px 0 0; font-size:12.5px; color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:1fr 1.6fr; gap:16px; }
+  label.f { display:block; font-size:13px; font-weight:600; margin-bottom:6px; }
+  .input { border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:13.5px; background:#fff; }
+  .input.focus { border-color:var(--focus); box-shadow:0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+  .link { color:var(--link); font-size:12.5px; font-weight:600; text-decoration:underline; text-decoration-color:color-mix(in srgb, var(--link) 35%, transparent); text-underline-offset:3px; }
+  .row { display:flex; align-items:center; gap:12px; padding:13px 0; border-top:1px solid var(--border); font-size:13.5px; }
+  .row:first-of-type { border-top:0; }
+  .row small { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+  .row .grow { flex:1; }
+  .cb { width:17px; height:17px; border-radius:4px; border:1.5px solid #c9c4d1; display:grid; place-items:center; flex:none; cursor:pointer; }
+  .cb.on { background:var(--check); border-color:var(--check); }
+  .cb.on::after { content:""; width:8px; height:4px; border-left:2px solid #fff; border-bottom:2px solid #fff; transform:rotate(-45deg) translate(1px,-1px); }
+  .toggle { width:38px; height:22px; border-radius:99px; background:#d8d4de; position:relative; cursor:pointer; flex:none; }
+  .toggle::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; transition:left .15s; }
+  .toggle.on { background:var(--check); }
+  .toggle.on::after { left:19px; }
+  .pill { font-size:11.5px; padding:2px 8px; border-radius:99px; font-weight:600; }
+  .pill.ok { background:var(--success-soft); color:var(--success); }
+  .pill.chip { background:var(--chip-bg); color:var(--chip-fg); }
+  .pill.err { background:var(--danger-soft); color:var(--danger); }
+
+  .btn { font:inherit; font-size:13.5px; font-weight:600; border-radius:10px; padding:9px 16px; border:1px solid transparent; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
+  .btn-primary { background:var(--primary); color:var(--primary-fg); }
+  .btn-primary:hover { background:var(--primary-hover); }
+  .app[data-p="mix"] .btn-hero { background:var(--hero); color:var(--hero-fg); }
+  .app[data-p="mix"] .btn-hero:hover { background:var(--hero-hover); }
+  .app:not([data-p="mix"]) .btn-hero { background:var(--primary); color:var(--primary-fg); }
+  .app[data-p="mix"] .btn-icon { background:var(--select-bg); color:var(--text); }
+  .app[data-p="mix"] .rail, .app[data-p="mix"] .side { background:#faf8fe; }
+  .app[data-p="mix"] .side .search, .app[data-p="mix"] .seg { background:#fff; }
+  .btn-secondary { background:#fff; color:var(--text); border-color:var(--border); }
+  .btn-secondary:hover { background:#f7f6f9; }
+  .btn-danger { background:#fff; color:var(--danger); border-color:color-mix(in srgb, var(--danger) 35%, white); }
+  .btn-icon { width:38px; height:38px; padding:0; justify-content:center; background:var(--select-bg); color:var(--select-fg); }
+  .btn[disabled] { opacity:.45; cursor:not-allowed; }
+
+  .toast { position:absolute; top:76px; right:36px; background:#1f1d24; color:#fff; font-size:13px; padding:9px 14px; border-radius:10px; box-shadow:0 8px 24px -10px rgb(0 0 0 / .4); opacity:0; transform:translateY(-6px); transition:.2s; pointer-events:none; }
+  .toast.show { opacity:1; transform:none; }
+  .toast.err { background:var(--danger); }
+  .main-wrap { position:relative; overflow:hidden; display:flex; flex-direction:column; }
+
+  /* Node detail screen */
+  .node-body { padding:22px 64px 40px; max-width:900px; }
+  .crumb { font-size:13px; color:var(--muted); margin-bottom:14px; }
+  .node-head { display:flex; gap:14px; align-items:flex-start; margin-bottom:20px; }
+  .node-ico { width:44px; height:44px; border-radius:12px; background:var(--select-bg); }
+  .node-head h2 { margin:0; font-size:21px; }
+  .node-head small { color:var(--muted); font-size:12.5px; }
+  .opt { border:1px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:10px; cursor:pointer; }
+  .opt.rec { border:1.5px solid var(--rec-border); background:var(--rec-bg); }
+  .opt b { display:block; margin:6px 0 4px; font-size:14px; }
+  .opt p { margin:0; font-size:12.5px; color:var(--muted); }
+  .modal-back { position:absolute; inset:0; background:rgb(26 24 34 / .28); display:none; align-items:center; justify-content:center; }
+  .modal-back.show { display:flex; }
+  .modal { width:520px; background:#fff; border-radius:18px; padding:22px 24px; box-shadow:0 24px 60px -20px rgb(0 0 0 / .35); }
+  .modal h3 { margin:0 0 4px; font-size:17px; }
+  .modal .sub { font-size:13px; color:var(--muted); margin:0 0 14px; }
+  .modal-actions { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+  .modal-actions .btn { justify-content:center; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="demo-bar">
+  <span><b>仅演示</b> feat-1188 配色对照</span>
+  <div class="demo-group">方案：
+    <button class="demo-btn" data-p="current">现状 · 深紫</button>
+    <button class="demo-btn" data-p="ink">A · 炭黑主操作</button>
+    <button class="demo-btn" data-p="butter">B · 暖黄主操作</button>
+    <button class="demo-btn" data-p="mix" aria-pressed="true">C · 采用：浅紫 + 米黄 + 炭黑墨色</button>
+  </div>
+  <div class="demo-group">页面：
+    <button class="demo-btn" data-s="agent" aria-pressed="true">Agent 设置</button>
+    <button class="demo-btn" data-s="node">节点详情</button>
+  </div>
+  <div class="demo-group">
+    <button class="demo-btn" id="annoBtn" aria-pressed="false">标出本次变化</button>
+    <button class="demo-btn" id="resetBtn">重置</button>
+  </div>
+  <span class="legend"><span><i></i>本次修改的控件</span><span style="color:#888">其余为现有界面背景</span></span>
+</div>
+<div class="demo-brief">
+  <span class="k">本原型用于判断：</span>应用内去掉“满屏深紫”后的配色与强调层级。采用方案 C：浅紫与米黄是主色调（选中底、轻量按钮与标签用浅紫，每页最重要的一个入口与重点标签用米黄），炭黑只作文字与常规主按钮的墨色；A/B 保留作对照。布局、文案与信息架构完全沿用当前产品（Agent 设置页、节点详情页与“连接节点”弹窗），只换配色与强调层级。
+  <ol>
+    <li>主按钮（发消息、创建助手、下载、保存）用哪种颜色：A 炭黑、B 暖黄，还是 C 平时炭黑、每页最重要的一个入口用暖黄？</li>
+    <li>选中态（左侧导航、列表选中、页内分区）统一改为很浅的紫或很浅的暖色底，文字保持深色，是否足够清楚？</li>
+    <li>勾选框、开关、标签页下划线与链接不再用紫色后，第一眼是否更简洁、更像成熟商业产品，同时仍能找到主操作？</li>
+  </ol>
+  可操作：勾选引擎、切换开关、点“保存”（模拟成功）、节点详情页点“连接节点”打开弹窗。logo 与 Agent 角色形象保持品牌色不变。
+</div>
+
+<div class="stage">
+  <div class="app" id="app" data-p="mix">
+    <nav class="rail">
+      <div class="logo"><svg viewBox="0 0 32 32"><path d="M6 8a5 5 0 0 1 5-5h10a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5h-6l-6 5v-5a5 5 0 0 1-3-5z" fill="#6b43d8"/><circle cx="13" cy="12" r="1.8" fill="#fff"/><circle cx="19" cy="12" r="1.8" fill="#fff"/></svg></div>
+      <div class="rail-item"><span class="rail-ico"></span>聊天</div>
+      <div class="rail-item"><span class="rail-ico"></span>同事</div>
+      <div class="rail-item"><span class="rail-ico"></span>任务</div>
+      <div class="rail-item mark" id="railAgents"><span class="rail-ico"></span>智能体</div>
+      <div class="avatar">TE</div>
+    </nav>
+
+    <!-- Agent list sidebar -->
+    <aside class="side" id="sideAgent">
+      <div class="side-head"><h3 style="margin:0">智能体</h3><button class="btn btn-secondary" style="padding:6px 10px;font-size:12.5px">创建智能体</button></div>
+      <div class="search">搜索名字、签名或管理人</div>
+      <div class="seg"><span class="on">我的</span><span>团队</span></div>
+      <div class="side-label">我的个人助手</div>
+      <div class="agent-row"><span class="pic" style="background:#bfe6cf"></span><div><b>Personal Agent</b></div></div>
+      <div class="side-label">我管理的智能体</div>
+      <div class="agent-row"><span class="pic" style="background:#d9ccf7"></span><div><b>Nano Growth</b><small>帮 Nano 找准用户、优化上手体验</small></div></div>
+      <div class="agent-row on mark"><span class="pic" style="background:#ffc9a8"></span><div><b>家庭健康助手</b><small>帮你整理家人健康记录，梳理复诊</small></div></div>
+      <div class="agent-row"><span class="pic" style="background:#c6dcf7"></span><div><b>禅</b><small>帮你梳理 Nano 产品需求</small></div></div>
+    </aside>
+
+    <!-- Settings sidebar -->
+    <aside class="side hidden" id="sideSettings">
+      <h3>设置</h3>
+      <div class="side-label">个人与本机</div>
+      <div class="nav-item">账号与安全</div>
+      <div class="nav-item">通用与显示</div>
+      <div class="nav-item on mark">节点<span class="count">1 在线</span></div>
+      <div class="nav-item">模型</div>
+      <div class="side-label">团队管理</div>
+      <div class="nav-item">团队与成员</div>
+      <div class="nav-item">存储容量</div>
+    </aside>
+
+    <div class="main-wrap">
+      <div class="toast" id="toast">已保存</div>
+
+      <!-- Agent settings screen -->
+      <main class="main" id="scrAgent">
+        <div class="head">
+          <div class="head-top">
+            <span class="pic" style="background:#ffc9a8"></span>
+            <div><h2>家庭健康助手</h2><small>daily-family · <span class="online">设备在线</span></small></div>
+            <div class="head-actions">
+              <button class="btn btn-icon mark" title="助手设置">⚙</button>
+              <button class="btn btn-hero mark">发消息</button>
+            </div>
+          </div>
+          <div class="tabs"><span>概览</span><span>工作</span><span class="on mark">能力</span><span>自动化</span><span style="margin-left:auto">管理 ▾</span></div>
+        </div>
+        <div class="subtabs"><span class="on">助手设置</span><span>外部连接</span></div>
+        <div class="body">
+          <div class="local-nav"><span class="on mark">基本资料</span><span>模型与推理</span><span>协作与权限</span><span>设备与路径</span></div>
+          <div>
+            <div class="card">
+              <h4>基本资料</h4>
+              <div class="grid2">
+                <div><label class="f">名字</label><div class="input">家庭健康助手</div></div>
+                <div><label class="f" style="display:flex;justify-content:space-between">个性签名 <span class="link mark">AI 生成</span></label><div class="input focus mark">帮你整理家人健康记录，梳理日常关怀和复诊问题。</div></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div><h4 style="margin:0">模型与推理</h4><p>当前配置 · 内置 API · codexOAuth:gpt-6.2-sol　<span class="link mark">测试模型</span></p></div></div>
+              <div class="row"><div class="grow">主运行引擎<small>主引擎负责日常对话、安排工作和处理简单任务。</small></div><div class="input" style="width:280px">内置引擎 (LLM API) ▾</div></div>
+              <div class="row"><div class="grow">深度思考<small>复杂问题自动多想一步，响应会稍慢。</small></div><span class="toggle on mark" data-t></span></div>
+              <div class="row"><div class="grow">允许使用电脑操作<small>需要时会先请求你批准。</small></div><span class="toggle" data-t></span></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div><h4 style="margin:0">协作与权限</h4><p>可以委派给哪些同事与助手。</p></div><span class="pill chip mark">3 项已允许</span></div>
+              <div class="row"><span class="cb on mark" data-c></span><div class="grow">Personal Agent</div><span class="pill ok">在线</span></div>
+              <div class="row"><span class="cb on" data-c></span><div class="grow">禅</div><span class="pill ok">在线</span></div>
+              <div class="row"><span class="cb" data-c></span><div class="grow">Nano Growth</div><span class="pill err">离线</span></div>
+              <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
+                <button class="btn btn-danger">停用助手</button>
+                <button class="btn btn-secondary" data-reset>放弃修改</button>
+                <button class="btn btn-primary mark" data-save>保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Node detail screen -->
+      <main class="main hidden" id="scrNode">
+        <div class="node-body">
+          <div class="crumb">‹ 节点</div>
+          <div class="node-head">
+            <span class="node-ico"></span>
+            <div style="flex:1"><h2>Chen 的 MacBook <span class="online" style="font-size:13px;font-weight:600">● 在线</span></h2><small>版本 2.15.0 · 最后在线 此刻 · <span class="link mark">重命名</span></small></div>
+            <button class="btn btn-secondary" id="openConnect">连接节点</button>
+            <button class="btn btn-hero mark">＋ 创建助手</button>
+          </div>
+          <div class="card" style="display:flex;align-items:center;gap:14px">
+            <div style="flex:1"><b style="font-size:14px">你的 Chrome</b> <span class="pill chip mark">可选</span><div style="font-size:12.5px;color:var(--muted);margin-top:4px">连接后，助手可以使用你已登录的网站。不连接也能用独立浏览器。</div></div>
+            <button class="btn btn-secondary mark">连接 Chrome</button>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><h4 style="margin:0">执行引擎与安全审核</h4><p>勾选允许此节点助手使用的引擎（至少保留 1 项），修改免重启即时生效。</p></div>
+              <div style="display:flex;gap:8px"><button class="btn btn-secondary">＋ 添加本地 ACP 引擎</button><button class="btn btn-secondary">刷新模型</button></div></div>
+            <div class="row"><span class="cb on mark" data-c></span><div class="grow">内置默认引擎<small>已发现 8 个模型 · 默认 codexOAuth:gpt-6.2-sol</small></div><span class="pill ok">可用</span></div>
+            <div class="row"><span class="cb" data-c></span><div class="grow">Codex CLI<small>已发现 9 个模型 · 默认 gpt-6.3-astra</small></div><span class="pill ok">可用</span></div>
+            <div class="row"><span class="cb" data-c></span><div class="grow">Claude Code<small>暂无法列出模型（仍可使用该引擎默认模型）</small></div><span class="pill ok">可用</span></div>
+            <div class="row"><span class="cb" data-c></span><div class="grow">Antigravity CLI<small>已发现 8 个模型 · 默认 gemini-4-neon</small></div><span class="pill ok">可用</span></div>
+            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px">
+              <button class="btn btn-secondary" data-reset>放弃修改</button>
+              <button class="btn btn-primary mark" data-save>保存</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-back" id="connect">
+          <div class="modal">
+            <div style="display:flex;justify-content:space-between"><h3>为助手连接一个节点</h3><span style="cursor:pointer;color:var(--muted)" id="closeConnect">✕</span></div>
+            <p class="sub">在你想运行助手的设备上安装 Crewden，再用当前账号确认连接。</p>
+            <div class="seg" style="width:300px"><span class="on">macOS</span><span>Windows</span></div>
+            <div class="opt rec mark"><span class="pill chip">推荐 · 主力桌面工作台</span><b>下载完整 Desktop 客户端</b><p>自带聊天工作台与本机节点，点开即用并默认开机自启。</p></div>
+            <div class="opt"><span class="pill" style="background:var(--surface-2);color:var(--muted)">仅后台运行</span><b>仅装轻量后台节点</b><p>不打开独立客户端，仅保持本机节点在后台常驻。</p></div>
+            <div class="modal-actions">
+              <button class="btn btn-primary mark">下载 Crewden Desktop (Apple Silicon)</button>
+              <button class="btn btn-secondary">已安装，在桌面端打开</button>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const toast = document.getElementById('toast');
+  function press(sel, el) { document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === el))); }
+  document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => { if (b.classList.contains('demo-btn')) { app.dataset.p = b.dataset.p; press('.demo-btn[data-p]', b); } }));
+  document.querySelectorAll('[data-s]').forEach(b => b.addEventListener('click', () => {
+    const agent = b.dataset.s === 'agent';
+    document.getElementById('scrAgent').classList.toggle('hidden', !agent);
+    document.getElementById('sideAgent').classList.toggle('hidden', !agent);
+    document.getElementById('scrNode').classList.toggle('hidden', agent);
+    document.getElementById('sideSettings').classList.toggle('hidden', agent);
+    document.getElementById('railAgents').classList.toggle('on', agent);
+    press('.demo-btn[data-s]', b);
+  }));
+  document.getElementById('railAgents').classList.add('on');
+  const annoBtn = document.getElementById('annoBtn');
+  annoBtn.addEventListener('click', () => { const on = !document.body.classList.contains('anno-on'); document.body.classList.toggle('anno-on', on); annoBtn.setAttribute('aria-pressed', String(on)); });
+  document.querySelectorAll('[data-t]').forEach(t => t.addEventListener('click', () => t.classList.toggle('on')));
+  document.querySelectorAll('[data-c]').forEach(c => c.addEventListener('click', () => c.classList.toggle('on')));
+  let timer;
+  function showToast(msg) { toast.textContent = msg; toast.classList.add('show'); clearTimeout(timer); timer = setTimeout(() => toast.classList.remove('show'), 1800); }
+  document.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', () => { b.disabled = true; b.textContent = '保存中…'; setTimeout(() => { b.disabled = false; b.textContent = '保存'; showToast('已保存'); }, 700); }));
+  document.querySelectorAll('[data-reset]').forEach(b => b.addEventListener('click', () => showToast('已放弃修改')));
+  document.getElementById('openConnect').addEventListener('click', () => document.getElementById('connect').classList.add('show'));
+  document.getElementById('closeConnect').addEventListener('click', () => document.getElementById('connect').classList.remove('show'));
+  document.getElementById('resetBtn').addEventListener('click', () => location.reload());
+</script>
+</body>
+</html>

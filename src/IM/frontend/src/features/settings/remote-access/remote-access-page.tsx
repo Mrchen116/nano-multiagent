@@ -214,7 +214,7 @@ export function RemoteAccessPage() {
     <section className="remote-access-scroll" data-testid="remote-access-scroll">
     <div className="remote-access-page" data-testid="remote-access-page">
       {isMobile && (
-        <Link to="/me" style={{ fontSize: 13.5, fontWeight: 600, color: "#5b4df5", textDecoration: "none" }}>
+        <Link to="/me" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--im-action)", textDecoration: "underline", textUnderlineOffset: 3 }}>
           ← {text("返回我的", "Back")}
         </Link>
       )}

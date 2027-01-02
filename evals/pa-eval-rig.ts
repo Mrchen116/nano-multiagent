@@ -10,7 +10,6 @@
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ChannelKey } from '@nano/channels';
 import { EvaluationChat, type EvaluationOutboundRecord } from '@nano/im-server/evaluation';
 import {
   NanoHaloEvaluationController,
@@ -722,7 +721,16 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
   const logPrefix = params.logPrefix ?? 'pa-eval';
   const diagnosticSources = params.diagnosticSources ?? [];
   await mkdir(params.sandboxDir, { recursive: true });
-  const evalChannelKey = await ChannelKey.load(join(params.sandboxDir, 'event-sources-key.pem'));
+  const evalChannelKey = {
+    registration: {
+      credential_key_id: 'eval-key',
+      credential_algorithm: 'x25519-aes256gcm',
+      credential_public_key: '',
+    },
+    openEventSource: () => { throw new Error('Eval rig does not decrypt event source secrets'); },
+    openSecret: () => { throw new Error('Eval rig does not decrypt event source secrets'); },
+    sealSecret: () => { throw new Error('Eval rig does not seal event source secrets'); },
+  };
   const resolvedProvider = params.modelConfig.provider || 'halo-eval';
   const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
   const controller = new NanoHaloEvaluationController({
@@ -826,6 +834,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
           manifest_revision: 1,
           sources: diagnosticSources.map(source => ({
             source_id: source.source_id,
+            node_id: params.identity.nodeId,
             agent_id: params.identity.agentId,
             source_type: source.source_type,
             display_name: source.display_name,

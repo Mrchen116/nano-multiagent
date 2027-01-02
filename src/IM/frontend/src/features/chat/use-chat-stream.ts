@@ -7,6 +7,7 @@ import { getConversation, listConversations, type ListMessagesResult } from "./c
 import { toChatWsEvent } from "./chat-stream-reducer";
 import {
   patchPendingChatReads,
+  patchSettledChatReads,
   refreshChatQueries,
   scheduleChatList,
   updateUnreadThreads
@@ -41,6 +42,7 @@ export type ChatWorkspaceError = {
 interface ChatStreamOptions {
   conversationId: string | undefined;
   conversationIdRef: RefObject<string | undefined>;
+  openThreadIdRef?: RefObject<string | null>;
   access: ReturnType<typeof useChatVisit>["access"];
   events: ReturnType<typeof useChatHistory>["events"];
   desktopHistory: DesktopHistorySession | null;
@@ -50,7 +52,7 @@ interface ChatStreamOptions {
 }
 
 export function useChatStream({
-  conversationId, conversationIdRef, access, events, desktopHistory, readingPositions,
+  conversationId, conversationIdRef, openThreadIdRef, access, events, desktopHistory, readingPositions,
   setShowGroupSettings, setWorkspaceError
 }: ChatStreamOptions) {
   const navigate = useNavigate();
@@ -308,26 +310,35 @@ export function useChatStream({
           }
           return;
         }
-        if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
+        if (event.eventType === "conversation.read") {
+          const readCid = event.payload.conversation_id;
           const readRoot = event.payload.thread_root_message_id;
-          if (typeof readRoot === "string" && readRoot) {
+          if (typeof readCid === "string" && readCid && typeof readRoot === "string" && readRoot) {
             const remaining = typeof event.payload.thread_unread_count === "number"
               ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
               : 0;
-            dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
             const counts = new Map([[readRoot, remaining]]);
-            threadRefresh.read(readRoot, remaining);
-            setUnreadThreads(rows => updateUnreadThreads(rows, counts));
-            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", conversationIdRef.current] }, page => ({
+            const patchPage = (page: ListMessagesResult): ListMessagesResult => ({
               ...page,
               unread_threads: page.unread_threads && updateUnreadThreads(page.unread_threads, counts),
               items: page.items.map(item => item.type === "message" && item.message.id === readRoot && item.message.thread
                 ? { ...item, message: { ...item.message, thread: { ...item.message.thread, unread_count: remaining } } }
                 : item),
-            }));
+            });
+            if (readCid === conversationIdRef.current) {
+              dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
+              threadRefresh.read(readRoot, remaining);
+              setUnreadThreads(rows => updateUnreadThreads(rows, counts));
+            }
+            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", readCid] }, patchPage);
+            patchSettledChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", readCid] }, patchPage);
           }
         }
         const threadRoot = event.payload.thread_root_message_id;
+        const isViewingOpenThread =
+          typeof threadRoot === "string"
+          && event.payload.conversation_id === conversationIdRef.current
+          && openThreadIdRef?.current === threadRoot;
         if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
             ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
           const changedId = event.payload.message_id;
@@ -338,7 +349,7 @@ export function useChatStream({
           const activeCid = conversationIdRef.current;
           if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
             threadRefresh.schedule(activeCid, threadRoot);
-            scheduleChatList(queryClient);
+            scheduleChatList(queryClient, !isViewingOpenThread);
           }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
@@ -404,7 +415,7 @@ export function useChatStream({
           const isRunningHiddenPlaceholder =
             event.eventType === "message.created" && payload.delivery_status === "running" && !inSidebar;
           if (!isRunningHiddenPlaceholder && !unfollowedGroupThread) {
-            scheduleChatList(queryClient, typeof threadRoot === "string");
+            scheduleChatList(queryClient, typeof threadRoot === "string" && !isViewingOpenThread);
           }
         }
       }

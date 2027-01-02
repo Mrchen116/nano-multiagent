@@ -140,16 +140,17 @@ export function qualifiedEvents(events: readonly SessionEvent[]): SessionEvent[]
       continue;
     }
     if (event.type === 'assistant/message') {
-      const content = event.data.message.content.filter(block => block.type === 'text' || block.type === 'tool-call');
+      const content = event.data.message.content.filter(block => block.type === 'text' || block.type === 'tool-call' && block.name !== 'read_handoff');
       if (content.length) output.push({ ...event, data: { ...event.data, message: { ...event.data.message, content } } });
       continue;
     }
     if (event.type === 'tool/call') {
+      if (event.data.name === 'read_handoff') continue;
       output.push(event);
       continue;
     }
     if (event.type === 'tool/result') {
-      if (outcome.kind === 'paired_result' || outcome.kind === 'tool_not_started_result') {
+      if ((outcome.kind === 'paired_result' || outcome.kind === 'tool_not_started_result') && outcome.toolName !== 'read_handoff') {
         output.push(event);
       }
       continue;

@@ -18,6 +18,7 @@ struct UsageConsentSection: View {
                     get: { consent?.canSendActivity == true && pendingChoice == nil },
                     set: { value in Task { await save(value) } }
                 ))
+                .tint(NanoTheme.toggleOn)
                 .accessibilityIdentifier("usage-consent-toggle")
                 .disabled(busy || consent?.available != true || pendingChoice != nil)
                 if let consent, consent.available {

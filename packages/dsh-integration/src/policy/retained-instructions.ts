@@ -1,4 +1,4 @@
-import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types';
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm';
 import { representedPrincipal } from '@nano/product-contracts/pa-representation';

@@ -272,7 +272,7 @@ export function CredentialRequestCard({
             href={effective.official_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--im-accent)] hover:underline"
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--im-action)] hover:underline"
           >
             {t("credentialRequest.officialGuideLink")}
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -351,7 +351,7 @@ export function CredentialRequestCard({
                     data-1p-ignore="true"
                     data-lpignore="true"
                     data-testid={`credential-input-${field.key}`}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pr-9 font-mono text-[12px] text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[var(--im-accent)] focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pr-9 font-mono text-[12px] text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[var(--im-action)] focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
                   />
                   {field.secret ? (
                     <button
@@ -389,7 +389,7 @@ export function CredentialRequestCard({
             disabled={readOnly || !trustedOrigin || busy !== null || !allRequiredFieldsFilled}
             data-testid={`credential-submit-${effective.request_id}`}
             onClick={() => void handleSubmit()}
-            className="rounded-lg bg-[var(--im-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
+            className="rounded-lg bg-[var(--im-action)] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
           >
             {busy === "submit"
               ? t("credentialRequest.submitting")

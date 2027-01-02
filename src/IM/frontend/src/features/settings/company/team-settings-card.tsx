@@ -19,7 +19,7 @@ function policyFromSettings(settings: {
 }
 
 /** Team identity, welcome copy and admission policy settings shared by hosted and remote team management. */
-export function TeamSettingsCard() {
+export function TeamSettingsCard({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const user = useAuthStore(s => s.user);
   const client = useQueryClient();
@@ -128,7 +128,6 @@ export function TeamSettingsCard() {
         : {}),
     });
   }
-
   return (
     <section className="settings-card settings-section team-settings-card">
       <header>
@@ -292,7 +291,7 @@ export function TeamSettingsCard() {
           {save.isError && <p role="alert" className="team-settings-error">{t("company.updateFailed")}</p>}
           <div className="team-settings-actions">
             <button
-              className="im-btn im-btn-primary"
+              className={embedded ? "im-btn im-btn-muted" : "im-btn im-btn-primary"}
               type="submit"
               disabled={save.isPending || !nameDraft.trim()}
             >

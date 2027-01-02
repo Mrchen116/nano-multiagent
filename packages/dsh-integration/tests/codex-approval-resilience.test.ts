@@ -35,7 +35,7 @@ function createSessionHarness(
   const seedLengths: number[] = [];
   const tools = ['read', 'read_image', 'glob', 'grep'].map(name => ({ name, description: name, parameters: { type: 'object' }, execute: async () => '' }));
 
-  ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), schemas: () => tools });
+  ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), getRegistration: (name: string) => tools.find(t => t.name === name), getAll: () => tools });
   ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
   ctx.provide('workingDirectory', { get: () => '/tmp' });
   ctx.provide('llm', {
@@ -46,8 +46,10 @@ function createSessionHarness(
       inputModalities: ['text', 'image'],
     }),
   });
+  ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
   ctx.provide('agents', {
-    create: async ({ sessionId, seed, setup }: any) => {
+    createFromData: async (data: any, start: any) => {
+      const { sessionId, seed, setup }: any = {...data, ...start};
       const events: any[] = seed ? [...seed] : [];
       seedLengths.push(events.length);
       let currentInput = '';
@@ -274,7 +276,7 @@ describe('Layer 0: Codex approval Denial Reconsideration, Rollback/Discard & Cir
         globalRoot: dir,
       },
     };
-    ctx.provide('tools', { get: () => undefined, schemas: () => [] });
+    ctx.provide('tools', { get: () => undefined, getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
     ctx.provide('permissionPresets', { registerAuto: () => {}, set: () => {} });
     ctx.provide('llm', { providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 1, maxDelayMs: 10 }) });
@@ -354,7 +356,7 @@ describe('Layer 0: Codex approval Denial Reconsideration, Rollback/Discard & Cir
       personal: { ownerId: DIRTY_CODEX_OWNER_ID },
       approval: { enabled: true, rules: 'codex', dangerouslySkipPermissions: false, alwaysAllowTools: [], denyLimit: 3, totalDenyLimit: 20, askTimeoutSec: 30, unattendedFallback: 'deny', allow: [], softDeny: [], hardDeny: [], environment: [], globalRoot: dir },
     };
-    ctx.provide('tools', { get: () => undefined, schemas: () => [] });
+    ctx.provide('tools', { get: () => undefined, getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('approval', { overrideOf: () => 'never', setOverride: () => {} });
     ctx.provide('permissionPresets', { registerAuto: () => {}, set: () => {} });
     ctx.provide('llm', {});
@@ -396,7 +398,7 @@ describe('Layer 0: Codex approval Denial Reconsideration, Rollback/Discard & Cir
       parameters: { type: 'object' },
       execute: async () => '',
     }));
-    ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), schemas: () => tools });
+    ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), getRegistration: (name: string) => tools.find(t => t.name === name), getAll: () => tools });
     ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
     ctx.provide('workingDirectory', { get: () => '/tmp' });
     ctx.provide('llm', {
@@ -408,8 +410,10 @@ describe('Layer 0: Codex approval Denial Reconsideration, Rollback/Discard & Cir
         inputModalities: ['text'],
       }),
     });
+    ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
     ctx.provide('agents', {
-      create: async ({ sessionId, agentOptions }: any) => {
+      createFromData: async (data: any, start: any) => {
+        const { sessionId, agentOptions }: any = {...data, ...start};
         observedMaxTokens.push(agentOptions?.maxTokens);
         const events: any[] = [];
         const session = {

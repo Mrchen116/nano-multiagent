@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>feat-1202 Prototype — 面向消费者的商业级设置中心与助手配置体验</title>
+<style>
+  :root {
+    --im-bg: #fcfbfe;
+    --im-surface: #ffffff;
+    --im-surface-2: #f6f4fb;
+    --im-hover: #f4f1fb;
+    --im-text: #241d31;
+    --im-text-2: #4a415c;
+    --im-text-muted: #726886;
+    --im-border: #ebe6f4;
+    --im-border-strong: #dcd4ec;
+    --im-action: #625694;
+    --im-action-hover: #52477d;
+    --im-action-fg: #ffffff;
+    --im-hero: #ffd966;
+    --im-hero-hover: #ffcf44;
+    --im-hero-border: #e8bf44;
+    --im-hero-fg: #231b2e;
+    --im-tint-surface: #f7f4fe;
+    --im-tint: #f1ecfc;
+    --im-tint-strong: #e7defa;
+    --im-tint-border: #d8cef3;
+    --im-focus: #a996e8;
+    --im-butter: #ffe688;
+    --im-butter-soft: #fff8df;
+    --im-success-soft: #e8f7ef;
+    --im-success-text: #17734d;
+    --im-brand: #6b43d8;
+    --im-danger: #c44747;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    color: var(--im-text);
+    background: #17161d;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ===== Outer Review Harness (kept strictly outside product UI) ===== */
+  .proto-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  .proto-bar {
+    background: #17161d;
+    color: #efedf6;
+    padding: 10px 18px;
+    border-bottom: 1px solid #2d2b39;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    font-size: 12.5px;
+    flex: none;
+  }
+  .proto-decisions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .proto-tag {
+    background: #ea580c;
+    color: #fff;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .proto-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .proto-scene-btn, .proto-demo-btn {
+    border: 1px solid #383548;
+    background: #23212d;
+    color: #dcd8ea;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .proto-scene-btn[aria-pressed="true"] {
+    background: #efedf6;
+    color: #17161d;
+    border-color: #efedf6;
+  }
+  .proto-demo-btn {
+    border-color: #9a3412;
+    background: #431407;
+    color: #fed7aa;
+  }
+  .proto-demo-btn[aria-pressed="true"] {
+    background: #ea580c;
+    border-color: #fb923c;
+    color: #fff;
+  }
+  .proto-subbar {
+    background: #1f1d27;
+    color: #b8b3c9;
+    padding: 7px 18px;
+    font-size: 12px;
+    border-bottom: 1px solid #2d2b39;
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    flex: none;
+  }
+
+  /* Highlight toggle without layout shift */
+  body.show-changes [data-proto-changed] {
+    outline: 2px dashed #ea580c;
+    outline-offset: 3px;
+  }
+
+  /* ===== Product Frame ===== */
+  .app-viewport {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    background: var(--im-bg);
+    overflow: hidden;
+  }
+
+  /* Left App Rail */
+  .im-rail {
+    width: 82px;
+    background: var(--im-tint-surface);
+    border-right: 1px solid var(--im-border);
+    padding: 20px 8px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    flex: none;
+  }
+  .im-brand-box {
+    width: 44px;
+    height: 44px;
+    border-radius: 15px 15px 15px 5px;
+    background: var(--im-butter);
+    border: 1px solid #efd062;
+    color: var(--im-brand);
+    display: grid;
+    place-items: center;
+    margin-bottom: 12px;
+    font-weight: 800;
+    font-size: 18px;
+  }
+  .rail-tab {
+    width: 64px;
+    padding: 9px 4px;
+    border-radius: 13px;
+    border: 0;
+    background: transparent;
+    color: var(--im-text-muted);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+  .rail-tab.is-active {
+    background: var(--im-tint-strong);
+    box-shadow: inset 0 0 0 1px var(--im-tint-border);
+    color: var(--im-text);
+  }
+
+  /* Secondary Settings Nav */
+  .settings-nav {
+    width: 224px;
+    background: var(--im-tint-surface);
+    border-right: 1px solid var(--im-border);
+    padding: 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex: none;
+  }
+  .settings-nav h2 {
+    margin: 0;
+    padding: 0 10px;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .nav-group-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--im-text-muted);
+    padding: 4px 10px 5px;
+  }
+  .nav-btn {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 8px 10px;
+    border-radius: 10px;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--im-text-muted);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .nav-btn:hover { background: var(--im-tint); color: var(--im-text); }
+  .nav-btn.is-active {
+    background: var(--im-tint-strong);
+    box-shadow: inset 0 0 0 1px var(--im-tint-border);
+    color: var(--im-text);
+    font-weight: 650;
+  }
+  .nav-pill {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 650;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--im-success-soft);
+    color: var(--im-success-text);
+  }
+
+  /* Unified Settings Canvas (860px max-width, identical typography across all tabs) */
+  .settings-canvas {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    background: var(--im-bg);
+  }
+  .settings-container {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 32px 28px 56px;
+  }
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 22px;
+  }
+  .page-header h1 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.3;
+  }
+  .page-header p {
+    margin: 5px 0 0;
+    font-size: 13.5px;
+    color: var(--im-text-muted);
+    line-height: 1.55;
+  }
+
+  /* Shared Consumer Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--im-border-strong);
+    background: #fff;
+    color: var(--im-text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--im-hover); }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-butter {
+    background: var(--im-hero);
+    border-color: var(--im-hero-border);
+    color: var(--im-hero-fg);
+    font-weight: 660;
+    box-shadow: 0 3px 8px -3px rgb(217 164 24 / 0.28);
+  }
+  .btn-butter:hover:not(:disabled) { background: var(--im-hero-hover); }
+  .btn-tint {
+    background: var(--im-tint);
+    border-color: var(--im-tint-border);
+    color: var(--im-text);
+  }
+  .btn-tint:hover:not(:disabled) { background: var(--im-tint-strong); }
+  .btn-sm { min-height: 32px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+  .btn-ghost-danger {
+    border-color: transparent;
+    background: transparent;
+    color: var(--im-text-muted);
+  }
+  .btn-ghost-danger:hover { background: #fff1ef; color: var(--im-danger); }
+
+  /* Cards */
+  .card {
+    background: var(--im-surface);
+    border: 1px solid var(--im-border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 6px 20px -16px rgb(48 32 73 / 0.12);
+    margin-bottom: 16px;
+  }
+
+  /* ===== Models List & Editor ===== */
+  .device-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: #fff;
+    border: 1px solid var(--im-border);
+    border-radius: 13px;
+    margin-bottom: 12px;
+  }
+  .device-picker-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .device-icon-chip {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--im-tint);
+    color: var(--im-action);
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+  }
+  .device-select {
+    border: 1px solid transparent;
+    background: transparent;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--im-text);
+    padding: 4px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .device-select:hover { background: var(--im-hover); }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--im-success-soft);
+    border: 1px solid #c4ead6;
+    color: var(--im-success-text);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .status-pill::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #1eb073;
+  }
+
+  .guardrail-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 15px;
+    border-radius: 13px;
+    background: linear-gradient(90deg, #fffbeb 0%, #f7f4fe 100%);
+    border: 1px solid #eadf9e;
+    margin-bottom: 16px;
+    font-size: 13px;
+    color: var(--im-text-2);
+  }
+  .guardrail-model-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    margin: 0 3px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.85);
+    border: 1px solid #e5d896;
+    font-weight: 650;
+    font-size: 12px;
+    color: var(--im-text);
+  }
+
+  .service-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .service-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .service-monogram {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: var(--im-butter-soft);
+    border: 1px solid #efd67c;
+    color: #6b4e0e;
+    font-weight: 760;
+    font-size: 16px;
+    display: grid;
+    place-items: center;
+  }
+  .service-chips-bar {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #f2eef9;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .model-pill-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .model-pill {
+    font-size: 12px;
+    font-weight: 550;
+    padding: 3px 10px;
+    border-radius: 7px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border);
+    color: var(--im-text-2);
+  }
+
+  /* Compact Model Service Editor (#16 Redesign!) */
+  .editor-back {
+    border: 0;
+    background: transparent;
+    color: var(--im-text-muted);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0;
+    margin-bottom: 10px;
+    cursor: pointer;
+  }
+  .editor-back:hover { color: var(--im-action); }
+  .editor-section-title {
+    font-size: 15px;
+    font-weight: 680;
+    margin: 0 0 4px;
+  }
+  .editor-section-sub {
+    font-size: 12.5px;
+    color: var(--im-text-muted);
+    margin: 0 0 16px;
+  }
+  .form-grid-2 {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr;
+    gap: 14px;
+  }
+  .field-block { margin-bottom: 14px; }
+  .field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--im-text-2);
+  }
+  .text-input {
+    width: 100%;
+    height: 38px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid var(--im-border-strong);
+    background: #fff;
+    font: inherit;
+    font-size: 13.5px;
+    color: var(--im-text);
+  }
+  .field-hint {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--im-text-muted);
+  }
+
+  /* Compact Model Rows List */
+  .models-list-box {
+    border: 1px solid var(--im-border);
+    border-radius: 13px;
+    background: #fcfbfe;
+    overflow: hidden;
+  }
+  .compact-model-row {
+    border-bottom: 1px solid var(--im-border);
+    background: #fff;
+  }
+  .compact-model-row:last-child { border-bottom: 0; }
+  .compact-model-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    min-height: 46px;
+  }
+  .compact-model-main {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .compact-model-name {
+    font-size: 13.5px;
+    font-weight: 640;
+    color: var(--im-text);
+  }
+  .compact-model-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: var(--im-text-muted);
+    background: var(--im-surface-2);
+    padding: 1px 7px;
+    border-radius: 5px;
+  }
+  .cap-mini-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--im-tint);
+    color: var(--im-action);
+  }
+  .compact-model-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .compact-model-drawer {
+    padding: 14px 16px 16px;
+    background: #faf8fe;
+    border-top: 1px dashed var(--im-border);
+  }
+
+  /* Pill Switch */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 0 2px;
+    border-top: 1px solid var(--im-border);
+    margin-top: 14px;
+  }
+  .pill-switch {
+    width: 42px;
+    height: 24px;
+    border-radius: 999px;
+    border: 0;
+    background: #d6d1e2;
+    position: relative;
+    cursor: pointer;
+    flex: none;
+  }
+  .pill-switch[aria-checked="true"] { background: var(--im-action); }
+  .pill-switch::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .pill-switch[aria-checked="true"]::after { transform: translateX(18px); }
+
+  /* Agent Subnav Segmented Pills */
+  .agent-subnav-pills {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 12px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border);
+    margin-bottom: 18px;
+  }
+  .agent-subnav-pills button {
+    border: 0;
+    background: transparent;
+    padding: 6px 14px;
+    border-radius: 9px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--im-text-muted);
+    cursor: pointer;
+  }
+  .agent-subnav-pills button[aria-pressed="true"] {
+    background: #fff;
+    color: var(--im-text);
+    box-shadow: 0 2px 6px rgba(36, 29, 49, 0.08);
+  }
+  .agent-runtime-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--im-surface-2);
+    border: 1px solid var(--im-border);
+    margin-bottom: 16px;
+  }
+  @media (max-width: 960px) {
+    .settings-nav { width: 188px; }
+    .settings-container { padding: 24px 20px 44px; }
+    .form-grid-2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body class="show-changes">
+<div class="proto-shell">
+  <header class="proto-bar">
+    <div class="proto-decisions">
+      <span class="proto-tag">feat-1202 原型评审</span>
+      <span>判断重点：① #16 模型编辑改为「连接卡 + 紧凑单行模型列表（按需单行展开）」是否消除裸表感；② 设置中心页头/宽度统一与去除原生 ▶ 三角是否消除内部后台感；③ 团队公开申请改为直观开关与 Agent 胶囊子导航是否顺手。</span>
+    </div>
+    <div class="proto-controls">
+      <button class="proto-scene-btn" aria-pressed="true" onclick="switchScene('models-edit')">场景 1：模型服务编辑 (#16)</button>
+      <button class="proto-scene-btn" aria-pressed="false" onclick="switchScene('models-list')">场景 2：模型服务列表 (#15)</button>
+      <button class="proto-scene-btn" aria-pressed="false" onclick="switchScene('team-account')">场景 3：账号与团队统一卡片</button>
+      <button class="proto-scene-btn" aria-pressed="false" onclick="switchScene('agent-config')">场景 4：Agent 设置胶囊导航</button>
+      <button class="proto-demo-btn" id="toggle-hl" aria-pressed="true" onclick="toggleHighlights()">标出本次新增：开</button>
+    </div>
+  </header>
+  <div class="proto-subbar">
+    <span>说明：左侧全局栏为现有界面背景；橙色虚线框为本次重塑区域（点击右上角可随时关闭虚线查看纯净界面）。所有模型行展开、添加模型、公开申请开关均可真实点击交互。</span>
+    <span id="proto-feedback" style="color:#fcd34d">就绪 · 点击任意模型行的「调参」或「＋ 添加模型」体验原位单行展开</span>
+  </div>
+
+  <div class="app-viewport">
+    <aside class="im-rail" aria-label="主导航（背景）">
+      <div class="im-brand-box">C</div>
+      <button class="rail-tab">聊天</button>
+      <button class="rail-tab">同事</button>
+      <button class="rail-tab">任务</button>
+      <button class="rail-tab" id="rail-agents" onclick="switchScene('agent-config')">智能体</button>
+    </aside>
+
+    <nav class="settings-nav" id="settings-sidebar" aria-label="设置导航">
+      <h2>设置</h2>
+      <div>
+        <div class="nav-group-title">个人与本机</div>
+        <button class="nav-btn" id="nav-account" onclick="switchScene('team-account')">账号与安全</button>
+        <button class="nav-btn">通用与显示</button>
+        <button class="nav-btn">节点 <span class="nav-pill">1 在线</span></button>
+        <button class="nav-btn is-active" id="nav-models" onclick="switchScene('models-list')">模型</button>
+      </div>
+      <div>
+        <div class="nav-group-title">团队管理</div>
+        <button class="nav-btn" id="nav-team" onclick="switchScene('team-account')">团队与成员</button>
+        <button class="nav-btn">存储容量</button>
+      </div>
+    </nav>
+
+    <main class="settings-canvas">
+      <!-- SCENE 1: MODELS EDITOR (#16 Redesigned) -->
+      <div class="settings-container" id="scene-models-edit">
+        <button class="editor-back" onclick="switchScene('models-list')">← 返回已连接的服务</button>
+        <header class="page-header" data-proto-changed>
+          <div>
+            <h1>编辑 Anthropic 服务</h1>
+            <p>修改连接密钥或管理该节点上开放给助手选用的模型。</p>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn" onclick="switchScene('models-list')">取消</button>
+            <button class="btn btn-butter" onclick="saveToast('模型服务配置已验证并保存')">保存修改</button>
+          </div>
+        </header>
+
+        <div class="device-toolbar" data-proto-changed>
+          <div class="device-picker-left">
+            <span class="device-icon-chip">🖥</span>
+            <span style="font-size:13.5px;font-weight:650">MacBook-Pro（当前节点）</span>
+          </div>
+          <span class="status-pill">在线</span>
+        </div>
+
+        <section class="card" data-proto-changed>
+          <h2 class="editor-section-title">连接与凭据</h2>
+          <p class="editor-section-sub">凭据仅加密保存在当前节点本地，不会上传到中心服务器。</p>
+          <div class="field-block">
+            <div class="field-label-row"><label>服务名称</label></div>
+            <input class="text-input" value="Anthropic" />
+          </div>
+          <div class="form-grid-2 field-block">
+            <div>
+              <div class="field-label-row"><label>API 地址</label></div>
+              <input class="text-input" value="https://api.anthropic.com" />
+            </div>
+            <div>
+              <div class="field-label-row"><label>接口协议</label></div>
+              <input class="text-input" value="Anthropic Messages" readonly />
+            </div>
+          </div>
+          <div class="field-block" style="margin-bottom:0">
+            <div class="field-label-row">
+              <label>API Key</label>
+              <button class="btn btn-sm btn-tint" type="button" onclick="saveToast('已打开节点网络代理设置弹窗')">配置网络代理</button>
+            </div>
+            <input class="text-input" type="password" placeholder="已保存密钥 · 留空保持不变，输入新密钥则替换" />
+          </div>
+        </section>
+
+        <section class="card" data-proto-changed>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+            <div>
+              <h2 class="editor-section-title">可用模型 <span id="model-count-badge" class="cap-mini-tag" style="margin-left:6px">5 个已启用</span></h2>
+              <p class="editor-section-sub" style="margin:3px 0 0">默认以紧凑行展示；点击任一模型的「调参」可设置显示别名、上下文窗口与思考档位。</p>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-sm btn-tint" type="button" onclick="saveToast('已从服务商探测到 12 个可用模型供勾选')">↻ 获取可用模型</button>
+              <button class="btn btn-sm" type="button" onclick="addModelRow()">＋ 添加模型</button>
+            </div>
+          </div>
+
+          <div class="models-list-box" id="compact-models-container"></div>
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid var(--im-border)">
+            <button class="btn" type="button" onclick="switchScene('models-list')">取消</button>
+            <button class="btn btn-butter" type="button" onclick="saveToast('模型服务配置已验证并保存')">保存修改</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- SCENE 2: MODELS LIST (#15 Redesigned) -->
+      <div class="settings-container" id="scene-models-list" style="display:none">
+        <header class="page-header" data-proto-changed>
+          <div>
+            <h1>模型</h1>
+            <p>配置助手使用的模型服务与接入密钥。</p>
+          </div>
+          <button class="btn btn-butter" onclick="switchScene('models-edit')">＋ 添加服务</button>
+        </header>
+
+        <div class="device-toolbar" data-proto-changed>
+          <div class="device-picker-left">
+            <span class="device-icon-chip">🖥</span>
+            <select class="device-select" aria-label="选择节点">
+              <option>MacBook-Pro ▾</option>
+              <option>Studio-Workstation</option>
+            </select>
+          </div>
+          <span class="status-pill">在线</span>
+        </div>
+
+        <div class="guardrail-strip" data-proto-changed>
+          <div>🛡 AI 安全把关已开启 · 当前审核模型 <span class="guardrail-model-tag">gpt-6-luna</span></div>
+          <button class="btn btn-sm btn-tint" type="button">去节点详情调整 →</button>
+        </div>
+
+        <section class="card" data-proto-changed>
+          <div class="service-card-head">
+            <div class="service-brand">
+              <div class="service-monogram">A</div>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <strong style="font-size:16px">Anthropic</strong>
+                  <span class="status-pill" style="padding:1px 8px;font-size:11.5px">✓ 安全审核</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--im-text-muted);margin-top:2px">自定义 API · 已配置 5 个模型</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm btn-tint" onclick="switchScene('models-edit')">编辑</button>
+              <button class="btn btn-sm btn-ghost-danger">移除</button>
+            </div>
+          </div>
+          <div class="service-chips-bar">
+            <div class="model-pill-group">
+              <span class="model-pill">claude-sonnet-4-5</span>
+              <span class="model-pill">claude-opus-4-5</span>
+              <span class="model-pill">gpt-6-luna</span>
+              <span class="model-pill">+2 个模型</span>
+            </div>
+            <button class="btn btn-sm" type="button" onclick="switchScene('models-edit')">管理模型 →</button>
+          </div>
+        </section>
+
+        <section class="card" style="background:linear-gradient(135deg,#faf8ff 0%,#fffdf4 100%);display:flex;align-items:center;justify-content:space-between;gap:14px" data-proto-changed>
+          <div class="service-brand">
+            <div class="service-monogram" style="background:linear-gradient(145deg,#fff1b8,#ebe2ff);color:#513c96">✦</div>
+            <div>
+              <strong style="font-size:14.5px">使用 ChatGPT 订阅账号登录</strong>
+              <div style="font-size:12.5px;color:var(--im-text-muted);margin-top:2px">浏览器一键授权，免填 API Key，直接解锁订阅内可用模型</div>
+            </div>
+          </div>
+          <button class="btn btn-tint" type="button" onclick="saveToast('已展开 ChatGPT 浏览器一键授权引导')">立即连接</button>
+        </section>
+      </div>
+
+      <!-- SCENE 3: ACCOUNT & TEAM UNIFIED CARDS -->
+      <div class="settings-container" id="scene-team-account" style="display:none">
+        <header class="page-header" data-proto-changed>
+          <div>
+            <h1>团队与成员</h1>
+            <p>管理团队工作区名称、加入方式与成员访问权限（与账号页共享同一 860px 卡片体系，无原生 ▶ 三角）。</p>
+          </div>
+        </header>
+
+        <section class="card" data-proto-changed>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+            <div style="flex:1;min-width:240px">
+              <div class="field-label-row"><label>团队名称</label></div>
+              <div style="display:flex;gap:10px">
+                <input class="text-input" id="team-name-input" value="Test User's Crew" oninput="onTeamNameInput(this.value)" />
+                <button class="btn" id="team-save-btn" disabled onclick="saveTeamName()">已保存</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <strong style="font-size:14px;display:block">允许公开申请加入</strong>
+              <span style="font-size:12.5px;color:var(--im-text-muted)">开启后，知道工作区地址的人可提交加入申请，由管理员审批通过后进入团队。</span>
+            </div>
+            <button class="pill-switch" id="public-apply-switch" role="switch" aria-checked="false" onclick="togglePublicApply(this)"></button>
+          </div>
+        </section>
+
+        <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+          <div>
+            <strong style="font-size:15px;display:block">邀请成员加入</strong>
+            <span style="font-size:13px;color:var(--im-text-muted)">生成专属邀请链接发给同事，对方点开即可直接加入。</span>
+          </div>
+          <button class="btn btn-butter" onclick="saveToast('邀请链接已复制到剪贴板')">一键生成并复制邀请链接</button>
+        </section>
+
+        <section class="card" data-proto-changed>
+          <h2 class="editor-section-title" style="margin-bottom:12px">账号身份卡元数据直出示例（告别 ▶ 账号详情）</h2>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            <div class="service-monogram" style="border-radius:50%;width:48px;height:48px">TE</div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:16px">Test User</strong>
+                <span class="cap-mini-tag">所有者</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--im-text-muted);margin-top:4px">
+                @nano · 账号 ID <code>u_fbwqck</code> · 加入于 2026/12/27
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- SCENE 4: AGENT SETTINGS SEGMENTED SUBNAV & HUMANIZED MODEL SUMMARY -->
+      <div class="settings-container" id="scene-agent-config" style="display:none">
+        <header class="page-header" data-proto-changed>
+          <div>
+            <h1>禅 · 助手设置</h1>
+            <p>我是禅，帮你梳理产品取舍、推进实现与验收。</p>
+          </div>
+          <button class="btn btn-butter">💬 发消息</button>
+        </header>
+
+        <div class="agent-subnav-pills" role="group" aria-label="本页选项" data-proto-changed>
+          <button aria-pressed="true">助手设置</button>
+          <button aria-pressed="false" onclick="saveToast('切换至外部连接子页')">外部连接</button>
+        </div>
+
+        <section class="card" data-proto-changed>
+          <h2 class="editor-section-title">模型与推理</h2>
+          <p class="editor-section-sub">主引擎负责日常对话与规划任务。</p>
+          <div class="agent-runtime-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+              <span style="color:var(--im-text-muted)">当前运行配置</span>
+              <span class="cap-mini-tag">内置引擎</span>
+              <span class="model-pill" style="background:#fff;font-weight:650">gpt-6.2-sol</span>
+            </div>
+            <button class="btn btn-sm btn-tint" onclick="saveToast('正在验证 gpt-6.2-sol 能否正常回复… 测试通过！')">⚡ 测试模型</button>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <div class="field-label-row"><label>默认模型</label></div>
+              <input class="text-input" value="gpt-6.2-sol" readonly />
+            </div>
+            <div>
+              <div class="field-label-row"><label>推理强度</label></div>
+              <input class="text-input" value="中等（默认）" readonly />
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+  const models = [
+    { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', vision: true, reasoning: true, open: false },
+    { id: 'claude-opus-4-5', name: 'Claude Opus 4.5', vision: true, reasoning: true, open: false },
+    { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', vision: true, reasoning: false, open: false },
+    { id: 'gpt-6-luna', name: '', vision: false, reasoning: true, open: false },
+    { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', vision: false, reasoning: false, open: false },
+  ];
+
+  function renderModels() {
+    const box = document.getElementById('compact-models-container');
+    document.getElementById('model-count-badge').textContent = `${models.length} 个已启用`;
+    box.innerHTML = models.map((m, idx) => `
+      <div class="compact-model-row">
+        <div class="compact-model-summary">
+          <div class="compact-model-main">
+            <span class="compact-model-name">${m.name || m.id || '新模型（待填写 ID）'}</span>
+            ${m.name && m.id ? `<span class="compact-model-id">${m.id}</span>` : ''}
+            ${m.vision ? `<span class="cap-mini-tag">图片输入</span>` : ''}
+            ${m.reasoning ? `<span class="cap-mini-tag">思考档位</span>` : ''}
+          </div>
+          <div class="compact-model-actions">
+            <button class="btn btn-sm ${m.open ? 'btn-tint' : ''}" type="button" onclick="toggleModel(${idx})">${m.open ? '收起 ▴' : '调参 ▾'}</button>
+            <button class="btn btn-sm btn-ghost-danger" type="button" onclick="removeModel(${idx})" aria-label="移除">×</button>
+          </div>
+        </div>
+        ${m.open ? `
+          <div class="compact-model-drawer">
+            <div class="form-grid-2 field-block">
+              <div>
+                <div class="field-label-row"><label>模型 ID *</label></div>
+                <input class="text-input" value="${m.id}" oninput="models[${idx}].id=this.value" placeholder="例如 claude-sonnet-4-5" />
+              </div>
+              <div>
+                <div class="field-label-row"><label>界面显示名称（可选）</label></div>
+                <input class="text-input" value="${m.name}" oninput="models[${idx}].name=this.value" placeholder="留空则直接展示模型 ID" />
+              </div>
+            </div>
+            <div class="form-grid-2" style="align-items:center">
+              <label style="font-size:13px;display:inline-flex;align-items:center;gap:7px">
+                <input type="checkbox" ${m.vision ? 'checked' : ''} onchange="models[${idx}].vision=this.checked;renderModels()" /> 支持图片输入
+              </label>
+              <label style="font-size:13px;display:inline-flex;align-items:center;gap:7px">
+                <input type="checkbox" ${m.reasoning ? 'checked' : ''} onchange="models[${idx}].reasoning=this.checked;renderModels()" /> 启用自定义推理等级
+              </label>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `).join('');
+  }
+
+  function toggleModel(idx) {
+    models[idx].open = !models[idx].open;
+    renderModels();
+    saveToast(models[idx].open ? `已展开第 ${idx + 1} 个模型的详细参数` : '已收拢为紧凑单行');
+  }
+
+  function removeModel(idx) {
+    models.splice(idx, 1);
+    renderModels();
+    saveToast('已从草稿移除该模型');
+  }
+
+  function addModelRow() {
+    models.push({ id: '', name: '', vision: false, reasoning: false, open: true });
+    renderModels();
+    saveToast('已新增空白模型行并自动展开填写');
+  }
+
+  function switchScene(id) {
+    for (const key of ['models-edit', 'models-list', 'team-account', 'agent-config']) {
+      document.getElementById('scene-' + key).style.display = key === id ? 'block' : 'none';
+    }
+    const buttons = document.querySelectorAll('.proto-scene-btn');
+    const order = ['models-edit', 'models-list', 'team-account', 'agent-config'];
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(order[i] === id)));
+    document.getElementById('settings-sidebar').style.display = id === 'agent-config' ? 'none' : 'flex';
+  }
+
+  function toggleHighlights() {
+    const on = document.body.classList.toggle('show-changes');
+    const btn = document.getElementById('toggle-hl');
+    btn.setAttribute('aria-pressed', String(on));
+    btn.textContent = '标出本次新增：' + (on ? '开' : '关');
+  }
+
+  function onTeamNameInput(val) {
+    const dirty = val.trim() !== "Test User's Crew" && val.trim().length > 0;
+    const btn = document.getElementById('team-save-btn');
+    btn.disabled = !dirty;
+    btn.className = dirty ? 'btn btn-butter' : 'btn';
+    btn.textContent = dirty ? '保存' : '已保存';
+  }
+
+  function saveTeamName() {
+    const btn = document.getElementById('team-save-btn');
+    btn.disabled = true;
+    btn.className = 'btn';
+    btn.textContent = '已保存';
+    saveToast('团队名称已更新');
+  }
+
+  function togglePublicApply(el) {
+    const next = el.getAttribute('aria-checked') !== 'true';
+    el.setAttribute('aria-checked', String(next));
+    saveToast(next ? '已开启公开申请加入' : '已关闭公开申请加入');
+  }
+
+  function saveToast(msg) {
+    document.getElementById('proto-feedback').textContent = '交互反馈：' + msg;
+  }
+
+  renderModels();
+</script>
+</body>
+</html>

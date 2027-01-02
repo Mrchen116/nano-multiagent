@@ -9,6 +9,8 @@ import { DesktopSidebarHostPanel } from "./desktop-sidebar-host-panel";
 let capturedOnEvent: ((ev: DesktopSidebarEvent) => void) | null = null;
 const wsStartSpy = vi.fn();
 const wsStopSpy = vi.fn();
+const wsSendBoundsSpy = vi.fn();
+const wsClearCachedBoundsSpy = vi.fn();
 let mockWorkspaceLayout: {
   isDesktopFourPane: boolean;
   isDraggingResize: boolean;
@@ -52,8 +54,12 @@ vi.mock("../../../desktop/desktop-sidebar-stream", () => ({
       wsStopSpy();
     }
     sendSidebarFocus() {}
-    sendBounds() {}
-    clearCachedBounds() {}
+    sendBounds(...args: unknown[]) {
+      wsSendBoundsSpy(...args);
+    }
+    clearCachedBounds(...args: unknown[]) {
+      wsClearCachedBoundsSpy(...args);
+    }
   },
 }));
 
@@ -81,6 +87,8 @@ describe("DesktopSidebarHostPanel sub-WebView shortcut forwarding", () => {
     capturedOnEvent = null;
     wsStartSpy.mockClear();
     wsStopSpy.mockClear();
+    wsSendBoundsSpy.mockClear();
+    wsClearCachedBoundsSpy.mockClear();
     enableDesktopBoot();
     useAuthStore.setState({
       accessToken: "test-token",
@@ -364,5 +372,53 @@ describe("DesktopSidebarHostPanel sub-WebView shortcut forwarding", () => {
       });
     });
     expect(latestRuntimeState).toBe("live");
+  });
+
+  it("passes the connected sidebar events client to browser views and syncs child WebView bounds", async () => {
+    // jsdom reports zero-size rects; give the sidebar viewport a laid-out rect to measure.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "sidebar-browser-viewport"
+          ? new DOMRect(800, 60, 460, 700)
+          : new DOMRect(0, 0, 0, 0);
+      });
+    try {
+      function Opener() {
+        const ws = useArtifactWorkspace();
+        return (
+          <button
+            type="button"
+            data-testid="open-browser-btn"
+            onClick={() => ws.openBrowserTab("https://bounds.example.test/")}
+          >
+            open
+          </button>
+        );
+      }
+
+      const { getByTestId } = render(
+        <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+          <Opener />
+          <DesktopSidebarHostPanel asDrawer={false} availableRowWidth={1440} />
+        </ArtifactWorkspaceProvider>,
+      );
+
+      act(() => {
+        getByTestId("open-browser-btn").click();
+      });
+
+      // The events client is created in an effect after mount; its bounds sync only works
+      // once the host passes it to SidebarBrowserView through state (not a stale ref).
+      await waitFor(() => expect(wsSendBoundsSpy).toHaveBeenCalled());
+      expect(wsSendBoundsSpy.mock.calls[0]?.[1]).toMatchObject({
+        x: 800,
+        y: 60,
+        width: 460,
+        height: 700,
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

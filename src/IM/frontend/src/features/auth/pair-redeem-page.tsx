@@ -418,12 +418,12 @@ export function PairRedeemPage() {
             style={{
               padding: "20px 16px",
               borderRadius: 14,
-              border: "1.5px solid rgba(91, 77, 245, 0.25)",
-              background: "rgba(91, 77, 245, 0.05)",
+              border: "1px solid var(--im-tint-border)",
+              background: "var(--im-tint)",
               textAlign: "center",
               fontSize: 14,
               fontWeight: 600,
-              color: "#3b30a8",
+              color: "var(--im-text)",
             }}
           >
             {activePhase === "binding_node"
@@ -543,7 +543,7 @@ export function PairRedeemPage() {
             <a
               href={iosDeepLink}
               data-testid="pair-open-ios-app"
-              style={{ fontSize: 13, fontWeight: 600, color: "#5b4df5", textDecoration: "none" }}
+              style={{ fontSize: 13, fontWeight: 600, color: "var(--im-action)", textDecoration: "underline", textUnderlineOffset: 3 }}
             >
               {text("已在 iPhone 安装 Crewden？点此在 App 中打开 ↗", "Have Crewden on iPhone? Open in the iOS app ↗")}
             </a>

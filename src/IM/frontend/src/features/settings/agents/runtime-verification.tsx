@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
+import { humanizeModelLabel } from "../models/humanize-model-label";
 import { cliRuntimeLabel } from "./agent-model-field";
 import { AgentConfigRequestError, verifyRuntime, type MainAgentRuntime, type RuntimeVerification, type WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 
@@ -19,13 +20,58 @@ type Status =
 
 const text = (zh: string, en: string) => getCurrentLanguage() === "zh" ? zh : en;
 
-export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
+export function runtimeSummaryParts(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
   const runtime = candidate.main_runtime ?? "dsh";
   const entry = entries.find(item => item.runtime === runtime);
   const engine = runtime === "dsh" ? text("内置 API", "Built-in API") : cliRuntimeLabel(runtime, entry);
   const model = candidate.default_model || (runtime === "dsh" ? platformDefault : entry?.default_model);
-  const modelName = entry?.models?.find(item => item.id === model)?.display_name || model;
-  return engine + " · " + (modelName || text("默认模型", "Default model"));
+  const explicitDisplay = entry?.models?.find(item => item.id === model)?.display_name;
+  const modelName = humanizeModelLabel(explicitDisplay || model) || text("默认模型", "Default model");
+  return { engine, modelName };
+}
+
+export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
+  const { engine, modelName } = runtimeSummaryParts(candidate, entries, platformDefault);
+  return engine + " · " + modelName;
+}
+
+export function AgentRuntimeSummaryBar({
+  candidate,
+  entries,
+  platformDefault,
+  showTestButton,
+  testDisabled,
+  onStartTest,
+  zh,
+}: {
+  candidate: Candidate;
+  entries?: readonly WorkerRuntimeCatalogItem[];
+  platformDefault?: string | null;
+  showTestButton: boolean;
+  testDisabled: boolean;
+  onStartTest: () => void;
+  zh: boolean;
+}) {
+  const { engine, modelName } = runtimeSummaryParts(candidate, entries, platformDefault);
+  return (
+    <div className="im-agent-runtime-bar" data-testid="agent-runtime-summary-bar">
+      <div className="im-agent-runtime-meta">
+        <span>{zh ? "当前配置" : "Current"}</span>
+        <span className="im-agent-runtime-engine-pill">{engine}</span>
+        <span className="im-agent-runtime-model-pill">{modelName}</span>
+      </div>
+      {showTestButton && (
+        <button
+          type="button"
+          className="im-agent-share-btn"
+          disabled={testDisabled}
+          onClick={onStartTest}
+        >
+          {zh ? "测试模型" : "Test model"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** Return a specific runtime/verification recovery reason when the code is known; otherwise null. */
@@ -140,7 +186,7 @@ export function RuntimeFeedback({check, intent, target, current}: {
       {intent === "switch" && text("通过后可能中断当前处理。", " This may interrupt work in progress.")}</>}
     {status?.phase === "passed" && <>{text("模型测试通过。", "Model test passed. ")}<strong>{target}</strong></>}
     {status?.phase === "checking" && <>{text("正在验证 ", "Checking ")}<strong>{target}</strong>…
-      <button type="button" className="ml-2 text-[var(--im-accent)] hover:underline" onClick={cancel}>{text("取消验证","Cancel verification")}</button></>}
+      <button type="button" className="ml-2 text-[var(--im-action)] hover:underline" onClick={cancel}>{text("取消验证","Cancel verification")}</button></>}
     {status?.phase === "applying" && <>{status.skipped ? text("未验证，","Unverified. ") : text("已验证，","Verified. ")}{action} {target}</>}
     {status?.phase === "failed" && <>
       <strong className="text-red-700">{target} · {status.message}</strong> {unchanged}
@@ -150,7 +196,7 @@ export function RuntimeFeedback({check, intent, target, current}: {
         <button type="button" className="ml-2 underline" onClick={status.proceed}>
           {creating ? text("仍然创建","Create anyway") : text("仍然切换","Switch anyway")}
         </button>
-        <button type="button" className="ml-2 text-[var(--im-accent)]" onClick={cancel}>{text("取消","Cancel")}</button>
+        <button type="button" className="ml-2 text-[var(--im-action)]" onClick={cancel}>{text("取消","Cancel")}</button>
       </div>}
     </>}
   </div>;

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
@@ -19,6 +21,7 @@ export function AttachmentCapacityPanel() {
     retry: false,
     queryFn: () => sendImJson(mediaHttp.capacity.request({})),
   });
+  const [membersOpen, setMembersOpen] = useState(true);
   const usage = query.data?.service;
   const occupied = usage ? usage.used_bytes + usage.reserved_bytes : 0;
   const remaining = usage ? Math.max(0, usage.limit_bytes - occupied) : 0;
@@ -118,48 +121,58 @@ export function AttachmentCapacityPanel() {
               {t("settings.capacity.fullHint")}
             </p>
           )}
-          <details className="settings-details">
-            <summary>
-              {t("settings.capacity.members", {
-                count: query.data!.owners.length,
-              })}
-            </summary>
-            <p className="settings-field-hint">
-              {t("settings.capacity.visibility")}
-            </p>
-            {query.data!.owners.length === 0 ? (
-              <p className="settings-muted">{t("settings.capacity.empty")}</p>
-            ) : (
-              query.data!.owners.map((owner) => (
-                <div
-                  className="settings-row settings-owner"
-                  key={owner.owner_id}
-                >
-                  <div>
-                    <h3>
-                      {owner.display_name || owner.username || owner.owner_id}
-                    </h3>
-                    {owner.username && <p>@{owner.username}</p>}
-                    <p>
-                      {t("company.used")} {size(owner.used_bytes)} ·{" "}
-                      {t("company.reserved")}{" "}
-                      {size(owner.reserved_bytes)} ·{" "}
-                      {t("company.limit")} {size(owner.limit_bytes)}
-                    </p>
-                  </div>
-                  <span
-                    className={`settings-badge ${owner.full ? "warning" : ""}`}
+          <div className="settings-disclosure">
+            <button
+              type="button"
+              className="settings-disclosure-btn"
+              aria-expanded={membersOpen}
+              onClick={() => setMembersOpen((v) => !v)}
+            >
+              <span>
+                {t("settings.capacity.members", {
+                  count: query.data!.owners.length,
+                })}
+              </span>
+              <ChevronDown size={15} className={membersOpen ? "is-open" : ""} aria-hidden="true" />
+            </button>
+            <div className="settings-disclosure-body" hidden={!membersOpen}>
+              <p className="settings-field-hint">
+                {t("settings.capacity.visibility")}
+              </p>
+              {query.data!.owners.length === 0 ? (
+                <p className="settings-muted">{t("settings.capacity.empty")}</p>
+              ) : (
+                query.data!.owners.map((owner) => (
+                  <div
+                    className="settings-row settings-owner"
+                    key={owner.owner_id}
                   >
-                    {t(
-                      owner.full
-                        ? "company.full"
-                        : "settings.capacity.available",
-                    )}
-                  </span>
-                </div>
-              ))
-            )}
-          </details>
+                    <div>
+                      <h3>
+                        {owner.display_name || owner.username || owner.owner_id}
+                      </h3>
+                      {owner.username && <p>@{owner.username}</p>}
+                      <p>
+                        {t("company.used")} {size(owner.used_bytes)} ·{" "}
+                        {t("company.reserved")}{" "}
+                        {size(owner.reserved_bytes)} ·{" "}
+                        {t("company.limit")} {size(owner.limit_bytes)}
+                      </p>
+                    </div>
+                    <span
+                      className={`settings-badge ${owner.full ? "warning" : ""}`}
+                    >
+                      {t(
+                        owner.full
+                          ? "company.full"
+                          : "settings.capacity.available",
+                      )}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </>
       )}
     </section>

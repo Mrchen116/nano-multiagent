@@ -21,7 +21,7 @@ description: "Official preset ecosystem directory (zero pre-install): Feishu/Lar
 
 ## 三层隔离安装落点（必须遵守）
 
-运行时上下文已向当前根主 Agent 提供两个路径（若缺失，以默认 `~/.nanoassistant/agents/<agentId>/skills` 与 `~/.nanoassistant/tools` 为准）：
+使用当前根主 Agent 上下文提供的两个路径。若缺失，先核实当前连接的节点数据根和 Agent 身份，再决定安装位置，禁止猜测路径或复用另一团队的目录。
 - **Agent private skills directory**（`<agentSkillsDir>`）：**第三方配套 Skill 文档**必须落在此目录，按当前 Agent 隔离（当前 Agent 及其派出的后台 Worker 自动继承，同机其他 Agent 零污染，**绝不写入用户的 Git 工作目录**，也**不污染/删除用户既有全局 `~/.agents/skills/`**；删除本 Agent 时随 Agent Home 自动清理）。
 - **Shared ecosystem tools directory**（`<sharedToolsDir>`）或系统 PATH：**CLI 二进制与官方工具仓库**装在此处跨 Agent 共享复用，不再直接克隆到 `$HOME` 根目录。
 - **凭据与登录态**：一律使用 `external_credential` 宿主隔离密文区或官方 CLI 受保护配置目录（`0600`），**严禁落入工作目录或要求用户在聊天正文发送明文 Key**。

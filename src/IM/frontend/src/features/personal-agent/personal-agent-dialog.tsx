@@ -1,4 +1,4 @@
-import { ExecutionModeField, type ExecutionMode } from "../settings/agents/execution-mode-field";
+import { ExecutionModeField, superWorkerRequirement, type ExecutionMode } from "../settings/agents/execution-mode-field";
 import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
 import type { RuntimeVerification } from "../settings/agents/im-agent-config-api";
 import { useAssistantModel } from './assistant-model';
@@ -60,7 +60,8 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   const create = useMutation({onSettled:()=>check.cancel(),mutationFn:(runtime_verification:RuntimeVerification)=>createPersonalAgent({runtime_verification,request_key:createKey.current,node_id:resolvedNodeId,
     ...candidate,execution_mode:executionMode,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
   const recover = useMutation({mutationFn:()=>createPersonalAgent({request_key:state.creation!.request_key,node_id:state.binding!.node_id,display_name:state.binding!.display_name,collaboration_scope:state.creation?.collaboration_scope ?? state.binding?.collaboration_scope}),onSuccess:finish,onError:refresh});
-  const engineUnavailable = ((create.error ?? recover.error) as {code?:string} | null)?.code === 'main_runtime_unavailable';
+  const errorCode = ((create.error ?? recover.error) as {code?:string} | null)?.code;
+  const engineUnavailable = errorCode === 'main_runtime_unavailable';
   const engineHelp = <p className="pa-error" role="alert">
     {text('所选电脑没有可用引擎。请先登录本机引擎或', 'No engine is available on this computer. Sign in to a local engine or ')}
     <Link to="/settings/models" onClick={onClose}>{text('连接模型服务', 'connect a model service')}</Link>
@@ -73,7 +74,10 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={resolvedNodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
       {api.model && <label>{text('模型','Model')}<span>{api.field}</span></label>}
-      <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={create.isPending}/>
+      <ExecutionModeField quickSetup value={executionMode} onChange={mode => {
+        if (errorCode === 'invalid_worker_policy') create.reset();
+        setExecutionMode(mode);
+      }} disabled={create.isPending}/>
       {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>
@@ -95,7 +99,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       </p>}
       {ready && !create.isError && <RuntimeFeedback check={check} intent="create" target={runtimeLabel(candidate,setup.data?.main_runtimes)}/>}
       {recover.isError && !engineUnavailable && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作节点在线，再重新创建。','Setup failed. Check that your node is online, then create your assistant again.')}</p>}
-      {engineUnavailable || (online && setup.isSuccess && !probingEngines && !runtime) ? engineHelp : create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
+      {engineUnavailable || (online && setup.isSuccess && !probingEngines && !runtime) ? engineHelp : create.isError && <p className="pa-error" role="alert">{errorCode === 'invalid_worker_policy' ? superWorkerRequirement(zh) : text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
       <footer><Dialog.Close className="pa-secondary" type="button">{text('稍后','Later')}</Dialog.Close><button className="im-btn im-btn-primary" disabled={!name.trim()||!ready||check.busy||create.isPending}>{create.isPending?text('正在创建…','Creating…'):text('创建个人助手','Create personal assistant')}</button></footer>
     </form> : <>
       {state.binding.status!=='active'&&<p role="status">{text('助手尚未准备完成，创建信息已保留。','Your assistant is not ready; its setup is saved.')}</p>}

@@ -28,6 +28,6 @@ Host entry files export `apply(ctx, config)` with optional `inject` and `Config`
 
 Keep user source and business data when disabling or removing a bundle. Installation does not grant permission for its future business actions.
 
-## Nano configuration difference
+## Crewden configuration difference
 
-Nano's workspace overlay is the `cordis.patch.yml` under the `profileDir` returned by `list_bundles`. Read it first and only override the installed bundle's existing row; keep other fields. Do not add a separate duplicate, edit the managed package manifest/runtime files, or change the node's Host profile. Services shared by provider and consumer use one isolated Cordis group. Persist business data in an explicit workspace directory, not in package installation files.
+The current Agent's plugin overlay is the `cordis.patch.yml` under the `profileDir` returned by `list_bundles`. Read it first and only override the installed bundle's existing row; keep other fields. Do not add a separate duplicate, edit the managed package manifest/runtime files, or change the node's Host profile. Services shared by provider and consumer use one isolated Cordis group. Persist business data in an explicit workspace directory, not in package installation files.

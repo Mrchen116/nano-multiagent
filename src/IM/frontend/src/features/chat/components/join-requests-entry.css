@@ -1,15 +1,15 @@
 .join-req-entry { flex-shrink:0; margin:0 8px 8px; }
-.join-req-btn { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:8px 10px 8px 8px; border:1px solid var(--im-accent-border); border-radius:10px; background:var(--im-accent-soft); color:var(--im-text); text-align:left; cursor:pointer; }
+.join-req-btn { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:8px 10px 8px 8px; border:1px solid var(--im-tint-border); border-radius:10px; background:var(--im-tint); color:var(--im-text); text-align:left; cursor:pointer; }
 .join-req-btn:hover,.join-req-btn[data-state="open"] { background:var(--im-hover); }
-.join-req-btn:focus-visible { outline:2px solid var(--im-accent); outline-offset:2px; }
-.join-req-icon { display:grid; place-items:center; width:28px; height:28px; flex:none; border-radius:8px; background:var(--im-surface); color:var(--im-accent); }
+.join-req-btn:focus-visible { outline:2px solid var(--im-action); outline-offset:2px; }
+.join-req-icon { display:grid; place-items:center; width:28px; height:28px; flex:none; border-radius:8px; background:var(--im-surface); color:var(--im-action); }
 .join-req-label { flex:1; min-width:0; font-size:13px; font-weight:600; overflow-wrap:anywhere; }
-.join-req-count { flex:none; display:inline-flex; justify-content:center; align-items:center; min-width:20px; height:20px; padding:0 6px; border-radius:99px; background:var(--im-accent); color:white; font-size:11px; font-weight:700; }
+.join-req-count { flex:none; display:inline-flex; justify-content:center; align-items:center; min-width:20px; height:20px; padding:0 6px; border-radius:99px; background:var(--im-action); color:white; font-size:11px; font-weight:700; }
 .join-req-scrim { position:fixed; inset:0; z-index:60; background:transparent; }
 .join-req-panel { box-sizing:border-box; position:fixed; z-index:61; display:flex; flex-direction:column; width:380px; max-width:calc(100vw - 32px); max-height:min(520px,calc(100dvh - 32px)); background:var(--im-surface); border:1px solid var(--im-border); border-radius:14px; box-shadow:var(--im-shadow-strong); overflow:hidden; }
 .join-req-panel-head { display:flex; align-items:center; gap:8px; padding:14px 12px 10px 16px; }
 .join-req-panel-head h2 { margin:0; font-size:15px; font-weight:650; }
-.join-req-panel-head .join-req-count { background:var(--im-accent-soft); color:var(--im-accent); }
+.join-req-panel-head .join-req-count { background:var(--im-tint); color:var(--im-action); }
 .join-req-close { margin-left:auto; display:grid; place-items:center; width:32px; height:32px; border:0; border-radius:8px; background:transparent; color:var(--im-text-muted); cursor:pointer; }
 .join-req-close:hover { background:var(--im-hover); }
 .join-req-sub { margin:0 16px 8px; font-size:12px; line-height:1.5; color:var(--im-text-muted); }
@@ -24,13 +24,13 @@
 .join-req-actions button:disabled { opacity:.55; cursor:wait; }
 .join-req-reject { background:transparent; color:var(--im-text-muted); }
 .join-req-reject:hover { background:var(--im-danger-soft); color:var(--im-danger); }
-.join-req-approve { background:var(--im-accent); color:white; }
+.join-req-approve { background:var(--im-action); color:white; }
 .join-req-approve:hover { filter:brightness(.95); }
 .join-req-error { margin:4px 16px 8px; color:var(--im-danger); font-size:13px; }
 .join-req-empty { padding:18px 16px; text-align:center; font-size:13px; color:var(--im-text-muted); }
-.join-req-more { align-self:center; border:0; background:none; color:var(--im-accent); padding:10px; cursor:pointer; }
+.join-req-more { align-self:center; border:0; background:none; color:var(--im-action); padding:10px; cursor:pointer; }
 .join-req-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px 12px; border-top:1px solid var(--im-border); font-size:12px; color:var(--im-text-muted); }
-.join-req-foot a { color:var(--im-accent); white-space:nowrap; }
+.join-req-foot a { color:var(--im-action); white-space:nowrap; text-decoration: underline; text-underline-offset: 3px; }
 .join-req-grab { display:none; }
 @media (max-width:767px) {
   .join-req-entry { margin:0 12px 8px; }

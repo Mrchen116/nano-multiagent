@@ -21,13 +21,14 @@ afterEach(() => {
 function makeSource(overrides: Partial<ManagedEventSourceItem> = {}): ManagedEventSourceItem {
   return {
     source_id: 'es-1',
+    node_id: 'node-1',
     agent_id: 'agent-1',
     source_type: 'local_plugin',
     display_name: 'GitHub Watcher',
     enabled: true,
     source_revision: 1,
     secret_revision: 0,
-    config: { runtime: 'node', entry_filename: 'poll.mjs', poll_interval_seconds: 60 },
+    config: { runtime: 'node', entry_filename: 'poll.mjs', artifact_ref: 'stage:stg_1', artifact_digest: 'a'.repeat(64), poll_interval_seconds: 60 },
     secret_envelope: null,
     ...overrides,
   };
@@ -78,44 +79,46 @@ describe('EventSourceIncidentStore & ManagedEventSources storm protection', () =
       onError: () => {},
     });
 
-    await managed.reconcile(makeManifest([makeSource()]));
-    expect(failures).toHaveLength(0);
+    try {
+      await managed.reconcile(makeManifest([makeSource()]));
+      expect(failures).toHaveLength(0);
 
-    // Go offline for 90 minutes and alternate 44 transient errors.
-    online = false;
-    const codes = ['ETIMEDOUT', 'ECONNRESET', 'HTTP_503', 'HTTP_429'];
-    for (let i = 0; i < 44; i++) {
-      nowMs += 2 * 60_000;
-      cb.status({
-        state: 'error',
-        code: codes[i % codes.length],
-        message: `transient network blip #${i}`,
-        transient: true,
-        nextProbeAt: new Date(nowMs + 60_000).toISOString(),
-      });
+      // Go offline for 90 minutes and alternate 44 transient errors.
+      online = false;
+      const codes = ['ETIMEDOUT', 'ECONNRESET', 'HTTP_503', 'HTTP_429'];
+      for (let i = 0; i < 44; i++) {
+        nowMs += 2 * 60_000;
+        cb.status({
+          state: 'error',
+          code: codes[i % codes.length],
+          message: `transient network blip #${i}`,
+          transient: true,
+          nextProbeAt: new Date(nowMs + 60_000).toISOString(),
+        });
+      }
+      expect(failures).toHaveLength(0);
+      expect(managed.pendingFailureAlerts('agent-1')).toHaveLength(0);
+      const view = managed.listAgentSources('agent-1')[0]!;
+      expect(view.health_phase).toBe('reconnecting');
+
+      // Come back online + sleep wake grace (60s): still 0 wakes on immediate post-wake error.
+      online = true;
+      managed.noteHostWake();
+      nowMs += 30_000;
+      cb.status({ state: 'error', code: 'EAI_AGAIN', message: 'dns warming up', transient: true });
+      expect(failures).toHaveLength(0);
+
+      // Two consecutive real successes restore healthy (1 heartbeat does NOT restore).
+      nowMs += 60_000;
+      cb.status({ state: 'running', checkSucceeded: false });
+      expect(managed.listAgentSources('agent-1')[0]!.health_phase).toBe('reconnecting');
+      cb.status({ state: 'running', checkSucceeded: true, coveredThrough: new Date(nowMs).toISOString() });
+      cb.status({ state: 'running', checkSucceeded: true, coveredThrough: new Date(nowMs + 60_000).toISOString() });
+      expect(managed.listAgentSources('agent-1')[0]!.health_phase).toBe('healthy');
+      expect(failures).toHaveLength(0);
+    } finally {
+      await managed.stop();
     }
-    expect(failures).toHaveLength(0);
-    expect(managed.pendingFailureAlerts('agent-1')).toHaveLength(0);
-    const view = managed.listAgentSources('agent-1')[0]!;
-    expect(view.health_phase).toBe('reconnecting');
-
-    // Come back online + sleep wake grace (60s): still 0 wakes on immediate post-wake error.
-    online = true;
-    managed.noteHostWake();
-    nowMs += 30_000;
-    cb.status({ state: 'error', code: 'EAI_AGAIN', message: 'dns warming up', transient: true });
-    expect(failures).toHaveLength(0);
-
-    // Two consecutive real successes restore healthy (1 heartbeat does NOT restore).
-    nowMs += 60_000;
-    cb.status({ state: 'running', checkSucceeded: false });
-    expect(managed.listAgentSources('agent-1')[0]!.health_phase).toBe('reconnecting');
-    cb.status({ state: 'running', checkSucceeded: true, coveredThrough: new Date(nowMs).toISOString() });
-    cb.status({ state: 'running', checkSucceeded: true, coveredThrough: new Date(nowMs + 60_000).toISOString() });
-    expect(managed.listAgentSources('agent-1')[0]!.health_phase).toBe('healthy');
-    expect(failures).toHaveLength(0);
-
-    await managed.stop();
   });
 
   it('triggers 1x rollback on broken revision, circuit-breaks, emits max 1 wake/incident, and emits muted fallback + recovery card', async () => {
@@ -157,50 +160,52 @@ describe('EventSourceIncidentStore & ManagedEventSources storm protection', () =
       onError: () => {},
     });
 
-    // Rev 1 succeeds twice -> recorded as last approved good version.
-    await managed.reconcile(makeManifest([makeSource({ source_revision: 1, config: { version: 'v1' } })], 1));
-    cb.status({ state: 'running', checkSucceeded: true });
-    nowMs += 60_000;
-    cb.status({ state: 'running', checkSucceeded: true });
+    try {
+      // Rev 1 succeeds twice -> recorded as last approved good version.
+      await managed.reconcile(makeManifest([makeSource({ source_revision: 1, config: { command: 'node', args: ['v1.mjs'], summary_note: 'v1' } })], 1));
+      cb.status({ state: 'running', checkSucceeded: true });
+      nowMs += 60_000;
+      cb.status({ state: 'running', checkSucceeded: true });
 
-    // Rev 2 fails deterministically -> host tries 1x auto-rollback to v1.
-    await managed.reconcile(makeManifest([makeSource({ source_revision: 2, config: { version: 'v2-bad' } })], 2));
-    nowMs += 60_000;
-    cb.status({ state: 'error', code: 'syntax_error', message: 'SyntaxError in v2', deterministic: true });
-    await new Promise(r => setTimeout(r, 25));
-    expect(startedConfigs.map(c => c.version)).toEqual(['v1', 'v2-bad', 'v1']);
-    expect(failures).toHaveLength(0);
+      // Rev 2 fails deterministically -> host tries 1x auto-rollback to v1.
+      await managed.reconcile(makeManifest([makeSource({ source_revision: 2, config: { command: 'node', args: ['v2-bad.mjs'], summary_note: 'v2-bad' } })], 2));
+      nowMs += 60_000;
+      cb.status({ state: 'error', code: 'syntax_error', message: 'SyntaxError in v2', deterministic: true });
+      await new Promise(r => setTimeout(r, 25));
+      expect(startedConfigs.map(c => c.summary_note)).toEqual(['v1', 'v2-bad', 'v1']);
+      expect(failures).toHaveLength(0);
 
-    // If rollback also crashes -> circuit-breaks and emits EXACTLY 1 failure wake for the incident.
-    nowMs += 60_000;
-    cb.status({ state: 'error', code: 'upstream_schema_drift', message: 'cannot parse', deterministic: true });
-    cb.status({ state: 'error', code: 'upstream_schema_drift', message: 'still broken', deterministic: true });
-    expect(pausedCount).toBeGreaterThanOrEqual(1);
-    expect(failures).toHaveLength(1);
-    const incId = failures[0]!.incident_id;
-    expect(incId).toBeTruthy();
+      // If rollback also crashes -> circuit-breaks and emits EXACTLY 1 failure wake for the incident.
+      nowMs += 60_000;
+      cb.status({ state: 'error', code: 'upstream_schema_drift', message: 'cannot parse', deterministic: true });
+      cb.status({ state: 'error', code: 'upstream_schema_drift', message: 'still broken', deterministic: true });
+      expect(pausedCount).toBeGreaterThanOrEqual(1);
+      expect(failures).toHaveLength(1);
+      const incId = failures[0]!.incident_id;
+      expect(incId).toBeTruthy();
 
-    // LLM unavailable > 5m -> emits 1 muted fallback service card (deduped).
-    managed.recordLlmUnavailable('agent-1');
-    nowMs += 6 * 60_000;
-    managed.recordLlmUnavailable('agent-1');
-    await managed.flush();
-    expect(serviceCards).toHaveLength(1);
-    expect(['llm_unavailable', 'script_crashed']).toContain(serviceCards[0]!.reason_code);
-    expect(serviceCards[0]!.incident_id).toBe(incId);
+      // LLM unavailable > 5m -> emits 1 muted fallback service card (deduped).
+      managed.recordLlmUnavailable('agent-1');
+      nowMs += 6 * 60_000;
+      managed.recordLlmUnavailable('agent-1');
+      await managed.flush();
+      expect(serviceCards).toHaveLength(1);
+      expect(['llm_unavailable', 'script_crashed']).toContain(serviceCards[0]!.reason_code);
+      expect(serviceCards[0]!.incident_id).toBe(incId);
 
-    // Recovery revokes pending wake and updates service card in place with reason_code='recovered'.
-    nowMs += 60_000;
-    cb.status({ state: 'running', checkSucceeded: true });
-    nowMs += 60_000;
-    cb.status({ state: 'running', checkSucceeded: true });
-    await managed.flush();
-    expect(managed.pendingFailureAlerts('agent-1')).toHaveLength(0);
-    expect(serviceCards).toHaveLength(2);
-    expect(serviceCards[1]!.reason_code).toBe('recovered');
-    expect(serviceCards[1]!.incident_id).toBe(incId);
-
-    await managed.stop();
+      // Recovery revokes pending wake and updates service card in place with reason_code='recovered'.
+      nowMs += 60_000;
+      cb.status({ state: 'running', checkSucceeded: true });
+      nowMs += 60_000;
+      cb.status({ state: 'running', checkSucceeded: true });
+      await managed.flush();
+      expect(managed.pendingFailureAlerts('agent-1')).toHaveLength(0);
+      expect(serviceCards).toHaveLength(2);
+      expect(serviceCards[1]!.reason_code).toBe('recovered');
+      expect(serviceCards[1]!.incident_id).toBe(incId);
+    } finally {
+      await managed.stop();
+    }
   });
 
   it('commits poll batch + cursor atomically in single DB and enforces fair per-source / per-agent wake quotas', () => {

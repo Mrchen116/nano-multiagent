@@ -382,7 +382,6 @@ export function DesktopServerBar({
       <>
         <div className="desktop-server-bar" data-testid="desktop-server-bar">
           <div className="desktop-server-bar-info">
-            <span className="desktop-status-dot online" aria-hidden="true" />
             <span style={{ color: "var(--im-text-muted)" }}>
               {text("当前空间：", "Crew: ")}
             </span>
@@ -488,9 +487,6 @@ export function DesktopServerBar({
                   disabled={saving}
                   onClick={() => void switchToRemote(ws.im_origin)}
                 >
-                  <span
-                    className={`desktop-status-dot${ws.node_online ? " online" : ""}`}
-                  />
                   {ws.team_name || new URL(ws.im_origin).hostname}
                 </button>
               ))}
@@ -571,7 +567,6 @@ export function DesktopServerBar({
       <div className="desktop-server-bar-info">
         {normalizedTeamName ? (
           <>
-            <span className="desktop-status-dot online" aria-hidden="true" />
             <span style={{ color: "var(--im-text-muted)" }}>
               {text("当前空间：", "Crew: ")}
             </span>

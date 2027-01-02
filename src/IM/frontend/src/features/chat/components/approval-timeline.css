@@ -1,0 +1,81 @@
+.approval-run {
+  max-width: min(500px, calc(100% - 42px));
+  margin-inline-start: 42px;
+  min-width: 0;
+}
+.approval-run .chat-bubble {
+  margin: 0;
+  scroll-margin-block-start: 12px;
+}
+.approval-run .chat-bubble-avatar-spacer,
+.approval-run .chat-bubble-status { display: none; }
+.approval-run .chat-bubble--agent .chat-bubble-card {
+  display: flex;
+  align-items: flex-start;
+  background: transparent;
+  width: 100%;
+  padding: 0;
+  border-radius: 0;
+  line-height: 1.55;
+}
+.approval-run--group {
+  width: fit-content;
+  border-radius: 12px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+}
+.approval-run--group[data-open] { width: 100%; }
+.approval-run-head { border-radius: inherit; background: var(--im-surface); }
+.approval-run-sticky {
+  position: sticky;
+  top: -20px;
+  z-index: 2;
+}
+.approval-run-sticky ~ .chat-bubble { scroll-margin-block-start: 125px; }
+.approval-run-toggle, .approval-run-close {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  padding: 8px 11px;
+  min-height: 38px;
+  border: 0;
+  background: var(--im-surface-subtle, #fafafb);
+  color: var(--im-text-muted);
+  font-size: 13px;
+  line-height: 20px;
+  border-radius: 11px;
+  cursor: pointer;
+}
+.approval-run-toggle[aria-expanded="true"] { border-radius: 11px 11px 0 0; }
+.approval-run-toggle > svg { flex: none; }
+.approval-run-toggle > svg:first-child, .approval-run-toggle strong { color: var(--im-success-text); }
+.approval-run-toggle span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.approval-run-toggle strong { flex: none; font-weight: 600; }
+.approval-run-toggle svg:last-child { margin-inline-start: auto; }
+.approval-run-close {
+  border-top: 1px solid var(--im-border);
+  border-radius: 0 0 11px 11px;
+  justify-content: center;
+}
+.approval-run-toggle:hover, .approval-run-close:hover { background: var(--im-hover); }
+@media (max-width: 640px) {
+  .approval-run-toggle, .approval-run-close { min-height: 42px; font-size: 12px; gap: 5px; padding: 8px; }
+  .approval-run-sticky { top: -12px; }
+}
+
+/* The normal floating toolbar would cover the preceding approval's toggle. */
+.approval-actions {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 32px;
+  margin: 3px 2px;
+  color: var(--im-text-muted);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.approval-actions:hover { background: var(--im-hover); }
+@media (hover: hover) and (pointer: fine) {
+  .chat-bubble-card:not(:hover):not(:focus-within) .approval-actions { opacity: 0; }
+}

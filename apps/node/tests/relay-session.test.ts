@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RegistrationAck, WebRelayOptions } from '@nano/channels';
+import type { ChannelKey, RegistrationAck, WebRelayOptions } from '@nano/channels';
 import { createRelaySession } from '../src/relay-session.js';
 import { createRelayInbound } from '../src/relay-inbound.js';
 
@@ -43,7 +43,9 @@ function fixture(lan = false) {
   let healthListener: ((agentId: string, health: { state: 'healthy' | 'degraded' }) => void) | undefined;
   const offline = new Error('fixture reached the HTTP journal');
   const errors: unknown[] = [];
+  const channelKey: Pick<ChannelKey, 'secretPolicy'> = {};
   const session = createRelaySession({
+    channelKey,
     configuration: {
       value: {
         node: { node_id: 'n' },
@@ -259,7 +261,9 @@ it('defers initial runtime.start while updating() is held and resumes once recov
   const deferred: Array<() => Promise<void>> = [];
   const connected = vi.fn();
   const start = vi.fn(async () => {});
+  const channelKey: Pick<ChannelKey, 'secretPolicy'> = {};
   const session = createRelaySession({
+    channelKey,
     configuration: {
       value: { node: { node_id: 'n' }, im_service: { url: 'http://192.168.1.9:8020', lan_im_id: 'team' } },
     },
@@ -284,8 +288,9 @@ it('defers initial runtime.start while updating() is held and resumes once recov
     reportError: () => {},
   } as unknown as Parameters<typeof createRelaySession>[0]);
   try {
-    transport.registration = { agent_lifecycles: [] };
+    transport.registration = { agent_lifecycles: [], node_secret_policy: 'sealed-only' };
     await transport.options!.onState!('ready');
+    expect(channelKey.secretPolicy).toBe('sealed-only');
     expect(start).not.toHaveBeenCalled();
     expect(connected).not.toHaveBeenCalledWith(true);
     expect(deferred).toHaveLength(1);

@@ -262,10 +262,10 @@ pub(super) const SCRIPT: &str = r##"  const INIT = __CREWDEN_SEED_INIT__;
         document.getElementById("error-text").textContent = latestState.seedError;
         document.getElementById("log-path").textContent = "日志文件：" + (latestState.hostLogPath || "");
       } else {
-        heading.textContent = "正在准备运行环境…";
+        heading.textContent = "正在准备启动…";
         desc.textContent = currentMode === "remote"
-          ? "正在完成首次运行环境解压，完成后将自动前往团队服务器登录页。"
-          : "首次启动正在准备内置运行环境，无需打开命令行，完成后将自动进入本机工作区。";
+          ? "正在准备首次启动环境，完成后将自动前往团队服务器登录页。"
+          : "正在准备首次启动环境，完成后将自动进入本机工作区。";
         progress.style.display = "block";
         errBox.style.display = "none";
         actions.style.display = "none";

@@ -4,15 +4,13 @@ extension NanoTheme {
     /// Warm butter tint from `Assets.xcassets/Butter.colorset`, adapted for light and dark modes.
     static let butter = Color("Butter")
 }
-
 /// Stable soft character backdrop keyed to an assistant identity and selected portrait variant.
 func assistantPaper(_ id: String, _ selected: Int?) -> Color {
     let variant = selected.flatMap { (0..<24).contains($0) ? $0 : nil } ?? PortraitPreview.defaultVariant(for: id)
-    return [Color.purple, .mint, .blue, .orange, .pink, .yellow][variant % 6].opacity(0.12)
+    return variant % 6 == 0 ? NanoTheme.softAccent : [Color.mint, .mint, .blue, .orange, .pink, .yellow][variant % 6].opacity(0.12)
 }
 
 // MARK: - Page & Section Containers
-
 /// Compact scrollable page container replacing stock SwiftUI `Form` and `.insetGrouped` `List`.
 struct CrewdenFormPage<Content: View, Footer: View>: View {
     private let spacing: CGFloat
@@ -427,7 +425,7 @@ struct CrewdenToggleRow: View {
                 }
             }
         }
-        .tint(NanoTheme.accent)
+        .tint(NanoTheme.toggleOn)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -690,9 +688,7 @@ struct CrewdenLoadingCard: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(NanoTheme.accent)
+            ProgressView().controlSize(.small).tint(NanoTheme.accent)
             Text(title)
                 .font(.subheadline)
                 .foregroundStyle(NanoTheme.muted)
@@ -714,7 +710,7 @@ struct CrewdenLoadingCard: View {
 /// Unified button hierarchy giving every actionable control explicit shape, hierarchy, and press feedback.
 struct CrewdenButtonStyle: ButtonStyle {
     enum Variant {
-        case primary
+        case primary, hero
         case secondary
         case outline
         case destructive
@@ -759,8 +755,8 @@ struct CrewdenButtonStyle: ButtonStyle {
 
     private var foregroundColor: Color {
         switch variant {
-        case .primary: NanoTheme.surface
-        case .secondary, .compactChipAccent: NanoTheme.accent
+        case .primary, .hero: NanoTheme.heroForeground
+        case .secondary, .compactChipAccent: NanoTheme.ink
         case .outline, .compactChip: NanoTheme.ink
         case .destructive, .compactChipDestructive: .red
         }
@@ -768,18 +764,17 @@ struct CrewdenButtonStyle: ButtonStyle {
 
     private var backgroundColor: Color {
         switch variant {
-        case .primary: NanoTheme.accent
+        case .primary, .hero: NanoTheme.hero
         case .secondary, .compactChipAccent: NanoTheme.softAccent
-        case .outline: NanoTheme.surface
-        case .compactChip: NanoTheme.surface
+        case .outline, .compactChip: NanoTheme.surface
         case .destructive, .compactChipDestructive: Color.red.opacity(0.09)
         }
     }
 
     private var borderColor: Color? {
         switch variant {
-        case .primary: nil
-        case .secondary, .compactChipAccent: NanoTheme.accent.opacity(0.20)
+        case .primary, .hero: NanoTheme.heroForeground.opacity(0.18)
+        case .secondary, .compactChipAccent: NanoTheme.accent.opacity(0.16)
         case .outline, .compactChip: NanoTheme.border
         case .destructive, .compactChipDestructive: Color.red.opacity(0.28)
         }
@@ -789,6 +784,9 @@ struct CrewdenButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == CrewdenButtonStyle {
     static var crewdenPrimary: CrewdenButtonStyle { CrewdenButtonStyle(.primary) }
     static var crewdenPrimaryFull: CrewdenButtonStyle { CrewdenButtonStyle(.primary, fullWidth: true) }
+    /// Butter page-level entry; use for at most one action per screen (e.g. Agent home "Message").
+    static var crewdenHero: CrewdenButtonStyle { CrewdenButtonStyle(.hero) }
+    static var crewdenHeroFull: CrewdenButtonStyle { CrewdenButtonStyle(.hero, fullWidth: true) }
     static var crewdenSecondary: CrewdenButtonStyle { CrewdenButtonStyle(.secondary) }
     static var crewdenSecondaryFull: CrewdenButtonStyle { CrewdenButtonStyle(.secondary, fullWidth: true) }
     static var crewdenOutline: CrewdenButtonStyle { CrewdenButtonStyle(.outline) }

@@ -18,6 +18,7 @@ import { useDesktopAttentionReporter } from "../../desktop/use-desktop-unsaved-f
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { listConversations } from "../../features/chat/chat-api";
+import { useProjectedConversationsForOpenThread } from "../../features/chat/open-thread-unread-projection";
 import { useAuthStore } from "../../features/auth/auth-store";
 import { useLocalUnreadFeedback } from "../../features/notifications/local-unread-feedback";
 import { AgentConfigToastHost } from "../../features/settings/agents/agent-config-toast-host";
@@ -57,7 +58,8 @@ export function AppShell({ children }: PropsWithChildren) {
     staleTime: 10_000
   });
   const conversationsWithLocalUnread = useLocalUnreadFeedback(conversations ?? []);
-  const totalUnread = computeUnreadBadgeTotal(conversationsWithLocalUnread);
+  const projectedConversations = useProjectedConversationsForOpenThread(conversationsWithLocalUnread);
+  const totalUnread = computeUnreadBadgeTotal(projectedConversations);
 
   return (
     <div className={`im-shell${isMobileConversation ? " im-shell--conversation" : ""}`}>

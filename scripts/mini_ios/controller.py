@@ -1,6 +1,8 @@
 """Trusted polling side. Install outside all checkouts. Never execute job content."""
 
 import fcntl
+import tempfile
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -17,14 +19,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 if __package__:
-    from . import admission, failure_logs, release, release_worker, source_cache
+    from . import (
+        admission,
+        candidate,
+        ci_paths,
+        failure_logs,
+        release,
+        release_worker,
+        source_cache,
+    )
 else:
     # launchd uses python -I, so only add the trusted install directory.
     sys.path.insert(0, str(ROOT))
-    import admission, failure_logs, release, release_worker, source_cache
+    import admission, candidate, ci_paths, failure_logs, release, release_worker, source_cache
 
-TASKS = ("ios", "desktop", "archive")
-PROTECTED = (".github/", "scripts/ci_", "scripts/mini_ios/", "src/IM/ios/scripts/")
+TASKS = ("candidate", "ios", "desktop", "archive")
 
 
 def task_of(job):
@@ -80,6 +89,19 @@ def trusted(run):
     )
 
 
+def handed_off(job):
+    # A completed dispatcher can only continue an existing lease.
+    return (
+        job["status"] == "completed"
+        and job.get("conclusion") == "success"
+        and {
+            "Wait for authenticated Mini result v3",
+            "Acknowledge asynchronous Mini dispatch",
+        }
+        <= {s["name"] for s in job.get("steps", []) if s.get("conclusion") == "success"}
+    )
+
+
 def matches(run, pr, job, claimed_sha=None):
     # develop can advance while testing. A result belongs to the originally
     # verified merge tree, never to a replacement run or a new head.
@@ -111,14 +133,14 @@ def matches(run, pr, job, claimed_sha=None):
         and pr["base"]["ref"] == "develop"
         and job["run_id"] == run["id"]
         and job["run_attempt"] == run["run_attempt"]
-        and job["status"] == "in_progress"
+        and (job["status"] == "in_progress" or (claimed_sha == sha and handed_off(job)))
         and re.fullmatch(r"[0-9a-f]{40}", sha or "")
         and job["name"]
         in [
             f"Mini {task} #{pr['number']} {sha} {flag}"
-            for task in ("iOS", "desktop", "archive")
+            for task in ("iOS", "desktop", "archive", "candidate")
             for flag in ("true", "false")
-            if task != "archive" or flag == "false"
+            if task not in ("archive", "candidate") or flag == "false"
         ]
     )
 
@@ -188,18 +210,32 @@ def current(run, job, claimed_sha=None):
 
 def safe_files(run):
     number = run["pull_requests"][0]["number"]
-    changed = api(f"pulls/{number}/files?per_page=100")
-    pr = api(f"pulls/{number}")
-    return (
-        pr["head"]["sha"] == run["head_sha"]
-        and 0 < len(changed) == pr["changed_files"]
-        and all(
-            file["filename"]
-            and not file["filename"].startswith(PROTECTED)
-            and not file.get("previous_filename", "").startswith(PROTECTED)
-            for file in changed
+    path = f"pulls/{number}"
+    pr = api(path)
+    count = pr["changed_files"]
+    if pr["head"]["sha"] != run["head_sha"] or count <= 0:
+        return False
+    seen = set()
+    for offset in range(0, count, 100):
+        files = api(f"{path}/files?per_page=100&page={offset // 100 + 1}")
+        if len(files) != min(100, count - offset):
+            return False
+        for file in files:
+            name = file["filename"]
+            if not name or name in seen or ci_paths.protected(name):
+                return False
+            if ci_paths.protected(file.get("previous_filename", "")):
+                return False
+            seen.add(name)
+    # A PR may move between pages. Never grant a mixed file list.
+    if count > 100:
+        live = api(path)
+        return (
+            live["head"]["sha"] == run["head_sha"]
+            and live["base"]["sha"] == pr["base"]["sha"]
+            and live["changed_files"] == count
         )
-    )
+    return True
 
 
 def supports_standby(job):
@@ -303,6 +339,9 @@ def send_receipt(run, job, message):
         context=f"Mini dispatch {run['id']}/{run['run_attempt']}/{sha}{suffix}",
         state="success",
         description=message,
+        # A link to this dispatch advertises support without changing the
+        # receipt read by older waiters and the hosted standby workflow.
+        target_url=f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{job['id']}",
     )
     print(run["id"], run["run_attempt"], task_of(job), message, flush=True)
 
@@ -334,6 +373,7 @@ def execute(run, job, nonce, window, guard, lane=None):
         notify(run, job, "cloud:policy")
         return
     request = root / "request.json"
+    resources = ExitStack()
     try:
 
         def publish(data):
@@ -343,23 +383,42 @@ def execute(run, job, nonce, window, guard, lane=None):
             temp.replace(request)
 
         data = dict(nonce=nonce, sha=sha, journey=flag == "true")
+        if task == "candidate":
+            server = resources.enter_context(candidate.receiver(root))
+
+            def publish_candidate(job):
+                job["candidate"] = candidate.commit(source_cache.CACHE, sha)
+                publish(job)
+
         if (ROOT / "source-cache-enabled").is_file():
             try:
-                source_cache.issue(root, data, publish)
+                source_cache.issue(
+                    root, data, publish_candidate if task == "candidate" else publish
+                )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 print(ticket(run, job), "source", type(exc).__name__, flush=True)
                 if not request.exists():
                     notify(run, job, "cloud:download")
                     return
                 # Once published the worker alone owns the verdict.
+        elif task == "candidate":
+            notify(run, job, "cloud:unavailable")
+            return
         else:
             publish(data)
+        if task == "candidate":
+            tmp = resources.enter_context(
+                tempfile.TemporaryDirectory(dir=source_cache.CACHE)
+            )
+            archive = Path(tmp) / "candidate.tar"
         deadline = time.monotonic() + 1140
         recheck = time.monotonic() + 30
         errors = 0
         heartbeat = time.monotonic() + 90
         while time.monotonic() < deadline:
             time.sleep(10)
+            if task == "candidate":
+                candidate.receive(server, nonce, archive)
             result = read_signal(nonce, root)
             if result == "fail":
                 try:
@@ -375,8 +434,10 @@ def execute(run, job, nonce, window, guard, lane=None):
                     if not current(run, job, sha):
                         return
                     recheck = time.monotonic() + 30
-                elif api(f"actions/jobs/{job['id']}")["status"] != "in_progress":
-                    return
+                else:
+                    parent = api(f"actions/jobs/{job['id']}")
+                    if parent["status"] != "in_progress" and not handed_off(parent):
+                        return
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 errors += 1
                 print(
@@ -417,12 +478,29 @@ def execute(run, job, nonce, window, guard, lane=None):
                     elif task != "ios" or reason == "withdrawn":
                         result = "fail"
                 if (
-                    result.startswith("cloud:")
+                    task != "candidate"
+                    and result.startswith("cloud:")
                     and supports_standby(job)
                     and window == 35
                 ):
                     # A resource stop is eligible for one fresh arbitration.
                     return (run, job)
+                if result == "pass" and task == "candidate":
+                    if not archive.is_file() or not handed_off(
+                        api(f"actions/jobs/{job['id']}")
+                    ):
+                        notify(run, job, "fail")
+                        return
+                    key = "pr-mac/" + str(run["id"]) + "/" + str(run["run_attempt"])
+                    result = candidate.upload(
+                        release.transfer,
+                        archive,
+                        key,
+                        run["head_sha"],
+                        lambda: notify(run, job, "claimed"),
+                    )
+                    if not current(run, job, sha):
+                        return
                 notify(run, job, result)
                 return
         notify(run, job, "fail")
@@ -430,6 +508,7 @@ def execute(run, job, nonce, window, guard, lane=None):
         (root / "draining").touch()
         request.unlink(missing_ok=True)
         guard.end(lane)
+        resources.close()
         (root / "out" / nonce).unlink(missing_ok=True)
         (root / "out" / (nonce + ".reason")).unlink(missing_ok=True)
 
@@ -455,7 +534,7 @@ def candidates(seen, complete):
         finished = set()
         for job in jobs:
             if not job["name"].startswith(
-                ("Mini iOS #", "Mini desktop #", "Mini archive #")
+                ("Mini iOS #", "Mini desktop #", "Mini archive #", "Mini candidate #")
             ):
                 continue
             if ticket(run, job) in seen or job["status"] == "completed":
@@ -608,17 +687,16 @@ class Dispatcher:
         task = task_of(job)
         elapsed = time.monotonic() - entry.started
         parent = api(f"actions/jobs/{job['id']}")
-        if (
-            parent["status"] != "in_progress"
-            or parent["run_attempt"] != run["run_attempt"]
-        ):
+        if (parent["status"] != "in_progress" and not handed_off(parent)) or parent[
+            "run_attempt"
+        ] != run["run_attempt"]:
             del self.waiting[key]
             if entry.child:
                 withdraw(entry.child)
             return
         # The PR waiter must have acknowledged standby. A delayed receipt
         # after its no-claim deadline must not race the ordinary hosted job.
-        armed = any(
+        armed = handed_off(parent) or any(
             s["name"] == "Resolve Mac standby" and s["status"] == "in_progress"
             for s in parent["steps"]
         )
@@ -702,6 +780,28 @@ class Dispatcher:
 
     def route(self, run, job):
         task = task_of(job)
+        if task == "candidate":
+            if (
+                run["event"] != "pull_request"
+                or not (ROOT / "candidate-enabled").is_file()
+            ):
+                return
+            if not current(run, job) or not 0 <= age(job) < 35:
+                return
+            self.remember(run, job)
+            if not safe_files(run):
+                notify(run, job, "cloud:policy")
+                return
+            # Prefer the warm release-profile cache; both slots still count against the same guard.
+            active = self.running()
+            lane = self.available("desktop2", active) or self.available(
+                "desktop", active
+            )
+            if lane and age(job) < 35:
+                self.start(run, job, 35, lane)
+            else:
+                notify(run, job, "cloud:unavailable")
+            return
         slot = self.slots[task]
         pending = bool(slot.pending) and not supports_standby(job)
         if run["event"] == "push":
@@ -818,7 +918,11 @@ class Dispatcher:
             task = task_of(job)
             if (
                 ticket(run, job) not in self.seen
-                and (supports_standby(job) or not self.slots[task].pending)
+                and (
+                    task == "candidate"
+                    or supports_standby(job)
+                    or not self.slots[task].pending
+                )
                 and (task == "ios" or (ROOT / (task + "-enabled")).is_file())
             ):
                 self.route(run, job)

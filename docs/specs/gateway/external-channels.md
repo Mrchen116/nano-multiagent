@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - External Channels Specification
 
-> 对齐: refactor-881
+> 对齐: feat-1265
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -54,7 +54,7 @@ Gateway 通过飞书 SDK WebSocket 长连接收发消息。先依 Agent 协作�
 
 ### Requirement: 飞书富文本与图片在飞书、内部 IM 和模型输入间保持语义
 
-Gateway 必须把 Agent Markdown 作为飞书可渲染富文本发送，并把飞书 text、Post 与 standalone image 入站还原为用户可读内容。内部 IM 展示投影与模型多模态输入分别构建：影子会话显示适合人阅读的正文和图片附件，模型输入保留飞书原始 text/image 顺序且不接收 UI 占位符。
+Gateway 必须把 Agent Markdown 作为飞书可渲染富文本发送，并把飞书 text、Post、standalone image 与通用 file 入站还原为用户可读内容。内部 IM 展示投影与模型多模态输入分别构建：影子会话显示适合人阅读的正文、图片附件与通用文件附件，模型输入保留飞书原始 text/image 顺序且不接收 UI 占位符，通用文件以带短 `attachment_id` 的受保护附件交由 Agent 按需下载处理。Gateway 必须支持在合规飞书私聊与「团队公开」飞书群聊中出站发送本地通用文件（单文件 ≤ 25 MiB、拒绝 0 字节、单条发送合计最多 5 个附件）及显式本地图片，并同步至内部 IM 影子会话；单次多附件发送在飞书以正文消息紧跟原生图片/文件消息呈现，在内部 IM 影子会话合并为同一条带附件消息。
 
 #### Scenario: Agent Markdown 在飞书中按富文本渲染
 - **WHEN** Agent 回复包含 Markdown 粗体、列表、链接或代码
@@ -89,6 +89,13 @@ Gateway 必须把 Agent Markdown 作为飞书可渲染富文本发送，并把�
 - **GIVEN** 飞书群中存在一条没有正文的 standalone image 消息
 - **WHEN** 后续消息触发 Agent 处理群背景上下文
 - **THEN** 该图片消息不会仅因正文为空而在历史采集阶段被丢弃
+
+#### Scenario: 飞书私聊与团队公开群聊双向收发通用文件并同步影子会话
+- **GIVEN** Gateway 已连接绑定 Agent 的飞书 Bot（群聊场景要求该普通或 Global Agent 处于「团队公开」）
+- **WHEN** 用户在飞书私聊或群聊发送非空通用文件（≤ 25 MiB），Agent 下载读取后通过 `send_message` 附带本地成品文件（或群聊本地图片）回复
+- **THEN** 入站文件同步至内部 IM 影子会话并可由 Agent 通过 `download_attachment(attachment_id)` 逐字节下载（镜像落定后释放节点本地暂存字节），单文件消息不插入 `[图片]` 占位词
+- **AND** 出站正文与原生飞书文件/图片消息发回原飞书会话并同步至内部 IM 影子会话；若触发源为内部 IM 影子会话，则不回写飞书
+- **AND** 当入站文件超 25 MiB、为 0 字节或因平台资源权限拒绝无法下载时，向原飞书对话与内部 IM 影子会话同步返回可读失败提示且不泄漏凭据或本机路径
 
 ### Requirement: 飞书多 Bot 路由
 
@@ -432,6 +439,10 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 
 用户经 IM 通道页保存的完整 desired manifest 是托管 external channel 的权威配置。Gateway 在 register 成功后接收完整 manifest，由唯一 ChannelManager 幂等执行新增、替换、启停、重连和删除；不要求改本地 `config.yaml` 或重启 Gateway。Gateway 只在内存中解封节点公钥 envelope，并把同一密文 manifest 原子缓存到本机；因此 IM 暂时不可达或 Gateway 重启时，已应用 channel 仍可启动和收发。同一 Agent 可按 provider 同时托管独立的 `feishu:<agent_id>` 与 `wechat:<agent_id>` 实例，每个实例严格维持单一活动长连接/长轮询（替换、重连、停用或删除时均异步等待在途旧轮询完全退出后再进入下一步，防止双轮询互抢消息）。当微信上游明确返回连接凭据已失效或已在别处重新绑定时，Gateway 立即停止该微信轮询、清理本地受保护会话游标与引用缓存，并上报可操作的失效重绑状态，不无限退避重试。内置 `web_relay` 不进入该 managed manifest。旧 standalone YAML、历史 backup 或 legacy export 不属于本契约。
 
+#### Scenario: 旧通道升级、扫码及交接
+- **WHEN** 已登记节点恢复旧清单或首次引导本机既有通道
+- **THEN** 继续读取旧密文，向支持新协议的空中心引导时由节点封装。应用新凭据前检查目标，微信扫码在节点封装令牌，原本能交接的通道按新归属重封。离线只读和已受理变更在重连后继续的边界不变。
+
 #### Scenario: 在线保存后热连接且凭据不落普通配置
 - **GIVEN** 节点在线且 IM 下发一个有效飞书或微信 desired item
 - **WHEN** Gateway 调和该 manifest
@@ -511,7 +522,7 @@ Gateway 启动的每个托管飞书 listener 与创建它的 Gateway 共享退�
 
 ### Requirement: 飞书权限诊断只依据可信租户授权并允许降级
 
-飞书 runtime 启动后执行 provider-owned probe。权限项只有在开放平台返回已授权且为 tenant identity 时才算满足；每项 capability 可接受 current 或明确列出的 legacy 等价 scope set。完整 probe 证明所有等价集合都不满足时才标 missing；网络/API/解析失败、grant 字段缺失或只有 user identity 时标 unknown。基础链路可用但权限不完整不停止 channel，而以上报的 structured checks 让 IM 显示 limited、raw scope、影响和修复方向。
+飞书 runtime 启动后执行 provider-owned probe。权限项只有在开放平台返回已授权且为 tenant identity 时才算满足；每项 capability 可接受 current 或明确列出的 legacy 等价 scope set。完整 probe 证明所有等价集合都不满足时才标 missing；网络/API/解析失败、grant 字段缺失或只有 user identity 时标 unknown。当运行期在飞书消息资源上传或下载明确遭遇开放平台权限拒绝（如缺少 `im:resource`）时，runtime 保持基础消息连接可用，并上报 `limited` 诊断与 `im:resource` 修复指引（后续资源收发成功后自动恢复）。基础链路可用但权限不完整不停止 channel，而以上报的 structured checks 让 IM 显示 limited、raw scope、影响和修复方向。
 
 #### Scenario: tenant grant 满足 current 或 legacy 等价权限
 - **WHEN** scope probe 对某 capability 返回任一 accepted set，且所需 scope 均为 tenant granted
@@ -530,6 +541,11 @@ Gateway 启动的每个托管飞书 listener 与创建它的 Gateway 共享退�
 - **GIVEN** 某 channel 当前 runtime incarnation 已上报较新 status sequence
 - **WHEN** 旧 runtime、较小 sequence 或已被新 desired 淘汰的 cache barrier 迟到
 - **THEN** Gateway/IM 以 terminal stale/removed 结果释放上行 owner，不让旧状态覆盖当前状态或阻塞后续 manifest/result
+
+#### Scenario: 飞书消息资源收发缺失 `im:resource` 权限时保持连接并上报明确诊断
+- **GIVEN** 飞书 Bot 基础文字收发连接可用，但应用未授予消息资源读写权限
+- **WHEN** 飞书入站下载文件或出站上传文件/图片遭遇开放平台权限拒绝（含随后通道重连）
+- **THEN** 通道基础连接保持可用、diagnostics 上报 `limited` 及符合客户端强契约的 `im:resource` 缺失检查项与修复方向（重连不冲刷，直至后续消息资源收发成功或配置重建后恢复），同时向调用方或原会话返回可读原因且不泄漏凭据
 
 ### Requirement: 自动获取消息附件不访问任意网络目标
 
@@ -569,7 +585,7 @@ Gateway 支持通过个人微信官方机器人通道（`wechat:<agent_id>`）�
 入站与出站内容保持如下可观察保证：
 - **文章链接、分享卡片与合并聊天记录**：直接发送的链接及微信送达的分享卡片提取可读标题、摘要与来源链接；微信送达的合并转发聊天记录递归展开子消息的发送者、时间、正文及内嵌媒体/链接/嵌套记录说明，以明确的被转发引用结构呈现且不泄漏原始标记结构；遇到未携带可解析正文的特殊微信条目时，向微信与影子会话同步返回明确可读提示与替代发送建议，绝不静默丢弃。
 - **双层语音、原图、通用文件、视频与引用还原**：语音在微信侧附带现成转写文本时直接呈现转写文本供日常对话理解，并在语音媒体存在时同步保留转码后的原声附件（`voice-raw.wav`/`voice-raw.mp3`）及按需下载说明，供需要处理原始音频文件的场景通过 `download_attachment` 取用（原声拉取异常不阻断已有转写文本）；缺失转写时自动下载解密并还原音频附件（`voice.wav`/`voice.mp3`）交给 Agent 处理（无法直接识别音频时给出明确可读反馈）；16 MiB 以内原图/截图经方向归一化与合规尺寸收敛后在影子会话直接展示为图片附件且不插入多余 `[图片]` 文本；合规通用文件与视频附件同步至影子会话并可供 Agent 在受控目录读取，超限或获取失败双向给出明确原因；全文引用与局部选中文字引用自动还原被引用原文片段或媒体摘要，本地引用索引仅限本机当前绑定可读且随解绑/删除一并清除。
-- **正在输入状态、格式净化、长文切分与图片出站**：运行期间维持微信“正在输入…”状态并在完成、中止或报错后停止；出站文本清理微信不支持的排版标记，超长文本按单条上限安全分段且不截断代码块围栏；Agent 回复或显式发送附带的受控图片加密上传后作为原生微信图片消息发出，并在内部 IM 影子会话同步保留。
+- **正在输入状态、格式净化、长文切分与图片/文件出站**：运行期间维持微信“正在输入…”状态并在完成、中止或报错后停止；出站文本清理微信不支持的排版标记，超长文本按单条上限安全分段且不截断代码块围栏；Agent 回复或显式发送附带的受控图片（≤ 10 MiB）与通用本地文件（≤ 25 MiB、拒绝 0 字节、单条合计 ≤ 5 个）经加密上传至受控微信官方 CDN 后分别作为原生微信图片或文件消息发出，并在内部 IM 影子会话同步保留；缺少活跃会话上下文令牌或超限时发送前明确拒绝，不发残缺消息。
 
 #### Scenario: 绑定者微信私聊同步影子会话并拦截非绑定者消息
 - **GIVEN** Gateway 已连接绑定某微信主人的 `wechat:<agent_id>` 通道（普通 Agent 或 Personal Agent）
@@ -584,6 +600,13 @@ Gateway 支持通过个人微信官方机器人通道（`wechat:<agent_id>`）�
 #### Scenario: 语音双层兜底、原图/文件/视频入站、引用还原与图文分段出站
 - **WHEN** 绑定者在微信发送带转写或无转写的语音、16 MiB 内原图、合规文档/视频附件，或对历史消息做全文/局部文字引用提问，且 Agent 生成含代码块的长回复与图片
 - **THEN** 有转写语音日常直接按文本理解且同步保留原声附件供需要原音频的任务按需下载，无转写语音自动还原音频附件处理或给出明确说明；原图直接作为图片附件展示并进入多模态输入；文件/视频可在受控目录读取（超限明确报错）；引用上下文准确还原；长回复分段不破代码块且图片作为微信图片消息送达并在影子会话同步可见
+
+#### Scenario: 微信本人私聊显式发送通用文件并遵守上下文与影子触发边界
+- **GIVEN** 绑定者已在微信私聊与绑定 Agent（普通、Global 或 PA）建立活跃会话上下文
+- **WHEN** Agent 通过 `send_message(local_files)` 向该微信私聊发送合规通用文件（≤ 25 MiB，非空）
+- **THEN** 文件经 AES-128-ECB 加密上传后作为原生微信文件消息发回原私聊，并同步至内部 IM `<agent名> · wechat` 影子会话（双端收敛后释放本地暂存）
+- **WHEN** 尚无绑定者入站上下文令牌、文件为 0 字节/超过 25 MiB，或触发源为内部 IM 影子会话
+- **THEN** 缺上下文或超限在发送前明确拒绝，影子会话触发时仅写入内部 IM 影子会话而不回写微信
 
 ### Requirement: 个人微信文本工具权限审批与内部 IM 互斥同步
 

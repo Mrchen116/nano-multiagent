@@ -14,7 +14,8 @@ import {
 } from './worker-models.js';
 import { type WebRelayConnection } from '@nano/channels';
 import {
-  defaultWorkerRuntimeFor,
+  compatibleWorkerRuntimes,
+  inheritedWorkerRuntime,
   normalizeCustomAcpWorkerUpsert,
   type AgentConfiguration,
   type CustomAcpWorkerProbeInput,
@@ -282,7 +283,8 @@ export function installWorkerCatalog(options: WorkerOptions) {
     }
     const targetRevision = catalogRevision;
     const synced = partitionSyncedRevision.get(partitionKey) ?? 0;
-    if (targetRevision === 0 || synced >= targetRevision) return;
+    // CLI partitions do not receive an initial catalog in their startup payload.
+    if (partitionKey !== 'cli-main' && (targetRevision === 0 || synced >= targetRevision)) return;
     const partition = runtime.partitions.get(partitionKey);
     if (!partition || !partition.runtime.available) return;
     const [resolvedCatalog, acpWorkers] = await Promise.all([
@@ -394,18 +396,22 @@ export function installWorkerCatalog(options: WorkerOptions) {
       void runtime.startOrdinary().catch(reportError);
     }
   }
+  function refreshWorkerGrants(agent: AgentConfiguration, opened: WorkerRuntime[]) {
+    const main = agent.mainRuntime ?? 'dsh';
+    agent.workerRuntimes = compatibleWorkerRuntimes(opened, main);
+    agent.workerRuntime = agent.workerPolicy?.default_runtime ?? inheritedWorkerRuntime(opened, main);
+  }
+
   async function applyNodeRuntimeSettings(patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
   }) {
     return mutate(async () => {
       const applied = await configuration.persistRuntimeSettings(patch);
-      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
       const guardrail = configuration.guardrailStatus();
       for (const agentCfg of projectedAgents()) {
         if (applied.workerRuntimesChanged) {
-          agentCfg.workerRuntimes = [...applied.workerRuntimes];
-          agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+          refreshWorkerGrants(agentCfg, applied.workerRuntimes);
         }
         if (applied.approvalModelChanged && agentCfg.approval) {
           if (applied.approvalReviewer) {
@@ -530,9 +536,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
             agentCfg.mainRuntimeDisplayName = applied.launchConfig.display_name;
           }
           if (applied.workerRuntimesChanged) {
-            agentCfg.workerRuntimes = [...applied.workerRuntimes];
-            agentCfg.workerRuntime =
-              agentCfg.workerPolicy?.default_runtime ?? defaultWorkerRuntimeFor(applied.workerRuntimes);
+            refreshWorkerGrants(agentCfg, applied.workerRuntimes);
           }
         }
         const catalog = isDraft
@@ -565,10 +569,8 @@ export function installWorkerCatalog(options: WorkerOptions) {
       mutate(async () => {
         const applied = await configuration.deleteAcpWorker(runtimeId);
         if (applied.workerRuntimesChanged) {
-          const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
           for (const agentCfg of projectedAgents()) {
-            agentCfg.workerRuntimes = [...applied.workerRuntimes];
-            agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+            refreshWorkerGrants(agentCfg, applied.workerRuntimes);
           }
         }
         await workerModelCatalog.removeRuntime(applied.runtimeId);

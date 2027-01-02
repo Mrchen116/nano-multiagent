@@ -47,7 +47,17 @@ struct JSONDetailPage: View {
 enum NanoTheme {
     static let ink = Color("Ink")
     static let muted = Color("Muted")
+    /// Ink action color (charcoal in Light, near-white in Dark) for regular primary buttons, links and selection marks.
+    /// Deep brand purple is reserved for brand marks (see `docs/product/web-im-principles.md`).
     static let accent = Color("Accent")
+    /// Warm butter fill for the single most important page-level entry per screen.
+    static let hero = Color("Hero")
+    /// Dark foreground that stays legible on `hero` in both appearances.
+    static let heroForeground = Color("HeroForeground")
+    /// Deep Crewden brand purple; only for brand-mark views, never for buttons or form controls.
+    static let brand = Color("Brand")
+    /// Low-saturation "on" track for every `Toggle`; the white thumb must stay distinguishable in Dark mode.
+    static let toggleOn = Color("ToggleOn")
     static let border = Color("Border")
     static let canvas = Color("Canvas")
     static let surface = Color("Surface")

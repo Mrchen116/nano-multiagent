@@ -1,8 +1,12 @@
+import { ProposalCard } from "./proposal-card";
+import { useQuery } from "@tanstack/react-query";
+import { useCredentialProtection } from "../../node-secrets";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { ChatEventSourceProposal } from "@nano/product-contracts";
 import { useTranslation } from "../../../i18n";
 import {
+  listAgentEventSources,
   cancelEventSourceProposal,
   confirmEventSourceProposal,
 } from "../../settings/agents/event-sources-api";
@@ -39,6 +43,14 @@ export function EventSourceProposalCard({
   const effective = proposal.status !== "pending" ? proposal : (resolvedOverride ?? proposal);
   const isFaultRepair = effective.origin === "fault_repair";
 
+  const gmail = !readOnly && effective.status === "pending" && effective.action === "create" && effective.source_type === "gmail";
+  const list = useQuery({
+    queryKey: ["settings", "agents", effective.agent_id, "event-sources"],
+    queryFn: () => listAgentEventSources(effective.agent_id),
+    enabled: gmail,
+  });
+  const protection = useCredentialProtection(gmail ? list.data?.node_id : undefined, "gmail");
+
   const actionTitle = isFaultRepair
     ? t("agents.eventSources.proposal.faultRepairTitle")
     : effective.action === "create"
@@ -58,7 +70,7 @@ export function EventSourceProposalCard({
           ? { text: t("agents.eventSources.proposal.statusExpired"), className: "bg-amber-50 text-amber-700" }
           : isFaultRepair
             ? { text: t("agents.eventSources.proposal.statusFaultPending"), className: "bg-amber-50 text-amber-800 border border-amber-200" }
-            : { text: t("agents.eventSources.proposal.statusPending"), className: "bg-purple-50 text-purple-700" };
+            : { text: t("agents.eventSources.proposal.statusPending"), className: "bg-[var(--im-tint)] text-[var(--im-text)]" };
 
   const confirmLabel = isFaultRepair
     ? t("agents.eventSources.proposal.confirmUpdate")
@@ -83,14 +95,14 @@ export function EventSourceProposalCard({
     ...humanItems.slice(3),
     ...nonRedundant.filter(item => TECHNICAL_LABELS.test(item.label)),
   ];
-  const settingsLink = `/settings/agents/${encodeURIComponent(effective.agent_id)}?view=events`;
+  const settingsLink = `/settings/agents/${encodeURIComponent(effective.agent_id)}?view=events` + (effective.created_source_id ? `&source_id=${encodeURIComponent(effective.created_source_id)}` : "");
 
   const handleConfirm = async () => {
     setBusy("confirm");
     setError(null);
     setOauthNotice(null);
     try {
-      const result = await confirmEventSourceProposal(effective.proposal_id);
+      const result = await confirmEventSourceProposal(effective);
       if (result.proposal) setResolvedOverride(result.proposal);
       if (result.webhook_token && result.source?.webhook_endpoint) {
         setTokenReveal({
@@ -124,17 +136,32 @@ export function EventSourceProposalCard({
   };
 
   return (
-    <div
-      data-testid={`event-source-proposal-card-${effective.proposal_id}`}
-      data-proposal-origin={effective.origin ?? "owner_request"}
-      className={`mt-2.5 max-w-[480px] rounded-2xl border bg-white p-4 shadow-xs ${
-        isFaultRepair ? "border-amber-200" : "border-[var(--im-border)]"
-      }`}
+    <ProposalCard
+      testId={`event-source-proposal-card-${effective.proposal_id}`}
+      proposalOrigin={effective.origin ?? "owner_request"}
+      borderClassName={isFaultRepair ? "border-amber-200" : undefined}
+      title={`${actionTitle}：${effective.display_name}`}
+      badge={badge}
+      impact={t("agents.eventSources.proposal.securityBoundary")}
+      error={error}
+      busy={busy}
+      disabled={readOnly}
+      actions={effective.status === "pending" ? [
+        { id: "confirm", label: confirmLabel, destructive: effective.action === "delete",
+          testId: `proposal-confirm-${effective.proposal_id}`, run: handleConfirm },
+        { id: "cancel", secondary: true, label: t("agents.eventSources.proposal.cancel"),
+          testId: `proposal-cancel-${effective.proposal_id}`, run: handleCancel },
+      ] : []}
+      footer={effective.status === "confirmed" && (
+        <Link to={settingsLink} className="mt-3 block text-[12px] font-medium text-[var(--im-action)] hover:underline">
+          {t("agents.eventSources.proposal.viewInSettings")}
+        </Link>
+      )}
     >
       {isFaultRepair ? (
         <div
           data-testid="proposal-fault-repair-banner"
-          className="mb-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-amber-800"
+          className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-amber-800"
         >
           <span className="rounded-md bg-amber-100/80 px-2 py-0.5">
             {t("agents.eventSources.proposal.faultOriginTag")}
@@ -144,15 +171,6 @@ export function EventSourceProposalCard({
           </span>
         </div>
       ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 text-[14px] font-semibold text-slate-900">
-          {actionTitle}：{effective.display_name}
-        </div>
-        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}>
-          {badge.text}
-        </span>
-      </div>
 
       {isFaultRepair ? (
         <dl className="mt-3 mb-0 space-y-2.5 text-[12px]">
@@ -229,57 +247,14 @@ export function EventSourceProposalCard({
         </details>
       ) : null}
 
-      <p
-        data-testid="proposal-security-boundary"
-        className="mt-3 mb-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600"
-      >
-        {t("agents.eventSources.proposal.securityBoundary")}
-      </p>
-
-      {error ? (
-        <p role="alert" className="mt-2.5 mb-0 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700">
-          {error}
-        </p>
-      ) : null}
+      {gmail && protection === "legacy" ? <p className="mt-2 text-xs text-slate-600">
+        {t("app.legacyNodeConnection")}
+      </p> : null}
 
       {oauthNotice ? (
         <p role="status" className="mt-2.5 mb-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
           {oauthNotice}
         </p>
-      ) : null}
-
-      {effective.status === "pending" ? (
-        <div className="mt-3.5 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={readOnly || busy !== null}
-            data-testid={`proposal-confirm-${effective.proposal_id}`}
-            onClick={() => void handleConfirm()}
-            className={`rounded-lg px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95 disabled:opacity-50 ${
-              effective.action === "delete" ? "bg-rose-600" : "bg-[var(--im-accent)]"
-            }`}
-          >
-            {busy === "confirm" ? t("agents.eventSources.proposal.processing") : confirmLabel}
-          </button>
-          <button
-            type="button"
-            disabled={readOnly || busy !== null}
-            data-testid={`proposal-cancel-${effective.proposal_id}`}
-            onClick={() => void handleCancel()}
-            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {busy === "cancel" ? t("agents.eventSources.proposal.cancelling") : t("agents.eventSources.proposal.cancel")}
-          </button>
-        </div>
-      ) : effective.status === "confirmed" ? (
-        <div className="mt-3">
-          <Link
-            to={settingsLink}
-            className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
-          >
-            {t("agents.eventSources.proposal.viewInSettings")}
-          </Link>
-        </div>
       ) : null}
 
       {tokenReveal ? (
@@ -290,6 +265,6 @@ export function EventSourceProposalCard({
           onClose={() => setTokenReveal(null)}
         />
       ) : null}
-    </div>
+    </ProposalCard>
   );
 }

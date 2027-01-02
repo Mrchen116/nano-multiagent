@@ -794,6 +794,7 @@ pub(super) fn valid_workspaces_reply(v: &Value) -> bool {
         && obj.get("account_username").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("node_managed").is_some_and(|v| v.is_boolean())
         && obj.get("node_online").is_some_and(|v| v.is_boolean())
+        && obj.get("node_state").is_none_or(|v| matches!(v.as_str(), Some("stopped" | "not_ready" | "disconnected" | "online" | "unknown")))
         && obj.get("solo_running").is_some_and(|v| v.is_boolean())
         && obj.get("last_used_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))
         && obj.get("notice").is_none_or(|v| v.is_string() || v.is_null()))

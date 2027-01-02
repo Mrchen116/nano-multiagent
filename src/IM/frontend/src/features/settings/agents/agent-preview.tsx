@@ -32,7 +32,7 @@ export function PreviewDisclosure({ title, open, setOpen, onOpen, disabled, load
           cursor: "pointer",
           fontSize: "0.8rem",
           fontWeight: 600,
-          color: "var(--im-accent, oklch(0.55 0.18 180))",
+          color: "var(--im-action, oklch(0.55 0.18 180))",
         }}
       >
         <span aria-hidden="true">{open ? "▾" : "▸"}</span>

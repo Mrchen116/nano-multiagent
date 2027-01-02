@@ -122,8 +122,8 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
             borderRadius: 12,
             opacity: disabled ? 0.55 : 1,
             cursor: disabled ? "not-allowed" : "pointer",
-            background: on ? "var(--im-accent-soft)" : "var(--im-surface)",
-            border: on ? "1px solid var(--im-accent-border)" : "1px solid var(--im-border)"
+            background: on ? "var(--im-tint)" : "var(--im-surface)",
+            border: on ? "1px solid var(--im-tint-border)" : "1px solid var(--im-border)"
           }}
         >
           <input
@@ -132,7 +132,7 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
             disabled={disabled}
             onChange={() => { if (!disabled) toggle(a.agent_id); }}
             aria-label={a.display_name}
-            style={{ width: 16, height: 16, accentColor: "var(--im-accent)", flexShrink: 0 }}
+            style={{ width: 16, height: 16, accentColor: "var(--im-action)", flexShrink: 0 }}
           />
           <Avatar
             id={isHuman ? a.agent_id : agentAvatarId(a.agent_id)}

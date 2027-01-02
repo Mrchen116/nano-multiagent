@@ -1,3 +1,5 @@
+import { checkEventTarget, type EventTarget } from './gmail-authorization.js';
+import { requireLegacySecrets } from './node-secrets.js';
 import { eventHttp } from '@nano/product-contracts/im-event-source-http';
 import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +19,7 @@ import {
 import { lifecycle } from './agent-lifecycle.js';
 import { requireSettingsNodeOnline } from './agent-settings.js';
 import { canAgentAccessConversation } from './collaboration.js';
-import { all, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
+import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import type { EventSourceService } from './event-sources.js';
 import { agentAvailable, canAccessSpace, ownerAccount } from './identity.js';
 import { paPrincipal } from './pa-principal.js';
@@ -482,18 +484,25 @@ export class EventSourceProposals {
     for (const frame of frames) this.ctx.messaging.publishCommitted(frame);
   }
 
-  confirm(
+  async confirm(
     proposalId: string,
     user: Row,
     origin?: string,
-  ): {
+    target?: EventTarget,
+  ): Promise<{
     proposal: ChatEventSourceProposal;
     source?: unknown;
     webhook_token?: string;
     oauth_start_url?: string;
     oauth_not_configured?: boolean;
-  } {
+  }> {
     const { row, profile } = this.authorizeProposal(proposalId, user);
+    const gmail = row.action === 'create' && row.source_type === 'gmail';
+    if (target && !gmail) fail(422, 'not_a_gmail_proposal');
+    if (gmail && row.status === 'confirmed') {
+      const source = this.sources.list(profile).sources.find(s => s.source_id === row.created_source_id);
+      return { proposal: this.toView(row), source };
+    }
     if (row.status !== 'pending') {
       fail(409, { code: 'proposal_already_resolved', status: row.status });
     }
@@ -516,71 +525,73 @@ export class EventSourceProposals {
     const action = row.action as EventSourceProposalAction;
     let sourceResult: unknown;
     let webhookToken: string | undefined;
+    if (gmail) {
+      if (target) checkEventTarget(this.ctx, profile, target);
+      else requireLegacySecrets();
+    }
+    const resolve = (sourceId: string | null) => {
+      const current = this.authorizeProposal(proposalId, user);
+      if (current.profile.node_id !== profile.node_id || current.row.status !== 'pending'
+        || new Date(current.row.expires_at).getTime() <= Date.now()) {
+        if (current.row.status !== 'pending') {
+          fail(409, { code: 'proposal_already_resolved', status: current.row.status });
+        }
+        fail(409, 'proposal_no_longer_current');
+      }
+      const claim = this.ctx.db
+        .prepare("UPDATE event_source_proposals SET status='confirmed', resolved_at=?, created_source_id=? WHERE proposal_id=? AND status='pending'")
+        .run(now(), sourceId, proposalId);
+      if (claim.changes !== 1) {
+        const latest = one(this.ctx.db, 'SELECT status FROM event_source_proposals WHERE proposal_id=?', proposalId);
+        fail(409, { code: 'proposal_already_resolved', status: latest?.status ?? 'confirmed' });
+      }
+    };
+
+    if (action === 'create') {
+      const cfg = draft.source_type === 'local_plugin'
+        ? draft.local_plugin
+        : draft.source_type === 'webhook'
+          ? draft.webhook
+          : draft.gmail;
+      const created = this.sources.create(profile, {
+        source_type: draft.source_type,
+        display_name: draft.display_name,
+        config: cfg ?? {},
+      }, resolve);
+      sourceResult = created.source;
+      webhookToken = created.webhook_token;
+    } else if (action === 'update') {
+      const cfg = draft.source_type === 'local_plugin'
+        ? draft.local_plugin
+        : draft.source_type === 'webhook'
+          ? draft.webhook
+          : draft.gmail;
+      const updated = await this.sources.update(profile, row.target_source_id, {
+        display_name: draft.display_name,
+        config: cfg,
+        secret_mode: 'keep',
+      }, () => resolve(row.target_source_id));
+      sourceResult = updated.source;
+    } else if (action === 'disable') {
+      const updated = await this.sources.update(profile, row.target_source_id, { enabled: false }, () => resolve(row.target_source_id));
+      sourceResult = updated.source;
+    } else if (action === 'delete') {
+      sourceResult = this.sources.remove(profile, row.target_source_id, () => resolve(row.target_source_id));
+    }
+
+    const updatedRow = one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
+    this.publishResolved(updatedRow);
     let oauthStartUrl: string | undefined;
     let oauthNotConfigured: boolean | undefined;
-    let affectedSourceId: string | null = row.target_source_id ?? null;
-
-    // Single-transaction CAS: lock proposal pending -> confirmed atomically with the unique source mutation.
-    const updatedRow = transaction(this.ctx.db, () => {
-      const claim = this.ctx.db
-        .prepare("UPDATE event_source_proposals SET status='confirmed', resolved_at=? WHERE proposal_id=? AND status='pending'")
-        .run(now(), proposalId);
-      if (claim.changes !== 1) {
-        const current = one(this.ctx.db, 'SELECT status FROM event_source_proposals WHERE proposal_id=?', proposalId);
-        fail(409, { code: 'proposal_already_resolved', status: current?.status ?? 'confirmed' });
-      }
-      if (action === 'create') {
-        const cfg = draft.source_type === 'local_plugin'
-          ? draft.local_plugin
-          : draft.source_type === 'webhook'
-            ? draft.webhook
-            : draft.gmail;
-        const created = this.sources.createInTransaction(profile, {
-          source_type: draft.source_type,
-          display_name: draft.display_name,
-          config: cfg ?? {},
-        });
-        sourceResult = this.sources.viewRow(created.row);
-        webhookToken = created.webhook_token;
-        affectedSourceId = String(created.row.source_id);
-      } else if (action === 'update') {
-        const cfg = draft.source_type === 'local_plugin'
-          ? draft.local_plugin
-          : draft.source_type === 'webhook'
-            ? draft.webhook
-            : draft.gmail;
-        const updated = this.sources.updateInTransaction(profile, row.target_source_id, {
-          display_name: draft.display_name,
-          config: cfg,
-          secret_mode: 'keep',
-        });
-        sourceResult = this.sources.viewRow(updated);
-      } else if (action === 'disable') {
-        const updated = this.sources.updateInTransaction(profile, row.target_source_id, { enabled: false });
-        sourceResult = this.sources.viewRow(updated);
-      } else if (action === 'delete') {
-        sourceResult = this.sources.removeInTransaction(profile, row.target_source_id);
-      }
-      this.ctx.db
-        .prepare('UPDATE event_source_proposals SET created_source_id=? WHERE proposal_id=?')
-        .run(affectedSourceId, proposalId);
-      return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
-    });
-
-    if (affectedSourceId) {
-      this.sources.notifyAfterMutation(profile, affectedSourceId);
-    }
-    if (action === 'create' && draft.source_type === 'gmail' && affectedSourceId) {
+    if (gmail) {
       try {
-        const started = this.sources.startGmailOAuth(profile, affectedSourceId, origin);
-        oauthStartUrl = started.authorize_url;
+        const result = await this.sources.gmail.start(profile, updatedRow.created_source_id, origin, target);
+        oauthStartUrl = result.authorize_url;
       } catch (err) {
-        const code = (err as { detail?: { code?: string } })?.detail?.code;
-        if (code === 'gmail_oauth_not_configured') oauthNotConfigured = true;
-        else throw err;
+        if ((err as { detail?: { code?: string } })?.detail?.code === 'gmail_oauth_not_configured') oauthNotConfigured = true;
+        else fail(409, { code: 'gmail_authorization_pending', message: '已创建 Gmail 事件源，请从设置页继续授权。' });
       }
     }
-    this.publishResolved(updatedRow);
     return {
       proposal: this.toView(updatedRow),
       ...(sourceResult !== undefined ? { source: sourceResult } : {}),
@@ -638,7 +649,16 @@ export function registerEventSourceProposalRoutes(
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!eventHttp.confirm.bodySchema.safeParse(body(req)).success) fail(422, 'invalid_authorization');
     return proposals.confirm(params(req).proposal_id, user, origin);
+  }});
+
+  app.route({ ...jsonRouteOptions(eventHttp.confirmSealed), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const user = ctx.identity.authenticateRequest(req);
+    const parsed = eventHttp.confirmSealed.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_authorization');
+    return proposals.confirm(params(req).proposal_id, user, req.headers.origin, parsed.data);
   }});
 
   app.route({ ...jsonRouteOptions(eventHttp.cancel), handler: async (req, reply) => {

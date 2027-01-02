@@ -198,6 +198,9 @@ describe('refactor-1019 resident capability catalog isolation', () => {
       }) as Promise<CatalogPayload>,
     ]);
 
+    for (const catalog of [resA, resFresh, resGlobal, resPersonal]) {
+      expect(catalog.tools.filter(t => t.name === 'read_handoff')).toHaveLength(1);
+    }
     expect(resGlobal.tools.length).toBeGreaterThan(0);
     expect(resPersonal.tools.length).toBeGreaterThan(0);
 

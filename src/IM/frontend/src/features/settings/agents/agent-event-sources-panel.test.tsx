@@ -239,6 +239,7 @@ describe("AgentEventSourcesPanel & EventSourceProposalCard", () => {
           poll_interval_seconds: 15,
         }),
       }),
+      managedSource,
     ));
   });
 

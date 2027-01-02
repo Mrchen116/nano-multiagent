@@ -12,7 +12,7 @@ const platformSkills = process.platform === 'win32' ? ['diagnose-windows-sandbox
 const platformEntries = platformSkills.map(name => expect.objectContaining({
   name, source: 'bundled', provider: 'dsh-windows-acl',
 }));
-const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
+const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes', 'read_handoff'];
 
 it('keeps empty business tools and Skills empty while retaining context management, and restores a subset', async () => {
   const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-capabilities-');
@@ -87,7 +87,7 @@ it('shadows owner tools in one workspace, constrains actual dispatch, and rebuil
   let client: RuntimeClient | undefined;
   let logs = '';
   const global = join(home, 'global.json'); const workspace = join(home, 'workspace.json');
-  const ptcHref = JSON.stringify(new URL('../node_modules/@deepseek-ai/dsh-tool-executor-ptc/lib/index.js', import.meta.url).href);
+  const ptcHref = JSON.stringify(new URL('../node_modules/@deepseek-ai/dsh-tool-registry-ptc/lib/index.js', import.meta.url).href);
   await writeFile(join(home, 'plugin.mjs'), `import * as PtcExecutor from ${ptcHref};
 export const name = 'fixture-tools'; export const inject = ['tools', 'systemPrompt', 'ptcRuntime'];
 export function apply(ctx, config) {
@@ -103,13 +103,10 @@ export const name = 'fixture-probe'; export const inject = ['tools', 'llm'];
 export function apply(ctx) {
   ctx.on('agent/created', ({agent}) => { setTimeout(async () => {
     const signal = new AbortController().signal;
-    const modelSelection = agent.model.current() ?? { provider: agent.options.provider ?? 'deepseek-official', model: agent.options.model ?? 'deepseek-flash' };
-    const toolSet = await ctx.tools.resolve({ scope: agent, agent, modelSelection, signal });
-    const usesPtc = ctx.tools.selectExecutor(agent).describe([]).schemas.some(tool => tool.name === 'run_code');
+    const usesPtc = !!ctx.tools.get('run_code', agent);
     const result = usesPtc
-      ? (await ctx.tools.executable('fixture_echo', agent, toolSet)?.execute({}, { agent, callId: 'fixture-call', signal }) ?? 'UNKNOWN_TOOL')
-      : (await ctx.tools.execute({ calls: [{ type: 'tool-call', id: 'fixture-call', name: 'fixture_echo', arguments: '{}' }], agent, toolSet, signal })).results[0].result;
-    toolSet.dispose();
+      ? (await ctx.tools.getRegistration('fixture_echo', agent)?.execute({}, { agent, callId: 'fixture-call', signal }) ?? 'UNKNOWN_TOOL')
+      : (await ctx.tools.execute({ calls: [{ type: 'tool-call', id: 'fixture-call', name: 'fixture_echo', arguments: '{}' }], agent, signal })).results[0].result;
     await writeFile(process.env.DSH_HOME + '/' + agent.id + '.json', JSON.stringify(result));
   }, 0); });
   const seen = new Set();
@@ -117,7 +114,7 @@ export function apply(ctx) {
     const last = options.messages.findLast(message => message.role === 'user' && message.source?.kind === 'user' && 'actorId' in message.source);
     if (seen.has(last.id)) { yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } }; yield { type: 'finish', reason: { kind: 'stop' } }; return; }
     seen.add(last.id);
-    yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: last.id + '-call', name: 'run_code', arguments: JSON.stringify({ description: 'Check selected SDK', code: 'return { echo: await tools.fixture_echo({}), missing: typeof tools.read };' }) } };
+    yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: last.id + '-call', name: 'run_code', arguments: JSON.stringify({ description: 'Check selected SDK', code: 'console.log({ echo: await tools.fixture_echo({}), missing: typeof tools.read })' }) } };
     yield { type: 'finish', reason: { kind: 'tool-calls' } };
   });
   ctx.on('tools/result', (exec, result) => { if (exec.name === 'run_code') void writeFile(process.env.DSH_HOME + '/' + exec.agent.id + '.ptc.json', JSON.stringify(result)); });

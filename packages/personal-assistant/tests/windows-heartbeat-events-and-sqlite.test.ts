@@ -105,6 +105,7 @@ describe('Unit 5: HEARTBEAT CRLF/BOM parsing, EventSource start-failure rollback
         sources: [
           {
             source_id: 'es-flaky-1',
+            node_id: 'node-1',
             agent_id: 'pa',
             source_type: 'local_plugin',
             display_name: 'Flaky Plugin',
@@ -113,7 +114,7 @@ describe('Unit 5: HEARTBEAT CRLF/BOM parsing, EventSource start-failure rollback
             secret_revision: 1,
             config: { command: 'node', args: ['plugin.js'] },
             secret_envelope: envelope,
-            credential_key_id: key.registration.credential_key_id,
+            secret_key_id: key.registration.credential_key_id,
           },
         ],
         removals: [],

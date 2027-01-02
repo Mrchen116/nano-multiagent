@@ -80,7 +80,7 @@ describe('capability selections', () => {
     expect(changeCapability({...draft(),work_mode:'global',personal_agent:{}}, {kind:'tool',name:'send_user_message',enabled:false}, {}).blocks[0].code).toBe('fixed_capability');
     expect(fixedTools('global', 'subagent')).not.toContain('send_message');
     expect(fixedTools('global', 'subagent', false)).toEqual([]);
-    expect(fixedTools('single_thread', 'root', false)).toEqual(['external_credential', 'dynamic_mcp']);
+    expect(fixedTools('single_thread', 'root', false)).toEqual(['external_credential', 'dynamic_mcp', 'read_handoff']);
     expect(fixedTools('single_thread', 'subagent', false)).toEqual([]);
     // An absent mode describes an unknown or legacy Agent, not a new global one.
     expect(fixedTools(undefined, 'root', false)).toEqual([]);

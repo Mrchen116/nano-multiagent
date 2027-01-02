@@ -39,11 +39,17 @@ import {
   normalizeSidebarAddressInput,
   subscribeDesktopSidebarPreferences,
 } from "../../../desktop/desktop-link-router";
-import type { DesktopSidebarEventsClient } from "../../../desktop/desktop-sidebar-stream";
+import type {
+  DesktopSidebarEventsClient,
+  SidebarViewportBounds,
+} from "../../../desktop/desktop-sidebar-stream";
 import { useTranslation } from "../../../i18n";
 import { formatByteSize } from "../attachments/attachment-preview";
 import type { ArtifactTab } from "./artifact-types";
 import { useOverlayOcclusion } from "./overlay-occlusion";
+
+/** How long an open waits for the laid-out `.sidebar-browser-viewport` before giving up. */
+const VIEWPORT_BOUNDS_TIMEOUT_MS = 1500;
 
 export interface SidebarBrowserNotice {
   id: string;
@@ -147,6 +153,10 @@ export function SidebarBrowserView({
         : "Show in Finder";
 
   const source = tab.source.kind === "browser" ? tab.source : null;
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const titleRef = useRef(tab.title);
+  titleRef.current = tab.title;
   const tabId = source?.tabId ?? "";
   const currentUrl = source?.url ?? null;
   const runtimeState = source?.runtimeState ?? (currentUrl ? "live" : "empty");
@@ -171,6 +181,14 @@ export function SidebarBrowserView({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const liveInitializedTabRef = useRef<string | null>(null);
   const liveReadyTabRef = useRef<string | null>(null);
+  /** Tab whose explicit open is still waiting for layout/open; the ensureLive effect must not show it early. */
+  const pendingOpenTabRef = useRef<string | null>(null);
+  /** Last confirmed tab state captured before the first optimistic open so rejections restore it. */
+  const rollbackSnapshotRef = useRef<{
+    tabId: string;
+    source: Extract<ArtifactTab["source"], { kind: "browser" }> | null;
+    title: string;
+  } | null>(null);
   const navSeqRef = useRef(0);
   const activeTabIdRef = useRef(tabId);
   activeTabIdRef.current = tabId;
@@ -235,18 +253,49 @@ export function SidebarBrowserView({
     return () => window.cancelAnimationFrame(raf);
   }, [isBlank, tabId]);
 
-  const measureViewportBounds = useCallback(() => {
+  const measureViewportBounds = useCallback((): SidebarViewportBounds | null => {
     const el = viewportRef.current;
-    if (!el) return { x: 0, y: 0, width: 420, height: 600 };
+    if (!el) return null;
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
     const zoom = getDesktopDisplayZoomFactor();
     return {
       x: Math.max(0, Math.round(r.left * zoom)),
       y: Math.max(0, Math.round(r.top * zoom)),
-      width: Math.max(1, Math.round((r.width || 420) * zoom)),
-      height: Math.max(1, Math.round((r.height || 600) * zoom)),
+      width: Math.max(1, Math.round(r.width * zoom)),
+      height: Math.max(1, Math.round(r.height * zoom)),
     };
   }, []);
+
+  /**
+   * Wait until the viewport is actually laid out. Blank tabs and recovery cards do not mount
+   * `.sidebar-browser-viewport`; opening a native WebView before it renders would fall back
+   * to placeholder bounds and pin the child window to the top-left corner of the window.
+   */
+  const waitForViewportBounds = useCallback((): Promise<SidebarViewportBounds | null> => {
+    const immediate = measureViewportBounds();
+    if (immediate) return Promise.resolve(immediate);
+    return new Promise(resolve => {
+      const deadline = Date.now() + VIEWPORT_BOUNDS_TIMEOUT_MS;
+      const step = () => {
+        if (!mountedRef.current) {
+          resolve(null);
+          return;
+        }
+        const bounds = measureViewportBounds();
+        if (bounds) {
+          resolve(bounds);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          resolve(null);
+          return;
+        }
+        window.requestAnimationFrame(step);
+      };
+      window.requestAnimationFrame(step);
+    });
+  }, [measureViewportBounds]);
 
   const syncBoundsNow = useCallback(() => {
     if (!isLive || !tabId || !callbacksRef.current.eventsClient) return;
@@ -262,6 +311,8 @@ export function SidebarBrowserView({
       height: r.height * zoom,
     });
   }, [isLive, tabId]);
+  const syncBoundsRef = useRef(syncBoundsNow);
+  syncBoundsRef.current = syncBoundsNow;
 
   const { occluded, snapshotUrl } = useOverlayOcclusion({
     viewportRef,
@@ -286,13 +337,13 @@ export function SidebarBrowserView({
       setLocalError(null);
       setEditingAddress(false);
       cb.onDismissNotice();
-      const bounds = measureViewportBounds();
       const shouldOpen = forceCreate || !isLive || liveReadyTabRef.current !== reqTabId;
+      const previousSource = sourceRef.current;
+      const previousTitle = titleRef.current;
 
-      const applyLiveTabState = (postAwait = false) => {
+      const applyLiveTabState = () => {
         cb.onUpdateTab(prev => {
           if (prev.source.kind !== "browser") return prev;
-          if (postAwait && prev.source.runtimeState === "error" && prev.source.url === targetUrl) return prev;
           const isDefaultTitle = !prev.title || prev.title === "浏览器" || prev.title === "Browser";
           const urlChanged = prev.source.url !== targetUrl;
           let nextTitle = prev.title;
@@ -315,10 +366,28 @@ export function SidebarBrowserView({
 
       try {
         if (shouldOpen) {
-          const optimisticPreOpen = !isBlank && forceCreate;
-          liveInitializedTabRef.current = reqTabId;
-          // Retries/restores enter live+loading before awaiting HTTP so fast WS failures are never clobbered.
-          if (optimisticPreOpen) applyLiveTabState(false);
+          if (pendingOpenTabRef.current !== reqTabId) {
+            rollbackSnapshotRef.current = { tabId: reqTabId, source: previousSource, title: previousTitle };
+          }
+          pendingOpenTabRef.current = reqTabId;
+          // Enter live+loading first: blank tabs, lazy-restore and error cards do not render
+          // `.sidebar-browser-viewport` until the tab flips to live, and measuring before it
+          // exists used to fall back to placeholder bounds pinned to the window's top-left.
+          applyLiveTabState();
+          let bounds = measureViewportBounds();
+          if (!bounds) {
+            bounds = await waitForViewportBounds();
+          }
+          if (!mountedRef.current || navSeqRef.current !== reqSeq || activeTabIdRef.current !== reqTabId) {
+            return;
+          }
+          if (!bounds) {
+            throw new Error(
+              cb.zh
+                ? "浏览器显示区域尚未就绪，请展开侧边栏后重试"
+                : "The browser area is not visible yet. Expand the sidebar and retry.",
+            );
+          }
           const reply = await openDesktopSidebarBrowser({
             tab_id: reqTabId,
             conversation_id: conversationId,
@@ -330,10 +399,12 @@ export function SidebarBrowserView({
             cb.onEvictedTabs(reply.evicted_tab_ids);
           }
           if (!isCurrentNavRequest(reqSeq, reqTabId)) return;
+          liveInitializedTabRef.current = reqTabId;
           liveReadyTabRef.current = reqTabId;
-          if (!optimisticPreOpen) applyLiveTabState(true);
+          pendingOpenTabRef.current = null;
+          rollbackSnapshotRef.current = null;
           cb.eventsClient?.clearCachedBounds(reqTabId);
-          window.requestAnimationFrame(syncBoundsNow);
+          window.requestAnimationFrame(() => syncBoundsRef.current());
         } else {
           await actOnDesktopSidebarBrowser({
             tab_id: reqTabId,
@@ -365,11 +436,34 @@ export function SidebarBrowserView({
           if (shouldOpen) {
             liveInitializedTabRef.current = null;
             liveReadyTabRef.current = null;
+            const snapshot = rollbackSnapshotRef.current?.tabId === reqTabId ? rollbackSnapshotRef.current : null;
+            pendingOpenTabRef.current = null;
+            rollbackSnapshotRef.current = null;
+            const restoreSource = snapshot?.source ?? previousSource;
+            const restoreTitle = snapshot?.title ?? previousTitle;
+            // Undo the optimistic live state to the last confirmed state so rejected URLs leave the previous view intact.
+            cb.onUpdateTab(prev => {
+              if (prev.source.kind !== "browser") return prev;
+              return {
+                ...prev,
+                isLoading: false,
+                title: restoreTitle,
+                source: {
+                  ...prev.source,
+                  url: restoreSource?.url ?? null,
+                  runtimeState: restoreSource?.runtimeState ?? "empty",
+                  errorMessage: restoreSource?.errorMessage ?? null,
+                  isLoopbackError: restoreSource?.isLoopbackError ?? false,
+                },
+              };
+            });
           }
         } else {
           if (shouldOpen) {
             liveInitializedTabRef.current = null;
             liveReadyTabRef.current = null;
+            pendingOpenTabRef.current = null;
+            rollbackSnapshotRef.current = null;
           }
           cb.onUpdateTab(prev => {
             if (prev.source.kind !== "browser") return prev;
@@ -388,7 +482,7 @@ export function SidebarBrowserView({
         }
       }
     },
-    [conversationId, isBlank, isCurrentNavRequest, isLive, measureViewportBounds, syncBoundsNow, tabId],
+    [conversationId, isCurrentNavRequest, isLive, measureViewportBounds, tabId, waitForViewportBounds],
   );
 
   // Mount/activate live native WebView ONCE per `(tabId, runtimeState)` transition (never re-open on callback re-renders).
@@ -404,17 +498,30 @@ export function SidebarBrowserView({
 
     let disposed = false;
     const ensureLive = async () => {
+      // An explicit openOrNavigateUrl owns open/show for this tab until it settles with valid bounds.
+      if (pendingOpenTabRef.current === tabId) return;
       if (liveInitializedTabRef.current === tabId) {
         callbacksRef.current.eventsClient?.clearCachedBounds(tabId);
-        window.requestAnimationFrame(syncBoundsNow);
+        window.requestAnimationFrame(() => syncBoundsRef.current());
         void actOnDesktopSidebarBrowser({ tab_id: tabId, action: "show" }).catch(() => {});
         return;
       }
       const reqTabId = tabId;
       const reqSeq = ++navSeqRef.current;
+      let bounds = measureViewportBounds();
+      if (!bounds) {
+        bounds = await waitForViewportBounds();
+        if (disposed || !isCurrentNavRequest(reqSeq, reqTabId)) return;
+      }
       liveInitializedTabRef.current = reqTabId;
-      const bounds = measureViewportBounds();
       try {
+        if (!bounds) {
+          throw new Error(
+            callbacksRef.current.zh
+              ? "浏览器显示区域尚未就绪，请展开侧边栏后重试"
+              : "The browser area is not visible yet. Expand the sidebar and retry.",
+          );
+        }
         const reply = await openDesktopSidebarBrowser({
           tab_id: reqTabId,
           conversation_id: conversationId,
@@ -427,7 +534,7 @@ export function SidebarBrowserView({
         if (disposed || !isCurrentNavRequest(reqSeq, reqTabId)) return;
         liveReadyTabRef.current = reqTabId;
         callbacksRef.current.eventsClient?.clearCachedBounds(reqTabId);
-        window.requestAnimationFrame(syncBoundsNow);
+        window.requestAnimationFrame(() => syncBoundsRef.current());
       } catch (err) {
         if (disposed || !isCurrentNavRequest(reqSeq, reqTabId)) return;
         liveInitializedTabRef.current = null;
@@ -454,7 +561,7 @@ export function SidebarBrowserView({
       disposed = true;
       void actOnDesktopSidebarBrowser({ tab_id: tabId, action: "hide" }).catch(() => {});
     };
-  }, [conversationId, isCurrentNavRequest, measureViewportBounds, openOrNavigateUrl, runtimeState, syncBoundsNow, tabId]);
+  }, [conversationId, isCurrentNavRequest, measureViewportBounds, openOrNavigateUrl, runtimeState, tabId, waitForViewportBounds]);
 
   // Keep native child WebView bounds aligned with `.sidebar-browser-viewport` during layout changes.
   useEffect(() => {
@@ -487,7 +594,7 @@ export function SidebarBrowserView({
       window.removeEventListener(desktopWindowEvents.zoom, onDisplayZoomChanged);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [isLive, occluded, syncBoundsNow, tabId]);
+  }, [eventsClient, isLive, occluded, syncBoundsNow, tabId]);
 
   // Handle imperative shortcut triggers from host/window.
   useEffect(() => {

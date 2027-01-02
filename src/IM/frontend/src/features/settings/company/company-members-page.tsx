@@ -72,7 +72,7 @@ export function CompanyMembersPage() {
       type:"user", id:member.id, display_name:member.display_name || member.username,
       ...(member.avatar_version !== undefined ? { avatar_version: member.avatar_version } : {}),
     }))}>
-    <section className="company-page" aria-label={t("company.title")}>
+    <section className="company-page" aria-label={t("settings.center.company")}>
       <div className="company-content">
         {isMobile && (
           <Link
@@ -85,7 +85,7 @@ export function CompanyMembersPage() {
         )}
         <header className="company-heading">
           <div>
-            <h1 className="company-title">{t("company.title")}</h1>
+            <h1 className="company-title">{t("settings.center.company")}</h1>
             <p className="company-description">{t("company.subtitle")}</p>
           </div>
           <button type="button" className="company-refresh" aria-label={t("company.refreshList")} title={t("company.refreshList")} disabled={query.isFetching} onClick={() => void query.refetch()}>

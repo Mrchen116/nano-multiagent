@@ -8,10 +8,11 @@ import {
   type DesktopNetworkProxySnapshot,
 } from '../../../desktop/desktop-api';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as nodeSecrets from '../../node-secrets';
 import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
@@ -35,6 +36,15 @@ const snapshot: SetupStatus = {
   revision: 'r1', services: [service], models: [{ provider: service.provider, model: 'custom-team/shared' }], default_model: 'custom-team/shared', workspace_base: '/workspaces',
   catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat', contextWindow: 128000, maxTokens: 8192, inputModalities: ['text']}]}, {provider: 'openai-codex', display_name: 'Codex subscription', models: [{id: 'codex-model'}]}],
 };
+const deepSeekReasoning = { kind: 'selectable' as const, levels: ['off', 'low', 'high', 'max'], default: 'high' };
+const deepSeekCatalog = {
+  provider: 'deepseek-official', display_name: 'deepseek-official',
+  models: [{ id: 'v4-pro', reasoning: deepSeekReasoning }, { id: 'auto', reasoning: { kind: 'fixed' as const } }],
+};
+const oldDeepSeek = {
+  provider: 'deepseek', source: 'deepseek-official', native: true, display_name: 'Direct', credential_stored: true,
+  models: [{ id: 'v4-pro', reasoning: deepSeekReasoning }],
+};
 function mount(cache = createTestQueryClient({ queries: { gcTime: 0 } })) {
   const router = createMemoryRouter([{path: '/settings/models', element: <ModelsPage />}], { initialEntries: ['/settings/models'] });
   render(withDataRouter(cache, router));
@@ -53,6 +63,25 @@ beforeEach(() => {
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
   vi.mocked(setupNode).mockResolvedValue(snapshot);
 });
+it.each(['unknown', 'sealed', 'legacy'] as const)('keeps key help visible and only warns for legacy connections (%s)', async mode => {
+  const protection = vi.spyOn(nodeSecrets, 'useCredentialProtection').mockReturnValue(mode);
+  const hint = 'This connection uses an older version. End-to-end encryption will turn on automatically after the upgrade.';
+  try {
+    mount();
+    await userEvent.click(await screen.findByText('Sign in with ChatGPT subscription'));
+    expect(Boolean(screen.queryByText(hint))).toBe(mode === 'legacy');
+    await userEvent.click(screen.getByRole('button', {name: 'Edit Team service'}));
+    const help = screen.getByText(/leave blank to keep it/i);
+    expect(help).toBeVisible();
+    expect(help.textContent?.includes(hint)).toBe(mode === 'legacy');
+    expect(screen.queryByText(/team service can read|checking/i)).toBeNull();
+    if (mode !== 'legacy') expect(screen.queryByText(/encrypt/i)).toBeNull();
+  } finally {
+    cleanup();
+    protection.mockRestore();
+  }
+});
+
 it('shows the configured model count and keeps full IDs available on demand', async () => {
   vi.mocked(setupNode).mockResolvedValue({ ...snapshot, services: [{ ...service, models: [
     ...service.models, { name: 'custom-team/route:second', id: 'route:second' },
@@ -106,6 +135,164 @@ it('asks for a replacement key before checking a service on another origin', asy
   await userEvent.click(screen.getByRole('button', {name:'Save changes'}));
   expect(await screen.findByText(/Enter the API key for the new address/)).toBeInTheDocument();
   expect(vi.mocked(setupNode).mock.calls.every(([,input]) => input.action === 'status')).toBe(true);
+});
+
+it('shows read-only reasoning on a legacy official service without sending it back or exposing a second direct connection', async () => {
+  const saved = { ...snapshot, services: [oldDeepSeek], catalog: [deepSeekCatalog] };
+  verifyThenSave(saved, 'r2');
+  mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  const summary = /Off \/ Low \/ High \(default\) \/ Maximum/;
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(screen.getByText(/\/effort/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Direct' }));
+  expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveTextContent('DeepSeek');
+  expect(screen.queryByText('Advanced settings')).toBeNull();
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(screen.getByText(/\/effort/)).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: 'Reasoning levels' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const sent = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
+  expect(sent).toMatchObject({ provider: 'deepseek', source: 'deepseek-official' });
+  expect(sent.models).toEqual([{ id: 'v4-pro' }]);
+  await userEvent.click(screen.getByRole('button', { name: '+ Add service' }));
+  expect(screen.getByRole('button', { name: 'Built-in provider' })).toBeDisabled();
+});
+
+it('shows native capabilities and a retained reply limit without submitting read-only fields', async () => {
+  const facts = {...deepSeekCatalog.models[0]!,contextWindow:1048576,maxTokens:256000,inputModalities:['text' as const]};
+  const model = {...oldDeepSeek.models[0]!,context_window:1048576,max_tokens:512,input:['text' as const],legacy_capabilities:true};
+  const saved = {...snapshot,services:[{...oldDeepSeek,models:[model]}],catalog:[{...deepSeekCatalog,models:[facts]}]};
+  verifyThenSave(saved,'r2');
+  mount();
+  expect(await screen.findByText(/inactive for some models/)).toBeVisible();
+  await userEvent.click(await screen.findByRole('button',{name:'Edit Direct'}));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByRole('checkbox',{name:'Supports image input'})).toBeNull();
+  expect(screen.getByText('1,048,576')).toBeVisible();
+  expect(screen.getByText('256,000')).toBeVisible();
+  expect(screen.getByText('512')).toBeVisible();
+  expect(screen.getByText('Text only')).toBeVisible();
+  expect(screen.getByText(/previous context or input settings/i)).toBeVisible();
+  await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+  await screen.findByText(/Model service saved/);
+  expect(vi.mocked(setupNode).mock.calls.find(([,input]) => input.action==='verify_save')![1].models).toEqual([{id:'v4-pro'}]);
+});
+
+it.each(['rename', 'edit', 'restore'] as const)('submits only the intended official reply limit change (%s)', async mode => {
+  const facts = { ...deepSeekCatalog.models[0]!, maxTokens: 256000, inputModalities: ['text' as const] };
+  const model = { ...oldDeepSeek.models[0]!, max_tokens: 512, reply_limit: 512, legacy_reasoning: true };
+  const saved: SetupStatus = { ...snapshot, supports_reply_limit: true, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [facts] }] };
+  vi.mocked(setupNode).mockImplementation(async (_, input) => input.action === 'verify_save'
+    ? { ...saved, revision: 'r2', operation: { id: input.operation_id, state: 'succeeded' } } : saved);
+  mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  expect(screen.getByText(/Previous reasoning levels now follow the current model catalog/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText('256,000')).toBeVisible();
+  const limit = screen.getByRole('spinbutton', { name: 'Reply limit (tokens)' });
+  expect(limit).toHaveValue(512);
+  expect(screen.queryByText('Saved reply limit')).toBeNull();
+  if (mode === 'rename') await userEvent.type(screen.getByLabelText('Service name'), ' renamed');
+  if (mode === 'edit') {
+    await userEvent.clear(limit);
+    await userEvent.type(limit, '1024');
+  }
+  if (mode === 'restore') {
+    await userEvent.click(screen.getByRole('button', { name: 'Restore default' }));
+    expect(limit).toHaveValue(null);
+  }
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const writes = vi.mocked(setupNode).mock.calls.map(([, input]) => input).filter(input => input.action !== 'status');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.models).toEqual([{ id: 'v4-pro', ...(mode !== 'rename' && { reply_limit: mode === 'edit' ? 1024 : null }) }]);
+});
+
+it('keeps an actual reply limit editable without catalog facts and never moves it to another ID', async () => {
+  const model = { ...oldDeepSeek.models[0]!, reply_limit: 512 };
+  const saved: SetupStatus = { ...snapshot, supports_reply_limit: true, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [] }] };
+  verifyThenSave(saved, 'r2');
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getAllByText('Unavailable')).toHaveLength(3);
+  const limit = screen.getByRole('spinbutton', { name: 'Reply limit (tokens)' });
+  expect(limit).toHaveValue(512);
+  await userEvent.clear(limit);
+  await userEvent.type(limit, '1024');
+  await userEvent.type(screen.getByLabelText('Model ID'), '-other ');
+  expect(limit).toHaveValue(null);
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  expect(vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1].models).toEqual([{ id:'v4-pro-other' }]);
+});
+
+it.each([true, undefined] as const)('never infers a reply limit from a missing catalog entry (support %s)', async supports_reply_limit => {
+  const model = { ...oldDeepSeek.models[0]!, max_tokens: 256000 };
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, supports_reply_limit, services: [{ ...oldDeepSeek, models: [model] }],
+    catalog: [{ ...deepSeekCatalog, models: [] }] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name:'Edit Direct' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText('Saved reply limit')).toBeNull();
+  expect(screen.queryByText('256,000')).toBeNull();
+  if (supports_reply_limit) expect(screen.getByRole('spinbutton')).toHaveValue(null);
+  else expect(screen.queryByRole('spinbutton')).toBeNull();
+});
+
+it('does not infer unsupported reasoning when an old node omits the field', async () => {
+  const legacy={...oldDeepSeek,source:'deepseek',models:[{id:'deepseek-chat'}]};
+  vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[legacy]}); mount();
+  await userEvent.click(await screen.findByText('1 model configured'));
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button',{name:'Edit Direct'}));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText(/No adjustable levels/)).toBeNull();
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  expect(screen.getByRole('spinbutton',{name:'Maximum output tokens'})).toBeEnabled();
+});
+
+it('keeps the old DeepSeek proxy editable and separates its models from the official catalog', async () => {
+  const proxy = { ...oldDeepSeek, source: 'deepseek', display_name: 'Proxy', base_url: 'https://proxy.example/v1', models: [{ id: 'v4-pro' }] };
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, services: [proxy], catalog: [deepSeekCatalog] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Proxy' }));
+  expect(screen.getByLabelText(/API URL override/)).toHaveValue(proxy.base_url);
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.queryByText(/\/effort/)).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await userEvent.click(screen.getByRole('button', { name: '+ Add service' }));
+  expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveTextContent('DeepSeek');
+  expect(screen.queryByText('Advanced settings')).toBeNull();
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByText(/High \(default\)/)).toBeVisible();
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'auto');
+  expect(screen.getByText(/Fixed \(managed by the model\)/)).toBeVisible();
+  await userEvent.type(screen.getByLabelText('Model ID'), '-manual');
+  expect(screen.getByText(/Level information unavailable/)).toBeVisible();
+  expect(screen.queryByText(/No adjustable levels/)).toBeNull();
+  expect(screen.queryByText(/\/effort/)).toBeNull();
+});
+
+it('shows the same Chinese reasoning levels as assistant settings and preserves service overrides', async () => {
+  setLanguage('zh');
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot, services: [oldDeepSeek],
+    catalog: [{ ...deepSeekCatalog, models: [{ id: 'v4-pro', reasoning: { kind: 'fixed' } }] }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '编辑 Direct' }));
+  await userEvent.click(screen.getByText('模型能力'));
+  expect(screen.getByText(/关闭 \/ 低 \/ 高（默认） \/ 最高/)).toBeVisible();
+  expect(screen.getByText(/助手设置.*\/effort/)).toBeVisible();
 });
 
 it('takes built-in API choices from the catalog and keeps subscription login separate', async () => {
@@ -185,6 +372,18 @@ it('keeps a replacement ID editable and links to the assistant still using the o
   expect(within(alert).getByRole('link', { name: 'Research assistant' })).toHaveAttribute('href', '/settings/agents/research');
   expect(screen.getByLabelText('Model ID')).toHaveValue('gpt-6.3-astra');
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+});
+
+it('links to the assistant that needs an effort change without asking to remove its model', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  vi.mocked(setupNode).mockResolvedValue({...snapshot, error: {code: 'reasoning_effort_in_use', message: 'raw',
+    dependencies: [{agent_id: 'research', display_name: 'Research assistant'}]}});
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(/reasoning effort/i);
+  expect(alert).not.toHaveTextContent(/choose another model/i);
+  expect(within(alert).getByRole('link', { name: 'Research assistant' })).toHaveAttribute('href', '/settings/agents/research');
 });
 
 it('shows dependency names without removing a service and waits for confirmation', async () => {
@@ -419,6 +618,28 @@ it('fetches available models via independent read-only discover, filters, preser
   expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
 });
 
+it('removes the first Gemini level without changing the remaining API values', async () => {
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot,
+    services: [{
+      ...service, protocol: 'google-generative-ai',
+      models: [{ name: 'custom-team/shared', id: 'shared',
+        reasoning_efforts: { low: 'low', medium: 'medium', high: 'high' } }],
+    }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  await userEvent.click(screen.getByRole('button', { name: 'Remove level low' }));
+  expect(screen.getByLabelText('medium API value')).toHaveValue('medium');
+  expect(screen.getByLabelText('high API value')).toHaveValue('high');
+  verifyThenSave(snapshot, 'r2');
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/Model service saved/);
+  const request = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
+  expect(request.models?.[0]?.reasoning_efforts).toEqual({ medium: 'medium', high: 'high' });
+});
+
 it('keeps Model capabilities open while clearing and typing custom reasoning API values, and sends reasoning_efforts: null when toggled off', async () => {
   vi.mocked(setupNode).mockResolvedValue({
     ...snapshot,
@@ -435,17 +656,17 @@ it('keeps Model capabilities open while clearing and typing custom reasoning API
   mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
   const summary = screen.getByText('Model capabilities');
-  const details = summary.closest('details') as HTMLDetailsElement;
+  const toggle = summary.closest('button')!;
   await userEvent.click(summary);
-  expect(details.open).toBe(true);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
-  // Clearing a non-off API value triggers inline error, then typing a custom value must NOT collapse <details>.
+  // Clearing a non-off API value triggers inline error, then typing a custom value must NOT collapse capabilities.
   const lowInput = screen.getByLabelText('low API value');
   await userEvent.clear(lowInput);
   expect(screen.getByRole('alert')).toHaveTextContent(/non-empty API value/i);
-  expect(details.open).toBe(true);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await userEvent.type(lowInput, 'budget_low');
-  expect(details.open).toBe(true);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(lowInput).toHaveValue('budget_low');
 
   // Toggling reasoning levels off sends explicit reasoning_efforts: null on save.
@@ -683,7 +904,7 @@ it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, an
     const router = createMemoryRouter([{ path: '/onboarding', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/onboarding'] });
     render(withDataRouter(cache, router));
 
-    expect(await screen.findByText('仅保存在当前节点；免密服务可留空。')).toBeInTheDocument();
+    expect(await screen.findByText(/免密服务可留空。/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '验证并继续' }));
 
     const alert = await screen.findByRole('alert');

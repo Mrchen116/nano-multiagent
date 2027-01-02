@@ -1,6 +1,8 @@
+import { Session } from '@deepseek-ai/dsh-session-store';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
 import { createHash } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
-import { SESSION_FORMAT_VERSION, Session, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { SESSION_FORMAT_VERSION, checkSessionLog, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence';
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
 import type {} from '@deepseek-ai/dsh-token-meter';
@@ -59,7 +61,9 @@ export async function appendHistoryWindow(ctx: Context, session: EvaluationHisto
     const { events: prior } = await handle.read();
     // Detached restoration expects a terminal restore marker; persist it with the imported suffix.
     const restored = snapshotSessionEvent({ type: 'session/end-seed', seq: SessionSeq(prior.length), time: session.timestamp, data: {} });
-    const native = Session.create(handle.id, [...prior, restored], handle.header);
+    const native = Session.fromData(new ArraySessionData(
+      checkSessionLog(handle.id, handle.header, [...prior, restored], undefined, 'snapshot'), ctx.sessionData,
+    ), {mode: 'restore'});
     const events: SessionEvent[] = [restored];
     const record = <T extends SessionEvent>(event: T): T => {
       const imported = snapshotSessionEvent({ ...event, time: session.timestamp });

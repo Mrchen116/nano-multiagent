@@ -53,7 +53,7 @@
 .pa-privacy-evidence ol { margin: 8px 0 14px; padding: 0 0 0 15px; border-left: 2px solid var(--im-border); list-style: none; }
 .pa-privacy-evidence li + li { margin-top: 14px; }
 .pa-privacy-evidence li p { margin: 0 0 5px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; }
-.pa-privacy-evidence a { font-size: 12px; color: var(--im-accent); text-decoration: none; }
+.pa-privacy-evidence a { font-size: 12px; color: var(--im-action); text-decoration: none; }
 .pa-privacy-evidence a:hover { text-decoration: underline; }
 .pa-privacy-repeat { margin-left: 10px; font-size: 11px; color: var(--im-text-muted); }
 .pa-privacy-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-top: 12px; }
@@ -64,7 +64,7 @@
 .pa-privacy-options p { flex-basis: 100%; margin: 0; font-size: 12px; line-height: 1.6; color: var(--im-text-muted); }
 .pa-privacy-actions .pa-privacy-block { color: var(--im-danger, #a33c36); }
 .pa-privacy button:disabled { opacity: .5; cursor: default; }
-.pa-privacy button:focus-visible, .pa-privacy summary:focus-visible, .pa-privacy a:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+.pa-privacy button:focus-visible, .pa-privacy summary:focus-visible, .pa-privacy a:focus-visible { outline: 2px solid var(--im-action); outline-offset: 3px; }
 .pa-privacy-feedback { margin: 10px 0; font-size: 12px; line-height: 1.6; color: var(--im-text-muted); }
 @media (max-width: 480px) { .pa-privacy-summary { gap: 9px; padding: 12px; } .pa-privacy-body { padding: 0 12px 4px; } .pa-privacy-icon { width: 30px; height: 34px; } .pa-privacy-actions button { min-height: 40px; } .pa-privacy-options summary, .pa-privacy-evidence summary { padding: 9px 0; } }
 .pa-access-settings details > summary { cursor:pointer; font-size:13px; font-weight:600; padding:8px 0; }
@@ -94,7 +94,7 @@
 .pa-scope-label { font-size: 13px; font-weight: 600; color: var(--im-text); }
 .pa-scope-segment { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border: 1px solid var(--im-border); border-radius: 8px; background: var(--im-surface-2); }
 .pa-scope-segment button { min-height: 34px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--im-text-muted); font-size: 12px; font-weight: 600; cursor: pointer; line-height: 1.25; }
-.pa-scope-segment button[aria-pressed="true"] { background: var(--im-surface); color: var(--im-accent); box-shadow: 0 1px 3px #0001; }
+.pa-scope-segment button[aria-pressed="true"] { background: var(--im-surface); color: var(--im-action); box-shadow: 0 1px 3px #0001; }
 .pa-dialog p.pa-scope-help { margin: 0; font-size: 12px; line-height: 1.5; color: var(--im-text-muted); }
 .pa-waiting .pa-retrying { color: #925314; }
-.pa-waiting a { color: var(--im-accent); margin-inline-start: 8px; white-space: nowrap; }
+.pa-waiting a { color: var(--im-action); margin-inline-start: 8px; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }

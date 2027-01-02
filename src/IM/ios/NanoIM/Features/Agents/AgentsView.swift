@@ -589,7 +589,7 @@ struct AgentProfileView: View {
                 VStack(spacing: 10) {
                     Button { Task { await openChat() } } label: {
                         Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    }.buttonStyle(.crewdenHeroFull).disabled(openingChat)
                     if owned {
                         AgentLifecycleBrakeButton(
                             store: lifecycle,
@@ -608,7 +608,7 @@ struct AgentProfileView: View {
                 HStack(spacing: 10) {
                     Button { Task { await openChat() } } label: {
                         Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    }.buttonStyle(.crewdenHeroFull).disabled(openingChat)
                     if owned {
                         AgentLifecycleBrakeButton(
                             store: lifecycle,

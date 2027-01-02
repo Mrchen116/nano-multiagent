@@ -214,6 +214,12 @@ it('creates an external CLI personal agent without forcing plugin_management and
     reasoning_effort: 'high',
   });
   expect(capturedAgents[0]?.features?.plugin_management).toBeUndefined();
+  const personal=['crewden','agent_creation','agent_management','node_management'];
+  expect(capturedAgents[0].tool_allowlist).toEqual(expect.arrayContaining(personal));
+  const saved=normalizeMainRuntimeTransition({...capturedAgents[0],personal_agent:undefined},{previousRuntime:'dsh',personal:true});
+  expect(saved.tool_allowlist).toEqual(expect.arrayContaining(personal));
+  expect(normalizeMainRuntimeTransition({...saved,tool_allowlist:['read']},{previousRuntime:'codex',personal:true}).tool_allowlist).toEqual(['read']);
+  expect(normalizeMainRuntimeTransition(saved,{previousRuntime:'dsh'}).tool_allowlist).not.toContain('crewden');
 });
 
 it('validates explicit DSH-only fields on external CLI agents and auto-normalizes on DSH -> CLI hot-switch', async () => {
@@ -245,7 +251,7 @@ it('validates explicit DSH-only fields on external CLI agents and auto-normalize
     return {};
   }) as any;
 
-  // DSH -> CLI hot-switch auto-normalizes inherited DSH fields & strips 'dsh' from worker_policy (collapsing empty to null).
+  // DSH -> CLI hot-switch auto-normalizes inherited fields when the user chooses dynamic worker inheritance.
   const switchRes = await app.inject({
     method: 'PATCH',
     url: '/im/v1/agents/eng/config',
@@ -264,7 +270,7 @@ it('validates explicit DSH-only fields on external CLI agents and auto-normalize
       features: { plugin_management: true, dreaming: true, task_graph: false, cron_scheduling: false },
       model_fallbacks: ['gpt-4.1'],
       approval_mode: 'cc',
-      worker_policy: { allowed_runtimes: ['dsh'], default_runtime: 'dsh' },
+      worker_policy: null,
     },
   });
   expect(switchRes.statusCode, JSON.stringify(switchRes.json())).toBe(200);
@@ -403,6 +409,11 @@ it.each(['claude', 'acp:demo', null])('uses the only ready engine %s before bind
       : {agent_id:'ordinary',display_name:'Ordinary',description:'private'};
     const rejected=await app.inject({method:'POST',url,headers,payload:{...payload,main_runtime:'dsh'}});
     expect(rejected.statusCode,rejected.body).toBe(422);
+    if (runtime) {
+      const noWorkers=await app.inject({method:'POST',url,headers,payload:{...payload,execution_mode:'super'}});
+      expect(noWorkers.statusCode,noWorkers.body).toBe(422);
+      expect(noWorkers.body).toContain('invalid_worker_policy');
+    }
     const result=await app.inject({method:'POST',url,headers,payload});
     expect(result.statusCode,result.body).toBe(runtime?201:422);
   }
@@ -415,6 +426,7 @@ it('does not widen a dormant DSH-only policy when returning to Super on a CLI', 
   const policy = {allowed_runtimes:['dsh' as const], default_runtime:'dsh' as const};
   const candidate = {agent_id:'a', work_mode:'global' as const,main_runtime:'codex' as const,execution_mode:'super' as const,worker_policy:policy};
   expect(() => normalizeMainRuntimeTransition(candidate, {previousRuntime:'codex',previousExecutionMode:'native'})).toThrow(/DSH/);
+  expect(() => normalizeMainRuntimeTransition({...candidate,execution_mode:'super'}, {previousRuntime:'dsh'})).toThrow();
   expect(normalizeMainRuntimeTransition({...candidate,execution_mode:'native'}, {previousRuntime:'dsh'}).worker_policy).toEqual(policy);
 });
 

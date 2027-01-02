@@ -5,6 +5,8 @@ import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
 import { writeTransaction } from './sqlite.js';
+import type { RuntimeSwitch } from './configuration.js';
+import { isMainAgentRuntime, type MainAgentRuntime, type AgentConfiguration } from '@nano/product-contracts';
 import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@nano/product-contracts';
 import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
@@ -70,6 +72,8 @@ export class NodeStore {
     return Number(this.db.prepare("UPDATE system_context_inputs SET state='consumed',turn=? WHERE session_id=? AND input_id=? AND digest=? AND state='prepared'").run(turn,sessionId,inputId,digest).changes)>0;
   }
   private readonly db: DatabaseSync;
+  /** Share the product database with the host-owned handoff projection. */
+  get handoffDb(): DatabaseSync { return this.db; }
   readonly toolReferences: ToolReferences;
   readonly lifecycle: AgentLifecycleAuthority;
   readonly threadDelegations: ThreadDelegationStore;
@@ -89,6 +93,13 @@ export class NodeStore {
         conversation_id TEXT NOT NULL, binding TEXT NOT NULL,
         UNIQUE(agent_id, conversation_id)
       );
+      CREATE TABLE IF NOT EXISTS handoff_links (
+        new_session TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+        old_session TEXT NOT NULL UNIQUE REFERENCES sessions(session_id) ON DELETE CASCADE,
+        agent TEXT NOT NULL, conversation TEXT NOT NULL, from_runtime TEXT NOT NULL, to_runtime TEXT NOT NULL,
+        operation_id TEXT NOT NULL, owner TEXT NOT NULL, pa_binding_id TEXT, pa_binding_epoch INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS handoff_chat ON handoff_links(agent,conversation);
       CREATE TABLE IF NOT EXISTS conversation_aliases(agent_id TEXT NOT NULL,alias TEXT NOT NULL,canonical TEXT NOT NULL,PRIMARY KEY(agent_id,alias));
       CREATE TABLE IF NOT EXISTS input_lifecycles(agent_id TEXT,message_id TEXT,revision INTEGER NOT NULL,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS group_background (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL);
@@ -237,12 +248,16 @@ export class NodeStore {
     else if (generation !== null) this.db.prepare('UPDATE session_recovery SET generation=NULL WHERE session_id=? AND generation=?').run(sessionId,generation);
   }
 
-  /** Find root bindings with unverified native history or local delivery obligations. */
+  /** Engine rotations retire the binding as well as the row. A /new reset
+   * retains the original delivery address in binding JSON for its old turn.
+   */
   recoveryCandidates(agentIds: string[]): RecoveryCandidate[] {
     return (this.db.prepare(`
       SELECT s.binding,r.generation,r.session_id AS marked FROM sessions s LEFT JOIN session_recovery r USING(session_id)
       WHERE s.agent_id IN (SELECT value FROM json_each(?))
-      AND (r.session_id IS NULL OR r.generation IS NOT NULL OR ${this.localRecoveryWork('s.session_id')})
+      AND (((r.session_id IS NULL OR r.generation IS NOT NULL)
+            AND json_extract(s.binding,'$.conversationId') NOT LIKE 'history:%')
+        OR ${this.localRecoveryWork('s.session_id')})
       ORDER BY s.rowid
     `).all(JSON.stringify(agentIds)) as {binding:string;generation:string|null;marked:string|null}[])
       .map(row => ({binding: JSON.parse(row.binding) as SessionBinding,generation: row.marked === null ? undefined : row.generation}));
@@ -379,8 +394,19 @@ export class NodeStore {
   }
   /** Preserve the old relay deduplication window without replaying retired execution. */
   priorRelay(key: string): boolean { return !!this.db.prepare('SELECT 1 FROM migration_relay_keys WHERE idempotency_key=? AND expires_at>?').get(key, Date.now()/1000); }
+  private readonly switching = new Set<string>();
+  /** Prevent new bindings and SingleThread admissions while the validated root set is frozen. */
+  holdRuntimeSwitch(agentId: string, hold: boolean): void {
+    if (hold) this.switching.add(agentId);
+    else this.switching.delete(agentId);
+  }
+  private assertNotSwitching(agentId: string): void {
+    if (this.switching.has(agentId)) throw new Error('Agent is reconnecting');
+  }
+
   /** Bind a product conversation once; runtime identity never comes from a model. */
   bind(binding: SessionBinding): SessionBinding {
+    this.assertNotSwitching(binding.agentId);
     if (!binding.sessionId) throw new Error("Missing session identity");
     binding = { ...binding, conversationId: this.canonicalConversation(binding.agentId, binding.conversationId) };
     if (binding.ownerId !== this.ownerId) throw new Error('Session owner does not match node');
@@ -463,6 +489,8 @@ export class NodeStore {
     this.db.prepare('INSERT OR IGNORE INTO canonical_sessions VALUES(?,?)').run(binding.agentId, binding.sessionId);
   }
   adoptConversation(binding: SessionBinding, conversationId: string): SessionBinding {
+    this.assertNotSwitching(binding.agentId);
+    if (conversationId !== binding.conversationId) this.unlinkHandoffs(binding.agentId, binding.conversationId);
     const updated = { ...binding, conversationId };
     this.db.prepare('UPDATE sessions SET conversation_id=?,binding=? WHERE session_id=?').run(conversationId, JSON.stringify(updated), binding.sessionId);
     return updated;
@@ -499,7 +527,9 @@ export class NodeStore {
   forgetCommand(id:string):void { this.db.prepare('DELETE FROM command_results WHERE id=?').run(id); }
   /** Replace only the active lookup; historical sessions retain their delivery target. */
   reset(binding: SessionBinding, next: SessionBinding, commandId: string): void {
+    this.assertNotSwitching(binding.agentId);
     writeTransaction(this.db, () => {
+      this.unlinkHandoffs(binding.agentId, binding.conversationId);
       this.db.prepare('UPDATE sessions SET conversation_id=? WHERE session_id=?').run(`history:${binding.sessionId}`, binding.sessionId);
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=? AND conversation_id=?').run(binding.agentId, binding.conversationId);
       this.bind(next);
@@ -508,50 +538,154 @@ export class NodeStore {
     });
   }
 
-  /**
-   * Atomically retire all active session bindings for `agentId` into `history:<sessionId>`
-   * and mint fresh `sessionId` bindings per conversation during a `DSH <-> CLI` runtime switch.
-   */
+  /** Project only active bindings. A SingleThread reset intentionally preserves its old JSON delivery address. */
+  activeBindings(agentId: string): SessionBinding[] {
+    const rows = this.db.prepare("SELECT session_id,conversation_id,binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%' ORDER BY rowid")
+      .all(agentId) as { session_id: string; conversation_id: string; binding: string }[];
+    return rows.map(row => {
+      const binding = JSON.parse(row.binding) as SessionBinding;
+      if (binding.sessionId !== row.session_id || binding.conversationId !== row.conversation_id ||
+          binding.agentId !== agentId || binding.ownerId !== this.ownerId) throw new Error('Invalid active session binding');
+      return binding;
+    });
+  }
+
+  /** Allocate the destination roots once while the original runtime and identity are authoritative. */
+  freezeRuntimeSwitch(previous: AgentConfiguration, toRuntime: MainAgentRuntime, operationId: string, prior?: RuntimeSwitch): RuntimeSwitch {
+    const { agentId, personal } = previous;
+    if (personal && personal.ownerId !== this.ownerId) throw new Error('Personal identity belongs to another owner');
+    const plan = prior ?? {
+      operationId, agentId, fromRuntime: previous.mainRuntime ?? 'dsh', toRuntime,
+      personal: personal ? { bindingId: personal.bindingId, epoch: personal.epoch } : null,
+      bindings: [],
+    };
+    // A failed persist releases admissions. Only after a fresh safety check may we include additional chats.
+    const known = new Set(plan.bindings.map(binding => binding.conversationId));
+    const added = this.activeBindings(agentId).filter(binding => !known.has(binding.conversationId));
+    return { ...plan, bindings: [...plan.bindings, ...added.map(({ sessionId, conversationId, ownerId }) =>
+      ({ oldSessionId: sessionId, newSessionId: randomUUID(), conversationId, ownerId }))] };
+  }
+
+  /** Refuse to reuse a prepared switch for another generation or a different set of chats. */
+  checkRuntimeSwitch(plan: RuntimeSwitch, current: AgentConfiguration, operationId: string): 'prepared'|'rotated' {
+    if (plan.agentId !== current.agentId || plan.operationId !== operationId || !operationId ||
+        plan.toRuntime !== (current.mainRuntime ?? 'dsh') || plan.fromRuntime === plan.toRuntime ||
+        !isMainAgentRuntime(plan.fromRuntime)) throw new Error('Invalid runtime switch receipt');
+    const active = new Map(this.activeBindings(plan.agentId).map(binding => [binding.conversationId, binding]));
+    const rotated = plan.bindings.length > 0 && active.get(plan.bindings[0].conversationId)?.sessionId === plan.bindings[0].newSessionId;
+    for (const entry of plan.bindings) {
+      const binding = active.get(entry.conversationId);
+      if (!binding || binding.ownerId !== entry.ownerId ||
+          binding.sessionId !== (rotated ? entry.newSessionId : entry.oldSessionId))
+        throw new Error('Runtime switch binding changed');
+      active.delete(entry.conversationId);
+    }
+    if (active.size) throw new Error('Runtime switch requires preparation for new bindings');
+    return rotated ? 'rotated' : 'prepared';
+  }
+
+  /** An omitted identity in an older receipt is never evidence of an ordinary Agent. */
+  matchesSwitchIdentity(plan: RuntimeSwitch, current: AgentConfiguration): boolean {
+    const identity = plan.personal;
+    return identity === null ? !current.personal : !!identity && !!current.personal &&
+      current.personal.ownerId === this.ownerId && identity.bindingId === current.personal.bindingId && identity.epoch === current.personal.epoch;
+  }
+
+  /** Drop links from an earlier personal binding, including ordinary-to-personal role changes. */
+  pruneHandoffs(current: AgentConfiguration): void {
+    this.db.prepare('DELETE FROM handoff_links WHERE agent=? AND (pa_binding_id IS NOT ? OR pa_binding_epoch IS NOT ?)')
+      .run(current.agentId, current.personal?.bindingId ?? null, current.personal?.epoch ?? null);
+  }
+
+  /** Cut the chain when a chat is revoked, reset or assigned a different identity. */
+  unlinkHandoffs(agentId: string, conversationId: string): void {
+    this.db.prepare('DELETE FROM handoff_links WHERE agent=? AND conversation=?')
+      .run(agentId, this.canonicalConversation(agentId, conversationId));
+  }
+
+  /** Return one authenticated predecessor, preserving the original chat even for an intermediate retired root. */
+  handoffSource(sessionId: string, expectedRuntime?: MainAgentRuntime): {
+    sessionId: string; agentId: string; ownerId: string; conversationId: string; runtime: MainAgentRuntime;
+    personal?: { bindingId: string; epoch: number };
+  } | undefined {
+    const row = this.db.prepare(`SELECT h.* FROM handoff_links h
+      JOIN sessions old ON old.session_id=h.old_session AND old.agent_id=h.agent
+      JOIN sessions dest ON dest.session_id=h.new_session AND dest.agent_id=h.agent
+      WHERE h.new_session=? AND h.owner=? AND h.operation_id<>'' AND h.from_runtime<>h.to_runtime
+        AND old.conversation_id='history:'||h.old_session
+        AND dest.conversation_id IN (h.conversation,'history:'||h.new_session)
+        AND json_extract(old.binding,'$.sessionId')=old.session_id AND json_extract(dest.binding,'$.sessionId')=dest.session_id
+        AND json_extract(old.binding,'$.conversationId')=old.conversation_id AND json_extract(dest.binding,'$.conversationId')=dest.conversation_id
+        AND json_extract(old.binding,'$.agentId')=h.agent AND json_extract(dest.binding,'$.agentId')=h.agent
+        AND json_extract(old.binding,'$.ownerId')=h.owner AND json_extract(dest.binding,'$.ownerId')=h.owner`)
+      .get(sessionId, this.ownerId) as {
+        agent: string; old_session: string; conversation: string; owner: string; from_runtime: string; to_runtime: string;
+        pa_binding_id: string|null; pa_binding_epoch: number|null;
+      } | undefined;
+    if (!row || !isMainAgentRuntime(row.from_runtime) || !isMainAgentRuntime(row.to_runtime) ||
+        (expectedRuntime && row.to_runtime !== expectedRuntime)) return;
+    const { pa_binding_id: bindingId, pa_binding_epoch: epoch } = row;
+    if (bindingId === null ? epoch !== null : !bindingId || !epoch || !Number.isSafeInteger(epoch) || epoch < 1) return;
+    return {
+      sessionId: row.old_session, agentId: row.agent, ownerId: row.owner, conversationId: row.conversation, runtime: row.from_runtime,
+      ...(bindingId && epoch ? { personal: { bindingId, epoch } } : {}),
+    };
+  }
+
+  /** Retire and replace the complete frozen set atomically. Only an explicit engine switch creates ancestry. */
   rotateAgentSessions(
     agentId: string,
     revision: string,
-    nextSessionId: () => string = () => randomUUID(),
+    rotation: (() => string) | { switch: RuntimeSwitch; current: AgentConfiguration } = randomUUID,
   ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> {
-    const active = (
-      this.db
-        .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%'")
-        .all(agentId) as { binding: string }[]
-    ).map(row => JSON.parse(row.binding) as SessionBinding);
-    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> = [];
-    if (active.length === 0) return rotated;
-    writeTransaction(this.db, () => {
-      for (const oldBinding of active) {
-        const retiredConversationId = `history:${oldBinding.sessionId}`;
-        const retiredBinding: SessionBinding = {
-          ...oldBinding,
-          conversationId: retiredConversationId,
-        };
-        const newBinding: SessionBinding = {
-          ...oldBinding,
-          sessionId: nextSessionId(),
-          revision,
-        };
-        this.db.prepare('UPDATE sessions SET conversation_id=?,binding=? WHERE session_id=?').run(
-          retiredConversationId,
-          JSON.stringify(retiredBinding),
-          oldBinding.sessionId,
-        );
-        this.bind(newBinding);
-        this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(
-          newBinding.sessionId,
-          agentId,
-          oldBinding.sessionId,
-        );
-        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
-      }
+    return writeTransaction(this.db, () => {
+      const plan = typeof rotation === 'function' ? undefined : rotation.switch;
+      const current = typeof rotation === 'function' ? undefined : rotation.current;
+      const replay = plan && current && this.checkRuntimeSwitch(plan, current, plan.operationId) === 'rotated';
+      if (plan && plan.agentId !== agentId) throw new Error('Runtime switch belongs to another Agent');
+      const identity = plan?.personal;
+      const trusted = plan && current && this.matchesSwitchIdentity(plan, current);
+      const entries = typeof rotation === 'function'
+        ? this.activeBindings(agentId).map(({sessionId, conversationId}) => ({ oldSessionId: sessionId, newSessionId: rotation(), conversationId }))
+        : rotation.switch.bindings;
+      return entries.map(({oldSessionId, newSessionId, conversationId}) => {
+        const stored = this.bindingForSession(oldSessionId);
+        const retired = `history:${oldSessionId}`;
+        if (!stored || stored.agentId !== agentId || stored.ownerId !== this.ownerId || stored.sessionId !== oldSessionId ||
+            stored.conversationId !== (replay ? retired : conversationId)) throw new Error('Runtime switch source changed');
+        const oldBinding = { ...stored, conversationId };
+        const newBinding = { ...oldBinding, sessionId: newSessionId, revision };
+        if (replay) {
+          const actual = this.bindingForSession(newSessionId)!;
+          const link = this.db.prepare('SELECT * FROM handoff_links WHERE new_session=?').get(newSessionId);
+          if ((actual.revision !== revision && actual.revision !== plan.toRevision) || actual.cwd !== oldBinding.cwd || (trusted && !link) ||
+              (link && (link.old_session !== oldSessionId || link.agent !== agentId || link.owner !== oldBinding.ownerId ||
+                link.conversation !== conversationId || link.operation_id !== plan.operationId ||
+                link.from_runtime !== plan.fromRuntime || link.to_runtime !== plan.toRuntime ||
+                link.pa_binding_id !== (identity?.bindingId ?? null) || link.pa_binding_epoch !== (identity?.epoch ?? null))))
+            throw new Error('Runtime switch destination changed');
+          newBinding.revision = actual.revision;
+        } else {
+          this.db.prepare('UPDATE sessions SET conversation_id=?,binding=? WHERE session_id=?')
+            .run(retired, JSON.stringify({ ...oldBinding, conversationId: retired }), oldSessionId);
+          this.db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(newSessionId, agentId, conversationId, JSON.stringify(newBinding));
+          // This ID has no native history. A hot DSH host learns it only on
+          // first ensure, which marks it writable before accepting any work.
+          this.confirmColdSession(newSessionId, undefined);
+          this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?')
+            .run(newSessionId, agentId, oldSessionId);
+          if (plan && trusted) {
+            this.db.prepare('INSERT INTO handoff_links VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+              newSessionId, oldSessionId, agentId, conversationId, plan.fromRuntime, plan.toRuntime, plan.operationId,
+              oldBinding.ownerId, identity?.bindingId ?? null, identity?.epoch ?? null);
+          }
+        }
+        if (!trusted) this.unlinkHandoffs(agentId, conversationId);
+        return { conversationId, oldBinding, newBinding };
+      });
     });
-    return rotated;
   }
+
 
   /** Park the original without starting its session. Only live messages carry a deadline. */
   bufferGroup(input: RelayInput, dueAt: number | null = null): void {
@@ -571,6 +705,7 @@ export class NodeStore {
   }
   /** Freeze the trigger and its parked originals to one recoverable native input. */
   takeGroup(binding: SessionBinding, trigger?: RelayInput): void {
+    this.assertNotSwitching(binding.agentId);
     writeTransaction(this.db, () => {
       const idOf = (input: RelayInput) => `${input.agent_id}:${input.message.id}`;
       const duplicate = trigger && (this.db.prepare('SELECT 1 FROM inputs WHERE input_id=?').get(idOf(trigger)) ||

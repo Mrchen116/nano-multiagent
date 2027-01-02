@@ -117,17 +117,23 @@ export function ModelsPage() {
           </div>
         )}
         <div className="model-device">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
-          <ModelSelect
-            ariaLabel={text('选择节点', 'Choose node')}
-            disabled={editing}
-            value={node.node_id}
-            triggerClassName="model-device-select"
-            options={nodes.map(n => ({ value: n.node_id, label: formatNodeOptionLabel(n, nodes, t) }))}
-            onValueChange={setNodeId}
-          />
-          <span className={`model-device-status ${node.status !== 'online' ? 'offline' : ''}`}>{node.status === 'online' ? text('在线', 'Online') : node.status === 'degraded' ? t('settings.nodes.statusDegraded') : text('离线', 'Offline')}</span>
-          {importSoloBtn}
+          <div className="model-device-left">
+            <span className="model-device-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+            </span>
+            <ModelSelect
+              ariaLabel={text('选择节点', 'Choose node')}
+              disabled={editing}
+              value={node.node_id}
+              triggerClassName="model-device-select"
+              options={nodes.map(n => ({ value: n.node_id, label: formatNodeOptionLabel(n, nodes, t) }))}
+              onValueChange={setNodeId}
+            />
+          </div>
+          <div className="model-device-right">
+            <span className={`model-device-status ${node.status !== 'online' ? 'offline' : ''}`}>{node.status === 'online' ? text('在线', 'Online') : node.status === 'degraded' ? t('settings.nodes.statusDegraded') : text('离线', 'Offline')}</span>
+            {importSoloBtn}
+          </div>
         </div>
         {staleNotice}
       </ModelServicesPanel>}

@@ -157,7 +157,7 @@ const srv = http.createServer((req, res) => {{
     res.end(JSON.stringify({{ detail: 'not found' }}));
   }});
 }});
-srv.listen(port, '127.0.0.1');
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => {{ srv.close(() => process.exit(0)); }});
 process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});

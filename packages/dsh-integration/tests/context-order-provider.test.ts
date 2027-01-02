@@ -97,7 +97,6 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(invocation!.id).not.toMatch(/^nano-skill:/);
     expect(firstUsers.find(message => message.id === 'first-human')).toMatchObject({ source: { kind: 'user', actorId: 'owner', channel: 'test', messageId: 'first-human' } });
     expect(JSON.stringify(body(first).system)).toContain(config.displayName);
-    expect(JSON.stringify(body(first).system)).toContain(config.displayName);
     expect(JSON.stringify(body(first).system)).toContain(config.agentId);
     expect(text(runtime!)).not.toContain('Agent name:');
 
@@ -146,10 +145,13 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(position(changed, text(nextCatalog))).toBeLessThan(position(changed, 'WIRE_UPDATED_HUMAN'));
     expect(position(changed, 'WIRE_UPDATED_HUMAN')).toBeLessThan(position(changed, text(nextInvocation)));
     expect(text(nextInvocation)).toContain('WIRE_REPLACEMENT_SKILL_BODY');
-    expect(JSON.stringify(body(changed).system)).toContain(updated.displayName);
-    expect(JSON.stringify(body(changed).system)).toContain(updated.displayName);
-    expect(JSON.stringify(body(changed).system)).not.toContain(config.displayName);
-    expect(JSON.stringify(body(changed).system)).not.toContain(config.displayName);
+    // DSH preserves the header and supersedes the earlier identity in the message stream.
+    expect(body(changed).system).toEqual(body(restored).system);
+    const delta = JSON.stringify(wireMessages(changed).slice(wireMessages(restored).length));
+    expect(delta).toContain('replaces the earlier instructions from nano-product-identity');
+    expect(delta).toContain(updated.displayName);
+    expect(delta).not.toContain(config.displayName);
+    expect(position(changed, updated.displayName)).toBeLessThan(position(changed, 'WIRE_UPDATED_HUMAN'));
     expect(changedUsers.slice(0, restoredUsers.length)).toEqual(restoredUsers);
     expect(wireMessages(changed).slice(0, wireMessages(restored).length)).toEqual(wireMessages(restored));
     for (const message of changedUsers) expect(changedUsers.filter(other => other.id === message.id)).toHaveLength(1);

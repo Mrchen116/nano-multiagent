@@ -145,6 +145,7 @@ export function AgentNavigation({ owner, work, plugins, active, select, trailing
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
+  const mobile = useIsMobile();
   const primary: View[] = [owner ? "overview" : "profile"];
   if (work) primary.push("work");
   else if (owner) primary.push("sessions");
@@ -157,6 +158,7 @@ export function AgentNavigation({ owner, work, plugins, active, select, trailing
   } : {};
   const parent = (Object.keys(sections) as View[]).find(id => sections[id]?.includes(active)) ?? active;
   const secondary = sections[parent] ?? [];
+  const compactMobileSettings = mobile && parent === "config";
   const labels: Partial<Record<View,string>> = {
     profile:t("agents.publicProfile"), abilities:zh?"能力":"Capabilities", automation:zh?"自动化":"Automation",
     sessions:zh?"对话":t("agents.detail.sections.sessions"),
@@ -165,24 +167,40 @@ export function AgentNavigation({ owner, work, plugins, active, select, trailing
     work:zh?"工作动态":"Activity", sessions:zh?"关联对话":"Related chats",
     abilities:zh?"能力管理":"Manage", skills:zh?"使用统计":"Skill activity",
     automation:zh?"定时与检查":"Schedules & check-ins", events:zh?"事件触发":"Event sources",
-    config:zh?"助手设置":"Agent settings", channels:zh?"外部连接":"Channels",
+    config:zh?"助手设置":"Assistant settings", channels:zh?"外部连接":"Channels",
   };
   return <>
-    <div className="agent-tabs-row">
-      <nav className="agent-tabs" aria-label={t("agents.detail.sections.navLabel")}>
-        {primary.map(id => {
-          const Icon = icons[id];
-          return <button key={id} type="button" aria-pressed={parent===id} onClick={() => select(id)}>
-            {Icon && <Icon size={16} aria-hidden="true" />}{labels[id] ?? t(`agents.detail.sections.${id}`)}
-          </button>;
-        })}
-      </nav>
-      {trailing}
-    </div>
-    {secondary.length > 0 && <nav className="agent-subnav" aria-label={zh?"本页选项":"Section options"}>
-      {secondary.map(id => <button key={id} type="button" aria-pressed={active===id}
-        onClick={() => { if (active!==id) select(id); }}>{sublabels[id] ?? t(`agents.detail.sections.${id}`)}</button>)}
-    </nav>}
+    {!compactMobileSettings && (
+      <div className="agent-tabs-row">
+        <nav className="agent-tabs" aria-label={t("agents.detail.sections.navLabel")}>
+          {primary.map(id => {
+            const Icon = icons[id];
+            return <button key={id} type="button" aria-pressed={parent===id} onClick={() => select(id)}>
+              {Icon && <Icon size={16} aria-hidden="true" />}{labels[id] ?? t(`agents.detail.sections.${id}`)}
+            </button>;
+          })}
+        </nav>
+        {trailing}
+      </div>
+    )}
+    {secondary.length > 0 && (
+      <div className={`agent-subnav-wrap${compactMobileSettings ? " is-compact" : ""}`}>
+        {compactMobileSettings && (
+          <button
+            type="button"
+            className="agent-subnav-exit"
+            onClick={() => select("overview")}
+          >
+            <ChevronLeft size={15} aria-hidden="true" />
+            <span>{zh ? "概览" : "Overview"}</span>
+          </button>
+        )}
+        <nav className="agent-subnav" aria-label={zh?"本页选项":"Section options"}>
+          {secondary.map(id => <button key={id} type="button" aria-pressed={active===id}
+            onClick={() => { if (active!==id) select(id); }}>{sublabels[id] ?? t(`agents.detail.sections.${id}`)}</button>)}
+        </nav>
+      </div>
+    )}
   </>;
 }
 

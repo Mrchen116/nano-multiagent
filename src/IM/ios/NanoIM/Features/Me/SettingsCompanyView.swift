@@ -43,7 +43,7 @@ struct SettingsCompanyView: View {
                         CrewdenFieldRow(label: L("团队名称", "Team name"), prompt: L("团队名称", "Team name"), text: $teamName)
                         CrewdenDivider()
                         Toggle(L("允许公开申请加入", "Allow public join requests"), isOn: $publicApplication)
-                            .padding(.horizontal, 14).padding(.vertical, 12)
+                            .tint(NanoTheme.toggleOn).padding(.horizontal, 14).padding(.vertical, 12)
                         Button(L("保存团队设置", "Save team settings")) { Task { await saveTeamSettings() } }
                             .buttonStyle(.crewdenSecondaryFull)
                             .padding(12)

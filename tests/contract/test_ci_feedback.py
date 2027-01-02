@@ -182,3 +182,96 @@ def test_asset_membership_and_cumulative_push(tmp_path):
     full = push("")
     assert full["ios_archive"] and full["desktop"]
     assert not any(full[k] for k in candidate_packages([]))
+
+
+def test_component_styles_keep_windows_viewport_and_mac_wire():
+    from scripts import ci_change_scope as scope
+    from scripts.ci_mac import routes
+
+    paths = [
+        "docs/changes/archive/bugfix-1249-css/review.md",
+        "src/IM/frontend/src/desktop/desktop-proxy-fields.css",
+        "src/IM/frontend/src/features/settings/agents/agent-settings.css",
+        "src/IM/frontend/src/features/settings/agents/agents-rail-desktop.test.tsx",
+        "src/IM/frontend/src/styles/css-scope-contract.test.ts",
+        "src/IM/frontend/src/test/css-scope-audit.ts",
+    ]
+    result = scope.classify_changed_paths(paths)
+    assert result.frontend and result.repo_contracts and result.desktop
+    assert not result.backend_tests
+    packages = scope.candidate_packages(paths)
+    assert packages == dict(package_mac=False, package_win=True, package_node=False)
+    assert routes(
+        "pull_request", "", result.desktop, paths, packages["package_mac"]
+    ) == (False, True)
+    for extra in [
+        "src/IM/frontend/src/desktop/desktop.css",
+        "apps/desktop/src/main.rs",
+        "src/IM/frontend/package-lock.json",
+        "packaging/desktop/windows/smoke.ps1",
+        "apps/node/src/update-worker.ts",
+        "packages/product-contracts/src/desktop-http.ts",
+    ]:
+        mixed = [*paths, extra]
+        assert scope.candidate_packages(mixed)["package_mac"]
+        assert scope.classify_changed_paths(mixed).backend_tests
+    assert scope.classify_changed_paths([*paths, "unknown/input"]).unclassified
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/IM/frontend/src/desktop/widget.test.tsx",
+        "src/IM/frontend/src/features/settings/agents/agent-settings.css",
+        "apps/im-server/tests/routes.test.ts",
+        "packages/channels/tests/events.test.ts",
+        "packages/personal-assistant/tests/direct.test.ts",
+    ],
+)
+def test_test_only_scope_does_not_remove_the_owning_suite(path):
+    from scripts import ci_change_scope as scope
+    from scripts import ci_develop
+
+    paths = [path, "docs/changes/unit/fix.md"]
+    web = path.startswith("src/")
+    result = scope.classify_changed_paths(paths)
+    assert (
+        result.repo_contracts and result.frontend == web and result.backend_tests != web
+    )
+    assert not (result.desktop or result.ios_test or result.ios_archive)
+    assert not any(scope.candidate_packages(paths).values())
+    required = ci_develop.required(paths, paths)
+    if web:
+        assert "frontend" in required
+    else:
+        assert set(ci_develop.SHARDS) <= required
+        assert "windows_smoke" in required
+    assert all(
+        scope.classify_changed_paths(paths, event_name="workflow_dispatch")
+        .as_dict()
+        .values()
+    )
+
+
+def test_platform_specific_and_shared_inputs_still_route_normally():
+    from scripts import ci_change_scope as scope
+
+    for path in [
+        "apps/node/tests/platform-conformance.test.ts",
+        "apps/node/tests/device-binding.test.ts",
+        "apps/im-server/tests/helpers/team-fixture.ts",
+        "packages/product-contracts/tests/shared.test.ts",
+    ]:
+        assert scope.classify_changed_paths([path]).desktop
+    assert scope.classify_changed_paths(
+        ["apps/im-server/tests/helpers/team-fixture.ts"]
+    ).ios_test
+    assert scope.classify_changed_paths(
+        ["src/IM/frontend/src/ios-interactive/x.test.ts"]
+    ).ios_test
+    assert scope.classify_changed_paths(
+        ["src/IM/ios/NanoIM/Features/Chat/Chat.swift"]
+    ).ios_archive
+    assert scope.candidate_packages(["src/IM/frontend/src/desktop/desktop.css"])[
+        "package_mac"
+    ]

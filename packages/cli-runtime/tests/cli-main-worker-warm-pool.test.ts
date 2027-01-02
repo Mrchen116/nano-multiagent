@@ -75,6 +75,8 @@ describe('CliMainRuntime shared worker warm pool wiring', () => {
       mode: 'global',
       executionMode: 'super',
       workerRuntimes: ['codex'],
+      workerPolicy: { default_runtime: 'codex', allowed_runtimes: ['codex'],
+        runtime_models: { codex: { allowed_models: ['pinned'] } } },
       revision: '1',
     });
 
@@ -86,6 +88,10 @@ describe('CliMainRuntime shared worker warm pool wiring', () => {
 
     await runtime.start();
     try {
+      await runtime.request('runtime.workers.catalog.updated', {
+        workerCatalog: [{ runtime: 'codex', available: true, enabled: true,
+          default_model: 'pinned', models: [{ id: 'pinned' }], model_probe_status: 'ready' }],
+      });
       for (const [sessionId, agentId] of [['sess-a', 'agent-a'], ['sess-b', 'agent-b']] as const) {
         await runtime.request('session.ensure', {
           sessionId,
@@ -117,6 +123,7 @@ describe('CliMainRuntime shared worker warm pool wiring', () => {
         new AbortController().signal,
       );
       expect(workerDrivers).toHaveLength(1);
+      expect(workerDrivers[0]!.options.model).toBe("pinned");
       await workerDrivers[0]!.options.onEnd('t-a', 'completed', 'done A', 5);
       await Promise.resolve();
       await Promise.resolve();

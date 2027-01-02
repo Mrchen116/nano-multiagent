@@ -132,13 +132,13 @@ struct ChatInfoView: View {
                             if chat.is_hidden != true {
                                 Toggle(isOn: Binding(get: { preferences.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
                                     Label(L("置顶聊天", "Pin chat"), systemImage: "pin")
-                                }.padding(.vertical, 11)
+                                }.tint(NanoTheme.toggleOn).padding(.vertical, 11)
                                 Divider()
                             }
                             Toggle(isOn: Binding(get: { preferences.is_muted }, set: { mutate(["is_muted": .bool($0)]) })) {
                                 Label(L("消息免打扰", "Mute notifications"), systemImage: "bell.slash")
-                            }.padding(.vertical, 11)
-                        }.disabled((chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "")) || busy).tint(NanoTheme.accent)
+                            }.tint(NanoTheme.toggleOn).padding(.vertical, 11)
+                        }.disabled((chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "")) || busy)
                     }
                     if Self.canRemoveFromList(
                         chat: chat,

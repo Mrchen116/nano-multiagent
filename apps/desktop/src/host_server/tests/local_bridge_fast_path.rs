@@ -139,6 +139,76 @@ where
     }
 }
 
+#[tokio::test]
+async fn workspace_node_status_requires_live_ipc_and_never_replays_a_stale_snapshot() {
+    let tmp = tempdir().unwrap();
+    let paths = DesktopPaths::resolve(&DesktopCliOptions {
+        isolated_root: Some(tmp.path().to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let host = start_host_server(
+        paths.clone(),
+        Some("https://test.example.com"),
+        None,
+        Arc::new(NoopUiBridge::default()),
+    )
+    .await
+    .unwrap();
+    let key = host.state.host_config.read().unwrap().storage_key();
+    let dir = paths.connection_dir(&key).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.yaml");
+    fs::write(&config, "node: {}").unwrap();
+    fs::write(dir.join(".desktop-active.json"), r#"{"user_stopped":true}"#).unwrap();
+
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let client = reqwest::Client::new();
+    let workspace = || async {
+        let snapshot: Value = super::desktop_http::WORKSPACES
+            .request(&client, &origin)
+            .header("Origin", &origin)
+            .header("Cookie", format!("{CAP_COOKIE_NAME}={}", host.state.cap_token))
+            .send().await.unwrap().json().await.unwrap();
+        assert!(super::desktop_http::valid_workspaces_reply(&snapshot));
+        snapshot["items"].as_array().unwrap().iter()
+            .find(|item| item["storage_key"] == key).unwrap().clone()
+    };
+    // User intent alone does not acknowledge a successful shutdown.
+    assert_eq!(workspace().await["node_state"], "unknown");
+    let snapshot = dir.join(".gateway-state.json");
+    fs::write(&snapshot, "{").unwrap();
+    assert_eq!(workspace().await["node_state"], "unknown");
+    fs::write(&snapshot, json!({
+        "ready": true, "connected": true, "pid": std::process::id(),
+    }).to_string()).unwrap();
+    let stale = workspace().await;
+    assert_eq!(stale["node_state"], "unknown");
+    assert_eq!(stale["node_online"], false);
+    let phase = Arc::new(AtomicUsize::new(0));
+    let current = phase.clone();
+    let endpoint = local_node_bridge_endpoint(&config);
+    let bridge = spawn_mock_bridge_ipc(endpoint.clone(), move |req| {
+        let stage = current.load(Ordering::SeqCst);
+        Some(json!({"id": req["id"], "ok": true, "result": {
+            "node_id": "node", "owner_id": "owner", "node_epoch": null,
+            "ready": true, "connected": stage >= 2, "pid": 1, "active_tasks": 0,
+        }}))
+    });
+    // A serving bridge with an unrelated snapshot cannot establish readiness.
+    assert_eq!(workspace().await["node_state"], "unknown");
+    for (index, expected) in ["not_ready", "disconnected", "online", "not_ready"].iter().enumerate() {
+        fs::write(&snapshot, json!({"pid": 1, "ready": index == 1 || index == 2}).to_string()).unwrap();
+        phase.store(index, Ordering::SeqCst);
+        let item = workspace().await;
+        assert_eq!(item["node_state"], *expected);
+        assert_eq!(item["node_online"], index == 2);
+    }
+    bridge.abort();
+    #[cfg(unix)]
+    let _ = fs::remove_file(endpoint);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_host_serves_online_local_node_routes_via_direct_bridge_without_node_cli() {
     let mock_im = Router::new().route(

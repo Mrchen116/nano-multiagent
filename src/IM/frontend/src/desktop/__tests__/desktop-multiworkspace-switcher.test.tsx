@@ -1,10 +1,13 @@
 import "fake-indexeddb/auto";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../../app/router";
 import { resetComposerStores } from "../../features/chat/components/composer-draft-store";
+import { useAuthStore } from "../../features/auth/auth-store";
+import * as stream from "../../realtime/user-stream";
+import { DesktopRailWorkspacePill } from "../desktop-rail-workspace-pill";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { renderRouter } from "../../test/render-router";
@@ -95,6 +98,92 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       value: originalLocation,
     });
     vi.restoreAllMocks();
+  });
+
+  it("lights the rail only for this user's admitted workspace even without a managed node", async () => {
+    const snapshot = makeWorkspacesFixture();
+    const active = snapshot.items[1];
+    active.node_online = active.node_managed = false;
+    setDesktopBootContextForTest({ imOrigin: active.im_origin, contextEpoch: 1, platform: "darwin-arm64" });
+    useAuthStore.getState().setSession({ access_token: "session", user: TEAM_USER });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const spy = vi.spyOn(stream, "subscribeUserStream").mockImplementation(() => () => undefined);
+    render(<DesktopRailWorkspacePill />);
+    const pill = screen.getByTestId("desktop-rail-workspace-switcher");
+    await waitFor(() => expect(pill).toHaveTextContent(active.team_name));
+    const admit = (user: string | null, workspace: string | null) =>
+      act(() => { for (const [s] of spy.mock.calls) s.onAdmission?.(user, workspace); });
+    admit("other", active.storage_key);
+    expect(pill.querySelector(".online")).toBeNull();
+    admit(TEAM_USER.id, active.storage_key);
+    expect(pill.querySelector(".online")).toBeInTheDocument();
+    expect(pill).toHaveAccessibleName(/团队已连接/);
+    admit(null, null);
+    expect(pill.querySelector(".online")).toBeNull();
+    admit(TEAM_USER.id, active.storage_key);
+    act(() => setDesktopBootContextForTest({
+      imOrigin: snapshot.items[0].im_origin, contextEpoch: 2, workspaceMode: "solo", platform: "darwin-arm64",
+    }));
+    expect(pill.querySelector(".online")).toBeNull();
+    expect(pill).toHaveAccessibleName(/团队未连接/);
+    act(() => useAuthStore.getState().clear());
+  });
+
+  it("refreshes a background start without reopening and ignores stale probes after stopping", async () => {
+    const user = userEvent.setup();
+    const snapshot = makeWorkspacesFixture();
+    const local = snapshot.items[0];
+    local.keep_alive_in_background = local.node_online = false;
+    local.node_state = "stopped";
+    setDesktopBootContextForTest({ imOrigin: snapshot.active_storage_key, contextEpoch: 1, platform: "win32-x64" });
+    let resolveStale!: (value: Response) => void;
+    const stale = new Promise<Response>(resolve => { resolveStale = resolve; });
+    let polls = 0;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes("/manage")) {
+        local.keep_alive_in_background = !local.keep_alive_in_background;
+        local.node_state = "stopped";
+        local.node_online = false;
+      } else if (local.keep_alive_in_background) {
+        if (++polls === 2) return stale;
+        local.node_state = "online";
+        local.node_online = true;
+      }
+      return Response.json(snapshot);
+    });
+    render(<DesktopWorkspaceSwitchDialog open onClose={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "本机团队的更多选项" }));
+    const toggle = screen.getByRole("checkbox");
+    await user.click(toggle);
+    expect(await screen.findByText("节点在线", {}, { timeout: 3000 })).toBeVisible();
+    await user.click(toggle);
+    await user.click(toggle);
+    await waitFor(() => expect(polls).toBe(2), { timeout: 3000 });
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    local.node_state = "online";
+    local.node_online = local.keep_alive_in_background = true;
+    await act(async () => { resolveStale(Response.json(snapshot)); });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText("节点未运行")).toBeVisible();
+  });
+
+  it("shows independent managed-node states in both languages", async () => {
+    const snapshot = makeWorkspacesFixture();
+    snapshot.items[0].node_state = "not_ready";
+    snapshot.items[1].node_state = "disconnected";
+    snapshot.items[2].node_state = "stopped";
+    setDesktopBootContextForTest({ imOrigin: snapshot.active_storage_key, contextEpoch: 1, platform: "darwin-arm64" });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    render(<DesktopWorkspaceSwitchDialog open onClose={vi.fn()} />);
+    expect(await screen.findByText("节点已断开")).toBeVisible();
+    expect(screen.getByText("节点运行中，未就绪")).toBeVisible();
+    expect(screen.getByText("节点未运行")).toBeVisible();
+    expect(screen.queryByText("节点在线")).toBeNull();
+    act(() => { setLanguage("en"); });
+    expect(await screen.findByText("Node disconnected")).toBeVisible();
+    expect(screen.getByText("Node running, not ready")).toBeVisible();
+    expect(screen.getByText("Node stopped")).toBeVisible();
   });
 
   it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive and remove without local renaming", async () => {
@@ -201,13 +290,14 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
 
     const railPill = await screen.findByTestId("desktop-rail-workspace-switcher");
     await waitFor(() => expect(railPill).toHaveTextContent("Alpha 研发团队"));
+    expect(railPill.querySelector(".online")).toBeNull();
     await user.click(railPill);
 
     const dialog = await screen.findByTestId("desktop-workspace-switch-dialog");
     expect(within(dialog).getByRole("heading", { name: "切换团队" })).toBeInTheDocument();
     expect(within(dialog).getByText("本机团队")).toBeInTheDocument();
     expect(within(dialog).getAllByText("节点在线").length).toBeGreaterThanOrEqual(2);
-    expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
+    expect(within(dialog).getByText("节点状态未知")).toBeInTheDocument();
     expect(within(dialog).getByText("未登录")).toBeInTheDocument();
 
     expect(within(dialog).getAllByRole("button", { name: "切换" })).toHaveLength(2);
@@ -322,7 +412,9 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       requests.push({ url, body });
       if (url === "/desktop/v1/workspaces") {
-        return Response.json(makeWorkspacesFixture());
+        const snapshot = makeWorkspacesFixture();
+        snapshot.items[2].node_online = true;
+        return Response.json(snapshot);
       }
       if (url === "/desktop/v1/server") {
         return Response.json({
@@ -347,13 +439,16 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     }) as typeof fetch;
 
     const user = userEvent.setup();
-    render(<DesktopServerBar />);
+    const view = render(<DesktopServerBar teamName="Alpha" />);
+    expect(view.container.querySelector(".desktop-status-dot.online")).toBeNull();
+    view.rerender(<DesktopServerBar />);
 
     await user.click(screen.getByRole("button", { name: "切换服务" }));
     const quickBtn = await screen.findByTestId(
       "desktop-server-bar-quick-https://team-beta.example.com",
     );
     expect(quickBtn).toHaveTextContent("Beta 协作空间");
+    expect(quickBtn.querySelector(".online")).toBeNull();
     await user.click(quickBtn);
 
     await waitFor(() =>

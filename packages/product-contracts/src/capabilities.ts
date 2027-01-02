@@ -124,18 +124,20 @@ export const externalCliSupportedTools = [
   'schedule_edit',
   'delegate_worker',
   'read_worker',
+  'read_handoff',
   'external_credential',
   'dynamic_mcp',
   'memory_maintenance',
   'computer_use',
   'read',
   'skill',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',
 ] as const;
 const externalCliSupportedToolSet = new Set<string>(externalCliSupportedTools);
-const personalOnlyCliTools = new Set<string>(['agent_creation', 'agent_management', 'node_management']);
+const personalOnlyCliTools = new Set<string>(['crewden','agent_creation', 'agent_management', 'node_management']);
 
 /** Filter a static tool allowlist to tools supported by the target `main_runtime`. */
 export function filterToolsForMainRuntime(
@@ -236,7 +238,7 @@ export function fixedTools(
   executionMode?: 'native' | 'super',
 ): string[] {
   return [
-    ...((mode === 'global' || mode === 'single_thread') && role !== 'subagent' ? [...rootCredentialTools] : []),
+    ...((mode === 'global' || mode === 'single_thread') && role !== 'subagent' ? [...rootCredentialTools, 'read_handoff'] : []),
     ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', ...(executionMode === 'native' ? [] : ['delegate_worker', 'read_worker']), 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
     ...(contextEnabled && mainRuntime === 'dsh' ? [...contextWindowTools] : []),
   ];
@@ -423,3 +425,17 @@ export function changeCapability<T extends CapabilityDraft>(draft: T, action: Ca
   const blocks = validateCapabilities(next, catalog);
   return {draft: blocks.length ? draft : next, blocks};
 }
+
+/** Only named PA reads may bypass the requirement for a direct owner turn. */
+export function isPaAutonomousRead(tool:string, action:unknown):boolean {
+  if(typeof action !== 'string') return false;
+  switch(tool) {
+    case 'personal_sources': return action==='list';
+    case 'crewden': return ['describe','query','status'].includes(action);
+    case 'agent_creation': return ['options','status'].includes(action);
+    case 'agent_management': return ['list','get','get_role'].includes(action);
+    case 'node_management': return ['list','get'].includes(action);
+    default: return false;
+  }
+}
+export { crewdenTool, paToolDescriptions, paManagementGuidance, crewdenGuidance } from './crewden-tool.js';

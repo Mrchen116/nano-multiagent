@@ -201,12 +201,12 @@ export function renderNanoComputerUseSkill(platform: NodeJS.Platform = process.p
   if (platform === "win32") {
     return `---
 name: nano-computer-use
-description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) and native Windows desktop app windows via Nano's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, screenshots, or local Windows GUI applications where \`web_fetch\` or dedicated tools are insufficient.
+description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) and native Windows desktop app windows via Crewden's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, screenshots, or local Windows GUI applications where \`web_fetch\` or dedicated tools are insufficient.
 ---
 
-# Nano Computer Use (Windows)
+# Crewden Computer Use (Windows)
 
-Use \`computer_use(surface, action, input)\` proactively whenever a task benefits from a real browser or native Windows app — the owner does not need to name the tool or say "use Chrome". Always use Nano's \`computer_use\` tool directly (never load or call external \`cua-driver\` CLI skills). Never drive web browsers or terminals/IDEs through the desktop surface. A host refusal applies to the requested action across all entry points.
+Use \`computer_use(surface, action, input)\` proactively whenever a task benefits from a real browser or native Windows app — the owner does not need to name the tool or say "use Chrome". Always use Crewden's \`computer_use\` tool directly (never load or call external \`cua-driver\` CLI skills). Never drive web browsers or terminals/IDEs through the desktop surface. A host refusal applies to the requested action across all entry points.
 
 ## Authorization & Safety Boundary
 
@@ -235,12 +235,12 @@ ${DESKTOP_ACTION_TABLE}
   if (platform === "darwin") {
     return `---
 name: nano-computer-use
-description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) and native macOS desktop app windows via Nano's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, screenshots, or local macOS GUI applications where \`web_fetch\` or dedicated tools are insufficient.
+description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) and native macOS desktop app windows via Crewden's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, screenshots, or local macOS GUI applications where \`web_fetch\` or dedicated tools are insufficient.
 ---
 
-# Nano Computer Use (macOS)
+# Crewden Computer Use (macOS)
 
-Use \`computer_use(surface, action, input)\` proactively whenever a task benefits from a real browser or native macOS app — the owner does not need to name the tool or say "use Chrome". Always use Nano's \`computer_use\` tool directly (never load or call external \`cua-driver\` CLI skills). Never drive web browsers or terminals/IDEs through the desktop surface. A host refusal applies to the requested action across all entry points.
+Use \`computer_use(surface, action, input)\` proactively whenever a task benefits from a real browser or native macOS app — the owner does not need to name the tool or say "use Chrome". Always use Crewden's \`computer_use\` tool directly (never load or call external \`cua-driver\` CLI skills). Never drive web browsers or terminals/IDEs through the desktop surface. A host refusal applies to the requested action across all entry points.
 
 ## Authorization & Safety Boundary
 
@@ -265,10 +265,10 @@ ${DESKTOP_ACTION_TABLE}
 
   return `---
 name: nano-computer-use
-description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) via Nano's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, or screenshots where \`web_fetch\` or dedicated tools are insufficient.
+description: Operate Chrome webpages (signed-in daily profile in background tabs or clean isolated browser) via Crewden's host-controlled \`computer_use\` tool. Use proactively whenever a task needs JS-rendered/interactive pages, signed-in web sessions, or screenshots where \`web_fetch\` or dedicated tools are insufficient.
 ---
 
-# Nano Computer Use
+# Crewden Computer Use
 
 Use \`computer_use(surface, action, input)\` proactively whenever a task benefits from a real browser — the owner does not need to name the tool or say "use Chrome". A host refusal applies to the requested action across all entry points.
 

@@ -257,6 +257,9 @@ extension ChatStore {
            let chat, let id = data["message_id"].stringValue {
             previews.invalidateMessagePreviews(conversationID: chat, messageID: id)
         }
+        if let chat, let id = data["message_id"].stringValue, let operation = event.paOperationUpdate {
+            history.updateOperation(in: chat, messageID: id, operation: operation)
+        }
         var convergedOwnEchoInPlace = false
         if event.event_type == "message.created",
            let chat,

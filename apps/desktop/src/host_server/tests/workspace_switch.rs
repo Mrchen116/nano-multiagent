@@ -67,7 +67,7 @@ const srv = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true }));
   });
 });
-srv.listen(port, host);
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => srv.close(() => process.exit(0)));
 process.on('SIGTERM', () => srv.close(() => process.exit(0)));
@@ -274,6 +274,20 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
         .await
         .unwrap();
     assert_eq!(rename.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let stopped: Value = super::desktop_http::MANAGE_WORKSPACES
+        .request(
+            &client,
+            &host_origin,
+            &json!({ "action": "update", "storage_key": team_b, "keep_alive_in_background": false }),
+        )
+        .header("Origin", &host_origin)
+        .header("Cookie", &cap_cookie)
+        .send().await.unwrap().json().await.unwrap();
+    let background = stopped["items"].as_array().unwrap().iter()
+        .find(|item| item["storage_key"] == team_b).unwrap();
+    assert_eq!(background["node_state"], "stopped");
+    assert_eq!(background["node_online"], false);
+
     let after_rem: Value = super::desktop_http::MANAGE_WORKSPACES
         .request(
             &client,
@@ -409,7 +423,7 @@ const srv = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true }));
   });
 });
-srv.listen(port, host);
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => srv.close(() => process.exit(0)));
 process.on('SIGTERM', () => srv.close(() => process.exit(0)));

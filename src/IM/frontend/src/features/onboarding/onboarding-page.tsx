@@ -1,4 +1,4 @@
-import { ExecutionModeField, type ExecutionMode } from "../settings/agents/execution-mode-field";
+import { ExecutionModeField, superWorkerRequirement, type ExecutionMode } from "../settings/agents/execution-mode-field";
 import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
 import { useAssistantModel } from '../personal-agent/assistant-model';
 import { pendingMainRuntime, PersonalAgentPrivacyNote } from '../personal-agent/personal-agent-privacy-note';
@@ -249,9 +249,10 @@ export function OnboardingPage() {
     setCliProxy({nodeId: node.node_id, phase:'checking'});
     checkCli(node.node_id);
   }, [cliProxy, node?.node_id, node?.status, setup.isSuccess, setup.data?.error, setup.dataUpdatedAt, checkCli]);
+  const pendingEnv = useRef<CustomAcpWorkerUpsertInput['env_updates']>(undefined);
   const saveAcpWorker = useMutation({
     mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
-      upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
+      upsertNodeAcpWorker(currentNodeId!, runtimeId, payload.env_updates ? { ...payload, env_updates: pendingEnv.current } : payload),
     onSuccess: async (result, { runtimeId }) => {
       setCliFailure(null);
       setAcpModalError(null);
@@ -559,7 +560,8 @@ export function OnboardingPage() {
   const activeNavIndex = soloMode ? Math.max(0, Math.min(step - 1, 1)) : Math.min(step, 2);
   const error = (message: string) => <p className="onboarding-error" role="alert">{message}</p>;
   const unavailableEngine = text('所选引擎已不可用。请返回上一步，重新连接或选择其他引擎。', 'The selected engine is unavailable. Go back to reconnect or choose another engine.');
-  const createErrorMessage = createErrorCode === 'main_runtime_unavailable' ? unavailableEngine : createErrorCode === 'node_offline'
+  const createErrorMessage = createErrorCode === 'invalid_worker_policy' ? superWorkerRequirement(zh)
+    : createErrorCode === 'main_runtime_unavailable' ? unavailableEngine : createErrorCode === 'node_offline'
     ? text(
         '所选节点当前离线，尚未发起创建。请确认节点在线后重试，已填名称与设置已保留。',
         'Your selected node is offline, so creation has not started yet. Reconnect your node and retry; your name and settings are preserved.',
@@ -1035,7 +1037,10 @@ export function OnboardingPage() {
                   : api.field || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
-            <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={working}/>
+            <ExecutionModeField quickSetup value={executionMode} onChange={mode => {
+              if (createErrorCode === 'invalid_worker_policy') create.reset();
+              setExecutionMode(mode);
+            }} disabled={working}/>
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {!create.error && modelReady && <RuntimeFeedback check={check} intent="create"
@@ -1067,6 +1072,7 @@ export function OnboardingPage() {
     </main>}
     {currentNodeId && (
       <CustomAcpWorkerModal
+        nodeId={currentNodeId}
         open={acpModalOpen}
         editingItem={editingAcp}
         existingIds={customAcpRuntimes.map(item => item.runtime)}
@@ -1081,8 +1087,16 @@ export function OnboardingPage() {
         }}
         onProbe={async (payload, signal) => (await probeNodeAcpWorker(currentNodeId, payload, signal)).probe}
         onSubmit={async (runtimeId, payload) => {
-          const res = await saveAcpWorker.mutateAsync({ runtimeId, payload });
-          return res.catalog_item;
+          pendingEnv.current = payload.env_updates;
+          try {
+            const redacted = payload.env_updates
+              ? { ...payload, env_updates: payload.env_updates.map(({ key }) => ({ key, value: null })) }
+              : payload;
+            const res = await saveAcpWorker.mutateAsync({ runtimeId, payload: redacted });
+            return res.catalog_item;
+          } finally {
+            pendingEnv.current = undefined;
+          }
         }}
       />
     )}

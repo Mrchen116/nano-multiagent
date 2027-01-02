@@ -151,26 +151,46 @@ describe('HostToolSecurityGate fail-closed & interactive approval matrix', () =>
     expect(validSrc.allow && !validSrc.requiresHumanApproval).toBe(true);
   });
 
-  it('fail-closes both reads and writes of node_management and agent_management on external_event and unattended turns, while allowing interactive reads without approval prompts', () => {
-    // External event blocks reads AND writes for both tools
-    expect(gate.evaluate('node_management', { action: 'list' }, externalTurn).allow).toBe(false);
-    expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'X', source_message_id: 'm1' }, externalTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'list' }, externalTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'get', agent_id: 'a1' }, externalTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'reconnect', agent_id: 'a1', source_message_id: 'm1' }, externalTurn).allow).toBe(false);
+  it('allows only the PA read actions across turns and requires current owner provenance for Crewden writes', () => {
+    const background: ActiveTurnContext[] = [
+      externalTurn, unattendedAllowTurn,
+      { ...unattendedAllowTurn, inputSource: 'heartbeat' },
+      { ...unattendedAllowTurn, inputSource: 'proactive' },
+      { ...unattendedAllowTurn, route: 'return_to_agent' },
+      { ...interactiveTurn, isExternalEvent: true },
+    ];
+    const reads = {
+      agent_management: ['list', 'get', 'get_role'],
+      node_management: ['list', 'get'],
+      agent_creation: ['options', 'status'],
+      crewden: ['describe', 'query', 'status'],
+      personal_sources: ['list'],
+    };
+    for (const [name, actions] of Object.entries(reads)) {
+      for (const turn of [...background, interactiveTurn]) {
+        for (const action of actions) {
+          expect(gate.evaluate(name, { action }, turn), name + '.' + action)
+            .toEqual({ allow: true, requiresHumanApproval: false });
+        }
+      }
+      for (const turn of background) {
+        for (const action of ['unknown', [actions[0]], 'refresh_workers', 'rename', 'reconnect', 'set_enabled', 'create', 'request', 'resume', 'cancel']) {
+          expect(gate.evaluate(name, { action, source_message_id: 'msg_owner_1' }, turn).allow).toBe(false);
+        }
+      }
+    }
+    for (const action of ['request', 'resume', 'cancel']) {
+      const args = { action, source_message_id: 'msg_owner_1' };
+      expect(gate.evaluate('crewden', args, interactiveTurn).allow).toBe(true);
+      expect(gate.evaluate('crewden', args, { ...interactiveTurn, ownerRequestRefs: new Set() }).allow).toBe(false);
+      expect(gate.evaluate('crewden', { action }, interactiveTurn).allow).toBe(false);
+    }
 
-    // Unattended (schedule/heartbeat) blocks reads AND writes for both tools even when unattendedFallback='allow'
-    expect(gate.evaluate('node_management', { action: 'list' }, unattendedAllowTurn).allow).toBe(false);
-    expect(gate.evaluate('node_management', { action: 'get', node_id: 'n1' }, unattendedAllowTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'list' }, unattendedAllowTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'get_role', agent_id: 'a1' }, unattendedAllowTurn).allow).toBe(false);
-    expect(gate.evaluate('agent_management', { action: 'set_enabled', agent_id: 'a1', enabled: false, source_message_id: 'm1' }, unattendedAllowTurn).allow).toBe(false);
-
-    // Interactive reads pass without extra approval prompts
-    const nodeRead = gate.evaluate('node_management', { action: 'list' }, interactiveTurn);
-    expect(nodeRead).toEqual({ allow: true, requiresHumanApproval: false });
-    const agentRead = gate.evaluate('agent_management', { action: 'get', agent_id: 'a1' }, interactiveTurn);
-    expect(agentRead).toEqual({ allow: true, requiresHumanApproval: false });
+    for(const [tool,action] of [['personal_sources','include'],['personal_sources','exclude'],['node_management','rename'],['agent_management','update_role'],['agent_creation','create']] as const){
+      const args={action,source_message_id:'msg_owner_1'};
+      expect(gate.evaluate(tool,args,{...interactiveTurn,ownerRequestRefs:new Set()}).allow).toBe(false);
+      expect(gate.evaluate(tool,args,interactiveTurn).allow).toBe(true);
+    }
 
     // Interactive writes require current turn's verified owner source_message_id
     expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'Studio' }, interactiveTurn).allow).toBe(false);
@@ -303,6 +323,8 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       route: 'unattended',
       interactive: false,
       isExternalEvent: true,
+      isDiagnosticWake: true,
+      faultIncidentBySource: {},
     });
 
     const built = await buildCliMainSystemPrompt({
@@ -320,7 +342,7 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       enabledTools: ['inbox', 'events', 'propose_event_source', 'send_message'],
       ownerRef: 'u_owner1',
     });
-    expect(built.prompt).toContain('host diagnostic wake');
+    expect(built.prompt).toContain('idle diagnostic wake');
     expect(built.prompt).toContain('[事件源设置页](settings_url)');
     expect(built.prompt).toContain('never send Crewden relative links to external channels');
 
@@ -342,6 +364,6 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
     const eventsTool = tools.find(t => t.name === 'events');
     const proposeTool = tools.find(t => t.name === 'propose_event_source');
     expect(eventsTool?.description).toContain('settings_url');
-    expect(proposeTool?.description).toContain('event-source-diagnostic');
+    expect(proposeTool?.description).toContain('fault-diagnostic turn');
   });
 });

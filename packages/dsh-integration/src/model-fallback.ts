@@ -21,7 +21,7 @@ import { ModelRunIndex } from './model-run-index.js';
 import { RecordWrites } from './record-writes.js';
 import { isModelStreamIdleTimeout } from './model-connection-retry.js';
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'nano-fallback': { kind: 'nano-fallback'; logicalRunId: string };
   }
@@ -45,6 +45,7 @@ export interface ModelRun {
   terminal?: Terminal;
   pending?: { route: ModelRoute; messages: UserMessage[] };
   switched?: string;
+  effortReset?: ModelRunProjection['effortReset'];
   withdrawn?: string[];
 }
 interface RunDomain extends DomainSpec {
@@ -80,6 +81,7 @@ export const modelRunsDomain: RunDomain = defineDomain({
         terminal: terminalSchema.optional(),
         pending: z.object({ route, messages: z.array(z.custom<UserMessage>()) }).optional(),
         switched: z.string().optional(),
+        effortReset: z.object({from: z.string(), to: z.string().optional()}).optional(),
         withdrawn: z.array(z.string()).optional(),
       }),
     ),
@@ -164,6 +166,21 @@ export class ModelFallback {
         this.updateWorkModel(run);
       }
     });
+    // DSH returns unconsumed claims before turn/end. A withdrawn retry or a
+    // failed synthetic wake would otherwise precede the next real activation
+    // and block idle-only heartbeats. The product Inbox still owns unread work.
+    ctx.on('agent/status', ({ agent, status }) => {
+      if (status !== 'idle') return;
+      const runs = this.runsBySession.get(agent.id);
+      if (!runs) return;
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        const wake = message.source.kind === 'nano-system' && message.source.channel === 'inbox';
+        const run = wake && runs.forInput(message.id);
+        if (runs.wasWithdrawn(message.id) || (run && run.state === 'completed' && run.terminal?.kind === 'error')) {
+          agent.inbox.remove(message.id);
+        }
+      }
+    });
     ctx.on('session/event', (session, event) => {
       const item = this.agents.get(session.id);
       if (item) this.observe(item.agent, item.config, event);
@@ -238,9 +255,18 @@ export class ModelFallback {
     return `work:${state?.hashes.size ?? 0}:${state?.digest.toString(16) ?? '0'}`;
   }
 
+  /** Record the notice on the same logical turn used for delivery and replay. */
+  async recordEffortReset(sessionId: string, turn: number, from: string, to?: string) {
+    const run = this.runsBySession.get(sessionId)?.forAttempt(turn);
+    if (!run) return;
+    run.effortReset = { from, ...(to && {to}) };
+    await this.save(run);
+  }
+
   private updateWorkModel(run: ModelRun): void {
     const {id, sessionId, turn, state, attempts, terminal, switched} = run;
     const projection: ModelRunProjection = structuredClone({id, sessionId, turn, state, terminal, switched,
+      ...(run.effortReset && {effortReset: run.effortReset}),
       attempts: attempts.map(({turn, route:{provider, model}, error}) => ({turn, route:{provider, model}, error}))});
     let index = this.workModels.get(sessionId);
     if (!index) {

@@ -1,43 +1,66 @@
 use super::node_lifecycle::start_background_remote_node_if_managed;
 use super::*;
 
-async fn probe_workspace_node_online(state: &HostSharedState, storage_key: &str) -> (bool, bool) {
-    let Ok(conn_dir) = state.paths.connection_dir(storage_key) else {
-        return (false, false);
-    };
-    let active_path = conn_dir.join(".desktop-active.json");
-    let node_managed = active_path.is_file();
-    if !node_managed {
-        return (false, false);
+use crate::local_node::stop_receipts;
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkspaceNodeState {
+    Stopped,
+    NotReady,
+    Disconnected,
+    Online,
+    Unknown,
+}
+
+fn bridge_state(ping: &Value) -> WorkspaceNodeState {
+    use WorkspaceNodeState::*;
+    match (ping["ready"].as_bool(), ping["connected"].as_bool()) {
+        (Some(false), _) => NotReady,
+        (Some(true), Some(false)) => Disconnected,
+        (Some(true), Some(true)) => Online,
+        _ => Unknown,
     }
-    let config_path = conn_dir.join("config.yaml");
-    if config_path.is_file() {
-        let endpoint = local_node_bridge_endpoint(&config_path);
-        if let Some(ping) =
-            ping_local_bridge_with_timeout(&endpoint, Duration::from_millis(80)).await
-        {
-            let online = ping["ready"].as_bool() == Some(true)
-                && ping["connected"].as_bool() == Some(true);
-            return (true, online);
-        }
+}
+
+async fn probe_workspace_node(state: &HostSharedState, storage_key: &str) -> Option<WorkspaceNodeState> {
+    let conn_dir = state.paths.connection_dir(storage_key).ok()?;
+    let config = conn_dir.join("config.yaml");
+    if !conn_dir.join(".desktop-active.json").is_file() {
+        stop_receipts::forget(&config);
+        return None;
     }
-    let gw_state_path = conn_dir.join(".gateway-state.json");
-    if let Ok(raw) = fs::read_to_string(&gw_state_path) {
-        if let Ok(gw) = serde_json::from_str::<Value>(&raw) {
-            let ready = gw["ready"].as_bool() == Some(true);
-            let connected = gw["connected"].as_bool() == Some(true);
-            let pid_alive = gw["pid"]
-                .as_u64()
-                .and_then(|p| u32::try_from(p).ok())
-                .filter(|p| *p > 0)
-                .map(crate::is_os_pid_alive)
-                .unwrap_or(false);
-            if ready && connected && pid_alive {
-                return (true, true);
-            }
-        }
+    if !config.is_file() {
+        stop_receipts::forget(&config);
+        return Some(WorkspaceNodeState::Unknown);
     }
-    (true, false)
+    let endpoint = local_node_bridge_endpoint(&config);
+    if let Some(ping) = ping_local_bridge_with_timeout(&endpoint, Duration::from_millis(80)).await {
+        stop_receipts::forget(&config);
+        // Ping confirms the bridge is serving, not that the execution runtime is ready.
+        // Only trust readiness published by the process that just answered this probe.
+        let snapshot = fs::read(conn_dir.join(".gateway-state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(state) = snapshot.filter(|s| s["pid"] == ping["pid"]) else {
+            return Some(WorkspaceNodeState::Unknown);
+        };
+        return Some(match state["ready"].as_bool() {
+            Some(false) => WorkspaceNodeState::NotReady,
+            Some(true) => bridge_state(&ping),
+            None => WorkspaceNodeState::Unknown,
+        });
+    }
+    // Snapshot flags survive crashes and PID reuse. Even a corrupt or unreadable snapshot
+    // conflicts with the clean shutdown expected after an acknowledged stop.
+    if !matches!(conn_dir.join(".gateway-state.json").try_exists(), Ok(false)) {
+        stop_receipts::forget(&config);
+    }
+    Some(if stop_receipts::confirmed(&config) {
+        WorkspaceNodeState::Stopped
+    } else {
+        WorkspaceNodeState::Unknown
+    })
 }
 
 pub(super) async fn build_workspaces_snapshot(state: &HostSharedState) -> Value {
@@ -103,12 +126,12 @@ async fn build_workspaces_snapshot_inner(state: &HostSharedState) -> Value {
     let probes = futures_util::future::join_all(
         entries
             .iter()
-            .map(|entry| probe_workspace_node_online(state, &entry.storage_key)),
+            .map(|entry| probe_workspace_node(state, &entry.storage_key)),
     )
     .await;
 
     let mut items = Vec::with_capacity(entries.len());
-    for (entry, (node_managed, node_online)) in entries.into_iter().zip(probes) {
+    for (entry, node_state) in entries.into_iter().zip(probes) {
         let is_solo_entry = entry.storage_key == SOLO_STORAGE_KEY;
         let session = sessions_map.get(&entry.storage_key);
         let has_session = session.is_some();
@@ -158,8 +181,9 @@ async fn build_workspaces_snapshot_inner(state: &HostSharedState) -> Value {
             "has_session": has_session,
             "account_display_name": account_display_name,
             "account_username": account_username,
-            "node_managed": node_managed,
-            "node_online": node_online,
+            "node_managed": node_state.is_some(),
+            "node_online": node_state == Some(WorkspaceNodeState::Online),
+            "node_state": node_state.unwrap_or(WorkspaceNodeState::Unknown),
             "solo_running": if is_solo_entry { solo_running } else { false },
             "last_used_at": clamped_last_used,
         }));
@@ -523,5 +547,21 @@ pub(super) async fn handle_post_workspaces_manage(
             StatusCode::BAD_REQUEST,
             "Unsupported workspace management action",
         ),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_bridge_requires_readiness_and_explicit_connectivity() {
+        use WorkspaceNodeState::*;
+        assert_eq!(bridge_state(&json!({"ready":false, "connected":true})), NotReady);
+        assert_eq!(bridge_state(&json!({"ready":true, "connected":false})), Disconnected);
+        assert_eq!(bridge_state(&json!({"ready":true, "connected":true})), Online);
+        assert_eq!(bridge_state(&json!({"ready":true})), Unknown);
+        assert_eq!(bridge_state(&json!({"connected":false})), Unknown);
     }
 }

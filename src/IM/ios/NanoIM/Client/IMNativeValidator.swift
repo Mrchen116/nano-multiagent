@@ -13,6 +13,17 @@ final class IMNativeValidator: @unchecked Sendable {
             wire = nil
             return
         }
+        // Zod's base64 validator calls the browser atob API, which bare JavaScriptCore lacks.
+        let atob: @convention(block) (String) -> String = { encoded in
+            guard let bytes = Data(base64Encoded: encoded) else {
+                if let current = JSContext.current() {
+                    current.exception = JSValue(newErrorFromMessage: "Invalid base64", in: current)
+                }
+                return ""
+            }
+            return String(decoding: bytes.map(UInt16.init), as: UTF16.self)
+        }
+        context.setObject(atob, forKeyedSubscript: "atob" as NSString)
         context.evaluateScript(source)
         wire = context.objectForKeyedSubscript("IMWire")
     }

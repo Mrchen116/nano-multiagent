@@ -1,5 +1,5 @@
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
-import { desktopScopedKey } from "../../desktop/desktop-context";
+import { desktopScopedKey, getDesktopStorageKey } from "../../desktop/desktop-context";
 import { confirmMessageDelivery, confirmMessageDeliveryIds } from "./delivery-receipts";
 import { authFetch, authFetchJson } from "../../features/auth/auth-fetch";
 import { ensureFreshSession } from "../../features/auth/auth-session";
@@ -43,7 +43,7 @@ async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
 const runtime = createUserStreamRuntime({
   getSession: () => {
     const state = useAuthStore.getState();
-    return accountEnabled(state.user) ? { userId: state.user!.id, accessToken: state.accessToken } : { userId: null, accessToken: null };
+    return accountEnabled(state.user) ? { userId: state.user!.id, accessToken: state.accessToken, workspace: getDesktopStorageKey() } : { userId: null, accessToken: null };
   },
   subscribeSession: (listener) => useAuthStore.subscribe(listener),
   onMessageReceived: payload => confirmMessageDelivery([{...payload, id:payload.message_id}]),

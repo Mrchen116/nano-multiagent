@@ -54,11 +54,11 @@ describe("frontend CSS scope contract", () => {
             border: 0;
             padding: 2px 4px;
             font-size: 12px;
-            color: var(--im-accent);
+            color: var(--im-action);
             cursor: pointer;
           }
           .desktop-proxy-inline-btn:focus-visible {
-            outline: 2px solid var(--im-accent);
+            outline: 2px solid var(--im-action);
             outline-offset: 2px;
           }
         `,

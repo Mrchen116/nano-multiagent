@@ -1,13 +1,18 @@
+import { rejectSecretEcho } from './node-secrets.js';
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
-import { BUILTIN_MODEL_CATALOG } from '@nano/product-contracts/builtin-model-catalog';
+import { BUILTIN_MODEL_CATALOG, BUILTIN_MODEL_CATALOG_VERSION, type BuiltinModelCatalogEntry as CatalogEntry } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
-import { defaultReasoning, projectReasoningEfforts, providerProfiles } from './providers.js';
+import {
+  DEEPSEEK_OFFICIAL, defaultReasoning, effectiveDshProvider, isLegacyNativeProbe,
+  isOfficialDeepSeekEndpoint, projectReasoningEfforts, providerProfiles, resolveModelReasoning,
+  type RuntimeModelReasoningFallback,
+} from './providers.js';
 import { diagnosticToSetupError, probeModels, type ProbeResult } from './model-probe.js';
 import {
   GEMINI_REASONING_EFFORT_LEVELS,
@@ -33,10 +38,10 @@ interface PublicError {
   dependencies?: { agent_id: string; display_name: string }[];
 }
 interface Operation { id: string; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
-interface CatalogEntry { provider: string; display_name?: string; models: { id: string; name?: string; contextWindow?: number; maxTokens?: number; inputModalities?: string[]; reasoning?: ModelDefinition['reasoning'] }[] }
 export interface DiscoveredModel { id: string; name?: string; context_window?: number; max_tokens?: number; input?: ('text' | 'image')[] }
 export type SetupRequest = NodeParams<'node.setup.request'>;
-interface Credential { record?: { kind: string; key?: string } | null; preserve?: boolean }
+interface CredentialRecord { kind: string; key?: string }
+interface Credential { record?: CredentialRecord | null; legacyRecord?: CredentialRecord | null; preserve?: boolean }
 interface Rollback extends Credential { provider: string; providers: Record<string, unknown> }
 
 const SUPPORTED_PROTOCOLS = new Set<ModelProtocol>([
@@ -112,27 +117,45 @@ function serviceProtocol(provider: ModelProvider) {
   return provider.protocol ?? (!provider.native ? (provider.name === 'anthropic' ? 'anthropic-messages' : 'openai-completions') : undefined);
 }
 
+const bundledOfficial = BUILTIN_MODEL_CATALOG.find(entry => entry.provider === DEEPSEEK_OFFICIAL)!;
+
+function officialCapabilities(model: ModelDefinition, native?: CatalogEntry['models'][number]) {
+  const mismatch = (model.context_window !== undefined && model.context_window !== native?.contextWindow)
+    || (model.input !== undefined && !isDeepStrictEqual(model.input, native?.inputModalities));
+  return {
+    context_window: native?.contextWindow,
+    // Older clients read an effective maximum. New clients edit the saved limit independently.
+    max_tokens: model.max_tokens ? Math.min(model.max_tokens, native?.maxTokens ?? model.max_tokens) : native?.maxTokens,
+    reply_limit: model.max_tokens ?? null,
+    input: native?.inputModalities ? [...native.inputModalities] : undefined,
+    ...(native && mismatch && {legacy_capabilities: true}),
+  };
+}
+
 function verificationTargets(provider: ModelProvider, previous: ModelProvider | undefined, keyChanged: boolean) {
   if (!previous || keyChanged || provider.base_url !== previous.base_url || provider.protocol !== serviceProtocol(previous)) {
     return provider.models;
   }
   // Match within this service by upstream ID. Labels, order and removals do not change a model request.
   const existing = new Map(previous.models.map(model => [model.id ?? model.name, model]));
+  const official = effectiveDshProvider(provider) === DEEPSEEK_OFFICIAL;
   return provider.models.filter(model => {
     const old = existing.get(model.id ?? model.name);
-    return !old || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
+    return !old || old.context_window !== model.context_window || (!official && old.max_tokens !== model.max_tokens)
       || !isDeepStrictEqual(old.input, model.input)
-      || !isDeepStrictEqual(projectReasoningEfforts(old), projectReasoningEfforts(model));
+      || !isDeepStrictEqual(isLegacyNativeProbe(old, previous) ? undefined : projectReasoningEfforts(old),
+        projectReasoningEfforts(model));
   });
 }
 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
+  private privateLoginId?: string;
   private activeAction?: SetupRequest['action'];
   private pending?: Promise<void>;
   private abort?: AbortController;
-  private catalog?: Promise<CatalogEntry[]>;
+  private deepSeekCatalog?: { revision: string; models?: CatalogEntry['models'] };
   private rollback?: Rollback;
   private committing = false;
   private restored?: () => void;
@@ -144,9 +167,10 @@ export class ModelSetup {
     if (!checked || checked.id !== id || checked.revision !== this.configuration.modelRevision ||
         checked.expires <= Date.now() || !checked.models.includes(model)) return false;
     // Setup probes use the registered model's default effort. An explicit override needs its own reply.
-    const selected = this.configuration.value.llm.providers.flatMap(p => p.models).find(m => m.name === model);
+    const provider = this.configuration.value.llm.providers.find(p => p.models.some(m => m.name === model));
+    const selected = provider?.models.find(m => m.name === model);
     if (!selected) return false;
-    const expected = defaultReasoning(selected);
+    const expected = defaultReasoning(selected, provider);
     if (effort !== (expected === 'none' ? 'off' : expected)) return false;
     this.verified = undefined;
     return true;
@@ -164,8 +188,14 @@ export class ModelSetup {
       cachedSnapshot?(): Promise<WorkerRuntimeCatalogItem[] | undefined>;
       refresh(): Promise<WorkerRuntimeCatalogItem[]>;
     },
+    private readonly getCachedModelReasoning?: () => Record<string, RuntimeModelReasoningFallback> | undefined,
   ) {
     this.unsubscribe = runtime.onNotification((method, value) => {
+      if (method === 'model.setup.catalogChanged' && value.provider === DEEPSEEK_OFFICIAL) {
+        // Re-read the committed credential, never a staged draft or a PA's private view.
+        void Promise.resolve(this.pending).then(() => this.refreshCatalog()).catch(() => {});
+        return;
+      }
       if (method !== 'model.setup.notice') return;
       if (value.id === this.operation?.id && this.pending) this.operation = { ...value };
     });
@@ -174,27 +204,42 @@ export class ModelSetup {
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
   /** Whether the next ordinary launch must restore an interrupted provider change. */
   get needsRecovery(): boolean { return !!this.rollback; }
+
+  /** Refresh authenticated choices from an already running partition, without delaying status reads. */
+  async refreshCatalog(): Promise<void> {
+    if (!this.configuration.value.llm.providers.some(p => effectiveDshProvider(p) === DEEPSEEK_OFFICIAL)) return;
+    // A newer read or a changed credential replaces this snapshot. An
+    // unrelated edit can carry the same outstanding read across revisions.
+    const snapshot = { revision: this.configuration.modelRevision, models: this.currentDeepSeekModels() };
+    this.deepSeekCatalog = snapshot;
+    const catalog = await this.runtime.request('model.setup.catalog', {provider: DEEPSEEK_OFFICIAL}) as CatalogEntry[];
+    const models = catalog.find(entry => entry.provider === DEEPSEEK_OFFICIAL)?.models;
+    if (models) snapshot.models = models;
+  }
+
+  private currentDeepSeekModels() {
+    return this.deepSeekCatalog?.revision === this.configuration.modelRevision ? this.deepSeekCatalog.models : undefined;
+  }
+
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
-  async handle(input: SetupRequest) {
-    // Serve static zero-DSH catalog unless this action actually needs live DSH provider metadata.
-    const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
-    const existingForCatalog = input.provider
-      ? this.configuration.value.llm.providers.find(provider => provider.name === input.provider)
-      : undefined;
-    const needsLiveDshCatalog = input.action === 'login'
-      || ((input.action === 'save' || input.action === 'verify_save')
-        && (existingForCatalog ? Boolean(existingForCatalog.native) : Boolean(input.source && input.source !== 'custom')));
-    let catalog: CatalogEntry[] = staticCatalog;
+  async handle(input: SetupRequest, protectedRequest = false) {
+    // The verifier already discovers the selected official models with the
+    // candidate key. Label edits and other providers must not wait for that list.
+    const lookup = input.action === 'login' ? input.provider
+      : (input.action === 'save' || input.action === 'verify_save') && !input.provider
+        && input.source !== 'custom' && input.source !== DEEPSEEK_OFFICIAL ? input.source : undefined;
+    let catalog = BUILTIN_MODEL_CATALOG;
     let catalogError = false;
-    if (needsLiveDshCatalog) {
-      const pending = this.catalog ??= this.runtime.request('model.setup.catalog', {})
-        .then(value => value as CatalogEntry[]);
+    if (lookup) {
+      const revision = this.configuration.modelRevision;
       try {
-        catalog = await pending;
+        const fresh = await this.runtime.request('model.setup.catalog', {provider:lookup}) as CatalogEntry[];
+        const entry = fresh.find(item => item.provider === lookup);
+        if (entry && this.configuration.modelRevision === revision) {
+          catalog = catalog.map(item => item.provider === lookup ? entry : item);
+        }
       } catch {
-        if (this.catalog === pending) this.catalog = undefined;
         catalogError = true;
-        catalog = staticCatalog;
       }
     }
     let error: PublicError | undefined;
@@ -221,7 +266,7 @@ export class ModelSetup {
         discoveredModels = await this.discover(input);
       } else if (['save', 'verify_save', 'remove', 'login'].includes(input.action)) {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
-        this.start(input, catalog);
+        this.start(input, catalog, protectedRequest);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
     if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
@@ -232,36 +277,63 @@ export class ModelSetup {
       ).catch(() => undefined);
     }
     const llm = this.configuration.value.llm;
+    const cachedReasoning = this.getCachedModelReasoning?.();
+    const deepSeekModels = this.currentDeepSeekModels();
     return {
       revision: this.configuration.modelRevision,
+      supports_reply_limit: true as const,
       services: llm.providers.map(provider => ({
         provider: provider.name,
         display_name: provider.display_name ?? provider.name,
         native: Boolean(provider.native),
-        source: provider.native ? provider.name : 'custom',
+        source: provider.native ? effectiveDshProvider(provider) : 'custom',
         protocol: serviceProtocol(provider),
         base_url: provider.base_url,
         credential_stored: Boolean(provider.credential_stored || provider.api_key),
         models: provider.models.map(model => {
           const projectedEfforts = !provider.native ? projectReasoningEfforts(model) : undefined;
+          const id = model.id ?? model.name;
+          const route = effectiveDshProvider(provider);
+          const official = route === DEEPSEEK_OFFICIAL;
+          const facts = official ? (deepSeekModels ?? bundledOfficial.models).find(item => item.id === id) : undefined;
+          const fallback = facts?.reasoning ?? cachedReasoning?.[`${route}\u0000${id}`];
           return {
-            ...model,
-            id: model.id ?? model.name,
+            name: model.name, id, display_name: model.display_name,
+            ...(official ? officialCapabilities(model, facts)
+              : {context_window: model.context_window, max_tokens: model.max_tokens, input: model.input}),
+            reasoning: official && deepSeekModels && !facts ? undefined : resolveModelReasoning(model, provider, fallback),
+            ...(isLegacyNativeProbe(model, provider) && {legacy_reasoning: true}),
             ...(projectedEfforts ? { reasoning_efforts: projectedEfforts } : {}),
           };
         }),
       })),
       models: llm.providers.flatMap(provider => provider.models.map(model => ({ provider: provider.name, model: model.name, display_name: model.display_name ?? model.id ?? model.name }))),
-      catalog,
+      catalog: catalog.map(entry => ({
+        provider: entry.provider, display_name: entry.display_name,
+        models: (entry.provider === DEEPSEEK_OFFICIAL && deepSeekModels ? deepSeekModels : entry.models).map(model => ({
+          ...model,
+          inputModalities: model.inputModalities ? [...model.inputModalities] : undefined,
+          reasoning: resolveModelReasoning({ name: model.id }, undefined, entry.provider === DEEPSEEK_OFFICIAL ? model.reasoning : cachedReasoning?.[`${entry.provider}\u0000${model.id}`] ?? model.reasoning),
+        })),
+      })),
       ...(mainRuntimesSnapshot ? { main_runtimes: mainRuntimesSnapshot } : {}),
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
       ...(catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,
       guardrail: this.configuration.guardrailStatus(),
       workspace_base: dirname(this.configuration.defaultWorkspace('placeholder')),
-      ...(this.operation ? { operation: { ...this.operation } } : {}),
+      ...this.operationView(protectedRequest),
       ...(error ? { error } : {}),
     };
+  }
+  // Every setup response can include the active operation, including legacy status polls.
+  private operationView(protectedRequest:boolean) {
+    const operation=this.operation;
+    if (!operation) return {};
+    if (this.privateLoginId===operation.id && operation.state==='waiting') {
+      return {protected_login:true,operation:protectedRequest ? {...operation} : {id:operation.id,state:operation.state}};
+    }
+    return {operation:{...operation}};
   }
   private async discover(input: Extract<SetupRequest, { action: 'discover' }>): Promise<DiscoveredModel[]> {
     const base = input.base_url?.trim();
@@ -276,7 +348,7 @@ export class ModelSetup {
         let existingUrl: URL | undefined;
         try { existingUrl = new URL(existing.base_url); } catch { existingUrl = undefined; }
         if (existingUrl && existingUrl.origin === targetUrl.origin) {
-          const credential = await this.requestRuntime('model.setup.credential', { provider: existing.name }) as Credential;
+          const credential = await this.requestRuntime('model.setup.credential', { provider: effectiveDshProvider(existing) }) as Credential;
           const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
           key = existing.api_key || storedKey || undefined;
         }
@@ -288,14 +360,14 @@ export class ModelSetup {
         protocol: input.protocol,
         ...(key ? { api_key: key } : {}),
       }) as { models?: DiscoveredModel[] };
-      return response?.models ?? [];
+      return rejectSecretEcho(response?.models ?? [], [key]);
     } catch (error) {
       if (error instanceof ModelSetupError) throw error;
       if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
       throw new ModelSetupError('connection_failed', 'Could not fetch models from this service. Check the URL, protocol and API key, or add models manually.');
     }
   }
-  private start(input: SetupRequest, catalog: CatalogEntry[]) {
+  private start(input: SetupRequest, catalog: readonly CatalogEntry[], protectedRequest:boolean) {
     if (input.revision !== this.configuration.modelRevision) throw new ModelSetupError('conflict', 'Model services changed in another page. Review the latest configuration before saving.');
     const current = this.configuration.value.llm;
     const previous = current.providers.find(provider => provider.name === input.provider);
@@ -318,28 +390,34 @@ export class ModelSetup {
           name: `openai-codex/${entry.id}`,
           id: entry.id,
           ...(entry.name ? { display_name: entry.name } : {}),
-          // Installed models inherit their native descriptors. Supplementary entries carry their own.
-          ...(entry.reasoning ? { context_window: entry.contextWindow, input: ['text', 'image'], reasoning: entry.reasoning } : {}),
         })),
       };
     } else {
       if (previous?.name === 'openai-codex') invalid('Subscription services use the login flow');
-      const source = previous ? (previous.native ? previous.name : 'custom') : input.source ?? 'custom';
-      if (source !== 'custom' && !catalog.some(item => item.provider === source && item.provider !== 'openai-codex')) invalid('Choose an installed API service');
-      if (!previous && current.providers.some(item => item.name === source)) invalid('This service is already configured. Edit its connection or add a custom service.');
+      const source = previous ? (previous.native ? effectiveDshProvider(previous) : 'custom') : input.source ?? 'custom';
+      if (!previous && source !== 'custom') {
+        if (source === 'deepseek' || source === 'openai-codex' || !catalog.some(item => item.provider === source)) invalid('Choose an installed API service');
+        if (current.providers.some(item => item.name === source || effectiveDshProvider(item) === source)) invalid('This service is already configured. Edit its connection or add a custom service.');
+      }
       const name = previous?.name ?? (source === 'custom' ? `nano-${randomUUID()}` : source);
-      const base = input.base_url?.trim();
+      let base = input.base_url?.trim();
       if (source === 'custom' && !base) invalid('Enter an API base URL');
       if (base) parseHttpBaseUrl(base);
+      if (source === DEEPSEEK_OFFICIAL) {
+        if (!isOfficialDeepSeekEndpoint(base)) invalid('Use a custom API for a non-official DeepSeek endpoint');
+        base = previous?.base_url;
+      } else if (source === 'deepseek' && isOfficialDeepSeekEndpoint(base)) {
+        invalid('Keep the proxy address or add a separate official DeepSeek service');
+      }
       if ((source === 'custom' || input.protocol) && !SUPPORTED_PROTOCOLS.has(input.protocol as ModelProtocol)) invalid('Choose an API protocol');
-      const effectiveProtocol = input.protocol as ModelProtocol | undefined;
+      const effectiveProtocol = input.protocol ?? previous?.protocol;
       if (!input.models?.length) invalid('Add at least one model');
       const ids = new Set<string>();
       const models: ModelDefinition[] = input.models!.map(model => {
         const id = model.id?.trim();
         if (!id || id.length > 200 || ids.has(id)) invalid('Model IDs must be nonempty and unique within this service');
         ids.add(id);
-        for (const count of [model.context_window, model.max_tokens]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
+        for (const count of [model.context_window, model.max_tokens, model.reply_limit ?? undefined]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
         if (model.input && (!model.input.length || model.input.some(value => !['text', 'image'].includes(value)))) invalid('Choose text or image model input');
         const old = previous?.models.find(item => (item.id ?? item.name) === id);
         const nextModel: ModelDefinition = {
@@ -347,10 +425,25 @@ export class ModelSetup {
           name: old?.name ?? `${name}/${id}`,
           id,
           display_name: model.display_name?.trim() || undefined,
-          context_window: model.context_window,
-          max_tokens: model.max_tokens,
-          input: model.input,
         };
+        if (isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
+        if (source === DEEPSEEK_OFFICIAL) {
+          const facts = this.currentDeepSeekModels()?.find(item => item.id === id) ?? bundledOfficial.models.find(item => item.id === id);
+          // Older forms echo prefilled values. Omission keeps stored limits;
+          // echoing the native values must not create a manual override.
+          if ((model.context_window !== undefined && model.context_window !== old?.context_window && model.context_window !== facts?.contextWindow)
+              || (model.max_tokens !== undefined && model.max_tokens !== old?.max_tokens && model.max_tokens !== facts?.maxTokens)
+              || (model.input !== undefined && !isDeepStrictEqual(model.input, old?.input) && !isDeepStrictEqual(model.input, facts?.inputModalities))) {
+            invalid('DeepSeek official model capabilities are read-only. Refresh this service or use a custom API.');
+          }
+          if (model.reply_limit === null) delete nextModel.max_tokens;
+          else if (model.reply_limit !== undefined) nextModel.max_tokens = model.reply_limit;
+        } else {
+          if (model.reply_limit !== undefined) invalid('Reply limits are only supported for official DeepSeek models');
+          nextModel.context_window = model.context_window;
+          nextModel.max_tokens = model.max_tokens;
+          nextModel.input = model.input;
+        }
         if (source === 'custom') {
           if (model.reasoning_efforts === null) {
             delete nextModel.reasoning_efforts;
@@ -383,6 +476,7 @@ export class ModelSetup {
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
     this.configuration.assertModelUpdate(next, input.revision!);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
+    this.privateLoginId = protectedRequest && input.action === 'login' ? operation.id : undefined;
     this.operation = operation;
     this.activeAction = input.action;
     this.verified = undefined;
@@ -390,19 +484,23 @@ export class ModelSetup {
     this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.activeAction = undefined; this.abort = undefined; this.committing = false; });
   }
   private applyResolvedNativeReasoning(provider: ModelProvider, resolvedModels?: ProbeResult['resolved_models']) {
-    if (!provider.native) return;
+    // The native adapter owns these observations. Persisting them as
+    // reasoning would turn them into explicit restrictions on the next boot.
+    if (!provider.native || effectiveDshProvider(provider) === DEEPSEEK_OFFICIAL) return;
     const byId = new Map((resolvedModels ?? []).map(item => [item.id, item.reasoning]));
     for (const model of provider.models) {
-      if (model.reasoning === 'fixed' || model.extra_request_body || model.reasoning_efforts) continue;
-      const modelId = model.id ?? model.name;
-      const resolved = byId.get(modelId);
-      if (resolved?.levels.length) {
-        model.reasoning = {
-          ...(resolved.default ? { default: resolved.default } : {}),
-          levels: [...resolved.levels],
+      if (model.extra_request_body || model.reasoning_efforts || model.reasoning) continue;
+      const id = model.id ?? model.name;
+      if (!byId.has(id)) continue;
+      const observed = byId.get(id);
+      if (observed?.levels.length) {
+        model.observed_reasoning = {
+          version: BUILTIN_MODEL_CATALOG_VERSION,
+          ...(observed.default ? {default: observed.default} : {}),
+          levels: [...observed.levels],
         };
-      } else if (provider.name !== 'openai-codex') {
-        delete model.reasoning;
+      } else {
+        delete model.observed_reasoning;
       }
     }
   }
@@ -443,14 +541,17 @@ export class ModelSetup {
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     let tested: string[] = [];
+    let verifiedModels: CatalogEntry['models'] | undefined;
+    let resetCatalog = false;
     const efforts = (models: ModelDefinition[]) => Object.fromEntries(models.flatMap(model => {
-      const effort = defaultReasoning(model);
+      const effort = defaultReasoning(model, provider);
       return effort ? [[model.id ?? model.name, effort === 'none' ? 'off' : effort]] : [];
     }));
     try {
       const profiles = providerProfiles(next).providers;
+      const route = effectiveDshProvider(provider);
       if (input.action === 'login') {
-        const result = await this.requestRuntime('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
+        const result = await this.requestRuntime('model.setup.test', { id: operation.id, providers: profiles, provider: route, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
         tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
@@ -460,32 +561,35 @@ export class ModelSetup {
         // Brand-new custom services have a fresh random ID and no stored credential to inspect before probing.
         const needsExistingCredential = Boolean(previous || provider.native || input.action === 'remove');
         const credential: Credential = needsExistingCredential
-          ? await this.requestRuntime('model.setup.credential', { provider: provider.name }) as Credential
+          ? await this.requestRuntime('model.setup.credential', { provider: route }) as Credential
           : { record: null };
         const allowLocalPlaceholder = !provider.native;
-        const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
+        const stored = credential.record?.key ?? credential.legacyRecord?.key;
+        const storedKey = previous && stored !== 'nano-local-proxy' ? stored : undefined;
         const saving = input.action === 'save' || input.action === 'verify_save';
         if (saving && previous && !input.api_key?.trim() && (previous.api_key || storedKey || previous.credential_stored) &&
             (previous.base_url ? new URL(previous.base_url).origin : '') !== (provider.base_url ? new URL(provider.base_url).origin : '')) {
           invalid('Enter an API key for the new address. The previous key cannot be sent to a different origin.');
         }
-        const previousKey = previous?.api_key || storedKey;
+        const previousKey = route === DEEPSEEK_OFFICIAL ? storedKey || previous?.api_key : previous?.api_key || storedKey;
         const realKey = input.api_key?.trim() || previousKey;
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
+        // Editing labels or models must not overwrite a distinct pre-upgrade record with the file ref.
+        const writeKey = saving && (route !== DEEPSEEK_OFFICIAL || !credential.record || input.api_key?.trim());
+        resetCatalog = route === DEEPSEEK_OFFICIAL && (!saving || realKey !== previousKey);
         if (saving) {
+          if (route === DEEPSEEK_OFFICIAL && !previous && !key) invalid('Enter a DeepSeek API key');
           if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
           // stage writes the same key as the probe. A running child cannot inherit a newly named env var.
-          if (key) delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv;
-        }
-        if (saving) {
+          if (key) delete (profiles[route] as Record<string, unknown>).apiKeyEnv;
           if (credential.preserve) invalid('This service uses subscription authorization');
           const targets = verificationTargets(provider, previous, realKey !== previousKey);
           if (targets.length) {
-            const profile = { ...profiles[provider.name] as Record<string, unknown> };
+            const profile = { ...profiles[route] as Record<string, unknown> };
             delete profile.apiKeyEnv;
             const probeResult = await this.probe({
-              provider: provider.name,
-              providers: { [provider.name]: profile },
+              provider: route,
+              providers: { [route]: profile },
               models: targets.map(model => model.id ?? model.name),
               reasoning_efforts: efforts(targets),
               api_key: key,
@@ -496,7 +600,10 @@ export class ModelSetup {
               operation.error = publicError(error);
             });
             tested = targets.map(model => model.name);
-            if (probeResult && 'resolved_models' in probeResult && probeResult.resolved_models) {
+            if (route === DEEPSEEK_OFFICIAL && probeResult?.deepseek_models) {
+              verifiedModels = rejectSecretEcho(probeResult.deepseek_models, [key]);
+            }
+            if (probeResult?.resolved_models) {
               this.applyResolvedNativeReasoning({ ...provider, models: targets }, probeResult.resolved_models);
             }
           }
@@ -507,8 +614,10 @@ export class ModelSetup {
           apply: async () => {
             signal.throwIfAborted();
             this.committing = true;
-            this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
-            await this.requestRuntime('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
+            // Detach reads which could see a staged key, including on rollback.
+            if (resetCatalog && this.deepSeekCatalog) this.deepSeekCatalog = { ...this.deepSeekCatalog };
+            this.rollback = { provider: route, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
+            await this.requestRuntime('model.setup.stage', { id: operation.id, provider: route, providers: profiles, ...(writeKey && key ? { api_key: key } : {}) });
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -521,6 +630,15 @@ export class ModelSetup {
           },
         });
         this.rollback = undefined;
+      }
+      // A cancelled or rolled-back draft must never publish its key's private model list.
+      if (!resetCatalog && this.deepSeekCatalog && this.deepSeekCatalog.revision === input.revision) {
+        // A same-key verifier may only have the bundled fallback. Keep the
+        // ordinary runtime's last successful listing, even when it was empty.
+        this.deepSeekCatalog.revision = this.configuration.modelRevision;
+        this.deepSeekCatalog.models ??= verifiedModels;
+      } else {
+        this.deepSeekCatalog = verifiedModels ? { revision: this.configuration.modelRevision, models: verifiedModels } : undefined;
       }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});

@@ -52,3 +52,12 @@ it('validates node.wechat.setup.request actions and results without exposing inv
     },
   });
 });
+
+it('accepts the relay metadata on a sealed WeChat reply and rejects clear fields', () => {
+  const command = 'node.wechat.setup.sealed.request';
+  const wire = {node_id:'node', request_id:'request', state:'waiting_scan', setup_id:'setup'};
+  expect(decodeNodeResult(command, wire)).toEqual(wire);
+  for (const extra of [{qr_svg:'raw'},{message:'raw'},{bot_token:'raw'}]) {
+    expect(() => decodeNodeResult(command, {...wire,...extra})).toThrow();
+  }
+});

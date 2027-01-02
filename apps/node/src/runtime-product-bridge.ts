@@ -16,10 +16,12 @@ import {
   type ProactiveCoordinator,
   type ProductCall,
   type TaskContext,
+  HandoffHistory,
   type TaskExecution,
 } from '@nano/personal-assistant';
 import { type AgentConfiguration, type ProactiveSyncObservationsInput } from '@nano/product-contracts';
 import {
+  HostEventLedger,
   CliDreamingRunner,
   type CliDreamingPendingTaskContext,
   type DreamingReadTaskSignal,
@@ -195,6 +197,7 @@ interface BridgeOptions {
   hostScheduler: HostScheduler;
   store: NodeStore;
   product: SingleThread;
+  inbox: InboxStore;
   paRuntime: PersonalAssistantRuntime<ProactiveCoordinator>;
   productCalls: ProductCalls;
   reportError(error: unknown): void;
@@ -218,6 +221,25 @@ export function installProductBridge(options: BridgeOptions) {
   const { runtime } = hosts;
   const { nodeSurfaceLock, hostCredentialVault, hostDynamicMcp } = options.tools;
   const { taskContext, tasks, proactive: proactiveCoordinator, globalAgent: globalProduct } = options.paRuntime;
+  const history = new HandoffHistory(store,options.inbox,agents,{
+    canRead: (binding,target)=>globalProduct.canReadHandoffTarget(binding,target),
+    messages: (binding,target,ids)=>globalProduct.handoffMessages(binding,target,ids),
+    redact: text=>options.tools.nodeRedaction.redactText(text),
+    read: async (source,page)=>{
+      const {agentId,sessionId}=source;
+      const request={agentId,sessionId,...page};
+      if (source.runtime==='dsh')
+        return await runtime.request('session.handoff.read',request) as import('@nano/product-contracts').HandoffPage;
+      const home=agents.find(a=>a.agentId===agentId)?.agentHome??configuration.agentHome(agentId);
+      return HostEventLedger.readHandoff(home,request);
+    },
+  });
+  globalProduct.installHandoff(history);
+  runtime.handle('product.handoff.prepare', value=>history.prepare(value as import('@nano/product-contracts/runtime-rpc').ControlInput<'product.handoff.prepare'>));
+  runtime.handle('product.handoff.commit', value=>{
+    const p=value as import('@nano/product-contracts/runtime-rpc').ControlInput<'product.handoff.commit'>;
+    return history.commit(p.sessionId,p.agentId,p.token);
+  });
   runtime.handle('session.recovery.mark', (value) => {
     const { sessionId, agentId } = value as { sessionId: string; agentId: string };
     const binding = store.bindingForSession(sessionId);

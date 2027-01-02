@@ -66,7 +66,7 @@ export class WorkerApprovals {
       if (pending && !pending.terminal) {
         this.pending.delete(request.requestId);
         await runtime.request('approval.answer', {
-          requestId: request.requestId, decision: 'rejected', reason: 'The owner approval card could not be delivered to Nano IM.',
+          requestId: request.requestId, decision: 'rejected', reason: 'The owner approval card could not be delivered to Crewden IM.',
         }).catch(this.options.onError);
       }
       this.options.onError(error);
@@ -77,11 +77,10 @@ export class WorkerApprovals {
 
   private async publish(request: Approval, agentId: string, revision: number): Promise<string> {
     const agentCfg = this.options.agents.find(a => a.agentId === agentId);
-    const runtimeDisplayName =
-      request.worker?.runtimeDisplayName ??
-      request.worker?.runtime_display_name ??
-      request.runtimeDisplayName ??
-      agentCfg?.mainRuntimeDisplayName;
+    // A top-level display name belongs to the main session, even on a worker request.
+    const runtimeDisplayName = request.worker
+      ? request.worker.runtimeDisplayName ?? request.worker.runtime_display_name
+      : request.runtimeDisplayName ?? agentCfg?.mainRuntimeDisplayName;
     const workerMeta: WorkerPermissionRequest['worker'] = request.worker
       ? {
           workerId: request.worker.workerId,

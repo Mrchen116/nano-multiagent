@@ -1,4 +1,4 @@
-import type { MessageSource, MessageSourceMap } from '@deepseek-ai/dsh-llm';
+import type { Message, MessageSource, MessageSourceMap } from '@deepseek-ai/dsh-llm';
 
 interface NanoInputIdentity {
   actorId: string;
@@ -17,7 +17,7 @@ interface NanoInputIdentity {
   background_returns?: Record<string, unknown>[];
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'nano-user': { kind: 'user' } & NanoInputIdentity;
     // Read existing logs and pending inputs without rewriting their provenance.
@@ -88,4 +88,27 @@ export function scopedChatEvents(events: readonly import('@deepseek-ai/dsh-sessi
     if (typeof original.surfaceOp==='object') return [];
     return [{...projected,seq:original.seq}];
   });
+}
+
+/** Earlier work and read-back material must never supply fresh authority to a reviewer. */
+export function withoutHandoff(messages: readonly Message[]): Message[] {
+  const lookups = new Set<string>();
+  const result: Message[] = [];
+  for (const message of messages) {
+    if (message.role === 'user' && message.source.kind === 'nano-system' && message.source.channel === 'harness-handoff') continue;
+    if (message.role === 'tool' && lookups.has(message.toolCallId)) continue;
+    if (message.role === 'assistant') {
+      const content = message.content.filter(block => {
+        if (block.type !== 'tool-call' || block.name !== 'read_handoff') return true;
+        lookups.add(block.id);
+        return false;
+      });
+      if (content.length !== message.content.length) {
+        if (content.length) result.push({...message, content});
+        continue;
+      }
+    }
+    result.push(message);
+  }
+  return result;
 }

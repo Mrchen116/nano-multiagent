@@ -1,3 +1,6 @@
+import {approvedDeliveries} from './pa-publication.js';
+import {registerDesktopOperations} from './pa-desktop-operations.js';
+import {PaOperations,requirePaTool} from './pa-operations.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
@@ -154,6 +157,36 @@ export class PersonalAgents {
   private readonly guardCache = new Map<string, GuardCacheEntry>();
   constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
   get db() { return this.ctx.db; }
+
+  /** Match the original accepted write, never another edit to the same assistant. */
+  settleAgentConfiguration(operationId: string) {
+    const row=one(this.db,`SELECT p.*,c.status AS outcome,c.agent_id FROM pa_delegated_operations p
+      JOIN personal_agent_bindings b ON b.binding_id=p.binding_id
+      JOIN agent_config_operations c ON c.operation_id=p.id AND c.owner_id=b.owner_id
+      WHERE p.id=? AND p.status='unknown' AND c.operation_kind='apply' AND c.status IN ('committed','rejected')
+        AND ((p.operation='pa.update' AND c.agent_id=b.agent_id)
+          OR (p.operation='agent.update' AND c.agent_id=json_extract(p.args_json,'$.agent_id')))`,operationId);
+    if(!row)return;
+    const applied=row.outcome==='committed';
+    return new PaOperations(this).update(row,{
+      status:applied?'completed':'failed',actions:[],impact:applied?'指定设置已生效。':'设置未生效，请核对当前配置。',
+    },{agent_id:row.agent_id,status:applied?'updated':'rejected'});
+  }
+
+  /** Publish the terminal outcome on the original card even when the PA turn has ended. */
+  settleAgentDeletion(agentId:string) {
+    const row=one(this.db,`SELECT p.*,d.state AS deletion_state FROM agent_deletions d
+      JOIN pa_delegated_operations p ON p.id=d.request_id
+      JOIN personal_agent_bindings b ON b.binding_id=p.binding_id AND b.owner_id=d.owner_id
+      WHERE d.agent_id=? AND d.state IN ('deleted','failed') AND p.operation='agent.delete'
+        AND p.status='unknown' AND json_extract(p.args_json,'$.agent_id')=d.agent_id`,agentId);
+    if(!row)return;
+    const state=row.deletion_state;
+    return new PaOperations(this).update(row,{
+      status:state==='deleted'?'completed':'failed',actions:[],
+      impact:state==='deleted'?(JSON.parse(row.args_json).delete_workspace?'助手及专属工作目录已删除。':'助手已删除，已保留工作目录。'):'删除失败，请核实进度。',
+    },{agent_id:agentId,request_id:row.id,state,status:state});
+  }
   binding(owner: string) {
     return one(this.db, `SELECT b.*, COALESCE(s.collaboration_scope, 'team') AS collaboration_scope
       FROM personal_agent_bindings b
@@ -603,6 +636,10 @@ export class PersonalAgents {
       const before=captureTaskContextAccess(this.db,{agentIds:[b.agent_id]});
       this.db.prepare('UPDATE pa_policies SET revision=revision+1,excluded_json=? WHERE binding_id=?').run(JSON.stringify([...new Set(excluded)]),b.binding_id);
       this.db.prepare("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id=? AND state IN ('prepared','allowed')").run(b.binding_id);
+      const ops=new PaOperations(this);
+      for(const row of all(this.db,`SELECT * FROM pa_delegated_operations WHERE binding_id=?
+        AND (status IN ('pending','needs_owner') OR (status='running' AND operation IN ('message.send','task.delete')))`,b.binding_id))
+        ops.update(row,{status:'stale',actions:[],impact:'来源权限已更改，请核对后重新发起。'});
       for (const id of excluded) this.db.prepare("UPDATE pa_source_events SET state='revoked' WHERE binding_id=? AND conversation_id=? AND state!='processed'").run(b.binding_id,id);
       this.db.prepare("INSERT INTO pa_source_events(binding_id,kind,payload_json,policy_revision,created_at) VALUES(?,'policy.changed',?,?,?)").run(b.binding_id,JSON.stringify({excluded_conversation_ids:excluded}),current.revision+1,now());
       return revokeLostTaskContextAccess(this.db,before,b.owner_user_id,m=>this.ctx.messaging.queueTaskNotice(m));
@@ -643,7 +680,7 @@ export class PersonalAgents {
   /** Retry a readable pending observation on the owner's current connection. */
   retryObservations(principal:Row):void {
     const b=this.activeBinding(principal);
-    if(b && this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length)this.wake(b);
+    if(b && (this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length||approvedDeliveries(this,b).length))this.wake(b);
   }
   observations(principal: Row,args:Row) {
     const b=this.authority(principal,args), policy=this.policy(b.binding_id);
@@ -660,7 +697,8 @@ export class PersonalAgents {
           message:message?{...message,sender_source_id:message.sender_source_id}:null};
       });
     for(const event of items) if(event.message_id) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(b.binding_id,event.message_id,event.conversation_id,policy.revision);
-    return {items,policy_revision:policy.revision};
+    const deliveries=approvedDeliveries(this,b);
+    return {items,policy_revision:policy.revision,...(deliveries.length?{approved_deliveries:deliveries}:{})};
   }
   acknowledge(principal: Row,args:Row) {
     const b=this.authority(principal,args);
@@ -1061,15 +1099,18 @@ export class PersonalAgents {
   async handle(principal:Row,type:string,args:Row):Promise<Row> {
     const b=this.authority(principal,args);
     switch(type) {
+      case 'pa.operation': return new PaOperations(this).handle(b,args);
       case 'pa.state': return this.state(b.owner_id);
       case 'pa.sources': return this.sources(principal,args);
       case 'pa.agent.creation': {
+        requirePaTool(this,b,'agent_creation');
         const result=await new PersonalAgentCreation(this,()=>{
           const current=this.authority(principal,args);
+          requirePaTool(this,current,'agent_creation');
           requireLifecycle(this.db,current.agent_id,args.lifecycle_revision);
           this.ownerMessage(current,args.source_message_id);
         }).handle(b,args);
-        this.authority(principal,args);
+        requirePaTool(this,this.authority(principal,args),'agent_creation');
         return result;
       }
       case 'pa.agent.management': {
@@ -1144,6 +1185,15 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     });
     return true;
   };
+  registerDesktopOperations(app,ctx);
+  const operations = new PaOperations(pa);
+  app.route({...jsonRouteOptions(personalHttp.operation),handler:req=>
+    operations.view(user(req),params(req).operation_ref)});
+  app.route({...jsonRouteOptions(personalHttp.decideOperation),handler:req=>{
+    const input=personalHttp.decideOperation.bodySchema.safeParse(req.body);
+    if(!input.success)fail(422,'invalid_operation_decision');
+    return operations.decide(user(req),params(req).operation_ref,input.data);
+  }});
   app.route({ ...jsonRouteOptions(personalHttp.state), handler: req=>pa.state(user(req).owner_id) });
   app.route({ ...jsonRouteOptions(personalHttp.create), handler: async(req,reply)=>{
     const u=user(req),input=body(req);
@@ -1226,7 +1276,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           throw error;
         }
         const {main_runtime:requestedMainRuntime,default_model:defaultModel} =
-          requireMainRuntime(catalog,input.main_runtime,requestedDefaultModel);
+          requireMainRuntime(catalog,input.main_runtime,requestedDefaultModel,execution === 'super');
         // Read the epoch after the catalog RPC, immediately before persisting the creation identity.
         const node=nodeBinding(targetNodeId);
         if(!node) {
@@ -1249,7 +1299,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
-        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management','node_management'])];
+        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management','node_management','crewden'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
         const paFeatures=definitionsForRole(true, undefined, 'global', requestedMainRuntime);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));

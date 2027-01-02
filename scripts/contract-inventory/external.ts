@@ -6,7 +6,8 @@ import type { SourceFinding } from './source.js';
 
 const wechat = 'packages/channels/src/wechat/';
 const gmailDriver = 'packages/personal-assistant/src/gmail-event-source.ts';
-const gmailCallback = 'apps/im-server/src/event-sources.ts';
+const gmailCallback = 'apps/im-server/src/gmail-authorization.ts';
+const gmailNode = 'apps/node/src/gmail-authorization.ts';
 const resource = 'apps/im-server/src/open-intelligent-resources/';
 const web = 'packages/dsh-integration/src/web.ts';
 const feishu = 'packages/channels/src/feishu.ts';
@@ -31,6 +32,7 @@ const contracts: Record<string, string[]> = {
     'GET /users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date',
   ],
   [gmailCallback]: ['fetch POST tokenUrl','fetch GET {}/users/me/profile'],
+  [gmailNode]: ['fetch POST tokenEndpoint','fetch GET {}/users/me/profile'],
   'apps/im-server/src/audio-transcriptions.ts': ['fetch POST https://api.openai.com/v1/audio/transcriptions'],
   'apps/im-server/src/mailer.ts': ['fetch POST https://api.resend.com/emails'],
   'apps/im-server/src/oauth.ts': ['fetch GET https://api.github.com/user', 'fetch GET https://api.github.com/user/emails'],
@@ -44,7 +46,7 @@ const contracts: Record<string, string[]> = {
   [wechat + 'outbound.ts']: ['fetch POST uploadUrl'],
   [feishu]: [
     'GET /open-apis/bot/v3/info', 'im.v1.chat.get', 'im.v1.message.get', 'im.v1.message.list',
-    'im.v1.image.create', 'im.v1.message.create', 'im.v1.message.patch', 'im.v1.messageReaction.create',
+    'im.v1.file.create', 'im.v1.image.create', 'im.v1.message.create', 'im.v1.message.patch', 'im.v1.messageReaction.create',
     'im.v1.messageReaction.delete', 'im.v1.messageResource.get', 'event im.message.receive_v1', 'event card.action.trigger',
     'socket.start', 'socket.close',
   ],
@@ -52,7 +54,7 @@ const contracts: Record<string, string[]> = {
     'fetch GET url', 'proxyFetch GET url', 'fetch POST url', 'proxyFetch POST url',
     'GET search', 'GET https://api.search.brave.com/res/v1/web/search',
     'POST deepSeekEndpoint', 'GET https://html.duckduckgo.com/html/',
-    'DSH tools.get web_fetch', 'DSH native.execute args exec',
+    'DSH applyWebFetchTool template.ctx', 'DSH registry.get web_fetch', 'DSH native.execute args exec',
   ],
   [resource + 'wiki.ts']: ['fetch GET url', 'GET https://en.wikipedia.org/api/rest_v1/page/summary/{}', 'GET https://en.wikipedia.org/api/rest_v1/page/media-list/{}'],
   [resource + 'image-search.ts']: ['fetch GET https://{}/w/api.php?{}', 'MediaWiki en.wikipedia.org', 'MediaWiki commons.wikimedia.org'],
@@ -178,8 +180,8 @@ function inspectAdapter(file: string, source: string, report: Report) {
         add((op === 'postJson' ? 'POST ' : 'GET ') + endpoint(arg));
       } else if (file === resource + 'image-search.ts' && op === 'query') {
         add('MediaWiki ' + value(arg));
-      } else if (file === web && op === 'template.ctx.tools.get') {
-        add('DSH tools.get ' + value(arg));
+      } else if (file === web && ['applyWebFetchTool', 'registry.get', 'template.ctx.tools.get'].includes(op)) {
+        add('DSH ' + op + ' ' + value(arg));
       } else if (file === web && op.startsWith('native.')) {
         add('DSH ' + op + ' ' + node.arguments.map(a => value(a)).join(' '));
       } else if (op === 'this.client.request') {

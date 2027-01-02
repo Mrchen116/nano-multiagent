@@ -6,9 +6,8 @@ import {
 } from "@deepseek-ai/dsh-llm";
 import type { Context } from "@deepseek-ai/cordis";
 import type { NanoWorkflowEngine } from "./engine.js";
-import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
 import type { AgentConfiguration } from "../index.js";
-import type { WorkflowRecord } from "./state.js";
+import type { WorkflowMeta, WorkflowRecord } from "./state.js";
 import { isHumanSource, isPrincipalSource } from "../input-source.js";
 
 /** Keep replay/accounting identities in storage, outside model-facing run results. */
@@ -19,7 +18,7 @@ function presentRun(record: WorkflowRecord) {
   })) };
 }
 
-declare module "@deepseek-ai/dsh-llm" {
+declare module "@deepseek-ai/dsh-llm/types" {
   interface MessageSourceMap {
     "nano-workflow-invocation": {
       kind: "nano-workflow-invocation";

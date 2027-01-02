@@ -155,6 +155,8 @@ export function normalizeMainRuntimeTransition(
   candidate: ConfigurationCandidate,
   options: {
     previousRuntime: MainAgentRuntime;
+    /** Derived from the persisted PA binding, before the request is assembled for the node. */
+    personal?:boolean;
     previousExecutionMode?: 'native' | 'super';
     explicitFallbacks?: boolean;
     explicitApprovalMode?: boolean;
@@ -195,34 +197,15 @@ export function normalizeMainRuntimeTransition(
     fail(422, { code: 'unsupported_for_main_runtime', message: `plugin_management is not supported for main_runtime "${target}".` });
   }
 
-  // Preserve dormant settings in Native. For active CLI policies, strip 'dsh' and collapse empty allowed_runtimes to null.
-  let nextWorkerPolicy = candidate.worker_policy ?? null;
-  if (nextWorkerPolicy && candidate.execution_mode !== 'native') {
-    if (options.previousExecutionMode === 'native' && nextWorkerPolicy.allowed_runtimes.includes('dsh')) {
-      fail(422, { code: 'invalid_worker_policy', message: 'Choose an available background engine before switching to Super. A CLI main engine cannot use DSH Workers.' });
-    }
-    const allowed = nextWorkerPolicy.allowed_runtimes.filter(rt => rt !== 'dsh');
-    if (allowed.length === 0) {
-      nextWorkerPolicy = null;
-    } else {
-      const nextDefault =
-        nextWorkerPolicy.default_runtime === 'dsh'
-          ? (allowed.includes(target) ? target : allowed[0]!)
-          : nextWorkerPolicy.default_runtime;
-      const runtimeModels = nextWorkerPolicy.runtime_models
-        ? Object.fromEntries(Object.entries(nextWorkerPolicy.runtime_models).filter(([k]) => k !== 'dsh'))
-        : undefined;
-      nextWorkerPolicy = {
-        allowed_runtimes: allowed,
-        default_runtime: nextDefault,
-        ...(runtimeModels && Object.keys(runtimeModels).length ? { runtime_models: runtimeModels } : {}),
-      };
-    }
+  // Only the user may replace a restricted policy with dynamic inheritance.
+  const nextWorkerPolicy = candidate.worker_policy ?? null;
+  if (candidate.execution_mode !== 'native' && nextWorkerPolicy?.allowed_runtimes.includes('dsh')) {
+    fail(422, { code: 'invalid_worker_policy', message: 'Choose an available background engine before switching. A CLI main engine cannot use DSH Workers.' });
   }
   const nextFeatures = { ...(candidate.features ?? {}) };
   delete nextFeatures.plugin_management;
   const nextTools = Array.isArray(candidate.tool_allowlist)
-    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, candidate.personal_agent ? 'personal' : 'root')
+    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, options.personal || candidate.personal_agent ? 'personal' : 'root')
     : [];
   return {
     ...candidate,
@@ -625,7 +608,7 @@ export class ConfigOperations {
     candidate: ConfigurationCandidate,
     owner: string,
     node: string,
-    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number}
+    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number; id?: string}
       | {kind: 'compensation'; applied: ConfigOperationRecord},
   ): ConfigOperationRecord {
     let previous = write.kind === 'apply' ? write.previous : null;
@@ -658,7 +641,7 @@ export class ConfigOperations {
       const kind = effectiveFeatures(previous.features, prevFeatures, previous).task_graph && !effectiveFeatures(candidate.features, roleFeatures, candidate).task_graph ? 'feature' : 'tool';
       fail(409, {code:'capability_in_use', message:'Pause or finish active tasks before withdrawing Task capability', blocks:[{code:'active_tasks',target:{kind,name:'task_graph'}}]});
     }
-    const id = (write.kind === 'create' ? write.id : undefined) ?? randomUUID().replaceAll("-", ""),
+    const id = (write.kind === 'compensation' ? undefined : write.id) ?? randomUUID().replaceAll("-", ""),
       hash = candidateFingerprint(candidate);
     const existingPending = this.dependencies.db
       .prepare("SELECT * FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1")
@@ -827,6 +810,15 @@ export class ConfigOperations {
   private async confirm(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<AgentProfileView> {
     return this.commit(op, await this.resolve(op, initial));
   }
+  /** A status lookup may reconcile an accepted result, but must never submit an intent. */
+  async creationReceipt(agent:string,owner:string,id:string){
+    const op=activeConfigOperation(this.dependencies.db,agent,owner);
+    if(!op||op.operation_id!==id||op.operation_kind!=='create')return null;
+    this.authorize(owner,op.node_id,agent);
+    const receipt=await requestConfiguration(this.dependencies.request,op.node_id,'agent.config.operation.status',{operation_id:id});
+    if(!receipt||receipt.status==='pending')return null;
+    return this.confirm(op,receipt);
+  }
   async recover(agent: string, owner: string, initial?: ConfigurationResult | null) {
     const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;
@@ -874,11 +866,11 @@ export class ConfigOperations {
       fail(409, "agent_id already exists");
     return this.submit(() => this.insert(this.lockApproval(candidate), owner, node, {kind: "create", id: operationId}));
   }
-  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string) {
+  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string, operationId?: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
     return this.submit(() => this.insert(this.lockApproval(candidate,profile), owner, node, {
-      kind: "apply", previous: fromProfile(profile), version: profile.profile_version,
+      kind: "apply", id: operationId, previous: fromProfile(profile), version: profile.profile_version,
     }));
   }
   private async commit(op: ConfigOperationRecord, result: ConfigurationResult): Promise<AgentProfileView> {

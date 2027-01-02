@@ -8,65 +8,89 @@ import os
 import re
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 import yaml
 from markdown_it import MarkdownIt
 
+try:
+    from scripts.change_unit_ids import (
+        NON_UNIT_TOP_DIRS,
+        UNIT_DIR_RE,
+        collect_unit_directories,
+        validate_unit_id_registry,
+    )
+except ModuleNotFoundError:
+    from change_unit_ids import (
+        NON_UNIT_TOP_DIRS,
+        UNIT_DIR_RE,
+        collect_unit_directories,
+        validate_unit_id_registry,
+    )
+
+# Repository-relative paths are POSIX paths on every platform. ``pathlib.Path``
+# is ``WindowsPath`` on Windows, whose comparisons and hashing ignore case, so
+# a Windows checkout would treat e.g. ``docs/changes/README.md`` and the
+# retired ``docs/changes/readme.md`` as the same route. ``RepoPath`` keeps the
+# case-sensitive semantics these checks were written for on POSIX systems;
+# only filesystem access under the repository root uses ``Path``.
+RepoPath = PurePosixPath
+
 AGENTS_MAX_LINES = 120
 AGENTS_MAX_BYTES = 12 * 1024
 
 ROOT_ENTRYPOINTS = {
-    Path("AGENTS.md"),
-    Path("README.md"),
-    Path("SPEC.md"),
-    Path("docs/README.md"),
-    Path("docs/changes/README.md"),
+    RepoPath("AGENTS.md"),
+    RepoPath("README.md"),
+    RepoPath("SPEC.md"),
+    RepoPath("docs/README.md"),
+    RepoPath("docs/changes/README.md"),
 }
 
 CURRENT_DOC_ROOTS = (
-    Path("docs/product"),
-    Path("docs/development"),
-    Path("docs/operations"),
-    Path("docs/specs"),
+    RepoPath("docs/product"),
+    RepoPath("docs/development"),
+    RepoPath("docs/operations"),
+    RepoPath("docs/specs"),
 )
 
 RESEARCH_COLLECTION_ROOTS = (
-    Path("docs/research/architecture-reviews"),
-    Path("docs/research/brainstorms"),
-    Path("docs/research/comparisons"),
-    Path("docs/research/studies"),
+    RepoPath("docs/research/architecture-reviews"),
+    RepoPath("docs/research/brainstorms"),
+    RepoPath("docs/research/comparisons"),
+    RepoPath("docs/research/studies"),
 )
 
 RETIRED_LINK_PREFIXES = (
-    Path("COMMENTING_GUIDE.md"),
-    Path("ROADMAP.md"),
-    Path("TASKS.md"),
-    Path("PROGRESS.md"),
-    Path("LOGBOOK.md"),
-    Path("TASKS"),
-    Path("PROGRESS"),
-    Path("ACCEPTANCE"),
-    Path("docs/TESTING_GUIDE.md"),
-    Path("docs/e2e-critical-paths.md"),
-    Path("docs/operator-runbook.md"),
-    Path("docs/SPEC_GUIDE.md"),
-    Path("docs/可用LLM_API与联调说明.md"),
-    Path("docs/changes/readme.md"),
-    Path("docs/需求.md"),
-    Path("docs/IM前端蓝图.md"),
-    Path("docs/IM-user-stream-migration-plan.md"),
-    Path("docs/spec-implementation-conflicts.md"),
-    Path("docs/内核设计细化"),
-    Path("docs/tools-diff-cc"),
-    Path("docs/kernel-diff-cc"),
-    Path("docs/brainstorms"),
-    Path("docs/architecture-reviews"),
+    RepoPath("COMMENTING_GUIDE.md"),
+    RepoPath("ROADMAP.md"),
+    RepoPath("TASKS.md"),
+    RepoPath("PROGRESS.md"),
+    RepoPath("LOGBOOK.md"),
+    RepoPath("TASKS"),
+    RepoPath("PROGRESS"),
+    RepoPath("ACCEPTANCE"),
+    RepoPath("docs/TESTING_GUIDE.md"),
+    RepoPath("docs/e2e-critical-paths.md"),
+    RepoPath("docs/operator-runbook.md"),
+    RepoPath("docs/SPEC_GUIDE.md"),
+    RepoPath("docs/可用LLM_API与联调说明.md"),
+    RepoPath("docs/changes/readme.md"),
+    RepoPath("docs/需求.md"),
+    RepoPath("docs/IM前端蓝图.md"),
+    RepoPath("docs/IM-user-stream-migration-plan.md"),
+    RepoPath("docs/spec-implementation-conflicts.md"),
+    RepoPath("docs/内核设计细化"),
+    RepoPath("docs/tools-diff-cc"),
+    RepoPath("docs/kernel-diff-cc"),
+    RepoPath("docs/brainstorms"),
+    RepoPath("docs/architecture-reviews"),
 )
 
 RESEARCH_METADATA_FIELDS = (
@@ -86,14 +110,11 @@ RESEARCH_STATUSES = {
     "superseded",
 }
 
-SPEC_ROOT = Path("docs/specs")
+SPEC_ROOT = RepoPath("docs/specs")
 SPEC_AREA_TABLE_COLUMNS = ("Area", "Covers", "Requirements")
 SPEC_AREA_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)$")
-UNIT_DIR_RE = re.compile(
-    r"^(?P<unit_id>(?:feat|bugfix|refactor|perf|chore)-\d+)(?:-[a-z0-9][a-z0-9-]*)?$"
-)
-E2E_CRITICAL_PATH_CATALOG = Path("docs/development/e2e-critical-paths.md")
-E2E_CRITICAL_PATH_TEST_ROOT = Path("tests/e2e/critical_paths")
+E2E_CRITICAL_PATH_CATALOG = RepoPath("docs/development/e2e-critical-paths.md")
+E2E_CRITICAL_PATH_TEST_ROOT = RepoPath("tests/e2e/critical_paths")
 E2E_CATALOG_COLUMNS = ("#", "用户旅程", "守护测试", "归属子系统", "引入 unit")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 
@@ -131,7 +152,7 @@ class Problem:
     """One deterministic documentation integrity failure."""
 
     code: str
-    path: Path
+    path: RepoPath
     message: str
     line: int | None = None
 
@@ -145,14 +166,14 @@ class Problem:
 class LocalLink:
     """A repository-local Markdown link resolved relative to its source."""
 
-    source: Path
+    source: RepoPath
     href: str
-    target: Path
+    target: RepoPath
     is_directory: bool
     line: int | None
 
 
-def git_tracked_files(root: Path) -> set[Path]:
+def git_tracked_files(root: Path) -> set[RepoPath]:
     """Return tracked paths without Git's non-ASCII quoting."""
     result = subprocess.run(
         ["git", "ls-files", "-z"],
@@ -160,24 +181,24 @@ def git_tracked_files(root: Path) -> set[Path]:
         check=True,
         capture_output=True,
     )
-    return {Path(os.fsdecode(item)) for item in result.stdout.split(b"\0") if item}
+    return {RepoPath(os.fsdecode(item)) for item in result.stdout.split(b"\0") if item}
 
 
-def _is_under(path: Path, root: Path) -> bool:
+def _is_under(path: RepoPath, root: RepoPath) -> bool:
     return path == root or path.is_relative_to(root)
 
 
-def _is_active_unit_file(path: Path) -> bool:
+def _is_active_unit_file(path: RepoPath) -> bool:
     return (
         len(path.parts) >= 4
         and path.parts[:2] == ("docs", "changes")
-        and path.parts[2] not in {"archive", "retired"}
+        and path.parts[2] not in NON_UNIT_TOP_DIRS
     )
 
 
-def maintained_markdown_sources(tracked: set[Path]) -> set[Path]:
+def maintained_markdown_sources(tracked: set[RepoPath]) -> set[RepoPath]:
     """Return Markdown whose links are maintained as live repository routes."""
-    sources: set[Path] = set()
+    sources: set[RepoPath] = set()
     for path in tracked:
         if path.suffix.lower() != ".md":
             continue
@@ -187,23 +208,100 @@ def maintained_markdown_sources(tracked: set[Path]) -> set[Path]:
         if any(_is_under(path, root) for root in CURRENT_DOC_ROOTS):
             sources.add(path)
             continue
-        if _is_under(path, Path("docs/research")):
+        if _is_under(path, RepoPath("docs/research")):
             sources.add(path)
             continue
-        if _is_under(path, Path("docs/archive")) and path.name == "README.md":
+        if _is_under(path, RepoPath("docs/archive")) and path.name == "README.md":
             sources.add(path)
             continue
         if _is_active_unit_file(path):
             sources.add(path)
             continue
-        if _is_under(path, Path(".agents/skills")):
+        if _is_under(path, RepoPath(".agents/skills")):
             sources.add(path)
     return sources
 
 
+_SYMLINK_HOP_LIMIT = 64
+
+
+def _unexpanded_symlink_target(path: Path) -> str | None:
+    """Return the target of a Git symlink checked out as a plain text file.
+
+    With ``core.symlinks=false`` (the default on Windows without developer
+    mode) Git writes the link target into the file content instead of creating
+    a symlink. Such a file only counts as a link when its whole content is one
+    short path that resolves to something next to it.
+    """
+    try:
+        if path.stat().st_size > 4096:
+            return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(char in text for char in "\r\n\0"):
+        return None
+    link = PurePosixPath(text)
+    if link.is_absolute() or not link.parts:
+        return None
+    if not (path.parent / link.as_posix()).exists():
+        return None
+    return text
+
+
+def _resolve_repo_path(root: Path, base: RepoPath, target: str) -> RepoPath | None:
+    """Resolve ``target`` against ``base`` inside ``root``, following symlinks.
+
+    Works the same on every platform: real symlinks are followed with
+    ``os.readlink`` and unexpanded Git symlinks through
+    :func:`_unexpanded_symlink_target`. Returns ``None`` when the target ends
+    up outside the repository.
+    """
+    pending = deque(PurePosixPath(target).parts)
+    resolved = [part for part in base.parts if part not in ("", ".")]
+    hops = 0
+    while pending:
+        part = pending.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not resolved:
+                return None
+            resolved.pop()
+            continue
+        absolute = root / RepoPath(*resolved, part)
+        link_target: str | None = None
+        if absolute.is_symlink():
+            try:
+                link_target = os.readlink(absolute)
+            except OSError:
+                link_target = None
+        elif not absolute.is_dir() and absolute.is_file():
+            link_target = _unexpanded_symlink_target(absolute)
+        if link_target is not None:
+            hops += 1
+            if hops > _SYMLINK_HOP_LIMIT:
+                return None
+            link_parts = PurePosixPath(link_target).parts
+            # Absolute symlink targets are treated as outside the repository;
+            # Git-stored links in this repository are always relative.
+            if not link_parts or link_parts[0] == "/":
+                return None
+            pending.extendleft(reversed(link_parts))
+            continue
+        resolved.append(part)
+    return RepoPath(*resolved)
+
+
 def _resolve_local_link(
     root: Path,
-    source: Path,
+    source: RepoPath,
     href: str,
     line: int | None,
 ) -> LocalLink | None:
@@ -215,22 +313,20 @@ def _resolve_local_link(
         return None
 
     target_path = unquote(parsed.path)
-    absolute = (root / source.parent / target_path).resolve()
-    try:
-        target = absolute.relative_to(root)
-    except ValueError:
+    target = _resolve_repo_path(root, source.parent, target_path)
+    if target is None:
         return None
 
     return LocalLink(
         source=source,
         href=href,
         target=target,
-        is_directory=target_path.endswith("/") or absolute.is_dir(),
+        is_directory=target_path.endswith("/") or (root / target).is_dir(),
         line=line,
     )
 
 
-def local_links(root: Path, source: Path) -> list[LocalLink]:
+def local_links(root: Path, source: RepoPath) -> list[LocalLink]:
     """Parse repository-local links from Markdown, excluding code blocks."""
     text = (root / source).read_text(encoding="utf-8")
     links: list[LocalLink] = []
@@ -256,17 +352,17 @@ def local_links(root: Path, source: Path) -> list[LocalLink]:
     return links
 
 
-def _target_is_tracked(link: LocalLink, tracked: set[Path]) -> bool:
+def _target_is_tracked(link: LocalLink, tracked: set[RepoPath]) -> bool:
     if not link.is_directory:
         return link.target in tracked
     return any(path.is_relative_to(link.target) for path in tracked)
 
 
-def _is_retired_target(path: Path) -> bool:
+def _is_retired_target(path: RepoPath) -> bool:
     return any(_is_under(path, prefix) for prefix in RETIRED_LINK_PREFIXES)
 
 
-def check_local_links(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_local_links(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Check maintained local links and deny new references to retired routes."""
     problems: list[Problem] = []
     for source in sorted(maintained_markdown_sources(tracked)):
@@ -298,7 +394,7 @@ def check_local_links(root: Path, tracked: set[Path]) -> list[Problem]:
     return problems
 
 
-def required_reachable_files(tracked: set[Path]) -> set[Path]:
+def required_reachable_files(tracked: set[RepoPath]) -> set[RepoPath]:
     """Return files that must be discoverable from the resident bootstrap."""
     required = set(ROOT_ENTRYPOINTS)
     for path in tracked:
@@ -306,7 +402,7 @@ def required_reachable_files(tracked: set[Path]) -> set[Path]:
             continue
         if any(_is_under(path, root) for root in CURRENT_DOC_ROOTS):
             required.add(path)
-        elif _is_under(path, Path("docs/research")):
+        elif _is_under(path, RepoPath("docs/research")):
             covered_by_collection = any(
                 path != collection_root / "README.md"
                 and _is_under(path, collection_root)
@@ -315,16 +411,16 @@ def required_reachable_files(tracked: set[Path]) -> set[Path]:
             )
             if not covered_by_collection:
                 required.add(path)
-        elif _is_under(path, Path("docs/archive")) and path.name == "README.md":
+        elif _is_under(path, RepoPath("docs/archive")) and path.name == "README.md":
             required.add(path)
     return required
 
 
-def reachable_files(root: Path, tracked: set[Path]) -> set[Path]:
+def reachable_files(root: Path, tracked: set[RepoPath]) -> set[RepoPath]:
     """Traverse maintained Markdown routes from ``AGENTS.md``."""
     maintained = maintained_markdown_sources(tracked)
-    seen: set[Path] = set()
-    queue = [Path("AGENTS.md")]
+    seen: set[RepoPath] = set()
+    queue = [RepoPath("AGENTS.md")]
 
     while queue:
         path = queue.pop()
@@ -347,7 +443,7 @@ def reachable_files(root: Path, tracked: set[Path]) -> set[Path]:
     return seen
 
 
-def check_reachability(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_reachability(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Require current, research and archive-index routes."""
     seen = reachable_files(root, tracked)
     return [
@@ -360,65 +456,26 @@ def check_reachability(root: Path, tracked: set[Path]) -> list[Problem]:
     ]
 
 
-def _unit_directories(tracked: set[Path]) -> list[tuple[str, str]]:
-    units: set[tuple[str, str]] = set()
-    for path in tracked:
-        parts = path.parts
-        if len(parts) < 4 or parts[:2] != ("docs", "changes"):
-            continue
-        if parts[2] in {"archive", "retired"}:
-            if len(parts) >= 5:
-                units.add((parts[2], parts[3]))
-        else:
-            units.add(("active", parts[2]))
-    return sorted(units)
+def _unit_directories(tracked: set[RepoPath]) -> list[tuple[str, str]]:
+    return collect_unit_directories(tracked)
 
 
-def check_change_units(root: Path, tracked: set[Path]) -> list[Problem]:
-    """Check logical unit-id uniqueness across lifecycle directories."""
-    problems: list[Problem] = []
-    by_id: dict[str, list[tuple[str, str]]] = {}
-    units = _unit_directories(tracked)
-    for scope, directory in units:
-        match = UNIT_DIR_RE.fullmatch(directory)
-        path = (
-            Path("docs/changes") / directory
-            if scope == "active"
-            else Path("docs/changes") / scope / directory
-        )
-        if match is None:
-            problems.append(
-                Problem(
-                    "UNIT_NAME",
-                    path,
-                    "unit directory must match <type>-<id>[-<short-desc>]",
-                )
-            )
-            continue
-        by_id.setdefault(match.group("unit_id"), []).append((scope, directory))
-
-    for unit_id, locations in sorted(by_id.items()):
-        if len(locations) > 1:
-            detail = ", ".join(f"{scope}:{directory}" for scope, directory in locations)
-            problems.append(
-                Problem(
-                    "UNIT_ID_DUPLICATE",
-                    Path("docs/changes"),
-                    f"{unit_id} resolves to multiple units: {detail}",
-                )
-            )
-
-    return problems
+def check_change_units(root: Path, tracked: set[RepoPath]) -> list[Problem]:
+    """Check logical unit-id uniqueness and 1:1 registry files across lifecycle dirs."""
+    return [
+        Problem(problem.code, problem.path, problem.message)
+        for problem in validate_unit_id_registry(root, tracked_paths=tracked)
+    ]
 
 
-def _research_leaf_markdown(tracked: set[Path]) -> list[Path]:
+def _research_leaf_markdown(tracked: set[RepoPath]) -> list[RepoPath]:
     return sorted(
         path
         for path in tracked
         if path.suffix.lower() == ".md"
-        and _is_under(path, Path("docs/research"))
+        and _is_under(path, RepoPath("docs/research"))
         and path.name != "README.md"
-        and path != Path("docs/research/upstreams.md")
+        and path != RepoPath("docs/research/upstreams.md")
     )
 
 
@@ -432,7 +489,7 @@ def _frontmatter(text: str) -> dict[str, object] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def check_research_metadata(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_research_metadata(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Require provenance and lifecycle metadata on research leaf pages."""
     problems: list[Problem] = []
     for path in _research_leaf_markdown(tracked):
@@ -540,7 +597,7 @@ def _table_rows(lines: list[str], header: int) -> Iterator[tuple[int, tuple[str,
 
 def _record_problem(
     problems: list[Problem],
-    path: Path,
+    path: RepoPath,
     code: str,
     message: str,
     line: int | None = None,
@@ -561,7 +618,7 @@ def _requirement_heading_count(path: Path) -> int:
     )
 
 
-def _canonical_spec_entries(tracked: set[Path]) -> list[Path]:
+def _canonical_spec_entries(tracked: set[RepoPath]) -> list[RepoPath]:
     return sorted(
         path
         for path in tracked
@@ -569,7 +626,7 @@ def _canonical_spec_entries(tracked: set[Path]) -> list[Path]:
     )
 
 
-def check_spec_alignment(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_spec_alignment(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Require one latest-unit alignment declaration in each canonical spec."""
     problems: list[Problem] = []
     for path in sorted(tracked):
@@ -596,7 +653,7 @@ def check_spec_alignment(root: Path, tracked: set[Path]) -> list[Problem]:
     return problems
 
 
-def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_spec_area_indexes(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Check package area coverage and derived Requirement counts."""
     problems: list[Problem] = []
     for entry in _canonical_spec_entries(tracked):
@@ -635,7 +692,7 @@ def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
                 header_index + 2,
             )
 
-        indexed_areas: set[Path] = set()
+        indexed_areas: set[RepoPath] = set()
         for line_number, cells in _table_rows(lines, header_index):
             if len(cells) != len(SPEC_AREA_TABLE_COLUMNS):
                 report(
@@ -720,7 +777,7 @@ def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
 
 def _catalog_test_node_ids(test_cell: str) -> tuple[str, ...]:
     nodes: list[str] = []
-    current_file: Path | None = None
+    current_file: RepoPath | None = None
     for code in INLINE_CODE_RE.findall(test_cell):
         if code.startswith("::"):
             if current_file is not None:
@@ -729,8 +786,8 @@ def _catalog_test_node_ids(test_cell: str) -> tuple[str, ...]:
         if ".py::" not in code:
             continue
         file_text, test_name = code.split("::", 1)
-        file_path = Path(file_text)
-        if file_path.parent == Path("."):
+        file_path = RepoPath(file_text)
+        if file_path.parent == RepoPath("."):
             current_file = E2E_CRITICAL_PATH_TEST_ROOT / file_path
         elif file_path.is_relative_to(E2E_CRITICAL_PATH_TEST_ROOT):
             current_file = file_path
@@ -792,7 +849,7 @@ def _node_is_collected(node: str, collected: set[str]) -> bool:
 
 def check_e2e_critical_path_catalog(
     root: Path,
-    tracked: set[Path],
+    tracked: set[RepoPath],
     *,
     collected_node_ids: set[str] | None = None,
 ) -> list[Problem]:
@@ -890,11 +947,11 @@ def check_e2e_critical_path_catalog(
     return problems
 
 
-def check_agent_bootstrap(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_agent_bootstrap(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Keep resident instructions bounded and the Claude adapter minimal."""
     problems: list[Problem] = []
-    agents = Path("AGENTS.md")
-    claude = Path("CLAUDE.md")
+    agents = RepoPath("AGENTS.md")
+    claude = RepoPath("CLAUDE.md")
     if agents not in tracked:
         problems.append(Problem("AGENTS_MISSING", agents, "AGENTS.md must be tracked"))
     elif not (root / agents).is_file():
@@ -948,9 +1005,10 @@ def _strip_code_ticks(cell: str) -> str:
 
 
 def parse_platform_parity_matrix(
-    path: Path, text: str
+    path: RepoPath, text: str
 ) -> tuple[dict[str, tuple[str, str]], list[Problem]]:
     """Parse and validate the ``## 五端对齐矩阵`` Markdown table in a Full design doc."""
+    path = RepoPath(path.as_posix())
     lines = text.splitlines()
     heading_index, header_index = _section_table(
         lines, "## 五端对齐矩阵", lambda cells: len(cells) >= 3
@@ -1027,13 +1085,13 @@ def parse_platform_parity_matrix(
     return rows, problems
 
 
-def _requires_platform_parity_matrix(path: Path, tracked: set[Path]) -> bool:
+def _requires_platform_parity_matrix(path: RepoPath, tracked: set[RepoPath]) -> bool:
     if path.name != "design.md" or path.parts[:2] != ("docs", "changes"):
         return False
     unit_dir = path.parent
     if (unit_dir / "fix.md") in tracked or (unit_dir / "problem.md") in tracked:
         return False
-    if len(path.parts) == 4 and path.parts[2] not in {"archive", "retired"}:
+    if len(path.parts) == 4 and path.parts[2] not in NON_UNIT_TOP_DIRS:
         return path.parts[2] not in LEGACY_ACTIVE_DESIGN_UNITS
     if len(path.parts) == 5 and path.parts[2] == "archive":
         match = UNIT_DIR_RE.fullmatch(path.parts[3])
@@ -1044,7 +1102,7 @@ def _requires_platform_parity_matrix(path: Path, tracked: set[Path]) -> bool:
     return False
 
 
-def check_platform_parity_matrices(root: Path, tracked: set[Path]) -> list[Problem]:
+def check_platform_parity_matrices(root: Path, tracked: set[RepoPath]) -> list[Problem]:
     """Require five-platform parity matrices on non-legacy Full unit designs."""
     problems: list[Problem] = []
     for path in sorted(tracked):
@@ -1059,7 +1117,7 @@ def check_platform_parity_matrices(root: Path, tracked: set[Path]) -> list[Probl
     return problems
 
 
-def run_checks(root: Path, tracked: set[Path] | None = None) -> list[Problem]:
+def run_checks(root: Path, tracked: set[RepoPath] | None = None) -> list[Problem]:
     """Run all repository knowledge-system checks."""
     tracked = git_tracked_files(root) if tracked is None else tracked
     problems = [

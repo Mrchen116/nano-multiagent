@@ -4,6 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./node-secrets": {
+      "types": "./lib/node-secrets.d.ts",
+      "default": "./lib/node-secrets.js"
+    },
+    "./node-secret-crypto": {
+      "types": "./lib/node-secret-crypto.d.ts",
+      "default": "./lib/node-secret-crypto.js"
+    },
+
     "./im-settings-http": {
       "types": "./lib/im-settings-http.d.ts",
       "default": "./lib/im-settings-http.js"

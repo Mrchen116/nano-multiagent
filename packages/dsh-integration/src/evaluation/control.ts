@@ -124,7 +124,7 @@ export function hideEvaluationSandboxTools(
   const restrictAgent = (agent: Agent | undefined) => {
     if (!agent || !agent.ctx?.tools) return;
     if (options?.shouldHide && !options.shouldHide(agent)) return;
-    const visible = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
+    const visible = new Set(agent.ctx.tools.getAll(agent).map(tool => tool.name));
     const deny = [...hiddenSet].filter(name => visible.has(name));
     if (!deny.length) return;
     agent.ctx.tools.restrict({ deny });

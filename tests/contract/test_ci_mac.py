@@ -134,7 +134,7 @@ def test_release_and_route_gates():
             checkout["ref"] == "${{ github.event.pull_request.base.sha || github.sha }}"
         )
         assert checkout["persist-credentials"] is False
-        assert job["steps"][-2]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
+        assert job["steps"][1]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
         assert key in ci[hosted]["needs"]
         assert f"needs.{key}.result == 'skipped'" in ci[hosted]["if"]
         assert f"needs.{key}.outputs.route == 'hosted'" in ci[hosted]["if"]
@@ -173,9 +173,25 @@ def test_coverage_requires_real_execution(mini, route, host, expected):
     job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
         "mac-coverage"
     ]
-    selected = dict(desktop="true", mac15="true", mac26="true", ios_archive="true")
+    selected = dict(
+        ios_test="false", desktop="true", mac15="true", mac26="true", ios_archive="true"
+    )
     results = {
         "changes": dict(result="success", outputs=selected),
+        **{
+            k: dict(result="skipped")
+            for k in (
+                "mini-results",
+                "candidate-mini",
+                "candidate-host",
+                "fallback-candidate",
+                "fallback-ios",
+                "fallback-desktop",
+                "fallback-archive",
+                "ios-test",
+                "ios-mini",
+            )
+        },
         "mac-15": dict(result="success"),
         "mac-26": dict(result=host),
         "ios-archive": dict(result=host),
@@ -194,6 +210,26 @@ def test_coverage_requires_real_execution(mini, route, host, expected):
         )
 
     assert passed() == expected
+    if mini == "success" and route == "mini" and host == "skipped":
+        for lane in ("desktop", "archive", "ios"):
+            selected["ios_test"] = "true" if lane == "ios" else "false"
+            results[lane + "-mini"] = dict(
+                result="success", outputs=dict(route="deferred")
+            )
+            assert not passed()
+            results["mini-results"] = dict(
+                result="success",
+                outputs=dict(desktop="mini", archive="mini", ios="mini"),
+            )
+            assert passed()
+            results["mini-results"]["outputs"][lane] = "hosted"
+            assert not passed()
+            results["fallback-" + lane]["result"] = "success"
+            assert passed()
+            results["mini-results"]["result"] = "failure"
+            assert not passed()
+            results[lane + "-mini"]["outputs"]["route"] = "mini"
+            results["fallback-" + lane]["result"] = "skipped"
     results["mac-15"]["result"] = "skipped"
     assert not passed()
     selected["mac15"] = "false"
@@ -267,6 +303,10 @@ def test_mac_sensitive_sources(path):
         ("apps/node/src/chat.ts", True, ("false", "true", "true")),
         ("apps/node/src/chat.ts", False, ("false", "true", "true")),
         ("apps/desktop/src/app.rs", True, ("false", "true", "true")),
+        (".github/pull_request_template.md", True, ("false", "true", "true")),
+        (".github/ISSUE_TEMPLATE/config.yml", True, ("false", "true", "true")),
+        (".github/workflows/ci.yml", True, ("false", "true", "false")),
+        (".github/scripts/mini-wait.sh", True, ("false", "true", "false")),
         ("scripts/mini_ios/worker.py", True, ("false", "true", "false")),
     ],
 )
@@ -295,3 +335,14 @@ def test_mini_desktop_independent_of_nightly(
         f"{key}={value}"
         for key, value in zip(("mac15", "mac26", "mini_safe"), expected, strict=True)
     ]
+
+
+def test_only_explicit_empty_pr_scope_skips_mac_summary():
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    check = " ".join(ci["mac-coverage"]["if"].split())
+    assert check.startswith(
+        "${{ !cancelled() && !(github.event_name == 'pull_request' && needs.changes.result == 'success' && "
+    )
+    for key in ("desktop", "package_mac", "mac15", "mac26", "ios_archive"):
+        assert f"needs.changes.outputs.{key} == 'false'" in check
+    assert check.endswith(") }}")

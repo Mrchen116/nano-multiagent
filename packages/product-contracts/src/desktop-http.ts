@@ -178,6 +178,7 @@ const workspaceItem = z.object({
   account_username: z.string().nullable(),
   node_managed: z.boolean(),
   node_online: z.boolean(),
+  node_state: z.enum(["stopped", "not_ready", "disconnected", "online", "unknown"]).optional(),
   solo_running: z.boolean(),
   last_used_at: z.number().int(),
 });

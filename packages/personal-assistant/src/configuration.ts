@@ -1,7 +1,7 @@
 import {capabilityBlock, type CapabilityBlock} from '@nano/product-contracts/capabilities';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { DatabaseSync } from 'node:sqlite';
-import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent } from '@nano/product-contracts';
+import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent, type MainAgentRuntime } from '@nano/product-contracts';
 
 import type { NodeReply } from '@nano/product-contracts/node-rpc';
 type ConfigurationResult = NodeReply<'agent.config.apply'>;
@@ -11,7 +11,17 @@ interface ArchitectureTransition {
   fromRuntime: CanonicalAgentConfiguration['main_runtime'];
   fromMode: 'native'|'super';
 }
-export interface ConfigurationPreparation { transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+/** Switch provenance captured before the durable configuration changes. Null explicitly identifies an ordinary Agent. */
+export interface RuntimeSwitch {
+  operationId: string;
+  agentId: string;
+  fromRuntime: MainAgentRuntime;
+  toRuntime: MainAgentRuntime;
+  toRevision?: string;
+  personal: { bindingId: string; epoch: number } | null;
+  bindings: { oldSessionId: string; newSessionId: string; ownerId: string; conversationId: string }[];
+}
+export interface ConfigurationPreparation { switch?: RuntimeSwitch; transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 /** Safe non-secret diagnostic payload emitted when a configuration apply hits operation_conflict. */
 export interface ConfigurationConflictDiagnostic {
   operation_id: string;
@@ -21,15 +31,15 @@ export interface ConfigurationConflictDiagnostic {
   candidate_fingerprint: string;
   differing_fields: string[];
 }
-interface Receipt { transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface Receipt { switch?: RuntimeSwitch; transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean, intent?: Intent): Promise<CanonicalAgentConfiguration>;
   verify?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
   persist(candidate: CanonicalAgentConfiguration): Promise<void>;
-  prepare?(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<ConfigurationPreparation>;
+  prepare?(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition, priorSwitch?: RuntimeSwitch, persisted?: boolean): Promise<ConfigurationPreparation>;
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
-  apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<void>;
+  apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition, runtimeSwitch?: RuntimeSwitch): Promise<void>;
   onConflict?(diagnostic: ConfigurationConflictDiagnostic): void;
   /** Optional grace period (ms) once `apply()` starts waiting for idle before returning `status: 'pending'` while continuing in background. */
   pendingGraceMs?: number;
@@ -220,6 +230,9 @@ export class ConfigurationOperations {
       if (receipt.kind !== kind || receipt.intent.candidate_fingerprint !== intent.candidate_fingerprint || receipt.intent.expected_previous_fingerprint !== intent.expected_previous_fingerprint || receipt.intent.initial_role !== intent.initial_role) return reject('operation_id_reused', 'Operation identity is already bound to a different intent');
       if (receipt.status !== 'pending') return this.result(receipt);
     } else {
+      // An unresolved switch owns both the old and replacement roots until its runtime acknowledges the candidate.
+      if (this.pending().some(item => item.switch && item.candidate.agent_id === intent.agent.agent_id))
+        return reject('agent_busy', 'Runtime switch recovery is pending');
       try {
         if (agentConfigurationFingerprint(intent.agent) !== intent.candidate_fingerprint) return reject('invalid_agent_config', 'Candidate fingerprint does not match');
         if (kind === 'apply' && !intent.expected_previous_fingerprint || kind === 'create' && intent.expected_previous_fingerprint != null) return reject('invalid_agent_config', 'Invalid expected previous fingerprint');
@@ -234,7 +247,10 @@ export class ConfigurationOperations {
           ...(effectiveAuthorizationDeadline !== undefined ? { authorization_deadline: effectiveAuthorizationDeadline } : {}),
           agent: canonical,
         };
-        const candidate = await this.options.resolve(canonical, kind === 'create', normalizedIntent);
+        // Directory consent belongs only to this create, never to subsequent edits or the saved profile.
+        const resolutionIntent = kind === 'create' && intent.agent.confirm_existing_workspace === true
+          ? {...normalizedIntent,agent:{...canonical,confirm_existing_workspace:true}} : normalizedIntent;
+        const candidate = await this.options.resolve(canonical, kind === 'create', resolutionIntent);
         await this.options.verify?.(candidate, normalizedIntent);
         receipt = { kind, intent: normalizedIntent, candidate, status: 'pending' };
         this.save(receipt);
@@ -242,6 +258,11 @@ export class ConfigurationOperations {
     }
     const current = this.options.current(receipt.candidate.agent_id);
     const fingerprint = current ? agentConfigurationFingerprint(current) : null;
+    // Device recovery can reissue the PA identity after the candidate was written. Never persist the earlier
+    // identity back over the device's claim. Any non-identity drift still takes the optimistic conflict path.
+    if (receipt.switch && current && fingerprint !== receipt.intent.expected_previous_fingerprint &&
+        agentConfigurationFingerprint({...receipt.candidate, personal_agent: current.personal_agent}) === fingerprint)
+      receipt.candidate = canonicalAgentConfiguration(current);
     const desired = agentConfigurationFingerprint(receipt.candidate);
     if (fingerprint !== desired && fingerprint !== receipt.intent.expected_previous_fingerprint) {
       const differingFields = diffCanonicalConfigurationFields(current, receipt.candidate);
@@ -263,9 +284,11 @@ export class ConfigurationOperations {
       } catch {
         // Diagnostic hooks are best-effort and must never interfere with conflict persistence.
       }
+      if (receipt.switch || receipt.transition) await this.options.release?.(receipt.candidate, receipt.intent);
       return this.result(receipt);
     }
-    const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent, fingerprint === desired ? receipt.transition : undefined);
+    const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent, fingerprint === desired ? receipt.transition : undefined,
+      receipt.switch, fingerprint === desired);
     if (preparation && !preparation.ready) {
       // A persisted candidate still needs runtime reconciliation; never claim it was rolled back.
       if (fingerprint === desired && receipt.intent.expected_previous_fingerprint !== desired) throw new Error(preparation.message ?? 'Configuration recovery is unavailable');
@@ -275,24 +298,31 @@ export class ConfigurationOperations {
       return this.result(receipt);
     }
     // The local configuration can already be new when a pending receipt is replayed.
-    if (preparation?.transition) {
-      receipt.transition = preparation.transition;
+    if (preparation?.transition || preparation?.switch) {
+      if (preparation.transition) receipt.transition = preparation.transition;
+      if (preparation.switch) receipt.switch = preparation.switch;
       this.save(receipt);
     }
     try { if (fingerprint !== desired) await this.options.persist(receipt.candidate); }
-    catch (error) { await this.options.release?.(receipt.candidate, receipt.intent); throw error; }
+    catch (error) {
+      const saved = this.options.current(receipt.candidate.agent_id);
+      if (!receipt.switch || !saved || agentConfigurationFingerprint(saved) !== desired)
+        await this.options.release?.(receipt.candidate, receipt.intent);
+      throw error;
+    }
     // A crash or disconnected runtime keeps a pending receipt, recoverable by the same intent.
     onEnteringApply?.();
-    await this.options.apply(receipt.candidate, receipt.intent, receipt.transition);
+    await this.options.apply(receipt.candidate, receipt.intent, receipt.transition, receipt.switch);
     delete receipt.transition;
+    delete receipt.switch;
     receipt.status = 'applied'; this.save(receipt);
     await this.options.release?.(receipt.candidate, receipt.intent);
     return this.result(receipt);
   }
   /** Restore admission holds from the existing receipt before automatic work resumes. */
-  pending(): Pick<Receipt, 'intent'|'candidate'|'transition'>[] {
+  pending(): Pick<Receipt, 'intent'|'candidate'|'transition'|'switch'>[] {
     return (this.db.prepare("SELECT receipt FROM operations WHERE json_extract(receipt,'$.status')='pending'").all() as {receipt: string}[]).map(row => {
-      const receipt = JSON.parse(row.receipt) as Receipt; return {intent: receipt.intent, candidate: receipt.candidate, ...(receipt.transition && {transition:receipt.transition})};
+      const receipt = JSON.parse(row.receipt) as Receipt; return {intent: receipt.intent, candidate: receipt.candidate, ...(receipt.transition && {transition:receipt.transition}), ...(receipt.switch && {switch:receipt.switch})};
     });
   }
   async recover(): Promise<void> {
